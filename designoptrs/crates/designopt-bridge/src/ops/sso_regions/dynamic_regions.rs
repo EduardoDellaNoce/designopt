@@ -324,6 +324,8 @@ fn measure_result(value: &Value) -> BridgeResult<MeasureEstimate> {
         fraction_interval: read(required(value, "fraction_interval")?)?,
         measure_interval: read(required(value, "measure_interval")?)?,
         cache_hit: read(required(value, "cache_hit")?)?,
+        // `DynamicRegion::measure` replaces this placeholder with the requested batch size.
+        evaluation_batch_size: None,
     })
 }
 /// Preserve callback failure operation metadata while the operation latch retains the original host error.

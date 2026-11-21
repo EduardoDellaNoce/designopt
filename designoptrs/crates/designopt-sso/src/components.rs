@@ -270,6 +270,9 @@ pub struct ComponentTrimmingOptions {
     /// Explicit geometry enumeration limits. A limit makes search incomplete.
     pub geometry_work: GeometryWorkPolicy,
     /// Region measure policy. Planar trial measures use a deterministic local Monte Carlo estimate.
+    /// Every field passes to the estimate of each component, also `evaluation_batch_size`, which bounds the rows
+    /// drawn and classified per batch and changes no estimate. A zero count or batch size is an input error of the
+    /// run, before any model call.
     pub measure: MeasureOptions,
     /// Retain per-selected-cut diagnostics when true.
     pub retain_diagnostics: bool,
@@ -2559,6 +2562,7 @@ impl ComponentSsoOptions {
             || !(0.0..=1.0).contains(&self.minimum_purity_reset)
             || self.trimming.maximum_passes == Some(0)
             || self.trimming.measure.number_samples == Some(0)
+            || self.trimming.measure.evaluation_batch_size == Some(0)
         {
             return Err(DesignOptError::InvalidInput(
                 "component SSO sample counts, growth bounds, or purity controls are invalid".into(),

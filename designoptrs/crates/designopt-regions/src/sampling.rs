@@ -543,10 +543,19 @@ pub struct MeasureOptions {
     pub maximum_membership_rows: Option<usize>,
     /// Use an exact measure when the region supplies one. Default true.
     pub prefer_exact: bool,
+    /// Positive cap on the Monte Carlo rows drawn and classified in one batch. None, the default, uses one batch.
+    /// It bounds the temporary memory of the sample and its labels, not the work: every batch size gives the
+    /// same estimate, counts, and intervals, bit for bit, and the count-and-seed cache stays valid. The reason is
+    /// that the native draw fills rows one after another from one generator stream, so consecutive batches give
+    /// the rows of one large draw. This needs a membership in which the label of a row does not depend on the other
+    /// rows of its batch, which holds for the native regions. A dynamic provider with its own measure receives the
+    /// options unchanged and decides its batching. A dynamic region without one gets one classification call per
+    /// batch. `Some(0)` is an input error. DesignOptPy has the same name.
+    pub evaluation_batch_size: Option<usize>,
 }
 
 impl Default for MeasureOptions {
-    /// Return evidence-derived sample sizing, seed zero, 95 percent confidence, and enabled count reuse.
+    /// Return evidence-derived sample sizing, seed zero, 95 percent confidence, enabled count reuse, and one batch.
     fn default() -> Self {
         Self {
             confidence_level: 0.95,
@@ -555,6 +564,7 @@ impl Default for MeasureOptions {
             seed: 0,
             maximum_membership_rows: None,
             prefer_exact: true,
+            evaluation_batch_size: None,
         }
     }
 }
@@ -585,6 +595,10 @@ pub struct MeasureEstimate {
     pub exact: bool,
     /// Actual inside proposal count. None for exact geometry.
     pub inside_count: Option<usize>,
+    /// Requested `MeasureOptions::evaluation_batch_size`, or None for one batch. Every return path echoes the
+    /// request, also an exact measure, undefined geometry, a cache hit, and a dynamic provider estimate, which
+    /// draw no native row. The batch size changes no other field.
+    pub evaluation_batch_size: Option<usize>,
 }
 
 /// Return an exact region measure when available, otherwise a bounded Monte Carlo estimate.
@@ -592,7 +606,12 @@ pub struct MeasureEstimate {
 /// Uniformly sample the containing proposal box and multiply its volume by the inside fraction.
 /// Use a local seeded generator; caller random state remains unchanged.
 /// Check the complete requested count against the cap before sampling. Never silently lower the count.
+/// Draw and classify the rows in consecutive batches of at most `evaluation_batch_size` rows and add the inside
+/// counts. The batches continue one generator stream, so the estimate does not depend on the batch size.
 /// Zero estimated measure and zero standard error at zero hits do not certify an empty region.
+///
+/// Errors: a zero count, a confidence level outside the open unit interval, and `evaluation_batch_size == Some(0)`
+/// are input errors before any work. The membership cap and unavailable geometry return their errors.
 pub fn estimate_measure<R: CandidateRegion + ?Sized>(
     region: &R,
     options: &MeasureOptions,
@@ -608,6 +627,11 @@ pub fn estimate_measure<R: CandidateRegion + ?Sized>(
     {
         return Err(RegionError::InvalidInput("measure count must be positive and confidence_level must lie strictly between zero and one".into()));
     }
+    if options.evaluation_batch_size == Some(0) {
+        return Err(RegionError::InvalidInput(
+            "evaluation_batch_size must be positive".into(),
+        ));
+    }
     if !region.measure_is_defined() {
         return Ok(MeasureEstimate {
             value: None,
@@ -621,6 +645,7 @@ pub fn estimate_measure<R: CandidateRegion + ?Sized>(
             fraction_interval: None,
             measure_interval: None,
             cache_hit: false,
+            evaluation_batch_size: options.evaluation_batch_size,
         });
     }
     if let Some(dynamic) = region.as_dynamic()
@@ -653,6 +678,7 @@ pub fn estimate_measure<R: CandidateRegion + ?Sized>(
             fraction_interval: Some((fraction, fraction)),
             measure_interval: Some((value, value)),
             cache_hit: false,
+            evaluation_batch_size: options.evaluation_batch_size,
         });
     }
     if let Some(dynamic) = region.as_dynamic()
@@ -692,12 +718,20 @@ pub fn estimate_measure<R: CandidateRegion + ?Sized>(
             "measure membership evaluations",
         )?;
         let mut rng = ChaCha8Rng::seed_from_u64(options.seed);
-        let points = sample_box(support, count, &mut rng)?;
-        let inside = region
-            .inside_labels(points.view())?
-            .iter()
-            .filter(|inside| **inside)
-            .count();
+        // Each batch continues the same row-by-row stream, so the rows equal those of one large draw.
+        let batch = options.evaluation_batch_size.unwrap_or(count).min(count);
+        let mut inside = 0;
+        let mut drawn = 0;
+        while drawn < count {
+            let rows = batch.min(count - drawn);
+            let points = sample_box(support, rows, &mut rng)?;
+            inside += region
+                .inside_labels(points.view())?
+                .iter()
+                .filter(|inside| **inside)
+                .count();
+            drawn += rows;
+        }
         if let Some(cache) = region.measure_count_cache() {
             cache.insert(count, options.seed, inside);
         }
@@ -725,6 +759,7 @@ pub fn estimate_measure<R: CandidateRegion + ?Sized>(
         fraction_interval: Some(interval),
         measure_interval: Some((volume * interval.0, volume * interval.1)),
         cache_hit: cached.is_some(),
+        evaluation_batch_size: options.evaluation_batch_size,
     })
 }
 

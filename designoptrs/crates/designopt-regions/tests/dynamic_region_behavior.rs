@@ -197,6 +197,7 @@ impl DynamicRegionProvider for DiskProvider {
             fraction_interval: Some((1.0, 1.0)),
             measure_interval: Some((self.area(), self.area())),
             cache_hit: false,
+            evaluation_batch_size: None,
         })
     }
 

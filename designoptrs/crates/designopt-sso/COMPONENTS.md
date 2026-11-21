@@ -624,5 +624,6 @@ The first consolidation batch reuses the last accepted exploration rows when `re
 Region measure sample counts are optional. `None` resolves an evidence-derived native default.
 `Some(0)` is invalid. Cut regions use ten times at least one retained evidence row unless configured otherwise.
 There is no 100000 default-count clamp. An explicit `maximum_membership_rows` cap remains a native admission control.
+`evaluation_batch_size` caps the Monte Carlo rows of one batch and changes no estimate; `Some(0)` is invalid before any model call.
 Measure refresh defaults to false, and interval confidence defaults to 0.95.
 Undefined geometry keeps optional measure and uncertainty fields unavailable.

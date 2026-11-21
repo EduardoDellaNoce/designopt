@@ -527,6 +527,12 @@ The generic default is 10,000. Planar/corner cuts use ten times `max(1, retained
 An explicit positive count remains authoritative. The default membership cap is disabled (`None`).
 The method checks the full requested count first. It never silently lowers that count.
 Caller random state is not used or changed.
+`MeasureOptions::evaluation_batch_size` (default `None`, one batch) caps the rows drawn and classified per batch.
+It bounds temporary memory, not work. The native draw fills rows one after another from one generator stream, so consecutive
+batches give the rows of one large draw: every batch size gives the same estimate, counts, and intervals, and the count cache stays valid.
+This needs a membership in which the label of a row does not depend on the other rows of its batch, which holds for the native regions.
+A dynamic provider with its own measure decides its batching. `MeasureEstimate::evaluation_batch_size` echoes the request on every
+return path, also for exact measures, undefined geometry, and cache hits. `Some(0)` is an input error. DesignOptPy has the same name.
 
 ## Geometry comparisons
 

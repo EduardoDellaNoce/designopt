@@ -2332,6 +2332,7 @@ fn validate_input(
         || input.protected.is_some_and(|value| value.len() != n)
         || options.maximum_passes == Some(0)
         || options.measure.number_samples == Some(0)
+        || options.measure.evaluation_batch_size == Some(0)
     {
         return Err(invalid(
             "component strategy inputs must align, with finite designs and valid trim controls",
