@@ -210,6 +210,50 @@ It does not consume the workflow sampling stream.
 NumPy uses another random stream, so seeded random bits and selected pairs can differ across backends.
 The search space, folds, objective, budget and tie rule remain the same.
 
+## Progress records
+
+The three native learning loops write progress records through the `log` crate facade.
+A record is one call of a `log` macro. It has a level and a target, the module path of the loop that writes it.
+Each public entry point writes the records of the loop that it runs:
+
+| Entry point | Loop that writes the records | Target |
+| --- | --- | --- |
+| `train_active`, `train_from_observations`, `train_with_initial_sampling`, `train_bayesian_uncertainty`, `train_top_down` | shared evaluate-and-refit loop | `designopt_surrogate::learning` |
+| `train_learning_workflow`, `train_mapping_workflow`, `train_classifier_workflow` | `train_learning_workflow` | `designopt_surrogate::learning_controls` |
+| `train_classifier_active`, `train_svm_active` | `train_classifier_active` | `designopt_surrogate::classifier_learning` |
+
+`K` is the one-based iteration, `N` a count, and `T` a stage time in seconds. A requesting round is a round that asks the strategy for proposals.
+
+| Level | Text | When |
+| --- | --- | --- |
+| `Info` | `Performing initial sampling...` | Before the run draws its initial designs. Only the sampled routes write it: `train_with_initial_sampling` and its two forwarding functions, the `Sample` initialization of the workflow, and the `Uniform` initialization of the classifier loop. |
+| `Info` | `Initial model fitted: new evaluations N; evaluation T s, fitting T s` | After the initial fit. A resumed workflow `Model` writes no such record. Supplied observations report `new evaluations 0` and evaluation 0. |
+| `Warn` | `No candidate request scheduled. Skipping iteration K.` | Workflow loop only: the strategy schedules no request in this round (`LearningWorkflowStrategy::is_scheduled`). |
+| `Info` | `Starting iteration K...` | At the start of each requesting round, after the budget check. |
+| `Info` | `No new unique samples to evaluate in iteration K. Trying a candidate pool of N rows...` | Classifier loop only: the first pool holds no novel candidate, so the round draws the one larger retry pool. |
+| `Warn` | `No new points to evaluate found in iteration K. Stopping.` | A requesting round finds no novel design. The text ends with `Continuing.` when the run goes on: in the workflow loop when `stop_without_progress` is false, and in the shared loop when the strategy keeps empty rounds and continues after them (`TopDownCandidateStrategy`). |
+| `Info` | `Done with iteration K: new evaluations N; proposal T s, evaluation T s, fitting T s` | At the end of every requesting round, also of an empty one. It follows the warning and the trace sink. The workflow loop writes it also for an empty round that keeps no record (`retain_empty_rounds: false`). |
+| `Info` | `Completed N rounds; REASON` | Once at the end. `N` is `completed_rounds`, the productive rounds. `REASON` is `LearningStopReason::as_str`: `iterations-completed`, `evaluation-budget`, or `no-novel-designs`. |
+
+The stage times are wall-clock seconds, measured with `std::time::Instant`:
+
+- The proposal stage runs from `Starting iteration K...` until the designs to evaluate are known.
+  It covers the candidate strategy, the classifier retry, the novelty filter, and the budget truncation.
+  It does not cover the model snapshots and the copies of the training rows.
+- The evaluation stage covers the evaluator call and its output check.
+- The fitting stage covers the model creation and fit, or the append update.
+  The labeling of classifier responses, the ledger updates, and the record construction lie in no stage.
+- A skipped stage reports 0. An empty round therefore reports evaluation 0 and fitting 0.
+
+Each time has three significant digits in the general format of `designopt_core::format_general`, the `%.3g` of DesignOptPy.
+The times depend on the machine, so no test compares them across languages. The stage boundaries keep the meaning of each stage equal.
+
+The crate installs no logger, so the application selects the records with its backend and the threshold `log::set_max_level`.
+Without a backend, a record costs a level comparison. DesignOptPy writes the same texts to the loggers
+`designoptpy.surrogate.top_down`, `designoptpy.surrogate.active_learning`, and `designoptpy.surrogate.classification`.
+The records change no result, count, or random draw, and no options struct has a logging field.
+The result records and the trace sinks stay the interface for programs.
+
 ## Snapshot and stopping decisions
 
 The default retains every independent pre-update model.

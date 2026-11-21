@@ -176,6 +176,7 @@ pub struct MappingLearningResult<M, P, A, D> {
 /// Enriched events precede base trace callbacks and retention. History disabling also disables the parallel evaluation history.
 /// Returned aggregates include every training observation only when the channel is available for every batch.
 /// Borrowed callbacks are consumed as collaborators, not serialized. Their external effects cannot be rolled back after failure.
+/// Progress records: the run writes the records of [`train_learning_workflow`] (target `designopt_surrogate::learning_controls`).
 #[allow(clippy::too_many_arguments)] // The facade keeps physical response selection distinct from the native learning controls.
 pub fn train_mapping_workflow<'a, M, F, E, S, P, D, Q>(
     factory: F,

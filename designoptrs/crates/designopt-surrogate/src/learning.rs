@@ -10,7 +10,7 @@ use crate::{
     AcquisitionOptimizerOptions, CandidateSelection, ResponseLimits, SurrogateModel,
     gaussian_straddle_acquisition, maximum_uncertainty, optimize_acquisition,
 };
-use designopt_core::{DesignBox, DesignOptError, Result, sample_box};
+use designopt_core::{DesignBox, DesignOptError, Result, format_general, sample_box};
 use ndarray::{Array1, Array2, ArrayView2, Axis, concatenate};
 use rand::RngCore;
 use std::time::Instant;
@@ -22,6 +22,19 @@ pub enum LearningStopReason {
     IterationsCompleted,
     EvaluationBudget,
     NoNovelDesigns,
+}
+
+impl LearningStopReason {
+    /// Return the stop reason name of records and interfaces:
+    /// `"iterations-completed"`, `"evaluation-budget"`, or `"no-novel-designs"`.
+    /// The names equal the serialized names and the DesignOptPy `LearningStopReason` values.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::IterationsCompleted => "iterations-completed",
+            Self::EvaluationBudget => "evaluation-budget",
+            Self::NoNovelDesigns => "no-novel-designs",
+        }
+    }
 }
 
 /// Scientific work limits and retained diagnostics for all native learning routes.
@@ -553,6 +566,8 @@ impl CandidateStrategy for BayesianUncertaintyStrategy {
 /// Historical observations may lie outside narrowed proposal bounds. Their finite coordinate width must still match.
 /// `factory` returns a fresh model for every fit. `evaluate` returns paired sample-major response rows.
 /// Optional `trace_sink` receives completed rounds even when history retention is disabled.
+/// Progress records: the run writes the records of [`train_active`] (target `designopt_surrogate::learning`).
+/// Its initial record reports `new evaluations 0` and evaluation 0, because the observations are not evaluated again.
 #[allow(clippy::too_many_arguments)] // Keep data, evaluator, strategy, budgets, random stream, and observer explicit.
 pub fn train_from_observations<M, F, E, S, R>(
     mut factory: F,
@@ -589,6 +604,7 @@ where
         initial_measures.to_owned(),
         ledger,
         0,
+        0.0,
         strategy,
         options,
         rng,
@@ -599,6 +615,26 @@ where
 /// Evaluate supplied initial designs, then run sequential acquisition and refitting.
 /// Remove repeated initial coordinates before evaluation. The evaluation budget includes this initialization.
 /// Initialization requires a positive evaluation allowance and at least one distinct design.
+///
+/// Progress records: the run writes live records through the `log` facade, with the target
+/// `designopt_surrogate::learning`. `K` is the one-based iteration, `N` a count, and `T` a stage time:
+/// - `Info` `Initial model fitted: new evaluations N; evaluation T s, fitting T s` after the initial fit.
+/// - `Info` `Starting iteration K...` when a round starts, after the budget check.
+/// - `Warn` `No new points to evaluate found in iteration K. Stopping.` for a round without a novel design.
+///   The text ends `Continuing.` when the strategy keeps empty rounds and continues after them
+///   ([`CandidateStrategy::retains_empty_rounds`] and [`CandidateStrategy::continues_after_empty_round`],
+///   as [`TopDownCandidateStrategy`] does).
+/// - `Info` `Done with iteration K: new evaluations N; proposal T s, evaluation T s, fitting T s` at the end of
+///   every round, also of an empty one, after the warning and after the trace sink.
+/// - `Info` `Completed N rounds; REASON` once at the end. `N` is `completed_rounds`, the productive rounds, and
+///   `REASON` is [`LearningStopReason::as_str`].
+///
+/// Each `T` is a wall-clock time in seconds ([`Instant`]) with three significant digits in the general format
+/// of [`format_general`], the `%.3g` of DesignOptPy. The proposal stage covers the strategy, the novelty filter,
+/// and the budget truncation, but not the training-row copies. The evaluation stage covers the evaluator call and
+/// its output check. The fitting stage covers the model creation and fit, or the append update. A skipped
+/// stage reports 0. The crate installs no logger, so the application selects the records with its backend.
+/// The records change no result, count, or random draw. DesignOptPy writes the same texts.
 pub fn train_active<M, F, E, S, R>(
     mut factory: F,
     mut evaluate: E,
@@ -638,8 +674,10 @@ where
             "initial_designs must contain at least one distinct design".into(),
         ));
     }
+    let evaluation_started = Instant::now();
     let y = evaluate(x.view())?;
     validate_evaluation(&y, x.nrows(), None)?;
+    let evaluation_seconds = evaluation_started.elapsed().as_secs_f64();
     ledger = append_ledger(ledger.view(), x.view())?;
     let count = x.nrows();
     let mut result = run_learning(
@@ -650,6 +688,7 @@ where
         y,
         ledger,
         count,
+        evaluation_seconds,
         strategy,
         options,
         rng,
@@ -662,6 +701,7 @@ where
 /// Sample one distinct initial uniform batch, then perform Bayesian uncertainty learning.
 /// A partial distinct initial batch is sufficient. A fixed domain evaluates its single distinct design once.
 /// The native local search differs from SciPy's optimizer. Its explicit options and evidence describe that choice.
+/// Progress records: the run writes the records of [`train_with_initial_sampling`] (target `designopt_surrogate::learning`).
 pub fn train_bayesian_uncertainty<M, F, E, R>(
     factory: F,
     evaluate: E,
@@ -680,6 +720,7 @@ where
 }
 
 /// Sample initial uniform observations, then combine boundary and exploration proposals.
+/// Progress records: the run writes the records of [`train_with_initial_sampling`] (target `designopt_surrogate::learning`).
 pub fn train_top_down<M, F, E, R>(
     factory: F,
     evaluate: E,
@@ -701,6 +742,8 @@ where
 /// Initialization respects the physical evaluation budget before any expensive evaluation.
 /// Inputs use finite bounded design rows and sample-major evaluator responses. Return the fitted model and independent work evidence.
 /// A partial distinct batch is sufficient. Top-down and Bayesian routes use the same single initialization draw.
+/// Progress records: the run writes `Info` `Performing initial sampling...` (target `designopt_surrogate::learning`)
+/// before it draws the initial batch, then the records of [`train_active`].
 pub fn train_with_initial_sampling<M, F, E, S, R>(
     factory: F,
     evaluate: E,
@@ -728,6 +771,7 @@ where
         .map_or(options.initial_evaluations, |maximum| {
             maximum.min(options.initial_evaluations)
         });
+    log::info!("Performing initial sampling...");
     let initial = sample_box(bounds, count, rng)?;
     train_active(
         factory,
@@ -741,6 +785,12 @@ where
 }
 
 /// Execute the shared evaluate-and-refit control flow after initialization.
+///
+/// Inputs: the initial observations `x` and `y`, their ledger, the rows that the initialization evaluated
+/// (`evaluated_rows`, 0 for resumed observations), and the wall-clock seconds of that evaluation
+/// (`initial_evaluation_seconds`, finite and nonnegative, 0 for resumed observations). The function writes the
+/// progress records of [`train_active`]; the initial record reports these two values.
+/// Output: the fitted model, the observations, the work counts, and the stop reason.
 #[allow(clippy::too_many_arguments)] // The shared loop owns explicit scientific state and callbacks.
 fn run_learning<M, F, E, S, R>(
     factory: &mut F,
@@ -750,6 +800,7 @@ fn run_learning<M, F, E, S, R>(
     mut y: Array2<f64>,
     mut ledger: Array2<f64>,
     mut evaluated_rows: usize,
+    initial_evaluation_seconds: f64,
     strategy: &mut S,
     options: &LearningRunOptions,
     rng: &mut R,
@@ -767,8 +818,15 @@ where
     let mut completed_rounds = 0;
     let mut stop_reason = LearningStopReason::IterationsCompleted;
     validate_evaluation(&y, x.nrows(), None)?;
+    let fitting_started = Instant::now();
     let mut fitted = factory();
     fitted.fit(x.view(), y.view())?;
+    log::info!(
+        "Initial model fitted: new evaluations {}; evaluation {} s, fitting {} s",
+        evaluated_rows,
+        format_general(initial_evaluation_seconds, 3),
+        format_general(fitting_started.elapsed().as_secs_f64(), 3)
+    );
     let mut model = Some(fitted);
     let mut model_fits = 1;
     let mut proposal_rounds = 0;
@@ -789,6 +847,8 @@ where
                 stop_reason = LearningStopReason::EvaluationBudget;
                 break;
             }
+            log::info!("Starting iteration {}...", iteration);
+            let proposal_started = Instant::now();
             // The budget always caps the round. `batch_size` caps it only for pool strategies.
             let allowance = if strategy.evaluates_all_proposals() {
                 usize::MAX
@@ -819,6 +879,7 @@ where
             let mut selection = selection;
             selection.designs = selected;
             selection.acquisition = selection.acquisition.map(|a| a.select(Axis(0), &novel));
+            let proposal_seconds = proposal_started.elapsed().as_secs_f64();
             let samples_before = (selection.designs.nrows() > 0
                 && options.retain_training_snapshots)
                 .then(|| current.training_data().map(|d| d.samples.clone()))
@@ -827,28 +888,53 @@ where
                 && options.retain_training_snapshots)
                 .then(|| current.training_data().map(|d| d.measures.clone()))
                 .flatten();
+            let mut evaluation_seconds = 0.0;
             let observed = if selection.designs.nrows() == 0 {
                 Array2::zeros((0, y.ncols()))
             } else {
+                let evaluation_started = Instant::now();
                 let observed = evaluate(selection.designs.view())?;
                 validate_evaluation(&observed, selection.designs.nrows(), Some(y.ncols()))?;
+                evaluation_seconds = evaluation_started.elapsed().as_secs_f64();
                 evaluated_rows += selection.designs.nrows();
                 ledger = append_ledger(ledger.view(), selection.designs.view())?;
                 x = append_rows(x.view(), selection.designs.view())?;
                 y = append_rows(y.view(), observed.view())?;
                 observed
             };
-            let productive = observed.nrows() > 0;
+            let new_evaluations = observed.nrows();
+            let productive = new_evaluations > 0;
+            if !productive {
+                // The loop goes on only when the strategy keeps the empty record and continues after it.
+                let continues =
+                    strategy.retains_empty_rounds() && strategy.continues_after_empty_round();
+                log::warn!(
+                    "No new points to evaluate found in iteration {}. {}.",
+                    iteration,
+                    if continues { "Continuing" } else { "Stopping" }
+                );
+            }
             if !productive && !strategy.retains_empty_rounds() {
+                log::info!(
+                    "Done with iteration {}: new evaluations {}; proposal {} s, evaluation {} s, fitting {} s",
+                    iteration,
+                    0,
+                    format_general(proposal_seconds, 3),
+                    format_general(0.0, 3),
+                    format_general(0.0, 3)
+                );
                 stop_reason = LearningStopReason::NoNovelDesigns;
                 break;
             }
+            let mut fitting_seconds = 0.0;
             if productive {
+                let fitting_started = Instant::now();
                 if strategy.uses_append_updates() {
                     model
                         .as_mut()
                         .ok_or_else(crate::protocol::unfitted)?
                         .update(selection.designs.view(), observed.view())?;
+                    fitting_seconds = fitting_started.elapsed().as_secs_f64();
                     let retained = model
                         .as_ref()
                         .and_then(SurrogateModel::training_data)
@@ -864,6 +950,7 @@ where
                         fitted.carry_selection_from(previous);
                     }
                     fitted.fit(x.view(), y.view())?;
+                    fitting_seconds = fitting_started.elapsed().as_secs_f64();
                     model = Some(fitted);
                 }
                 model_fits += 1;
@@ -885,12 +972,25 @@ where
             if let Some(history) = &mut history {
                 history.push(record);
             }
+            log::info!(
+                "Done with iteration {}: new evaluations {}; proposal {} s, evaluation {} s, fitting {} s",
+                iteration,
+                new_evaluations,
+                format_general(proposal_seconds, 3),
+                format_general(evaluation_seconds, 3),
+                format_general(fitting_seconds, 3)
+            );
             if !productive && !strategy.continues_after_empty_round() {
                 stop_reason = LearningStopReason::NoNovelDesigns;
                 break;
             }
         }
     }
+    log::info!(
+        "Completed {} rounds; {}",
+        completed_rounds,
+        stop_reason.as_str()
+    );
     Ok(ActiveLearningResult {
         model,
         design_samples: x,

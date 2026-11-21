@@ -8,6 +8,22 @@
   (new dependency `log` 0.4, target `designopt_surrogate::validation`): `Training cross-validation fold K/N` before
   each fold fit and `Training the final model on all R rows` before the final fit. The texts equal the DesignOptPy records.
   The crate installs no logger, and `CrossValidationOptions` gains no field. Results, counts, and errors do not change.
+- The three native learning loops write progress records through the `log` facade, with the targets
+  `designopt_surrogate::learning` (`train_active` and the functions that call it, and `train_from_observations`),
+  `designopt_surrogate::learning_controls` (`train_learning_workflow`, `train_mapping_workflow`, `train_classifier_workflow`),
+  and `designopt_surrogate::classifier_learning` (`train_classifier_active`, `train_svm_active`). The texts equal the DesignOptPy
+  learner records: `Info` `Performing initial sampling...` (sampled initialization only),
+  `Info` `Initial model fitted: new evaluations N; evaluation T s, fitting T s`, `Info` `Starting iteration K...`,
+  `Warn` `No candidate request scheduled. Skipping iteration K.` (workflow loop),
+  `Info` `No new unique samples to evaluate in iteration K. Trying a candidate pool of N rows...` (classifier retry),
+  `Warn` `No new points to evaluate found in iteration K. Stopping.` (or `Continuing.`),
+  `Info` `Done with iteration K: new evaluations N; proposal T s, evaluation T s, fitting T s`, and
+  `Info` `Completed N rounds; REASON`. The stage times are wall-clock seconds in `format_general(seconds, 3)`.
+  Add `LearningStopReason::as_str` with the names `iterations-completed`, `evaluation-budget`, and `no-novel-designs`.
+  The records change no result, count, or random draw, and no options or result field changes.
+  The run logger of the `designopt-examples` lessons has the default threshold `Warn`, so it shows the two `Warn` records
+  in the console and in `Console Output.txt`. The only lesson that trains a learner, `learning_response_boundary`,
+  writes the empty-round warning only when a candidate pool holds no novel design.
 
 ### Active learning and hyperparameter search (P14)
 

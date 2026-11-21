@@ -471,6 +471,8 @@ Captured state must remain independent of later updates.
 Immutable `strategy_diagnostics` records retain each round's strategy evidence.
 The removed acquisition-state updater/settings interfaces have no aliases.
 Trace sinks can stream records without retained history.
+The learning loops also write progress records with stage times through the `log` facade.
+See the section "Progress records" of [LEARNING_WORKFLOWS.md](LEARNING_WORKFLOWS.md) for the texts, levels, and targets.
 Snapshot failure prevents that round's physical work; earlier physical work cannot be undone.
 
 `ScheduledTopDownStrategy` owns its selector settings and defaults exploration to 0.5.
