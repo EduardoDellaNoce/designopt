@@ -226,3 +226,32 @@ fn common_marker_criterion_computes_worst_and_keeps_evidence_current() {
     session.domain.replace_config(common).unwrap();
     assert!(session.projections_current());
 }
+
+/// The configuration that the window displays (`with_display_from` of the producing configuration and the live one)
+/// takes the live marker criterion when both compute with the same rule: a switch from `Some(Worst)` to `None`
+/// shows the common bad class, and a switch from `None` to `Some(Worst)` shows the requirement classes again, both
+/// without a new computation. `Some(Random)` computes other markers, so the producing criterion stays.
+/// Fixture: the demo configuration, with only the marker criterion changed.
+/// Regression: after a switch between `Some(Worst)` and `None`, the plots and the legend of the window keep the
+/// classes of the producing criterion.
+#[test]
+fn displayed_marker_criterion_follows_a_switch_between_worst_and_none() {
+    use designopt_xray::MarkerCriterion::{Random, Worst};
+    let config = demo::configuration().unwrap();
+    for (producing, live, displayed) in [
+        (Some(Worst), None, None),
+        (None, Some(Worst), Some(Worst)),
+        (Some(Worst), Some(Random), Some(Worst)),
+        (None, Some(Random), None),
+    ] {
+        let mut produced = config.clone();
+        produced.marker_criterion = producing;
+        let mut current = config.clone();
+        current.marker_criterion = live;
+        assert_eq!(
+            produced.with_display_from(&current).marker_criterion,
+            displayed,
+            "producing {producing:?}, live {live:?}"
+        );
+    }
+}

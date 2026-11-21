@@ -877,11 +877,18 @@ impl XRayConfig {
 
     /// Apply current display fields by stable record name while preserving all producing numerical inputs.
     /// Unmatched historical records retain their producing labels. This never changes bounds, activation, limits, or sample data.
+    /// The current `marker_criterion` replaces the producing one when both compute with the same rule, that is,
+    /// a switch between `None` and `Some(Worst)`: the window then shows the new bad classes without a new
+    /// computation. Another criterion keeps the producing one, because it changes the computed markers.
     pub fn with_display_from(&self, current: &Self) -> Self {
         let mut displayed = self.clone();
         displayed.monitor = current.monitor;
         displayed.maximum_number_of_plots_per_row = current.maximum_number_of_plots_per_row;
         displayed.display = current.display.clone();
+        if self.marker_criterion.unwrap_or_default() == current.marker_criterion.unwrap_or_default()
+        {
+            displayed.marker_criterion = current.marker_criterion;
+        }
         for variable in &mut displayed.variables {
             if let Some(source) = current
                 .variables

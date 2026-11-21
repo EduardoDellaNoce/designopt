@@ -245,9 +245,10 @@ Ties select the first declared quantity.
 `marker_criterion` `None` computes exactly as `Some(Worst)`, and the window then merges every violated-requirement class
 into one class "Bad design" with the shared bad color (`designopt_plotting::style::BAD_COLOR`) and the diamond marker;
 the marker-rule sentence of the legend and the class tables is left out. A switch between `None` and `Some(Worst)` keeps
-evidence current. The SVG export draws that layer in the same bad color; as every `BAD_COLOR` layer of the SVG
-figures, it shows crosses, while the window draws diamonds. The workbook cannot hold `None`: `configuration_workbook`
-leaves the `marker_colors_criterion` row out, so the workbook reads back as `worst`.
+evidence current, and the window shows the new classes without a new computation. The SVG export draws that layer in
+the same bad color; as every `BAD_COLOR` layer of the SVG figures, it shows crosses, while the window draws diamonds.
+The workbook cannot hold `None`: `configuration_workbook` leaves the `marker_colors_criterion` row out, so the workbook
+reads back as `worst`.
 GUI and SVG categories use green for valid designs, gray for physical infeasibility, and amber for model rejection.
 In the GUI, valid designs are dots, physically infeasible rows are rings, and rejected rows are crosses.
 Each violated requirement has its own open marker: cross, plus, triangle, square, or diamond, in this order, and then again. The shape repeats the information of the color, so the plots stay readable without color.
