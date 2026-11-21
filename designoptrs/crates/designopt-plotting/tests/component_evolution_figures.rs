@@ -268,3 +268,23 @@ fn three_coordinate_input_needs_the_scene_function() {
     assert!(scene.triangles.iter().any(|t| t.opacity == 0.32));
     assert_eq!(scene.points.len(), 4);
 }
+
+/// The region-evolution view draws linear axes only, so a symmetric logarithmic scale in
+/// `PlotOptions` is an input error, as in every plot that does not honor the scales. Fixture:
+/// [`panel`] with two coordinates and `x_scale = AxisScale::SymmetricLog`.
+///
+/// Regression: the figure ignores a requested scale silently.
+#[test]
+fn evolution_view_rejects_a_scale_that_is_not_linear() {
+    let options = PlotOptions {
+        x_scale: designopt_plotting::AxisScale::SymmetricLog {
+            linear_threshold: 0.1,
+        },
+        ..PlotOptions::default()
+    };
+    let error = component_evolution_svg(&panel(2), &legend(), &options).unwrap_err();
+    assert!(
+        matches!(&error, DesignOptError::InvalidInput(message) if message.contains("linear axes only")),
+        "{error}"
+    );
+}

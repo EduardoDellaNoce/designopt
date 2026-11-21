@@ -200,6 +200,10 @@
   threshold that is not finite and positive, logarithmic limits at or below zero, and `equal_aspect: Some(true)`
   with a scale that is not linear. Result signal: `skipped` and the count note also count values that a
   logarithmic axis cannot show; with the default linear axes, no count changes.
+- The figures of the other sections of this release that take `PlotOptions` draw linear axes only and follow the
+  same rule. `projection_svg` and `component_evolution_svg` check `x_scale` and `y_scale` before they draw.
+  `population_stage_svg`, `bayesian_frame_svg`, and the optimization progress views pass both scales to their panel
+  canvases, which reject a scale that is not linear. Result signal: none.
 - Add `HistoryLine::Stem` and `HistoryLine::as_str` and `from_name` (`line`, `stairs`, `stem`). A stem history
   draws one stem from zero per record over a baseline at zero; a logarithmic vertical axis is an input error.
 - Add `HistoryRenderer`, the six DesignOptPy history renderers, and `AxisScale::log_if_wide`, the DesignOptPy

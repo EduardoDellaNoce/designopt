@@ -517,6 +517,23 @@ pub(crate) fn scaled_count_note(
 /// Smallest figure height in pixels after a figure shrinks to fit its content.
 const MIN_FIGURE_HEIGHT: f64 = 200.0;
 
+/// Return the input error "this plot draws linear axes only: set x_scale and y_scale to linear"
+/// unless `options.x_scale` and `options.y_scale` are both [`AxisScale::Linear`].
+///
+/// A plot that draws linear axes only calls it before it draws, so no scale of [`PlotOptions`] is
+/// silently ignored. [`Canvas::new`] calls it without `Decor::axis_scales`; views that draw
+/// through their own frame call it themselves. Input: the plot options. Output: `Ok(())` for
+/// linear scales.
+pub(crate) fn require_linear_scales(options: &PlotOptions) -> Result<()> {
+    if options.x_scale == AxisScale::Linear && options.y_scale == AxisScale::Linear {
+        Ok(())
+    } else {
+        Err(invalid(
+            "this plot draws linear axes only: set x_scale and y_scale to linear",
+        ))
+    }
+}
+
 impl Canvas {
     /// Lay out and draw the frame, then open the clipped data group.
     /// Return an input error when the title, legend, color key, and axes leave a data area
@@ -534,12 +551,9 @@ impl Canvas {
     pub(crate) fn new(options: &PlotOptions, x: Axis, y: Axis, decor: &Decor) -> Result<Self> {
         let (x_scale, y_scale) = if decor.axis_scales {
             (options.x_scale, options.y_scale)
-        } else if options.x_scale == AxisScale::Linear && options.y_scale == AxisScale::Linear {
-            (AxisScale::Linear, AxisScale::Linear)
         } else {
-            return Err(invalid(
-                "this plot draws linear axes only: set x_scale and y_scale to linear",
-            ));
+            require_linear_scales(options)?;
+            (AxisScale::Linear, AxisScale::Linear)
         };
         let figure_width = options.width as f64;
         let mut figure_height = options.height as f64;

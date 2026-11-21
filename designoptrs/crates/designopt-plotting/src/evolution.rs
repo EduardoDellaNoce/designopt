@@ -460,13 +460,16 @@ fn class_color(panel: &EvolutionPanel, class: EvolutionSampleClass) -> [u8; 3] {
 /// coordinates`), the panel validation (coordinate count 1 to 3 equal to every slice dimension,
 /// label, limit, and sample column count; finite ordered limits; one class and color per sample;
 /// finite positive point size; style opacity in `[0, 1]` and positive edge widths; label checks),
-/// more sample rows than `max_points`, and the `PlotOptions::validate` errors.
+/// more sample rows than `max_points`, the `PlotOptions::validate` errors, and an
+/// `options.x_scale` or `options.y_scale` that is not linear ("this plot draws linear axes only:
+/// set x_scale and y_scale to linear").
 pub fn component_evolution_svg(
     panel: &EvolutionPanel,
     legend: &EvolutionLegend,
     options: &PlotOptions,
 ) -> Result<SvgPlot> {
     options.validate()?;
+    crate::frame::require_linear_scales(options)?;
     let k = validate_panel(panel)?;
     if k == 3 {
         return Err(invalid(

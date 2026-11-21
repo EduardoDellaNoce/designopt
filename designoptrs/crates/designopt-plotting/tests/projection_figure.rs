@@ -146,6 +146,37 @@ fn empty_requirement_colors_are_an_input_error() {
     );
 }
 
+/// The projection draws linear axes only, so a logarithmic scale in `PlotOptions` is an input
+/// error, as in every plot that does not honor the scales. Fixture: [`fixture`] with
+/// `y_scale = AxisScale::Log`.
+///
+/// Regression: the figure ignores a requested scale silently.
+#[test]
+fn projection_rejects_a_scale_that_is_not_linear() {
+    let fixture = fixture();
+    let data = ProjectionData {
+        points: fixture.points.view(),
+        is_good: &fixture.good,
+        is_physically_feasible: &fixture.feasible,
+        model_rejected: &fixture.rejected,
+        violated_requirement: &fixture.violated,
+        design_lower: [0.0, 0.0],
+        design_upper: [1.0, 1.0],
+        box_lower: [0.2, 0.25],
+        box_upper: [0.7, 0.75],
+        physical_feasibility_required: true,
+    };
+    let options = PlotOptions {
+        y_scale: designopt_plotting::AxisScale::Log,
+        ..PlotOptions::default()
+    };
+    let error = projection_svg(&data, &ProjectionStyle::default(), &options).unwrap_err();
+    assert!(
+        matches!(&error, DesignOptError::InvalidInput(message) if message.contains("linear axes only")),
+        "{error}"
+    );
+}
+
 /// The layers, their rows, and their labels equal those of DesignOptPy `plot_projection`
 /// (`G022-projection-layers.json`); colors agree within 1 per channel. Fixture: [`fixture`].
 ///

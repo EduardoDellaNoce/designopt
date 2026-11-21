@@ -174,14 +174,16 @@ fn radius_of(area: f64) -> f64 {
 /// without two columns, nonfinite or reversed design or box bounds, more rows than `max_points`,
 /// `requirement_colors must contain at least one color`, a label that fails the label check, a
 /// marker size that is not finite and positive, a line width that is not finite and positive, and
-/// dash entries that are not finite and nonnegative with a positive sum; and the
-/// `PlotOptions::validate` errors.
+/// dash entries that are not finite and nonnegative with a positive sum; the
+/// `PlotOptions::validate` errors; and an `options.x_scale` or `options.y_scale` that is not
+/// linear ("this plot draws linear axes only: set x_scale and y_scale to linear").
 pub fn projection_svg(
     data: &ProjectionData<'_>,
     style: &ProjectionStyle,
     options: &PlotOptions,
 ) -> Result<SvgPlot> {
     options.validate()?;
+    crate::frame::require_linear_scales(options)?;
     let n = data.points.nrows();
     if data.points.ncols() != 2
         || data.is_good.len() != n
