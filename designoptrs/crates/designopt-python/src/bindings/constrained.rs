@@ -1082,6 +1082,10 @@ fn find_feasible_start<'py>(
                 "strict_margin" => {
                     settings.strict_margin = super::scalars::checked_extract(&value)?
                 }
+                // Positive finite weight of the squared equality excess in the recovery objective; default 1.
+                "equality_residual_weight" => {
+                    settings.equality_residual_weight = super::scalars::checked_extract(&value)?
+                }
                 "retain_history" => {
                     settings.retain_history = super::scalars::checked_extract(&value)?
                 }

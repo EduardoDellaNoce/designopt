@@ -23,6 +23,10 @@ pub(super) fn population_options(
             "population_size" => options.population_size = super::scalars::checked_extract(&value)?,
             "max_iterations" => options.max_iterations = super::scalars::checked_extract(&value)?,
             "max_evaluations" => options.max_evaluations = super::scalars::checked_extract(&value)?,
+            // Stop once a feasible ranked scalar is finite and at or below this target; None (default) disables it.
+            "objective_threshold" => {
+                options.objective_threshold = super::scalars::checked_extract(&value)?
+            }
             "evaluation_budget" => options.evaluation_ledger = evaluation_ledger(&value)?,
             "convergence_options" => {
                 options.convergence_tolerance =

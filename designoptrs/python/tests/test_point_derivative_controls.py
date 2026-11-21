@@ -7,7 +7,10 @@ import unittest
 import numpy as np
 from numpy.typing import NDArray
 
-from designoptrs import DesignBox, LinearProgram, nelder_mead, optimize_gradient, optimize_least_squares, solve_linear_program
+from designoptrs import (
+    ConstraintResiduals, DesignBox, LinearProgram, brute_force_sampling, find_feasible_start, nelder_mead,
+    optimize_gradient, optimize_least_squares, optimize_population, solve_linear_program,
+)
 from designoptrs.contracts import LocalOptions
 
 FloatArray = NDArray[np.float64]
@@ -65,6 +68,26 @@ class PointDerivativeControls(unittest.TestCase):
         self.assertEqual(solved["status"], "optimal")
         self.assertTrue(any(record["tableau"] is not None for record in solved["history"]))
         self.assertEqual(solved["infeasibility_candidates"], [])
+
+    def test_threshold_lazy_sampling_and_recovery_weight_reach_the_native_options(self) -> None:
+        """A reachable objective threshold stops differential evolution early, and the other two keys are accepted.
+
+        Regression: `objective_threshold`, `lazy_sampling`, or `equality_residual_weight` is rejected as unknown,
+        or the threshold does not stop the population run.
+        """
+        bounds = DesignBox([-3.0, -3.0], [3.0, 3.0])
+        full = optimize_population("differential-evolution", bowl, bounds, seed=3,
+                                   options={"population": {"max_iterations": 30}})
+        stopped = optimize_population("differential-evolution", bowl, bounds, seed=3,
+                                      options={"population": {"max_iterations": 30, "objective_threshold": 1.0}})
+        self.assertLess(stopped["n_iterations"], full["n_iterations"])
+        self.assertLessEqual(stopped["objective_value"], 1.0)
+        lazy = brute_force_sampling(bowl, bounds, seed=3, options={"max_evaluations": 20, "lazy_sampling": True})
+        eager = brute_force_sampling(bowl, bounds, seed=3, options={"max_evaluations": 20})
+        np.testing.assert_array_equal(lazy["point"], eager["point"])
+        start = find_feasible_start(lambda x: ConstraintResiduals([x[0] - 1.0], [x[1]]), [2.0, 1.0], bounds,
+                                    options={"equality_residual_weight": 2.0})
+        self.assertTrue(start["feasible"])
 
 
 if __name__ == "__main__":

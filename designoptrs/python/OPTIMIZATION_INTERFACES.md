@@ -471,6 +471,7 @@ class FeasibleStartOptions(TypedDict, total=False):
     max_evaluations: int | None
     strict_margin: float
     retain_history: bool
+    equality_residual_weight: float
 
 class CustomInnerResult(TypedDict):
     method: Literal['custom']
@@ -610,6 +611,7 @@ class BruteForceOptions(TypedDict, total=False):
     retain_populations: bool
     history: PopulationHistoryOptions
     evaluation_budget: EvaluationBudget | None
+    lazy_sampling: bool
 
 class ParetoSearchOptions(TypedDict, total=False):
     population_size: int
@@ -1497,6 +1499,15 @@ the fixed multipliers, and the progress measure), and the SQP `curvature_matrix`
 list the tested `infeasibility_candidates`. `ActiveSetOptions` take `lagrange_tolerance`. Coefficient probes take
 `max_evaluations`, a cap on the callback rows that is checked before the first probe, and the recovery evidence reports
 the probe `bounds`.
+
+The shared `population` options of differential evolution, particle swarm, and the genetic algorithm take
+`objective_threshold` (default `None`): the run stops when a feasible member has a finite ranked scalar at or below
+the target. The stop is a threshold test, not a
+convergence certificate; the final check still qualifies the design. `BruteForceOptions(lazy_sampling=True)` draws each
+sampling batch only when it is evaluated; the default uniform sampler then gives the rows of one eager draw, and a
+threshold or callback stop leaves later rows ungenerated, so the generator stops earlier. `FeasibleStartOptions`
+take `equality_residual_weight` (default `1.0`, positive and finite), the weight of the squared equality excess in the
+recovery objective; it changes only that preparation objective, not the feasibility test.
 
 ## Constrained derivative contexts and policy hooks
 

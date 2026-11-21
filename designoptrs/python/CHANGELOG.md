@@ -75,7 +75,8 @@
   `evaluation_batch_size`, and `retain_derivative_records`, `objective_relative_tolerance`,
   `equality_penalty_function`, `retain_derivatives` and `retain_inner_results` (constrained),
   `retain_tableau` and `history_limit` (simplex), `lagrange_tolerance` (active set), `retain_evaluations`
-  (Nelder-Mead), probe `max_evaluations`, truss `nonfinite_material_policy` and `local_buckling`,
+  (Nelder-Mead), probe `max_evaluations`, `objective_threshold` (differential evolution, particle swarm, genetic
+  algorithm), brute-force `lazy_sampling`, feasible-start `equality_residual_weight`, truss `nonfinite_material_policy` and `local_buckling`,
   `SurrogateMapping` `performance_measure_index` and `feasibility_measure_index`, and functional-mapping
   `free_interpolation_nodes`. Defaults keep the former behavior.
 - New functions: `enumerate_assignment_schemes`, `sample_all_feasible`, `tube_section_properties`,

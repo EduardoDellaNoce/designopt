@@ -859,6 +859,7 @@ class PopulationOptions(TypedDict, total=False):
     history: PopulationHistoryOptions
     evaluation_budget: EvaluationBudget | None
     convergence_options: PopulationConvergenceOptions
+    objective_threshold: float | None
 
 class DifferentialEvolutionOptions(TypedDict, total=False):
     """Select whole-vector or coordinate crossover after feasible native differential mutation."""
@@ -1709,6 +1710,7 @@ class FeasibleStartOptions(TypedDict, total=False):
     max_evaluations: int | None
     strict_margin: float
     retain_history: bool
+    equality_residual_weight: float
 
 class CustomInnerResult(TypedDict):
     """Describe checked native fields for CustomInnerResult."""
@@ -1763,6 +1765,7 @@ class BruteForceOptions(TypedDict, total=False):
     retain_populations: bool
     history: PopulationHistoryOptions
     evaluation_budget: EvaluationBudget | None
+    lazy_sampling: bool
 
 class HypervolumeTarget(TypedDict):
     """Stop Pareto search when its archive hypervolume up to reference_point reaches target.

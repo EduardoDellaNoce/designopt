@@ -107,6 +107,8 @@ pub(super) fn brute_options(
                     options.max_evaluations = super::scalars::checked_extract(&value)?
                 }
                 "batch_size" => options.batch_size = super::scalars::checked_extract(&value)?,
+                // Draw each sampling batch only when it is evaluated (default False draws all rows first).
+                "lazy_sampling" => options.lazy_sampling = super::scalars::checked_extract(&value)?,
                 "objective_threshold" => {
                     options.objective_threshold = super::scalars::checked_extract(&value)?
                 }

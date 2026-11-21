@@ -43,7 +43,8 @@
   `retain_derivative_records` (with the derivative records of the iteration records);
   `objective_relative_tolerance`; `equality_penalty_function`; constrained `retain_derivatives` and
   `retain_inner_results`; simplex `retain_tableau` and `history_limit`; active-set
-  `lagrange_tolerance`; Nelder-Mead `retain_evaluations`; probe `max_evaluations`. Results add
+  `lagrange_tolerance`; Nelder-Mead `retain_evaluations`; probe `max_evaluations`; population
+  `objective_threshold`; brute-force `lazy_sampling`; feasible-start `equality_residual_weight`. Results add
   `constraint_violation`, `final_damping`, `stationarity_evidence`, `infeasibility_candidates`,
   the line-search trial and merit records, the Nelder-Mead initial simplex, the constrained
   `linearization` and `augmented_lagrangian` records, the SQP `curvature_matrix`, and the probe
