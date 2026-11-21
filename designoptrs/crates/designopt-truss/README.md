@@ -3,6 +3,7 @@
 `designopt-truss` solves pin-jointed trusses in any positive spatial dimension.
 It returns nodal displacements, support reactions, and tension-positive axial force, strain, and stress.
 It also evaluates tube properties and movable-node designs with one design per array row.
+Its topology catalogues provide named truss geometries for teaching studies.
 
 All numerical arrays use `ndarray` 0.17 and `f64`.
 Use consistent engineering units throughout a model.
@@ -124,12 +125,13 @@ Geometry reuse never freezes these per-design inputs.
 
 `TrussApplicationDefinition` holds geometry, loads, supports, and connectivity.
 It validates these inputs at construction, including workflows with no design rows.
-NaN coordinates identify movable coordinates. Tube evaluators require finite fixed coordinates.
+NaN coordinates identify movable coordinates. The first two tube evaluators require finite fixed coordinates.
 
 | Function | Design row | Performance columns |
 | --- | --- | --- |
 | `evaluate_truss_bar_properties` | Consecutive radius, thickness, modulus, density, yield strength per element | Load-direction displacement, mass, stress/yield ratios, buckling ratios |
 | `evaluate_truss_bar_properties_fixed_material` | Consecutive radius, thickness, modulus per element | Same columns, with supplied density and yield strength |
+| `evaluate_truss_bar_properties_movable_nodes` | Consecutive radius, thickness, modulus per element, then one value per NaN coordinate | Same columns, then one local buckling ratio per element when a Poisson ratio is given |
 | `evaluate_movable_node_truss` | One replacement per NaN coordinate, in node-row order | Load-direction displacement, optional mass, absolute stress, optional buckling ratios |
 
 The fixed-material evaluator accepts `SampleElementValues` as scalars, element vectors, or sample-by-element matrices.
@@ -153,8 +155,15 @@ Tube formulas use outer radius `r`, wall thickness `t`, and length `L`:
 - Mass: `sum(density*A*L)`.
 - Pinned Euler buckling load: `P = pi*pi*E*I/(L*L)`.
 - Buckling ratio: `max(-axial_force, 0)/P`. Tension has zero buckling demand.
+- Local (thin-shell) critical stress, with Poisson ratio `nu`: `sigma_local = E/sqrt(3*(1-nu*nu))*(t/r)`.
+- Local buckling ratio: `max(-stress, 0)/sigma_local`, with the tension-positive stress `axial_force/A`.
 
 Euler buckling assumes a straight elastic bar with pinned ends. It does not describe post-buckling behavior.
+Local buckling describes short wrinkles of a thin tube wall under compression, before the whole bar bends.
+The formula is the classical critical stress of a perfect thin cylinder from linear shell theory.
+It uses the outer radius `r` instead of the mid-surface radius `r - t/2`, so the ratio is slightly conservative.
+It includes no knock-down factor for imperfections, so for real tubes it is optimistic. Real tubes often buckle at 0.2 to 0.6 times this stress.
+For a thick wall or a solid bar the formula is an extrapolation, and the Euler ratio governs.
 A wall with `t > r` rejects its design row. A wall with `t == r` is a valid solid bar.
 Finite nonpositive radius, thickness, modulus, density, or yield strength rejects its design row.
 The row receives positive-infinite geometry deficits, performance, and structural-rejection evidence.
@@ -164,7 +173,38 @@ The material callback receives modulus and density for every row, including nonp
 `MaterialFeasibilityEstimator::estimate_batch` receives all rows in one sample-by-element call.
 Its default calls `estimate` once per row. A vectorized model can override it and evaluate the batch at once.
 A material-only deficit does not suppress otherwise valid physical response predictions.
-It returns one finite physical deficit per element. Nonpositive deficits satisfy the material conditions.
+It returns one physical deficit per element. Nonpositive deficits satisfy the material conditions.
+`TrussEvaluationOptions::nonfinite_material_policy` (default `NonfiniteMaterialPolicy::Raise`) decides how a nonfinite deficit counts.
+`Raise` returns an input error. `Reject` turns NaN and positive infinity into a positive-infinite deficit, so only that design is physically infeasible.
+Negative infinity stays a satisfied condition without margin. The other designs of the batch continue either way.
+A NaN deficit usually means a broken model, so the default raises to find it.
+Use `Reject` when the model marks an undefined material with NaN or positive infinity, for example a lookup outside its table.
+The default `estimate_batch` checks only the row length. The evaluator applies the policy to the whole batch result.
+The policy never applies to design rows or fixed material values. A nonfinite value there is always an input error.
+
+### Tube bars with movable nodes
+
+`evaluate_truss_bar_properties_movable_nodes` takes the tube properties of every bar and the movable node coordinates in one row.
+For two bars and one movable planar node, a row is `[r0, t0, E0, r1, t1, E1, x, y]`.
+With no NaN coordinate, a row holds only the bar triples and all rows share one prepared geometry.
+`TubeMaterial` holds the density, the yield strength, and an optional Poisson ratio. `TubeMaterial::new(density, yield_strength)` omits the Poisson ratio.
+Each property is a `MaterialProperty`: fixed `SampleElementValues`, or `OfModulus` with a `ModulusFunction` of Young's modulus.
+A closure `|modulus: ArrayView2<'_, f64>| -> TrussAnalysisResult<Array2<f64>>` is a `ModulusFunction`.
+It receives the sample-by-element modulus matrix once per nonempty batch, in the order density, yield strength, Poisson ratio.
+It must be elementwise: each row must get the values that it would get alone.
+
+- Fixed density and yield strength must be positive and finite. A fixed Poisson ratio must be finite with magnitude below one.
+  Fixed values are model parameters, so an invalid one is an input error, also for an empty batch.
+- A density or yield-strength function value that is not positive and finite rejects its element, like a nonpositive design value.
+  Under `NonfiniteMaterialPolicy::Raise`, a nonfinite function value is an input error, unless the design values of its row already reject the row.
+  Under `Reject`, the row is rejected and the batch continues. A design space with a modulus bound outside a material table therefore cannot abort its batch.
+- A Poisson ratio from a function is checked only in the evaluated rows, before any solve. A value outside (-1, 1) is an input error under both policies.
+- With movable coordinates, a collapsed node, a mechanism, or a failed equilibrium check rejects only its own row.
+- With a Poisson ratio, the performance ends with `local_buckling_ratio[i]` columns. `truss_performance_names_with_local_buckling` returns these names.
+- With `keep_diagnostics`, a row that only a material-function value rejects has the reason "a material function value is not positive and finite".
+- An empty batch calls no material function and no estimator. Its arrays keep the widths of the layout.
+
+Without movable coordinates, with fixed density and yield strength, and without a Poisson ratio, the result equals `evaluate_truss_bar_properties_fixed_material`.
 
 `TrussMappingResult` contains `performance`, `physical_feasibility`, and aligned `performance_names`.
 The first measure is total work divided by total load magnitude. Zero load gives zero displacement in load direction.
@@ -176,6 +216,87 @@ Accepted structural entries are negative infinity. Rejected structural entries a
 Rejected performance rows contain positive infinity in every column.
 The physical rejection signal remains decisive when performance limits have any direction.
 Use `into_mapping_response()` to supply the shared core mapping adapters.
+
+## Tube section properties
+
+`tube_section_properties(radius, thickness)` returns the section values that the tube evaluators use.
+The inputs are arrays of equal shape and any dimension. The function does not broadcast.
+Each entry pair is one tube with outer radius `r` and wall thickness `t`.
+
+```rust
+use designopt_truss::tube_section_properties;
+use ndarray::array;
+
+let radius = array![0.03, 0.03, 0.03];
+let thickness = array![0.003, 0.03, 0.04];
+let sections = tube_section_properties(radius.view(), thickness.view())?;
+assert!((sections.area[0] - 5.372123437638545e-4).abs() < 1e-18);
+assert_eq!(sections.geometry_deficit[1], 0.0); // A solid bar is a valid section.
+assert!(sections.area[2].is_nan()); // A wall thicker than the radius has no section.
+assert!(sections.geometry_deficit[2] > 0.0);
+# Ok::<(), designopt_truss::TrussError>(())
+```
+
+- `geometry_deficit` is `t-r`. A value at or below zero is a valid section.
+  A radius or thickness that is NaN, infinite, zero, or negative is an invalid primitive dimension. Its deficit is positive infinity.
+- `area` is `pi*t*(2*r-t)`, the outer circle minus the inner circle in factored form.
+  The factored form avoids the cancellation of two nearly equal squared radii for a thin wall.
+- `moment_of_inertia` is the second moment of area about a diameter, `area*(r*r+(r-t)*(r-t))/4`.
+- Invalid sections get NaN (unavailable) area and second moment of area.
+
+A valid section whose area or second moment of area is not positive and finite returns `TrussError::Numerical`.
+For example, `r = 1e155` and `t = 1e-155` give the finite area `2*pi` and an overflowing second moment of area.
+An infinite second moment of area would give a compressed bar zero buckling demand, so it is never returned.
+
+## Topology catalogues
+
+A truss topology is the layout of a truss: node positions, connectivity, supports, and loads.
+A movable coordinate is a node coordinate that a design chooses. The base positions hold NaN there.
+"Planar" topologies have two coordinates per node and "spatial" topologies three.
+The number before `-bar` counts the bars. The number before `-coordinate` counts the movable coordinates.
+Three infallible functions return new records of fixed teaching data:
+
+| Function | Names | Record |
+| --- | --- | --- |
+| `truss_topology` | `TrussTopologyName::ALL`: `2-bar-planar`, `4-bar-planar`, `2-coordinate-planar`, `6-bar-planar`, `18-bar-planar`, `38-bar-planar`, `12-bar-spatial`, `21-bar-spatial`, `39-bar-spatial`, `crane-jib` | `TrussTopology`: base definition, `initial_design`, `design_space`, `figure_size_multiplier`, `camera_position` |
+| `bar_property_truss_study` | `BarPropertyTrussStudyName::ALL`: the eight library entries without `2-coordinate-planar` and `crane-jib` | `BarPropertyTrussStudy`: fixed-node definition, `maximum_iterations_per_phase`, `growth_rate`, `trimming_passes` |
+| `movable_node_truss_study` | `MovableNodeTrussStudyName::ALL`: `2-coordinate-planar`, `4-coordinate-planar`, `16-coordinate-planar`, `36-coordinate-planar`, `9-coordinate-spatial`, `18-coordinate-spatial`, `36-coordinate-spatial` | `MovableNodeTrussStudy`: definition, bar properties, `TrussUnits`, start, two design spaces, and study settings |
+
+Each name enum has `name()` and `from_name()` with one stable spelling and no aliases.
+An unknown name is an input error whose message lists the valid names.
+The library and the bar-property studies use metres and newtons with a 60 kN load. The crane jib carries 12 kN at its tip.
+The movable-node studies read the library coordinates as millimetres and use `mm`, `N`, `kg`, `MPa`, `kg/mm^3`, `mm^2`, and `mm^4`.
+The bar-property `4-bar-planar` entry places node 1 at (1, 0), not at the library start (1, 0.5).
+`36-coordinate-spatial` divides every coordinate of `39-bar-spatial` by 5 and carries 50 N.
+Supports are zero prescribed displacements from `prescribed_displacements_from_mask`.
+
+The movable coordinates are node-major: every coordinate of the first movable node, then the next node.
+`initial_design`, the design spaces, and the columns of `evaluate_movable_node_truss` use this order.
+Every entry is rigid at its start, and every start lies inside its design spaces.
+The values are teaching benchmarks, not optimized designs.
+
+```rust
+use designopt_truss::{
+    MovableNodeProperties, TrussTopologyName, evaluate_movable_node_truss, truss_topology,
+};
+use ndarray::Axis;
+
+let topology = truss_topology(TrussTopologyName::TwelveBarSpatial);
+assert_eq!(topology.initial_design.len(), 9);
+let designs = topology.initial_design.clone().insert_axis(Axis(0));
+let properties = MovableNodeProperties::new(1e-4, 210e9);
+let result = evaluate_movable_node_truss(designs.view(), &topology.definition, &properties)?;
+assert_eq!(result.physical_feasibility[[0, 0]], f64::NEG_INFINITY);
+# Ok::<(), designopt_truss::TrussError>(())
+```
+
+The study settings are plain values, because this crate does not depend on `designopt-sso`.
+`trimming_passes` holds the SSO spelling (`single` or `reduced`). Convert it with `designopt_sso::TrimmingPasses::from_name`.
+Pass `maximum_iterations_per_phase` to both SSO phase limits.
+The combined displacement-and-mass study uses the displacement design space and growth rate.
+`camera_position` is a viewpoint in data coordinates for spatial figures. `figure_size_multiplier` scales a requested figure size.
+With `d = camera_position - target` and `target` the center of the plotted nodes, the azimuth is `atan2(d_y, d_x)`
+and the elevation is `atan2(d_z, hypot(d_x, d_y))`. These angles give the viewpoint exactly only with equal axis scaling.
 
 ## Failure types and numerical limits
 

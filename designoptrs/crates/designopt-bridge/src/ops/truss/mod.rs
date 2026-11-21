@@ -421,6 +421,7 @@ fn evaluation_options(args: &Args) -> BridgeResult<TrussEvaluationOptions> {
             .unwrap_or(false),
         workers,
         condition_method: condition_method(args)?,
+        ..Default::default()
     })
 }
 
