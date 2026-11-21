@@ -90,6 +90,27 @@ fn same_layout(residuals: &ConstraintResiduals, tolerances: &ConstraintTolerance
         && residuals.equality.len() == tolerances.equality.len()
 }
 
+/// Judge residuals with the source tolerances, or with one returned-design tolerance `t`.
+///
+/// Inputs: the residuals, the tolerance vectors of their source (which fix the widths), and
+/// `tolerance`: `None` keeps the source tolerances; `Some(t)` judges every column with `c <= t`
+/// and `|h| <= t` (`WorkflowOptions::return_constraint_tolerance`). Output: the verdict.
+/// Errors: `Evaluation` for other widths or a NaN residual, as `ConstraintResiduals::feasible`.
+pub(super) fn passes(
+    residuals: &ConstraintResiduals,
+    tolerances: &ConstraintTolerances,
+    tolerance: Option<f64>,
+) -> Result<bool> {
+    match tolerance {
+        None => residuals.feasible(tolerances),
+        Some(value) => residuals.feasible(&ConstraintTolerances::uniform(
+            tolerances.inequality.len(),
+            tolerances.equality.len(),
+            value,
+        )?),
+    }
+}
+
 /// Collect the start, the retained history, and the final design of a result as candidates.
 ///
 /// A design without a finite objective is not a candidate. A custom solver gives the start and
@@ -177,7 +198,8 @@ fn candidates(result: &SolveResult, custom: bool, reuse: bool) -> Vec<Candidate>
 /// Return the best feasible candidate when it improves the result or replaces an infeasible design.
 ///
 /// Inputs: the problem with the caller's callbacks, the solver result, whether a custom solver
-/// produced it, the residual-reuse switch, and the solve ledger. Output: the result (unchanged or
+/// produced it, the residual-reuse switch, the solve ledger, and the residual tolerance of the
+/// candidates (`None` for the source tolerances, see `passes`). Output: the result (unchanged or
 /// replaced) and `true` after a replacement. The candidates without stored residuals are evaluated
 /// in one counted batch. A replacement has status `BestFeasibleSelected`, `success == false`, the
 /// objective and residuals of its candidate, and no verdict yet: the caller qualifies it.
@@ -191,6 +213,7 @@ pub(super) fn select_best_feasible(
     custom: bool,
     reuse: bool,
     ledger: &EvaluationLedger,
+    tolerance: Option<f64>,
 ) -> Result<(SolveResult, bool)> {
     let mut list = candidates(&result, custom, reuse);
     if list.is_empty() {
@@ -230,7 +253,7 @@ pub(super) fn select_best_feasible(
                 .residuals
                 .as_ref()
                 .expect("every candidate holds residuals after the batch");
-            *flag = residuals.feasible(&constraints.tolerances)?
+            *flag = passes(residuals, &constraints.tolerances, tolerance)?
                 && in_domain(
                     candidate.point.view(),
                     &problem.bounds,
@@ -302,12 +325,16 @@ pub(super) enum Witness {
 /// the evidence that decided the verdict, and `None` with an unavailable verdict. Outside the
 /// domain the witness still adds its excess when the budget rule selects one, but no query runs,
 /// so the value is then a lower bound, as in DesignOptPy.
+///
+/// `tolerance` judges the residuals of the recorded witness and of the query (`passes`); a
+/// `Witness::Known` verdict was judged by the caller. The domain test stays exact.
 pub(super) fn qualify_returned_design(
     problem: &mut PointProblem<'_, '_>,
     mut result: SolveResult,
     ledger: &EvaluationLedger,
     witness: Witness,
     sticky: bool,
+    tolerance: Option<f64>,
 ) -> Result<SolveResult> {
     if result.objective_value.is_none() {
         result.feasible = None;
@@ -329,7 +356,7 @@ pub(super) fn qualify_returned_design(
                 constraints.rows_known() && same_layout(stored, &constraints.tolerances)
             }) {
                 Some(stored) => Some((
-                    stored.feasible(&constraints.tolerances)?,
+                    passes(stored, &constraints.tolerances, tolerance)?,
                     Some(stored.violation()),
                 )),
                 None => None,
@@ -340,27 +367,57 @@ pub(super) fn qualify_returned_design(
             Some((verdict, excess)) => (QualificationEvidence::Known(inside && verdict), excess),
             // Outside the domain no query runs: the design is infeasible already.
             None if !inside => (QualificationEvidence::Known(false), None),
-            None => {
-                let rows = point.insert_axis(Axis(0));
-                match counted_residuals(constraints, rows, ledger)? {
-                    Some(records) => (
-                        QualificationEvidence::Known(records[0].feasible(&constraints.tolerances)?),
-                        Some(records[0].violation()),
-                    ),
-                    None => (QualificationEvidence::BudgetDenied, None),
-                }
-            }
+            None => match query_point(constraints, point, ledger, tolerance)? {
+                Some((verdict, excess)) => (QualificationEvidence::Known(verdict), Some(excess)),
+                None => (QualificationEvidence::BudgetDenied, None),
+            },
         }
     } else {
         (QualificationEvidence::Known(inside), None)
     };
-    let nominal = result.status;
-    let qualified = qualify_result(
-        nominal,
-        result.success,
+    let violation = excess.map_or(domain, |value| domain.max(value));
+    apply_verdict(
+        &mut result,
         evidence,
+        violation,
         sticky && ledger.exhausted(),
     );
+    Ok(result)
+}
+
+/// Evaluate the residuals of one design in a counted query and judge them.
+///
+/// Output: the verdict (`passes` with `tolerance`) and the raw residual excess, or `None` when the
+/// ledger denied the row; then no callback ran.
+fn query_point(
+    constraints: &mut NonlinearConstraints<'_>,
+    point: ArrayView1<'_, f64>,
+    ledger: &EvaluationLedger,
+    tolerance: Option<f64>,
+) -> Result<Option<(bool, f64)>> {
+    let Some(records) = counted_residuals(constraints, point.insert_axis(Axis(0)), ledger)? else {
+        return Ok(None);
+    };
+    Ok(Some((
+        passes(&records[0], &constraints.tolerances, tolerance)?,
+        records[0].violation(),
+    )))
+}
+
+/// Set the verdict fields of a result from final evidence.
+///
+/// Inputs: the result, the evidence, the raw excess of that evidence (used only when the verdict
+/// is available), and the sticky denial flag. `qualify_result` sets `status`, `success`, and
+/// `feasible`: a converged infeasible design becomes `Infeasible` in `status` and
+/// `solver_status`, with the message of DesignOptPy, and a denied check gives `MaxEvaluations`.
+fn apply_verdict(
+    result: &mut SolveResult,
+    evidence: QualificationEvidence,
+    violation: f64,
+    exhausted: bool,
+) {
+    let nominal = result.status;
+    let qualified = qualify_result(nominal, result.success, evidence, exhausted);
     if qualified.status == OptimizationStatus::Infeasible
         && nominal != OptimizationStatus::Infeasible
     {
@@ -375,20 +432,70 @@ pub(super) fn qualify_returned_design(
     result.status = qualified.status;
     result.success = qualified.success;
     result.feasible = qualified.feasible;
-    result.constraint_violation = qualified
-        .feasible
-        .map(|_| excess.map_or(domain, |value| domain.max(value)));
+    result.constraint_violation = qualified.feasible.map(|_| violation);
+}
+
+/// Judge the verdict of a native phase once more with the returned-design tolerance `t`.
+///
+/// The verdict becomes `native feasible && the witness passes t`. The witness is the residual
+/// record that the envelope keeps at `point` (`final_constraints`: the accepted observation of a
+/// constrained, pattern-search, or Nelder-Mead run, or the candidate residuals of a population or
+/// sampling run). A native `false` and a native `None` stay, so `t` only makes the check stricter
+/// (`t` never exceeds a source tolerance). One counted query decides only when a constrained
+/// problem has no witness of the design; a denied query gives `MaxEvaluations` and `None`. A
+/// nominal `Converged` that fails becomes `Infeasible` in `status` and `solver_status`. Without
+/// constraints nothing changes, because the domain tests stay exact. `constraint_violation`
+/// keeps the native value after a witness, and takes the query evidence after a query.
+pub(super) fn recheck_native(
+    problem: &mut PointProblem<'_, '_>,
+    mut result: SolveResult,
+    ledger: &EvaluationLedger,
+    tolerance: f64,
+) -> Result<SolveResult> {
+    if result.feasible != Some(true) {
+        return Ok(result);
+    }
+    let Some(constraints) = problem.constraints.as_deref_mut() else {
+        return Ok(result);
+    };
+    let witness = result
+        .final_constraints
+        .as_ref()
+        .filter(|stored| constraints.rows_known() && same_layout(stored, &constraints.tolerances));
+    let (evidence, violation) = match witness {
+        Some(stored) => (
+            QualificationEvidence::Known(passes(stored, &constraints.tolerances, Some(tolerance))?),
+            result
+                .constraint_violation
+                .unwrap_or_else(|| stored.violation()),
+        ),
+        None => match query_point(constraints, result.point.view(), ledger, Some(tolerance))? {
+            Some((verdict, excess)) => {
+                let domain = domain_excess(
+                    result.point.view(),
+                    &problem.bounds,
+                    &problem.integer_variables,
+                );
+                (QualificationEvidence::Known(verdict), domain.max(excess))
+            }
+            None => (QualificationEvidence::BudgetDenied, 0.0),
+        },
+    };
+    apply_verdict(&mut result, evidence, violation, false);
     Ok(result)
 }
 
 /// Return the verdict of one phase, and check its design when the phase has none.
 ///
-/// A phase with `feasible` set keeps it. A phase without an objective value has no verdict. The
-/// check is the domain test and one counted constraint query; a denied query gives `None`.
+/// A phase with `feasible` set keeps it: a phase already judged its design with the
+/// returned-design tolerance (`recheck_native`, or the check of a custom, replaced, or tightened
+/// phase). A phase without an objective value has no verdict. The check is the domain test and one
+/// counted constraint query judged with `tolerance` (`passes`); a denied query gives `None`.
 pub(super) fn phase_verdict(
     problem: &mut PointProblem<'_, '_>,
     result: &SolveResult,
     ledger: &EvaluationLedger,
+    tolerance: Option<f64>,
 ) -> Result<Option<bool>> {
     if result.feasible.is_some() {
         return Ok(result.feasible);
@@ -406,11 +513,10 @@ pub(super) fn phase_verdict(
     let Some(constraints) = problem.constraints.as_deref_mut() else {
         return Ok(Some(true));
     };
-    let point = result.point.view().insert_axis(ndarray::Axis(0));
-    Ok(match counted_residuals(constraints, point, ledger)? {
-        Some(records) => Some(records[0].feasible(&constraints.tolerances)?),
-        None => None,
-    })
+    Ok(
+        query_point(constraints, result.point.view(), ledger, tolerance)?
+            .map(|(verdict, _)| verdict),
+    )
 }
 
 /// Decide whether a two-phase solve returns the refinement design.
@@ -519,18 +625,20 @@ impl Observations {
     /// the largest raw residual excess of these observations, as DesignOptPy takes the largest
     /// matching excess. `None` when there is no such observation, the verdicts disagree, or the
     /// source has no constraints. A record that the source would reject (other widths or a NaN) is
-    /// no evidence. The domain test of the design stays with the caller.
+    /// no evidence. `tolerance` judges the records (`passes`: the source tolerances, or one
+    /// returned-design tolerance). The domain test of the design stays with the caller.
     pub(super) fn verdict(
         &self,
         point: ArrayView1<'_, f64>,
         constraints: Option<&NonlinearConstraints<'_>>,
+        tolerance: Option<f64>,
     ) -> Option<(bool, f64)> {
         let constraints = constraints.filter(|source| source.rows_known())?;
         let mut seen = [false; 2];
         let mut violation = 0.0_f64;
         for (design, record) in &self.verified {
             if design.view() == point
-                && let Ok(feasible) = record.feasible(&constraints.tolerances)
+                && let Ok(feasible) = passes(record, &constraints.tolerances, tolerance)
             {
                 seen[usize::from(feasible)] = true;
                 violation = violation.max(record.violation());

@@ -610,3 +610,81 @@ fn feasible_start_rejects_integer_variables_and_infinite_bounds() {
         assert_eq!(calls.get(), 0);
     }
 }
+
+/// Minimize `x` subject to `0.5 - x <= 0` (tolerance `1e-6`) on `[0, 1]` from `x = 1` with a
+/// native search, an optional refinement, and an optional returned-design tolerance. The test
+/// helper protects no regression of its own.
+fn lower_limit_solve(
+    search: &PointSolver,
+    refinement: Option<PointSolver>,
+    tolerance: Option<f64>,
+) -> Result<SolveResult> {
+    let mut objective = |x: ArrayView1<'_, f64>| -> Result<f64> { Ok(x[0]) };
+    let mut residuals =
+        |x: ArrayView1<'_, f64>| ConstraintResiduals::new(array![0.5 - x[0]], array![]);
+    let mut constraints = NonlinearConstraints::new(
+        &mut residuals,
+        ConstraintTolerances::uniform(1, 0, 1e-6).unwrap(),
+    )
+    .unwrap();
+    let bounds = PointBounds::new(array![0.0], array![1.0]).unwrap();
+    let mut problem = PointProblem::new(&mut objective, bounds, array![1.0].view());
+    problem.constraints = Some(&mut constraints);
+    let workflow = WorkflowOptions {
+        refinement,
+        return_constraint_tolerance: tolerance,
+        ..Default::default()
+    };
+    solve(&mut problem, SolverSelection::Native(search), &workflow)
+}
+
+/// The returned-design tolerance judges the native verdict once more.
+///
+/// Sampling of `[0.4999995, 0.6]` returns `0.4999995`, which the source tolerance `1e-6` accepts.
+/// With `return_constraint_tolerance = 0` the same design fails: `feasible == Some(false)`,
+/// `success == false`, and the status stays (an exhausted sweep is not a converged status). A
+/// value above the source tolerance and a negative value are input errors. Regression: the
+/// returned check ignores the option, or the option can relax the source tolerance.
+#[test]
+fn return_constraint_tolerance_judges_the_returned_design() {
+    let sampling = sampling(array![[0.4999995], [0.6]]);
+    let plain = lower_limit_solve(&sampling, None, None).unwrap();
+    assert_eq!(plain.point, array![0.4999995]);
+    assert_eq!(plain.feasible, Some(true));
+    let strict = lower_limit_solve(&sampling, None, Some(0.0)).unwrap();
+    assert_eq!(strict.point, array![0.4999995]);
+    assert_eq!(strict.feasible, Some(false));
+    assert!(!strict.success);
+    assert_eq!(strict.status, plain.status);
+    for (value, message) in [
+        (
+            1e-3,
+            "return_constraint_tolerance must not exceed the constraint tolerance of the problem",
+        ),
+        (
+            -1.0,
+            "return_constraint_tolerance must be finite and nonnegative",
+        ),
+    ] {
+        let error = lower_limit_solve(&sampling, None, Some(value)).unwrap_err();
+        assert_eq!(error, DesignOptError::InvalidInput(message.into()));
+    }
+}
+
+/// One returned-design tolerance judges both phases, so the phase selection follows one rule.
+///
+/// The search samples `x = 0.5`, the refinement samples the cheaper `x = 0.4999995`. With the
+/// source tolerance both phases pass and the refinement is returned; with
+/// `return_constraint_tolerance = 0` the refinement fails and the feasible search design is
+/// returned. Regression: each phase is judged with its own rule.
+#[test]
+fn return_constraint_tolerance_selects_the_phase_with_one_rule() {
+    let search = sampling(array![[0.5]]);
+    let refinement = sampling(array![[0.4999995]]);
+    let plain = lower_limit_solve(&search, Some(refinement.clone()), None).unwrap();
+    assert_eq!(plain.returned_phase, Some(ReturnedPhase::Refinement));
+    let strict = lower_limit_solve(&search, Some(refinement), Some(0.0)).unwrap();
+    assert_eq!(strict.returned_phase, Some(ReturnedPhase::Search));
+    assert_eq!(strict.point, array![0.5]);
+    assert_eq!(strict.feasible, Some(true));
+}

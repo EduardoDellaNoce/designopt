@@ -157,6 +157,18 @@ a phase result reports its own rows and the rows of its policy checks.
   there. A custom solver receives the recovered start. The native recovery minimizes the squared
   tolerance excess, DesignOptPy minimizes `sum(max(c, 0)) + w * sum(h^2)` with SLSQP, so the
   recovered start can differ; the start-row rule, the counts, and the result field agree.
+- `return_constraint_tolerance` (default `None`, the source tolerances) is one residual tolerance
+  `t` for every returned-design decision: each column passes when `c <= t` and `|h| <= t`, and the
+  bounds and integer coordinates stay exact. `t` judges a native verdict once more (`native
+  feasible && the witness passes t`, with one counted query only when a constrained problem has no
+  witness of the design), the best-feasible candidates, both phase verdicts of a refinement, and
+  the final checks. A nominal `Converged` that fails becomes `Infeasible`. The solvers keep their
+  own tolerances, and `feasible_start` keeps the source tolerances. `t` must be finite,
+  nonnegative, and at most the smallest source tolerance (`DEFAULT_CONSTRAINT_TOLERANCE` when the
+  tolerances are omitted or there are no constraints). So the returned check can only be stricter
+  than the search, and a converged status can only become `Infeasible`. Example: for `x >= 0.5`, a
+  search design `0.5` and a refinement design `0.4999995` both pass at the tolerance `1e-6`, and
+  the cheaper refinement wins; `Some(0.0)` judges both phases with one rule, and the search wins.
 
 A solver's stopping test certifies the design where it stopped, so a returned earlier design never
 reports convergence.
@@ -167,7 +179,8 @@ With `refinement`, the result has `details = SolverDetails::Sequential`, both ph
 `search_result` and `refinement_result`, and `returned_phase`. The refinement design is returned
 only when its verdict is true and either the search verdict is not true or the refinement objective
 is at most the search objective; a tie keeps the refinement. A phase without a verdict is checked
-at its design with one counted constraint query. Otherwise the search design is returned, also when
+at its design with one counted constraint query. With `return_constraint_tolerance`, both phase
+verdicts and the final check below use its one tolerance. Otherwise the search design is returned, also when
 neither phase qualified. The top-level design, objective, status, and witness come from the
 returned phase; `initial_point` comes from the search phase; counts, iterations, and logs cover both
 phases. `ReturnedPhase::as_str` gives `"search"` or `"refinement"`.

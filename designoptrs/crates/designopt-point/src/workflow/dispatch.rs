@@ -26,8 +26,8 @@ use super::policies::{self, Observations, ObservedConstraints, ObservedObjective
 use crate::accounting::{EvaluationBudget, EvaluationBudgetExceeded, EvaluationLedger};
 use crate::constrained::{
     AugmentedLagrangianOptions, ConstrainedCallbacks, ConstrainedOptimizationResult,
-    ConstraintCallback, ConstraintResiduals, FeasibleStartOptions, FeasibleStartResult,
-    MovingAsymptotesOptions, NonlinearConstraints, SequentialOptions,
+    ConstraintCallback, ConstraintResiduals, DEFAULT_CONSTRAINT_TOLERANCE, FeasibleStartOptions,
+    FeasibleStartResult, MovingAsymptotesOptions, NonlinearConstraints, SequentialOptions,
     augmented_lagrangian_with_callbacks, feasible_start,
     method_of_moving_asymptotes_with_callbacks, sequential_linear_programming_with_callbacks,
     sequential_quadratic_programming_with_callbacks,
@@ -579,11 +579,36 @@ pub struct WorkflowOptions {
     /// `sum(max(c, 0)) + w * sum(h^2)` with SLSQP; the native recovery minimizes the squared
     /// tolerance excess with its inner solver and restarts, so the recovered start can differ.
     pub feasible_start: Option<FeasibleStartOptions>,
+    /// One residual tolerance `t` for every returned-design decision. Default `None` keeps the
+    /// constraint-source tolerances.
+    ///
+    /// Behavior: with `Some(t)`, every residual column of a returned design passes when `c <= t`
+    /// and `|h| <= t`; the bounds and integer coordinates stay exact. `t` judges the final verdict
+    /// (a native verdict becomes `native feasible && the witness passes t`; one counted query
+    /// decides only when a constrained problem has no witness of the design), the best-feasible
+    /// candidates, both phase verdicts of a refinement, and the final check of a two-phase solve.
+    /// A nominal `Converged` that fails becomes `Infeasible`. The solvers keep searching with their
+    /// own tolerances, the start check and the recovery of `feasible_start` keep the source
+    /// tolerances, and the mapped workflows keep `constraint_tolerance`. Without constraints `t`
+    /// changes no verdict.
+    ///
+    /// Example: minimize `x` subject to `x >= 0.5`. A search with tolerance 0 returns `0.5`; a
+    /// refinement with `1e-6` returns `0.4999995`. Judged at each source tolerance both pass and
+    /// the cheaper refinement wins; `Some(0.0)` judges both phases with one rule, so the search
+    /// design wins.
+    ///
+    /// Domain: finite, nonnegative, and not larger than the smallest constraint-source tolerance of
+    /// the problem (`DEFAULT_CONSTRAINT_TOLERANCE` when the tolerances are omitted or the problem
+    /// has no constraints). Theory: the returned check can then only be stricter than the search,
+    /// so a design that the search judged infeasible never becomes feasible, and a converged status
+    /// can only change to `Infeasible`; status and `feasible` stay consistent without a second
+    /// nominal status. DesignOptPy has the same keyword and restriction.
+    pub return_constraint_tolerance: Option<f64>,
 }
 
 impl Default for WorkflowOptions {
-    /// Use the DesignOptPy defaults: no logs, no selection, residual reuse on, no refinement, and
-    /// no recovery.
+    /// Use the DesignOptPy defaults: no logs, no selection, residual reuse on, no refinement, no
+    /// recovery, and the source tolerances for the returned design.
     fn default() -> Self {
         Self {
             log_evaluations: false,
@@ -592,6 +617,7 @@ impl Default for WorkflowOptions {
             reuse_history_residuals: true,
             refinement: None,
             feasible_start: None,
+            return_constraint_tolerance: None,
         }
     }
 }
@@ -619,8 +645,10 @@ impl Default for WorkflowOptions {
 /// `InfeasibleObjectiveEvaluation::Skip` for DE, PSO, GA, and CMA-ES,
 /// `GeneticAlgorithmOptions::reuse_equal_designs`, `InfeasibleObjectiveEvaluation::Skip` for GA
 /// and CMA-ES, and, for sampling without explicit points, more start rows than `max_evaluations`
-/// (so a sampling refinement with `max_evaluations == 0`); the `FeasibleStartOptions::validate`
-/// errors of `feasible_start`, and, when a recovery can run (constraints and a start row), an
+/// (so a sampling refinement with `max_evaluations == 0`); a `return_constraint_tolerance` that is
+/// negative, nonfinite, or larger than the smallest constraint-source tolerance; the
+/// `FeasibleStartOptions::validate` errors of `feasible_start`, and, when a recovery can run
+/// (constraints and a start row), an
 /// infinite bound (`"feasible_start requires finite bounds"`) or integer coordinates
 /// (`"feasible_start requires a problem without integer_variables"`). So an invalid refinement
 /// option runs no search callback. Checks that need the box or the refinement start (for example
@@ -641,6 +669,10 @@ impl Default for WorkflowOptions {
 ///   rows in one counted batch and starts from the first feasible row; without one, it runs
 ///   `constrained::feasible_start` and starts from the recovered design (see
 ///   `WorkflowOptions::feasible_start`). The phase keeps the record in `feasibility_result`.
+/// - Returned-design tolerance. With `return_constraint_tolerance`, one tolerance `t` judges every
+///   returned-design decision below: a native verdict once more (with its witness, or one counted
+///   query without one), the best-feasible candidates, both phase verdicts, and the final checks.
+///   The domain tests stay exact (see `WorkflowOptions::return_constraint_tolerance`).
 /// - Best-feasible selection. The candidates are the start (with a known objective), each retained
 ///   history record with a design and its objective, and the final design; a custom solver gives
 ///   the start and the final design only. A candidate is feasible when its residuals meet the row
@@ -772,8 +804,10 @@ fn run_two_phase(
     );
     problem.initial_design = starts;
     let refined = refined?;
-    let search_verdict = policies::phase_verdict(problem, &search, ledger)?;
-    let refinement_verdict = policies::phase_verdict(problem, &refined, ledger)?;
+    // One acceptance rule judges both phases: the source tolerances, or the returned-design one.
+    let tolerance = workflow.return_constraint_tolerance;
+    let search_verdict = policies::phase_verdict(problem, &search, ledger, tolerance)?;
+    let refinement_verdict = policies::phase_verdict(problem, &refined, ledger, tolerance)?;
     let refinement_returned =
         policies::refinement_is_returned(&search, search_verdict, &refined, refinement_verdict);
     let (returned, phase) = if refinement_returned {
@@ -839,14 +873,16 @@ fn run_two_phase(
     // budget the verified observations of the returned design decide when they all agree. When
     // they disagree, or none exists, or the budget is unlimited, one counted query decides, so a
     // noisy or stateful model can fail a design that its phase accepted.
-    let observed = observations
-        .borrow()
-        .verdict(combined.point.view(), problem.constraints.as_deref());
+    let observed = observations.borrow().verdict(
+        combined.point.view(),
+        problem.constraints.as_deref(),
+        tolerance,
+    );
     let witness = observed.map_or(Witness::Query, |(verdict, violation)| {
         Witness::Known(verdict, Some(violation))
     });
     let mut combined =
-        policies::qualify_returned_design(problem, combined, ledger, witness, false)?;
+        policies::qualify_returned_design(problem, combined, ledger, witness, false, tolerance)?;
     let rows = ledger.counts();
     combined.counts = EvaluationCounts {
         objective: rows.objective,
@@ -888,13 +924,51 @@ fn validate_problem(problem: &PointProblem<'_, '_>) -> Result<()> {
     Ok(())
 }
 
+/// Return the smallest constraint-source tolerance of a problem.
+///
+/// Output: the minimum of the tolerance vectors of `problem.constraints`, or
+/// `DEFAULT_CONSTRAINT_TOLERANCE` when the tolerances are omitted (`rows_known() == false`; they
+/// will all be that value), when the vectors are empty, or when the problem has no constraints.
+fn smallest_source_tolerance(problem: &PointProblem<'_, '_>) -> f64 {
+    problem
+        .constraints
+        .as_deref()
+        .filter(|source| source.rows_known())
+        .and_then(|source| {
+            source
+                .tolerances
+                .inequality
+                .iter()
+                .chain(&source.tolerances.equality)
+                .copied()
+                .reduce(f64::min)
+        })
+        .unwrap_or(DEFAULT_CONSTRAINT_TOLERANCE)
+}
+
 /// Check the workflow options that need the problem, before any callback.
 ///
-/// Errors (`InvalidInput`): the `FeasibleStartOptions::validate` errors, and, when a recovery
+/// Errors (`InvalidInput`): a `return_constraint_tolerance` that is negative or nonfinite
+/// (`"return_constraint_tolerance must be finite and nonnegative"`) or larger than the smallest
+/// constraint-source tolerance (`"return_constraint_tolerance must not exceed the constraint
+/// tolerance of the problem"`); the `FeasibleStartOptions::validate` errors, and, when a recovery
 /// can run (the problem has constraints and the solve has a start row: at least one row, or a
 /// refinement phase), an infinite bound (`"feasible_start requires finite bounds"`) or integer
 /// coordinates (`"feasible_start requires a problem without integer_variables"`).
 fn validate_workflow(problem: &PointProblem<'_, '_>, workflow: &WorkflowOptions) -> Result<()> {
+    if let Some(tolerance) = workflow.return_constraint_tolerance {
+        if !tolerance.is_finite() || tolerance < 0.0 {
+            return input_error(
+                "return_constraint_tolerance must be finite and nonnegative".into(),
+            );
+        }
+        if tolerance > smallest_source_tolerance(problem) {
+            return input_error(
+                "return_constraint_tolerance must not exceed the constraint tolerance of the problem"
+                    .into(),
+            );
+        }
+    }
     if let Some(options) = &workflow.feasible_start {
         options.validate()?;
         let recovers = problem.constraints.is_some()
@@ -934,6 +1008,7 @@ fn run_phase(
     let before = ledger.counts();
     let custom = matches!(solver, SolverSelection::Custom(_));
     let recovery = workflow.feasible_start.as_ref();
+    let tolerance = workflow.return_constraint_tolerance;
     let (mut result, feasibility, objective_log, constraint_log) = if workflow.log_evaluations {
         logged_dispatch(
             problem,
@@ -955,6 +1030,7 @@ fn run_phase(
             custom,
             workflow.reuse_history_residuals,
             ledger,
+            tolerance,
         )?;
     }
     if custom || replaced {
@@ -964,7 +1040,11 @@ fn run_phase(
         } else {
             Witness::Query
         };
-        result = policies::qualify_returned_design(problem, result, ledger, witness, custom)?;
+        result =
+            policies::qualify_returned_design(problem, result, ledger, witness, custom, tolerance)?;
+    } else if let Some(tolerance) = tolerance {
+        // A native verdict is judged once more with the one returned-design tolerance.
+        result = policies::recheck_native(problem, result, ledger, tolerance)?;
     }
     let rows = ledger.counts();
     result.counts.objective = rows.objective - before.objective;
