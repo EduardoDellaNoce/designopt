@@ -234,6 +234,7 @@ fn point_hull_functions_match_designoptpy_reference_vectors() {
             tolerance: optional(&case["tolerance"]).map(number),
             facet_offset: optional(&case["facet_offset"]).map(vector),
             scoring,
+            ..FacetMembershipOptions::default()
         };
         let result = is_in_convex_hull_with_facet_normal(
             matrix(&case["facet_points"]).view(),
@@ -326,13 +327,17 @@ fn four_dimensional_cube_hull_has_no_zero_volume_facet() {
     assert!(result.is_inside.iter().all(|inside| *inside));
 }
 
-/// Facet membership rejects facets that define no half-space and callbacks that would be ignored.
+/// Facet membership rejects facets that define no half-space, invalid or ignored options, and callbacks that
+/// would be ignored.
 ///
-/// A zero normal row and zero facets define no half-space. A score callback without `scoring.enabled`
-/// would not be called. Each case returns `InvalidInput`.
-/// Regression: silent acceptance of inputs that define no half-space, or of an unused callback.
+/// A zero normal row and zero facets define no half-space. A batch size of zero holds no row. A coordinate range
+/// needs one nonnegative value per coordinate, and it applies only to the automatic tolerance, so it cannot be
+/// combined with an explicit tolerance. A score callback without `scoring.enabled` would not be called. Each case
+/// returns `InvalidInput`.
+/// Regression: silent acceptance of inputs that define no half-space, of an option that would be ignored or has
+/// no meaning, or of an unused callback.
 #[test]
-fn facet_membership_rejects_invalid_facets_and_unused_callbacks() {
+fn facet_membership_rejects_invalid_facets_options_and_unused_callbacks() {
     let queries = array![[1.0, 1.0]];
     let options = FacetMembershipOptions::default();
     let zero_normal = is_in_convex_hull_with_facet_normal(
@@ -349,6 +354,36 @@ fn facet_membership_rejects_invalid_facets_and_unused_callbacks() {
         &options,
     );
     assert!(matches!(no_facets, Err(RegionError::InvalidInput(_))));
+    for invalid in [
+        FacetMembershipOptions {
+            membership_batch_size: Some(0),
+            ..FacetMembershipOptions::default()
+        },
+        FacetMembershipOptions {
+            coordinate_range: Some(array![-1.0]),
+            ..FacetMembershipOptions::default()
+        },
+        FacetMembershipOptions {
+            coordinate_range: Some(array![1.0, 1.0]),
+            ..FacetMembershipOptions::default()
+        },
+        FacetMembershipOptions {
+            tolerance: Some(0.0),
+            coordinate_range: Some(array![1.0]),
+            ..FacetMembershipOptions::default()
+        },
+    ] {
+        let result = is_in_convex_hull_with_facet_normal(
+            array![[0.0], [1.0]].view(),
+            array![[1.0], [-1.0]].view(),
+            array![[0.5]].view(),
+            &invalid,
+        );
+        assert!(
+            matches!(result, Err(RegionError::InvalidInput(_))),
+            "{invalid:?}: {result:?}"
+        );
+    }
     let mut scorer =
         |deficits: ArrayView2<'_, f64>, _: ArrayView1<'_, f64>| Ok(Array1::zeros(deficits.nrows()));
     let unused = is_in_convex_hull_with_facet_normal_with_callbacks(
@@ -360,4 +395,158 @@ fn facet_membership_rejects_invalid_facets_and_unused_callbacks() {
         None,
     );
     assert!(matches!(unused, Err(RegionError::InvalidInput(_))));
+}
+
+/// Return the worst-case variant score options: worst-case good rows and the Euclidean norm for bad rows.
+fn worst_case_scoring() -> RegionScoringOptions {
+    RegionScoringOptions {
+        enabled: true,
+        weights: None,
+        policy: DeficitScoringPolicy {
+            good: GoodScorePolicy::WorstCase,
+            bad: BadScorePolicy::EuclideanNorm,
+        },
+    }
+}
+
+/// The facet-membership options `coordinate_range` and `membership_batch_size` reproduce the DesignOptPy
+/// reference vectors: a supplied hull range sets the automatic tolerance, and batches of one row, two rows, and
+/// all rows give the same labels and scores, with and without the worst-case variant score.
+///
+/// Tolerances, from the file description: labels exact, scores relative `1e-12`.
+/// Regression: the allowance ignores the supplied hull range, or batching changes labels or scores.
+#[test]
+fn facet_membership_options_match_designoptpy_reference_vectors() {
+    let cases = reference_vectors("G172-facet-membership-options.json");
+    let cases = cases["cases"].as_array().unwrap();
+    assert!(!cases.is_empty());
+    for case in cases {
+        let name = case["name"].as_str().unwrap();
+        let scoring = match optional(&case["variant_score"]) {
+            None => RegionScoringOptions::default(),
+            Some(variant) => {
+                assert_eq!(variant, "worst-case", "{name}");
+                worst_case_scoring()
+            }
+        };
+        let options = FacetMembershipOptions {
+            coordinate_range: optional(&case["coordinate_range"]).map(vector),
+            membership_batch_size: optional(&case["membership_batch_size"])
+                .map(|size| size.as_u64().unwrap() as usize),
+            scoring,
+            ..FacetMembershipOptions::default()
+        };
+        let result = is_in_convex_hull_with_facet_normal(
+            matrix(&case["facet_points"]).view(),
+            matrix(&case["inward_normals"]).view(),
+            matrix(&case["query_points"]).view(),
+            &options,
+        )
+        .unwrap();
+        let labels: Vec<bool> = case["is_inside"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|label| label.as_bool().unwrap())
+            .collect();
+        assert_eq!(result.is_inside.to_vec(), labels, "{name}");
+        let expected = vector(&case["score"]);
+        assert_eq!(result.score.len(), expected.len(), "{name}");
+        for (actual, expected) in result.score.iter().zip(&expected) {
+            assert!(
+                close(*actual, *expected, 0.0, 1e-12),
+                "{name}: {actual} vs {expected}"
+            );
+        }
+    }
+}
+
+/// Labels and scores of facet membership do not depend on `membership_batch_size`, and a custom scorer receives
+/// one call per batch.
+///
+/// Five queries against the unit square give bitwise equal labels and scores for batch sizes 1, 2, and None,
+/// without scoring and with the worst-case variant score. For five inside queries and batch size 2, a counting
+/// good scorer that returns the largest deficit of each row receives 2, 2, and 1 rows, and one call of 5 rows
+/// without batches; both calls give bitwise equal scores.
+/// Regression: batching changes labels or scores, or a callback receives more rows than the batch size.
+#[test]
+fn facet_membership_batch_size_does_not_change_labels_or_scores() {
+    let facet_points = array![[0.0, 0.0], [1.0, 0.0], [0.0, 0.0], [0.0, 1.0]];
+    let inward_normals = array![[1.0, 0.0], [-1.0, 0.0], [0.0, 1.0], [0.0, -1.0]];
+    let queries = array![[0.5, 0.5], [1.2, 0.5], [1.0, 0.25], [0.9, 0.1], [-0.5, 2.0]];
+    for scoring in [RegionScoringOptions::default(), worst_case_scoring()] {
+        let results: Vec<_> = [Some(1), Some(2), None]
+            .into_iter()
+            .map(|membership_batch_size| {
+                is_in_convex_hull_with_facet_normal(
+                    facet_points.view(),
+                    inward_normals.view(),
+                    queries.view(),
+                    &FacetMembershipOptions {
+                        scoring: scoring.clone(),
+                        membership_batch_size,
+                        ..FacetMembershipOptions::default()
+                    },
+                )
+                .unwrap()
+            })
+            .collect();
+        assert_eq!(
+            results[0].is_inside.to_vec(),
+            [true, false, true, true, false]
+        );
+        for result in &results[1..] {
+            assert_eq!(result.is_inside, results[0].is_inside);
+            assert_eq!(
+                result.score.mapv(f64::to_bits),
+                results[0].score.mapv(f64::to_bits)
+            );
+        }
+    }
+
+    let inside = array![
+        [0.5, 0.5],
+        [0.25, 0.25],
+        [0.75, 0.25],
+        [0.25, 0.75],
+        [0.75, 0.75]
+    ];
+    let mut calls = Vec::new();
+    let mut largest_deficit = |deficits: ArrayView2<'_, f64>,
+                               _: ArrayView1<'_, f64>|
+     -> designopt_core::Result<Array1<f64>> {
+        calls.push(deficits.nrows());
+        Ok(deficits
+            .rows()
+            .into_iter()
+            .map(|row| row.iter().copied().fold(f64::NEG_INFINITY, f64::max))
+            .collect())
+    };
+    let mut classify = |membership_batch_size: Option<usize>| {
+        is_in_convex_hull_with_facet_normal_with_callbacks(
+            facet_points.view(),
+            inward_normals.view(),
+            inside.view(),
+            &FacetMembershipOptions {
+                scoring: RegionScoringOptions {
+                    enabled: true,
+                    ..RegionScoringOptions::default()
+                },
+                membership_batch_size,
+                ..FacetMembershipOptions::default()
+            },
+            Some(&mut largest_deficit),
+            None,
+        )
+        .unwrap()
+    };
+    let batched = classify(Some(2));
+    let unbatched = classify(None);
+    assert_eq!(calls, [2, 2, 1, 5]);
+    assert_eq!(batched.is_inside, unbatched.is_inside);
+    assert!(batched.is_inside.iter().all(|label| *label));
+    assert_eq!(
+        batched.score.mapv(f64::to_bits),
+        unbatched.score.mapv(f64::to_bits)
+    );
 }

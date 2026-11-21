@@ -313,7 +313,8 @@ DesignOptPy has functions with the same names and contracts. Indices are zero-ba
 - `is_in_convex_hull_linear_programming(hull_points, query_points, &LinearProgrammingMembershipOptions, policy)`
   returns `LinearProgrammingMembership` with labels, categorical scores, and work counts.
 
-`compute_convex_hull` first tests the affine rank of the unique rows, in lexicographic order.
+`compute_convex_hull` first tests the affine rank of the unique rows, in lexicographic order, with the public
+`designopt_core::compute_affine_rank`.
 The affine rank counts singular values of the offsets from the first row above `(max(rows, d) * eps) * s_max`.
 An unavailable rank (offsets or singular values outside the float64 range) returns `ArithmeticUnavailable`.
 A rank below `d` returns `Degenerate`, with a message that states `d` and the rank.
@@ -344,15 +345,26 @@ A query is inside when every deficit is at most zero. The default score is the l
 Each projection adds its coordinate products in coordinate order (the fixed-order projection), so a row gets the
 same projection in every call and batch, and an offset that places a plane at a point keeps that point inside.
 `tolerance: None` selects the automatic tolerance `K * spacing(max(|q - p| . |n|, |n| . w, tiny))`, with
-`K = max(10, d + 2)`, `w` the range of the facet reference points per coordinate, and `tiny` the smallest positive
-normal float64. It exceeds the forward error bound of the projection, so a query exactly on a facet plane is
+`K = max(10, d + 2)`, `w` the range per coordinate, and `tiny` the smallest positive normal float64.
+`FacetMembershipOptions::coordinate_range` supplies `w` (one finite nonnegative value per coordinate); None
+(default) uses the range of the facet reference points. A caller that knows the hull points passes their range,
+so the allowance does not depend on which reference points the facets happen to use.
+The tolerance exceeds the forward error bound of the projection, so a query exactly on a facet plane is
 inside. Each facet uses its own scale, and the rule does not depend on a common translation.
 An explicit tolerance replaces it and also works where the automatic allowance overflows.
+A `coordinate_range` together with an explicit tolerance would be ignored, so it returns `InvalidInput`.
 `FacetMembershipOptions::scoring` (a `RegionScoringOptions`, as `HullRegionOptions::scoring`) passes the deficit
 matrix to the shared deficit scorer when `enabled`; labels do not change. Without scoring, no rows-by-facets
 matrix is formed. A score callback with scoring disabled returns `InvalidInput`.
-Shapes, nonfinite values, zero facets, a zero normal row, an invalid tolerance, and an offset vector without one
-finite nonnegative value per facet return `InvalidInput`. A projection, an allowance, or a deficit that is not
+`FacetMembershipOptions::membership_batch_size` (positive, default None for one batch) bounds the rows of one
+deficit matrix. With scoring, consecutive row batches form their own matrices, and each scorer, built-in or
+custom, receives each batch separately; a custom scorer must therefore score each row from its own deficits.
+Without scoring, no matrix is formed, so every bound holds already. Every deficit uses the fixed-order projection
+of its own row and facet, and the built-in scorers score each row on its own, so labels and scores do not depend
+on the batch size (batch independence).
+Shapes, nonfinite values, zero facets, a zero normal row, an invalid tolerance, an offset vector without one
+finite nonnegative value per facet, a coordinate range without one finite nonnegative value per coordinate, and
+a batch size of zero return `InvalidInput`. A projection, an allowance, or a deficit that is not
 finite returns `ArithmeticUnavailable`, never a label.
 
 Linear-programming membership solves one feasibility program per query over the weights `w` of the hull points:

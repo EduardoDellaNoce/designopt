@@ -432,6 +432,15 @@ Membership uses principal-axis coordinates. Quadratic forms separately validate 
 Circle, ellipse, sphere, and three-dimensional ellipsoid constructors use the Python rotation conventions.
 Volume uses the unit-ball recurrence and logarithmic axis products.
 
+`compute_affine_rank` returns the affine rank of a finite point matrix: the dimension of the smallest affine subspace
+(a point, a line, a plane, and so on) that contains its rows. It equals the matrix rank of the offsets `x_i - x_0` from
+the first row. No row gives rank 0. One coordinate gives 1 when `min < max` and 0 otherwise. More coordinates count the
+singular values above `(max(rows, d) * eps) * s_max`; the small factor comes first, so a finite `s_max` cannot overflow.
+`Ok(None)` means unavailable, never zero: a length, an offset, or a singular value exceeds the float64 range.
+For example, `(0, 0)`, ten rows `(8e307, 0)`, and `(0, 8e307)` have finite offsets but an infinite singular value.
+The tolerance grows with the row count, and the coordinates are not scaled. Zero columns and nonfinite entries are input errors.
+`designopt_regions::compute_convex_hull` applies this test to its unique rows.
+
 `PreparedDistanceMetric` fixes metric parameters before comparisons.
 Supported metrics include Euclidean, squared Euclidean, Manhattan, Chebyshev, Minkowski, standardized Euclidean, Mahalanobis, cosine, and correlation.
 Mahalanobis preparation validates positive definiteness and stores a Cholesky factor.
@@ -530,6 +539,26 @@ Results retain effective metric parameters, normalization bounds, and actual pai
 Except for cosine and correlation, it computes one triangle of that symmetric matrix and mirrors it.
 A start stops early once one of its segments reaches the best longest segment, because it can no longer win.
 
+A `DistanceFunction`, also called a custom metric, replaces a named metric in the four `_with` selector variants:
+`closest_points_with_different_labels_with`, `boundary_samples_with`, `select_max_distance_with`, and
+`sort_min_distance_with`. A closure `FnMut(ArrayView2<f64>, ArrayView2<f64>) -> Result<Array2<f64>>` implements it.
+It receives two blocks of rows, `first` and `second`, in the coordinates of the operation after any normalization,
+and returns the `(n_first, n_second)` matrix of finite nonnegative distances: entry `(i, j)` is the distance from row `i`
+of `first` to row `j` of `second`. Each entry must depend only on its own two rows, because the block size is not part
+of the contract; a row-independent function gives the same selections for every block size.
+The selection rules, ties, validation, and normalization are those of the plain functions. The two point selectors take
+`normalize_dimensions` directly, because no metric is prepared.
+The opposite-label selector passes negative blocks as `first` and positive blocks as `second`.
+Farthest-point selection passes query blocks of at most one million pairs against all references, then all query rows
+against the chosen row after each selection except the last. The path selector makes one call with all rows twice and
+uses the returned `(n, n)` matrix without symmetrization, so a function need not be symmetric.
+`boundary_samples_with` takes the union of `options.metrics` and then of each function.
+A wrong returned shape is `InvalidInput`. A NaN, infinite, or negative entry is `Numerical`. An error of the function
+propagates unchanged. Pair counts are the sums of the requested block sizes. A distance function adds no entry to
+`BoundarySelectionResult::effective_metrics` and leaves `effective_metric` `None` in the point-selection results.
+Metrics without a `DistanceMetric` variant, such as a weighted city-block, Hamming, or Spearman distance, use this form.
+Hit-and-run thinning keeps named metrics and pooled statistics only.
+
 `region_limit_line_search` probes bounded rays and refines observed state changes with interval halving, called bisection.
 It reuses `RaySearchStrategy` and mutable `BoxRegionCriterion` callbacks, with optional complete row-level history.
 Optional `batched_first_search` evaluates every initial probe in one call. It makes fewer calls but evaluates more rows.
@@ -554,6 +583,23 @@ The growth rate controls radial L1 displacement and the separate labeling thresh
 These sample-derived region utilities do not certify a physical feasible region.
 `grow_positive_label_region` remains an existing native extension after removal of the target Python helper.
 Its continued availability is not a target-parity claim.
+
+## Masked-subset positions
+
+A Boolean mask over a full list selects a subset: its true entries, in their order.
+`convert_index_base(is_in_subset, query, direction)` translates zero-based positions between the two lists.
+`IndexBaseDirection::SubsetToFull` (`"subset-to-full"`) reads subset positions and returns full-list positions
+through the list of true positions. `IndexBaseDirection::FullToSubset` (`"full-to-subset"`) reads full-list positions
+and returns subset positions through the running count of true entries minus one, a prefix sum.
+For the mask `[true, false, true, false, true]`, subset positions `[0, 1, 2]` map to `[0, 2, 4]`, and full positions
+`[0, 1, 2, 3, 4]` map to `[0, None, 1, None, 2]`. On the selected entries the two maps are inverse, and the conversion is exact.
+`IndexQuery::Positions` holds positions, one query per column; each entry is converted on its own, so shape, order,
+and repetitions stay. `IndexQuery::Mask` holds a Boolean mask over the source list, one query per column; its result has
+`k` rows, the largest true count of one column, and shorter columns end with `None` padding.
+`IndexBaseConversion::positions` marks an unavailable position with `None`: a full position outside the subset, or padding.
+`IndexBaseConversion::mask` is the `(n_destination, p)` destination mask of every available position; it cannot show order.
+The direction has no default, and its names are exact. A one-dimensional query is one column.
+An empty mask, a position at or above the source length, and a Boolean query without one row per source entry are input errors.
 
 ## Structured grids and classification
 

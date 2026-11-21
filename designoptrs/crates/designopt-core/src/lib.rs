@@ -22,16 +22,19 @@ pub use typed_mapping::{
 };
 mod region_distances;
 pub use region_distances::{
-    DistanceMetricSource, PointDistanceOptions, RegionDistanceOptions, prepare_distance_metric,
+    DistanceFunction, DistanceMetricSource, PointDistanceOptions, RegionDistanceOptions,
+    prepare_distance_metric,
 };
 mod boundary_selection;
 pub use boundary_selection::{
-    BoundarySelectionOptions, BoundarySelectionResult, boundary_samples,
-    closest_points_with_different_labels, validate_boundary_inputs,
+    BoundarySelectionOptions, BoundarySelectionResult, boundary_samples, boundary_samples_with,
+    closest_points_with_different_labels, closest_points_with_different_labels_with,
+    validate_boundary_inputs,
 };
 mod point_selection;
 pub use point_selection::{
-    DistancePathResult, SelectMaxDistanceResult, select_max_distance, sort_min_distance,
+    DistancePathResult, SelectMaxDistanceResult, select_max_distance, select_max_distance_with,
+    sort_min_distance, sort_min_distance_with,
 };
 mod region_line_search;
 pub use region_line_search::{
@@ -83,6 +86,8 @@ pub use hit_and_run::{
     HitAndRunHistory, HitAndRunOptions, HitAndRunProposal, HitAndRunResult, HitAndRunTermination,
     HitAndRunThinning, HitAndRunTransition, RaySearchStrategy, sample_hit_and_run,
 };
+mod indexing;
+pub use indexing::{IndexBaseConversion, IndexBaseDirection, IndexQuery, convert_index_base};
 mod latin;
 pub use latin::{
     LatinCandidateDiagnostics, LatinHypercubeCriterion, LatinHypercubeOptions,
@@ -107,7 +112,7 @@ pub use conversion::{
 pub use functional_setup::{ContinuousMappingOptions, ContinuousMappingSetup};
 pub use geometry::{
     Ellipsoid, bounding_boxes, box_measure, box_relative_change, box_volumes, circle_2d,
-    ellipse_2d, ellipsoid_3d, sphere_3d,
+    compute_affine_rank, ellipse_2d, ellipsoid_3d, sphere_3d,
 };
 pub use integration::{
     AuxiliaryOutputPolicy, IntegrationOptions, IntegrationResult, IntegrationStage, OdeEvaluation,

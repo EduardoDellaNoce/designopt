@@ -38,6 +38,29 @@
   callbacks return it from `evaluate_with_metadata`. `designopt_point::coefficients::FunctionEvaluation` re-exports it.
 - Result signal: none with the default options. Every existing evaluation keeps its rows, calls, and derivatives.
 
+### Affine rank, masked-subset positions, and distance functions
+
+- Add `compute_affine_rank(points) -> Result<Option<usize>>`, the number of independent directions of the offsets
+  `x_i - x_0` from the first row: 0 for no row, the `min < max` test in one coordinate, and otherwise the count of
+  singular values above `(max(rows, d) * eps) * s_max`. `None` means unavailable (a length, an offset, or a singular
+  value exceeds the float64 range), never zero. Zero columns and nonfinite entries return `InvalidInput`.
+  The rule equals DesignOptPy `compute_affine_rank`. `designopt_regions::compute_convex_hull` now uses it.
+- Add the `DistanceFunction` trait (a caller-defined distance, also called a custom metric) with a blanket
+  implementation for closures over two row blocks, and the selector variants `closest_points_with_different_labels_with`,
+  `boundary_samples_with` (named metrics, then functions), `select_max_distance_with`, and `sort_min_distance_with`.
+  They keep the validation, normalization, selection rules, and ties of the plain functions. A returned block of
+  another shape is `InvalidInput`, and a NaN, infinite, or negative distance is `Numerical`. Pair counts are the sums of
+  the requested block sizes. A function adds no entry to `effective_metrics`, and `effective_metric` stays `None`.
+  This covers metrics without a named variant, such as Hamming or Spearman distance. The plain functions do not change.
+- Add `convert_index_base(is_in_subset, IndexQuery, IndexBaseDirection) -> IndexBaseConversion { positions, mask }`,
+  which translates zero-based positions between a full list and the subset that a Boolean mask selects.
+  `IndexBaseDirection` has the exact names `"subset-to-full"` and `"full-to-subset"` (`as_str`, `from_name`) and no
+  default. `IndexQuery::Positions` converts every entry and keeps shape, order, and repetitions; `IndexQuery::Mask`
+  selects source positions per column and pads shorter columns. `None` marks a full position outside the subset or
+  padding. An empty mask, an out-of-range position, and a Boolean query of another row count return `InvalidInput`.
+- The tests read DesignOptPy reference vectors from `tests/data/reference-vectors`; `tests/data/SOURCE-LICENSE.txt`
+  describes them.
+
 ### Pooled statistics in hit-and-run thinning (breaking)
 
 - Interface change: `HitAndRunOptions::thinning_distance_metric` is a `DistanceMetricSource` (was `DistanceMetric`).

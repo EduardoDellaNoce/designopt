@@ -3,6 +3,7 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+use nalgebra::DMatrix;
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, array};
 use serde::Serialize;
 
@@ -483,6 +484,82 @@ pub fn box_relative_change(
         }
     }
     Ok(change)
+}
+
+/// Return the affine rank of a point matrix: the number of independent directions that its rows span.
+///
+/// Inputs: `points` with one point per row, finite, and at least one column `d`. Zero rows are allowed.
+/// Output: `Some(rank)` with `rank` in `[0, d]`, or None when the rank is unavailable.
+/// None is never zero: zero is the rank of no point and of one repeated point.
+///
+/// Behavior:
+/// 1. No row: rank 0.
+/// 2. One column: the length `max - min` decides. A length that is not finite gives None. Otherwise the rank
+///    is 1 when `min < max` and 0 when all points are equal. No tolerance is needed.
+/// 3. More columns: the offsets `x_i - x_0` from the first row and their singular values `s`. An offset or a
+///    singular value that is not finite gives None. The rank is the count of `s_k > (max(rows, d) * eps) * s_max`,
+///    with the machine epsilon `eps = f64::EPSILON`. The small factor comes first, so a finite `s_max` cannot
+///    overflow the product.
+///
+/// Theory: the affine rank is the dimension of the smallest affine subspace (a point, a line, a plane, and so
+/// on) that contains every row. The offsets from any one point span the directions of that subspace, so the
+/// affine rank equals the matrix rank of the offsets. The singular value decomposition (SVD) computes the
+/// singular values with a rounding error of about `eps * s_max` times a factor that grows with the matrix size.
+/// A smaller singular value describes a direction that the arithmetic cannot tell apart from zero, so it does
+/// not count. A full-dimensional convex hull needs points whose affine rank equals `d`.
+///
+/// Limits:
+/// - Finite offsets can still give an infinite singular value. For example, the row `(0, 0)`, ten rows
+///   `(8e307, 0)`, and the row `(0, 8e307)` have finite offsets, but the first singular value
+///   `sqrt(10) * 8e307` exceeds the float64 range. The rank would come out too low, so it is None instead.
+/// - The tolerance grows with the row count, so repeated points can lower the rank of a thin set. At the
+///   tolerance boundary, the choice of the first row can also change the result.
+/// - The coordinates are not scaled. Coordinates with strongly different units can hide a small independent
+///   direction. Scale the coordinates first when their units differ.
+/// - The singular values come from `nalgebra`, and DesignOptPy uses LAPACK through NumPy. The two agree to
+///   rounding, so the ranks can differ only for a singular value within rounding of the tolerance.
+///
+/// Errors: `InvalidInput` for zero columns, then for an entry that is not finite.
+pub fn compute_affine_rank(points: ArrayView2<'_, f64>) -> Result<Option<usize>> {
+    let (rows, dimension) = points.dim();
+    if dimension == 0 {
+        return Err(DesignOptError::InvalidInput(
+            "points must have at least one coordinate".into(),
+        ));
+    }
+    if points.iter().any(|value| !value.is_finite()) {
+        return Err(DesignOptError::InvalidInput("points must be finite".into()));
+    }
+    if rows == 0 {
+        return Ok(Some(0));
+    }
+    if dimension == 1 {
+        let column = points.column(0);
+        let lowest = column.iter().copied().fold(f64::INFINITY, f64::min);
+        let highest = column.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        // The length can overflow; an infinite length makes the rank unavailable.
+        if !(highest - lowest).is_finite() {
+            return Ok(None);
+        }
+        return Ok(Some(usize::from(lowest < highest)));
+    }
+    let offsets = DMatrix::from_fn(rows, dimension, |i, j| points[[i, j]] - points[[0, j]]);
+    if offsets.iter().any(|value| !value.is_finite()) {
+        return Ok(None);
+    }
+    let singular_values = offsets.svd(false, false).singular_values;
+    if singular_values.iter().any(|value| !value.is_finite()) {
+        return Ok(None);
+    }
+    let largest = singular_values.iter().copied().fold(0.0_f64, f64::max);
+    // The small factor comes first, so a finite largest singular value cannot overflow.
+    let tolerance = (rows.max(dimension) as f64 * f64::EPSILON) * largest;
+    Ok(Some(
+        singular_values
+            .iter()
+            .filter(|value| **value > tolerance)
+            .count(),
+    ))
 }
 
 /// An ellipsoid with a finite center, positive finite semi-axis lengths, and orthonormal rotation columns.

@@ -3,8 +3,9 @@ deterministic inputs and the expected outputs of one behavior, with a short
 description and the comparison tolerances. A script wrote each file from the
 DesignOptPy implementation of the same behavior (package designoptpy-core):
 
-- G014-format-general.json: the general number format (%g) of the float text
-  of progress records. The tests in general_number_format.rs read it.
+- G014-format-general.json: the text of the C conversion %.<precision>g, which
+  is also Python '%.*g' % (precision, value), for the float text of progress
+  records. The tests in general_number_format.rs read it.
 - G167-budget-rejection.json: the row budget of a general stencil, checked
   before any model call. The tests in stencil_evaluation_controls.rs read it.
 - G167-gradient-evaluation-batches.json: a central gradient of two output groups
@@ -14,10 +15,19 @@ DesignOptPy implementation of the same behavior (package designoptpy-core):
   known base value. The tests in stencil_evaluation_controls.rs read it.
 - G167-hessian-base-value.json: the default Hessian with and without a known
   base value. The tests in stencil_evaluation_controls.rs read it.
+- G170-affine-rank.json: the affine rank of point matrices
+  (designoptpy.core.geometry.compute_affine_rank). The tests in affine_rank.rs
+  read it.
+- G182-distance-function-selectors.json: the four region selectors of
+  designoptpy.core.regions with a weighted city-block distance function. The
+  tests in custom_distance_functions.rs read it.
 - G185-adapter-batch-metadata.json: the metadata that an adapter returns once
   per call. The tests in stencil_evaluation_controls.rs read it.
 - G186-hessian-evaluation-count.json: the evaluation count of a Hessian without
   the retained trace. The tests in stencil_evaluation_controls.rs read it.
+- G189-index-base-conversion.json: the position conversion between a full
+  list and its masked subset (designoptpy.core.arrays.convert_index_base).
+  The tests in index_base_conversion.rs read it.
 
 The tests of this crate compare the native results with these values within the
 tolerance that each test states, so the native and the Python behavior stay in

@@ -1,0 +1,10 @@
+{
+ "description": "Region selectors with a distance function (custom metric): the weighted city-block distance d(x, y) = |x1 - y1| + 10 * |x2 - y2|, evaluated on row blocks (entry (i, j) from row i of the first block to row j of the second). 'distance-function' in 'metrics' marks this function; other names are named metrics. select_max_distance: farthest-point order from the reference rows, ties to the lower index. sort_min_distance: greedy nearest-neighbor path with the smallest longest segment over all starts (unavailable initial_starts), strict improvement only; path_distance starts with 0. closest_points_with_different_labels: each row's nearest row of the other label, ties to the lower index. boundary_samples: union of the per-metric selections. No normalization where the selector has the option (normalize_dimensions false). Compare indices exactly and distances with relative tolerance 1e-12.",
+ "cases": [
+  {"name": "select-max-distance", "selector": "select_max_distance", "reference": [[0.0, 0.0]], "query": [[1.0, 0.0], [0.0, 0.5], [0.5, 0.2]], "count": 3, "normalize_dimensions": false, "selected": [1, 2, 0]},
+  {"name": "sort-min-distance", "selector": "sort_min_distance", "query": [[0.0, 0.0], [0.0, 0.3], [1.0, 0.0]], "initial_starts": {"state": "unavailable"}, "normalize_dimensions": false, "order": [1, 0, 2], "path_distance": [0.0, 3.0, 1.0]},
+  {"name": "closest-points-with-different-labels", "selector": "closest_points_with_different_labels", "samples": [[0.0, 0.0], [1.0, 0.0], [0.0, 0.5]], "labels": [true, false, false], "selected": [true, true, false]},
+  {"name": "boundary-samples-function-only", "selector": "boundary_samples", "samples": [[0.0, 0.0], [1.0, 0.0], [0.0, 0.5]], "labels": [true, false, false], "metrics": ["distance-function"], "selected": [true, true, false]},
+  {"name": "boundary-samples-euclidean-and-function", "selector": "boundary_samples", "samples": [[0.0, 0.0], [1.0, 0.0], [0.0, 0.5]], "labels": [true, false, false], "metrics": ["euclidean", "distance-function"], "selected": [true, true, true]}
+ ]
+}

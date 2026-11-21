@@ -12,6 +12,12 @@ c588b4ab1d3632a091f9889c018de5c85af13516:
 - G168-facet-normal-membership.json: is_in_convex_hull_with_facet_normal
 - G169-linear-programming-membership.json: is_in_convex_hull_linear_programming
 
+One later file came from the DesignOptPy implementation at the repository
+commit 612b43c144338710fa684db538a0a61965fa4ad2, which added its options:
+
+- G172-facet-membership-options.json: is_in_convex_hull_with_facet_normal
+  with coordinate_range and membership_batch_size
+
 These files come from the region classes of designoptpy.sso.regions
 (designoptpy/packages/designoptpy-sso):
 
@@ -26,7 +32,7 @@ Each file has a "description" field that states the behavior, its conventions,
 and the test tolerance. A nonfinite value is written as {"state": "nonfinite",
 "value": "nan" | "positive_infinity" | "negative_infinity"}, and an omitted
 value as {"state": "unavailable"}. These tests read the files:
-point_hull_functions.rs (G168), hull_linear_programming.rs (G169),
+point_hull_functions.rs (G168 and G172), hull_linear_programming.rs (G169),
 sampling_box_slack.rs (G027), planar_slice_hull.rs (G032), and
 corner_orientation_order.rs (G324). DesignOptRs thus keeps the behavior of
 DesignOptPy without the DesignOptPy source tree.
