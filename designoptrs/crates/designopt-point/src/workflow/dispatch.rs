@@ -26,8 +26,9 @@ use super::policies::{self, Observations, ObservedConstraints, ObservedObjective
 use crate::accounting::{EvaluationBudget, EvaluationBudgetExceeded, EvaluationLedger};
 use crate::constrained::{
     AugmentedLagrangianOptions, ConstrainedCallbacks, ConstrainedOptimizationResult,
-    ConstraintCallback, ConstraintResiduals, MovingAsymptotesOptions, NonlinearConstraints,
-    SequentialOptions, augmented_lagrangian_with_callbacks,
+    ConstraintCallback, ConstraintResiduals, FeasibleStartOptions, FeasibleStartResult,
+    MovingAsymptotesOptions, NonlinearConstraints, SequentialOptions,
+    augmented_lagrangian_with_callbacks, feasible_start,
     method_of_moving_asymptotes_with_callbacks, sequential_linear_programming_with_callbacks,
     sequential_quadratic_programming_with_callbacks,
 };
@@ -481,6 +482,11 @@ pub struct SolveResult {
     pub refinement_result: Option<Box<SolveResult>>,
     /// Phase whose design this result returns, for a two-phase solve.
     pub returned_phase: Option<ReturnedPhase>,
+    /// Feasible-start recovery of this phase (`WorkflowOptions::feasible_start`), or `None` when
+    /// no recovery ran: without the option, without constraints or start rows, after a feasible
+    /// start row, and at the top level of a two-phase solve (each phase keeps its own record).
+    /// The record is recovery evidence, not a feasibility certificate of `point`.
+    pub feasibility_result: Option<Box<FeasibleStartResult>>,
     /// Native record of the solver.
     pub details: SolverDetails,
 }
@@ -513,6 +519,7 @@ impl SolveResult {
             search_result: None,
             refinement_result: None,
             returned_phase: None,
+            feasibility_result: None,
             details,
         }
     }
@@ -537,10 +544,31 @@ pub struct WorkflowOptions {
     pub reuse_history_residuals: bool,
     /// A second solver that starts from the returned design. Default `None`.
     pub refinement: Option<PointSolver>,
+    /// Recover a feasible start before each phase with `constrained::feasible_start`. Default
+    /// `None` (no recovery).
+    ///
+    /// Before a phase whose problem has constraints and at least one start row, one counted
+    /// constraint batch checks every start row with the source tolerances (never with
+    /// `return_constraint_tolerance`). The phase then starts from the first feasible row, and no
+    /// recovery runs. Otherwise recovery starts from the row with the smallest summed violation
+    /// `sum(max(c, 0)) + sum(|h|)` (the earliest on a tie) and runs on the phase constraints and
+    /// bounds; the phase starts from the recovered `point`, also when recovery did not reach
+    /// feasibility, and keeps the record in `SolveResult::feasibility_result`. Recovery evaluates
+    /// no objective. Its rows are constraint rows of the phase and enter `constraint_log`; it gets
+    /// the smaller of its own `max_evaluations` and the remaining rows. A denied start check is
+    /// an `Evaluation` error with the denial message, as DesignOptPy raises
+    /// `EvaluationBudgetExceededError` there. Without constraints or start rows nothing runs.
+    ///
+    /// Native limits: recovery needs finite bounds and a problem without integer coordinates
+    /// (input errors before any callback when a recovery can run). DesignOptPy minimizes
+    /// `sum(max(c, 0)) + w * sum(h^2)` with SLSQP; the native recovery minimizes the squared
+    /// tolerance excess with its inner solver and restarts, so the recovered start can differ.
+    pub feasible_start: Option<FeasibleStartOptions>,
 }
 
 impl Default for WorkflowOptions {
-    /// Use the DesignOptPy defaults: no logs, no selection, residual reuse on, no refinement.
+    /// Use the DesignOptPy defaults: no logs, no selection, residual reuse on, no refinement, and
+    /// no recovery.
     fn default() -> Self {
         Self {
             log_evaluations: false,
@@ -548,6 +576,7 @@ impl Default for WorkflowOptions {
             return_best_feasible: false,
             reuse_history_residuals: true,
             refinement: None,
+            feasible_start: None,
         }
     }
 }
@@ -575,10 +604,13 @@ impl Default for WorkflowOptions {
 /// `InfeasibleObjectiveEvaluation::Skip` for DE, PSO, GA, and CMA-ES,
 /// `GeneticAlgorithmOptions::reuse_equal_designs`, `InfeasibleObjectiveEvaluation::Skip` for GA
 /// and CMA-ES, and, for sampling without explicit points, more start rows than `max_evaluations`
-/// (so a sampling refinement with `max_evaluations == 0`). So an invalid refinement option runs no
-/// search callback. Checks that need the box or the refinement start (for example velocity-limit
-/// lengths or a box-width overflow) run when the phase starts, as the DesignOptPy solvers check
-/// them. Callback errors propagate unchanged.
+/// (so a sampling refinement with `max_evaluations == 0`); the `FeasibleStartOptions::validate`
+/// errors of `feasible_start`, and, when a recovery can run (constraints and a start row), an
+/// infinite bound (`"feasible_start requires finite bounds"`) or integer coordinates
+/// (`"feasible_start requires a problem without integer_variables"`). So an invalid refinement
+/// option runs no search callback. Checks that need the box or the refinement start (for example
+/// velocity-limit lengths or a box-width overflow) run when the phase starts, as the DesignOptPy
+/// solvers check them. Callback errors propagate unchanged.
 ///
 /// # Algorithm and limits
 ///
@@ -587,8 +619,13 @@ impl Default for WorkflowOptions {
 ///   rows), and its rows are charged to the solve ledger. Policy checks reserve their rows on the
 ///   same ledger, so the budget covers the whole solve. `counts` reports every row.
 /// - Logging. `log_evaluations` wraps the objective and the constraint callback of every phase in
-///   an `ObjectiveLogger` and a `ConstraintLogger`. Policy checks are not logged. The logs of two
-///   phases are merged in call order under `log_history_limit`.
+///   an `ObjectiveLogger` and a `ConstraintLogger`. Policy checks are not logged; the start check
+///   and the rows of a feasible-start recovery are. The logs of two phases are merged in call
+///   order under `log_history_limit`.
+/// - Recovery. With `feasible_start`, each phase of a constrained problem first checks its start
+///   rows in one counted batch and starts from the first feasible row; without one, it runs
+///   `constrained::feasible_start` and starts from the recovered design (see
+///   `WorkflowOptions::feasible_start`). The phase keeps the record in `feasibility_result`.
 /// - Best-feasible selection. The candidates are the start (with a known objective), each retained
 ///   history record with a design and its objective, and the final design; a custom solver gives
 ///   the start and the final design only. A candidate is feasible when its residuals meet the row
@@ -627,7 +664,8 @@ impl Default for WorkflowOptions {
 ///
 /// A returned earlier design is not a convergence certificate. Success does not certify a global
 /// optimum. Native limits: SLP, augmented Lagrangian, and MMA need a nonlinear constraint
-/// (DesignOptPy SLP and MMA do not), and `refinement` takes only native solvers.
+/// (DesignOptPy SLP and MMA do not), `refinement` takes only native solvers, and a
+/// `feasible_start` recovery needs finite bounds and no integer coordinates.
 pub fn solve(
     problem: &mut PointProblem<'_, '_>,
     solver: SolverSelection<'_>,
@@ -641,6 +679,7 @@ pub fn solve(
     if let Some(refinement) = &workflow.refinement {
         refinement.check(problem, 1)?;
     }
+    validate_workflow(problem, workflow)?;
     let ledger = EvaluationLedger::new(problem.evaluation_budget);
     let finite_budget = problem.evaluation_budget.total.is_some();
     let Some(refinement) = &workflow.refinement else {
@@ -775,6 +814,8 @@ fn run_two_phase(
         search_result: None,
         refinement_result: None,
         returned_phase: Some(phase),
+        // Each phase keeps its own recovery record, as DesignOptPy sets none at the top level.
+        feasibility_result: None,
         details: SolverDetails::Sequential,
     };
     // Qualify the returned design once more, as the DesignOptPy accounting boundary of the
@@ -829,6 +870,37 @@ fn validate_problem(problem: &PointProblem<'_, '_>) -> Result<()> {
     Ok(())
 }
 
+/// Check the workflow options that need the problem, before any callback.
+///
+/// Errors (`InvalidInput`): the `FeasibleStartOptions::validate` errors, and, when a recovery
+/// can run (the problem has constraints and the solve has a start row: at least one row, or a
+/// refinement phase), an infinite bound (`"feasible_start requires finite bounds"`) or integer
+/// coordinates (`"feasible_start requires a problem without integer_variables"`).
+fn validate_workflow(problem: &PointProblem<'_, '_>, workflow: &WorkflowOptions) -> Result<()> {
+    if let Some(options) = &workflow.feasible_start {
+        options.validate()?;
+        let recovers = problem.constraints.is_some()
+            && (problem.initial_design.nrows() > 0 || workflow.refinement.is_some());
+        if recovers {
+            let bounds = &problem.bounds;
+            if bounds
+                .lower()
+                .iter()
+                .chain(bounds.upper())
+                .any(|value| !value.is_finite())
+            {
+                return input_error("feasible_start requires finite bounds".into());
+            }
+            if !problem.integer_variables.is_empty() {
+                return input_error(
+                    "feasible_start requires a problem without integer_variables".into(),
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Run one phase: the solver, the requested logging and selection, and custom qualification.
 ///
 /// Output: the phase result. Its `counts` hold the rows and batches that the phase charged to the
@@ -843,11 +915,20 @@ fn run_phase(
     let started = Instant::now();
     let before = ledger.counts();
     let custom = matches!(solver, SolverSelection::Custom(_));
-    let (mut result, objective_log, constraint_log) = if workflow.log_evaluations {
-        logged_dispatch(problem, solver, ledger, workflow.log_history_limit)?
+    let recovery = workflow.feasible_start.as_ref();
+    let (mut result, feasibility, objective_log, constraint_log) = if workflow.log_evaluations {
+        logged_dispatch(
+            problem,
+            solver,
+            recovery,
+            ledger,
+            workflow.log_history_limit,
+        )?
     } else {
-        (dispatch(problem, solver, ledger)?, None, None)
+        let (result, feasibility) = recover_and_dispatch(problem, solver, recovery, ledger)?;
+        (result, feasibility, None, None)
     };
+    result.feasibility_result = feasibility.map(Box::new);
     let mut replaced = false;
     if workflow.return_best_feasible {
         (result, replaced) = policies::select_best_feasible(
@@ -881,16 +962,26 @@ fn run_phase(
     Ok(result)
 }
 
-/// Run one solver call with logged callbacks and return the result and both logs.
+/// Outcome of one logged phase run: the result, the recovery record, and both logs.
+type LoggedPhase = (
+    SolveResult,
+    Option<FeasibleStartResult>,
+    Option<ObjectiveLog>,
+    Option<ConstraintLog>,
+);
+
+/// Run the recovery and one solver call with logged callbacks and return the result and both logs.
 ///
 /// The loggers wrap the raw callbacks, and the logged constraint source keeps the settings of the
 /// problem source. A tolerance that the logged source sizes is copied back to the problem source.
+/// The recovery rows go through the logged source, so they enter the constraint log.
 fn logged_dispatch(
     problem: &mut PointProblem<'_, '_>,
     solver: SolverSelection<'_>,
+    recovery: Option<&FeasibleStartOptions>,
     ledger: &EvaluationLedger,
     limit: Option<usize>,
-) -> Result<(SolveResult, Option<ObjectiveLog>, Option<ConstraintLog>)> {
+) -> Result<LoggedPhase> {
     let settings = problem.constraints.as_ref().map(|c| c.settings());
     let mut objective_logger = ObjectiveLogger::new(&mut *problem.objective, limit);
     let mut constraint_logger = problem
@@ -909,7 +1000,7 @@ fn logged_dispatch(
         integer_variables: problem.integer_variables.clone(),
         evaluation_budget: problem.evaluation_budget,
     };
-    let result = dispatch(&mut logged, solver, ledger);
+    let outcome = recover_and_dispatch(&mut logged, solver, recovery, ledger);
     drop(logged);
     let learned = logged_constraints
         .as_ref()
@@ -920,7 +1011,83 @@ fn logged_dispatch(
     if let (Some(constraints), Some(learned)) = (problem.constraints.as_deref_mut(), learned) {
         constraints.adopt_rows(&learned);
     }
-    Ok((result?, Some(objective_log), constraint_log))
+    let (result, feasibility) = outcome?;
+    Ok((result, feasibility, Some(objective_log), constraint_log))
+}
+
+/// Recover a feasible start when requested, then run the selected solver once from it.
+///
+/// Output: the solver result and the recovery record (`None` when no recovery ran). The start
+/// rows of `problem` are restored afterwards, so the recovered start changes only this phase.
+fn recover_and_dispatch(
+    problem: &mut PointProblem<'_, '_>,
+    solver: SolverSelection<'_>,
+    recovery: Option<&FeasibleStartOptions>,
+    ledger: &EvaluationLedger,
+) -> Result<(SolveResult, Option<FeasibleStartResult>)> {
+    let starts = problem.initial_design.clone();
+    let outcome = match recovery {
+        Some(options) => recover_start(problem, options, ledger)
+            .and_then(|feasibility| Ok((dispatch(problem, solver, ledger)?, feasibility))),
+        None => dispatch(problem, solver, ledger).map(|result| (result, None)),
+    };
+    problem.initial_design = starts;
+    outcome
+}
+
+/// Check the start rows of a constrained phase and recover a feasible start when none passes.
+///
+/// Input: the phase problem, whose start rows the function replaces, the recovery options, and the
+/// solve ledger. Without constraints or start rows the function does nothing and returns `None`.
+/// Otherwise one counted constraint batch checks every start row with the source tolerances. The
+/// first feasible row becomes the only start, and the output is `None`. Without a feasible row,
+/// `constrained::feasible_start` runs from the row with the smallest summed violation
+/// `sum(max(c, 0)) + sum(|h|)` (the earliest on a tie), with the phase bounds and the smaller of
+/// its own `max_evaluations` and the remaining rows. Its counted rows are charged to the ledger,
+/// its `point` becomes the only start (also without feasibility), and its record is the output.
+///
+/// Errors: a denied start check returns an `Evaluation` error with the denial message and runs no
+/// callback; callback and recovery errors propagate.
+fn recover_start(
+    problem: &mut PointProblem<'_, '_>,
+    options: &FeasibleStartOptions,
+    ledger: &EvaluationLedger,
+) -> Result<Option<FeasibleStartResult>> {
+    let rows = problem.initial_design.nrows();
+    let Some(constraints) = problem.constraints.as_deref_mut() else {
+        return Ok(None);
+    };
+    if rows == 0 {
+        return Ok(None);
+    }
+    let mut reservation = ledger.reserve(0, rows).map_err(budget_error)?;
+    let records = constraints.evaluate_channel(problem.initial_design.view(), &mut reservation)?;
+    drop(reservation);
+    for (row, record) in records.iter().enumerate() {
+        if record.feasible(&constraints.tolerances)? {
+            let start = problem.initial_design.row(row).to_owned();
+            problem.initial_design = start.insert_axis(Axis(0));
+            return Ok(None);
+        }
+    }
+    // Rank the start rows by their summed violation; the earliest row wins a tie, as argmin does.
+    let summed = |record: &ConstraintResiduals| -> f64 {
+        record.inequality.iter().map(|c| c.max(0.0)).sum::<f64>()
+            + record.equality.iter().map(|h| h.abs()).sum::<f64>()
+    };
+    let mut best = 0;
+    for row in 1..rows {
+        if summed(&records[row]) < summed(&records[best]) {
+            best = row;
+        }
+    }
+    let mut controls = options.clone();
+    controls.max_evaluations = capped(options.max_evaluations, ledger.remaining());
+    let start = problem.initial_design.row(best).to_owned();
+    let recovered = feasible_start(start.view(), &problem.bounds, constraints, &controls)?;
+    ledger.charge(&recovered.counts);
+    problem.initial_design = recovered.point.clone().insert_axis(Axis(0));
+    Ok(Some(recovered))
 }
 
 /// Run the selected solver once on the problem callbacks.

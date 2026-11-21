@@ -3603,6 +3603,50 @@ fn augmented_lagrangian_impl(
     result.stationarity_threshold = Some(threshold);
     Ok(result)
 }
+/// Return the positive inequality violation plus the weighted squared equality violation.
+///
+/// Input: one residual record (inequalities `c`, feasible when `c <= 0`; equalities `h`, feasible
+/// when `h = 0`) and the weight `w = equality_residual_weight`, finite and nonnegative. Output:
+/// `sum(max(c, 0)) + w * sum(h^2)`. A satisfied inequality adds zero, an inactive `-inf`
+/// inequality adds zero, and an equality adds its squared deviation of either sign. Empty groups
+/// add zero. A `+inf` inequality or an infinite equality (a rejected design under
+/// `NonfiniteModelPolicy::Reject`) gives `+inf` for every weight, an overflow saturates to
+/// `+inf`, and a NaN residual gives NaN, as `ConstraintResiduals::violation` does. The function
+/// makes no model call.
+///
+/// Theory: for `w > 0` the measure is zero exactly when every inequality and every equality holds
+/// with zero tolerance. The linear inequality term keeps a large violation large, and the squared
+/// equality term is smooth at `h = 0`. The weight sets the exchange rate between the two groups,
+/// so normalize the residuals of each group before you choose it. `w = 0` ignores the finite
+/// equalities; a zero measure then certifies only the inequalities. DesignOptPy has the same
+/// measure and keyword (it evaluates the constraints at design rows; this function takes a record).
+///
+/// Error: `InvalidInput("equality_residual_weight must be finite and nonnegative")`.
+pub fn nonlinear_constraint_violation(
+    residuals: &ConstraintResiduals,
+    equality_residual_weight: f64,
+) -> Result<f64> {
+    if !equality_residual_weight.is_finite() || equality_residual_weight < 0.0 {
+        return Err(DesignOptError::InvalidInput(
+            "equality_residual_weight must be finite and nonnegative".into(),
+        ));
+    }
+    if residuals
+        .inequality
+        .iter()
+        .chain(&residuals.equality)
+        .any(|value| value.is_nan())
+    {
+        return Ok(f64::NAN);
+    }
+    if residuals.rejected() {
+        return Ok(f64::INFINITY);
+    }
+    let inequality: f64 = residuals.inequality.iter().map(|&c| c.max(0.0)).sum();
+    let equality: f64 = residuals.equality.iter().map(|&h| h * h).sum();
+    Ok(inequality + equality_residual_weight * equality)
+}
+
 /// Configure residual-only recovery, optionally seeking a strictly interior inequality start.
 #[derive(Clone, Debug)]
 pub struct FeasibleStartOptions {
@@ -3618,10 +3662,18 @@ pub struct FeasibleStartOptions {
     pub strict_margin: f64,
     /// Retain actual inner results. Counts and recovery selection do not depend on retention.
     pub retain_history: bool,
+    /// Finite positive weight `w` of the squared equality excess in the recovery objective;
+    /// default `1.0`. The objective is `sum((c - t)_+^2) + w * sum((|h| - t)_+^2)` (with a strict
+    /// margin, `(c + strict_margin)_+` replaces `(c - t)_+`). The weight changes only this
+    /// preparation objective, not the feasibility test of the main solve. A zero weight would let
+    /// recovery stop at an equality-violating design, so it must be positive. DesignOptPy has the
+    /// same option name.
+    pub equality_residual_weight: f64,
 }
 
 impl Default for FeasibleStartOptions {
-    /// Try the initial design and four seeded restarts with residual-only smooth inner solves.
+    /// Try the initial design and four seeded restarts with residual-only smooth inner solves,
+    /// with equality weight `1.0`.
     fn default() -> Self {
         Self {
             inner_solver: ConstrainedInnerSolver::recovery_default(),
@@ -3630,7 +3682,25 @@ impl Default for FeasibleStartOptions {
             max_evaluations: None,
             strict_margin: 0.0,
             retain_history: true,
+            equality_residual_weight: 1.0,
         }
+    }
+}
+
+impl FeasibleStartOptions {
+    /// Reject recovery controls before any callback.
+    ///
+    /// Errors (`InvalidInput`): a negative or nonfinite `strict_margin`, an
+    /// `equality_residual_weight` that is not finite and positive, and the `validate` errors of
+    /// `inner_solver`. `feasible_start_with_callbacks` and `workflow::solve` call it.
+    pub fn validate(&self) -> Result<()> {
+        nonnegative("strict_margin", self.strict_margin)?;
+        positive("equality_residual_weight", self.equality_residual_weight)?;
+        ConstrainedOptions {
+            inner_solver: Some(self.inner_solver.clone()),
+            ..Default::default()
+        }
+        .validate()
     }
 }
 
@@ -3659,29 +3729,39 @@ pub struct FeasibleStartResult {
     pub elapsed_seconds: f64,
 }
 
-/// Compute tolerance-adjusted recovery residuals and their squared sum, retaining an explicit rejection.
+/// Compute tolerance-adjusted recovery residuals and their weighted squared sum, retaining an
+/// explicit rejection.
+///
+/// Output: `sum(r_c^2) + w * sum(r_h^2)` with the inequality excess `r_c` (tolerance or strict
+/// margin form) and the equality excess `r_h = (|h| - t)_+`. The terms are summed in residual
+/// order, so `w = 1` gives exactly the unweighted sum.
 fn recovery_score(
     residuals: &ConstraintResiduals,
     tolerances: &ConstraintTolerances,
     strict_margin: f64,
+    equality_residual_weight: f64,
 ) -> f64 {
     let inequality = residuals
         .inequality
         .iter()
         .zip(&tolerances.inequality)
         .map(|(&c, &t)| {
-            if strict_margin > 0.0 {
+            let excess = if strict_margin > 0.0 {
                 (c + strict_margin).max(0.0)
             } else {
                 (c - t).max(0.0)
-            }
+            };
+            excess * excess
         });
     let equality = residuals
         .equality
         .iter()
         .zip(&tolerances.equality)
-        .map(|(&h, &t)| (h.abs() - t).max(0.0));
-    inequality.chain(equality).map(|r| r * r).sum()
+        .map(|(&h, &t)| {
+            let excess = (h.abs() - t).max(0.0);
+            equality_residual_weight * (excess * excess)
+        });
+    inequality.chain(equality).sum()
 }
 
 /// Check the physical start criterion directly. Squared residual underflow cannot create feasibility.
@@ -3748,6 +3828,7 @@ pub fn feasible_start_with_callbacks(
     callbacks: &mut ConstrainedCallbacks<'_>,
 ) -> Result<FeasibleStartResult> {
     callbacks.validate()?;
+    options.validate()?;
     let _finite = bounds.finite_box()?;
     let start = Instant::now();
     let controls = ConstrainedOptions {
@@ -3755,7 +3836,6 @@ pub fn feasible_start_with_callbacks(
         ..Default::default()
     };
     validate_problem(initial_point, bounds, constraints, &controls)?;
-    nonnegative("strict_margin", options.strict_margin)?;
     let mut generator = ChaCha8Rng::seed_from_u64(options.random_seed);
     let mut best = initial_point.to_owned();
     let mut best_score = f64::INFINITY;
@@ -3808,8 +3888,12 @@ pub fn feasible_start_with_callbacks(
                         constraints.evaluate(x)?
                     }
                 };
-                let raw =
-                    recovery_score(&residuals, &constraints.tolerances, options.strict_margin);
+                let raw = recovery_score(
+                    &residuals,
+                    &constraints.tolerances,
+                    options.strict_margin,
+                    options.equality_residual_weight,
+                );
                 if raw < best_score {
                     best = x.to_owned();
                     best_score = raw;

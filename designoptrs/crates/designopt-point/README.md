@@ -351,6 +351,8 @@ Quasi-Newton accepts infinite bounds. `ConstrainedOptions::inner_solver` is `Non
 Projected limited-memory BFGS and pattern search are explicit alternatives with their own controls.
 Inner merit limits remain separate from physical limits.
 Feasible-start recovery reserves its required final residual row before inner work.
+Its objective weights the squared equality excess with `FeasibleStartOptions::equality_residual_weight` (default `1.0`, finite and positive).
+`constrained::nonlinear_constraint_violation` returns the DesignOptPy measure `sum(max(c, 0)) + w * sum(h^2)` of one residual record.
 An inner limit ends one start and permits later restarts while physical capacity remains.
 A completed recovery-satisfying probe prevents unnecessary restarts, including after a custom inner own-limit error.
 Unavailable internal physical derivative evidence returns `NumericalError`; it does not create a zero derivative.
@@ -372,7 +374,9 @@ and returns one `workflow::SolveResult` envelope. The native record stays in `So
 `"particle-swarm"`, `"genetic-algorithm"`, `"covariance-matrix-adaptation"`, and `"sampling"`.
 One evaluation budget covers every phase and every policy check of a solve.
 `workflow::WorkflowOptions` adds evaluation logs (`log_evaluations`, `log_history_limit`), best-feasible selection
-(`return_best_feasible`, `reuse_history_residuals`), and a second refinement solver (`refinement`, with `returned_phase`).
+(`return_best_feasible`, `reuse_history_residuals`), a second refinement solver (`refinement`, with `returned_phase`),
+and feasible-start recovery before each phase (`feasible_start`, with `feasibility_result`; finite bounds and no integer
+coordinates).
 A returned earlier design reports `BestFeasibleSelected` and never claims convergence.
 
 The mapped workflows `workflow::optimize_quantities_of_interest`, `workflow::optimize_quantities_of_interest_pareto`,

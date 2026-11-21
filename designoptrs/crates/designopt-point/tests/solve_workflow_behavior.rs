@@ -7,7 +7,8 @@ use std::cell::Cell;
 
 use designopt_core::{DesignOptError, Result};
 use designopt_point::constrained::{
-    ConstraintResiduals, ConstraintTolerances, NonlinearConstraints, SequentialOptions,
+    ConstraintResiduals, ConstraintTolerances, FeasibleStartOptions, NonlinearConstraints,
+    SequentialOptions,
 };
 use designopt_point::population::{
     BruteForceOptions, ConstraintSelection, GeneticAlgorithmOptions, InfeasibleObjectiveEvaluation,
@@ -511,4 +512,101 @@ fn agreeing_observations_qualify_the_returned_design_without_a_query() {
     assert_eq!(result.status, OptimizationStatus::ObjectiveThreshold);
     assert_eq!(calls, 2);
     assert_eq!((result.counts.objective, result.counts.constraints), (2, 2));
+}
+
+/// Feasible-start recovery moves an infeasible start before the solver, and a feasible start stays.
+///
+/// SQP minimizes `x` subject to `0.5 - x <= 0` on `[0, 2]` with `random_restarts = 0`. From
+/// `x = 0` the start check fails, recovery reaches feasibility, and SQP starts from the recovered
+/// design and ends at `0.5` (tolerance `1e-5`); the constraint rows of the phase include the
+/// recovery rows and more. From `x = 1.5` the start check passes, so no recovery runs.
+/// Regression: the recovery is skipped, runs at a feasible start, or its rows are not counted.
+#[test]
+fn feasible_start_recovers_an_infeasible_start_before_the_solver() {
+    for start in [0.0, 1.5] {
+        let mut objective = |x: ArrayView1<'_, f64>| -> Result<f64> { Ok(x[0]) };
+        let mut residuals =
+            |x: ArrayView1<'_, f64>| ConstraintResiduals::new(array![0.5 - x[0]], array![]);
+        let mut constraints = NonlinearConstraints::new(
+            &mut residuals,
+            ConstraintTolerances::uniform(1, 0, 1e-6).unwrap(),
+        )
+        .unwrap();
+        let bounds = PointBounds::new(array![0.0], array![2.0]).unwrap();
+        let mut problem = PointProblem::new(&mut objective, bounds, array![start].view());
+        problem.constraints = Some(&mut constraints);
+        let workflow = WorkflowOptions {
+            feasible_start: Some(FeasibleStartOptions {
+                random_restarts: 0,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let solver = PointSolver::default();
+        let result = solve(&mut problem, SolverSelection::Native(&solver), &workflow).unwrap();
+        assert!(
+            (result.point[0] - 0.5).abs() <= 1e-5,
+            "start {start}: point {}",
+            result.point[0]
+        );
+        if start == 0.0 {
+            let recovery = result.feasibility_result.as_ref().expect("recovery ran");
+            assert_eq!(recovery.feasible, Some(true));
+            assert_eq!(result.initial_point, recovery.point);
+            assert!(result.counts.constraints > recovery.counts.constraints);
+        } else {
+            assert!(result.feasibility_result.is_none());
+            assert_eq!(result.initial_point, array![1.5]);
+        }
+    }
+}
+
+/// The native limits of feasible-start recovery fail before any callback.
+///
+/// Integer coordinates (with differential evolution, which accepts them) and an infinite bound
+/// (with SQP, which accepts it) each return the documented `InvalidInput` text with zero callback
+/// calls. Regression: a native limit fails late or silently.
+#[test]
+fn feasible_start_rejects_integer_variables_and_infinite_bounds() {
+    let cases = [
+        (
+            PointBounds::new(array![0.0], array![2.0]).unwrap(),
+            vec![0],
+            PointSolver::DifferentialEvolution(PopulationSolver::default()),
+            "feasible_start requires a problem without integer_variables",
+        ),
+        (
+            PointBounds::new(array![0.0], array![f64::INFINITY]).unwrap(),
+            Vec::new(),
+            PointSolver::default(),
+            "feasible_start requires finite bounds",
+        ),
+    ];
+    for (bounds, integers, solver, message) in cases {
+        let calls = Cell::new(0_usize);
+        let mut objective = |x: ArrayView1<'_, f64>| -> Result<f64> {
+            calls.set(calls.get() + 1);
+            Ok(x[0])
+        };
+        let mut residuals = |x: ArrayView1<'_, f64>| {
+            calls.set(calls.get() + 1);
+            ConstraintResiduals::new(array![0.5 - x[0]], array![])
+        };
+        let mut constraints = NonlinearConstraints::new(
+            &mut residuals,
+            ConstraintTolerances::uniform(1, 0, 1e-6).unwrap(),
+        )
+        .unwrap();
+        let mut problem = PointProblem::new(&mut objective, bounds, array![1.0].view());
+        problem.constraints = Some(&mut constraints);
+        problem.integer_variables = integers;
+        let workflow = WorkflowOptions {
+            feasible_start: Some(FeasibleStartOptions::default()),
+            ..Default::default()
+        };
+        let error = solve(&mut problem, SolverSelection::Native(&solver), &workflow).unwrap_err();
+        drop(problem);
+        assert_eq!(error, DesignOptError::InvalidInput(message.into()));
+        assert_eq!(calls.get(), 0);
+    }
 }

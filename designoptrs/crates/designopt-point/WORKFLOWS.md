@@ -2,7 +2,8 @@
 
 The `workflow` module gives every native scalar solver of `designopt-point` one entry point,
 `workflow::solve`, and one result envelope, `SolveResult`. It adds optional policies around a
-solver: evaluation logs, best-feasible selection, and a second refinement solver. The mapped
+solver: evaluation logs, best-feasible selection, a second refinement solver, and feasible-start
+recovery. The mapped
 workflows optimize quantities of interest of a bottom-up mapping through the same entry point.
 The names of options, fields, and solvers are those of DesignOptPy `solve` and its mapped workflows.
 
@@ -87,8 +88,8 @@ fn main() -> Result<()> {
 `status`, `solver_status`, `success`, `feasible`, `message`, `n_iterations`, `counts`, the start
 (`initial_point`, `initial_objective_value`), the witness `final_constraints` (the residuals
 observed together with the objective at `point`, when the native record keeps them), the active
-`objective_threshold`, `elapsed_seconds`, the logs, the phase results, and `details`, the native
-record. `Ok` means that the solver returned an outcome, not that it converged. `success` is true
+`objective_threshold`, `elapsed_seconds`, the logs, the phase results, the feasible-start recovery
+record `feasibility_result` (`None` when no recovery ran), and `details`, the native record. `Ok` means that the solver returned an outcome, not that it converged. `success` is true
 only for a converged or threshold stop at a verified feasible design.
 
 A population or sampling result gives `status = public_status()`, `solver_status` from its stop
@@ -134,6 +135,19 @@ a phase result reports its own rows and the rows of its policy checks.
   agree for a deterministic model. Set it to false for a model that can change between calls.
 - `refinement` (default `None`) runs a second native solver from the returned design, clipped into
   the bounds. Any `PointSolver` variant can refine.
+- `feasible_start` (default `None`) holds `constrained::FeasibleStartOptions`. Before each phase of
+  a constrained problem with a start row, one counted constraint batch checks every start row with
+  the source tolerances. The phase starts from the first feasible row. Without one, the native
+  recovery `constrained::feasible_start` runs from the row with the smallest summed violation
+  `sum(max(c, 0)) + sum(|h|)`, and the phase starts from the recovered design, also when recovery
+  did not reach feasibility: recovery is an attempt, not a certificate. The phase keeps the record
+  in `SolveResult::feasibility_result`; a two-phase result keeps it per phase and has none at the
+  top level. Recovery rows are constraint rows of the phase and enter the constraint log; recovery
+  gets the smaller of its own `max_evaluations` and the remaining rows. A denied start check is an
+  `Evaluation` error with the denial message, as DesignOptPy raises `EvaluationBudgetExceededError`
+  there. A custom solver receives the recovered start. The native recovery minimizes the squared
+  tolerance excess, DesignOptPy minimizes `sum(max(c, 0)) + w * sum(h^2)` with SLSQP, so the
+  recovered start can differ; the start-row rule, the counts, and the result field agree.
 
 A solver's stopping test certifies the design where it stopped, so a returned earlier design never
 reports convergence.
@@ -206,7 +220,8 @@ forward the row-batch choice of their callback. `ObjectiveLog::samples` and `obj
 `ConstraintLog::samples`, `inequality`, and `equality`, stack the retained calls. A native
 `ConstraintCallback` always returns both residual groups, so a `ConstraintLog` needs no separate
 inequality or equality samples. A problem without constraints has no constraint log; the internal
-bound-only callback of SQP is not logged. Policy checks are not logged.
+bound-only callback of SQP is not logged. Policy checks are not logged; the start check and the
+recovery rows of `feasible_start` are, because they belong to the phase.
 
 ## Custom solvers
 
@@ -225,8 +240,12 @@ specification there.
 
 - SLP, augmented Lagrangian, and MMA need at least one nonlinear constraint.
 - `refinement` takes only native solvers.
-- `WorkflowOptions` has no `feasible_start` field. DesignOptPy `solve(feasible_start=...)` has no
-  native counterpart in this module yet.
+- A `feasible_start` recovery needs finite bounds (`"feasible_start requires finite bounds"`),
+  because the native recovery searches a finite box, and a problem without integer coordinates
+  (`"feasible_start requires a problem without integer_variables"`), because it has no integer
+  lattice; DesignOptPy uses SciPy differential evolution there. Both are input errors before any
+  callback when a recovery can run (constraints and a start row); otherwise the option changes
+  nothing.
 - No `PointSolver` variant exists for Bayesian optimization, the gradient methods, or penalty and
   barrier methods. Use a `CustomSolver` for them.
 

@@ -88,6 +88,14 @@ Final infeasibility replaces both converged status fields with `Infeasible`, as 
 The iteration count describes completed outer records, including records omitted by retention controls.
 
 Feasible-start recovery uses residual-only callback rows and a required final residual observation.
+It minimizes the squared tolerance excess `sum((c - t)_+^2) + w * sum((|h| - t)_+^2)` with its inner
+solver and seeded restarts. `FeasibleStartOptions::equality_residual_weight` is `w` (default `1.0`,
+finite and positive, checked by `FeasibleStartOptions::validate`). The weight sets the exchange rate
+between inequality and equality excess in this preparation objective only; feasibility of the main
+solve keeps its own tolerances. DesignOptPy recovery minimizes `sum(max(c, 0)) + w * sum(h^2)` with
+SLSQP instead. Both objectives are zero exactly at a feasible start, and the weight has the same role,
+but the recovered start can differ between the languages. `constrained::nonlinear_constraint_violation`
+computes the DesignOptPy measure of one residual record.
 Its `feasible` value is `Some(bool)` after that observation and `None` when admission is denied.
 Its `solver_status` preserves the nominal recovery outcome before final qualification.
 Denial produces `MaxEvaluations` and prevents success.
