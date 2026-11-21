@@ -1391,11 +1391,13 @@ def plot_surrogate_sections(
             # A band whose full width is below 2 % of its row's vertical range is very narrow
             # at this scale: its edge lines would look like a doubled prediction line, so
             # they are removed, and a note line names the measure. The test uses data
-            # units, not the rendered line width.
+            # units, not the rendered line width. It compares halves: the half-width with
+            # 2 % of half the span. The ends are halved before the subtraction, so the span
+            # of finite ends cannot overflow to infinity and mark a wide band as narrow.
             narrow: set[int] = set()
             for row, measure_index in enumerate(chosen_measures):
                 low, high = axes[row, 0].get_ylim()
-                if 2.0 * widest.get(measure_index, 0.0) < 0.02 * (high - low):
+                if widest.get(measure_index, 0.0) < 0.02 * (0.5 * high - 0.5 * low):
                     narrow.add(measure_index)
                     for item in bands.get(measure_index, []):
                         cast(PolyCollection, item).set_edgecolor("none")

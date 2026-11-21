@@ -1741,6 +1741,78 @@ def test_section_plot_renders_analytic_output_values() -> None:
     )
 
 
+@pytest.mark.parametrize(("deviation", "narrow"), [(1e307, False), (1e305, True)])
+def test_section_band_note_holds_when_the_axis_span_overflows(
+    deviation: float, narrow: bool
+) -> None:
+    """The narrow-band note follows the band width when the axis span exceeds the float limit.
+
+    Parameters
+    ----------
+    deviation : float
+        Constant prediction standard deviation. The band full width is ``4 * deviation``:
+        20 % of the axis range for 1e307 and 0.2 % for 1e305.
+    narrow : bool
+        Whether the band is below 2 % of the axis range, so the note must name it.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The training measures -1e308 and 1e308 give the axis ends (-1e308, 1e308). Their
+    difference overflows to infinity, although both ends are finite. Matplotlib's own
+    autoscaling also subtracts these data limits and emits an overflow RuntimeWarning. The
+    test ignores warnings that Matplotlib modules emit and makes every other RuntimeWarning
+    an error. The figure is not drawn: the Matplotlib tick locator cannot place ticks on a
+    span beyond the float limit.
+
+    Regression: Prevent an overflowing axis span from marking a wide band as narrower than
+    2 %, removing its edge lines, and emitting an overflow RuntimeWarning from the section
+    view.
+    """
+
+    class WideRange:
+        """Predict a zero mean and a constant deviation for the measures -1e308 and 1e308."""
+
+        design_samples = np.array([[0.0], [1.0]])
+        measures = np.array([[-1e308], [1e308]])
+
+        def predict(self, designs: FloatArray) -> Prediction:
+            """Return a zero mean and the constant standard deviation of the test case.
+
+            Parameters
+            ----------
+            designs : FloatArray
+                Design coordinates with one row per sample and one column per coordinate.
+
+            Returns
+            -------
+            Prediction
+                Zero means and the standard deviations ``deviation``, one row per design.
+            """
+            rows = np.asarray(designs).shape[0]
+            return Prediction(
+                np.zeros((rows, 1)),
+                np.full((rows, 1), deviation),
+                uncertainty_kind="response",
+            )
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        # Filters added later take precedence over the error filter above.
+        warnings.filterwarnings("ignore", category=RuntimeWarning, module=r"matplotlib\.")
+        figure = plot_surrogate_sections(WideRange(), interpolation_points=5)
+    axis = figure.axes[0]
+    low, high = axis.get_ylim()
+    assert np.isfinite([low, high]).all()
+    assert ("narrower than 2 %" in axis.get_title()) is narrow
+    edges = np.asarray(axis.collections[0].get_edgecolor())
+    assert (edges.size > 0 and bool(np.all(edges[:, 3] > 0.0))) is not narrow
+
+
 def test_failed_section_predictions_do_not_leak_figures() -> None:
     """A failed plot closes the figures that the plotting function created.
 
