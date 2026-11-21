@@ -3974,7 +3974,8 @@ fn convergence_gate(
 /// `ScalarMerit` reads every objective, so it requires `InfeasibleObjectiveEvaluation::Evaluate`.
 /// `scalar_merit_supported` is false for direct sampling and Pareto search, which rank feasible
 /// first only. Errors: `InvalidInput` for either rejected combination.
-fn validate_constraint_selection(
+/// `workflow::solve` runs the same check for every phase before any callback (`PointSolver::check`).
+pub(crate) fn validate_constraint_selection(
     feasibility: &PopulationFeasibilityOptions,
     scalar_merit_supported: bool,
 ) -> Result<()> {

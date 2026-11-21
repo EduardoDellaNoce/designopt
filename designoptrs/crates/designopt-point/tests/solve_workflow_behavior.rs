@@ -10,7 +10,7 @@ use designopt_point::constrained::{
     ConstraintResiduals, ConstraintTolerances, NonlinearConstraints, SequentialOptions,
 };
 use designopt_point::population::{
-    BruteForceOptions, GeneticAlgorithmOptions, InfeasibleObjectiveEvaluation,
+    BruteForceOptions, ConstraintSelection, GeneticAlgorithmOptions, InfeasibleObjectiveEvaluation,
     ParticleSwarmOptions, PopulationFeasibilityOptions,
 };
 use designopt_point::workflow::{
@@ -350,6 +350,81 @@ fn invalid_refinement_options_fail_before_any_callback() {
         if !rejected || calls.get() != 0 {
             failures.push(format!(
                 "{case}: InvalidInput {rejected}, objective calls {}",
+                calls.get()
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// A refinement constraint selection that the domain solver always rejects fails before any callback.
+///
+/// The search samples one design. Each refinement holds a constraint selection that its domain form
+/// rejects before its own first callback: scalar-merit selection for direct sampling, which ranks
+/// feasible first only, and scalar-merit selection together with an objective skip at infeasible
+/// designs for differential evolution and particle swarm, because scalar-merit ranking reads every
+/// objective. The error keeps the message of the domain form, which names `constraint_selection`.
+/// Regression: the workflow check accepts these combinations, so the search phase calls the model
+/// before the refinement phase rejects them.
+#[test]
+fn rejected_refinement_constraint_selection_fails_before_any_callback() {
+    let scalar_merit = PopulationFeasibilityOptions {
+        constraint_selection: ConstraintSelection::ScalarMerit,
+        ..Default::default()
+    };
+    let scalar_merit_skip = PopulationFeasibilityOptions {
+        infeasible_objective: InfeasibleObjectiveEvaluation::Skip,
+        ..scalar_merit.clone()
+    };
+    let refinements = [
+        (
+            "sampling scalar-merit",
+            PointSolver::Sampling(SamplingSolver {
+                feasibility: scalar_merit,
+                ..Default::default()
+            }),
+        ),
+        (
+            "differential-evolution scalar-merit skip",
+            PointSolver::DifferentialEvolution(PopulationSolver {
+                feasibility: scalar_merit_skip.clone(),
+                ..Default::default()
+            }),
+        ),
+        (
+            "particle-swarm scalar-merit skip",
+            PointSolver::ParticleSwarm(PopulationSolver {
+                feasibility: scalar_merit_skip,
+                ..Default::default()
+            }),
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (case, refinement) in refinements {
+        let calls = Cell::new(0_usize);
+        let mut objective = |x: ArrayView1<'_, f64>| -> Result<f64> {
+            calls.set(calls.get() + 1);
+            Ok(x[0])
+        };
+        let bounds = PointBounds::new(array![0.0], array![1.0]).unwrap();
+        let mut problem = PointProblem::new(&mut objective, bounds, array![0.5].view());
+        let workflow = WorkflowOptions {
+            refinement: Some(refinement),
+            ..Default::default()
+        };
+        let outcome = solve(
+            &mut problem,
+            SolverSelection::Native(&sampling(array![[0.5]])),
+            &workflow,
+        );
+        drop(problem);
+        let rejected = matches!(
+            &outcome,
+            Err(DesignOptError::InvalidInput(message)) if message.contains("constraint_selection")
+        );
+        if !rejected || calls.get() != 0 {
+            failures.push(format!(
+                "{case}: domain InvalidInput {rejected}, objective calls {}",
                 calls.get()
             ));
         }

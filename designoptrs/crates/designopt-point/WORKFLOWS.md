@@ -44,10 +44,13 @@ optimization and the gradient methods have no variant yet. A penalty/barrier met
   `solve` owns both (`"{name} options must not carry {field}; solve owns it"`);
 - the `validate` errors of the options of each phase, the refinement phase included;
 - the option values that the domain form of a population solver always rejects, with its messages:
-  `GeneticAlgorithmOptions::reuse_equal_designs` (the domain form reads
-  `PopulationFeasibilityOptions::reuse_equal_designs`), `InfeasibleObjectiveEvaluation::Skip` for
-  GA and CMA-ES (both rank finite objectives), and, for sampling without explicit points, more
-  start rows than `max_evaluations` (so a sampling refinement with `max_evaluations == 0`).
+  `ConstraintSelection::ScalarMerit` for sampling (direct sampling ranks feasible first only),
+  `ScalarMerit` together with `InfeasibleObjectiveEvaluation::Skip` for DE, PSO, GA, and CMA-ES
+  (scalar-merit ranking reads every objective), `GeneticAlgorithmOptions::reuse_equal_designs`
+  (the domain form reads `PopulationFeasibilityOptions::reuse_equal_designs`),
+  `InfeasibleObjectiveEvaluation::Skip` for GA and CMA-ES (both rank finite objectives), and, for
+  sampling without explicit points, more start rows than `max_evaluations` (so a sampling
+  refinement with `max_evaluations == 0`).
 
 So an invalid refinement option runs no search callback. Checks that need the box or the
 refinement start (for example velocity-limit lengths or a box-width overflow) run when the phase
