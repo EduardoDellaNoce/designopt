@@ -1249,16 +1249,32 @@ pub struct StationarityCheck<'a> {
     /// Finite nonnegative inequality multiplier estimates, one per inequality residual. Default `None`.
     /// An inequality `i` is then also active when `lambda[i] * max_j |J[i, j]|` exceeds the threshold.
     pub inequality_multipliers: Option<ArrayView1<'a, f64>>,
-    /// Relative step of the numerical objective gradient: `h = gradient_step * max(|x_i|, 1)`.
-    /// Default `DEFAULT_GRADIENT_STEP`. The check always uses central differences.
+    /// Positive finite step of the numerical objective gradient. `use_relative_step_size` sets its meaning.
+    /// Default `DEFAULT_GRADIENT_STEP`. The check always uses the nominal central stencil.
     pub gradient_step: f64,
-    /// Relative step of the numerical residual Jacobians: `h = jacobian_step * max(|x_i|, 1)`.
+    /// Positive finite step of the numerical residual Jacobians, with the step mode of `gradient_step`.
     /// Default `DEFAULT_GRADIENT_STEP`.
     pub jacobian_step: f64,
+    /// True (the default) uses the relative steps `h_i = step * max(|x_i|, typical_x_i)`. False uses `h_i = step` at
+    /// every design, and `typical_x` is then unused. `ConstrainedOptions::use_relative_step_size` has the same meaning.
+    pub use_relative_step_size: bool,
+    /// Positive finite typical coordinate magnitude of the relative steps, one scalar or one value per variable.
+    /// Default 1. `ConstrainedOptions::typical_x` has the same meaning.
+    pub typical_x: CoordinateControl,
+    /// Largest number of rows in one counted objective or residual callback call of a derivative sweep.
+    ///
+    /// `None` (the default) sends each sweep in one call: an objective that accepts row batches receives the whole
+    /// sweep in one `evaluate_rows` call, and other objectives receive one row per `evaluate` call. `Some(k)`
+    /// evaluates consecutive chunks of at most `k` rows, as `ConstrainedOptions::evaluation_batch_size` does in the
+    /// solvers; `Some(0)` is invalid. For a deterministic callback the cap changes the callback calls only, not the
+    /// derivative values or the verdict. The DesignOptPy `DerivativePolicy` default is 1; this default follows the
+    /// constrained solvers of DesignOptRs.
+    pub evaluation_batch_size: Option<usize>,
 }
 
 impl Default for StationarityCheck<'_> {
-    /// Use scale one, no known values or multipliers, and the default relative steps of the constrained solvers.
+    /// Use scale one, no known values or multipliers, and the default derivative controls of the constrained solvers:
+    /// relative steps `DEFAULT_GRADIENT_STEP` with `typical_x = 1`, and one call per sweep.
     fn default() -> Self {
         Self {
             scale: 1.0,
@@ -1267,6 +1283,9 @@ impl Default for StationarityCheck<'_> {
             inequality_multipliers: None,
             gradient_step: crate::differentiation::DEFAULT_GRADIENT_STEP,
             jacobian_step: crate::differentiation::DEFAULT_GRADIENT_STEP,
+            use_relative_step_size: true,
+            typical_x: 1.0.into(),
+            evaluation_batch_size: None,
         }
     }
 }
@@ -1395,8 +1414,9 @@ pub struct ConstrainedOptions {
     ///
     /// False (the default) keeps `gradient_record`, `constraint_jacobian_record`, and `hessian_record`
     /// None. Penalty and augmented-Lagrangian methods ignore this switch. The switch is independent
-    /// of any retention of derivative matrices: it neither sets nor depends on it. Tradeoff: a record
-    /// holds about `2 n` rows of `n` coordinates per sweep; counts, iterates, and statuses do not change.
+    /// of `retain_derivatives`, the retention of derivative matrices: it neither sets nor depends on
+    /// it. Tradeoff: a record holds about `2 n` rows of `n` coordinates per sweep; counts, iterates,
+    /// and statuses do not change.
     pub retain_derivative_records: bool,
     /// Nonnegative tolerance for the projected Lagrangian-gradient infinity norm.
     pub stationarity_tolerance: f64,
@@ -1421,6 +1441,7 @@ pub struct ConstrainedOptions {
     /// False sets these fields to `None`, and SLP solves its native elastic LPs with `retain_tableau: false`, so
     /// their pivot records keep no tableau. A supplied `linear_solver` still receives `simplex_options` unchanged.
     /// The switch never changes the iterates, the counts, the statuses, or the stop decisions.
+    /// The finite-difference records follow the separate switch `retain_derivative_records`.
     /// DesignOptPy `SlpOptions`, `SqpOptions`, and `MmaOptions` have the same switch.
     pub retain_derivatives: bool,
     /// Keep the inner result of each penalty, barrier, and augmented-Lagrangian record, default `true`.
@@ -2958,9 +2979,10 @@ fn nonnegative(name: &str, value: f64) -> Result<()> {
 ///   projected-gradient test. The constraint tolerance `t` of the defaults is the smallest residual tolerance, or
 ///   `DEFAULT_CONSTRAINT_TOLERANCE` without rows. An omitted tolerance takes its row count from the residuals.
 /// - `options`: tolerances, radius, and LP controls. `options.verify` is ignored by this function.
-/// - `check`: the threshold scale, the known values, the multiplier estimates, and the relative steps.
-///   Without `check.constraint_values`, the function evaluates the residuals once, also when every coordinate is
-///   fixed, as DesignOptPy does.
+/// - `check`: the threshold scale, the known values, the multiplier estimates, and the derivative controls: the
+///   steps, the step mode `use_relative_step_size`, `typical_x`, and the row cap `evaluation_batch_size`, with the
+///   meanings of the `ConstrainedOptions` fields of the same names. Without `check.constraint_values`, the function
+///   evaluates the residuals once, also when every coordinate is fixed, as DesignOptPy does.
 ///
 /// Output: the [`StationarityEvidence`]. No evaluation budget applies, and the function changes no counter;
 /// the evidence reports its derivative counts.
@@ -2968,6 +2990,8 @@ fn nonnegative(name: &str, value: f64) -> Result<()> {
 /// Errors: `InvalidInput`, before any callback, for an invalid `options`, `point must be one finite design inside
 /// the bounds`, `scale must be finite and positive`, `objective_value must be finite`,
 /// `gradient_step must be finite and positive`, `jacobian_step must be finite and positive`,
+/// `typical_x must have one value per design variable`, `typical_x must contain positive finite values`,
+/// `evaluation_batch_size must be positive when supplied`,
 /// `constraint_values must match the residual counts of the constraints`, and
 /// `inequality_multipliers must be finite, nonnegative, and one per inequality residual`. With an omitted
 /// tolerance and no `constraint_values`, the multiplier count is checked after the one residual evaluation.
@@ -2986,6 +3010,7 @@ fn nonnegative(name: &str, value: f64) -> Result<()> {
 /// 2. If every coordinate is fixed, the only direction is zero. The function returns the stationary evidence
 ///    without a derivative or an LP: measure 0, threshold `T`, both bound masks all true, the inequality mask all false.
 /// 3. It computes `g`, `J_c`, and `J_h` with the analytic providers or with bound-aware central differences.
+///    The numerical differences use the steps, the step mode, `typical_x`, and the row cap of `check`.
 ///    The known objective and residuals are the stencil base values.
 /// 4. Inequality i is active when `c_i >= -active_set_tolerance`, or, with multiplier estimates, when
 ///    `lambda_i * max_j |J_c[i, j]| > T`. A barrier subproblem keeps its design a distance `mu / lambda` inside
@@ -3060,6 +3085,8 @@ pub fn verify_constrained_stationarity_with(
     }
     positive("gradient_step", check.gradient_step)?;
     positive("jacobian_step", check.jacobian_step)?;
+    check.typical_x.expand(bounds.dimension(), "typical_x")?;
+    validate_evaluation_batch_size(check.evaluation_batch_size)?;
     constraints.tolerances.validate()?;
     let rows_known = constraints.rows_known();
     if let Some(values) = check.constraint_values
@@ -3135,7 +3162,6 @@ pub fn verify_constrained_stationarity_with(
     // refusal itself returns `Numerical`, so only that error changes kind. An error that a callback or a provider
     // returns keeps its kind, also after a provider recovered from a refused probe.
     calls.constraints.probing_derivatives = true;
-    let typical_x = CoordinateControl::Scalar(1.0);
     let evidence = stationarity_evidence(
         &mut calls,
         &value,
@@ -3144,9 +3170,9 @@ pub fn verify_constrained_stationarity_with(
         CheckDerivativeControls {
             gradient_step: check.gradient_step,
             jacobian_step: check.jacobian_step,
-            use_relative_step_size: true,
-            typical_x: &typical_x,
-            evaluation_batch_size: None,
+            use_relative_step_size: check.use_relative_step_size,
+            typical_x: &check.typical_x,
+            evaluation_batch_size: check.evaluation_batch_size,
         },
         callbacks,
         multipliers.as_ref(),

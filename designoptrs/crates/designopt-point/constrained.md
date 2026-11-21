@@ -208,9 +208,15 @@ it uses no other field.
 | `objective_value` | `None` | Known objective at the design, the stencil base value. `None` evaluates it once, unless every coordinate is fixed. |
 | `constraint_values` | `None` | Known residuals at the design. `None` evaluates them once, also when every coordinate is fixed. |
 | `inequality_multipliers` | `None` | Nonnegative estimates, one per inequality residual, for the barrier activity rule. |
-| `gradient_step` | `DEFAULT_GRADIENT_STEP` | Relative step of the numerical objective gradient, `h = step * max(|x_i|, 1)`. |
-| `jacobian_step` | `DEFAULT_GRADIENT_STEP` | Relative step of the numerical residual Jacobians. |
+| `gradient_step` | `DEFAULT_GRADIENT_STEP` | Step of the numerical objective gradient; `use_relative_step_size` sets its meaning. |
+| `jacobian_step` | `DEFAULT_GRADIENT_STEP` | Step of the numerical residual Jacobians, with the same step mode. |
+| `use_relative_step_size` | `true` | `true`: `h_i = step * max(|x_i|, typical_x_i)`; `false`: `h_i = step` at every design. |
+| `typical_x` | `1` | Positive typical coordinate magnitude of the relative steps, one scalar or one value per variable. |
+| `evaluation_batch_size` | `None` | Most rows in one objective or residual callback call of a sweep; `None` sends each sweep in one call. |
 
+These five derivative controls have the names and meanings of the `ConstrainedOptions` fields, which the solvers
+pass to their final check. For a deterministic model, the row cap changes the callback calls only, not the
+derivative values or the verdict. The DesignOptPy `DerivativePolicy` default row cap is 1.
 The numerical derivatives always use central differences, whatever the difference scheme of a solver.
 A problem without residual rows uses `NonlinearConstraints::bound_only`, and the check is the projected-gradient test.
 Its Jacobians are empty, so the check does not call a `jacobian` provider, in the solvers and in the public function.
@@ -220,7 +226,8 @@ callback. An unavailable derivative returns `Numerical`: a rejected design, a no
 A callback error, a derivative of the wrong form, and a refused nonfinite value at the design itself return `Evaluation`.
 The refusal of a probe is itself the `Numerical` error, also inside a derivative provider that probes the model.
 When a provider recovers from it, a later callback error keeps its `Evaluation` kind.
-DesignOptPy `verify_constrained_stationarity` implements the same check; its `derivative_policy` holds the steps.
+DesignOptPy `verify_constrained_stationarity` implements the same check; its `derivative_policy` holds the
+derivative controls.
 
 ## Penalty and barrier continuation
 

@@ -3,6 +3,7 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+use std::cell::RefCell;
 use std::path::Path;
 
 use designopt_core::{DesignOptError, Result};
@@ -12,8 +13,11 @@ use designopt_point::constrained::{
     sequential_linear_programming, verify_constrained_stationarity,
     verify_constrained_stationarity_with,
 };
-use designopt_point::{Objective, ObjectiveGradient, OptimizationStatus, PointBounds};
-use ndarray::{Array1, ArrayView1, array};
+use designopt_point::{
+    CoordinateControl, Objective, ObjectiveGradient, OptimizationStatus, PointBounds,
+    RowBatchObjective,
+};
+use ndarray::{Array1, ArrayView1, ArrayView2, Axis, array};
 use serde_json::Value;
 
 /// Read a JSON number, or a nonfinite number in the `{"state": "nonfinite"}` form of the reference vectors.
@@ -468,6 +472,110 @@ fn stationarity_check_keeps_a_callback_error_after_a_recovered_refused_probe() -
         }
         assert!(refused_as_numerical);
     }
+    Ok(())
+}
+
+/// The public check applies its step mode, typical magnitudes, and row cap with the meanings of `ConstrainedOptions`.
+///
+/// The objective `f = x1^3 + x2^3` has no derivative callback, accepts row batches, and records the row count of each
+/// `evaluate_rows` call. The bound-only problem on `[-10, 10]^2` is checked at `[2, 2]` with the known objective 16
+/// and `gradient_step = 2^-6`, so every probe is exact. The central difference of `x^3` with step `h` is exactly
+/// `3 x^2 + h^2`, so the gradient shows the step that the check used: the absolute step `h = 2^-6` gives
+/// `12 + 2^-12`; the relative step with `typical_x = 1` gives `h = 2^-6 * max(2, 1)` and `12 + 2^-10`; per-coordinate
+/// `typical_x = [1, 8]` gives `[12 + 2^-10, 12 + 2^-6]` (absolute tolerance `1e-10`). Without a row cap the objective
+/// receives one call of 4 rows; with `Some(3)` it receives calls of 3 and 1 rows and gives the same gradient bits.
+/// `Some(0)` returns `InvalidInput` before any call.
+///
+/// Regression: the public Rust check ignores a derivative control, or applies it with a meaning other than the
+/// meaning of the solver option of the same name.
+#[test]
+fn stationarity_check_honors_its_derivative_controls() -> Result<()> {
+    let bounds = PointBounds::new(array![-10.0, -10.0], array![10.0, 10.0])?;
+    let step = 2.0_f64.powi(-6);
+    let run = |check: StationarityCheck<'_>| -> (Result<Array1<f64>>, Vec<usize>) {
+        let calls = RefCell::new(Vec::new());
+        let mut objective = RowBatchObjective::new(|points: ArrayView2<'_, f64>| {
+            calls.borrow_mut().push(points.nrows());
+            Ok(points.map_axis(Axis(1), |row| row.mapv(|x| x.powi(3)).sum()))
+        });
+        let mut callback = |_: ArrayView1<'_, f64>| ConstraintResiduals::new(array![], array![]);
+        let mut constraints = NonlinearConstraints::bound_only(&mut callback);
+        let evidence = verify_constrained_stationarity(
+            &mut objective,
+            array![2.0, 2.0].view(),
+            &bounds,
+            &mut constraints,
+            &StationarityOptions::default(),
+            &check,
+        );
+        let gradient = evidence.map(|evidence| {
+            evidence
+                .linearization
+                .expect("a free design has derivatives")
+                .objective_gradient
+        });
+        (gradient, calls.into_inner())
+    };
+    let base = || StationarityCheck {
+        objective_value: Some(16.0),
+        gradient_step: step,
+        ..Default::default()
+    };
+    let cases = [
+        (
+            StationarityCheck {
+                use_relative_step_size: false,
+                ..base()
+            },
+            [12.0 + 2.0_f64.powi(-12), 12.0 + 2.0_f64.powi(-12)],
+        ),
+        (
+            StationarityCheck {
+                typical_x: 1.0.into(),
+                ..base()
+            },
+            [12.0 + 2.0_f64.powi(-10), 12.0 + 2.0_f64.powi(-10)],
+        ),
+        (
+            StationarityCheck {
+                typical_x: CoordinateControl::PerCoordinate(array![1.0, 8.0]),
+                ..base()
+            },
+            [12.0 + 2.0_f64.powi(-10), 12.0 + 2.0_f64.powi(-6)],
+        ),
+    ];
+    for (check, expected) in cases {
+        let (gradient, calls) = run(check);
+        let gradient = gradient?;
+        assert_eq!(gradient.len(), 2);
+        for (actual, wanted) in gradient.iter().zip(expected) {
+            assert!((actual - wanted).abs() <= 1e-10, "{actual} != {wanted}");
+        }
+        assert_eq!(calls, vec![4]);
+    }
+    let (single, single_calls) = run(base());
+    let (capped, capped_calls) = run(StationarityCheck {
+        evaluation_batch_size: Some(3),
+        ..base()
+    });
+    let (single, capped) = (single?, capped?);
+    assert_eq!(single_calls, vec![4]);
+    assert_eq!(capped_calls, vec![3, 1]);
+    assert_eq!(
+        single.mapv(f64::to_bits),
+        capped.mapv(f64::to_bits),
+        "the row cap changes the calls only"
+    );
+    let (invalid, invalid_calls) = run(StationarityCheck {
+        evaluation_batch_size: Some(0),
+        ..base()
+    });
+    assert!(
+        matches!(&invalid, Err(DesignOptError::InvalidInput(message))
+            if message == "evaluation_batch_size must be positive when supplied"),
+        "{invalid:?}"
+    );
+    assert!(invalid_calls.is_empty());
     Ok(())
 }
 
