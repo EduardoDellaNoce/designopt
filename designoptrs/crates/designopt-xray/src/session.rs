@@ -900,7 +900,7 @@ fn check_row_marker(
             "requirement marker does not identify a violation".into(),
         ));
     }
-    if config.marker_criterion == crate::MarkerCriterion::Worst {
+    if config.marker_criterion.unwrap_or_default() == crate::MarkerCriterion::Worst {
         let worst = (0..effective_performance.len()).reduce(|a, b| {
             if effective_performance[b] > effective_performance[a] {
                 b

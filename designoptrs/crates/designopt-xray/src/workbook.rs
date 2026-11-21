@@ -6,8 +6,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use crate::{
-    ConfigurationSource, DesignParameter, DesignVariable, MarkerCriterion, ProjectionView,
-    QuantityOfInterest, Result, XRayConfig, XRayError, XRayResourceLimits,
+    ConfigurationSource, DesignParameter, DesignVariable, LegendStyleOptions, LineStyleCode,
+    LineStyleOptions, MarkerCode, MarkerCriterion, MarkerStyleOptions, PaintColor,
+    PatchStyleOptions, ProjectionView, QuantityOfInterest, Result, TextStyleOptions, XRayConfig,
+    XRayDisplayOptions, XRayError, XRayResourceLimits,
 };
 use designopt_core::DesignBox;
 use designopt_io::literals::{
@@ -32,9 +34,9 @@ const STORED_SAMPLES_SHEET: &str = "Stored Samples";
 const QUANTITIES_SHEET: &str = "Quantities of Interest";
 
 /// Other Options names that this reader implements, compared exactly.
-/// The first eight are shared with DesignOptPy. `batch_size` and `retain_raw_measures` are native only.
-/// Any other name is an error, even with a blank value, because the reader cannot honor it.
-const OTHER_OPTION_NAMES: [&str; 10] = [
+/// The first 24 names are shared with DesignOptPy. `retain_raw_measures` is native only.
+/// Any other name is an error, even with a blank value.
+const OTHER_OPTION_NAMES: [&str; 25] = [
     "number_samples_per_plot",
     "monitor",
     "maximum_number_of_plots_per_row",
@@ -43,9 +45,42 @@ const OTHER_OPTION_NAMES: [&str; 10] = [
     "reuse_transposed_pair_samples",
     "physical_feasibility_columns",
     "optimization_options",
-    "batch_size",
+    "maximum_evaluation_batch_size",
+    "sampling_options",
+    "plot_options_valid",
+    "plot_options_bad",
+    "plot_options_physically_infeasible",
+    "plot_options_intervals",
+    "plot_options_box",
+    "axis_labels_options",
+    "legend_options",
+    "draggable_lines_color",
+    "draggable_line_options",
+    "patch_relative_width",
+    "patch_alpha",
+    "patch_options",
+    "physical_lower",
+    "physical_upper",
     "retain_raw_measures",
 ];
+
+/// The portable keys of the marker style rows (`Axes.scatter`), in the order of `MarkerStyleOptions`.
+const MARKER_KEYS: [&str; 6] = [
+    "marker",
+    "s",
+    "facecolors",
+    "edgecolors",
+    "linewidths",
+    "alpha",
+];
+/// The portable keys of the line style rows (`Line2D`), in the order of `LineStyleOptions`.
+const LINE_KEYS: [&str; 4] = ["color", "linewidth", "linestyle", "alpha"];
+/// The portable keys of `axis_labels_options` (`Text`), in the order of `TextStyleOptions`.
+const TEXT_KEYS: [&str; 2] = ["fontsize", "color"];
+/// The portable key of `legend_options` (`Axes.legend`).
+const LEGEND_KEYS: [&str; 1] = ["fontsize"];
+/// The portable keys of `patch_options` (`Patch`), in the order of `PatchStyleOptions`.
+const PATCH_KEYS: [&str; 3] = ["facecolor", "edgecolor", "linewidth"];
 
 /// A workbook source with explicit compiled model identity and independent XLSX structural limits.
 pub struct WorkbookSource {
@@ -343,6 +378,8 @@ fn configuration_with_fills(
     let mut seen = BTreeSet::new();
     let mut physical_columns: Option<Vec<String>> = None;
     let mut optimization_cell = None;
+    // The physical limits need the physical quantities, which the Stored Samples step below can still change.
+    let mut physical_limits: [Option<Vec<f64>>; 2] = [None, None];
     for row in &options.rows {
         // The Description column holds the option name. Names compare exactly, without case or spacing changes.
         let name = options.text(row, "Description")?;
@@ -373,6 +410,51 @@ fn configuration_with_fills(
                 physical_columns = Some(physical_names(literal).map_err(named)?);
             }
             "optimization_options" => optimization_cell = Some(batch_literal(cell).map_err(named)?),
+            "physical_lower" => {
+                physical_limits[0] = Some(physical_limit(cell, literal).map_err(named)?)
+            }
+            "physical_upper" => {
+                physical_limits[1] = Some(physical_limit(cell, literal).map_err(named)?)
+            }
+            "sampling_options" => {
+                config.projection_sampling.options =
+                    sampling_options(&batch_literal(cell).map_err(named)?).map_err(named)?;
+            }
+            "draggable_lines_color" => {
+                config.display.draggable_lines_color =
+                    Some(style_color(&batch_value(literal)).map_err(named)?)
+            }
+            "patch_relative_width" => {
+                config.display.patch_relative_width = Some(
+                    real_number(&real_scalar(cell, literal), |value| value > 0.0)
+                        .map_err(|_| invalid("the value must be a finite positive number"))
+                        .map_err(named)?,
+                )
+            }
+            "patch_alpha" => {
+                config.display.patch_alpha = Some(
+                    real_number(&real_scalar(cell, literal), |value| {
+                        (0.0..=1.0).contains(&value)
+                    })
+                    .map_err(|_| invalid("the value must be a number in [0, 1]"))
+                    .map_err(named)?,
+                )
+            }
+            "plot_options_valid"
+            | "plot_options_bad"
+            | "plot_options_physically_infeasible"
+            | "plot_options_intervals"
+            | "plot_options_box"
+            | "axis_labels_options"
+            | "legend_options"
+            | "draggable_line_options"
+            | "patch_options" => {
+                let keys = name_value_configuration(&batch_literal(cell).map_err(named)?)
+                    .map_err(core_input)
+                    .map_err(named)?;
+                // The key errors name the option and the key themselves.
+                apply_style_option(&mut config.display, &name, &keys)?;
+            }
             _ => apply_other_option(&mut config, &name, cell, literal).map_err(named)?,
         }
     }
@@ -401,6 +483,7 @@ fn configuration_with_fills(
             "physical_feasibility_columns requires the Stored Samples sheet",
         ));
     }
+    apply_physical_limits(&mut config, physical_limits)?;
     if config.sample_data.is_some() {
         if !evaluator_id.is_empty() {
             return Err(invalid(
@@ -462,13 +545,15 @@ fn apply_other_option(
                 value => positive_integer(&value)?,
             }
         }
-        "batch_size" => config.batch_size = positive_integer(&real_scalar(cell, literal))?,
+        "maximum_evaluation_batch_size" => {
+            config.batch_size = positive_integer(&real_scalar(cell, literal))?
+        }
         "marker_colors_criterion" => {
-            config.marker_criterion = match option_word(&literal)?.as_str() {
+            config.marker_criterion = Some(match option_word(&literal)?.as_str() {
                 "worst" => MarkerCriterion::Worst,
                 "random" => MarkerCriterion::Random,
                 _ => return Err(invalid("the value must be worst or random")),
-            };
+            });
         }
         "initial_view" => {
             // Text that is empty after trimming gives the default view, as in DesignOptPy.
@@ -489,6 +574,379 @@ fn apply_other_option(
         }
     }
     Ok(())
+}
+
+/// Set one style record of `display` from the keys of its name-value cell, such as `{'marker','D';'s',25}`.
+///
+/// Input: the option name, one of the nine style rows, and the keys of its cell. `{}` gives no keys, so the record
+/// takes its default: every key `None`, the native style. Each key must be a portable key of the group of the
+/// option (see `MARKER_KEYS`, `LINE_KEYS`, `TEXT_KEYS`, `LEGEND_KEYS`, and `PATCH_KEYS`). Value rules:
+/// `marker` is one of the nine codes, in exact letter case; `s` and `fontsize` are finite positive numbers;
+/// `linewidths` and `linewidth` are finite nonnegative numbers; `alpha` is a number in `[0, 1]`; `linestyle` is a
+/// line style code or a Matplotlib spelling of one (`solid`, `dashed`, `dashdot`, `dotted`, `None`, `''`, `' '`);
+/// a color is color text (`colors::color_from_text`) or a one-row numeric literal of three entries in `[0, 1]`,
+/// and the paint keys `facecolors`, `edgecolors`, `facecolor`, and `edgecolor` also accept `none` (no paint).
+/// Errors: `InvalidInput` that names the option and the key. An unknown key, such as `zorder`, fails with the list
+/// of the native keys, because the window cannot honor it.
+fn apply_style_option(
+    display: &mut XRayDisplayOptions,
+    name: &str,
+    keys: &BTreeMap<String, BatchOptionValue>,
+) -> Result<()> {
+    let allowed: &[&str] = match name {
+        "plot_options_valid" | "plot_options_bad" | "plot_options_physically_infeasible" => {
+            &MARKER_KEYS
+        }
+        "plot_options_intervals" | "plot_options_box" | "draggable_line_options" => &LINE_KEYS,
+        "axis_labels_options" => &TEXT_KEYS,
+        "legend_options" => &LEGEND_KEYS,
+        _ => &PATCH_KEYS,
+    };
+    if let Some(key) = keys.keys().find(|key| !allowed.contains(&key.as_str())) {
+        return Err(invalid(format!(
+            "workbook option '{name}' key '{key}' has no native X-Ray implementation; the native keys are {}",
+            allowed.join(", ")
+        )));
+    }
+    let style = StyleKeys { name, keys };
+    match name {
+        "plot_options_valid" => display.plot_options_valid = style.marker_style()?,
+        "plot_options_bad" => display.plot_options_bad = style.marker_style()?,
+        "plot_options_physically_infeasible" => {
+            display.plot_options_physically_infeasible = style.marker_style()?
+        }
+        "plot_options_intervals" => display.plot_options_intervals = style.line_style()?,
+        "plot_options_box" => display.plot_options_box = style.line_style()?,
+        "draggable_line_options" => display.draggable_line_options = style.line_style()?,
+        "axis_labels_options" => {
+            display.axis_labels_options = TextStyleOptions {
+                fontsize: style.number("fontsize", Domain::Positive)?,
+                color: style.color("color")?,
+            }
+        }
+        "legend_options" => {
+            display.legend_options = LegendStyleOptions {
+                fontsize: style.number("fontsize", Domain::Positive)?,
+            }
+        }
+        _ => {
+            display.patch_options = PatchStyleOptions {
+                facecolor: style.paint("facecolor")?,
+                edgecolor: style.paint("edgecolor")?,
+                linewidth: style.number("linewidth", Domain::Nonnegative)?,
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The numeric domain of one style key.
+#[derive(Clone, Copy)]
+enum Domain {
+    /// Finite and positive: `s` and `fontsize`.
+    Positive,
+    /// Finite and nonnegative: `linewidths` and `linewidth`.
+    Nonnegative,
+    /// In `[0, 1]`: `alpha`.
+    Unit,
+}
+
+impl Domain {
+    /// Return whether `value` lies in this domain. NaN lies in none.
+    fn admits(self, value: f64) -> bool {
+        match self {
+            Self::Positive => value.is_finite() && value > 0.0,
+            Self::Nonnegative => value.is_finite() && value >= 0.0,
+            Self::Unit => (0.0..=1.0).contains(&value),
+        }
+    }
+
+    /// Return the requirement text of this domain for an error message.
+    fn requirement(self) -> &'static str {
+        match self {
+            Self::Positive => "must be a finite positive number",
+            Self::Nonnegative => "must be a finite nonnegative number",
+            Self::Unit => "must be a number in [0, 1]",
+        }
+    }
+}
+
+/// The keys of one style cell, with the option name for the error messages.
+struct StyleKeys<'a> {
+    name: &'a str,
+    keys: &'a BTreeMap<String, BatchOptionValue>,
+}
+
+impl StyleKeys<'_> {
+    /// Return an input error that names the option and `key`.
+    fn error(&self, key: &str, message: &str) -> XRayError {
+        invalid(format!(
+            "workbook option '{}' key '{key}' {message}",
+            self.name
+        ))
+    }
+
+    /// Read the portable `Axes.scatter` keys.
+    fn marker_style(&self) -> Result<MarkerStyleOptions> {
+        let marker = match self.keys.get("marker") {
+            None => None,
+            Some(BatchOptionValue::Text(code)) if MarkerCode::from_name(code).is_some() => {
+                MarkerCode::from_name(code)
+            }
+            Some(_) => {
+                return Err(self.error(
+                    "marker",
+                    "must be one of the marker codes o, s, ^, v, D, x, +, X, P, in this letter case",
+                ));
+            }
+        };
+        Ok(MarkerStyleOptions {
+            marker,
+            s: self.number("s", Domain::Positive)?,
+            facecolors: self.paint("facecolors")?,
+            edgecolors: self.paint("edgecolors")?,
+            linewidths: self.number("linewidths", Domain::Nonnegative)?,
+            alpha: self.number("alpha", Domain::Unit)?,
+        })
+    }
+
+    /// Read the portable `Line2D` keys. `linestyle` also reads the Matplotlib spellings `solid`, `dashed`,
+    /// `dashdot`, `dotted`, `None`, `''`, and `' '`, which Matplotlib accepts in a `Line2D` keyword.
+    fn line_style(&self) -> Result<LineStyleOptions> {
+        let linestyle = match self.keys.get("linestyle") {
+            None => None,
+            Some(BatchOptionValue::Text(text)) => {
+                let code = match text.as_str() {
+                    "solid" => "-",
+                    "dashed" => "--",
+                    "dashdot" => "-.",
+                    "dotted" => ":",
+                    "None" | "" | " " => "none",
+                    other => other,
+                };
+                Some(LineStyleCode::from_name(code).ok_or_else(|| {
+                    self.error("linestyle", "must be -, --, -., :, none, solid, dashed, dashdot, dotted, None, '', or ' '")
+                })?)
+            }
+            Some(_) => {
+                return Err(self.error("linestyle", "must be a line style text, such as '--'"));
+            }
+        };
+        Ok(LineStyleOptions {
+            color: self.color("color")?,
+            linewidth: self.number("linewidth", Domain::Nonnegative)?,
+            linestyle,
+            alpha: self.number("alpha", Domain::Unit)?,
+        })
+    }
+
+    /// Read one numeric key in its domain, or `None` when the cell does not hold the key.
+    fn number(&self, key: &str, domain: Domain) -> Result<Option<f64>> {
+        let Some(value) = self.keys.get(key) else {
+            return Ok(None);
+        };
+        match value {
+            BatchOptionValue::Number(number) if domain.admits(*number) => Ok(Some(*number)),
+            _ => Err(self.error(key, domain.requirement())),
+        }
+    }
+
+    /// Read one color key, or `None` when the cell does not hold the key. `none` fails.
+    fn color(&self, key: &str) -> Result<Option<[u8; 3]>> {
+        self.keys
+            .get(key)
+            .map(|value| style_color(value).map_err(|error| self.context(key, error)))
+            .transpose()
+    }
+
+    /// Read one paint key, or `None` when the cell does not hold the key. `none` in any ASCII letter case is no paint.
+    fn paint(&self, key: &str) -> Result<Option<PaintColor>> {
+        self.keys
+            .get(key)
+            .map(|value| match value {
+                BatchOptionValue::Text(text) if text.trim().eq_ignore_ascii_case("none") => {
+                    Ok(PaintColor::None)
+                }
+                value => style_color(value)
+                    .map(PaintColor::Rgb)
+                    .map_err(|error| self.context(key, error)),
+            })
+            .transpose()
+    }
+
+    /// Prefix an input error with the option and `key`.
+    fn context(&self, key: &str, error: XRayError) -> XRayError {
+        with_context(
+            &format!("workbook option '{}' key '{key}'", self.name),
+            error,
+        )
+    }
+}
+
+/// Read one style color: color text with the rules of `colors::color_from_text`, or a one-row numeric literal of
+/// three entries in `[0, 1]`, such as `[1 0 0]`. Output: the channels `round(255 * value)`.
+///
+/// A one-column literal, such as `[1;0;0]`, fails: DesignOptPy passes the parsed three-by-one matrix to Matplotlib,
+/// which rejects it as a color. The violation color accepts both forms, because DesignOptPy reshapes that value.
+fn style_color(value: &BatchOptionValue) -> Result<[u8; 3]> {
+    match value {
+        BatchOptionValue::Text(text) => color_bytes(crate::colors::color_from_text(text)?),
+        BatchOptionValue::Matrix(values) if values.nrows() == 1 && values.ncols() == 3 => {
+            color_bytes([values[(0, 0)], values[(0, 1)], values[(0, 2)]])
+        }
+        _ => Err(invalid(
+            "a color must be color text or a one-row literal of three entries in [0, 1], such as [1 0 0]",
+        )),
+    }
+}
+
+/// Convert one value of the shared literal grammar to the batch value form of the name-value reader.
+fn batch_value(value: SpreadsheetValue) -> BatchOptionValue {
+    match value {
+        SpreadsheetValue::Number(value) => BatchOptionValue::Number(value),
+        SpreadsheetValue::Bool(value) => BatchOptionValue::Boolean(value),
+        SpreadsheetValue::Text(value) => BatchOptionValue::Text(value),
+        SpreadsheetValue::Matrix(value) => BatchOptionValue::Matrix(value),
+        SpreadsheetValue::Cells(rows) => BatchOptionValue::Cells(
+            rows.into_iter()
+                .map(|row| row.into_iter().map(batch_value).collect())
+                .collect(),
+        ),
+    }
+}
+
+/// Return a finite real number that `admitted` accepts. Any other value fails.
+fn real_number(value: &SpreadsheetValue, admitted: impl Fn(f64) -> bool) -> Result<f64> {
+    match value {
+        SpreadsheetValue::Number(number) if number.is_finite() && admitted(*number) => Ok(*number),
+        _ => Err(invalid("the value is outside its domain")),
+    }
+}
+
+/// Read a `physical_lower` or `physical_upper` value: a real scalar with the decimal-comma rule, or a one-row or
+/// one-column numeric matrix, such as `[-1 -2]`. Output: the entries in order; one entry applies to every physical
+/// quantity. NaN fails. Signed infinities read; the quantity check later rejects a restrictive infinity.
+fn physical_limit(cell: &CellValue, literal: SpreadsheetValue) -> Result<Vec<f64>> {
+    let entries = match real_scalar(cell, literal) {
+        SpreadsheetValue::Number(value) => vec![value],
+        SpreadsheetValue::Matrix(values) if values.nrows() == 1 || values.ncols() == 1 => {
+            values.iter().copied().collect()
+        }
+        _ => Vec::new(),
+    };
+    if entries.is_empty() || entries.iter().any(|value| value.is_nan()) {
+        return Err(invalid(
+            "the value must be a real scalar or a one-row or one-column numeric matrix without NaN, such as [-1 -2]",
+        ));
+    }
+    Ok(entries)
+}
+
+/// Set the limits of the physical quantities from the `physical_lower` and `physical_upper` rows, in this order.
+///
+/// Input: the entries of each row that the workbook holds. One entry sets that limit of every physical quantity;
+/// otherwise the row needs one entry per physical quantity, in their order. A row without physical quantities and
+/// with one entry has no effect. The configuration check afterward rejects a lower limit above its upper limit,
+/// a lower limit of `+inf`, and an upper limit of `-inf`.
+fn apply_physical_limits(config: &mut XRayConfig, limits: [Option<Vec<f64>>; 2]) -> Result<()> {
+    let count = config.physical_quantities.len();
+    for (upper, (name, entries)) in [false, true]
+        .into_iter()
+        .zip(["physical_lower", "physical_upper"].into_iter().zip(limits))
+    {
+        let Some(entries) = entries else {
+            continue;
+        };
+        if entries.len() != 1 && entries.len() != count {
+            return Err(invalid(format!(
+                "{name} has {} entries; the configuration has {count} physical feasibility {}",
+                entries.len(),
+                if count == 1 { "quantity" } else { "quantities" }
+            )));
+        }
+        for (index, quantity) in config.physical_quantities.iter_mut().enumerate() {
+            let value = entries[if entries.len() == 1 { 0 } else { index }];
+            if upper {
+                quantity.upper = value;
+            } else {
+                quantity.lower = value;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Convert a `sampling_options` name-value cell to the JSON object of `ProjectionSampling::options`.
+///
+/// Each value follows the rule of DesignOptPy `_table_value`: a finite whole number with magnitude at most `2^53`
+/// is a JSON integer, another finite number a JSON float, text a string, and a Boolean a Boolean. A numeric matrix
+/// with one row or one column is an array of its converted entries; a matrix with several rows and columns is an
+/// array of row arrays; an empty matrix is `null`. A one-row cell is an array of its converted entries, and a cell
+/// with several rows is an array of row arrays. A nonfinite number fails, because strict JSON has no form for it.
+/// `ProjectionSampling::validate` then checks the options for the sampler.
+fn sampling_options(value: &BatchOptionValue) -> Result<serde_json::Value> {
+    let mut object = serde_json::Map::new();
+    for (key, value) in name_value_configuration(value).map_err(core_input)? {
+        let converted =
+            sampler_json(&value).map_err(|error| with_context(&format!("key '{key}'"), error))?;
+        object.insert(key, converted);
+    }
+    Ok(serde_json::Value::Object(object))
+}
+
+/// Convert one value of a `sampling_options` cell to JSON with the rules of `sampling_options`.
+fn sampler_json(value: &BatchOptionValue) -> Result<serde_json::Value> {
+    use serde_json::Value;
+    let number = |value: f64| -> Result<Value> {
+        if !value.is_finite() {
+            return Err(invalid("JSON sampler options hold finite numbers"));
+        }
+        // 2^53 keeps every whole number exact in f64, and a JSON integer must fit i64.
+        if value.fract() == 0.0 && value.abs() <= 9_007_199_254_740_992.0 {
+            return Ok(Value::from(value as i64));
+        }
+        Ok(serde_json::Number::from_f64(value).map_or(Value::Null, Value::Number))
+    };
+    Ok(match value {
+        BatchOptionValue::Blank => Value::Null,
+        BatchOptionValue::Boolean(flag) => Value::Bool(*flag),
+        BatchOptionValue::Number(value) => number(*value)?,
+        BatchOptionValue::Text(text) => Value::String(text.clone()),
+        BatchOptionValue::Matrix(values) if values.is_empty() => Value::Null,
+        BatchOptionValue::Matrix(values) if values.nrows() == 1 || values.ncols() == 1 => {
+            Value::Array(
+                values
+                    .iter()
+                    .map(|value| number(*value))
+                    .collect::<Result<_>>()?,
+            )
+        }
+        BatchOptionValue::Matrix(values) => Value::Array(
+            values
+                .rows()
+                .into_iter()
+                .map(|row| {
+                    row.iter()
+                        .map(|value| number(*value))
+                        .collect::<Result<Vec<_>>>()
+                        .map(Value::Array)
+                })
+                .collect::<Result<_>>()?,
+        ),
+        BatchOptionValue::Cells(rows) if rows.len() == 1 => {
+            Value::Array(rows[0].iter().map(sampler_json).collect::<Result<_>>()?)
+        }
+        BatchOptionValue::Cells(rows) => Value::Array(
+            rows.iter()
+                .map(|row| {
+                    row.iter()
+                        .map(sampler_json)
+                        .collect::<Result<Vec<_>>>()
+                        .map(Value::Array)
+                })
+                .collect::<Result<_>>()?,
+        ),
+    })
 }
 
 /// Read one Other Options value with the shared spreadsheet literal grammar.
@@ -844,8 +1302,12 @@ fn optimization_options_text(options: &BoxSsoOptions) -> Result<String> {
 /// Explicit hex colors avoid dependence on spreadsheet formatting. Native settings retain their full JSON representation.
 /// The `Other Options` sheet holds the six shared display and sampling rows, then `optimization_options` when the
 /// configuration holds optimization options or a requirement space other than `Omega2`, then
-/// `physical_feasibility_columns` for stored data. These rows use the
+/// `maximum_evaluation_batch_size`, then the rows of `shared_option_rows` (`sampling_options` when the sampler holds
+/// options, each display option that is set, and `physical_lower` and `physical_upper` when physical quantities
+/// exist), then `physical_feasibility_columns` for stored data. These rows use the
 /// shared spreadsheet literal grammar, so DesignOptPy reads the same values.
+/// Errors: `InvalidInput` for an invalid configuration, a count above 2^53, or a sampler option without a
+/// spreadsheet literal that reads back to the same JSON value.
 pub fn configuration_workbook(config: &XRayConfig) -> Result<WorkbookData> {
     config.validate()?;
     let text = |value: &str| CellValue::Text(value.into());
@@ -956,26 +1418,29 @@ pub fn configuration_workbook(config: &XRayConfig) -> Result<WorkbookData> {
                 text("number_samples_per_plot"),
                 number(config.samples_per_pair as f64),
             ],
-            vec![
-                text("marker_colors_criterion"),
-                text(match config.marker_criterion {
-                    MarkerCriterion::Worst => "worst",
-                    MarkerCriterion::Random => "random",
-                }),
-            ],
-            vec![
-                text("initial_view"),
-                text(match config.projection_view {
-                    ProjectionView::Normal => "normal",
-                    ProjectionView::Matrix => "matrix",
-                }),
-            ],
-            vec![
-                text("reuse_transposed_pair_samples"),
-                CellValue::Bool(config.reuse_samples_of_equivalent_pairs),
-            ],
         ],
     };
+    // The common bad class (`None`) has no workbook value, so its row is left out and the workbook reads `worst`.
+    if let Some(criterion) = config.marker_criterion {
+        options.rows.push(vec![
+            text("marker_colors_criterion"),
+            text(match criterion {
+                MarkerCriterion::Worst => "worst",
+                MarkerCriterion::Random => "random",
+            }),
+        ]);
+    }
+    options.rows.push(vec![
+        text("initial_view"),
+        text(match config.projection_view {
+            ProjectionView::Normal => "normal",
+            ProjectionView::Matrix => "matrix",
+        }),
+    ]);
+    options.rows.push(vec![
+        text("reuse_transposed_pair_samples"),
+        CellValue::Bool(config.reuse_samples_of_equivalent_pairs),
+    ]);
     // The row gives the portable optimization fields. The native sheet keeps the others.
     // The row is the only workbook source of the requirement space, so a configuration without options but with
     // another requirement space writes its effective options. They read back with the same effect.
@@ -988,6 +1453,13 @@ pub fn configuration_workbook(config: &XRayConfig) -> Result<WorkbookData> {
                 &config.effective_optimization_options(),
             )?),
         ]);
+    }
+    options.rows.push(vec![
+        text("maximum_evaluation_batch_size"),
+        number(exact_count(config.batch_size)?),
+    ]);
+    for (name, value) in shared_option_rows(config)? {
+        options.rows.push(vec![text(name), value]);
     }
     // Stored rows live in their named worksheet, rather than a duplicate giant JSON cell.
     let configuration_metadata = XRayConfig {
@@ -1011,6 +1483,9 @@ pub fn configuration_workbook(config: &XRayConfig) -> Result<WorkbookData> {
         retain_raw_measures: config.retain_raw_measures,
         optimization_options: config.optimization_options.clone(),
         limits: config.limits.clone(),
+        display: config.display.clone(),
+        performance_deficit_options: config.performance_deficit_options.clone(),
+        physical_deficit_options: config.physical_deficit_options.clone(),
     };
     let native = Sheet {
         name: "Native Configuration".into(),
@@ -1087,6 +1562,211 @@ pub fn configuration_workbook(config: &XRayConfig) -> Result<WorkbookData> {
         sheets.push(sheet);
     }
     Ok(WorkbookData { sheets })
+}
+
+/// Return a count as an exact spreadsheet number. A count above 2^53 has no exact `f64`, so it fails.
+fn exact_count(value: usize) -> Result<f64> {
+    // Compare the integers: the conversion to f64 rounds 2^53 + 1 down to 2^53.
+    if value as u128 > 1_u128 << 53 {
+        return Err(invalid(format!(
+            "count {value} has no exact spreadsheet number"
+        )));
+    }
+    Ok(value as f64)
+}
+
+/// Return the Other Options rows of the sampler options, the display options, and the physical limits, in the order
+/// of `OTHER_OPTION_NAMES`.
+///
+/// Rows: `sampling_options` when the options object is nonempty (see `sampling_options_cell`); each style record
+/// that differs from its default, as a one-row name-value cell with its set keys in the field order of its record,
+/// such as `{'marker','D','s',25}` (colors as `#rrggbb` text, `none` and codes as text); `draggable_lines_color`
+/// as `#rrggbb` text, and `patch_relative_width` and `patch_alpha` as numbers, when set; and `physical_lower` and
+/// `physical_upper` when physical quantities exist. A limit is one number when every physical quantity has the
+/// same value of it, as for the defaults `-inf` and `0`, and a one-row matrix otherwise. Each limit is literal text,
+/// so an infinite limit is the text `-inf`, not a numeric cell. Each row reads back to the same value.
+fn shared_option_rows(config: &XRayConfig) -> Result<Vec<(&'static str, CellValue)>> {
+    let display = &config.display;
+    let hex = |[r, g, b]: [u8; 3]| format!("#{r:02x}{g:02x}{b:02x}");
+    let text = |value: &str| Some(SpreadsheetValue::Text(value.into()));
+    let color = |rgb: Option<[u8; 3]>| rgb.and_then(|rgb| text(&hex(rgb)));
+    let paint = |paint: Option<PaintColor>| match paint? {
+        PaintColor::None => text("none"),
+        PaintColor::Rgb(rgb) => text(&hex(rgb)),
+    };
+    let number = |value: Option<f64>| value.map(SpreadsheetValue::Number);
+    let marker = |style: &MarkerStyleOptions| {
+        vec![
+            ("marker", style.marker.and_then(|code| text(code.as_str()))),
+            ("s", number(style.s)),
+            ("facecolors", paint(style.facecolors)),
+            ("edgecolors", paint(style.edgecolors)),
+            ("linewidths", number(style.linewidths)),
+            ("alpha", number(style.alpha)),
+        ]
+    };
+    let line = |style: &LineStyleOptions| {
+        vec![
+            ("color", color(style.color)),
+            ("linewidth", number(style.linewidth)),
+            (
+                "linestyle",
+                style.linestyle.and_then(|code| text(code.as_str())),
+            ),
+            ("alpha", number(style.alpha)),
+        ]
+    };
+    let mut rows: Vec<(&'static str, Option<CellValue>)> = Vec::new();
+    if let Some(options) = config.projection_sampling.options.as_object()
+        && !options.is_empty()
+    {
+        rows.push((
+            "sampling_options",
+            Some(literal_cell(&sampling_options_cell(options)?)?),
+        ));
+    }
+    let styles = [
+        ("plot_options_valid", marker(&display.plot_options_valid)),
+        ("plot_options_bad", marker(&display.plot_options_bad)),
+        (
+            "plot_options_physically_infeasible",
+            marker(&display.plot_options_physically_infeasible),
+        ),
+        (
+            "plot_options_intervals",
+            line(&display.plot_options_intervals),
+        ),
+        ("plot_options_box", line(&display.plot_options_box)),
+        (
+            "axis_labels_options",
+            vec![
+                ("fontsize", number(display.axis_labels_options.fontsize)),
+                ("color", color(display.axis_labels_options.color)),
+            ],
+        ),
+        (
+            "legend_options",
+            vec![("fontsize", number(display.legend_options.fontsize))],
+        ),
+    ];
+    for (name, keys) in styles {
+        rows.push((name, style_cell(keys)?));
+    }
+    rows.push((
+        "draggable_lines_color",
+        display
+            .draggable_lines_color
+            .map(|rgb| CellValue::Text(hex(rgb))),
+    ));
+    rows.push((
+        "draggable_line_options",
+        style_cell(line(&display.draggable_line_options))?,
+    ));
+    rows.push((
+        "patch_relative_width",
+        display.patch_relative_width.map(CellValue::Number),
+    ));
+    rows.push(("patch_alpha", display.patch_alpha.map(CellValue::Number)));
+    rows.push((
+        "patch_options",
+        style_cell(vec![
+            ("facecolor", paint(display.patch_options.facecolor)),
+            ("edgecolor", paint(display.patch_options.edgecolor)),
+            ("linewidth", number(display.patch_options.linewidth)),
+        ])?,
+    ));
+    if !config.physical_quantities.is_empty() {
+        let lower: Vec<f64> = config.physical_quantities.iter().map(|q| q.lower).collect();
+        let upper: Vec<f64> = config.physical_quantities.iter().map(|q| q.upper).collect();
+        for (name, values) in [("physical_lower", lower), ("physical_upper", upper)] {
+            let value = if values.iter().all(|value| *value == values[0]) {
+                SpreadsheetValue::Number(values[0])
+            } else {
+                SpreadsheetValue::Matrix(
+                    ndarray::Array2::from_shape_vec((1, values.len()), values)
+                        .map_err(|error| invalid(error.to_string()))?,
+                )
+            };
+            rows.push((name, Some(literal_cell(&value)?)));
+        }
+    }
+    Ok(rows
+        .into_iter()
+        .filter_map(|(name, value)| value.map(|value| (name, value)))
+        .collect())
+}
+
+/// Return the text cell of a one-row name-value cell of the set keys, such as `{'marker','D','s',25}`, or `None`
+/// when no key is set, so the record has its default.
+fn style_cell(keys: Vec<(&str, Option<SpreadsheetValue>)>) -> Result<Option<CellValue>> {
+    let entries: Vec<SpreadsheetValue> = keys
+        .into_iter()
+        .filter_map(|(key, value)| value.map(|value| [SpreadsheetValue::Text(key.into()), value]))
+        .flatten()
+        .collect();
+    if entries.is_empty() {
+        return Ok(None);
+    }
+    literal_cell(&SpreadsheetValue::Cells(vec![entries])).map(Some)
+}
+
+/// Return a text cell that holds `value` in the shared spreadsheet literal grammar.
+fn literal_cell(value: &SpreadsheetValue) -> Result<CellValue> {
+    Ok(CellValue::Text(
+        format_spreadsheet_value(value, &LiteralLimits::default()).map_err(core_input)?,
+    ))
+}
+
+/// Return the `sampling_options` cell of a JSON options object: one row of alternating names and values, in key
+/// order.
+///
+/// A JSON number gives a number, a string a quoted text, a Boolean `true` or `false`, `null` the empty matrix `[]`,
+/// and a nonempty array of numbers a one-row matrix. Errors: `InvalidInput` that names the key when a value has no
+/// spreadsheet literal that reads back to the same JSON value under the reader rule of `sampling_options`: an
+/// object, an empty array, an array that holds a non-number, a whole float such as `2.0` (it reads back as the
+/// integer 2), or an integer above 2^53 in magnitude (it reads back as a float).
+fn sampling_options_cell(
+    options: &serde_json::Map<String, serde_json::Value>,
+) -> Result<SpreadsheetValue> {
+    use serde_json::Value;
+    let mut row = Vec::with_capacity(2 * options.len());
+    for (key, value) in options {
+        let literal = match value {
+            Value::Number(number) => number.as_f64().map(SpreadsheetValue::Number),
+            Value::String(text) => Some(SpreadsheetValue::Text(text.clone())),
+            Value::Bool(flag) => Some(SpreadsheetValue::Bool(*flag)),
+            Value::Null => Some(SpreadsheetValue::Matrix(ndarray::Array2::zeros((0, 0)))),
+            Value::Array(items) if !items.is_empty() => items
+                .iter()
+                .map(Value::as_f64)
+                .collect::<Option<Vec<_>>>()
+                .and_then(|entries| {
+                    ndarray::Array2::from_shape_vec((1, entries.len()), entries).ok()
+                })
+                .map(SpreadsheetValue::Matrix),
+            _ => None,
+        };
+        // The reader rule decides what a written value means, so the check reads the formatted value back.
+        let reads_back = literal
+            .as_ref()
+            .map(|literal| -> Result<bool> {
+                let text = format_spreadsheet_value(literal, &LiteralLimits::default())
+                    .map_err(core_input)?;
+                let parsed =
+                    parse_batch_option(&text, &BatchTableOptions::default()).map_err(core_input)?;
+                Ok(sampler_json(&parsed).is_ok_and(|back| back == *value))
+            })
+            .transpose()?
+            .unwrap_or(false);
+        let Some(literal) = literal.filter(|_| reads_back) else {
+            return Err(invalid(format!(
+                "sampling_options key '{key}' holds {value}, which has no spreadsheet literal that reads back to the same JSON value"
+            )));
+        };
+        row.push(SpreadsheetValue::Text(key.clone()));
+        row.push(literal);
+    }
+    Ok(SpreadsheetValue::Cells(vec![row]))
 }
 
 /// Read exact named columns from a stored sheet. Design coordinates are finite and direct measures exclude NaN.
@@ -1339,61 +2019,35 @@ fn sheet_number(cell: &CellValue) -> Result<Option<f64>> {
 fn parse_bool(cell: &CellValue) -> Result<bool> {
     literal_bool(&cell_literal(cell)?)
 }
-/// Parse a violation color text.
+/// Parse a violation color text with the color rules of DesignOptPy.
 ///
-/// Surrounding white space is removed. The portable forms are `#` followed by six hexadecimal digits in any letter case;
-/// the names `red`, `green`, `blue`, `black`, `yellow`, `cyan`, and `magenta` in any ASCII letter case; the lowercase
-/// one-letter codes `r`, `g`, `b`, `k`, `y`, `c`, and `m`; and a numeric literal with three entries in `[0, 1]` in one row
-/// or one column, such as `[1 0 0]` or `[1;0;0]`. Names and codes have the Matplotlib values, as in DesignOptPy.
-/// Channels are `round(255 * value)`. Bare and parenthesized triples, such as `0.5 0.5 0.5`, fail.
+/// Surrounding white space is removed. The text is parsed with the shared spreadsheet literal grammar first, and a
+/// malformed literal fails. A numeric matrix with three entries in one row or one column, such as `[1 0 0]` or
+/// `[1;0;0]`, is the RGB triple; each entry must lie in `[0, 1]`. Every other parsed value, such as text, a number,
+/// or a cell, sends the trimmed original text to `colors::color_from_text`: hexadecimal codes, `C<n>` cycle colors,
+/// the Matplotlib color names, `#rgba` forms, and gray levels in `[0, 1]`. The text `none` fails, because it would
+/// draw nothing. So the quoted text `'red'` and the cell `{1,0,0}` fail, as in DesignOptPy.
+/// Output: channels `round(255 * value)`. Bare and parenthesized triples, such as `0.5 0.5 0.5`, fail.
 fn parse_color(text: &str) -> Result<[u8; 3]> {
     let text = text.trim();
-    if let Some(hex) = text.strip_prefix('#')
-        && hex.len() == 6
-        && hex.bytes().all(|byte| byte.is_ascii_hexdigit())
-    {
-        let channel = |start: usize| {
-            u8::from_str_radix(&hex[start..start + 2], 16)
-                .map_err(|_| invalid("invalid RGB hex color"))
+    let channels =
+        match parse_spreadsheet_value(text, &LiteralLimits::default()).map_err(core_input)? {
+            SpreadsheetValue::Matrix(values)
+                if values.len() == 3 && (values.nrows() == 1 || values.ncols() == 1) =>
+            {
+                let mut entries = values.iter().copied();
+                [0; 3].map(|_| entries.next().expect("three entries"))
+            }
+            _ => crate::colors::color_from_text(text)?,
         };
-        return Ok([channel(0)?, channel(2)?, channel(4)?]);
-    }
-    // One-letter codes are lowercase only. The Matplotlib values of `g`, `y`, `c`, and `m` use 0.5 or 0.75 per channel.
-    match text {
-        "r" => return Ok([255, 0, 0]),
-        "g" => return Ok([0, 128, 0]),
-        "b" => return Ok([0, 0, 255]),
-        "k" => return Ok([0, 0, 0]),
-        "y" => return Ok([191, 191, 0]),
-        "c" => return Ok([0, 191, 191]),
-        "m" => return Ok([191, 0, 191]),
-        _ => {}
-    }
-    match text.to_ascii_lowercase().as_str() {
-        "red" => return Ok([255, 0, 0]),
-        "green" => return Ok([0, 128, 0]),
-        "blue" => return Ok([0, 0, 255]),
-        "black" => return Ok([0, 0, 0]),
-        "yellow" => return Ok([255, 255, 0]),
-        "cyan" => return Ok([0, 255, 255]),
-        "magenta" => return Ok([255, 0, 255]),
-        _ => {}
-    }
-    let channels = match parse_spreadsheet_value(text, &LiteralLimits::default()) {
-        Ok(SpreadsheetValue::Matrix(values))
-            if values.len() == 3 && (values.nrows() == 1 || values.ncols() == 1) =>
-        {
-            values
-        }
-        _ => {
-            return Err(invalid(
-                "color requires #RRGGBB, a supported name or one-letter code, or a numeric literal of three RGB components, such as [1 0 0]",
-            ));
-        }
-    };
+    color_bytes(channels)
+}
+
+/// Return the channels `round(255 * value)` of red, green, and blue values. Each value must lie in `[0, 1]`.
+fn color_bytes(channels: [f64; 3]) -> Result<[u8; 3]> {
     let mut result = [0; 3];
-    for (channel, value) in result.iter_mut().zip(channels.iter()) {
-        if !value.is_finite() || !(0.0..=1.0).contains(value) {
+    for (channel, value) in result.iter_mut().zip(channels) {
+        if !value.is_finite() || !(0.0..=1.0).contains(&value) {
             return Err(invalid("RGB components must lie in [0,1]"));
         }
         *channel = (value * 255.0).round() as u8;

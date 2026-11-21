@@ -12,8 +12,8 @@ use crate::{
 };
 use designopt_core::{DesignBox, DesignEvaluation};
 use designopt_sso::{
-    BoxSsoOptions, box_measure_volume, label_evaluation, label_evaluation_with_policy,
-    trim_box_until, trimming_order,
+    BoxMeasure, BoxOrdering, BoxSsoOptions, BoxTrimmer, box_measure_volume, label_evaluation,
+    label_evaluation_with_policy, trim_box_until, trim_box_with_measure, trimming_order_with,
 };
 use ndarray::{Array1, Array2, ArrayView2, Axis};
 use rand::SeedableRng;
@@ -602,7 +602,8 @@ fn select_rows(matrix: ArrayView2<'_, f64>, rows: &[usize]) -> Array2<f64> {
     })
 }
 
-/// Convert direct stored measures using the current declared inclusive limits and unit conversion weights.
+/// Convert direct stored measures using the current declared inclusive limits and the conversion options
+/// (`performance_deficit_options`, `physical_deficit_options`).
 /// Return aligned deficits and raw measures. Positive infinity retains explicit response rejection. No model runs.
 pub fn stored_evaluation(domain: &XRayDomain) -> Result<XRayEvaluation> {
     let config = domain.config();
@@ -620,7 +621,7 @@ pub fn stored_evaluation(domain: &XRayDomain) -> Result<XRayEvaluation> {
     })
 }
 
-/// Convert the stored measures of `data` to deficits with the limits and weights of `config`.
+/// Convert the stored measures of `data` to deficits with the limits, factors, and weights of `config`.
 /// Input: observations that passed `XRaySampleData::validate_for_config` for `config`.
 /// Output: one deficit row per stored row. The raw measures are borrowed, not copied.
 /// Positive infinity keeps an explicit response rejection.
@@ -629,10 +630,15 @@ pub(crate) fn stored_deficits(
     config: &XRayConfig,
 ) -> Result<DesignEvaluation> {
     Ok(DesignEvaluation::new(
-        convert(data.columns.performance_measures.view(), &config.quantities)?,
+        convert(
+            data.columns.performance_measures.view(),
+            &config.quantities,
+            &config.performance_deficit_options,
+        )?,
         convert(
             data.columns.physical_measures.view(),
             &config.physical_quantities,
+            &config.physical_deficit_options,
         )?,
     )?)
 }
@@ -892,7 +898,7 @@ pub(crate) fn evaluate_stored_rows(
             }
             marked_requirement(
                 effective.performance_deficit().row(row),
-                config.marker_criterion,
+                config.marker_criterion.unwrap_or_default(),
                 &mut rng,
             )
         })
@@ -937,6 +943,24 @@ pub struct StoredTrimResult {
     pub result: XRayStoredBoxResult,
 }
 
+/// Custom strategies of a stored-observation trim. A missing entry selects the built-in strategy.
+///
+/// The callbacks are the `BoxSsoCallbacks` hooks of the model workflow that a trim of stored rows uses. DesignOptPy
+/// holds the same three strategies in `BoxSsoOptions.measure`, `.trimming_orderer`, and `.trimmer`; DesignOptRs keeps
+/// the options serializable and passes the callbacks separately.
+#[derive(Default)]
+pub struct StoredTrimCallbacks<'a> {
+    /// Box measure: a box and its valid-row fraction in `[0, 1]` give a finite nonnegative value.
+    /// Default: the box volume, weighted by an available fraction (`box_measure_volume`).
+    pub measure: Option<&'a BoxMeasure<'a>>,
+    /// Exclusion order: the scores of the invalid trim rows give complete local permutations of those rows.
+    /// Default: `trimming_order` with `BoxSsoOptions::trimming_order`.
+    pub ordering: Option<&'a mut dyn BoxOrdering>,
+    /// Trimmer: the trim rows, their valid flags, the orders, the initial box, the trim options, and the measure
+    /// (custom or built-in) give a box inside the initial box. Default: the greedy trim of `designopt_sso`.
+    pub trimmer: Option<&'a mut dyn BoxTrimmer>,
+}
+
 /// Run `trim_stored_box` with the options of the configuration, and keep its producing configuration.
 /// `XRaySession::commit_stored_trim` installs the box only when this configuration still matches.
 ///
@@ -950,8 +974,25 @@ pub fn compute_stored_trim(
     seed: u64,
     control: &JobControl,
 ) -> Result<StoredTrimResult> {
+    compute_stored_trim_with(domain, seed, control, &mut StoredTrimCallbacks::default())
+}
+
+/// Run `compute_stored_trim` with custom strategies (see `StoredTrimCallbacks` and `trim_stored_box_with`).
+///
+/// Inputs: the stored domain, the seed of a random row order, the job clock, and the callbacks. Output: the trim
+/// with its producing configuration. No model or sampler runs.
+/// The job clock is checked as in `compute_stored_trim`, between the stages and after the trim. Limit: with a custom
+/// measure or a custom trimmer, the trimming passes run without a check, so a cancellation or a passed deadline
+/// stops the trim only after its last pass. Only the built-in measure path stops at the start of a pass.
+/// Errors: those of `trim_stored_box_with`, `XRayError::Cancelled`, and `XRayError::DeadlineExceeded`.
+pub fn compute_stored_trim_with(
+    domain: &XRayDomain,
+    seed: u64,
+    control: &JobControl,
+    callbacks: &mut StoredTrimCallbacks<'_>,
+) -> Result<StoredTrimResult> {
     let producing_configuration = domain.stamp_checked(control)?;
-    let result = trim_stored_box_with_checks(domain, None, seed, &|| control.check())?;
+    let result = trim_stored_box_with_checks(domain, None, seed, &|| control.check(), callbacks)?;
     control.check()?;
     Ok(StoredTrimResult {
         producing_configuration,
@@ -971,18 +1012,51 @@ pub fn trim_stored_box(
     options: Option<&BoxSsoOptions>,
     seed: u64,
 ) -> Result<XRayStoredBoxResult> {
-    trim_stored_box_with_checks(domain, options, seed, &|| Ok(()))
+    trim_stored_box_with(domain, options, seed, &mut StoredTrimCallbacks::default())
 }
 
-/// Run `trim_stored_box` and call `check` between its stages and at the start of every trimming
-/// pass (`trim_box_until`). An error of `check` stops the trim and is returned unchanged. Without
-/// an error, the result equals that of `trim_stored_box`. With several trimming workers, the
+/// Run `trim_stored_box` with a custom box measure, exclusion order, or trimmer. No model or sampler runs.
+///
+/// Inputs: the stored domain, the options (`None`: `XRayConfig::effective_optimization_options`), the seed of a
+/// random row order, and the callbacks; a missing callback selects the built-in strategy, so empty callbacks give
+/// the result of `trim_stored_box`. Output: the box and the evidence of `trim_stored_box`.
+///
+/// Steps, as in DesignOptPy `trim_stored_box`: the valid rows inside the design space give the initial box, and the
+/// rows inside it are the trim rows. Without an invalid trim row, the box stays the initial box, and the selected
+/// measure is `measure(&initial_box, Some(1.0))` for a custom measure, or the built-in result. Otherwise the orders
+/// come from `trimming_order_with` with the custom ordering, and the trim from the custom trimmer (which receives the
+/// custom or the built-in measure), from `trim_box_with_measure` for a custom measure, or from the built-in trim.
+///
+/// Errors: `InvalidInput` before any trim work when a custom measure without a custom trimmer meets
+/// `options.trimming.workers` above one, because a custom measure runs on the calling thread. After a custom
+/// trimmer, in the order of DesignOptPy: `capped trimmer must report passes_completed within the pass cap`, then
+/// `stored trimmer candidate must be contained within the valid-row extent`, then
+/// `stored trimmer measure must be finite and nonnegative`; a custom measure value is checked with the last rule.
+/// The errors of `trim_stored_box` and of the callbacks propagate.
+pub fn trim_stored_box_with(
+    domain: &XRayDomain,
+    options: Option<&BoxSsoOptions>,
+    seed: u64,
+    callbacks: &mut StoredTrimCallbacks<'_>,
+) -> Result<XRayStoredBoxResult> {
+    trim_stored_box_with_checks(domain, options, seed, &|| Ok(()), callbacks)
+}
+
+/// The built-in measure of a stored trim: the box volume, weighted by an available valid-row fraction.
+fn builtin_measure(bounds: &DesignBox, fraction: Option<f64>) -> designopt_core::Result<f64> {
+    box_measure_volume(bounds, fraction.unwrap_or(1.0))
+}
+
+/// Run `trim_stored_box_with` and call `check` between its stages and, on the built-in measure path, at the start
+/// of every trimming pass (`trim_box_until`). An error of `check` stops the trim and is returned unchanged. Without
+/// an error, the result equals that of `trim_stored_box_with`. With several trimming workers, the
 /// passes call `check` on their threads, so it must be `Sync`.
 fn trim_stored_box_with_checks(
     domain: &XRayDomain,
     options: Option<&BoxSsoOptions>,
     seed: u64,
     check: &(dyn Fn() -> Result<()> + Sync),
+    callbacks: &mut StoredTrimCallbacks<'_>,
 ) -> Result<XRayStoredBoxResult> {
     let config = domain.config();
     config.validate()?;
@@ -990,6 +1064,14 @@ fn trim_stored_box_with_checks(
         .cloned()
         .unwrap_or_else(|| config.effective_optimization_options());
     options.validate()?;
+    if callbacks.measure.is_some()
+        && callbacks.trimmer.is_none()
+        && !options.trimming.workers.is_serial()
+    {
+        return Err(invalid(
+            "stored trimming with more than one worker needs the built-in measure, because a custom measure runs on the calling thread",
+        ));
+    }
     let data = config
         .sample_data
         .as_ref()
@@ -1045,36 +1127,113 @@ fn trim_stored_box_with_checks(
     check()?;
     let mut rng = ChaCha8Rng::seed_from_u64(seed);
     // A row order has no entries without a rejected row. The trimmer then keeps the box and reports zero passes.
-    let orders = trimming_order(
+    let orders = trimming_order_with(
         viable.mapv(|value| !value).view(),
         scores.view(),
         options.trimming_order,
         &mut rng,
+        callbacks
+            .ordering
+            .as_mut()
+            .map(|ordering| &mut **ordering as &mut dyn BoxOrdering),
     )?;
     check()?;
-    let stopped = trim_box_until(
-        samples.view(),
-        viable.view(),
-        &orders,
-        &initial_box,
-        &options.trimming,
-        &|| check().is_err(),
-    )?;
-    // The trimmer stops only when `check` failed. A cancellation or a passed deadline stays in
-    // effect, so the next call returns the same error.
-    let Some(result) = stopped else {
-        check()?;
-        return Err(XRayError::Worker(
-            "the stored trim stopped although its check passed".into(),
-        ));
+    let custom = callbacks.measure.is_some() || callbacks.trimmer.is_some();
+    let builtin: &BoxMeasure<'_> = &builtin_measure;
+    let measure: &BoxMeasure<'_> = callbacks.measure.unwrap_or(builtin);
+    // `None`: no invalid trim row, so a custom strategy has nothing to trim, as in DesignOptPy.
+    let trimmed = if custom && viable.iter().all(|valid| *valid) {
+        None
+    } else if let Some(trimmer) = callbacks.trimmer.as_mut() {
+        let raw = trimmer.trim(
+            samples.view(),
+            viable.view(),
+            &orders,
+            &initial_box,
+            &options.trimming,
+            measure,
+        )?;
+        if options
+            .trimming
+            .maximum_passes
+            .is_some_and(|cap| raw.passes_completed > cap)
+        {
+            return Err(invalid(
+                "capped trimmer must report passes_completed within the pass cap",
+            ));
+        }
+        Some(raw)
+    } else if callbacks.measure.is_some() {
+        Some(trim_box_with_measure(
+            samples.view(),
+            viable.view(),
+            &orders,
+            &initial_box,
+            &options.trimming,
+            measure,
+        )?)
+    } else {
+        let stopped = trim_box_until(
+            samples.view(),
+            viable.view(),
+            &orders,
+            &initial_box,
+            &options.trimming,
+            &|| check().is_err(),
+        )?;
+        // The trimmer stops only when `check` failed. A cancellation or a passed deadline stays in
+        // effect, so the next call returns the same error.
+        let Some(result) = stopped else {
+            check()?;
+            return Err(XRayError::Worker(
+                "the stored trim stopped although its check passed".into(),
+            ));
+        };
+        Some(result)
     };
-    let final_inside = result
-        .candidate_box
-        .contains(data.columns.design_samples.view())?;
+    let (candidate_box, selected_measure, trimming_passes, trimming_complete) = match trimmed {
+        Some(result) => (
+            result.candidate_box,
+            result.measure,
+            result.passes_completed,
+            result.search_complete,
+        ),
+        None => (
+            initial_box.clone(),
+            measure(&initial_box, Some(1.0))?,
+            0,
+            true,
+        ),
+    };
+    if custom {
+        let candidate = &candidate_box;
+        if candidate.dimension() != initial_box.dimension()
+            || candidate
+                .lower()
+                .iter()
+                .zip(initial_box.lower())
+                .any(|(a, b)| a < b)
+            || candidate
+                .upper()
+                .iter()
+                .zip(initial_box.upper())
+                .any(|(a, b)| a > b)
+        {
+            return Err(invalid(
+                "stored trimmer candidate must be contained within the valid-row extent",
+            ));
+        }
+        if !selected_measure.is_finite() || selected_measure < 0.0 {
+            return Err(invalid(
+                "stored trimmer measure must be finite and nonnegative",
+            ));
+        }
+    }
+    let final_inside = candidate_box.contains(data.columns.design_samples.view())?;
     Ok(XRayStoredBoxResult {
-        final_measure: box_measure_volume(&result.candidate_box, 1.0)?,
-        selected_measure: result.measure,
-        candidate_box: result.candidate_box,
+        final_measure: box_measure_volume(&candidate_box, 1.0)?,
+        selected_measure,
+        candidate_box,
         initial_box,
         number_stored_rows: data.number_rows(),
         total_valid_rows: admitted.len(),
@@ -1084,8 +1243,8 @@ fn trim_stored_box_with_checks(
         number_other_rows: (0..data.number_rows())
             .filter(|row| final_inside[*row] && !valid[*row])
             .count(),
-        trimming_complete: result.search_complete,
-        trimming_passes: result.passes_completed,
+        trimming_complete,
+        trimming_passes,
         options,
     })
 }

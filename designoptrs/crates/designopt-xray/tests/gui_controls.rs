@@ -994,3 +994,30 @@ fn save_writes_the_bundle_on_a_separate_thread_and_reports_completion() {
         app.session.results_csv().unwrap()
     );
 }
+
+/// With `patch_relative_width` 0.1, a press 15 GUI points beside the box lower line grabs and moves it, because
+/// the grab tolerance is 0.1 times the design-space length of the variable, here 0.1 times the plot width. Without
+/// the option, the native tolerance of 6 GUI points misses the line, so the same drag changes no bound.
+/// Fixture: the demo application with current samples; the option changes only the display options.
+/// Regression: the configured hit tolerance is ignored.
+#[test]
+fn patch_relative_width_sets_the_bound_grab_tolerance() {
+    for (width, grabs) in [(Some(0.1), true), (None, false)] {
+        let mut app = app_with_current_samples();
+        let mut config = app.session.domain.config().clone();
+        config.display.patch_relative_width = width;
+        app.session.domain.replace_config(config).unwrap();
+        assert!(app.session.projections_current());
+        let context = egui::Context::default();
+        frame(&mut app, &context, vec![]);
+        let (line, variable) = lower_line_of_first_plot(&app);
+        let plot = app.plot_rect(0).unwrap();
+        let distance = 15.0;
+        assert!(distance > 6.0 && distance < 0.1 * plot.width());
+        let before = app.session.domain.config().variables[variable].box_lower;
+        let start = line - Vec2::new(distance, 0.0);
+        drag(&mut app, &context, start, start - Vec2::new(10.0, 0.0));
+        let after = app.session.domain.config().variables[variable].box_lower;
+        assert_eq!(after < before, grabs, "{width:?}: {before} -> {after}");
+    }
+}

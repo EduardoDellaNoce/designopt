@@ -65,3 +65,35 @@ fn work_settings_do_not_change_the_domain_revision() {
     domain.replace_config(config).unwrap();
     assert_eq!(domain.revision(), 1);
 }
+
+/// A zero normalization factor, a negative weight, and a two-entry weight vector for three performance quantities
+/// each fail `XRayConfig::validate`, naming the field, so no model call sees an invalid conversion policy.
+/// Fixture: the model domain of `domain` with two more performance quantities.
+/// Regression: an invalid policy reaches the model.
+#[test]
+fn invalid_deficit_options_fail_before_any_evaluation() {
+    let mut base = domain().config().clone();
+    for name in ["q2", "q3"] {
+        base.quantities
+            .push(QuantityOfInterest::new(name, f64::NEG_INFINITY, 0.0).unwrap());
+    }
+    base.validate().unwrap();
+    let mut zero_factor = base.clone();
+    zero_factor.performance_deficit_options.normalization_factor = vec![Some(0.0)];
+    let mut negative_weight = base.clone();
+    negative_weight.physical_deficit_options.weight = vec![-1.0];
+    let mut short_vector = base.clone();
+    short_vector.performance_deficit_options.weight = vec![1.0, 2.0];
+    for (config, field) in [
+        (
+            zero_factor,
+            "performance_deficit_options.normalization_factor",
+        ),
+        (negative_weight, "physical_deficit_options.weight"),
+        (short_vector, "performance_deficit_options.weight"),
+    ] {
+        let error = config.validate().unwrap_err();
+        assert!(error.to_string().contains(field), "{error}");
+        assert!(XRayDomain::new(config).is_err());
+    }
+}

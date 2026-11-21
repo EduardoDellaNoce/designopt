@@ -62,6 +62,21 @@ The result does not certify any unobserved design. It changes no live domain bou
 The caller can install `candidate_box` separately with `set_solution_box`.
 Model `compute_optimization` rejects stored mode and names this distinct operation.
 
+`trim_stored_box_with` and `compute_stored_trim_with` take `StoredTrimCallbacks`: a custom box `measure`, a custom
+exclusion `ordering`, and a custom `trimmer`, the strategies that DesignOptPy holds in `BoxSsoOptions.measure`,
+`.trimming_orderer`, and `.trimmer`. A missing callback selects the built-in strategy, so `trim_stored_box` and
+`compute_stored_trim` are these functions with empty callbacks. The ordering receives the scores of the invalid trim
+rows and returns complete local permutations of them (the `BoxOrdering` contract). The trimmer receives the trim
+rows, their valid flags, the orders, the initial box, the trim options, and the measure, custom or built-in. Without
+an invalid trim row, a custom strategy does not run, and the selected measure is `measure(initial_box, 1)`.
+After a custom trimmer, the result is checked in the order of DesignOptPy: the pass count within the pass cap
+(`capped trimmer must report passes_completed within the pass cap`), then containment in the initial box
+(`stored trimmer candidate must be contained within the valid-row extent`), then a finite nonnegative measure
+(`stored trimmer measure must be finite and nonnegative`). A custom measure runs on the calling thread, so a custom
+measure with the built-in trimmer and more than one trimming worker fails before any trim work. With a custom measure
+or trimmer, `compute_stored_trim_with` checks the job clock only between the stages, not at each trimming pass.
+No model or sampler runs.
+
 Portable sessions use schema version 5. They write the observations once, in the session configuration, the
 shared deficits and labels once, and the source indices of each panel.
 Native stored-session command-line execution requires `--headless`; `--optimize` performs observed-only trimming.
@@ -211,9 +226,29 @@ Negative infinity disables an ordinary requirement.
 Every physical deficit remains mandatory. Positive-infinity rejection remains decisive.
 Primary deficit matrices preserve raw normalized margins; duplicate raw-deficit fields were removed.
 
+`MeasuresEvaluator`, stored observations, and the limit relabel convert raw measures to deficits with the limits of
+each quantity and the options `performance_deficit_options` and `physical_deficit_options` (`MeasureDeficitOptions`,
+the DesignOptPy record). For each active side, the directional deficit is `d = (lower - m) / scale` or
+`d = (m - upper) / scale`; a side weight `w` gives `d / w` when `d <= 0` and `w * d` when `d > 0`, and the larger side
+is the deficit. `normalization_factor` fixes the scale; a `None` entry (NaN in DesignOptPy) selects the automatic scale:
+the first positive finite candidate of the limit span, the absolute upper limit, and the absolute lower limit,
+otherwise 1. `weight` applies to both sides, and `weight_lower_limit` and `weight_upper_limit` replace it on their
+side. Each vector holds one entry or one entry per quantity of its group; factors and weights must be finite and
+positive, and `XRayConfig::validate` names the field of an invalid entry. The defaults (automatic scales, unit
+weights) keep the earlier deficits. Every scale comes from the configuration, never from a batch, so a design has the
+same deficit for every batch size. The options are numerical inputs: a change makes projections stale, and a relabel
+does not cover it. A custom `XRayEvaluator` that returns deficits owns its conversion and ignores both options.
+
 The default marker selects the largest violated active performance deficit.
 Ties select the first declared quantity.
 `MarkerCriterion::Random` selects a violated quantity using the run's native random generator.
+`marker_criterion` `None` computes exactly as `Some(Worst)`, and the window then merges every violated-requirement class
+into one class "Bad design" with the shared bad color (`designopt_plotting::style::BAD_COLOR`) and the diamond marker;
+the marker-rule sentence of the legend and the class tables is left out. A switch between `None` and `Some(Worst)` keeps
+evidence current, and the window shows the new classes without a new computation. The SVG export draws that layer in
+the same bad color; as every `BAD_COLOR` layer of the SVG figures, it shows crosses, while the window draws diamonds.
+The workbook cannot hold `None`: `configuration_workbook` leaves the `marker_colors_criterion` row out, so the workbook
+reads back as `worst`.
 GUI and SVG categories use green for valid designs, gray for physical infeasibility, and amber for model rejection.
 In the GUI, valid designs are dots, physically infeasible rows are rings, and rejected rows are crosses.
 Each violated requirement has its own open marker: cross, plus, triangle, square, or diamond, in this order, and then again. The shape repeats the information of the color, so the plots stay readable without color.
@@ -468,7 +503,7 @@ Square plots in a wide panel would otherwise keep their column count and leave w
 
 | Tab | Content |
 | --- | --- |
-| Design Variables | **Undo** and **Redo**, then one panel per variable: four fields and a range slider. One header row names the field columns: design-space lower, box lower, box upper, and design-space upper. The box fields are wider and hold blue text, the color of the box in the plots. For a model source, a checkbox above the panels makes Update Plot keep the projections whose sampling box did not change after a box-bound edit (off by default). |
+| Design Variables | **Undo** and **Redo**, then one panel per variable: four fields and a range slider. One header row names the field columns: design-space lower, box lower, box upper, and design-space upper. The box fields are wider and hold blue text, the color of the box in the plots; `draggable_lines_color` replaces the blue. For a model source, a checkbox above the panels makes Update Plot keep the projections whose sampling box did not change after a box-bound edit (off by default). |
 | System Parameters | The model summary, then one row per constant parameter. Stored data has no parameters, so this tab is disabled there. |
 | Quantities of Interest | One panel per performance quantity: its violation text, active status, limits, and violation color. One header row names the columns. Physical feasibility quantities follow; they always apply. |
 | Values from Plot | The classification of the selected sample, **Copy sample**, its full design, each response with its configured limits and requirement state, its response, and its physical feasibility. A response without a raw measure shows its dimensionless deficit, labelled `(deficit)` and without a unit. The decimal points of each column line up. A click on a value copies its exact text, and `Copied` shows beside it. **Classes in this projection** counts the samples that the plot of the selected projection shows as each legend class, with the share of all samples and a bar in the class color. A row under the pointer emphasizes its class in the plots, as a legend row does. |
@@ -569,7 +604,7 @@ Below its legend, the enlarged view lists **All projections** with their counts;
 The legend lists only the classes that some projection shows, each with a check box and the marker shape of the class.
 Good or valid designs are filled dots, physically infeasible designs are rings, and rejected evaluations are crosses in their own color.
 Each violated requirement has its own color and one of five open shapes: cross, plus, triangle, square, and diamond. An open shape leaves a dot under it visible.
-A bad sample with several violated performance requirements shows one performance marker: by default the requirement with the largest normalized deficit, or a random one when `marker_criterion` is `Random`.
+A bad sample with several violated performance requirements shows one performance marker: by default the requirement with the largest normalized deficit, or a random one when `marker_criterion` is `Random`. With `marker_criterion` `None`, every bad sample shows one common class, "Bad design", a diamond in the shared bad color.
 A physically infeasible sample shows its ring and, when it also violates a performance requirement or is rejected, that marker too. Such a sample counts in two classes, so class shares can add up to more than 100 %; the class tables then say so. Each deficit is divided by the scale of its requirement, so quantities with different units compare.
 The legend then shows the box lines, the selection marks, and an explanation in labelled lines: axes, other variables, counts, markers, evidence, and classes.
 When the explanation does not fit, the legend keeps a short form: which samples a plot shows, the evidence caution, the marker rule, and the class gestures. **How to read these plots** opens the full explanation.
@@ -588,6 +623,37 @@ Each projection holds two kinds of box lines:
 
 The two kinds separate when you move a bound. This shows that the samples do not describe the current box.
 Where the two boxes coincide, the black casing shows on both sides of the blue edge.
+
+### Display options in the window
+
+`XRayConfig::display` holds the portable keys of the workbook style rows (see "Native exports and workbooks").
+Each unset key keeps the native style above, so a workbook without style rows keeps the native look.
+A set key replaces the native value of its element. The keys use the Matplotlib units: a point is 1/72 inch, and a
+GUI point of the window is 1/96 inch at 100 % scale, so every size key is multiplied by 4/3. The Display menu marker
+scale, marker opacity, and text scale still multiply the result. The options change no sample, label, count, or
+result, so the shown samples stay current.
+
+| Option | Element of the window | Rule |
+| --- | --- | --- |
+| `plot_options_valid` | good or valid dots | Each set key replaces the native value: shape (`marker`), extent `sqrt(s) * 4/3` (`s`), fill (`facecolors`), edge color (`edgecolors`), edge width `linewidths * 4/3`, and opacity (`alpha`). |
+| `plot_options_physically_infeasible` | physically infeasible rings | As above. The native ring is an unfilled circle. |
+| `plot_options_bad` | every violated-requirement class and the rejected class | `marker` replaces the per-requirement shapes and the rejected cross; `facecolors` replaces the requirement colors as fill. `edgecolors`, `s`, `linewidths`, and `alpha` as above. |
+| `plot_options_intervals` | the thin black dashed extensions of the box of the shown samples | `color`, width `linewidth * 4/3`, `linestyle` (`none` hides them), and `alpha`. |
+| `plot_options_box` | the black casing of that box | the same keys. |
+| `draggable_lines_color` | the current box: lines, edges, handles, box fields, and slider ranges | replaces the native blue in these elements only. The blue accent of buttons, status text, and selection marks stays. |
+| `draggable_line_options` | the current box lines and edges | width `linewidth * 4/3` replaces the base widths (a line under the pointer or in a drag keeps its native extra width); `linestyle` sets the extensions; `color` replaces `draggable_lines_color` in the plots; `alpha`. |
+| `patch_relative_width` | grab tolerance of a bound line | `w` gives the tolerance `max(w * (upper - lower), 6 GUI points)`, with the design-space length of the line's variable converted to GUI points on the plot axis. The minimum keeps a thin line usable on small plots, as the pixel minimum of DesignOptPy does. Without it, the native 6 GUI points. |
+| `patch_alpha`, `patch_options` | selection patches | When either is set, a band surrounds each bound line: fill `facecolor` (default the color of the current box lines) at opacity `patch_alpha` (default 0.01, the DesignOptPy default), and edge `edgecolor` with width `linewidth * 4/3` (default no edge). Its half-width is `w * (upper - lower)` without the minimum, as in DesignOptPy, or 6 GUI points without `patch_relative_width`, so the band shows the grab area. Without either option, no band is drawn. |
+| `axis_labels_options` | axis labels | `fontsize * 4/3` (times the text scale) and `color` replace the native label size and color. |
+| `legend_options` | legend class rows | `fontsize * 4/3` (times the text scale) replaces the native size. |
+
+Shapes: `o` circle, `s` square, `^` upward triangle, `v` downward triangle, `D` diamond, `X` filled diagonal cross,
+`P` filled upright cross (two filled bars), and the thin strokes `x` and `+`. A thin stroke has the color `edgecolors`,
+else `facecolors`, else the class color. A shape keeps the native fill and edge of its class unless `facecolors` or
+`edgecolors` replace them, so a violated class with `marker` `D` draws an open diamond in the requirement color.
+The legend and the class tables draw each class with the look of the plots. A dot with a style key is a polygon, not
+the prerasterized disc of a native dot, and the white outline of the Display menu applies only to native dots.
+The bundle and `export_svg` keep their fixed SVG style; the display options apply to the window only.
 
 Editing rules:
 
@@ -710,28 +776,52 @@ The numeric sheets read the design-space and solution bounds, the parameter valu
   The reader computes it with `DesignBox::interpolate`, the box interpolation rule that DesignOptPy also uses,
   so both readers give bit-identical default bounds. For the interval [0.3, 0.9], the defaults are 0.45 and 0.75.
 
-A violation color text is trimmed. It is `#` followed by six hexadecimal digits; one of the names `red`, `green`, `blue`,
-`black`, `yellow`, `cyan`, and `magenta` in any ASCII letter case; one of the lowercase one-letter codes `r`, `g`, `b`, `k`,
-`y`, `c`, and `m`; or a numeric literal with three entries in [0, 1] in one row or one column, such as `[1 0 0]`.
-Names and codes have the Matplotlib values, as in DesignOptPy: `y`, `c`, and `m` use 0.75 per channel, so `y` is
-(191, 191, 0), and `g` and `green` give 128 in the green channel. Each channel is `round(255 * value)`.
-Bare and parenthesized triples, such as `0.5 0.5 0.5`, fail.
-DesignOptPy also accepts the other Matplotlib color forms. This reader rejects them.
+A violation color text follows the color rules of DesignOptPy. The text is trimmed and read with the shared spreadsheet
+literal grammar first; a malformed literal fails. A numeric matrix with three entries in [0, 1] in one row or one column,
+such as `[1 0 0]` or `[1;0;0]`, is the RGB triple. Any other value sends the trimmed text to these rules, in order:
+
+1. An optional `#`, then a nonzero multiple of three hexadecimal digits in any letter case: each channel takes one third
+   of the digits, and its value is `int(digits, 16) / (16^width - 1)`. So `abc`, `bad`, `123456`, and `#123456789` are
+   hexadecimal colors.
+2. `C` followed by ASCII digits: color `n mod 10` of the default Matplotlib cycle, the ten Tableau colors. Rule 1 runs
+   first, so `C13` is the hexadecimal color (204, 17, 51), while `C3` is the cycle color (214, 39, 40).
+3. `none` in any ASCII letter case fails with `the color 'none' draws nothing; choose a visible color`. DesignOptPy
+   rejects it with the same message.
+4. A name of the Matplotlib 3.11.1 color table: the CSS4 names, the base codes, the `tab:` names, and the `xkcd:` names,
+   with both `gray` and `grey`. A text of more than one character ignores letter case, so `Red` and `XKCD:Sky Blue`
+   are names. A one-character text must be one of the lowercase codes `b`, `c`, `g`, `k`, `m`, `r`, `w`, and `y`,
+   so `R` fails. `y`, `c`, and `m` use 0.75 per channel, so `y` is (191, 191, 0); `g` and `green` give 128 in the
+   green channel.
+5. `#` followed by four or eight hexadecimal digits (`#rgba`, `#rrggbbaa`): the RGB part. The opacity is ignored.
+6. A decimal number text in [0, 1], such as `0.25`: that gray level.
+
+Each channel is `round(255 * value)`. Any other text fails, for example a bare or parenthesized triple such as
+`0.5 0.5 0.5`, a quoted name such as `'red'`, or `{1,0,0}`. Two limits remain: `C<n>` always uses the default Matplotlib
+cycle, while DesignOptPy reads the active Matplotlib style; and a gray level uses the Rust number parser, which rejects
+digit separators such as `0.2_5` and non-ASCII digits, which Python accepts.
 
 The optional `Active` column of `Quantities of Interest` uses the Boolean rule of the Other Options below.
 A blank cell keeps the quantity active.
 
-Native workbooks add `Native Configuration` for physical quantity limits and additional native settings.
-That sheet gives only the native settings: `batch_size`, `retain_raw_measures`, `projection_sampling`,
-the physical quantity limits, the optimization fields without a workbook key (the performance scoring policy, the
-performance weights, and `retain_history`), and `limits`. The shared Other Options take their values only from the `Other Options` sheet.
-A blank or absent shared row gives the default, as in DesignOptPy, also when the native sheet holds another value.
+Native workbooks add `Native Configuration` for additional native settings.
+That sheet gives only the native settings: `retain_raw_measures`, the sampler ID and version of `projection_sampling`,
+the physical quantity names of a model source, the optimization fields without a workbook key (the performance scoring
+policy, the performance weights, and `retain_history`), and `limits`. The shared Other Options take their values only
+from the `Other Options` sheet: also the evaluation batch size, the display options, the sampler options, and the
+physical quantity limits. A blank or absent shared row gives the default, as in DesignOptPy, also when the native sheet
+holds another value. So a workbook without `physical_lower` and `physical_upper` rows has the limits `(-inf, 0]`.
 The same rule applies to `requirement_space`, which only the `optimization_options` cell sets.
 `configuration_workbook` writes the Other Options rows `monitor`, `maximum_number_of_plots_per_row`, `number_samples_per_plot`,
 `marker_colors_criterion`, `initial_view`, and `reuse_transposed_pair_samples`. It then writes `optimization_options` when
-the configuration holds optimization options or a requirement space other than `Omega2`, and `physical_feasibility_columns`
-last for stored data.
-It writes `batch_size` only in the `Native Configuration` sheet, so a written workbook has no Other Options name that DesignOptPy rejects.
+the configuration holds optimization options or a requirement space other than `Omega2`, and then
+`maximum_evaluation_batch_size`. Then come `sampling_options` when the sampler holds options, each display option that is
+set (a style row holds only its set keys), and `physical_lower` and `physical_upper` when physical quantities exist.
+`physical_feasibility_columns` comes last for stored data. Every written name is a DesignOptPy name, and every row reads
+back to the same value. A physical limit is one number when every physical quantity has the same value of that limit,
+as for the defaults, and a one-row matrix such as `[-1 -2]` otherwise; an infinite limit is the text `-inf`.
+A `sampling_options` value without a spreadsheet literal that reads back to the same JSON value fails, naming its key:
+an object, an empty array, an array with a non-number, a whole float such as `2.0` (it reads back as the integer 2),
+or an integer above 2^53.
 The caller always supplies the compiled evaluator ID and version explicitly.
 
 The `Description` column of `Other Options` holds the option name. Names compare exactly: case-sensitive and without trimming.
@@ -749,12 +839,29 @@ Then each option checks its value with the DesignOptPy rule:
 | `reuse_transposed_pair_samples` | `reuse_samples_of_equivalent_pairs` | Boolean: a Boolean cell, the number 0 or 1, or the text `true` or `false` in any ASCII letter case, also quoted. |
 | `physical_feasibility_columns` | `physical_quantities` | One name, or a one-row or one-column cell of names. Needs the `Stored Samples` sheet. |
 | `optimization_options` | `optimization_options` | Name-value cell with box batch-table column names, over the source defaults. |
-| `batch_size` | `batch_size` | Positive integer. Native only. |
+| `maximum_evaluation_batch_size` | `batch_size` | Positive integer: the most rows of one model call. Default 10000. |
+| `sampling_options` | `projection_sampling.options` | Name-value cell, converted to a JSON object (see below). The sampler then checks it: the uniform sampler accepts no options. |
+| `plot_options_valid` | `display.plot_options_valid` | Style cell with the marker keys `marker`, `s`, `facecolors`, `edgecolors`, `linewidths`, `alpha`. |
+| `plot_options_bad` | `display.plot_options_bad` | Style cell with the marker keys. |
+| `plot_options_physically_infeasible` | `display.plot_options_physically_infeasible` | Style cell with the marker keys. |
+| `plot_options_intervals` | `display.plot_options_intervals` | Style cell with the line keys `color`, `linewidth`, `linestyle`, `alpha`. |
+| `plot_options_box` | `display.plot_options_box` | Style cell with the line keys. |
+| `axis_labels_options` | `display.axis_labels_options` | Style cell with the text keys `fontsize`, `color`. |
+| `legend_options` | `display.legend_options` | Style cell with the legend key `fontsize`. |
+| `draggable_lines_color` | `display.draggable_lines_color` | One color (see below), not `none`. |
+| `draggable_line_options` | `display.draggable_line_options` | Style cell with the line keys. |
+| `patch_relative_width` | `display.patch_relative_width` | Finite positive real number. |
+| `patch_alpha` | `display.patch_alpha` | Real number in [0, 1]. |
+| `patch_options` | `display.patch_options` | Style cell with the patch keys `facecolor`, `edgecolor`, `linewidth`. |
+| `physical_lower` | lower limit of each `physical_quantities` record | Real scalar, or a one-row or one-column numeric matrix without NaN, such as `[-1 -2]`. |
+| `physical_upper` | upper limit of each `physical_quantities` record | As `physical_lower`. |
 | `retain_raw_measures` | `retain_raw_measures` | Boolean. Native only. |
 
-The count options (`number_samples_per_plot`, `monitor`, `maximum_number_of_plots_per_row`, and `batch_size`) use the
-decimal-comma rule of the numeric sheets: a text cell that does not start with `[` and is one number token after each comma
-becomes a period gives that number. So `2,0` is 2, and `1,5` fails because a count is a whole number.
+The count options (`number_samples_per_plot`, `monitor`, `maximum_number_of_plots_per_row`, and
+`maximum_evaluation_batch_size`) and the real options (`patch_relative_width`, `patch_alpha`, `physical_lower`, and
+`physical_upper`) use the decimal-comma rule of the numeric sheets: a text cell that does not start with `[` and is one
+number token after each comma becomes a period gives that number. So `2,0` is 2, and `1,5` fails because a count is a
+whole number. A text that starts with `[` stays a matrix, in which a comma separates entries.
 Text with unbalanced quotes, such as `'worst"`, is not a quoted text, so it fails.
 
 `physical_feasibility_columns` holds one text value, such as `'mass'` or `mass`, or a cell with one row, such as
@@ -782,13 +889,48 @@ for stored observations, as fixed values that the cell can replace, for example 
 A configuration without optimization options but with another requirement space gets a cell with its effective options,
 so the options read back as `Some` with the same values.
 
-The first eight names are shared with the DesignOptPy workbook reader, with the same value rules.
-Any other name fails, even with a blank value, because the reader cannot honor it. A repeated name fails too.
-The plot, patch, sampling, and physical-limit options of DesignOptPy are such names.
+`physical_lower` and `physical_upper` apply after the physical quantities are known: the `physical_feasibility_columns`
+of a stored source, or the physical quantity records of the `Native Configuration` sheet. One entry sets that limit of
+every physical quantity, and a scalar without physical quantities has no effect. Otherwise the row needs one entry per
+physical quantity, in their order; another count fails, for example
+`physical_lower has 2 entries; the configuration has 1 physical feasibility quantity`. The quantity check then rejects
+a lower limit above its upper limit, a lower limit of `+inf`, and an upper limit of `-inf`. DesignOptPy accepts the
+two restrictive infinities; this reader does not.
+
+`sampling_options` is a name-value cell in the two forms of `optimization_options`. Each value becomes JSON with the
+rules of the DesignOptPy batch reader: a finite whole number with magnitude at most 2^53 is a JSON integer, another
+finite number a JSON float, text a string, and a Boolean a Boolean. A numeric matrix with one row or one column is an
+array of its converted entries, a matrix with several rows and columns an array of row arrays, and `[]` is `null`.
+A one-row cell is an array of its converted entries, and a cell with several rows an array of row arrays.
+A nonfinite number fails, because strict JSON has no form for it. DesignOptPy passes the options to a Python sampler as
+Python objects instead, so there a whole number of any size stays an `int`, a matrix stays an array, and an infinity
+stays a float.
+
+The style rows hold name-value cells in the same two forms, such as `{'marker','D';'s',25}`. `{}` gives the native
+style. DesignOptPy passes these keys to Matplotlib unchanged. The native window is not Matplotlib, so this reader reads
+only the portable keys of each group and fails for any other key, naming it:
+`workbook option 'plot_options_valid' key 'zorder' has no native X-Ray implementation; the native keys are marker, s, facecolors, edgecolors, linewidths, alpha`.
+A rejected key is truthful: the window cannot honor it. The key rules are:
+
+- `marker`: one of the codes `o`, `s`, `^`, `v`, `D`, `x`, `+`, `X`, and `P`, in exact letter case, so `d` and `.` fail.
+- `s` (marker area in square points) and `fontsize` (points): finite positive numbers.
+- `linewidths` and `linewidth` (points): finite nonnegative numbers. `alpha`: a number in [0, 1].
+- `linestyle`: `-`, `--`, `-.`, `:`, or `none`, or the Matplotlib spellings `solid`, `dashed`, `dashdot`, `dotted`,
+  `None`, `''`, and `' '`. `none` hides the lines.
+- `color`, `facecolors`, `edgecolors`, `facecolor`, and `edgecolor`: color text with the violation color rules, or a
+  one-row numeric literal of three entries in [0, 1], such as `[1 0 0]`. The paint keys `facecolors`, `edgecolors`,
+  `facecolor`, and `edgecolor` also accept `none` in any ASCII letter case: no paint. A one-column literal such as
+  `[1;0;0]` fails, because DesignOptPy passes that three-by-one matrix to Matplotlib, which rejects it.
+
+The first 24 names are shared with the DesignOptPy workbook reader, with the same value rules except the portable-key
+rule above. `retain_raw_measures` is native only.
+Any other name fails, even with a blank value, because the reader cannot honor it; `batch_size` is such a name.
+A repeated name fails too.
 A row whose name cell is empty or only white space is ignored. A blank value, `[]`, or `[ ]` keeps the default.
-For `batch_size` and `retain_raw_measures`, the default is the value of the `Native Configuration` sheet when it exists.
+Only for `retain_raw_measures` is the default the value of the `Native Configuration` sheet when it exists.
 `read_xray_workbook` reads a blank `Color of points where violated` cell from its fill, including `rgb`, `indexed`, and tinted `theme` colors. A cell without a fill gives red, as in DesignOptPy.
-The value-tree route `configuration_from_workbook` has no fills, so a blank color is red. The reader does not import Python literals or arbitrary plotting dictionaries.
+The value-tree route `configuration_from_workbook` has no fills, so a blank color is red. The reader does not import
+Python literals, and it reads only the portable keys of the plotting options.
 It reads cached formula results and never calculates workbook formulas.
 `ConfigurationSource` provides an extension interface for other configuration loaders.
 

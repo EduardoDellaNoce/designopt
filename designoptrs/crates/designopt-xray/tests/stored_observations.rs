@@ -3,15 +3,19 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+use designopt_core::DesignBox;
 use designopt_io::workbook::CellValue;
-use designopt_sso::TrimmingPasses;
+use designopt_sso::{
+    BoxMeasure, BoxTrimmer, TrimOptions, TrimResult, TrimmingPasses, box_measure_volume,
+};
 use designopt_xray::{
     DesignVariable, EvaluatorRegistry, JobControl, JobKind, JobResult, PanelRows,
-    QuantityOfInterest, XRayConfig, XRayDomain, XRayError, XRayResourceLimits, XRaySampleData,
-    XRaySession, XRaySourceMode, XRayWorker, compute_projections, compute_stored_projections,
-    compute_stored_trim, stored_evaluation, trim_stored_box,
+    QuantityOfInterest, StoredTrimCallbacks, XRayConfig, XRayDomain, XRayError, XRayResourceLimits,
+    XRaySampleData, XRaySession, XRaySourceMode, XRayWorker, compute_projections,
+    compute_stored_projections, compute_stored_trim, stored_evaluation, trim_stored_box,
+    trim_stored_box_with,
 };
-use ndarray::{Array2, ArrayView2, array};
+use ndarray::{Array2, ArrayView1, ArrayView2, array};
 
 /// Build an explicit three-coordinate stored domain with unit upper performance and zero physical limits.
 fn stored_domain(
@@ -719,4 +723,308 @@ fn infeasible_rows_keep_their_violation_and_rejection_layers_in_the_svg() {
         "violated layer, default quantity color"
     );
     assert_eq!(count("#f5af37"), 1, "rejected layer");
+}
+
+/// Return a stored domain whose valid-row extent, the unit cube, holds two invalid rows: one bad and one physically
+/// infeasible. So every stored trim of it has rows to exclude.
+fn trim_fixture() -> XRayDomain {
+    let points = array![
+        [0.0, 0.0, 0.0],
+        [0.4, 0.4, 0.4],
+        [1.0, 1.0, 1.0],
+        [0.7, 0.7, 0.7]
+    ];
+    let performance = array![[0.0], [2.0], [0.0], [0.0]];
+    let physical = array![[-1.0], [-1.0], [-1.0], [1.0]];
+    stored_domain(&points, &performance, &physical)
+}
+
+/// Return the result of a custom trimmer. Every trimmer result of these tests uses this one literal.
+fn trim_result(candidate_box: DesignBox, measure: f64, passes_completed: usize) -> TrimResult {
+    TrimResult {
+        candidate_box,
+        measure,
+        passes_completed,
+        search_complete: true,
+        residual_exclusions: 0,
+    }
+}
+
+/// A custom trimmer that ignores its inputs and returns a fixed box and pass count with the measure of that box.
+struct FixedTrimmer {
+    candidate: DesignBox,
+    passes: usize,
+}
+
+impl BoxTrimmer for FixedTrimmer {
+    /// Return the fixed box, its measure under `measure`, and the fixed pass count.
+    fn trim(
+        &mut self,
+        _samples: ArrayView2<'_, f64>,
+        _viable: ArrayView1<'_, bool>,
+        _orders: &[Vec<usize>],
+        _candidate: &DesignBox,
+        _options: &TrimOptions,
+        measure: &BoxMeasure<'_>,
+    ) -> designopt_core::Result<TrimResult> {
+        let value = measure(&self.candidate, Some(1.0))?;
+        Ok(trim_result(self.candidate.clone(), value, self.passes))
+    }
+}
+
+/// A custom measure equal to the built-in volume measure gives the box, the selected measure, the counts, and the
+/// pass evidence of `trim_stored_box`. Fixture: `trim_fixture`, default options, seed 0.
+/// Regression: the custom measure path changes the search.
+#[test]
+fn custom_volume_measure_reproduces_the_built_in_stored_trim() {
+    let domain = trim_fixture();
+    let expected = trim_stored_box(&domain, None, 0).unwrap();
+    assert!(expected.trimming_passes > 0);
+    let measure = |bounds: &DesignBox, fraction: Option<f64>| {
+        box_measure_volume(bounds, fraction.unwrap_or(1.0))
+    };
+    let mut callbacks = StoredTrimCallbacks {
+        measure: Some(&measure),
+        ..Default::default()
+    };
+    let custom = trim_stored_box_with(&domain, None, 0, &mut callbacks).unwrap();
+    assert_eq!(custom.candidate_box, expected.candidate_box);
+    assert_eq!(custom.selected_measure, expected.selected_measure);
+    assert_eq!(custom.final_measure, expected.final_measure);
+    assert_eq!(
+        [
+            custom.total_valid_rows,
+            custom.number_valid_rows,
+            custom.number_other_rows,
+            custom.trimming_passes
+        ],
+        [
+            expected.total_valid_rows,
+            expected.number_valid_rows,
+            expected.number_other_rows,
+            expected.trimming_passes
+        ]
+    );
+    assert_eq!(custom.trimming_complete, expected.trimming_complete);
+}
+
+/// A custom ordering that reverses the rows is called, and the trimmed box stays inside the initial box with
+/// consistent row counts. Fixture: `trim_fixture`, default options, seed 0.
+/// Regression: the ordering is ignored.
+#[test]
+fn custom_ordering_is_called_and_keeps_the_box_contained() {
+    let domain = trim_fixture();
+    let calls = std::cell::Cell::new(0);
+    let mut reverse = |scores: ArrayView1<'_, f64>| -> designopt_core::Result<Vec<Vec<usize>>> {
+        calls.set(calls.get() + 1);
+        Ok(vec![(0..scores.len()).rev().collect()])
+    };
+    let mut callbacks = StoredTrimCallbacks {
+        ordering: Some(&mut reverse),
+        ..Default::default()
+    };
+    let result = trim_stored_box_with(&domain, None, 0, &mut callbacks).unwrap();
+    assert!(calls.get() >= 1);
+    let (candidate, initial) = (&result.candidate_box, &result.initial_box);
+    assert!(
+        candidate
+            .lower()
+            .iter()
+            .zip(initial.lower())
+            .all(|(a, b)| a >= b)
+    );
+    assert!(
+        candidate
+            .upper()
+            .iter()
+            .zip(initial.upper())
+            .all(|(a, b)| a <= b)
+    );
+    assert!(result.number_valid_rows <= result.total_valid_rows);
+    assert!(result.number_valid_rows + result.number_other_rows <= result.number_stored_rows);
+}
+
+/// A custom trimmer that returns a box outside the initial box, or more passes than the pass cap, fails with the
+/// shared messages. A result with both defects reports the pass cap first, in the order of DesignOptPy.
+/// Fixture: `trim_fixture`, whose initial box is the unit cube, with the default cap of 200 passes.
+/// Regression: an invalid custom result is reported as evidence.
+#[test]
+fn custom_trimmer_results_are_checked() {
+    let domain = trim_fixture();
+    let unit = DesignBox::new(array![0.0, 0.0, 0.0], array![1.0, 1.0, 1.0]).unwrap();
+    let outside = DesignBox::new(array![-0.5, 0.0, 0.0], array![1.0, 1.0, 1.0]).unwrap();
+    for (candidate, passes, message) in [
+        (
+            outside.clone(),
+            1,
+            "stored trimmer candidate must be contained within the valid-row extent",
+        ),
+        (
+            unit.clone(),
+            201,
+            "capped trimmer must report passes_completed within the pass cap",
+        ),
+        (
+            outside,
+            201,
+            "capped trimmer must report passes_completed within the pass cap",
+        ),
+    ] {
+        let mut trimmer = FixedTrimmer { candidate, passes };
+        let mut callbacks = StoredTrimCallbacks {
+            trimmer: Some(&mut trimmer),
+            ..Default::default()
+        };
+        let error = trim_stored_box_with(&domain, None, 0, &mut callbacks).unwrap_err();
+        assert!(
+            matches!(&error, XRayError::InvalidInput(text) if text == message),
+            "{error}"
+        );
+    }
+    let mut trimmer = FixedTrimmer {
+        candidate: unit.clone(),
+        passes: 3,
+    };
+    let mut callbacks = StoredTrimCallbacks {
+        trimmer: Some(&mut trimmer),
+        ..Default::default()
+    };
+    let accepted = trim_stored_box_with(&domain, None, 0, &mut callbacks).unwrap();
+    assert_eq!(accepted.candidate_box, unit);
+    assert_eq!(accepted.trimming_passes, 3);
+}
+
+/// Two trimming workers with a custom measure and the built-in trimmer fail before any trim work, and the measure
+/// is never called. Fixture: `trim_fixture` with options that set two workers.
+/// Regression: a non-thread-safe measure runs on worker threads.
+#[test]
+fn custom_measure_with_several_workers_fails_before_trimming() {
+    let domain = trim_fixture();
+    let mut options = domain.config().effective_optimization_options();
+    options.trimming.workers = designopt_core::parallel::WorkerCount::new(2).unwrap();
+    let calls = std::cell::Cell::new(0);
+    let measure = |bounds: &DesignBox, fraction: Option<f64>| {
+        calls.set(calls.get() + 1);
+        box_measure_volume(bounds, fraction.unwrap_or(1.0))
+    };
+    let mut callbacks = StoredTrimCallbacks {
+        measure: Some(&measure),
+        ..Default::default()
+    };
+    let error = trim_stored_box_with(&domain, Some(&options), 0, &mut callbacks).unwrap_err();
+    assert!(
+        error.to_string().contains("needs the built-in measure"),
+        "{error}"
+    );
+    assert_eq!(calls.get(), 0);
+}
+
+/// Read a reference vector of this crate as JSON.
+fn reference_vector(name: &str) -> serde_json::Value {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/data/reference-vectors")
+        .join(name);
+    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+}
+
+/// Decode one number of a plan file: a JSON number or the tag `{"state": "nonfinite", "value": ...}`.
+fn tagged_number(value: &serde_json::Value) -> f64 {
+    match value["value"].as_str() {
+        Some("positive_infinity") => f64::INFINITY,
+        Some("negative_infinity") => f64::NEG_INFINITY,
+        Some("nan") => f64::NAN,
+        _ => value.as_f64().unwrap(),
+    }
+}
+
+/// Decode a matrix of tagged numbers, one JSON array per row.
+fn tagged_matrix(value: &serde_json::Value) -> Array2<f64> {
+    let rows: Vec<Vec<f64>> = value
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row.as_array().unwrap().iter().map(tagged_number).collect())
+        .collect();
+    Array2::from_shape_fn((rows.len(), rows[0].len()), |(r, c)| rows[r][c])
+}
+
+/// Decode a vector of tagged numbers.
+fn tagged_vector(value: &serde_json::Value) -> Vec<f64> {
+    value
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(tagged_number)
+        .collect()
+}
+
+/// The stored conversion with configured normalization factors and weights gives the DesignOptPy deficits of
+/// `G047-stored-deficit-options.json`: a fixed factor and an automatic scale, side-specific upper and lower weights,
+/// rows inside, on a limit, beyond each side, and with a `+inf` measure.
+/// Fixture: the domain of the vector, two performance quantities (one upper-only) and one physical quantity.
+/// Tolerance: relative 1e-12, absolute 1e-15 near zero; signed infinities compare exactly.
+/// Regression: configured factors or weights are ignored or applied with another formula.
+#[test]
+fn stored_conversion_applies_factors_and_weights_like_python() {
+    let vector = reference_vector("G047-stored-deficit-options.json");
+    let variables = vector["variable_names"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|name| DesignVariable::new(name.as_str().unwrap(), 0.0, 1.0, 0.25, 0.75).unwrap())
+        .collect();
+    let lower = tagged_vector(&vector["quantity_lower"]);
+    let upper = tagged_vector(&vector["quantity_upper"]);
+    let quantities = vector["quantity_names"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .enumerate()
+        .map(|(k, name)| {
+            QuantityOfInterest::new(name.as_str().unwrap(), lower[k], upper[k]).unwrap()
+        })
+        .collect();
+    let mut config = XRayConfig::new(variables, quantities, "unused").unwrap();
+    config.physical_quantities = vec![
+        QuantityOfInterest::new(
+            "physical",
+            tagged_vector(&vector["physical_lower"])[0],
+            tagged_vector(&vector["physical_upper"])[0],
+        )
+        .unwrap(),
+    ];
+    config.performance_deficit_options =
+        serde_json::from_value(vector["performance_deficit_options"].clone()).unwrap();
+    config.physical_deficit_options =
+        serde_json::from_value(vector["physical_deficit_options"].clone()).unwrap();
+    let data = XRaySampleData::new(
+        tagged_matrix(&vector["design_samples"]).view(),
+        tagged_matrix(&vector["performance_measures"]).view(),
+        Some(tagged_matrix(&vector["physical_measures"]).view()),
+        vec![],
+        vec![],
+    )
+    .unwrap();
+    let domain = XRayDomain::from_samples(config, data).unwrap();
+    let evaluation = stored_evaluation(&domain).unwrap().evaluation;
+    for (actual, key) in [
+        (evaluation.performance_deficit(), "performance_deficit"),
+        (
+            evaluation.physical_feasibility_deficit(),
+            "physical_deficit",
+        ),
+    ] {
+        let expected = tagged_matrix(&vector["expected"][key]);
+        assert_eq!(actual.dim(), expected.dim(), "{key}");
+        for (a, e) in actual.iter().zip(expected.iter()) {
+            if e.is_infinite() {
+                assert_eq!(a, e, "{key}");
+            } else {
+                assert!(
+                    (a - e).abs() <= 1e-15 + 1e-12 * e.abs(),
+                    "{key}: {a} != {e}"
+                );
+            }
+        }
+    }
 }

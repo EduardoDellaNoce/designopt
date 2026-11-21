@@ -6,7 +6,8 @@
 //! One blue color marks the current solution box everywhere: the box fields, the slider range, and
 //! the plot box with its draggable lines. A black casing marks the box that produced the shown
 //! samples. When the two boxes differ, the plots therefore show directly that the samples describe
-//! earlier inputs.
+//! earlier inputs. The workbook display options (`XRayConfig::display`) can replace the blue and restyle the markers
+//! and lines; unset options keep this native look.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -633,8 +634,8 @@ struct PendingField {
 enum FieldRole {
     /// An ordinary value, such as a design-space bound, a parameter, or a requirement limit.
     Plain,
-    /// A solution-box bound, in the color of the box in the plots.
-    Box,
+    /// A solution-box bound, in this color of the current box (see `field_box_color`).
+    Box(Color32),
 }
 
 /// Severity of the status text.
@@ -674,7 +675,8 @@ struct DragFace {
     moved: bool,
 }
 
-/// Marker shape of a sample class.
+/// Marker shape of a sample class. The first seven shapes are the native classes; the last three exist only for the
+/// Matplotlib marker codes `v`, `X`, and `P` of the plot style options.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Marker {
     Dot,
@@ -684,6 +686,223 @@ enum Marker {
     Triangle,
     Square,
     Diamond,
+    TriangleDown,
+    FilledCross,
+    FilledPlus,
+}
+
+impl Marker {
+    /// Return the shape that draws a Matplotlib marker code.
+    fn of_code(code: crate::MarkerCode) -> Self {
+        match code {
+            crate::MarkerCode::Circle => Self::Dot,
+            crate::MarkerCode::Square => Self::Square,
+            crate::MarkerCode::TriangleUp => Self::Triangle,
+            crate::MarkerCode::TriangleDown => Self::TriangleDown,
+            crate::MarkerCode::Diamond => Self::Diamond,
+            crate::MarkerCode::Cross => Self::Cross,
+            crate::MarkerCode::Plus => Self::Plus,
+            crate::MarkerCode::FilledCross => Self::FilledCross,
+            crate::MarkerCode::FilledPlus => Self::FilledPlus,
+        }
+    }
+
+    /// Return the extent of the shape at marker scale 1, in GUI points: the diameter of a circle, the side of a
+    /// square, or the tip-to-tip size of the other shapes. The `s` key of a plot style sets this extent.
+    fn native_extent(self) -> f32 {
+        match self {
+            Self::Dot | Self::FilledCross | Self::FilledPlus => 5.6,
+            Self::Ring => 6.0,
+            Self::Cross | Self::Square => 5.2,
+            Self::Plus => 6.5,
+            Self::Triangle | Self::TriangleDown => 5.72,
+            Self::Diamond => 6.76,
+        }
+    }
+
+    /// Return the native edge width of the shape at marker scale 1, in GUI points.
+    fn native_edge_width(self) -> f32 {
+        match self {
+            Self::Dot | Self::Ring => 1.0,
+            _ => 1.1,
+        }
+    }
+}
+
+/// How the markers of one sample class look: the shape, its size, and its two paints.
+///
+/// The native classes have one look each, set by `MarkerLook::native`. The plot style options of the workbook
+/// (`plot_options_valid`, `plot_options_bad`, `plot_options_physically_infeasible`) replace one value for each key
+/// that they set (see `MarkerLook::styled`). The legend and the class tables draw their swatches with the look of
+/// the plots, so a key always shows the marker that the plots draw.
+#[derive(Clone, Copy, PartialEq)]
+struct MarkerLook {
+    marker: Marker,
+    /// Factor on the native size of `marker`. The `s` key sets it; the native size is 1.
+    size: f32,
+    /// Fill color, or `None` for no fill.
+    fill: Option<Color32>,
+    /// Edge or stroke color, or `None` for no edge.
+    edge: Option<Color32>,
+    /// Edge width in GUI points at marker scale 1, or `None` for the native width of `marker`.
+    edge_width: Option<f32>,
+}
+
+impl MarkerLook {
+    /// Return the native look of `marker` in `color`: a filled dot, or the outline of every other shape.
+    fn native(marker: Marker, color: Color32) -> Self {
+        let filled = marker == Marker::Dot;
+        Self {
+            marker,
+            size: 1.0,
+            fill: filled.then_some(color),
+            edge: (!filled).then_some(color),
+            edge_width: None,
+        }
+    }
+
+    /// Return the look of a class whose native look is `marker` in `color`, with each set key of `style` replacing
+    /// its native value.
+    ///
+    /// `marker` replaces the shape and `s` the size (extent `sqrt(s) * 4/3` GUI points, because a Matplotlib point is
+    /// 1/72 inch and a GUI point 1/96 inch). `facecolors` and `edgecolors` replace the fill and the edge, and
+    /// `none` removes them. `linewidths` sets the edge width, also times 4/3. `alpha` multiplies both paints.
+    /// The thin strokes `x` and `+` have no fill: their stroke is `edgecolors`, else `facecolors`, else `color`.
+    /// An empty `style` gives the native look.
+    fn styled(marker: Marker, color: Color32, style: &crate::MarkerStyleOptions) -> Self {
+        let native = Self::native(marker, color);
+        let marker = style.marker.map_or(marker, Marker::of_code);
+        let paint = |value: crate::PaintColor| match value {
+            crate::PaintColor::None => None,
+            crate::PaintColor::Rgb([r, g, b]) => Some(Color32::from_rgb(r, g, b)),
+        };
+        let (fill, edge) = if matches!(marker, Marker::Cross | Marker::Plus) {
+            let stroke = match (style.edgecolors, style.facecolors) {
+                (Some(edge), _) => paint(edge),
+                (None, Some(face)) => paint(face),
+                (None, None) => Some(color),
+            };
+            (None, stroke)
+        } else {
+            (
+                style.facecolors.map_or(native.fill, paint),
+                style.edgecolors.map_or(native.edge, paint),
+            )
+        };
+        let opacity = style.alpha.map_or(1.0, |alpha| alpha as f32);
+        Self {
+            marker,
+            size: style.s.map_or(1.0, |area| {
+                area.sqrt() as f32 * 4.0 / 3.0 / marker.native_extent()
+            }),
+            fill: fill.map(|color| color.gamma_multiply(opacity)),
+            edge: edge.map(|color| color.gamma_multiply(opacity)),
+            edge_width: style.linewidths.map(|width| width as f32 * 4.0 / 3.0),
+        }
+    }
+
+    /// Return this look with both paints faded by `factor`, the Display opacity or the dimming of a hidden class.
+    fn faded(self, factor: f32) -> Self {
+        Self {
+            fill: self.fill.map(|color| color.gamma_multiply(factor)),
+            edge: self.edge.map(|color| color.gamma_multiply(factor)),
+            ..self
+        }
+    }
+}
+
+/// The marker look of every sample class of one display configuration.
+#[derive(Clone, PartialEq)]
+struct ClassLooks {
+    valid: MarkerLook,
+    infeasible: MarkerLook,
+    rejected: MarkerLook,
+    /// One look per performance quantity: its shape and violation color.
+    violated: Vec<MarkerLook>,
+    /// The common bad class of the marker criterion `None`: a diamond in the shared bad color.
+    bad: MarkerLook,
+    /// Whether every bad sample shows the common bad class (marker criterion `None`).
+    common_bad: bool,
+    /// Whether the valid class keeps its native dots, which the cached meshes draw as atlas discs.
+    native_valid: bool,
+}
+
+impl ClassLooks {
+    /// Return the looks of the classes of `config` under its display options.
+    fn new(config: &XRayConfig) -> Self {
+        let display = &config.display;
+        let rgb = |[r, g, b]: [u8; 3]| Color32::from_rgb(r, g, b);
+        let bad = &display.plot_options_bad;
+        Self {
+            valid: MarkerLook::styled(Marker::Dot, rgb(VALID_COLOR), &display.plot_options_valid),
+            infeasible: MarkerLook::styled(
+                Marker::Ring,
+                rgb(INFEASIBLE_COLOR),
+                &display.plot_options_physically_infeasible,
+            ),
+            rejected: MarkerLook::styled(Marker::Cross, rgb(REJECTED_COLOR), bad),
+            violated: config
+                .quantities
+                .iter()
+                .enumerate()
+                .map(|(index, q)| {
+                    MarkerLook::styled(violation_marker(index), rgb(q.violation_color), bad)
+                })
+                .collect(),
+            bad: MarkerLook::styled(
+                Marker::Diamond,
+                rgb(designopt_plotting::style::BAD_COLOR),
+                bad,
+            ),
+            common_bad: config.marker_criterion.is_none(),
+            native_valid: display.plot_options_valid == crate::MarkerStyleOptions::default(),
+        }
+    }
+}
+
+/// Return the color of the current box in the plots: `draggable_line_options.color`, else
+/// `draggable_lines_color`, else the native blue. `draggable_line_options.alpha` sets its opacity.
+fn plot_box_color(display: &crate::XRayDisplayOptions) -> Color32 {
+    let line = &display.draggable_line_options;
+    let color = line
+        .color
+        .or(display.draggable_lines_color)
+        .map_or(BOX_COLOR, |[r, g, b]| Color32::from_rgb(r, g, b));
+    color.gamma_multiply(line.alpha.map_or(1.0, |alpha| alpha as f32))
+}
+
+/// Return the color of the current box outside the plots (box fields and slider ranges): `draggable_lines_color`,
+/// else the native blue. The other accent uses of the native blue, such as buttons and status text, keep it.
+fn field_box_color(display: &crate::XRayDisplayOptions) -> Color32 {
+    display
+        .draggable_lines_color
+        .map_or(BOX_COLOR, |[r, g, b]| Color32::from_rgb(r, g, b))
+}
+
+/// Return the shapes of one line through `points` in the style `code`, with `native` dash and gap lengths for an
+/// unset style (`None` for a solid native line). `none` gives no shape. Matplotlib scales its dash patterns with the
+/// line width, so the patterns here are the Matplotlib patterns in GUI points times the width in points.
+fn styled_line(
+    points: &[Pos2],
+    stroke: Stroke,
+    code: Option<crate::LineStyleCode>,
+    native: Option<(f32, f32)>,
+) -> Vec<Shape> {
+    let unit = (stroke.width * 3.0 / 4.0).max(1.0) * 4.0 / 3.0;
+    let (dashes, gaps): (Vec<f32>, Vec<f32>) = match code {
+        Some(crate::LineStyleCode::None) => return Vec::new(),
+        Some(crate::LineStyleCode::Solid) => return vec![Shape::line(points.to_vec(), stroke)],
+        Some(crate::LineStyleCode::Dashed) => (vec![3.7 * unit], vec![1.6 * unit]),
+        Some(crate::LineStyleCode::Dotted) => (vec![unit], vec![1.65 * unit]),
+        Some(crate::LineStyleCode::DashDot) => {
+            (vec![6.4 * unit, unit], vec![1.6 * unit, 1.6 * unit])
+        }
+        None => match native {
+            Some((dash, gap)) => (vec![dash], vec![gap]),
+            None => return vec![Shape::line(points.to_vec(), stroke)],
+        },
+    };
+    Shape::dashed_line_with_offset(points, stroke, &dashes, &gaps, 0.0)
 }
 
 /// Display size and opacity of the sample markers. They change no sample, no label, and no count.
@@ -709,6 +928,8 @@ enum SampleClass {
     Rejected,
     /// Violation of the performance quantity with this index.
     Violated(usize),
+    /// Every bad sample, in one common class, when the marker criterion is `None`.
+    Bad,
     /// Not a class: the legend line that explains the plots on hover.
     Explanation,
 }
@@ -720,19 +941,25 @@ struct LegendEntry {
     /// Name of the violated quantity, drawn before the label with its subscripts, or empty.
     name: String,
     label: String,
+    /// The class color: the bar of the class tables uses it.
     color: Color32,
-    marker: Marker,
+    /// The marker of the class, as the plots draw it.
+    look: MarkerLook,
 }
 
 /// The identity of one retained projection result.
 type EvidenceKey = (u64, u64, u64, u64);
 
-/// The legend rows and valid-sample counts, and the evidence, colors, and texts that they describe.
+/// The legend rows and valid-sample counts, and the evidence, colors, texts, and display options that they describe.
 /// They come from one scan of all samples, which runs only when this evidence or its display changes.
 struct LegendCache {
     evidence: EvidenceKey,
     colors: Vec<[u8; 3]>,
     texts: Vec<(String, String)>,
+    /// The display options of the window, which set the marker looks of the entries.
+    display: crate::XRayDisplayOptions,
+    /// Whether the entries merge every bad sample into the common bad class.
+    common_bad: bool,
     entries: Vec<LegendEntry>,
     /// Samples drawn as good or valid designs, per projection.
     valid_counts: Vec<usize>,
@@ -797,8 +1024,7 @@ fn class_table(
                 push_marker(
                     &mut |shape| shapes.push(shape),
                     rect.center(),
-                    entry.marker,
-                    entry.color,
+                    entry.look,
                     1.3,
                 );
                 ui.painter().extend(shapes);
@@ -855,16 +1081,26 @@ fn class_table(
 }
 
 /// Return the index of `class` in the per-class counts of the legend cache: good or valid
-/// designs, physically infeasible designs, rejected evaluations, and then one index per
-/// requirement. The explanation row has no samples, so it has no index.
+/// designs, physically infeasible designs, rejected evaluations, the common bad class, and then one
+/// index per requirement. The explanation row has no samples, so it has no index.
 fn class_slot(class: SampleClass) -> Option<usize> {
     match class {
         SampleClass::Valid => Some(0),
         SampleClass::Infeasible => Some(1),
         SampleClass::Rejected => Some(2),
-        SampleClass::Violated(q) => Some(3 + q),
+        SampleClass::Bad => Some(3),
+        SampleClass::Violated(q) => Some(4 + q),
         SampleClass::Explanation => None,
     }
+}
+
+/// The display inputs of the sample meshes: the violation colors and the display options of the window.
+#[derive(Clone, PartialEq)]
+struct Appearance {
+    colors: Vec<[u8; 3]>,
+    display: crate::XRayDisplayOptions,
+    /// Whether every bad sample shows the common bad class (marker criterion `None`).
+    common_bad: bool,
 }
 
 /// The inputs that decide the pixels of one cached projection, except its screen position.
@@ -873,7 +1109,7 @@ struct PanelKey {
     evidence: EvidenceKey,
     size: [u32; 2],
     pixels_per_point: u32,
-    colors: Vec<[u8; 3]>,
+    appearance: Appearance,
     hidden: Vec<SampleClass>,
     /// Bit patterns of the marker scale and opacity, and the outline and halo flags.
     marker: [u32; 4],
@@ -3371,6 +3607,8 @@ impl XRayApp {
             .on_hover_text("After an edit of box bounds only, a projection that shows every edited variable keeps its earlier samples and labels, and only the other projections call the model. Use it only for a model whose responses do not depend on the box bounds. The new samples then differ from a full update with the same seed. Off by default.");
         }
         let variables = self.session.domain.config().variables.clone();
+        // `draggable_lines_color` colors the box fields and slider ranges as it colors the box in the plots.
+        let box_color = field_box_color(&self.session.domain.config().display);
         let spacing = ui.spacing().item_spacing.x;
         let offset = f32::from(GROUP_MARGIN) + 1.0;
         let total = ui.available_width() - 2.0 * offset - 3.0 * spacing;
@@ -3397,12 +3635,12 @@ impl XRayApp {
             ),
             (
                 "Box lower",
-                BOX_COLOR,
+                box_color,
                 "Lowest value of the solution box. Hidden variables are sampled inside the box.",
             ),
             (
                 "Box upper",
-                BOX_COLOR,
+                box_color,
                 "Highest value of the solution box. Hidden variables are sampled inside the box.",
             ),
             (
@@ -3524,7 +3762,7 @@ impl XRayApp {
                             widths[column],
                             sizes[column],
                             if *is_box {
-                                FieldRole::Box
+                                FieldRole::Box(box_color)
                             } else {
                                 FieldRole::Plain
                             },
@@ -3558,6 +3796,7 @@ impl XRayApp {
                     [v.box_lower, v.box_upper],
                     edited,
                     &mut self.active_handle,
+                    box_color,
                 );
                 self.slider_rects.push(rect);
                 self.slider_handles.push(handles);
@@ -3811,8 +4050,7 @@ impl XRayApp {
                                     push_marker(
                                         &mut |shape| shapes.push(shape),
                                         response.rect.center(),
-                                        violation_marker(i),
-                                        Color32::WHITE,
+                                        MarkerLook::native(violation_marker(i), Color32::WHITE),
                                         1.7,
                                     );
                                     ui.painter().extend(shapes);
@@ -4167,15 +4405,13 @@ impl XRayApp {
         {
             section_heading(ui, "Classes in this projection");
             let total = projection.len();
-            let rule = marker_rule(config.marker_criterion, stored);
+            let rule = marker_sentence(config.marker_criterion, stored);
             group(ui, |ui| {
                 hint(
                     ui,
                     &format!(
-                        "The plotted class of each of the {total} {}. {}{} {CLASS_EMPHASIS}",
+                        "The plotted class of each of the {total} {}.{rule} {CLASS_EMPHASIS}",
                         if stored { "rows" } else { "samples" },
-                        rule[..1].to_uppercase(),
-                        &rule[1..]
                     ),
                 );
                 let mut result = (None, None);
@@ -5733,6 +5969,7 @@ impl XRayApp {
                 SampleClass::Valid => capitalized(self.valid_word()),
                 SampleClass::Infeasible => "Physically infeasible".to_owned(),
                 SampleClass::Rejected => "Rejected".to_owned(),
+                SampleClass::Bad => "Bad design".to_owned(),
                 SampleClass::Violated(q) => live.quantities.get(*q).map_or_else(String::new, |q| {
                     shown_name(&q.display_name, &q.name).to_owned()
                 }),
@@ -5991,8 +6228,14 @@ impl XRayApp {
                 } else {
                     ""
                 };
+                // The display options can give the current box another color than blue.
+                let line = if plot_box_color(&self.session.domain.config().display) == BOX_COLOR {
+                    "blue box line"
+                } else {
+                    "current box line"
+                };
                 format!(
-                    "Drag a blue box line to move a box bound. Ctrl+click a {noun} to inspect it.{stored_note}",
+                    "Drag a {line} to move a box bound. Ctrl+click a {noun} to inspect it.{stored_note}",
                     noun = if stored { "row" } else { "sample" },
                 )
             };
@@ -6553,6 +6796,11 @@ impl XRayApp {
             .iter()
             .map(|q| q.violation_color)
             .collect();
+        let appearance = Appearance {
+            colors: colors.clone(),
+            display: display.display.clone(),
+            common_bad: display.marker_criterion.is_none(),
+        };
         let geometry_matches = live.variables.len() == result.configuration.variables.len()
             && live
                 .variables
@@ -6578,7 +6826,11 @@ impl XRayApp {
             .map(|q| (q.display_name.clone(), q.violation_text.clone()))
             .collect();
         if self.legend.as_ref().is_none_or(|legend| {
-            legend.evidence != identity || legend.colors != colors || legend.texts != texts
+            legend.evidence != identity
+                || legend.colors != colors
+                || legend.texts != texts
+                || legend.display != display.display
+                || legend.common_bad != display.marker_criterion.is_none()
         }) {
             let (entries, valid_counts, class_counts) =
                 legend_entries(result, &display, rejected_label);
@@ -6586,6 +6838,8 @@ impl XRayApp {
                 evidence: identity,
                 colors: colors.clone(),
                 texts,
+                display: display.display.clone(),
+                common_bad: display.marker_criterion.is_none(),
                 entries,
                 valid_counts,
                 class_counts,
@@ -6718,6 +6972,8 @@ impl XRayApp {
             text: self.text_scale,
             marker_criterion: display.marker_criterion,
             band,
+            legend_fontsize: display.display.legend_options.fontsize,
+            box_color: plot_box_color(&display.display),
         };
         let mut grid_ui = ui.new_child(egui::UiBuilder::new().max_rect(grid_area));
         egui::ScrollArea::vertical()
@@ -6753,7 +7009,7 @@ impl XRayApp {
                         identity,
                         plot,
                         pixels_per_point,
-                        &colors,
+                        &appearance,
                         &hidden,
                         style,
                         discs,
@@ -6774,7 +7030,7 @@ impl XRayApp {
                             identity,
                             plot,
                             pixels_per_point,
-                            &colors,
+                            &appearance,
                             others,
                             halo_style,
                             halo_discs,
@@ -6880,7 +7136,7 @@ impl XRayApp {
                         identity,
                         plot,
                         pixels_per_point,
-                        &colors,
+                        &appearance,
                         &hidden,
                         style,
                         discs,
@@ -6890,7 +7146,7 @@ impl XRayApp {
                             identity,
                             plot,
                             pixels_per_point,
-                            &colors,
+                            &appearance,
                             others,
                             halo_style,
                             halo_discs,
@@ -6952,7 +7208,10 @@ impl XRayApp {
                         &display.variables[b],
                         &producing[a],
                         &producing[b],
-                        text,
+                        AxisText {
+                            scale: text,
+                            labels: &display.display.axis_labels_options,
+                        },
                     );
                     // The axis labels name the plot, and its class table holds the counts, so the
                     // tile has no title. The top margin holds the Selected badge and the icons.
@@ -7077,18 +7336,22 @@ impl XRayApp {
                     if icon_response.clicked() {
                         toggle_focus = Some(i);
                     }
+                    // `patch_relative_width` sets the grab tolerance of a bound line as a fraction of the
+                    // design-space length of its variable, which the axis of that variable spans. A thin line
+                    // keeps at least the native tolerance, as DesignOptPy keeps its pixel minimum.
+                    let [grab_x, grab_y] = grab_tolerances(&display.display, plot);
                     // The offset is the signed distance from the position to the line.
                     let near_bound = |position: Pos2| {
                         [
-                            (a, false, lines[0] - position.x),
-                            (a, true, lines[1] - position.x),
-                            (b, false, lines[2] - position.y),
-                            (b, true, lines[3] - position.y),
+                            (a, false, lines[0] - position.x, grab_x),
+                            (a, true, lines[1] - position.x, grab_x),
+                            (b, false, lines[2] - position.y, grab_y),
+                            (b, true, lines[3] - position.y, grab_y),
                         ]
                         .into_iter()
-                        .filter(|item| item.2.abs() <= GRAB_DISTANCE)
+                        .filter(|item| item.2.abs() <= item.3)
                         .min_by(|left, right| left.2.abs().total_cmp(&right.2.abs()))
-                        .map(|(coordinate, upper, offset)| DragFace {
+                        .map(|(coordinate, upper, offset, _)| DragFace {
                             projection: i,
                             coordinate,
                             upper,
@@ -7145,7 +7408,7 @@ impl XRayApp {
                                 ui.ctx().set_cursor_icon(
                                     if face.coordinate == a
                                         && (position.x - lines[usize::from(face.upper)]).abs()
-                                            <= GRAB_DISTANCE
+                                            <= grab_x
                                     {
                                         egui::CursorIcon::ResizeHorizontal
                                     } else {
@@ -7176,7 +7439,15 @@ impl XRayApp {
                     let highlighted = highlighted.filter(|_| draggable).map(|face| {
                         usize::from(face.coordinate != a) * 2 + usize::from(face.upper)
                     });
-                    draw_box_lines(&clipped, plot, lines, highlighted, draggable);
+                    draw_patches(&clipped, plot, lines, &display.display);
+                    draw_box_lines(
+                        &clipped,
+                        plot,
+                        lines,
+                        highlighted,
+                        draggable,
+                        &display.display,
+                    );
                     if let Some((index, values)) = &selected
                         && let (Some(x), Some(y)) = (values.get(a), values.get(b))
                     {
@@ -7353,14 +7624,12 @@ impl XRayApp {
                         append_label(&mut heading, y, 15.0, TEXT_COLOR);
                         append_text(&mut heading, ": plotted classes", 15.0, TEXT_COLOR);
                         ui.label(heading);
-                        let rule = marker_rule(display.marker_criterion, stored);
+                        let rule = marker_sentence(display.marker_criterion, stored);
                         ui.add(
                             egui::Label::new(
                                 RichText::new(format!(
-                                    "{total} {} in this projection. {}{}",
+                                    "{total} {} in this projection.{rule}",
                                     if stored { "rows" } else { "samples" },
-                                    rule[..1].to_uppercase(),
-                                    &rule[1..]
                                 ))
                                 .color(WEAK_TEXT_COLOR),
                             )
@@ -8386,8 +8655,8 @@ fn number_field(
         .horizontal_align(Align::RIGHT)
         .vertical_align(Align::Center)
         .min_size(Vec2::new(width, FIELD_HEIGHT));
-    if role == FieldRole::Box {
-        field = field.text_color(BOX_COLOR);
+    if let FieldRole::Box(color) = role {
+        field = field.text_color(color);
     }
     let rejected = fields.rejected.as_ref().filter(|r| r.id == id);
     // Only a running job disables a field, so the disabled hover text names that reason.
@@ -8446,8 +8715,8 @@ fn track_position(value: f64, limits: [f64; 2], left: f32, right: f32) -> f32 {
 /// Draw one range slider and return its area, its handle positions, and any interval that the pointer selected.
 /// The track spans the fixed `limits`. A press selects the nearer handle. Two handles at one position
 /// select by the pointer side, because only the handle on that side can move toward the pointer.
-/// The box range has the color of the box in the plots. The ticks are those of the plot axes, with
-/// one shared power of ten at the right end.
+/// The box range and the handles have `box_color`, the color of the current box. The ticks are those of the plot
+/// axes, with one shared power of ten at the right end.
 fn range_slider(
     ui: &mut egui::Ui,
     variable: usize,
@@ -8455,6 +8724,7 @@ fn range_slider(
     values: [f64; 2],
     edited: [bool; 2],
     active: &mut Option<(usize, bool)>,
+    box_color: Color32,
 ) -> (Rect, [f32; 2], Option<[f64; 2]>) {
     let width = ui.available_width();
     let maximum_ticks = (((width - 2.0 * SLIDER_MARGIN) / 62.0) as usize).max(1);
@@ -8529,7 +8799,7 @@ fn range_slider(
         ),
         0.0,
         if enabled {
-            BOX_COLOR
+            box_color
         } else {
             Color32::from_gray(190)
         },
@@ -8565,7 +8835,7 @@ fn range_slider(
         );
     }
     let handle_color = if enabled {
-        BOX_COLOR
+        box_color
     } else {
         Color32::from_gray(150)
     };
@@ -8637,13 +8907,25 @@ fn screen_to_data(screen: f32, variable: &crate::DesignVariable, low: f32, high:
 /// the middle of each box edge. A handle covers at most 30 % of its edge, so a small box keeps its
 /// samples visible, and a very short edge has no handle. The line under the pointer or in a drag
 /// (`highlighted`, an index into `lines`) is thicker.
+///
+/// `display` sets the color (`draggable_line_options.color`, else `draggable_lines_color`), the opacity, the base
+/// width of the lines and edges (`draggable_line_options.linewidth` points times 4/3; the emphasis keeps its native
+/// extra width), and the dash pattern of the extensions (`draggable_line_options.linestyle`).
 fn draw_box_lines(
     painter: &egui::Painter,
     plot: Rect,
     lines: [f32; 4],
     highlighted: Option<usize>,
     draggable: bool,
+    display: &crate::XRayDisplayOptions,
 ) {
+    let color = plot_box_color(display);
+    let style = &display.draggable_line_options;
+    let base = |native: f32| {
+        style
+            .linewidth
+            .map_or(native, |width| width as f32 * 4.0 / 3.0)
+    };
     for (index, position) in lines.into_iter().enumerate() {
         let points = if index < 2 {
             [
@@ -8656,12 +8938,12 @@ fn draw_box_lines(
                 Pos2::new(plot.right(), position),
             ]
         };
-        let width: f32 = if highlighted == Some(index) { 2.0 } else { 1.0 };
-        painter.extend(Shape::dashed_line(
+        let width: f32 = base(1.0) + if highlighted == Some(index) { 1.0 } else { 0.0 };
+        painter.extend(styled_line(
             &points,
-            Stroke::new(width, BOX_COLOR),
-            6.0,
-            5.0,
+            Stroke::new(width, color),
+            style.linestyle,
+            Some((6.0, 5.0)),
         ));
     }
     let edges = [
@@ -8671,8 +8953,8 @@ fn draw_box_lines(
         [Pos2::new(lines[0], lines[3]), Pos2::new(lines[1], lines[3])],
     ];
     for (index, edge) in edges.into_iter().enumerate() {
-        let width: f32 = if highlighted == Some(index) { 3.0 } else { 2.0 };
-        painter.line_segment(edge, Stroke::new(width, BOX_COLOR));
+        let width: f32 = base(2.0) + if highlighted == Some(index) { 1.0 } else { 0.0 };
+        painter.line_segment(edge, Stroke::new(width, color));
     }
     if !draggable {
         return;
@@ -8691,7 +8973,7 @@ fn draw_box_lines(
         };
         let handle = Rect::from_center_size(middle, size);
         let fill = if highlighted == Some(index) {
-            BOX_COLOR
+            color
         } else {
             Color32::WHITE
         };
@@ -8699,9 +8981,82 @@ fn draw_box_lines(
         painter.rect_stroke(
             handle,
             2.5,
-            Stroke::new(1.5_f32, BOX_COLOR),
+            Stroke::new(1.5_f32, color),
             egui::StrokeKind::Inside,
         );
+    }
+}
+
+/// Return the grab tolerances of the vertical and the horizontal bound lines of one plot, in GUI points.
+///
+/// Without `patch_relative_width`, both are the native `GRAB_DISTANCE` of 6 GUI points. With a width `w`, each is
+/// `w` times the design-space length of the line's variable, converted to GUI points with the axis scale of the
+/// plot, but at least `GRAB_DISTANCE`. The axes span the design space, so the length is `w` times the plot width
+/// for a vertical line and `w` times the plot height for a horizontal line.
+fn grab_tolerances(display: &crate::XRayDisplayOptions, plot: Rect) -> [f32; 2] {
+    let tolerance = |extent: f32| {
+        display.patch_relative_width.map_or(GRAB_DISTANCE, |width| {
+            (width as f32 * extent).max(GRAB_DISTANCE)
+        })
+    };
+    [tolerance(plot.width()), tolerance(plot.height())]
+}
+
+/// Draw the selection patches: a band around each bound line, when `patch_alpha` or `patch_options` is set.
+///
+/// The half-width of a band is `patch_relative_width` times the design-space length of its variable, without the
+/// minimum of the grab tolerance, as DesignOptPy draws its patches; without `patch_relative_width` it is the native
+/// grab tolerance of 6 GUI points, so the band shows the grab area. The fill is `patch_options.facecolor`, else the
+/// color of the current box lines, at opacity `patch_alpha` (default 0.01, the DesignOptPy default). The edge is
+/// `patch_options.edgecolor` with `patch_options.linewidth` points times 4/3 (default 1 point), and no edge without
+/// an edge color. Without either option, no band is drawn: the native look.
+fn draw_patches(
+    painter: &egui::Painter,
+    plot: Rect,
+    lines: [f32; 4],
+    display: &crate::XRayDisplayOptions,
+) {
+    let patch = &display.patch_options;
+    if display.patch_alpha.is_none() && *patch == crate::PatchStyleOptions::default() {
+        return;
+    }
+    let rgb = |[r, g, b]: [u8; 3]| Color32::from_rgb(r, g, b);
+    let line_color = display
+        .draggable_line_options
+        .color
+        .or(display.draggable_lines_color)
+        .map_or(BOX_COLOR, rgb);
+    let fill = match patch.facecolor {
+        None => Some(line_color),
+        Some(crate::PaintColor::None) => None,
+        Some(crate::PaintColor::Rgb(color)) => Some(rgb(color)),
+    }
+    .map(|color| color.gamma_multiply(display.patch_alpha.unwrap_or(0.01) as f32));
+    let stroke = match patch.edgecolor {
+        Some(crate::PaintColor::Rgb(color)) => Stroke::new(
+            patch.linewidth.map_or(1.0, |width| width as f32) * 4.0 / 3.0,
+            rgb(color),
+        ),
+        _ => Stroke::NONE,
+    };
+    let half = |extent: f32| {
+        display
+            .patch_relative_width
+            .map_or(GRAB_DISTANCE, |width| width as f32 * extent)
+    };
+    let (half_x, half_y) = (half(plot.width()), half(plot.height()));
+    let bands = [lines[0], lines[1]]
+        .map(|x| Rect::from_x_y_ranges((x - half_x)..=(x + half_x), plot.y_range()))
+        .into_iter()
+        .chain(
+            [lines[2], lines[3]]
+                .map(|y| Rect::from_x_y_ranges(plot.x_range(), (y - half_y)..=(y + half_y))),
+        );
+    for band in bands {
+        if let Some(color) = fill {
+            painter.rect_filled(band, 0.0, color);
+        }
+        painter.rect_stroke(band, 0.0, stroke, egui::StrokeKind::Middle);
     }
 }
 
@@ -8750,14 +9105,14 @@ fn selected_design_marker(painter: &egui::Painter, center: Pos2) {
 /// Return the cache key of the sample mesh of one plot.
 ///
 /// Inputs: the evidence identity, the plot rectangle of this frame, the point scale, the
-/// violation colors, the classes that the mesh does not draw, the marker style, and the disc quads
-/// of that style. The key holds the plot size but not its position, so a scrolled plot keeps its
+/// violation colors and the display options, the classes that the mesh does not draw, the marker style, and the
+/// disc quads of that style. The key holds the plot size but not its position, so a scrolled plot keeps its
 /// mesh.
 fn panel_key(
     evidence: EvidenceKey,
     plot: Rect,
     pixels_per_point: f32,
-    colors: &[[u8; 3]],
+    appearance: &Appearance,
     hidden: &[SampleClass],
     style: MarkerStyle,
     discs: DotDiscs,
@@ -8766,7 +9121,7 @@ fn panel_key(
         evidence,
         size: [plot.width().to_bits(), plot.height().to_bits()],
         pixels_per_point: pixels_per_point.to_bits(),
-        colors: colors.to_vec(),
+        appearance: appearance.clone(),
         hidden: hidden.to_vec(),
         marker: [
             style.scale.to_bits(),
@@ -8846,6 +9201,8 @@ fn panel_mesh(
     let mut tessellator = Tessellator::new(pixels_per_point, options, [1, 1], Vec::new());
     tessellator.set_clip_rect(Rect::EVERYTHING);
     let mut mesh = Mesh::default();
+    // The plot style options replace the native markers; without them every class keeps its native look.
+    let looks = ClassLooks::new(config);
     for layer in SampleLayer::DRAWING_ORDER {
         let class = match layer {
             SampleLayer::Infeasible => Some(SampleClass::Infeasible),
@@ -8858,18 +9215,27 @@ fn panel_mesh(
         }
         for r in 0..p.len() {
             if let Some(color) = layer.color(p, r, config) {
-                let marker = match layer {
-                    SampleLayer::Infeasible => Marker::Ring,
-                    SampleLayer::Valid => Marker::Dot,
-                    SampleLayer::Rejected => Marker::Cross,
+                let (marker, look) = match layer {
+                    SampleLayer::Infeasible => (Marker::Ring, looks.infeasible),
+                    SampleLayer::Valid => (Marker::Dot, looks.valid),
+                    SampleLayer::Rejected => (Marker::Cross, looks.rejected),
                     SampleLayer::Violated => {
                         let Some(q) = p.row_labels(r).violated_requirement else {
                             continue;
                         };
-                        if hidden.contains(&SampleClass::Violated(q)) {
+                        let class = if looks.common_bad {
+                            SampleClass::Bad
+                        } else {
+                            SampleClass::Violated(q)
+                        };
+                        if hidden.contains(&class) {
                             continue;
                         }
-                        violation_marker(q)
+                        if looks.common_bad {
+                            (Marker::Diamond, looks.bad)
+                        } else {
+                            (violation_marker(q), looks.violated[q])
+                        }
                     }
                 };
                 let center = Pos2::new(
@@ -8888,8 +9254,10 @@ fn panel_mesh(
                         Color32::WHITE,
                     );
                 }
-                match (marker, style.outline, discs.outline) {
-                    (Marker::Dot, true, Some(outline)) if discs.dot.is_some() => {
+                // Only native dots use the atlas discs and the white outline of the Display menu.
+                let native_dot = marker == Marker::Dot && looks.native_valid;
+                match (native_dot, style.outline, discs.outline) {
+                    (true, true, Some(outline)) if discs.dot.is_some() => {
                         outline.add(&mut mesh, center, Color32::WHITE);
                         add_disc(
                             &mut tessellator,
@@ -8900,7 +9268,7 @@ fn panel_mesh(
                             color,
                         );
                     }
-                    (Marker::Dot, true, _) => tessellator.tessellate_shape(
+                    (true, true, _) => tessellator.tessellate_shape(
                         Shape::Circle(egui::epaint::CircleShape {
                             center,
                             radius: 2.8 * style.scale,
@@ -8909,7 +9277,7 @@ fn panel_mesh(
                         }),
                         &mut mesh,
                     ),
-                    (Marker::Dot, false, _) => add_disc(
+                    (true, false, _) => add_disc(
                         &mut tessellator,
                         &mut mesh,
                         discs.dot,
@@ -8917,11 +9285,10 @@ fn panel_mesh(
                         2.8 * style.scale,
                         color,
                     ),
-                    _ => push_marker(
+                    (false, _, _) => push_marker(
                         &mut |shape| tessellator.tessellate_shape(shape, &mut mesh),
                         center,
-                        marker,
-                        color,
+                        look.faded(style.opacity),
                         style.scale,
                     ),
                 }
@@ -8936,42 +9303,62 @@ fn panel_mesh(
         data_to_screen(y_variable.box_lower, y_variable, plot.bottom(), plot.top()),
         data_to_screen(y_variable.box_upper, y_variable, plot.bottom(), plot.top()),
     ];
-    let dashed = Stroke::new(1.0_f32, Color32::BLACK);
-    for value in x {
-        Shape::dashed_line(
-            &[
+    // `plot_options_intervals` styles the thin extensions and `plot_options_box` the casing; a width in points
+    // becomes 4/3 GUI points.
+    let line_stroke = |line: &crate::LineStyleOptions, native_width: f32| {
+        let color = line
+            .color
+            .map_or(Color32::BLACK, |[r, g, b]| Color32::from_rgb(r, g, b))
+            .gamma_multiply(line.alpha.map_or(1.0, |alpha| alpha as f32));
+        let width = line
+            .linewidth
+            .map_or(native_width, |width| width as f32 * 4.0 / 3.0);
+        Stroke::new(width, color)
+    };
+    let intervals = &config.display.plot_options_intervals;
+    let dashed = line_stroke(intervals, 1.0);
+    let extensions = x
+        .map(|value| {
+            [
                 Pos2::new(value, plot.top()),
                 Pos2::new(value, plot.bottom()),
-            ],
-            dashed,
-            3.0,
-            4.0,
-        )
+            ]
+        })
         .into_iter()
-        .for_each(|shape| tessellator.tessellate_shape(shape, &mut mesh));
-    }
-    for value in y {
-        Shape::dashed_line(
-            &[
+        .chain(y.map(|value| {
+            [
                 Pos2::new(plot.left(), value),
                 Pos2::new(plot.right(), value),
+            ]
+        }));
+    for points in extensions {
+        styled_line(&points, dashed, intervals.linestyle, Some((3.0, 4.0)))
+            .into_iter()
+            .for_each(|shape| tessellator.tessellate_shape(shape, &mut mesh));
+    }
+    let casing = &config.display.plot_options_box;
+    let casing_stroke = line_stroke(casing, 4.0);
+    let corners = Rect::from_two_pos(Pos2::new(x[0], y[0]), Pos2::new(x[1], y[1]));
+    match casing.linestyle {
+        None | Some(crate::LineStyleCode::Solid) => tessellator.tessellate_shape(
+            Shape::rect_stroke(corners, 0.0, casing_stroke, egui::StrokeKind::Middle),
+            &mut mesh,
+        ),
+        code => styled_line(
+            &[
+                corners.left_top(),
+                corners.right_top(),
+                corners.right_bottom(),
+                corners.left_bottom(),
+                corners.left_top(),
             ],
-            dashed,
-            3.0,
-            4.0,
+            casing_stroke,
+            code,
+            None,
         )
         .into_iter()
-        .for_each(|shape| tessellator.tessellate_shape(shape, &mut mesh));
+        .for_each(|shape| tessellator.tessellate_shape(shape, &mut mesh)),
     }
-    tessellator.tessellate_shape(
-        Shape::rect_stroke(
-            Rect::from_two_pos(Pos2::new(x[0], y[0]), Pos2::new(x[1], y[1])),
-            0.0,
-            Stroke::new(4.0_f32, Color32::BLACK),
-            egui::StrokeKind::Middle,
-        ),
-        &mut mesh,
-    );
     mesh
 }
 
@@ -8994,81 +9381,176 @@ fn add_disc(
 /// Add the shapes of one sample marker at the display `scale`, in drawing order, through `add`.
 /// Good or valid dots are slightly larger than the other markers, so the region that meets every
 /// requirement stands out. Violation shapes are open outlines, so a dot under one stays visible.
-fn push_marker(
-    add: &mut impl FnMut(Shape),
-    center: Pos2,
-    marker: Marker,
-    color: Color32,
-    scale: f32,
-) {
-    let stroke = Stroke::new(1.1_f32 * scale.sqrt(), color);
+/// `look` gives the shape, its size factor, its fill, and its edge (see `MarkerLook`). A native look draws exactly
+/// the native marker. The filled crosses `X` and `P` fill two bars and outline their union.
+fn push_marker(add: &mut impl FnMut(Shape), center: Pos2, look: MarkerLook, scale: f32) {
+    let scale = scale * look.size;
+    let stroke = look.edge.map_or(Stroke::NONE, |color| {
+        let width = look.edge_width.unwrap_or(look.marker.native_edge_width());
+        Stroke::new(width * scale.sqrt(), color)
+    });
+    let fill = look.fill;
     let size = 2.6 * scale;
-    match marker {
-        Marker::Dot => add(Shape::circle_filled(center, 2.8 * scale, color)),
-        Marker::Ring => add(Shape::circle_stroke(
-            center,
-            3.0 * scale,
-            Stroke::new(1.0_f32 * scale.sqrt(), color),
-        )),
+    match look.marker {
+        Marker::Dot | Marker::Ring => {
+            let radius = if look.marker == Marker::Dot { 2.8 } else { 3.0 } * scale;
+            add(Shape::Circle(egui::epaint::CircleShape {
+                center,
+                radius,
+                fill: fill.unwrap_or(Color32::TRANSPARENT),
+                stroke,
+            }));
+        }
         Marker::Cross => {
-            add(Shape::line_segment(
-                [center - Vec2::splat(size), center + Vec2::splat(size)],
+            push_segments(
+                add,
                 stroke,
-            ));
-            add(Shape::line_segment(
                 [
-                    center + Vec2::new(-size, size),
-                    center + Vec2::new(size, -size),
+                    [center - Vec2::splat(size), center + Vec2::splat(size)],
+                    [
+                        center + Vec2::new(-size, size),
+                        center + Vec2::new(size, -size),
+                    ],
                 ],
-                stroke,
-            ));
+            );
         }
         Marker::Plus => {
             let arm = size * 1.25;
-            add(Shape::line_segment(
-                [center - Vec2::new(arm, 0.0), center + Vec2::new(arm, 0.0)],
+            push_segments(
+                add,
                 stroke,
-            ));
-            add(Shape::line_segment(
-                [center - Vec2::new(0.0, arm), center + Vec2::new(0.0, arm)],
-                stroke,
-            ));
+                [
+                    [center - Vec2::new(arm, 0.0), center + Vec2::new(arm, 0.0)],
+                    [center - Vec2::new(0.0, arm), center + Vec2::new(0.0, arm)],
+                ],
+            );
         }
-        Marker::Triangle => {
+        Marker::Triangle | Marker::TriangleDown => {
             // An open triangle has a long outline, so a thinner stroke keeps its ink equal to a cross.
             let r = size * 1.1;
-            add(Shape::closed_line(
+            let tip = if look.marker == Marker::Triangle {
+                1.0
+            } else {
+                -1.0
+            };
+            push_outline(
+                add,
                 vec![
-                    center + Vec2::new(0.0, -r),
-                    center + Vec2::new(0.87 * r, 0.5 * r),
-                    center + Vec2::new(-0.87 * r, 0.5 * r),
+                    center + Vec2::new(0.0, -r * tip),
+                    center + Vec2::new(0.87 * r, 0.5 * r * tip),
+                    center + Vec2::new(-0.87 * r, 0.5 * r * tip),
                 ],
+                fill,
                 stroke,
+            );
+        }
+        Marker::Square => {
+            let rect = Rect::from_center_size(center, Vec2::splat(2.0 * size));
+            if let Some(color) = fill {
+                add(Shape::rect_filled(rect, 0.0, color));
+            }
+            add(Shape::rect_stroke(
+                rect,
+                0.0,
+                stroke,
+                egui::StrokeKind::Middle,
             ));
         }
-        Marker::Square => add(Shape::rect_stroke(
-            Rect::from_center_size(center, Vec2::splat(2.0 * size)),
-            0.0,
-            stroke,
-            egui::StrokeKind::Middle,
-        )),
         Marker::Diamond => {
             let r = size * 1.3;
-            add(Shape::closed_line(
+            push_outline(
+                add,
                 vec![
                     center + Vec2::new(0.0, -r),
                     center + Vec2::new(r, 0.0),
                     center + Vec2::new(0.0, r),
                     center + Vec2::new(-r, 0.0),
                 ],
+                fill,
+                stroke,
+            );
+        }
+        Marker::FilledCross | Marker::FilledPlus => {
+            // Two bars of length 2a and width 2b; the cross `X` turns the plus `P` by 45 degrees.
+            let a = 2.8 * scale;
+            let b = a / 3.0;
+            let turn = if look.marker == Marker::FilledCross {
+                std::f32::consts::FRAC_1_SQRT_2
+            } else {
+                1.0
+            };
+            let point = |x: f32, y: f32| {
+                if turn == 1.0 {
+                    center + Vec2::new(x, y)
+                } else {
+                    center + Vec2::new(turn * (x - y), turn * (x + y))
+                }
+            };
+            if let Some(color) = fill {
+                for (x, y) in [(a, b), (b, a)] {
+                    add(Shape::convex_polygon(
+                        vec![point(-x, -y), point(x, -y), point(x, y), point(-x, y)],
+                        color,
+                        Stroke::NONE,
+                    ));
+                }
+            }
+            add(Shape::closed_line(
+                [
+                    (-b, -a),
+                    (b, -a),
+                    (b, -b),
+                    (a, -b),
+                    (a, b),
+                    (b, b),
+                    (b, a),
+                    (-b, a),
+                    (-b, b),
+                    (-a, b),
+                    (-a, -b),
+                    (-b, -b),
+                ]
+                .into_iter()
+                .map(|(x, y)| point(x, y))
+                .collect(),
                 stroke,
             ));
         }
     }
 }
 
+/// Add the line segments of a thin `x` or `+` marker with `stroke`. These markers have no fill.
+fn push_segments(add: &mut impl FnMut(Shape), stroke: Stroke, segments: [[Pos2; 2]; 2]) {
+    for segment in segments {
+        add(Shape::line_segment(segment, stroke));
+    }
+}
+
+/// Add a closed convex outline through `points` with `stroke`, filled with `fill` when it is set.
+fn push_outline(
+    add: &mut impl FnMut(Shape),
+    points: Vec<Pos2>,
+    fill: Option<Color32>,
+    stroke: Stroke,
+) {
+    match fill {
+        Some(color) => add(Shape::convex_polygon(points, color, stroke)),
+        None => add(Shape::closed_line(points, stroke)),
+    }
+}
+
+/// The text style of the axes of one projection.
+#[derive(Clone, Copy)]
+struct AxisText<'a> {
+    /// Factor of the plot text: the View menu sets it, and an enlarged projection raises it.
+    scale: f32,
+    /// `axis_labels_options`: `fontsize` in points and `color` replace the native size and color of the axis
+    /// labels. The scale still applies to the font size.
+    labels: &'a crate::TextStyleOptions,
+}
+
 /// Draw the frame, the left and bottom axis lines, inward ticks, tick labels, and axis labels of one projection.
-/// `scale` is the factor of the plot text: the View menu sets it, and an enlarged projection raises it.
+/// `text` holds the factor of the plot text and the axis label options.
 fn draw_axes(
     painter: &egui::Painter,
     plot: Rect,
@@ -9076,8 +9558,9 @@ fn draw_axes(
     y_label: &crate::DesignVariable,
     x_range: &crate::DesignVariable,
     y_range: &crate::DesignVariable,
-    scale: f32,
+    text: AxisText<'_>,
 ) {
+    let scale = text.scale;
     painter.rect_stroke(
         plot,
         0.0,
@@ -9156,17 +9639,26 @@ fn draw_axes(
             Color32::BLACK,
         );
     }
-    let label_size = 14.0 * scale;
-    let x_galley = painter.layout_job(label_layout(&x_label.label(), label_size, Color32::BLACK));
+    // A Matplotlib point is 4/3 GUI points.
+    let label_size = text
+        .labels
+        .fontsize
+        .map_or(14.0, |points| points as f32 * 4.0 / 3.0)
+        * scale;
+    let label_color = text
+        .labels
+        .color
+        .map_or(Color32::BLACK, |[r, g, b]| Color32::from_rgb(r, g, b));
+    let x_galley = painter.layout_job(label_layout(&x_label.label(), label_size, label_color));
     painter.galley(
         Pos2::new(
             plot.center().x - x_galley.size().x / 2.0,
             plot.bottom() + 22.0 * scale,
         ),
         x_galley,
-        Color32::BLACK,
+        label_color,
     );
-    let y_galley = painter.layout_job(label_layout(&y_label.label(), label_size, Color32::BLACK));
+    let y_galley = painter.layout_job(label_layout(&y_label.label(), label_size, label_color));
     let y_size = y_galley.size();
     painter.add(
         TextShape::new(
@@ -9175,7 +9667,7 @@ fn draw_axes(
                 plot.center().y + y_size.x / 2.0,
             ),
             y_galley,
-            Color32::BLACK,
+            label_color,
         )
         .with_angle(-std::f32::consts::FRAC_PI_2),
     );
@@ -9190,6 +9682,7 @@ fn exponent_layout(exponent: i32, size: f32, color: Color32) -> LayoutJob {
 /// good or valid samples in each projection.
 /// A projection can lack a class that another projection shows, so the entries cover all projections.
 /// A class without samples has no entry. The order is valid, infeasible, rejected, then requirements.
+/// With the marker criterion `None`, one common class "Bad design" replaces the requirement classes.
 fn legend_entries(
     result: &ProjectionResult,
     config: &XRayConfig,
@@ -9199,11 +9692,13 @@ fn legend_entries(
     let mut infeasible = false;
     let mut rejected = false;
     let mut violated = vec![false; config.quantities.len()];
+    let common_bad = config.marker_criterion.is_none();
+    let mut bad = false;
     let mut valid_counts = Vec::with_capacity(result.projections.len());
     let mut class_counts = Vec::with_capacity(result.projections.len());
     for p in &result.projections {
         let mut count = 0;
-        let mut counts = vec![0; 3 + config.quantities.len()];
+        let mut counts = vec![0; 4 + config.quantities.len()];
         for r in 0..p.len() {
             if SampleLayer::Valid.color(p, r, config).is_some() {
                 valid = true;
@@ -9221,14 +9716,20 @@ fn legend_entries(
             if SampleLayer::Violated.color(p, r, config).is_some()
                 && let Some(q) = p.row_labels(r).violated_requirement
             {
-                violated[q] = true;
-                counts[3 + q] += 1;
+                if common_bad {
+                    bad = true;
+                    counts[3] += 1;
+                } else {
+                    violated[q] = true;
+                    counts[4 + q] += 1;
+                }
             }
         }
         valid_counts.push(count);
         class_counts.push(counts);
     }
     let rgb = |color: [u8; 3]| Color32::from_rgb(color[0], color[1], color[2]);
+    let looks = ClassLooks::new(config);
     let mut entries = Vec::new();
     if valid {
         entries.push(LegendEntry {
@@ -9241,7 +9742,7 @@ fn legend_entries(
             }
             .into(),
             color: rgb(VALID_COLOR),
-            marker: Marker::Dot,
+            look: looks.valid,
         });
     }
     if infeasible {
@@ -9250,7 +9751,7 @@ fn legend_entries(
             name: String::new(),
             label: "Physically infeasible".into(),
             color: rgb(INFEASIBLE_COLOR),
-            marker: Marker::Ring,
+            look: looks.infeasible,
         });
     }
     if rejected {
@@ -9259,7 +9760,16 @@ fn legend_entries(
             name: String::new(),
             label: rejected_label.into(),
             color: rgb(REJECTED_COLOR),
-            marker: Marker::Cross,
+            look: looks.rejected,
+        });
+    }
+    if bad {
+        entries.push(LegendEntry {
+            class: SampleClass::Bad,
+            name: String::new(),
+            label: "Bad design".into(),
+            color: rgb(designopt_plotting::style::BAD_COLOR),
+            look: looks.bad,
         });
     }
     for (index, (q, shown)) in config.quantities.iter().zip(violated).enumerate() {
@@ -9269,7 +9779,7 @@ fn legend_entries(
                 name: shown_name(&q.display_name, &q.name).to_owned(),
                 label: q.violation_text.clone(),
                 color: rgb(q.violation_color),
-                marker: violation_marker(index),
+                look: looks.violated[index],
             });
         }
     }
@@ -9666,9 +10176,11 @@ fn legend_note(state: &LegendState<'_>) -> String {
     } else {
         ("sampled inside the box of the shown samples.", "samples")
     };
+    // The common bad class shows no requirement marker, so its note has no marker line.
+    let markers = marker_rule(state.marker_criterion, state.stored)
+        .map_or_else(String::new, |rule| format!("Markers: {rule}\n"));
     format!(
-        "Axes: the design space.\nOther variables: {others}\nCounts: the bar icon of a plot opens the count of each class over the whole plot.\nMarkers: {rule}\nEvidence: {word} do not certify every design in the box.\nClasses: {first}{rest} A click on a row hides or shows its samples.",
-        rule = marker_rule(state.marker_criterion, state.stored),
+        "Axes: the design space.\nOther variables: {others}\nCounts: the bar icon of a plot opens the count of each class over the whole plot.\n{markers}Evidence: {word} do not certify every design in the box.\nClasses: {first}{rest} A click on a row hides or shows its samples.",
         // The topic lines continue after their colon in lower case.
         first = CLASS_EMPHASIS[..1].to_lowercase(),
         rest = &CLASS_EMPHASIS[1..],
@@ -9678,10 +10190,11 @@ fn legend_note(state: &LegendState<'_>) -> String {
 /// Return the one sentence that states which marker a bad sample with several violated
 /// requirements shows. The legend and the class table use it, so the rule has one wording.
 /// Each deficit is normalized by the scale of its requirement, so deficits of quantities with
-/// different units can be compared.
-fn marker_rule(criterion: crate::MarkerCriterion, stored: bool) -> String {
+/// different units can be compared. The common bad class (`None`) shows no requirement marker, so it has no
+/// sentence.
+fn marker_rule(criterion: Option<crate::MarkerCriterion>, stored: bool) -> Option<String> {
     let one = if stored { "row" } else { "sample" };
-    match criterion {
+    Some(match criterion? {
         crate::MarkerCriterion::Worst => {
             format!(
                 "a bad {one} shows only its worst performance violation (largest normalized deficit)."
@@ -9690,7 +10203,15 @@ fn marker_rule(criterion: crate::MarkerCriterion, stored: bool) -> String {
         crate::MarkerCriterion::Random => {
             format!("a bad {one} shows one of its performance violations, chosen at random.")
         }
-    }
+    })
+}
+
+/// Return the marker rule of `marker_rule` as a sentence that starts with a capital letter and a space before
+/// it, or empty text for the common bad class.
+fn marker_sentence(criterion: Option<crate::MarkerCriterion>, stored: bool) -> String {
+    marker_rule(criterion, stored).map_or_else(String::new, |rule| {
+        format!(" {}{}", rule[..1].to_uppercase(), &rule[1..])
+    })
 }
 
 /// Append `note` to `job`, one topic per line, with each label before its colon in a darker color.
@@ -9723,10 +10244,14 @@ struct LegendState<'a> {
     hidden: &'a [SampleClass],
     /// Factor on the legend text, the same as on the plot text.
     text: f32,
-    /// How a bad sample with several violated requirements chooses its one marker.
-    marker_criterion: crate::MarkerCriterion,
+    /// How a bad sample with several violated requirements chooses its one marker. `None`: one common class.
+    marker_criterion: Option<crate::MarkerCriterion>,
     /// The legend fills a wide, low band below the plots, so its parts stand side by side.
     band: bool,
+    /// The `fontsize` of `legend_options` in points, which replaces the native size of the class rows.
+    legend_fontsize: Option<f64>,
+    /// The color of the current box lines in the plots.
+    box_color: Color32,
 }
 
 /// Draw the legend in its own area, so it covers no sample, and return the area of each interactive
@@ -9752,13 +10277,17 @@ fn draw_legend(
     let width = tile.right() - text_left;
     let text = Color32::from_gray(30);
     let size = 13.5 * t;
+    // A Matplotlib point is 4/3 GUI points. The Display text scale still applies.
+    let entry_size = state
+        .legend_fontsize
+        .map_or(size, |points| points as f32 * 4.0 / 3.0 * t);
     let row_job = |name: &str, label: &str, color: Color32| {
         let mut job = LayoutJob::default();
         if !name.is_empty() {
-            append_label(&mut job, name, size, color);
-            append_text(&mut job, ": ", size, color);
+            append_label(&mut job, name, entry_size, color);
+            append_text(&mut job, ": ", entry_size, color);
         }
-        append_text(&mut job, label, size, color);
+        append_text(&mut job, label, entry_size, color);
         job.wrap.max_width = width;
         job
     };
@@ -9807,16 +10336,15 @@ fn draw_legend(
             painter.line_segment([b, c], Stroke::new(1.6_f32, TEXT_COLOR));
         }
         let mut shapes = Vec::new();
-        let marker_color = if hidden {
-            entry.color.gamma_multiply(0.3)
+        let look = if hidden {
+            entry.look.faded(0.3)
         } else {
-            entry.color
+            entry.look
         };
         push_marker(
             &mut |shape| shapes.push(shape),
             Pos2::new(symbol(28.0), middle),
-            entry.marker,
-            marker_color,
+            look,
             1.5 * t,
         );
         painter.extend(shapes);
@@ -9851,7 +10379,14 @@ fn draw_legend(
                 "Box of the shown samples"
             },
         ),
-        (2, "Coincident bounds: blue over black"),
+        (
+            2,
+            if state.box_color == BOX_COLOR {
+                "Coincident bounds: blue over black"
+            } else {
+                "Coincident bounds: box line over black"
+            },
+        ),
         (3, "Blue tint: inside the current box"),
     ];
     let selection_keys: Vec<(u8, &str)> = if state.selection {
@@ -9880,14 +10415,14 @@ fn draw_legend(
         let center = Pos2::new(left + 27.0 * t, middle);
         match code {
             0 => {
-                painter.line_segment(ends, Stroke::new(2.0_f32, BOX_COLOR));
+                painter.line_segment(ends, Stroke::new(2.0_f32, state.box_color));
             }
             1 => {
                 painter.line_segment(ends, Stroke::new(4.0_f32, Color32::BLACK));
             }
             2 => {
                 painter.line_segment(ends, Stroke::new(4.0_f32, Color32::BLACK));
-                painter.line_segment(ends, Stroke::new(2.0_f32, BOX_COLOR));
+                painter.line_segment(ends, Stroke::new(2.0_f32, state.box_color));
             }
             3 => {
                 let swatch = Rect::from_two_pos(
@@ -9898,7 +10433,7 @@ fn draw_legend(
                 painter.rect_stroke(
                     swatch,
                     2.0,
-                    Stroke::new(1.5_f32, BOX_COLOR),
+                    Stroke::new(1.5_f32, state.box_color),
                     egui::StrokeKind::Inside,
                 );
             }
@@ -10017,13 +10552,14 @@ fn draw_legend(
     // The marker rule and the class gestures also stay visible, in short form.
     let one = if state.stored { "row" } else { "sample" };
     let rule = match state.marker_criterion {
-        crate::MarkerCriterion::Worst => format!("A bad {one} shows its worst violation."),
-        crate::MarkerCriterion::Random => {
-            format!("A bad {one} shows one violation, chosen at random.")
+        Some(crate::MarkerCriterion::Worst) => format!(" A bad {one} shows its worst violation."),
+        Some(crate::MarkerCriterion::Random) => {
+            format!(" A bad {one} shows one violation, chosen at random.")
         }
+        None => String::new(),
     };
     let caution = format!(
-        "{caution} The bar icon of a plot counts its classes. {rule} Point at a class to emphasize it; click it to hide it."
+        "{caution} The bar icon of a plot counts its classes.{rule} Point at a class to emphasize it; click it to hide it."
     );
     let mut caution_job = LayoutJob::default();
     append_text(&mut caution_job, &caution, 13.0 * t, Color32::from_gray(55));

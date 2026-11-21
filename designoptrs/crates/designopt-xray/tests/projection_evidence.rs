@@ -185,3 +185,73 @@ fn native_optimization_commits_candidate_and_preserves_truthful_termination() {
     assert_eq!(session.domain.config().solution_box().unwrap(), expected);
     assert!(session.optimization_current());
 }
+
+/// The common bad class (`marker_criterion` `None`) computes exactly as `Some(Worst)`: with the same seed, every row
+/// has the same labels and violated requirement. A switch of the committed configuration from `Some(Worst)` to
+/// `None` keeps the projections current, because only the display of the bad classes changes.
+/// Fixture: the demo configuration with 32 samples per pair and seed 5.
+/// Regression: the common-color display changes the computed classes, or makes evidence stale.
+#[test]
+fn common_marker_criterion_computes_worst_and_keeps_evidence_current() {
+    let mut config = demo::configuration().unwrap();
+    config.samples_per_pair = 32;
+    assert_eq!(
+        config.marker_criterion,
+        Some(designopt_xray::MarkerCriterion::Worst)
+    );
+    let mut common = config.clone();
+    common.marker_criterion = None;
+    let compute = |config: XRayConfig| {
+        let domain = XRayDomain::new(config).unwrap();
+        let mut model = MeasuresEvaluator {
+            evaluator: demo::measures,
+        };
+        let result =
+            compute_projections(&domain, &mut model, 5, &JobControl::new(30.0).unwrap()).unwrap();
+        (domain, result)
+    };
+    let (domain, worst) = compute(config);
+    let (_, none) = compute(common.clone());
+    let mut bad_rows = 0;
+    for (a, b) in worst.projections.iter().zip(&none.projections) {
+        assert_eq!(a.len(), b.len());
+        for row in 0..a.len() {
+            assert_eq!(a.row_labels(row), b.row_labels(row));
+            bad_rows += usize::from(a.row_labels(row).violated_requirement.is_some());
+        }
+    }
+    assert!(bad_rows > 0, "the fixture needs bad samples");
+    let mut session = XRaySession::new(domain);
+    session.commit_projections(worst).unwrap();
+    session.domain.replace_config(common).unwrap();
+    assert!(session.projections_current());
+}
+
+/// The configuration that the window displays (`with_display_from` of the producing configuration and the live one)
+/// takes the live marker criterion when both compute with the same rule: a switch from `Some(Worst)` to `None`
+/// shows the common bad class, and a switch from `None` to `Some(Worst)` shows the requirement classes again, both
+/// without a new computation. `Some(Random)` computes other markers, so the producing criterion stays.
+/// Fixture: the demo configuration, with only the marker criterion changed.
+/// Regression: after a switch between `Some(Worst)` and `None`, the plots and the legend of the window keep the
+/// classes of the producing criterion.
+#[test]
+fn displayed_marker_criterion_follows_a_switch_between_worst_and_none() {
+    use designopt_xray::MarkerCriterion::{Random, Worst};
+    let config = demo::configuration().unwrap();
+    for (producing, live, displayed) in [
+        (Some(Worst), None, None),
+        (None, Some(Worst), Some(Worst)),
+        (Some(Worst), Some(Random), Some(Worst)),
+        (None, Some(Random), None),
+    ] {
+        let mut produced = config.clone();
+        produced.marker_criterion = producing;
+        let mut current = config.clone();
+        current.marker_criterion = live;
+        assert_eq!(
+            produced.with_display_from(&current).marker_criterion,
+            displayed,
+            "producing {producing:?}, live {live:?}"
+        );
+    }
+}

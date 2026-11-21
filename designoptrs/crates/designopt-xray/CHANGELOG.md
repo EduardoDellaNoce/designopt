@@ -9,6 +9,80 @@
   pair's variable labels, and the physical feasibility layout of the configuration, as the DesignOptPy X-Ray app draws
   it. `projection_svg`, `export_svg`, and the bundle export keep their output. Result signal: none.
 
+### Custom strategies for the trim of stored observations
+
+- Add `StoredTrimCallbacks` (`measure`, `ordering`, `trimmer`), `trim_stored_box_with`, and `compute_stored_trim_with`.
+  A custom box measure, exclusion order, or trimmer replaces the built-in strategy of the stored trim, as
+  `BoxSsoOptions.measure`, `.trimming_orderer`, and `.trimmer` do in DesignOptPy. Custom trimmer results are checked
+  for the pass cap, containment in the valid-row extent, and a finite nonnegative measure, in the order of
+  DesignOptPy. A custom measure with the built-in trimmer and more than one trimming worker is an input error before
+  any trim work. With a custom measure or trimmer, the job clock is checked between the stages only.
+  `trim_stored_box` and `compute_stored_trim` delegate with empty callbacks. Result signal: none.
+
+### Raw-measure conversion options and a common bad-design class (breaking)
+
+- Add `MeasureDeficitOptions` (`normalization_factor`, `weight`, `weight_lower_limit`, `weight_upper_limit`; default
+  automatic scales and unit weights) and `XRayConfig::performance_deficit_options` and `physical_deficit_options`, the
+  DesignOptPy options of the same names. `MeasuresEvaluator`, the stored conversion, and the limit relabel apply them;
+  a custom evaluator that returns deficits ignores them. `XRayConfig::validate` rejects empty vectors, vectors with
+  neither one entry nor one per quantity, nonpositive or nonfinite factors, and nonpositive or nonfinite weights,
+  naming the field. The options are numerical inputs. Saved records without them read back with the defaults.
+  The reference vector `G047-stored-deficit-options.json` checks the stored conversion against DesignOptPy.
+- **Breaking:** `XRayConfig::marker_criterion` is now `Option<MarkerCriterion>`. `None` computes exactly as
+  `Some(Worst)` and keeps evidence current when it replaces `Some(Worst)` or the reverse; the native window then
+  shows the new classes without a new computation. It draws every bad sample in one class "Bad design" with
+  `designopt_plotting::style::BAD_COLOR` and a diamond, and the SVG export draws the violated layer in that color.
+  The JSON form of `None` is `null`. `configuration_workbook` leaves the `marker_colors_criterion` row out for `None`,
+  so the workbook reads back as `worst`.
+- Result signal: none. The defaults keep every deficit, label, marker, and seeded result.
+
+### Workbook style, sampling, and physical-limit options (breaking)
+
+- Add `XRayConfig::display` (`XRayDisplayOptions`, default: every key `None`, the native style) with the records
+  `MarkerStyleOptions`, `LineStyleOptions`, `TextStyleOptions`, `LegendStyleOptions`, and `PatchStyleOptions`, and
+  the value types `PaintColor`, `MarkerCode`, and `LineStyleCode`. The codes are the Matplotlib codes in the JSON
+  record and in `as_str`. `XRayConfig::validate` checks the numeric domains. The display options are not numerical
+  inputs: `numerical_configuration` resets them, so a style edit keeps projections current.
+- The X-Ray workbook reader accepts every Other Options name of DesignOptPy: `maximum_evaluation_batch_size`,
+  `sampling_options`, `plot_options_valid`, `plot_options_bad`, `plot_options_physically_infeasible`,
+  `plot_options_intervals`, `plot_options_box`, `axis_labels_options`, `legend_options`, `draggable_lines_color`,
+  `draggable_line_options`, `patch_relative_width`, `patch_alpha`, `patch_options`, `physical_lower`, and
+  `physical_upper`. A style row reads only the portable keys of its group and fails for any other key, naming it,
+  because the native window is not Matplotlib. `sampling_options` becomes the JSON options of the sampler; a whole
+  number above 2^53 stays a JSON float and a nonfinite number fails, where DesignOptPy keeps Python objects.
+  `physical_lower` and `physical_upper` read a scalar or a one-row or one-column vector, one entry per physical quantity.
+- **Breaking:** the Other Options name `batch_size` is now `maximum_evaluation_batch_size`, the DesignOptPy name; the
+  field `XRayConfig::batch_size` keeps its name. `batch_size` is an unknown name and fails.
+- **Breaking:** the batch size, the sampler options, and the physical quantity limits now come only from the Other
+  Options rows; a blank or absent row gives the default (10000, `{}`, and `(-inf, 0]`), as for the other shared options.
+  A workbook written by an earlier `configuration_workbook` with nondefault physical limits, sampler options, or batch
+  size therefore reads the defaults until it is written again. The `Native Configuration` sheet still gives the sampler
+  ID and version.
+- `configuration_workbook` writes `maximum_evaluation_batch_size` after `optimization_options`, then `sampling_options`
+  when the sampler holds options, each set display option, and `physical_lower` and `physical_upper` when physical
+  quantities exist, before `physical_feasibility_columns`. A sampler option without a spreadsheet literal that reads
+  back to the same JSON value fails, naming its key.
+- Result signal: a workbook that sets none of the new rows reads the same configuration as before, except the three
+  native-sheet values of the breaking item above.
+- The native window (`gui` feature) applies the display options: marker shape, size, fill, edge, width, and opacity
+  of the valid, bad, and infeasible classes; color, width, dash pattern, and opacity of the sample-box extensions and
+  casing and of the current box lines; the current box color in the lines, handles, box fields, and slider ranges;
+  axis label and legend font sizes; and selection patches. Sizes convert from points with the factor 4/3.
+  `patch_relative_width` sets the grab tolerance of a bound line, `max(w * (upper - lower), 6 GUI points)`.
+  Unset options keep the native look. The bundle and `export_svg` keep their fixed SVG style.
+
+### Workbook violation colors read the Matplotlib color forms
+
+- The `Color of points where violated` text of an X-Ray workbook now follows the color rules of DesignOptPy: hexadecimal
+  codes of any channel width with or without `#`, `C<n>` colors of the default Matplotlib cycle, every name of the
+  Matplotlib 3.11.1 color table (CSS4, base codes, `tab:`, and `xkcd:` names; long names in any letter case), `#rgba`
+  and `#rrggbbaa` forms, and gray levels in [0, 1]. The numeric literal of three entries still gives the RGB triple.
+  Before, the reader accepted `#RRGGBB`, seven names, seven codes, and the numeric literal. The values equal the
+  DesignOptPy values; the reference vector `G045-violation-color-text.json` checks them. The table is the generated
+  module `src/color_names.rs`; the Matplotlib license is in `data/matplotlib-LICENSE.txt`.
+- Result signal: the text `none` fails with `the color 'none' draws nothing; choose a visible color`, as in
+  DesignOptPy. It failed before as an unknown color, with another message. Texts that read before keep their color.
+
 ### Archived trimming measures describe the trim (result signal)
 
 - Result signal: the `<prefix>_trimming_measure` value of a session archive now holds the measure of the trimmed box,

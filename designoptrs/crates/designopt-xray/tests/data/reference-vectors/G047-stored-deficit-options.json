@@ -1,0 +1,162 @@
+{
+ "description": "DesignOptPy stored conversion (designoptpy.sso._xray_stored.stored_evaluation) with configured normalization factors and weights (MeasureDeficitOptions), at base commit 612b43c14. Generated with Python 3.13.5 and NumPy 2.5.2. A null factor entry is NaN in Python and None in Rust. Deficits compare within relative 1e-12 (absolute 1e-15 near zero); signed infinities compare exactly.",
+ "variable_names": [
+  "x1",
+  "x2"
+ ],
+ "quantity_names": [
+  "q_band",
+  "q_upper"
+ ],
+ "design_samples": [
+  [
+   0.1,
+   0.2
+  ],
+  [
+   0.3,
+   0.4
+  ],
+  [
+   0.5,
+   0.6
+  ],
+  [
+   0.7,
+   0.8
+  ],
+  [
+   0.9,
+   0.1
+  ]
+ ],
+ "performance_measures": [
+  [
+   0.5,
+   1.0
+  ],
+  [
+   2.0,
+   4.0
+  ],
+  [
+   3.0,
+   6.0
+  ],
+  [
+   -2.0,
+   -10.0
+  ],
+  [
+   {
+    "state": "nonfinite",
+    "value": "positive_infinity"
+   },
+   1.0
+  ]
+ ],
+ "physical_measures": [
+  [
+   0.0
+  ],
+  [
+   1.0
+  ],
+  [
+   1.5
+  ],
+  [
+   -3.0
+  ],
+  [
+   0.0
+  ]
+ ],
+ "quantity_lower": [
+  -1.0,
+  {
+   "state": "nonfinite",
+   "value": "negative_infinity"
+  }
+ ],
+ "quantity_upper": [
+  2.0,
+  4.0
+ ],
+ "physical_lower": [
+  -2.0
+ ],
+ "physical_upper": [
+  1.0
+ ],
+ "performance_deficit_options": {
+  "normalization_factor": [
+   2.0,
+   null
+  ],
+  "weight": [
+   1.0
+  ],
+  "weight_lower_limit": null,
+  "weight_upper_limit": [
+   3.0,
+   1.0
+  ]
+ },
+ "physical_deficit_options": {
+  "normalization_factor": [
+   null
+  ],
+  "weight": [
+   2.0
+  ],
+  "weight_lower_limit": [
+   0.5
+  ],
+  "weight_upper_limit": null
+ },
+ "expected": {
+  "performance_deficit": [
+   [
+    -0.25,
+    -0.75
+   ],
+   [
+    0.0,
+    0.0
+   ],
+   [
+    1.5,
+    0.5
+   ],
+   [
+    0.5,
+    -3.5
+   ],
+   [
+    {
+     "state": "nonfinite",
+     "value": "positive_infinity"
+    },
+    -0.75
+   ]
+  ],
+  "physical_deficit": [
+   [
+    -0.16666666666666666
+   ],
+   [
+    0.0
+   ],
+   [
+    0.3333333333333333
+   ],
+   [
+    0.16666666666666666
+   ],
+   [
+    -0.16666666666666666
+   ]
+  ]
+ }
+}

@@ -5,7 +5,8 @@
 
 use crate::inputs::InputSource;
 use crate::{
-    ConfigurationStatus, InputProvider, InputSnapshot, ProjectionSampling, Result, XRayError,
+    ConfigurationStatus, InputProvider, InputSnapshot, ProjectionSampling, Result,
+    XRayDisplayOptions, XRayError,
 };
 use designopt_core::DesignBox;
 use designopt_sso::{BoxSsoOptions, RequirementSpace, TrimOptions, TrimmingPasses};
@@ -249,6 +250,99 @@ pub enum MarkerCriterion {
     Random,
 }
 
+/// Normalization and weights of the raw-measure conversion of one requirement group, as DesignOptPy
+/// `MeasureDeficitOptions`.
+///
+/// Behavior: each measure `m` of a quantity with limits `[lower, upper]` becomes a signed deficit. For each active
+/// side, the directional normalized deficit is `d = (lower - m) / scale` or `d = (m - upper) / scale`. A weight
+/// `w` of that side gives `d / w` when `d <= 0` and `w * d` when `d > 0`, so a weight keeps the sign of every
+/// deficit and only changes margins, violation penalties, and score rankings. The larger weighted side is the
+/// deficit. A measure of `+inf` gives the deficit `+inf`, the model rejection signal. `scale` is the configured
+/// `normalization_factor`, or for `None` the automatic scale: the first positive finite candidate of the limit
+/// span, the absolute upper limit, and the absolute lower limit, otherwise 1.
+///
+/// Theory: every scale comes from the configuration, never from the measures of a batch, so a design gets the same
+/// deficit in every batch, every batch size, and every stored row order. Each vector holds one entry, which applies
+/// to every quantity of the group, or one entry per quantity, in their order.
+///
+/// Only `MeasuresEvaluator`, the conversion of stored observations, and the limit relabel apply these options. A
+/// custom `XRayEvaluator` that returns deficits owns its conversion and ignores them, as a DesignOptPy evaluator with
+/// an `evaluate` method does.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct MeasureDeficitOptions {
+    /// Positive finite scales, one entry or one per quantity. A `None` entry selects the automatic scale; DesignOptPy
+    /// writes it as NaN. Default `[None]`.
+    pub normalization_factor: Vec<Option<f64>>,
+    /// Positive finite weights of both sides, one entry or one per quantity. Default `[1.0]`.
+    pub weight: Vec<f64>,
+    /// Positive finite weights of the lower side that replace `weight` there. Default `None`: use `weight`.
+    pub weight_lower_limit: Option<Vec<f64>>,
+    /// Positive finite weights of the upper side that replace `weight` there. Default `None`: use `weight`.
+    pub weight_upper_limit: Option<Vec<f64>>,
+}
+
+impl Default for MeasureDeficitOptions {
+    /// Use automatic scales and unit weights, the DesignOptPy defaults.
+    fn default() -> Self {
+        Self {
+            normalization_factor: vec![None],
+            weight: vec![1.0],
+            weight_lower_limit: None,
+            weight_upper_limit: None,
+        }
+    }
+}
+
+impl MeasureDeficitOptions {
+    /// Check the options of the group `field` (`performance_deficit_options` or `physical_deficit_options`) for
+    /// `count` quantities, described by `group` in the messages.
+    ///
+    /// Errors: `InvalidInput` that names the field when a vector is empty or has neither one entry nor one entry
+    /// per quantity, a factor is not `None` and not finite and positive, or a weight is not finite and positive.
+    fn validate(&self, field: &str, group: &str, count: usize) -> Result<()> {
+        let length = |name: &str, length: usize| {
+            if length == 1 || (length == count && count > 0) {
+                Ok(())
+            } else {
+                Err(XRayError::InvalidInput(format!(
+                    "{field}.{name} needs one entry or one entry per {group}"
+                )))
+            }
+        };
+        length("normalization_factor", self.normalization_factor.len())?;
+        if self
+            .normalization_factor
+            .iter()
+            .flatten()
+            .any(|factor| !factor.is_finite() || *factor <= 0.0)
+        {
+            return Err(XRayError::InvalidInput(format!(
+                "{field}.normalization_factor entries must be finite and positive, or None for the automatic scale"
+            )));
+        }
+        for (name, weights) in [
+            ("weight", Some(&self.weight)),
+            ("weight_lower_limit", self.weight_lower_limit.as_ref()),
+            ("weight_upper_limit", self.weight_upper_limit.as_ref()),
+        ] {
+            let Some(weights) = weights else {
+                continue;
+            };
+            length(name, weights.len())?;
+            if weights
+                .iter()
+                .any(|weight| !weight.is_finite() || *weight <= 0.0)
+            {
+                return Err(XRayError::InvalidInput(format!(
+                    "{field}.{name} entries must be finite and positive"
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Which projections X-Ray computes and how the native window arranges them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -306,7 +400,13 @@ pub struct XRayConfig {
     /// The box optimization uses these labels. The projections keep them as data, but the plot categories do not use them.
     /// A workbook sets this field with the `requirement_space` key of its `optimization_options` cell.
     pub requirement_space: RequirementSpace,
-    pub marker_criterion: MarkerCriterion,
+    /// The rule that picks the one requirement marker of a bad sample with several violations. `None` computes
+    /// exactly as `Some(MarkerCriterion::Worst)`, and the window then draws every bad sample in one common class,
+    /// "Bad design", with the shared bad color and the diamond marker, as DesignOptPy does for
+    /// `marker_colors_criterion = None`. `numerical_configuration` writes `None` as `Some(Worst)`, so a switch
+    /// between them keeps evidence current. The workbook cannot set `None`: the writer leaves its row out, so the
+    /// workbook reads back as `worst`. The JSON form of `None` is `null`.
+    pub marker_criterion: Option<MarkerCriterion>,
     pub retain_raw_measures: bool,
     /// Box optimization options. `None` selects the defaults of the source: `BoxSsoOptions::default()` for a model,
     /// and reduced trimming with a 200-pass cap for stored observations. `Some` is used as given in both modes.
@@ -314,6 +414,20 @@ pub struct XRayConfig {
     #[serde(default)]
     pub optimization_options: Option<BoxSsoOptions>,
     pub limits: XRayResourceLimits,
+    /// Display options of the native window, from the shared style rows of the workbook. They change no sample,
+    /// label, or result, so they are not numerical inputs. The default keeps the native style.
+    /// Saved records without this field read back with the default.
+    #[serde(default)]
+    pub display: XRayDisplayOptions,
+    /// Normalization and weights of the conversion of raw performance measures. They are numerical inputs.
+    /// Only `MeasuresEvaluator`, stored observations, and the limit relabel apply them; a custom evaluator that
+    /// returns deficits ignores them. Saved records without this field read back with the default.
+    #[serde(default)]
+    pub performance_deficit_options: MeasureDeficitOptions,
+    /// Normalization and weights of the conversion of raw physical feasibility measures, with the rules of
+    /// `performance_deficit_options`. Saved records without this field read back with the default.
+    #[serde(default)]
+    pub physical_deficit_options: MeasureDeficitOptions,
 }
 
 impl XRayConfig {
@@ -324,17 +438,27 @@ impl XRayConfig {
 
     /// Reset the fields that the shared `Other Options` workbook rows set to the defaults of `XRayConfig::new`:
     /// `monitor`, `maximum_number_of_plots_per_row`, `samples_per_pair`, `marker_criterion`, `projection_view`,
-    /// `reuse_samples_of_equivalent_pairs`, and `requirement_space`, which the `optimization_options` cell sets.
+    /// `reuse_samples_of_equivalent_pairs`, `requirement_space` (which the `optimization_options` cell sets),
+    /// `batch_size` (`maximum_evaluation_batch_size`), `display` (the style rows), the options of
+    /// `projection_sampling` (`sampling_options`; the sampler ID and version stay), and the limits of every
+    /// physical quantity, to `-inf` and `0` (`physical_lower` and `physical_upper`).
     /// The workbook reader calls it after it reads the native sheet, so a blank or absent shared value gives the
     /// default, as in DesignOptPy, and the native sheet supplies no hidden value.
     pub(crate) fn reset_shared_workbook_options(&mut self) {
         self.monitor = default_monitor();
         self.maximum_number_of_plots_per_row = default_plot_columns();
         self.samples_per_pair = Self::DEFAULT_SAMPLES_PER_PAIR;
-        self.marker_criterion = MarkerCriterion::default();
+        self.marker_criterion = Some(MarkerCriterion::Worst);
         self.projection_view = ProjectionView::default();
         self.reuse_samples_of_equivalent_pairs = default_true();
         self.requirement_space = RequirementSpace::default();
+        self.batch_size = Self::DEFAULT_BATCH_SIZE;
+        self.display = XRayDisplayOptions::default();
+        self.projection_sampling.options = serde_json::json!({});
+        for quantity in &mut self.physical_quantities {
+            quantity.lower = f64::NEG_INFINITY;
+            quantity.upper = 0.0;
+        }
     }
 
     /// Construct defaults from named variables, performance quantities, and compiled evaluator identity.
@@ -375,10 +499,13 @@ impl XRayConfig {
             samples_per_pair: Self::DEFAULT_SAMPLES_PER_PAIR,
             batch_size: Self::DEFAULT_BATCH_SIZE,
             requirement_space: RequirementSpace::Omega2,
-            marker_criterion: MarkerCriterion::Worst,
+            marker_criterion: Some(MarkerCriterion::Worst),
             retain_raw_measures: true,
             optimization_options: None,
             limits: XRayResourceLimits::default(),
+            display: XRayDisplayOptions::default(),
+            performance_deficit_options: MeasureDeficitOptions::default(),
+            physical_deficit_options: MeasureDeficitOptions::default(),
         };
         result.validate()?;
         Ok(result)
@@ -412,6 +539,17 @@ impl XRayConfig {
             valid_name(&self.evaluator_version)?;
         }
         self.projection_sampling.validate()?;
+        self.display.validate()?;
+        self.performance_deficit_options.validate(
+            "performance_deficit_options",
+            "performance quantity",
+            self.quantities.len(),
+        )?;
+        self.physical_deficit_options.validate(
+            "physical_deficit_options",
+            "physical feasibility quantity",
+            self.physical_quantities.len(),
+        )?;
         if self.monitor == 0 || self.maximum_number_of_plots_per_row == 0 {
             return Err(XRayError::InvalidInput(
                 "monitor must be one-based and projection columns must be positive".into(),
@@ -662,12 +800,14 @@ impl XRayConfig {
     }
 
     /// Serialize only result-affecting configuration, including sampler and optimization options.
-    /// Display names, descriptions, units, colors, violation text, monitor, and grid layout do not change numerical evidence.
+    /// Display names, descriptions, units, colors, violation text, monitor, grid layout, and the display options of
+    /// the window do not change numerical evidence.
     /// The projection view enters only through the pairs it selects, so a normal view whose pairs
     /// equal the matrix pairs has the same identity as the matrix view. Sample reuse enters only
     /// when some pairs are equivalent, because only then does it change the draws.
-    /// The deadline and the evaluation batch size are work settings. Samples are drawn before batching and conversion
-    /// scales come from limits, so these two settings do not change a result and do not make evidence stale.
+    /// The deadline and the evaluation batch size are work settings. Samples are drawn before batching, and conversion
+    /// scales come from limits and the configured conversion options, so these two settings do not change a result and
+    /// do not make evidence stale.
     /// Stored observations appear as their `ObservationDigest` record, as in `stamp_configuration`.
     pub fn numerical_configuration(&self) -> Result<String> {
         serialized_text(&self.numerical_record())
@@ -709,6 +849,9 @@ impl XRayConfig {
         numerical.maximum_number_of_plots_per_row = default_plot_columns();
         numerical.limits = XRayResourceLimits::default();
         numerical.batch_size = XRayConfig::DEFAULT_BATCH_SIZE;
+        numerical.display = XRayDisplayOptions::default();
+        // The common bad class computes as the worst criterion, so both have one numerical identity.
+        numerical.marker_criterion = Some(self.marker_criterion.unwrap_or_default());
         for variable in &mut numerical.variables {
             variable.display_name.clear();
             variable.description.clear();
@@ -734,10 +877,18 @@ impl XRayConfig {
 
     /// Apply current display fields by stable record name while preserving all producing numerical inputs.
     /// Unmatched historical records retain their producing labels. This never changes bounds, activation, limits, or sample data.
+    /// The current `marker_criterion` replaces the producing one when both compute with the same rule, that is,
+    /// a switch between `None` and `Some(Worst)`: the window then shows the new bad classes without a new
+    /// computation. Another criterion keeps the producing one, because it changes the computed markers.
     pub fn with_display_from(&self, current: &Self) -> Self {
         let mut displayed = self.clone();
         displayed.monitor = current.monitor;
         displayed.maximum_number_of_plots_per_row = current.maximum_number_of_plots_per_row;
+        displayed.display = current.display.clone();
+        if self.marker_criterion.unwrap_or_default() == current.marker_criterion.unwrap_or_default()
+        {
+            displayed.marker_criterion = current.marker_criterion;
+        }
         for variable in &mut displayed.variables {
             if let Some(source) = current
                 .variables
