@@ -13,6 +13,7 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+use std::cell::RefCell;
 use std::time::Instant;
 
 use designopt_core::{DesignBox, DesignOptError, Result};
@@ -21,7 +22,7 @@ use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 
 use super::logging::{ConstraintLog, ConstraintLogger, ObjectiveLog, ObjectiveLogger};
-use super::policies;
+use super::policies::{self, Observations, ObservedConstraints, ObservedObjective, Witness};
 use crate::accounting::{EvaluationBudget, EvaluationBudgetExceeded, EvaluationLedger};
 use crate::constrained::{
     AugmentedLagrangianOptions, ConstrainedCallbacks, ConstrainedOptimizationResult,
@@ -34,10 +35,10 @@ use crate::nelder_mead::{NelderMeadOptions, NelderMeadResult, nelder_mead};
 use crate::population::{
     BruteForceOptions, CovarianceMatrixAdaptationOptions, DifferentialEvolutionOptions,
     DirectSamplingOptions, FeasiblePopulationCandidate, FeasiblePopulationResult,
-    GeneticAlgorithmOptions, ParetoSearchOptions, ParticleSwarmOptions, PopulationCallbacks,
-    PopulationFeasibilityOptions, PopulationProblem, brute_force_sampling_with_callbacks,
-    covariance_matrix_adaptation_with_domain, differential_evolution_with_domain,
-    genetic_algorithm_with_domain, particle_swarm_with_domain,
+    GeneticAlgorithmOptions, InfeasibleObjectiveEvaluation, ParetoSearchOptions,
+    ParticleSwarmOptions, PopulationCallbacks, PopulationFeasibilityOptions, PopulationProblem,
+    brute_force_sampling_with_callbacks, covariance_matrix_adaptation_with_domain,
+    differential_evolution_with_domain, genetic_algorithm_with_domain, particle_swarm_with_domain,
 };
 use crate::{
     ConstrainedPatternSearchOptions, ConstrainedPatternSearchResult, EvaluationCounts, Objective,
@@ -238,7 +239,10 @@ impl PointSolver {
     /// Check the solver choice against one problem before any callback.
     ///
     /// Inputs: the problem and its number of start rows (one for a refinement phase).
-    /// Errors (`InvalidInput`): see "Input errors" in the rustdoc of `solve`.
+    /// Errors (`InvalidInput`): see "Input errors" in the rustdoc of `solve`. The workflow always
+    /// runs the domain form of a population solver, so this check also rejects the option values
+    /// that the domain form always rejects, with its messages; otherwise a refinement phase would
+    /// reject them only after the search phase had called the model.
     pub(crate) fn check(&self, problem: &PointProblem<'_, '_>, start_rows: usize) -> Result<()> {
         let name = self.as_str();
         if self.needs_one_start() && start_rows != 1 {
@@ -295,13 +299,32 @@ impl PointSolver {
                 if solver.options.population.evaluation_ledger.is_some() {
                     return owned("evaluation_ledger");
                 }
-                solver.options.validate()
+                solver.options.validate()?;
+                // The domain genetic algorithm rejects both values whatever the box and the start.
+                if solver.options.reuse_equal_designs {
+                    return input_error(
+                        "the domain genetic algorithm reads PopulationFeasibilityOptions::reuse_equal_designs, not GeneticAlgorithmOptions::reuse_equal_designs".into(),
+                    );
+                }
+                if solver.feasibility.infeasible_objective == InfeasibleObjectiveEvaluation::Skip {
+                    return input_error(
+                        "the genetic algorithm needs finite objectives for selection; it cannot skip the objective at infeasible designs".into(),
+                    );
+                }
+                Ok(())
             }
             Self::CovarianceMatrixAdaptation(solver) => {
                 if solver.options.evaluation_ledger.is_some() {
                     return owned("evaluation_ledger");
                 }
-                solver.options.validate()
+                solver.options.validate()?;
+                // The domain CMA-ES rejects this policy whatever the box and the start.
+                if solver.feasibility.infeasible_objective == InfeasibleObjectiveEvaluation::Skip {
+                    return input_error(
+                        "CMA-ES selects parents among finite objectives; it cannot skip the objective at infeasible designs".into(),
+                    );
+                }
+                Ok(())
             }
             Self::Sampling(solver) => {
                 if solver.options.evaluation_ledger.is_some() {
@@ -310,7 +333,16 @@ impl PointSolver {
                 if solver.options.initial_designs.is_some() {
                     return owned("initial_designs");
                 }
-                solver.options.validate()
+                solver.options.validate()?;
+                // Without explicit points, the start rows become the initial samples, and the
+                // sampler rejects more initial samples than `max_evaluations`. A refinement phase
+                // has one start row, so `max_evaluations == 0` always fails there.
+                if solver.points.is_none() && start_rows > solver.options.max_evaluations {
+                    return input_error(
+                        "initial rows must fit the population and match the box dimension".into(),
+                    );
+                }
+                Ok(())
             }
         }
     }
@@ -528,11 +560,15 @@ impl Default for WorkflowOptions {
 /// constraints (`"{name} requires at least one nonlinear constraint"`); a population, sampling,
 /// pattern-search, Nelder-Mead, or MMA solver with an infinite bound (`"{name} requires finite
 /// bounds"`); an `evaluation_ledger` in the solver options or `BruteForceOptions::initial_designs`
-/// (`"{name} options must not carry {field}; solve owns it"`); and the `validate` errors of the
-/// options of every phase, the refinement phase included, so an invalid refinement option runs no
-/// search callback. Checks that need the box, the start rows, or the population domain policies
-/// (for example velocity-limit lengths or a box-width overflow) run when the phase starts, as the
-/// DesignOptPy solvers check them. Callback errors propagate unchanged.
+/// (`"{name} options must not carry {field}; solve owns it"`); the `validate` errors of the options
+/// of every phase, the refinement phase included; and the option values that the domain form of a
+/// population solver always rejects, with its messages:
+/// `GeneticAlgorithmOptions::reuse_equal_designs`, `InfeasibleObjectiveEvaluation::Skip` for GA
+/// and CMA-ES, and, for sampling without explicit points, more start rows than `max_evaluations`
+/// (so a sampling refinement with `max_evaluations == 0`). So an invalid refinement option runs no
+/// search callback. Checks that need the box or the refinement start (for example velocity-limit
+/// lengths or a box-width overflow) run when the phase starts, as the DesignOptPy solvers check
+/// them. Callback errors propagate unchanged.
 ///
 /// # Algorithm and limits
 ///
@@ -561,11 +597,16 @@ impl Default for WorkflowOptions {
 ///   It is returned only when its verdict is true and (the search verdict is not true, or its
 ///   objective is at most the search objective). A tie keeps the refinement. A phase without a
 ///   verdict is checked at its design with one counted constraint query. The phase verdicts only
-///   select the phase: the returned design is then qualified once more, with the rules of a custom
-///   solver below (the witness of the returned phase under a finite budget, otherwise one counted
-///   query), so `feasible`, `success`, and an `Infeasible` or `MaxEvaluations` status describe that
-///   final check. Both phase results stay; `initial_point` comes from the search phase; counts,
-///   iterations, and logs cover both phases and the final check.
+///   select the phase: the returned design is then qualified once more, as the DesignOptPy
+///   workflow boundary does. Its domain test comes first, as for a custom solver below. Under a
+///   finite budget, the verified observations of the returned design decide when they all agree.
+///   A verified observation is one design row and its residuals, kept after a call when the latest
+///   objective call and the latest constraint call had equal design rows; both phases and their
+///   checks add them. When the observations disagree (a noisy or stateful model) or none exists,
+///   and at an unlimited budget, one counted constraint query decides. So `feasible`, `success`,
+///   and an `Infeasible` or `MaxEvaluations` status describe that final check. Both phase results
+///   stay; `initial_point` comes from the search phase; counts, iterations, and logs cover both
+///   phases and the final check.
 /// - Custom solvers. `solve` counts their callback rows on the ledger and passes the remaining
 ///   rows as `evaluation_budget`. It qualifies the returned design: no query without an objective
 ///   value; a design outside the bounds or the integer lattice is infeasible without a query; the
@@ -598,20 +639,77 @@ pub fn solve(
         return Ok(result);
     };
 
-    let search = run_phase(problem, solver, workflow, &ledger, finite_budget)?;
+    // Observe every callback call of both phases and of their checks. Under a finite budget the
+    // final check reads the verified observations of the returned design, as DesignOptPy does.
+    let observations = RefCell::new(Observations::new(
+        finite_budget && problem.constraints.is_some(),
+    ));
+    let settings = problem.constraints.as_ref().map(|c| c.settings());
+    let mut objective = ObservedObjective::new(&mut *problem.objective, &observations);
+    let mut callback = problem
+        .constraints
+        .as_deref_mut()
+        .map(|c| ObservedConstraints::new(c.callback_mut(), &observations));
+    let mut constraints = callback
+        .as_mut()
+        .zip(settings.as_ref())
+        .map(|(callback, settings)| settings.bind(callback));
+    let mut observed = PointProblem {
+        objective: &mut objective,
+        constraints: constraints.as_mut(),
+        bounds: problem.bounds.clone(),
+        initial_design: problem.initial_design.clone(),
+        integer_variables: problem.integer_variables.clone(),
+        evaluation_budget: problem.evaluation_budget,
+    };
+    let combined = run_two_phase(
+        &mut observed,
+        solver,
+        refinement,
+        workflow,
+        &ledger,
+        &observations,
+    );
+    drop(observed);
+    let learned = constraints.as_ref().map(NonlinearConstraints::settings);
+    drop(constraints);
+    if let (Some(source), Some(learned)) = (problem.constraints.as_deref_mut(), learned) {
+        source.adopt_rows(&learned);
+    }
+    let mut combined = combined?;
+    combined.elapsed_seconds = started.elapsed().as_secs_f64();
+    Ok(combined)
+}
+
+/// Run the search and the refinement phase, select the returned phase, and qualify its design.
+///
+/// Inputs: the problem with observed callbacks, the search solver, the refinement solver, the
+/// workflow options, the solve ledger, and the recorder of the observed callbacks (enabled only
+/// under a finite budget). Output: the combined two-phase result, without `elapsed_seconds`.
+/// The rules are those of "Refinement" in the rustdoc of `solve`.
+fn run_two_phase(
+    problem: &mut PointProblem<'_, '_>,
+    solver: SolverSelection<'_>,
+    refinement: &PointSolver,
+    workflow: &WorkflowOptions,
+    ledger: &EvaluationLedger,
+    observations: &RefCell<Observations>,
+) -> Result<SolveResult> {
+    let finite_budget = problem.evaluation_budget.total.is_some();
+    let search = run_phase(problem, solver, workflow, ledger, finite_budget)?;
     let start = problem.bounds.clip(search.point.view())?;
     let starts = std::mem::replace(&mut problem.initial_design, start.insert_axis(Axis(0)));
     let refined = run_phase(
         problem,
         SolverSelection::Native(refinement),
         workflow,
-        &ledger,
+        ledger,
         finite_budget,
     );
     problem.initial_design = starts;
     let refined = refined?;
-    let search_verdict = policies::phase_verdict(problem, &search, &ledger)?;
-    let refinement_verdict = policies::phase_verdict(problem, &refined, &ledger)?;
+    let search_verdict = policies::phase_verdict(problem, &search, ledger)?;
+    let refinement_verdict = policies::phase_verdict(problem, &refined, ledger)?;
     let refinement_returned =
         policies::refinement_is_returned(&search, search_verdict, &refined, refinement_verdict);
     let (returned, phase) = if refinement_returned {
@@ -670,11 +768,16 @@ pub fn solve(
         details: SolverDetails::Sequential,
     };
     // Qualify the returned design once more, as the DesignOptPy accounting boundary of the
-    // two-phase workflow does. A phase verdict decided only the phase selection. The witness of
-    // the returned phase decides under a finite budget; otherwise one counted query decides, and a
-    // noisy or stateful model can then fail a design that its phase accepted.
+    // two-phase workflow does. A phase verdict decided only the phase selection. Under a finite
+    // budget the verified observations of the returned design decide when they all agree. When
+    // they disagree, or none exists, or the budget is unlimited, one counted query decides, so a
+    // noisy or stateful model can fail a design that its phase accepted.
+    let observed = observations
+        .borrow()
+        .verdict(combined.point.view(), problem.constraints.as_deref());
+    let witness = observed.map_or(Witness::Query, Witness::Known);
     let mut combined =
-        policies::qualify_returned_design(problem, combined, &ledger, finite_budget, false)?;
+        policies::qualify_returned_design(problem, combined, ledger, witness, false)?;
     let rows = ledger.counts();
     combined.counts = EvaluationCounts {
         objective: rows.objective,
@@ -685,7 +788,6 @@ pub fn solve(
     };
     combined.search_result = Some(Box::new(search));
     combined.refinement_result = Some(Box::new(refined));
-    combined.elapsed_seconds = started.elapsed().as_secs_f64();
     Ok(combined)
 }
 
@@ -748,7 +850,12 @@ fn run_phase(
     }
     if custom || replaced {
         // A custom solver gives no trusted verdict, and a replaced design has none of its own.
-        result = policies::qualify_returned_design(problem, result, ledger, finite_budget, custom)?;
+        let witness = if finite_budget {
+            Witness::Recorded
+        } else {
+            Witness::Query
+        };
+        result = policies::qualify_returned_design(problem, result, ledger, witness, custom)?;
     }
     let rows = ledger.counts();
     result.counts.objective = rows.objective - before.objective;

@@ -1,5 +1,5 @@
-//! Apply the workflow policies of `solve`: best-feasible selection, returned-design checks, and
-//! the phase selection of a two-phase solve.
+//! Apply the workflow policies of `solve`: best-feasible selection, returned-design checks, the
+//! phase selection of a two-phase solve, and the verified observations that its final check reads.
 //!
 //! Behavior: every policy check that needs residuals reserves its constraint rows on the ledger
 //! of the solve before the call, so the budget covers it and `counts` reports it. A denied
@@ -12,14 +12,18 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+use std::cell::RefCell;
+
 use designopt_core::Result;
-use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
+use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis};
 
 use super::dispatch::{PointProblem, SolveResult, SolverDetails, budget_error};
 use crate::accounting::EvaluationLedger;
-use crate::constrained::{ConstraintResiduals, ConstraintTolerances, NonlinearConstraints};
+use crate::constrained::{
+    ConstraintCallback, ConstraintResiduals, ConstraintTolerances, NonlinearConstraints,
+};
 use crate::results::{QualificationEvidence, qualify_result};
-use crate::{OptimizationStatus, PointBounds};
+use crate::{Objective, OptimizationStatus, PointBounds};
 
 /// One design that the best-feasible selection can return.
 struct Candidate {
@@ -249,19 +253,33 @@ pub(super) fn select_best_feasible(
     Ok((result, true))
 }
 
-/// Qualify the returned design of a custom solver or a best-feasible replacement.
+/// Name the evidence that decides the residual verdict of a returned design without a new query.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Witness {
+    /// No evidence: one counted constraint query decides. This is the rule of an unlimited budget.
+    Query,
+    /// The residual record that the result keeps with its design (`final_constraints`) decides
+    /// when it has the row widths of the constraint source; otherwise one counted query decides.
+    Recorded,
+    /// A verdict that the caller took from other evidence of the design, for example the agreeing
+    /// verified observations of a two-phase solve (`Observations::verdict`).
+    Known(bool),
+}
+
+/// Qualify the returned design of a custom solver, a best-feasible replacement, or two phases.
 ///
 /// Rules: no query without an objective value (`feasible = None`); a design outside the bounds or
-/// the integer lattice is infeasible without a query; without constraints the domain decides; under
-/// a finite budget the recorded `final_constraints` decide; otherwise one counted constraint query
-/// decides. `qualify_result` then sets the status: a converged infeasible design becomes
-/// `Infeasible`, and a denied query gives `MaxEvaluations`. With `sticky`, the ledger's denial flag
-/// also gives `MaxEvaluations`, so a custom solver that swallowed a denial cannot claim success.
+/// the integer lattice is infeasible without a query; without constraints the domain decides;
+/// otherwise `witness` decides when it holds evidence (a finite budget), and one counted
+/// constraint query decides when it holds none. `qualify_result` then sets the status: a converged
+/// infeasible design becomes `Infeasible`, and a denied query gives `MaxEvaluations`. With
+/// `sticky`, the ledger's denial flag also gives `MaxEvaluations`, so a custom solver that
+/// swallowed a denial cannot claim success.
 pub(super) fn qualify_returned_design(
     problem: &mut PointProblem<'_, '_>,
     mut result: SolveResult,
     ledger: &EvaluationLedger,
-    finite_budget: bool,
+    witness: Witness,
     sticky: bool,
 ) -> Result<SolveResult> {
     if result.objective_value.is_none() {
@@ -279,15 +297,20 @@ pub(super) fn qualify_returned_design(
     ) {
         QualificationEvidence::Known(false)
     } else if let Some(constraints) = problem.constraints.as_deref_mut() {
-        let witness = result.final_constraints.as_ref().filter(|stored| {
-            constraints.rows_known() && same_layout(stored, &constraints.tolerances)
-        });
-        match witness {
-            Some(witness) if finite_budget => {
-                QualificationEvidence::Known(witness.feasible(&constraints.tolerances)?)
-            }
-            _ => {
-                let point = result.point.view().insert_axis(ndarray::Axis(0));
+        let decided = match witness {
+            Witness::Query => None,
+            Witness::Recorded => match result.final_constraints.as_ref().filter(|stored| {
+                constraints.rows_known() && same_layout(stored, &constraints.tolerances)
+            }) {
+                Some(stored) => Some(stored.feasible(&constraints.tolerances)?),
+                None => None,
+            },
+            Witness::Known(verdict) => Some(verdict),
+        };
+        match decided {
+            Some(verdict) => QualificationEvidence::Known(verdict),
+            None => {
+                let point = result.point.view().insert_axis(Axis(0));
                 match counted_residuals(constraints, point, ledger)? {
                     Some(records) => {
                         QualificationEvidence::Known(records[0].feasible(&constraints.tolerances)?)
@@ -376,5 +399,206 @@ pub(super) fn refinement_is_returned(
     match (refinement.objective_value, search.objective_value) {
         (Some(refined), Some(searched)) => refined <= searched,
         _ => false,
+    }
+}
+
+/// Keep the verified observations of a two-phase solve: designs whose objective and residuals two
+/// matching callback calls observed.
+///
+/// Behavior: `ObservedObjective` and `ObservedConstraints` report each successful callback call.
+/// After each call, when the design rows of the latest objective call equal the design rows of the
+/// latest constraint call, every row and its residual record become one verified observation. The
+/// match runs after every call, so a later constraint call at the same rows adds its records too. A
+/// failed call changes nothing. An objective output without one value per row, or a residual output
+/// without one record per row, gives no observation until the next call of that callback. A
+/// disabled recorder keeps nothing; `solve` enables it only under a finite budget with constraints.
+///
+/// Theory: this is the evidence rule of the DesignOptPy accounting boundary for a result without
+/// its own witness, and a two-phase result is such a result. The rule matches the returned design
+/// by its coordinates only, so it cannot tell which observation the returned phase accepted. Equal
+/// coordinates with different verdicts come only from a noisy or stateful model. Then no
+/// observation can be chosen safely, and `verdict` gives `None`, so one counted query decides.
+/// This set of matched observations is the verified evidence of the solve.
+pub(super) struct Observations {
+    /// Keep observations. False for an unlimited budget or a problem without constraints.
+    enabled: bool,
+    /// Design rows of the latest objective call, or `None` after an output of another length.
+    objective_rows: Option<Array2<f64>>,
+    /// Design rows and residual records of the latest constraint call, or `None` after an output
+    /// with another record count.
+    constraint_rows: Option<(Array2<f64>, Vec<ConstraintResiduals>)>,
+    /// Verified observations, one design and its residual record per entry, in call order.
+    verified: Vec<(Array1<f64>, ConstraintResiduals)>,
+}
+
+impl Observations {
+    /// Start an empty recorder; `enabled == false` keeps nothing.
+    pub(super) fn new(enabled: bool) -> Self {
+        Self {
+            enabled,
+            objective_rows: None,
+            constraint_rows: None,
+            verified: Vec::new(),
+        }
+    }
+
+    /// Record one successful objective call: its design rows and the length of its output.
+    fn objective_called(&mut self, points: ArrayView2<'_, f64>, values: usize) {
+        if !self.enabled {
+            return;
+        }
+        self.objective_rows = (values == points.nrows()).then(|| points.to_owned());
+        self.capture();
+    }
+
+    /// Record one successful constraint call: its design rows and its residual records.
+    fn constraints_called(&mut self, points: ArrayView2<'_, f64>, records: &[ConstraintResiduals]) {
+        if !self.enabled {
+            return;
+        }
+        self.constraint_rows =
+            (records.len() == points.nrows()).then(|| (points.to_owned(), records.to_vec()));
+        self.capture();
+    }
+
+    /// Keep every row of the latest calls as a verified observation when both calls saw equal rows.
+    fn capture(&mut self) {
+        let (Some(objective_rows), Some((constraint_rows, records))) =
+            (&self.objective_rows, &self.constraint_rows)
+        else {
+            return;
+        };
+        if objective_rows != constraint_rows {
+            return;
+        }
+        for (row, record) in constraint_rows.rows().into_iter().zip(records) {
+            self.verified.push((row.to_owned(), record.clone()));
+        }
+    }
+
+    /// Return the residual verdict of `point` when every verified observation of it agrees.
+    ///
+    /// Inputs: the returned design and the constraint source of the solve. Output: `Some(verdict)`
+    /// when at least one verified observation has the coordinates of `point` and all of them give
+    /// the same verdict under the source tolerances; `None` when there is no such observation, the
+    /// verdicts disagree, or the source has no constraints. A record that the source would reject
+    /// (other widths or a NaN) is no evidence. The domain test of the design stays with the caller.
+    pub(super) fn verdict(
+        &self,
+        point: ArrayView1<'_, f64>,
+        constraints: Option<&NonlinearConstraints<'_>>,
+    ) -> Option<bool> {
+        let constraints = constraints.filter(|source| source.rows_known())?;
+        let mut seen = [false; 2];
+        for (design, record) in &self.verified {
+            if design.view() == point
+                && let Ok(feasible) = record.feasible(&constraints.tolerances)
+            {
+                seen[usize::from(feasible)] = true;
+            }
+        }
+        match seen {
+            [false, true] => Some(true),
+            [true, false] => Some(false),
+            _ => None,
+        }
+    }
+}
+
+/// Report every successful call of an objective to an `Observations` recorder.
+///
+/// The wrapper forwards `accepts_row_batches`, values, and errors unchanged, so solvers make the
+/// same calls as with the wrapped objective.
+pub(super) struct ObservedObjective<'a> {
+    /// Wrapped objective.
+    objective: &'a mut dyn Objective,
+    /// Recorder of the solve. No borrow is held during the callback.
+    observations: &'a RefCell<Observations>,
+}
+
+impl<'a> ObservedObjective<'a> {
+    /// Wrap `objective` and report its calls to `observations`.
+    pub(super) fn new(
+        objective: &'a mut dyn Objective,
+        observations: &'a RefCell<Observations>,
+    ) -> Self {
+        Self {
+            objective,
+            observations,
+        }
+    }
+}
+
+impl Objective for ObservedObjective<'_> {
+    /// Evaluate one design and report it as a one-row call after success.
+    fn evaluate(&mut self, point: ArrayView1<'_, f64>) -> Result<f64> {
+        let value = self.objective.evaluate(point)?;
+        self.observations
+            .borrow_mut()
+            .objective_called(point.insert_axis(Axis(0)), 1);
+        Ok(value)
+    }
+
+    /// Forward the row-batch choice of the wrapped objective.
+    fn accepts_row_batches(&self) -> bool {
+        self.objective.accepts_row_batches()
+    }
+
+    /// Evaluate one batch and report its rows and output length after success.
+    fn evaluate_rows(&mut self, points: ArrayView2<'_, f64>) -> Result<Array1<f64>> {
+        let values = self.objective.evaluate_rows(points)?;
+        self.observations
+            .borrow_mut()
+            .objective_called(points, values.len());
+        Ok(values)
+    }
+}
+
+/// Report every successful call of a residual callback to an `Observations` recorder.
+///
+/// The wrapper records the raw callback output; the constraint source that wraps it still
+/// validates every record. It forwards `accepts_row_batches`, records, and errors unchanged.
+pub(super) struct ObservedConstraints<'a> {
+    /// Wrapped residual callback.
+    constraints: &'a mut dyn ConstraintCallback,
+    /// Recorder of the solve. No borrow is held during the callback.
+    observations: &'a RefCell<Observations>,
+}
+
+impl<'a> ObservedConstraints<'a> {
+    /// Wrap `constraints` and report its calls to `observations`.
+    pub(super) fn new(
+        constraints: &'a mut dyn ConstraintCallback,
+        observations: &'a RefCell<Observations>,
+    ) -> Self {
+        Self {
+            constraints,
+            observations,
+        }
+    }
+}
+
+impl ConstraintCallback for ObservedConstraints<'_> {
+    /// Evaluate one design and report it as a one-row call after success.
+    fn evaluate(&mut self, point: ArrayView1<'_, f64>) -> Result<ConstraintResiduals> {
+        let residuals = self.constraints.evaluate(point)?;
+        self.observations
+            .borrow_mut()
+            .constraints_called(point.insert_axis(Axis(0)), std::slice::from_ref(&residuals));
+        Ok(residuals)
+    }
+
+    /// Forward the row-batch choice of the wrapped callback.
+    fn accepts_row_batches(&self) -> bool {
+        self.constraints.accepts_row_batches()
+    }
+
+    /// Evaluate one batch and report its rows and records after success.
+    fn evaluate_rows(&mut self, points: ArrayView2<'_, f64>) -> Result<Vec<ConstraintResiduals>> {
+        let records = self.constraints.evaluate_rows(points)?;
+        self.observations
+            .borrow_mut()
+            .constraints_called(points, &records);
+        Ok(records)
     }
 }

@@ -9,7 +9,10 @@ use designopt_core::{DesignOptError, Result};
 use designopt_point::constrained::{
     ConstraintResiduals, ConstraintTolerances, NonlinearConstraints, SequentialOptions,
 };
-use designopt_point::population::{BruteForceOptions, ParticleSwarmOptions};
+use designopt_point::population::{
+    BruteForceOptions, GeneticAlgorithmOptions, InfeasibleObjectiveEvaluation,
+    ParticleSwarmOptions, PopulationFeasibilityOptions,
+};
 use designopt_point::workflow::{
     PointProblem, PointSolver, PopulationSolver, ReturnedPhase, SamplingSolver, SolveResult,
     SolverDetails, SolverSelection, WorkflowOptions, solve,
@@ -266,37 +269,171 @@ fn denied_best_feasible_batch_is_a_budget_error() {
 
 /// Invalid refinement options fail before the search phase calls the model.
 ///
-/// The search samples one design; the particle-swarm refinement has a negative inertia.
-/// Regression: the search phase runs its callbacks before the refinement options are checked.
+/// The search samples one design. Each refinement holds one option value that its solver always
+/// rejects: a negative particle-swarm inertia, the scalar genetic-algorithm reuse switch, an
+/// objective skip at infeasible designs for the genetic algorithm and for CMA-ES (their domain
+/// forms rank finite objectives), and a sampling refinement whose one start row exceeds
+/// `max_evaluations == 0`. Regression: the search phase runs its callbacks before the refinement
+/// options are checked, because `validate` accepts the values that only the domain form rejects.
 #[test]
 fn invalid_refinement_options_fail_before_any_callback() {
-    let calls = Cell::new(0_usize);
-    let mut objective = |x: ArrayView1<'_, f64>| -> Result<f64> {
-        calls.set(calls.get() + 1);
-        Ok(x[0])
-    };
-    let bounds = PointBounds::new(array![0.0], array![1.0]).unwrap();
-    let mut problem = PointProblem::new(&mut objective, bounds, array![0.5].view());
-    let workflow = WorkflowOptions {
-        refinement: Some(PointSolver::ParticleSwarm(PopulationSolver {
-            options: ParticleSwarmOptions {
-                inertia: -1.0,
-                ..Default::default()
-            },
-            ..Default::default()
-        })),
+    let skip = PopulationFeasibilityOptions {
+        infeasible_objective: InfeasibleObjectiveEvaluation::Skip,
         ..Default::default()
     };
-    let error = solve(
-        &mut problem,
-        SolverSelection::Native(&sampling(array![[0.5]])),
-        &workflow,
+    let refinements = [
+        (
+            "particle-swarm inertia",
+            PointSolver::ParticleSwarm(PopulationSolver {
+                options: ParticleSwarmOptions {
+                    inertia: -1.0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            }),
+        ),
+        (
+            "genetic-algorithm reuse",
+            PointSolver::GeneticAlgorithm(PopulationSolver {
+                options: GeneticAlgorithmOptions {
+                    reuse_equal_designs: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            }),
+        ),
+        (
+            "genetic-algorithm skip",
+            PointSolver::GeneticAlgorithm(PopulationSolver {
+                feasibility: skip.clone(),
+                ..Default::default()
+            }),
+        ),
+        (
+            "CMA-ES skip",
+            PointSolver::CovarianceMatrixAdaptation(PopulationSolver {
+                feasibility: skip.clone(),
+                ..Default::default()
+            }),
+        ),
+        (
+            "sampling without evaluations",
+            PointSolver::Sampling(SamplingSolver {
+                options: BruteForceOptions {
+                    max_evaluations: 0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            }),
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (case, refinement) in refinements {
+        let calls = Cell::new(0_usize);
+        let mut objective = |x: ArrayView1<'_, f64>| -> Result<f64> {
+            calls.set(calls.get() + 1);
+            Ok(x[0])
+        };
+        let bounds = PointBounds::new(array![0.0], array![1.0]).unwrap();
+        let mut problem = PointProblem::new(&mut objective, bounds, array![0.5].view());
+        let workflow = WorkflowOptions {
+            refinement: Some(refinement),
+            ..Default::default()
+        };
+        let outcome = solve(
+            &mut problem,
+            SolverSelection::Native(&sampling(array![[0.5]])),
+            &workflow,
+        );
+        drop(problem);
+        let rejected = matches!(outcome, Err(DesignOptError::InvalidInput(_)));
+        if !rejected || calls.get() != 0 {
+            failures.push(format!(
+                "{case}: InvalidInput {rejected}, objective calls {}",
+                calls.get()
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// Run two sampling phases at `x = 1` with the objective threshold 1 and a budget of `total` rows.
+///
+/// The objective is `x` on `[0, 2]`. The constraint returns `-1` for its first `feasible_calls`
+/// calls and `+1` afterwards, as a noisy or stateful model can. Output: the result and the number
+/// of constraint calls. The test helper protects no regression of its own.
+fn threshold_phases_at_one(total: usize, feasible_calls: usize) -> (SolveResult, usize) {
+    let calls = Cell::new(0_usize);
+    let mut objective = |x: ArrayView1<'_, f64>| -> Result<f64> { Ok(x[0]) };
+    let mut residuals = |_: ArrayView1<'_, f64>| {
+        calls.set(calls.get() + 1);
+        let value = if calls.get() <= feasible_calls {
+            -1.0
+        } else {
+            1.0
+        };
+        ConstraintResiduals::new(array![value], array![])
+    };
+    let mut constraints = NonlinearConstraints::new(
+        &mut residuals,
+        ConstraintTolerances::uniform(1, 0, 1e-6).unwrap(),
     )
-    .unwrap_err();
+    .unwrap();
+    let bounds = PointBounds::new(array![0.0], array![2.0]).unwrap();
+    let mut problem = PointProblem::new(&mut objective, bounds, array![1.0].view());
+    problem.constraints = Some(&mut constraints);
+    problem.evaluation_budget = EvaluationBudget { total: Some(total) };
+    let phase = PointSolver::Sampling(SamplingSolver {
+        options: BruteForceOptions {
+            objective_threshold: Some(1.0),
+            ..Default::default()
+        },
+        points: Some(array![[1.0]]),
+        ..Default::default()
+    });
+    let workflow = WorkflowOptions {
+        refinement: Some(phase.clone()),
+        ..Default::default()
+    };
+    let result = solve(&mut problem, SolverSelection::Native(&phase), &workflow).unwrap();
     drop(problem);
-    assert!(
-        matches!(error, DesignOptError::InvalidInput(_)),
-        "error {error}"
+    (result, calls.get())
+}
+
+/// Under a finite budget, disagreeing observations of the returned design require a counted check.
+///
+/// Both phases observe `x = 1`; the search sees the residual `-1` and the refinement `+1`. The
+/// search design is returned. Its observations disagree, so one counted query (the third call)
+/// decides, as DesignOptPy does. Regression: the witness of the returned phase decides alone, so
+/// the result keeps `success` and `feasible == Some(true)` after two constraint calls.
+#[test]
+fn disagreeing_observations_of_the_returned_design_need_a_counted_check() {
+    let (result, calls) = threshold_phases_at_one(6, 1);
+    assert_eq!(result.returned_phase, Some(ReturnedPhase::Search));
+    assert_eq!(result.search_result.as_ref().unwrap().feasible, Some(true));
+    assert_eq!(
+        result.refinement_result.as_ref().unwrap().feasible,
+        Some(false)
     );
-    assert_eq!(calls.get(), 0);
+    assert_eq!(result.feasible, Some(false));
+    assert!(!result.success);
+    assert_eq!(result.status, OptimizationStatus::ObjectiveThreshold);
+    assert_eq!(calls, 3);
+    assert_eq!((result.counts.objective, result.counts.constraints), (2, 3));
+}
+
+/// Under a finite budget, agreeing observations of the returned design decide without a query.
+///
+/// Both phases observe the residual `-1` at `x = 1`, and the budget admits exactly their four rows.
+/// Regression: the final check queries the design again, so the denied query turns the result into
+/// `MaxEvaluations` with `feasible == None`.
+#[test]
+fn agreeing_observations_qualify_the_returned_design_without_a_query() {
+    let (result, calls) = threshold_phases_at_one(4, usize::MAX);
+    assert_eq!(result.returned_phase, Some(ReturnedPhase::Refinement));
+    assert_eq!(result.feasible, Some(true));
+    assert!(result.success);
+    assert_eq!(result.status, OptimizationStatus::ObjectiveThreshold);
+    assert_eq!(calls, 2);
+    assert_eq!((result.counts.objective, result.counts.constraints), (2, 2));
 }

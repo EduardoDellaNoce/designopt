@@ -42,10 +42,16 @@ optimization and the gradient methods have no variant yet. A penalty/barrier met
 - a population, sampling, pattern-search, Nelder-Mead, or MMA solver with an infinite bound;
 - an `evaluation_ledger` in the solver options or a `BruteForceOptions::initial_designs`, because
   `solve` owns both (`"{name} options must not carry {field}; solve owns it"`);
-- the `validate` errors of the options of each phase, the refinement phase included, so an invalid
-  refinement option runs no search callback. Checks that need the box, the start rows, or the
-  population domain policies (for example velocity-limit lengths) run when the phase starts, before
-  its first callback, as the DesignOptPy solvers check them.
+- the `validate` errors of the options of each phase, the refinement phase included;
+- the option values that the domain form of a population solver always rejects, with its messages:
+  `GeneticAlgorithmOptions::reuse_equal_designs` (the domain form reads
+  `PopulationFeasibilityOptions::reuse_equal_designs`), `InfeasibleObjectiveEvaluation::Skip` for
+  GA and CMA-ES (both rank finite objectives), and, for sampling without explicit points, more
+  start rows than `max_evaluations` (so a sampling refinement with `max_evaluations == 0`).
+
+So an invalid refinement option runs no search callback. Checks that need the box or the
+refinement start (for example velocity-limit lengths or a box-width overflow) run when the phase
+starts, before its first callback, as the DesignOptPy solvers check them.
 
 ```rust
 use designopt_core::Result;
@@ -139,10 +145,20 @@ returned phase; `initial_point` comes from the search phase; counts, iterations,
 phases. `ReturnedPhase::as_str` gives `"search"` or `"refinement"`.
 
 The phase verdicts only select the phase. The returned design is then qualified once more, as the
-DesignOptPy workflow boundary does: under a finite budget the witness of the returned phase decides;
-otherwise one counted constraint query decides. `feasible` and `success` describe this final check,
-a converged design that fails it becomes `Infeasible`, and a denied query gives `MaxEvaluations`.
-A noisy or stateful model can therefore fail a design that its phase accepted.
+DesignOptPy workflow boundary does. A design outside the bounds or the integer lattice fails without
+a query. Under a finite budget, the verified observations of the returned design decide when they
+all agree. `solve` keeps them for both phases and their checks: after each callback call, when the
+latest objective call and the latest constraint call had equal design rows, each row and its
+residuals become one verified observation. When the observations of the returned design disagree,
+or none exists, one counted constraint query decides; at an unlimited budget this query always
+decides. `feasible` and `success` describe this final check, a converged design that fails it
+becomes `Infeasible`, and a denied query gives `MaxEvaluations`.
+
+The observations match the returned design by its coordinates only, so they cannot tell which
+observation the returned phase accepted. For a deterministic model they all agree, so the check
+costs no row when one exists. Disagreeing observations come only from a noisy or stateful model.
+Then no observation can be chosen safely, the query costs one constraint row, and the model can
+fail a design that its phase accepted.
 
 ```rust
 use designopt_core::Result;
