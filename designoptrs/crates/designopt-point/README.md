@@ -194,8 +194,8 @@ Box feasibility concerns supplied bounds. Penalty terms alone do not verify orig
 The result keeps an accepted improved point when its next derivative cannot be completed.
 
 `constraint_violation: Option<f64>` is the largest raw excess (tolerance zero) of the returned design, in residual units,
-from the same evidence as `feasible`: positive inequality and absolute equality residuals, and in a workflow check also the
-bound excess and the integer excess. It is `None` exactly when the verdict is unavailable, `0.0` for a design that meets every
+from the same evidence as `feasible`: positive inequality and absolute equality residuals, and in a workflow check and in
+`FeasiblePopulationResult` also the bound excess and the integer excess. It is `None` exactly when the verdict is unavailable, `0.0` for a design that meets every
 requirement exactly, and `+inf` for a rejected residual. With one shared tolerance `t`, a feasible design has a value at most `t`.
 `ConstrainedOptimizationResult`, `ConstrainedPatternSearchResult` (whose `violation` stays the tolerance-adjusted excess),
 `NelderMeadResult`, `FeasiblePopulationResult`, `FeasibleParetoResult` (the largest value of its archive), `FeasibleStartResult`,

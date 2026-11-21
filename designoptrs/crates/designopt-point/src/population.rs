@@ -2615,11 +2615,14 @@ pub struct FeasiblePopulationResult {
     /// True when point satisfies the declared domain policy and original residual tolerances.
     /// Read outside_points and candidate domain_feasible to distinguish an explicit continuous sweep.
     pub feasible: bool,
-    /// Largest raw residual excess (tolerance zero) of the candidate at `point`, its
-    /// `raw_violation`, in residual units: `0.0` without constraints, `+inf` for a rejecting
-    /// residual. `None` when `point` has no evaluated candidate or qualification is unavailable.
-    /// It reads no bound excess, as `physically_feasible` exempts an explicit continuous sweep row
-    /// outside the box from box membership. DesignOptPy has the same result field.
+    /// Largest raw excess (tolerance zero) of the candidate at `point`: the largest of its
+    /// `raw_violation` (in residual units), its bound excess `max(lower - x, x - upper, 0)`, and,
+    /// for declared integer coordinates, `|x - round(x)|` (in design units). `0.0` for a design
+    /// inside the domain without constraints, `+inf` for a rejecting residual. `None` when
+    /// `point` has no evaluated candidate or qualification is unavailable. Every solver returns
+    /// a design inside the domain, except direct sampling of an explicit sweep row outside it,
+    /// which is not physically feasible and so reports its positive excess. DesignOptPy has the
+    /// same result field.
     pub constraint_violation: Option<f64>,
     /// True only after a qualified stop, with a physically feasible returned point and a finite
     /// original objective at it.
@@ -3702,9 +3705,15 @@ impl<'options> PhysicalPopulationRun<'options> {
         let objective_value = selected.and_then(|x| x.objective_value);
         let feasible = selected.is_some_and(|x| x.physically_feasible);
         let qualification_available = !initial.is_empty() || !state.is_empty();
-        let constraint_violation = selected
-            .filter(|_| qualification_available)
-            .map(|x| x.raw_violation);
+        // The verdict also reads the domain, so its bound and integer excess enters. It is zero
+        // for every design inside the domain; only an explicit sweep row can lie outside it.
+        let constraint_violation = selected.filter(|_| qualification_available).map(|x| {
+            x.raw_violation.max(domain_excess(
+                x.point.view(),
+                problem.bounds,
+                &problem.integer_variables,
+            ))
+        });
         let (spread, physical) =
             physical_population_checks(&state, self.options.population_tolerance, selection);
         // Under scalar-merit no member condition gates a convergence stop.
@@ -3787,6 +3796,23 @@ fn physical_violation(residuals: &ConstraintResiduals, tolerances: &ConstraintTo
                 .map(|(h, t)| (h.abs() - t).max(0.0)),
         )
         .fold(0.0, f64::max)
+}
+
+/// Return the largest raw bound and integer excess of a design, in design units.
+///
+/// The bound excess of a coordinate is `max(lower - x, x - upper, 0)`. A declared integer
+/// coordinate adds `|x - round(x)|`. Input: a finite design of the box dimension. Output: a
+/// nonnegative value, exactly zero for a design inside the box and on the integer lattice.
+fn domain_excess(point: ArrayView1<'_, f64>, bounds: &DesignBox, integers: &[usize]) -> f64 {
+    let bound = point
+        .iter()
+        .zip(bounds.lower().iter().zip(bounds.upper()))
+        .map(|(&x, (&lower, &upper))| (lower - x).max(x - upper).max(0.0))
+        .fold(0.0, f64::max);
+    integers
+        .iter()
+        .map(|&index| (point[index] - point[index].round()).abs())
+        .fold(bound, f64::max)
 }
 
 /// Hold one residual record, its physical feasibility, and its violation beyond the tolerances.

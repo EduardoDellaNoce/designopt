@@ -300,6 +300,10 @@ pub struct ObjectiveEvaluationBatch {
     pub equality_penalty_terms: Array2<f64>,
     /// Barrier values before the multiplication by `penalty_constant`, shape `(n, m_i)`.
     pub barrier_terms: Array2<f64>,
+    /// True when the evaluator has a constraint source. An empty record in `constraints` cannot
+    /// tell a source without residuals (for example `NonlinearConstraints::bound_only`) from an
+    /// absent source, so [`Self::record`] reads this flag.
+    constraint_source: bool,
 }
 
 impl ObjectiveEvaluationBatch {
@@ -307,8 +311,8 @@ impl ObjectiveEvaluationBatch {
     ///
     /// Input: a zero-based row index below the row count. Output: a new record equal, field by
     /// field, to the record that [`ObjectiveEvaluator::evaluate`] returns for the same design in
-    /// the same batch. A row without any residual (an evaluator without a constraint source) gives
-    /// `constraints: None`.
+    /// the same batch. An evaluator without a constraint source gives `constraints: None`; an
+    /// evaluator with a source gives `Some`, also when both residual groups are empty.
     /// Error: `InvalidInput("objective evaluation index is out of range")` for another index.
     pub fn record(&self, index: usize) -> Result<ObjectiveEvaluation> {
         if index >= self.points.nrows() {
@@ -317,13 +321,12 @@ impl ObjectiveEvaluationBatch {
             ));
         }
         let residuals = &self.constraints[index];
-        let observed = !(residuals.inequality.is_empty() && residuals.equality.is_empty());
         Ok(ObjectiveEvaluation {
             point: self.points.row(index).to_owned(),
             base_objectives: self.base_objectives.row(index).to_owned(),
             unconstrained_objective: self.unconstrained_objective[index],
             objective: self.objective[index],
-            constraints: observed.then(|| residuals.clone()),
+            constraints: self.constraint_source.then(|| residuals.clone()),
             inequality_penalty: self.inequality_penalty[index],
             equality_penalty: self.equality_penalty[index],
             barrier: self.barrier[index],
@@ -715,6 +718,7 @@ impl<'a, 'c> ObjectiveEvaluator<'a, 'c> {
             inequality_penalty_terms: Array2::zeros((rows, inequalities)),
             equality_penalty_terms: Array2::zeros((rows, equalities)),
             barrier_terms: Array2::zeros((rows, inequalities)),
+            constraint_source: self.constraints.is_some(),
         };
         for (row, record) in records.into_iter().enumerate() {
             batch

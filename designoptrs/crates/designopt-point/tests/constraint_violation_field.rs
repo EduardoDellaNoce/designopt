@@ -10,9 +10,9 @@ use designopt_point::constrained::{
 };
 use designopt_point::nelder_mead::{NelderMeadOptions, nelder_mead};
 use designopt_point::population::{
-    DifferentialEvolutionOptions, ParetoProblem, ParetoSearchOptions, PopulationFeasibilityOptions,
-    PopulationOptions, PopulationProblem, differential_evolution_with_domain,
-    pareto_search_with_domain,
+    DifferentialEvolutionOptions, DirectSamplingOptions, ParetoProblem, ParetoSearchOptions,
+    PopulationFeasibilityOptions, PopulationOptions, PopulationProblem, SamplingOutsidePolicy,
+    differential_evolution_with_domain, pareto_search_with_domain,
 };
 use designopt_point::workflow::{
     PointProblem, PointSolver, SamplingSolver, SolveResult, SolverDetails, SolverSelection,
@@ -210,6 +210,40 @@ fn population_results_report_the_raw_excess_of_their_returned_rows() {
         .map(|row| row.residuals.violation())
         .fold(0.0, f64::max);
     assert_eq!(pareto.constraint_violation, Some(largest));
+}
+
+/// A sweep row outside the box reports its bound excess with its infeasible verdict.
+///
+/// Direct sampling with `outside_points = Sweep` evaluates `x = 2` on `[0, 1]` without
+/// constraints: the native result and the workflow envelope give `feasible == false` and the
+/// bound excess `1.0`, as DesignOptPy does. Regression: the value reads only the residuals and
+/// reports `0.0` for a design that the verdict rejects.
+#[test]
+fn sweep_row_outside_the_box_reports_its_bound_excess() {
+    let mut objective = |x: ArrayView1<'_, f64>| -> Result<f64> { Ok(x[0]) };
+    let bounds = PointBounds::new(array![0.0], array![1.0]).unwrap();
+    let mut problem = PointProblem::new(&mut objective, bounds, array![0.5].view());
+    let sampling = PointSolver::Sampling(SamplingSolver {
+        points: Some(array![[2.0]]),
+        direct: DirectSamplingOptions {
+            outside_points: SamplingOutsidePolicy::Sweep,
+        },
+        ..Default::default()
+    });
+    let result = solve(
+        &mut problem,
+        SolverSelection::Native(&sampling),
+        &WorkflowOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(result.point, array![2.0]);
+    assert_eq!(result.feasible, Some(false));
+    assert_eq!(result.constraint_violation, Some(1.0));
+    let SolverDetails::Population(native) = &result.details else {
+        panic!("sampling keeps its population record");
+    };
+    assert!(!native.feasible);
+    assert_eq!(native.constraint_violation, Some(1.0));
 }
 
 /// The workflow envelope copies a native value, and its own checks measure their evidence.

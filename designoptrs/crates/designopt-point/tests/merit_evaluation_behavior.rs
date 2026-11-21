@@ -330,6 +330,39 @@ fn evaluation_batch_holds_sample_rows() {
     assert_eq!(after.inequality_penalty_terms.dim(), (0, 2));
 }
 
+/// A batch record keeps the presence of a constraint source that returns no residual.
+///
+/// A bound-only source (two empty residual groups) gives `constraints: Some(empty)` in the
+/// `evaluate` record and in `record(0)` of the batch; an evaluator without a source gives `None`
+/// in both. Regression: the batch record turns an empty source into an absent one, so it no
+/// longer equals the `evaluate` record field by field.
+#[test]
+fn batch_record_keeps_an_empty_constraint_source() {
+    let mut objective = |x: ArrayView1<'_, f64>| -> Result<f64> { Ok(x[0]) };
+    let mut residuals = |_: ArrayView1<'_, f64>| ConstraintResiduals::new(array![], array![]);
+    let mut constraints = NonlinearConstraints::bound_only(&mut residuals);
+    let points = array![[0.5]];
+    let mut evaluator = ObjectiveEvaluator::new(
+        &mut objective,
+        Some(&mut constraints),
+        EvaluationOptions::default(),
+    )
+    .unwrap();
+    let (_, records) = evaluator.evaluate(points.view()).unwrap();
+    let batch = evaluator.evaluate_batch(points.view()).unwrap();
+    let empty = ConstraintResiduals::new(array![], array![]).unwrap();
+    assert_eq!(records[0].constraints, Some(empty.clone()));
+    assert_eq!(batch.record(0).unwrap().constraints, Some(empty));
+
+    let mut objective = |x: ArrayView1<'_, f64>| -> Result<f64> { Ok(x[0]) };
+    let mut evaluator =
+        ObjectiveEvaluator::new(&mut objective, None, EvaluationOptions::default()).unwrap();
+    let (_, records) = evaluator.evaluate(points.view()).unwrap();
+    let batch = evaluator.evaluate_batch(points.view()).unwrap();
+    assert_eq!(records[0].constraints, None);
+    assert_eq!(batch.record(0).unwrap().constraints, None);
+}
+
 /// A merit policy composes with scalarization and a penalty, and a solver can minimize it.
 ///
 /// Objective `(x - 2)^2`, inequality `x - 1 <= 0`, penalty constant `0.5`: the merit is

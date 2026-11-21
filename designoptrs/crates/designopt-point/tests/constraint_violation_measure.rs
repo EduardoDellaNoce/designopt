@@ -59,6 +59,21 @@ fn violation_measure_matches_the_reference_vectors() {
     );
 }
 
+/// A zero equality weight ignores a finite equality whose square overflows.
+///
+/// With `c = [0.5]` and `h = [1e200]`, `h^2` overflows to `+inf`. At `w = 0` the measure is the
+/// inequality part `0.5`; at `w = 1` it saturates to `+inf`. Regression: the zero weight
+/// multiplies the overflowed square, and `0 * inf` gives NaN.
+#[test]
+fn zero_equality_weight_ignores_overflowing_equalities() {
+    let residuals = ConstraintResiduals::new(array![0.5], array![1e200]).unwrap();
+    assert_eq!(nonlinear_constraint_violation(&residuals, 0.0), Ok(0.5));
+    assert_eq!(
+        nonlinear_constraint_violation(&residuals, 1.0),
+        Ok(f64::INFINITY)
+    );
+}
+
 /// The recovery equality weight moves the compromise design of an incompatible constraint pair.
 ///
 /// Constraints `2 - x <= 0` and `x - 1 = 0` on `[0, 3]` cannot both hold. The native recovery

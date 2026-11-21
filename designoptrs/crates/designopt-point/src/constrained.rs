@@ -3674,8 +3674,9 @@ fn augmented_lagrangian_impl(
 /// with zero tolerance. The linear inequality term keeps a large violation large, and the squared
 /// equality term is smooth at `h = 0`. The weight sets the exchange rate between the two groups,
 /// so normalize the residuals of each group before you choose it. `w = 0` ignores the finite
-/// equalities; a zero measure then certifies only the inequalities. DesignOptPy has the same
-/// measure and keyword (it evaluates the constraints at design rows; this function takes a record).
+/// equalities, also those whose square overflows; a zero measure then certifies only the
+/// inequalities. DesignOptPy has the same measure and keyword (it evaluates the constraints at
+/// design rows; this function takes a record).
 ///
 /// Error: `InvalidInput("equality_residual_weight must be finite and nonnegative")`.
 pub fn nonlinear_constraint_violation(
@@ -3699,6 +3700,11 @@ pub fn nonlinear_constraint_violation(
         return Ok(f64::INFINITY);
     }
     let inequality: f64 = residuals.inequality.iter().map(|&c| c.max(0.0)).sum();
+    if equality_residual_weight == 0.0 {
+        // A zero weight ignores the finite equalities. Their squares are not formed, so an
+        // overflowed square cannot give `0 * inf = NaN`.
+        return Ok(inequality);
+    }
     let equality: f64 = residuals.equality.iter().map(|&h| h * h).sum();
     Ok(inequality + equality_residual_weight * equality)
 }
