@@ -1,0 +1,65 @@
+{
+ "description": "geometry_is_subset of DesignOptPy with GeometryWorkPolicy.linear_program_tolerance. The container is the planar region on the unit square with the envelope equal to the domain and the cut x + y <= 1. The proposed region is the bounding-box region with the box [0, 0.5 + 5e-7] x [0, 0.5]; its corner (0.5000005, 0.5) lies at infinity-norm distance 2.5e-7 from the container. The tolerance is also the containment allowance. Invalid tolerances: 1e-11 and 0.01 raise. Compare the Booleans exactly.",
+ "bounds": {
+  "lower": [
+   0.0,
+   0.0
+  ],
+  "upper": [
+   1.0,
+   1.0
+  ]
+ },
+ "container": {
+  "envelope": {
+   "lower": [
+    0.0,
+    0.0
+   ],
+   "upper": [
+    1.0,
+    1.0
+   ]
+  },
+  "cuts": [
+   {
+    "anchor": [
+     0.5,
+     0.5
+    ],
+    "inward_normal": [
+     -1.0,
+     -1.0
+    ],
+    "normalization": [
+     1.0,
+     1.0
+    ]
+   }
+  ]
+ },
+ "proposed_box": {
+  "lower": [
+   0.0,
+   0.0
+  ],
+  "upper": [
+   0.5000005,
+   0.5
+  ]
+ },
+ "cases": [
+  {
+   "linear_program_tolerance": 1e-09,
+   "is_subset": false
+  },
+  {
+   "linear_program_tolerance": 1e-06,
+   "is_subset": true
+  }
+ ],
+ "invalid_tolerances": [
+  1e-11,
+  0.01
+ ]
+}

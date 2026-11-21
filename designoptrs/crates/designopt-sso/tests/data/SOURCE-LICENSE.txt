@@ -12,6 +12,7 @@ sources of the same repository:
   designoptpy.sso.
 - G009-default-start-boxes.json: trim_box and make_box_lean of designoptpy.sso
   without a start box, and bounding_boxes of designoptpy.core.geometry.
+- G030-refill-batches.json: sample_all_feasible of designoptpy.sso.regions.
 - G055-canonicalize-with-arrays.json: canonicalize_assignment_with_arrays of
   designoptpy.sso.family.
 - G056-vectors-for-assignment-schemes.json: vectors_for_assignment_scheme and

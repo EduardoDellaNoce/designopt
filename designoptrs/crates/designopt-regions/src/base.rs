@@ -90,7 +90,8 @@ pub type RegionResult<T> = std::result::Result<T, RegionError>;
 ///
 /// These limits never substitute a cheaper hull or a shorter candidate search.
 /// `None` disables a limit. Defaults permit 100,000 live hull facets and geometry cells.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+/// The policy also holds the solver tolerance of the convex comparisons, so it derives `PartialEq` but not `Eq`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct GeometryWorkPolicy {
     /// Decimal places of normalized comparison descriptions, from zero through fifteen. Default twelve.
     pub precision_digits: u32,
@@ -115,11 +116,34 @@ pub struct GeometryWorkPolicy {
     /// None uses a limit that grows with the size of the program. A convex distance that reaches the cap
     /// reports `WorkLimit`. A membership program that reaches it gives that query the inconclusive score NaN.
     pub maximum_linear_program_iterations: Option<usize>,
+    /// Solver tolerance of the convex comparisons, a real in `[1e-10, 1e-3]` in normalized domain units. Default 1e-9.
+    ///
+    /// It sets the feasibility and optimality tolerances of every convex-distance linear program of
+    /// `geometry_change`, `geometry_change_evidence`, and `geometry_is_subset`, and the evidence field
+    /// `GeometryComparisonEvidence::numerical_tolerance`. It is also the containment allowance of
+    /// `geometry_is_subset` for convex geometry: a proposed vertex is contained when its infinity-norm distance to the
+    /// container is at most this value. The allowance follows the tolerance because it exists to absorb solver error:
+    /// a solve at tolerance `t` can report a boundary vertex at a distance of order `t`. The default keeps every
+    /// earlier result.
+    ///
+    /// It does not change the metric, box-to-box comparisons (rounded endpoints without a tolerance), corner
+    /// comparisons, or the planar redundancy proofs, which use `redundancy_margin`. It does not change
+    /// `is_in_convex_hull_linear_programming` either, which takes its own `LinearProgrammingMembershipOptions::tolerance`,
+    /// although `maximum_linear_program_iterations` caps both. The exact model-conversion check keeps its fixed
+    /// allowance of `6.25e-11` normalized units (`1e-9 / 16`), because it bounds conversion error, not solver error.
+    /// For a tolerance near `1e-10`, the accepted conversion error is therefore comparable to the containment
+    /// allowance itself.
+    ///
+    /// Domain: the lower end is the smallest feasibility tolerance that the reference solver of DesignOptPy accepts.
+    /// Above `1e-3` a containment claim would admit vertices a thousandth of a domain width outside the container.
+    /// Another value, also NaN or an infinity, is `InvalidInput("linear_program_tolerance must lie in [1e-10, 1e-3]")`.
+    /// DesignOptPy has the same field.
+    pub linear_program_tolerance: f64,
 }
 
 impl Default for GeometryWorkPolicy {
     /// Return explicit geometry caps without reducing the default candidate search,
-    /// and the enumeration of planar boundary row choices.
+    /// the enumeration of planar boundary row choices, and the solver tolerance 1e-9.
     fn default() -> Self {
         Self {
             precision_digits: 12,
@@ -129,15 +153,21 @@ impl Default for GeometryWorkPolicy {
             maximum_cells: Some(100_000),
             maximum_linear_programs: None,
             maximum_linear_program_iterations: None,
+            linear_program_tolerance: 1e-9,
         }
     }
 }
 
 impl GeometryWorkPolicy {
-    /// Validate decimal precision and required positive planar work limits before geometry work.
+    /// Validate decimal precision, required positive planar work limits, and the solver tolerance before geometry work.
     pub fn validate(&self) -> RegionResult<()> {
         if self.precision_digits > 15 || self.maximum_combinations == Some(0) {
             return Err(RegionError::InvalidInput("precision_digits must be in 0..=15 and maximum_combinations must be positive or None".into()));
+        }
+        if !(1e-10..=1e-3).contains(&self.linear_program_tolerance) {
+            return Err(RegionError::InvalidInput(
+                "linear_program_tolerance must lie in [1e-10, 1e-3]".into(),
+            ));
         }
         Ok(())
     }

@@ -281,6 +281,9 @@ pub struct ComponentTrimmingOptions {
     /// Region measure policy. Planar trial measures use a deterministic local Monte Carlo estimate.
     /// `seed` is the seed of component 0: component `i` (zero-based) estimates with `seed + i` (wrapping addition), so
     /// the components draw independent estimates. DesignOptPy `MeasureOptions.seed` follows the same rule.
+    /// Every other field passes unchanged to the estimate of each component, also `evaluation_batch_size`, which
+    /// bounds the rows drawn and classified per batch and changes no estimate. A zero count or batch size is an input
+    /// error of the run, before any model call.
     pub measure: MeasureOptions,
     /// Retain per-selected-cut diagnostics when true.
     pub retain_diagnostics: bool,
@@ -2673,6 +2676,7 @@ impl ComponentSsoOptions {
             || !(0.0..=1.0).contains(&self.minimum_purity_reset)
             || self.trimming.maximum_passes == Some(0)
             || self.trimming.measure.number_samples == Some(0)
+            || self.trimming.measure.evaluation_batch_size == Some(0)
         {
             return Err(DesignOptError::InvalidInput(
                 "component SSO sample counts, growth bounds, or purity controls are invalid".into(),

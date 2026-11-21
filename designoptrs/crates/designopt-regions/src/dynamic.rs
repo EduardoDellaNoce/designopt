@@ -621,7 +621,9 @@ impl DynamicRegion {
     }
 
     /// Query the explicit measure provider with positive sample count and bounded actual work.
-    /// Require finite confidence strictly between zero and one before any provider callback.
+    /// Require finite confidence strictly between zero and one, and a positive `evaluation_batch_size` when one is
+    /// given, before any provider callback. The provider receives the options unchanged and decides its own batching;
+    /// the returned record echoes the requested `evaluation_batch_size`, whatever the provider wrote there.
     /// A proposal-box fallback is not reported as an exact ambient measure.
     pub fn measure(
         &self,
@@ -631,6 +633,9 @@ impl DynamicRegion {
         self.require(self.capabilities().measure, "measure")?;
         if options.number_samples == Some(0) {
             return Err(invalid("measure number_samples must be positive"));
+        }
+        if options.evaluation_batch_size == Some(0) {
+            return Err(invalid("evaluation_batch_size must be positive"));
         }
         if !options.confidence_level.is_finite()
             || options.confidence_level <= 0.0
@@ -646,8 +651,9 @@ impl DynamicRegion {
                 .number_samples
                 .unwrap_or_else(|| self.default_measure_samples()),
         );
-        let result = self.working_copy()?.measure(&resolved, policy)?;
+        let mut result = self.working_copy()?.measure(&resolved, policy)?;
         validate_measure_estimate(&result, &resolved, self.capabilities())?;
+        result.evaluation_batch_size = options.evaluation_batch_size;
         Ok(result)
     }
 

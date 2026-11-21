@@ -24,10 +24,11 @@ use num_rational::BigRational;
 use num_traits::{Signed, ToPrimitive};
 use serde::Serialize;
 
-const LP_TOLERANCE: f64 = 1e-9;
-
-// Reserve a small part of the solver tolerance for verified model conversion error.
-const MODEL_ERROR_TOLERANCE: f64 = LP_TOLERANCE / 16.0;
+// Fixed allowance of verified exact-to-float model conversion error, `6.25e-11` normalized units: a sixteenth of
+// the default solver tolerance. It bounds the conversion error, not the solver error, so it does not follow
+// `GeometryWorkPolicy::linear_program_tolerance`: a larger solver tolerance must not loosen the conversion check.
+// Below the default tolerance the allowance is a larger part of it, and near `1e-10` it is comparable to it.
+const MODEL_ERROR_TOLERANCE: f64 = 1e-9 / 16.0;
 
 /// Return box descriptions without corner enumeration for boxes, pending hulls, and uncut planar regions.
 fn box_description(region: &Region) -> Option<&DesignBox> {
@@ -218,8 +219,8 @@ fn directed_vertex_distance(
             .maximum_linear_program_iterations
             .unwrap_or_else(|| linear_program_iteration_limit(2 * dimension + 1, variables)),
         pivot_rule: PivotRule::Bland,
-        feasibility_tolerance: LP_TOLERANCE,
-        optimality_tolerance: LP_TOLERANCE,
+        feasibility_tolerance: policy.linear_program_tolerance,
+        optimality_tolerance: policy.linear_program_tolerance,
         retain_history: false,
     };
     let mut largest = 0.0_f64;
@@ -369,7 +370,8 @@ pub struct GeometryComparisonEvidence {
     /// With `PlanarVertexMethod::Incremental`, a planar region adds its vertex classifications, tested
     /// vertex pairs, and conditioning checks instead of its row choices.
     pub geometry_cells: usize,
-    /// Numerical feasibility and optimality tolerance of convex distance solves.
+    /// Numerical feasibility and optimality tolerance of convex distance solves, the
+    /// `GeometryWorkPolicy::linear_program_tolerance` of a native comparison. None for other metrics.
     /// These solver settings do not establish exact equality or nominal containment.
     pub numerical_tolerance: Option<f64>,
     /// False for provider comparisons. Numeric native counters then describe no native work, not provider cost.
@@ -390,7 +392,8 @@ struct ComparisonWork {
 }
 
 /// Compare matching-domain geometry. Return a complete scalar or a typed geometry error.
-/// Boxes use normalized endpoints. Convex sets use symmetric L-infinity Hausdorff distance under 1e-9 solver tolerances.
+/// Boxes use normalized endpoints. Convex sets use symmetric L-infinity Hausdorff distance under the solver
+/// tolerances `policy.linear_program_tolerance` (default 1e-9).
 /// Corner sets compare rounded exposed-face arrays. Empty convex comparisons use the documented finite source convention.
 /// Mixed corner/convex comparisons are invalid. Limits never select a cheaper proof.
 /// Decimal rounding defines comparison resolution. Exact model-conversion guards precede the rounded comparison.
@@ -489,7 +492,7 @@ pub fn geometry_change_evidence(
         linear_program_iterations: work.pivots,
         geometry_cells: work.cells,
         numerical_tolerance: matches!(metric, GeometryMetric::ConvexHausdorff)
-            .then_some(LP_TOLERANCE),
+            .then_some(policy.linear_program_tolerance),
         native_work_applicable: true,
         provider_metric: None,
         provider_work: None,
@@ -497,7 +500,9 @@ pub fn geometry_change_evidence(
 }
 
 /// Check complete convex or same-kind corner containment in matching domains.
-/// Box descriptions compare rounded normalized endpoints. Other convex descriptions allow 1e-9 solver feasibility tolerance.
+/// Box descriptions compare rounded normalized endpoints. Other convex descriptions solve their distance programs
+/// under `policy.linear_program_tolerance` (default 1e-9) and accept a proposed vertex whose distance to the
+/// container is at most that tolerance.
 /// Exact model-conversion guards still reject arithmetic that cannot represent the nominal equations reliably.
 /// Corner containment checks every partition piece exactly. Decimal precision controls canonical boundary descriptions.
 /// Different domains return false. Empty convex proposals are contained; nonempty proposals are not contained in empty sets.
@@ -561,10 +566,188 @@ pub fn geometry_is_subset(
             let interior = proven_interior(container, &second, target_radius.as_ref());
             Ok(
                 directed_vertex_distance(&source, &target, interior.as_ref(), policy, &mut work)?
-                    <= LP_TOLERANCE,
+                    <= policy.linear_program_tolerance,
             )
         }
     }
+}
+
+/// Kind of description that a region enters the geometry comparisons with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum GeometryDescriptionKind {
+    /// Rounded normalized box endpoints: bounding boxes, unfitted hulls, and planar regions without cuts.
+    Box,
+    /// Rounded normalized vertices of a convex set: fitted hulls and planar regions with cuts.
+    Convex,
+    /// Merged exposed coordinate faces of a corner-removal region.
+    Corner,
+}
+
+impl GeometryDescriptionKind {
+    /// Return the public kind name used by every binding: `"box"`, `"convex"`, or `"corner"`.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Box => "box",
+            Self::Convex => "convex",
+            Self::Corner => "corner",
+        }
+    }
+}
+
+/// Normalized description of one region, exactly as `geometry_change` and `geometry_is_subset` compare it.
+///
+/// Coordinates are normalized to the declared domain, `(x - lower) / width`, and rounded to
+/// `GeometryWorkPolicy::precision_digits` decimal places with ties to even. Vertex and face rows are unique and
+/// sorted in increasing lexicographic order. DesignOptPy `GeometryDescription` has the same fields; its `status`
+/// is `"complete"` where this record has `None`.
+#[derive(Debug, Clone, Serialize)]
+pub struct GeometryDescription {
+    /// Kind of the description, also when the description is incomplete.
+    pub kind: GeometryDescriptionKind,
+    /// Shape `(2, d)`: the lower and upper limits of the description in normalized coordinates. `Box`: equal to
+    /// `boundary`. `Convex`: the columnwise minimum and maximum of the vertex rows. `Corner`: the plane coordinate
+    /// of each face row updates the column of its face axis, and its other-axis limits update the other columns.
+    /// None when the description is incomplete, or when `boundary` has no row (empty geometry).
+    pub bounds: Option<Array2<f64>>,
+    /// `Box`: the `(2, d)` matrix of the rounded lower and upper endpoints. `Convex`: the `(n, d)` sorted unique
+    /// rounded vertices. `Corner`: the `(n, 2d)` merged exposed-face rows of `corner_boundary_faces`: the
+    /// zero-based face axis, the plane coordinate, then the lower limits and the upper limits of the other
+    /// coordinates in increasing coordinate order. Zero rows describe complete empty geometry. None when incomplete.
+    pub boundary: Option<Array2<f64>>,
+    /// True when the description was built within the work and arithmetic limits.
+    pub complete: bool,
+    /// None when complete. Otherwise the status of the unavailable-geometry error that stopped the description.
+    /// The values that DesignOptPy shares are `WorkLimit`, `ArithmeticUnavailable`, `MembershipTolerance`, and
+    /// `HullConsistency`; the native steps can also report another `GeometryStatus`.
+    pub status: Option<GeometryStatus>,
+}
+
+/// Return the canonical normalized description of `region` that the geometry comparisons use.
+///
+/// Inputs: a native region and the work policy, whose `precision_digits` sets the rounding.
+/// Output: a `GeometryDescription`. The description follows the steps of `geometry_change` in their order, with
+/// the same private helpers, so the record is exactly what the comparisons compare:
+///
+/// - a bounding box, an unfitted hull, and a planar region without cuts give `Box`: the fitted box, the pending
+///   box, or the envelope; an uninitialized region gives its domain, the unit box;
+/// - a fitted hull and a planar region with cuts give `Convex`, described by their vertices. A positive configured
+///   membership tolerance gives `MembershipTolerance`. The planar reconstruction is limited by
+///   `maximum_combinations` (`WorkLimit`) and by its exact model-conversion and arithmetic checks
+///   (`ArithmeticUnavailable`). A region without vertices gives a complete `0 x d` boundary and no bounds;
+///   a fitted hull gives its sample vertices, which the comparisons read in the same way;
+/// - a corner-removal region gives `Corner`, its merged exposed faces, limited by `maximum_cells` (`WorkLimit`).
+///
+/// Every unavailable-geometry error of these steps (`RegionError::GeometryUnavailable`) gives an incomplete record:
+/// `complete` false, `bounds` and `boundary` None, the kind of the attempted description, and the error status.
+///
+/// Errors: an invalid policy, and a dynamic region (`InvalidInput("dynamic regions have no native geometry
+/// description")`), are input errors. Every other error of the steps propagates unchanged.
+///
+/// Theory: one normalized format lets one metric compare different representations. A box enters a comparison
+/// with convex geometry as its corners, and a convex set is the convex hull of its vertices, so redundant points
+/// can be dropped without changing the set. Rounding gives every path one resolution, so rows that differ only by
+/// floating-point error become one row, and equal sets compare as zero.
+///
+/// Numeric domain: finite normalized coordinates. Defining coordinates that normalization cannot keep apart, or
+/// unrepresentable plane equations, give an incomplete record with `ArithmeticUnavailable`.
+/// DesignOptPy `describe_geometry` returns the same record.
+pub fn describe_geometry(
+    region: &Region,
+    policy: &GeometryWorkPolicy,
+) -> RegionResult<GeometryDescription> {
+    policy.validate()?;
+    if region.as_dynamic().is_some() {
+        return Err(RegionError::InvalidInput(
+            "dynamic regions have no native geometry description".into(),
+        ));
+    }
+    let endpoints = box_description(region);
+    let kind = match (endpoints, region) {
+        (Some(_), _) => GeometryDescriptionKind::Box,
+        (None, Region::CornerRemoval(_)) => GeometryDescriptionKind::Corner,
+        (None, _) => GeometryDescriptionKind::Convex,
+    };
+    // The steps and their order are those of `change_impl`, with the region in both roles.
+    let boundary = match (endpoints, region) {
+        (Some(bounds), _) => rounded_box(region.bounds(), bounds, policy.precision_digits),
+        (None, Region::CornerRemoval(corner)) => reject_membership_tolerance(region)
+            .and_then(|()| corner_faces(corner, policy, &mut ComparisonWork::default())),
+        (None, _) => reject_membership_tolerance(region).and_then(|()| {
+            check_coordinate_resolution(region, region)?;
+            let polytope = convex_polytope(region)?;
+            let vertices =
+                convex_vertices(region, &polytope, policy, &mut ComparisonWork::default())?;
+            Ok(rounded_vertices(vertices, policy.precision_digits)?
+                .0
+                .points)
+        }),
+    };
+    let boundary = match boundary {
+        Ok(boundary) => boundary,
+        Err(RegionError::GeometryUnavailable { status, .. }) => {
+            return Ok(GeometryDescription {
+                kind,
+                bounds: None,
+                boundary: None,
+                complete: false,
+                status: Some(status),
+            });
+        }
+        Err(error) => return Err(error),
+    };
+    let bounds = match kind {
+        GeometryDescriptionKind::Box => Some(boundary.clone()),
+        GeometryDescriptionKind::Convex => vertex_bounds(&boundary),
+        GeometryDescriptionKind::Corner => face_bounds(&boundary),
+    };
+    Ok(GeometryDescription {
+        kind,
+        bounds,
+        boundary: Some(boundary),
+        complete: true,
+        status: None,
+    })
+}
+
+/// Return the `(2, d)` columnwise minimum and maximum of vertex rows, or None for zero rows.
+fn vertex_bounds(vertices: &Array2<f64>) -> Option<Array2<f64>> {
+    if vertices.nrows() == 0 {
+        return None;
+    }
+    let mut bounds = Array2::zeros((2, vertices.ncols()));
+    for (j, column) in vertices.columns().into_iter().enumerate() {
+        bounds[[0, j]] = column.fold(f64::INFINITY, |low, &value| low.min(value));
+        bounds[[1, j]] = column.fold(f64::NEG_INFINITY, |high, &value| high.max(value));
+    }
+    Some(bounds)
+}
+
+/// Return the `(2, d)` limits of corner face rows `[axis, plane, other lower, other upper]`, or None for zero rows.
+///
+/// The plane coordinate of each row updates the lower and upper limit of its axis column. Its other-axis lower and
+/// upper limits update the other columns, in increasing coordinate order.
+fn face_bounds(faces: &Array2<f64>) -> Option<Array2<f64>> {
+    if faces.nrows() == 0 {
+        return None;
+    }
+    let dimension = faces.ncols() / 2;
+    let mut bounds = Array2::zeros((2, dimension));
+    bounds.row_mut(0).fill(f64::INFINITY);
+    bounds.row_mut(1).fill(f64::NEG_INFINITY);
+    for face in faces.rows() {
+        // The axis column holds a small exact integer, so the conversion is exact.
+        let axis = face[0] as usize;
+        let mut update = |column: usize, low: f64, high: f64| {
+            bounds[[0, column]] = bounds[[0, column]].min(low);
+            bounds[[1, column]] = bounds[[1, column]].max(high);
+        };
+        update(axis, face[1], face[1]);
+        for (k, column) in (0..dimension).filter(|&column| column != axis).enumerate() {
+            update(column, face[2 + k], face[1 + dimension + k]);
+        }
+    }
+    Some(bounds)
 }
 
 /// Select the real set comparison and return its scalar and metric identity.

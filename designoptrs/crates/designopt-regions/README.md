@@ -122,10 +122,19 @@ or until a minimum already proves redundancy. A subset minimum is a lower bound 
 program with every row in exact arithmetic. The subset programs have few rows, so pruning many cuts costs far less than full programs.
 They also fail less often: where a full program failed numerically, its cut stayed without proof, and the small programs can prove
 the removal. Such a removal changes no region at once, but later growth and trimming can then differ.
-`Witness` is opt-in: it projects the evidence rows onto each plane to find witnesses, solves no program,
+`Witness` is opt-in: it projects the rows that `witness_source` selects onto each plane to find witnesses, solves no program,
 and removes every cut without a witness that existed before the current update. The cuts of the current update stay.
 Tradeoff: a failed witness search does not prove redundancy. The rule can remove a cut that still bounds the region,
 so the region can grow beyond its cuts, accept bad designs, and change run statuses. No speed ratio was measured.
+A removal by this rule also discards the stored coordinate-bound optima of `sampling_box()`, because the region can grow.
+
+`PlanarRegionOptions::witness_source` selects the rows of the witness search. It has an effect only with the `Witness` rule;
+the exact rule reads no projected row. `Evidence`, the default, uses every stored evidence row before the update, then the update
+samples, then the anchors of the cuts that remain after the equal-normal rule. `Anchors` uses only those anchors, in cut order,
+including the anchor of each new cut. Tradeoff: `Anchors` is a subset of the `Evidence` rows, so the search costs less work.
+For a cut tested against the same other cuts, a subset finds no witness that the full rows miss, so `Anchors` usually removes
+more older cuts without proof and gives a larger region. This is a tendency, not a guarantee for each cut, because a removal
+makes the tests of later cuts easier. DesignOptPy has the same option name and values.
 
 Corner `sampling_box()` tightens envelope faces with complete, bounded slice tests.
 The hard membership box and plotting envelope remain unchanged.
@@ -530,6 +539,12 @@ The generic default is 10,000. Planar/corner cuts use ten times `max(1, retained
 An explicit positive count remains authoritative. The default membership cap is disabled (`None`).
 The method checks the full requested count first. It never silently lowers that count.
 Caller random state is not used or changed.
+`MeasureOptions::evaluation_batch_size` (default `None`, one batch) caps the rows drawn and classified per batch.
+It bounds temporary memory, not work. The native draw fills rows one after another from one generator stream, so consecutive
+batches give the rows of one large draw: every batch size gives the same estimate, counts, and intervals, and the count cache stays valid.
+This needs a membership in which the label of a row does not depend on the other rows of its batch, which holds for the native regions.
+A dynamic provider with its own measure decides its batching. `MeasureEstimate::evaluation_batch_size` echoes the request on every
+return path, also for exact measures, undefined geometry, and cache hits. `Some(0)` is an input error. DesignOptPy has the same name.
 
 ## Geometry comparisons
 
@@ -553,11 +568,18 @@ Its nonnegative target-vertex weights sum to one, with one extra distance variab
 Rational reconstruction preserves a resolved separation after a tolerant solve.
 The larger directed maximum gives the symmetric distance.
 Distance to a convex set is convex, so its maximum over a source polytope occurs at a vertex.
-Complete optimality evidence remains required under `1e-9` solver tolerances.
+Complete optimality evidence remains required under the solver tolerances `GeometryWorkPolicy::linear_program_tolerance`
+(default `1e-9`, a real in `[1e-10, 1e-3]` in normalized domain units). It sets the feasibility and optimality tolerances of
+every convex-distance program and `GeometryComparisonEvidence::numerical_tolerance`.
 Both internal geometry distance LP constructions explicitly select Bland pivots.
 The public `SimplexOptions` default remains Dantzig. Geometry does not inherit that default.
 Bland resolves these degenerate models with the same certificate checks and work limits; pivot counts can differ.
-Convex containment accepts directed rounded-description distance within `1e-9`.
+Convex containment accepts directed rounded-description distance within `linear_program_tolerance`.
+The allowance follows the tolerance because it absorbs solver error: a solve at tolerance `t` can report a boundary vertex
+at a distance of order `t`. Above `1e-3` a containment claim would admit vertices a thousandth of a domain width outside.
+The tolerance does not change box-to-box or corner comparisons, the planar redundancy proofs, or the fixed `1e-9 / 16`
+allowance of the exact model-conversion check, which bounds conversion error, not solver error.
+`is_in_convex_hull_linear_programming` keeps its own `LinearProgrammingMembershipOptions::tolerance`.
 Empty convex proposals are contained; the finite empty-set distance convention returns zero for two empty sets and one for one empty set.
 
 Positive explicit hull/planar membership tolerance changes the accepted set beyond nominal vertices.
@@ -575,9 +597,20 @@ Reconstruction combinations, partition cells, and requested linear programs have
 Limits return unavailable work evidence; they do not select a cheaper comparison.
 No complete path infers geometry from sampled volume equality.
 
+`describe_geometry(region, policy)` returns the description that these comparisons compare, as a `GeometryDescription`
+with `kind` (`GeometryDescriptionKind`: `"box"`, `"convex"`, or `"corner"`), `bounds`, `boundary`, `complete`, and `status`.
+It runs the steps of `geometry_change` with the same private helpers, so callers can inspect and keep exactly the compared geometry.
+`boundary` holds the rounded normalized box endpoints (2 by d), the sorted unique rounded vertices (n by d), or the merged
+corner face rows of `corner_boundary_faces` (n by 2d). `bounds` holds the 2-by-d limits of that boundary, or `None` for an
+incomplete or empty description. A work limit, a positive membership tolerance, or unavailable arithmetic gives an incomplete
+record with its status and no arrays; `status` is `None` when complete. A dynamic region is an input error.
+DesignOptPy `describe_geometry` returns the same fields, with the status `"complete"` where Rust has `None`.
+
 ## Work and failure signals
 
 `GeometryWorkPolicy` defaults to 100,000 live hull facets, 100,000 exact geometry cells, and one million planar boundary combinations.
+Its `linear_program_tolerance` (default `1e-9`) is the solver tolerance and containment allowance of the convex comparisons
+(see "Geometry comparisons"); `validate` rejects values outside `[1e-10, 1e-3]`.
 `maximum_facets` has no DesignOptPy counterpart. It exists because allocation is the real hazard of a high-dimensional hull.
 `maximum_linear_programs` defaults to `None` and counts the complete requested convex comparison.
 A source vertex that is also an exact target vertex has distance zero and solves no program, so `linear_programs`

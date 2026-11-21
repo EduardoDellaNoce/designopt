@@ -458,6 +458,8 @@ fn measure_result(value: &Bound<'_, PyAny>) -> PyResult<MeasureEstimate> {
         standard_error: checked_extract(&required(dictionary, "standard_error")?)?,
         exact: checked_extract(&required(dictionary, "exact")?)?,
         inside_count: checked_extract(&required(dictionary, "inside_count")?)?,
+        // `DynamicRegion::measure` replaces this placeholder with the requested batch size.
+        evaluation_batch_size: None,
     })
 }
 

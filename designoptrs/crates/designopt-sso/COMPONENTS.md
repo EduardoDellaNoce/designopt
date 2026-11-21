@@ -373,7 +373,7 @@ L-infinity distance is the largest absolute coordinate difference.
 Hausdorff distance is the largest nearest-set distance in either direction.
 Each source vertex requires a native linear program against the target's complete half-space system.
 The program minimizes a distance bound with one target coordinate per dimension and one distance variable.
-Complete solver optimality is required under feasibility/optimality tolerance 1e-9.
+Complete solver optimality is required under the feasibility/optimality tolerance `geometry_work.linear_program_tolerance` (default `1e-9`).
 Planar comparisons preserve exact rational defining equations through boundary reconstruction.
 If binary64 coefficient conversion changes a plane, a complete finite-vertex certificate checks its geometric effect.
 Every paired coordinate must stay within `1e-9 / 16`; failed pairing or changed emptiness leaves comparison unavailable.
@@ -639,5 +639,6 @@ The first consolidation batch reuses the last accepted exploration rows when `re
 Region measure sample counts are optional. `None` resolves an evidence-derived native default.
 `Some(0)` is invalid. Cut regions use ten times at least one retained evidence row unless configured otherwise.
 There is no 100000 default-count clamp. An explicit `maximum_membership_rows` cap remains a native admission control.
+`evaluation_batch_size` caps the Monte Carlo rows of one batch and changes no estimate; `Some(0)` is invalid before any model call.
 Measure refresh defaults to false, and interval confidence defaults to 0.95.
 Undefined geometry keeps optional measure and uncertainty fields unavailable.

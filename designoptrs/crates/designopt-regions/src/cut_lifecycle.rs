@@ -66,9 +66,10 @@ pub enum PlanarRedundancyRule {
     /// This is the default.
     #[default]
     Exact,
-    /// Search a witness among the evidence rows projected onto each plane, then remove without proof
-    /// every cut without a witness that existed before the current update. It solves no linear
-    /// program; its effect on run time was not measured. Tradeoff: a failed witness search does not
+    /// Search a witness among the rows that `PlanarRegionOptions::witness_source` selects, projected
+    /// onto each plane, then remove without proof every cut without a witness that existed before the
+    /// current update. It solves no linear program; its effect on run time was not measured.
+    /// Tradeoff: a failed witness search does not
     /// prove redundancy, so the rule can remove a cut that still bounds the region. The region then
     /// grows beyond its cuts, it can accept bad designs, and run statuses can change. The cuts of the
     /// current update stay, so the proposal masks of that update stay exact for the current members.
@@ -91,6 +92,49 @@ impl PlanarRedundancyRule {
             "witness" => Ok(Self::Witness),
             _ => Err(RegionError::InvalidInput(
                 "redundancy_rule must be exact or witness".into(),
+            )),
+        }
+    }
+}
+
+/// Rows that the witness rule projects onto each plane to find witnesses.
+///
+/// The choice has an effect only with `PlanarRedundancyRule::Witness`. The exact rule finds its witnesses
+/// with linear programs (the minimizers of its redundancy programs) and stored witnesses, so it reads no
+/// projected row.
+///
+/// Theory: `Anchors` selects a subset of the `Evidence` rows. For a cut tested against the same other cuts,
+/// a subset finds no witness that the full rows miss. `Anchors` therefore costs less work, but it usually
+/// removes more older cuts without proof, so the region grows more. This is a tendency, not a guarantee for
+/// each cut: a removal makes the tests of later cuts easier. DesignOptPy has the same option name and values.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PlanarWitnessSource {
+    /// Every row of the stored evidence before the update, then the samples of the update, then the anchors
+    /// of the cuts that remain after the equal-normal rule. No row is removed as a duplicate. This is the default.
+    #[default]
+    Evidence,
+    /// Only the anchors of the cuts that remain after the equal-normal rule, in cut order, including the anchor
+    /// of each new cut. An anchor lies on its own plane.
+    Anchors,
+}
+
+impl PlanarWitnessSource {
+    /// Return the public option name used by every binding.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Evidence => "evidence",
+            Self::Anchors => "anchors",
+        }
+    }
+
+    /// Parse a case-insensitive public option name. Unknown names return an input error.
+    pub fn parse(name: &str) -> RegionResult<Self> {
+        match name.to_ascii_lowercase().as_str() {
+            "evidence" => Ok(Self::Evidence),
+            "anchors" => Ok(Self::Anchors),
+            _ => Err(RegionError::InvalidInput(
+                "witness_source must be evidence or anchors".into(),
             )),
         }
     }
@@ -147,13 +191,24 @@ pub struct PlanarRegionOptions {
     pub check_duplicate_points_update: bool,
     /// Positive count of cut-adding updates between detailed proofs. Default five. Growth and refreshes do not count.
     pub check_redundancy_cadence: usize,
-    /// Permit detailed linear-program proofs when an update adds cuts.
+    /// Permit the detailed redundancy pass of `redundancy_rule` at a cadence slot of an update that adds cuts.
+    /// Under the default `Exact` rule the pass runs linear-program proofs. Under `Witness` it runs the
+    /// projected-witness search, which solves no linear program and removes older cuts without proof.
     pub perform_detailed_redundancy_check: bool,
-    /// Nonnegative keep-side normalized proof margin. Default 1e-6.
+    /// Nonnegative keep-side margin of the detailed pass, in unit-box projection coordinates (fractions of the
+    /// domain widths along the unit normal). Default 1e-6. Under the default `Exact` rule a cut is removed only
+    /// when the other cuts imply it by at least this margin. Under `Witness` a projected row is a witness only
+    /// when its projection lies below the threshold of the cut plus this margin.
     pub redundancy_margin: f64,
     /// Rule for the cuts without a witness in a detailed pass. Default `Exact`, which proves every
     /// removal. `Witness` is an opt-in rule without proofs that can remove cuts that still bound the region.
     pub redundancy_rule: PlanarRedundancyRule,
+    /// Rows that the `Witness` rule projects onto each plane. Default `Evidence`: the stored evidence before the
+    /// update, the update samples, and the current anchors. It has an effect only when `redundancy_rule` is
+    /// `Witness`; the exact rule reads no projected row. Tradeoff: `Anchors` projects fewer rows, so the search
+    /// costs less work, but it usually removes more older cuts without proof, so the region grows more and can
+    /// accept more bad designs. DesignOptPy has the same option name.
+    pub witness_source: PlanarWitnessSource,
 }
 
 impl Default for PlanarRegionOptions {
@@ -174,6 +229,7 @@ impl Default for PlanarRegionOptions {
             perform_detailed_redundancy_check: true,
             redundancy_margin: 1e-6,
             redundancy_rule: PlanarRedundancyRule::Exact,
+            witness_source: PlanarWitnessSource::Evidence,
         }
     }
 }
@@ -1556,12 +1612,15 @@ impl super::PlanarRegion {
                                     .map_or(empty.view(), |definition| definition.samples().view());
                                 let anchors: Vec<_> =
                                     region.cuts.iter().map(|cut| cut.anchor().clone()).collect();
-                                let evidence = evidence_rows(
-                                    &[prior, samples],
-                                    &anchors,
-                                    self.bounds.dimension(),
-                                    false,
-                                )?;
+                                // `witness_source` selects the projected rows: all stored and new rows before
+                                // the anchors, or the anchors alone.
+                                let parts: &[ArrayView2<'_, f64>] =
+                                    match self.options.witness_source {
+                                        PlanarWitnessSource::Evidence => &[prior, samples],
+                                        PlanarWitnessSource::Anchors => &[],
+                                    };
+                                let evidence =
+                                    evidence_rows(parts, &anchors, self.bounds.dimension(), false)?;
                                 let before = region.cuts.len();
                                 let pruned = witness_pruning(
                                     &region.cuts,

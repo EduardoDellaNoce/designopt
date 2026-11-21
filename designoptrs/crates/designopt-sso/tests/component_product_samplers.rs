@@ -360,3 +360,59 @@ fn individual_sampler_leaves_uncovered_columns_nan_for_a_partial_layout() {
         Err(DesignOptError::InvalidInput(message)) if message == "component layout must cover every design variable"
     ));
 }
+
+/// Read one reference vector of this crate.
+///
+/// Input: the file name in `tests/data/reference-vectors`. Output: the parsed JSON value.
+fn reference_vector(name: &str) -> serde_json::Value {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/data/reference-vectors")
+        .join(name);
+    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+}
+
+/// The refill cap of the joint sampler bounds the designs of each batch and does not change the returned designs.
+///
+/// The vector `G030-refill-batches.json` comes from DesignOptPy `sample_all_feasible`: two one-coordinate
+/// components whose regions equal their domains `[0, 1]`, so every proposal is accepted, and 20 designs. The cap 7
+/// (`RegionSamplingOptions::batch_size`) gives the batches 7, 7, and 6; no cap gives one batch. Each design costs
+/// one membership test per component, so both cases charge 40 tests. Counts compare exactly. Each batch continues
+/// one proposal stream, so the capped and the uncapped samples of one seed are equal bit for bit.
+///
+/// Regression: the cap must bound each refill and must not change the returned designs.
+#[test]
+fn joint_sampler_refill_cap_splits_batches() {
+    let vector = reference_vector("G030-refill-batches.json");
+    let components = usize::try_from(vector["components"].as_u64().unwrap()).unwrap();
+    let count = usize::try_from(vector["count"].as_u64().unwrap()).unwrap();
+    let regions: Vec<Region> = (0..components).map(|_| interval(0.0, 1.0)).collect();
+    let layout =
+        ComponentLayout::new((0..components).map(|j| vec![j]).collect(), components).unwrap();
+    let mut samples = Vec::new();
+    for case in vector["cases"].as_array().unwrap() {
+        let batch_size = case["maximum_refill_batch_size"]
+            .as_u64()
+            .map(|cap| usize::try_from(cap).unwrap());
+        let options = RegionSamplingOptions {
+            batch_size,
+            ..Default::default()
+        };
+        let mut rng = ChaCha8Rng::seed_from_u64(3);
+        let result = sample_all_feasible(&regions, &layout, count, &mut rng, &options).unwrap();
+        let expected = |name: &str| usize::try_from(case[name].as_u64().unwrap()).unwrap();
+        assert_eq!(result.termination, RegionSamplingTermination::Complete);
+        assert_eq!(result.batches, expected("batches"), "cap {batch_size:?}");
+        assert_eq!(
+            result.attempted_count,
+            expected("attempted_count"),
+            "cap {batch_size:?}"
+        );
+        assert_eq!(
+            result.samples.nrows(),
+            expected("accepted_count"),
+            "cap {batch_size:?}"
+        );
+        samples.push(result.samples);
+    }
+    assert_eq!(samples[0], samples[1]);
+}

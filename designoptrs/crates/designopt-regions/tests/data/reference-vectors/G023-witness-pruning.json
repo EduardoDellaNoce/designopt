@@ -1,0 +1,124 @@
+{
+ "description": "prune_planar_cuts_by_witness of DesignOptPy on the unit square. Cut 0 is the older cut x >= 1/4, cut 1 the current cut y >= 1/4 (inward normals, normalization (1, 1)). 'kept' lists the zero-based input indices of the kept cuts in input order; 'witnesses' holds one physical witness per kept cut, or unavailable for none. 'exact_kept' is the result of the exact detailed prune_planar_cuts for the same cuts. Compare kept indices exactly and witness coordinates with absolute tolerance 1e-12.",
+ "bounds": {
+  "lower": [
+   0.0,
+   0.0
+  ],
+  "upper": [
+   1.0,
+   1.0
+  ]
+ },
+ "cuts": [
+  {
+   "anchor": [
+    0.25,
+    0.5
+   ],
+   "inward_normal": [
+    1.0,
+    0.0
+   ],
+   "normalization": [
+    1.0,
+    1.0
+   ]
+  },
+  {
+   "anchor": [
+    0.5,
+    0.25
+   ],
+   "inward_normal": [
+    0.0,
+    1.0
+   ],
+   "normalization": [
+    1.0,
+    1.0
+   ]
+  }
+ ],
+ "exact_kept": [
+  0,
+  1
+ ],
+ "cases": [
+  {
+   "name": "older-cut-without-witness",
+   "evidence": [
+    [
+     0.1,
+     0.1
+    ]
+   ],
+   "is_new": [
+    false,
+    true
+   ],
+   "redundancy_margin": 1e-06,
+   "kept": [
+    1
+   ],
+   "witnesses": [
+    {
+     "state": "unavailable"
+    }
+   ]
+  },
+  {
+   "name": "new-cuts-stay",
+   "evidence": [
+    [
+     0.1,
+     0.1
+    ]
+   ],
+   "is_new": [
+    true,
+    true
+   ],
+   "redundancy_margin": 1e-06,
+   "kept": [
+    0,
+    1
+   ],
+   "witnesses": [
+    {
+     "state": "unavailable"
+    },
+    {
+     "state": "unavailable"
+    }
+   ]
+  },
+  {
+   "name": "projected-witness",
+   "evidence": [
+    [
+     0.1,
+     0.5
+    ]
+   ],
+   "is_new": [
+    false,
+    true
+   ],
+   "redundancy_margin": 1e-06,
+   "kept": [
+    0,
+    1
+   ],
+   "witnesses": [
+    [
+     0.25,
+     0.5
+    ],
+    {
+     "state": "unavailable"
+    }
+   ]
+  }
+ ]
+}
