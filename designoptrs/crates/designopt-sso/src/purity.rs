@@ -53,7 +53,8 @@ pub struct SolutionSpacePurityEstimate {
 /// Draw finite designs uniformly inside a region and estimate the fraction of valid designs.
 ///
 /// Inputs: an evaluator, a box or a product of component regions, a draw count, and a caller-owned
-/// random generator. Component layouts must contain one complete coordinate group per region.
+/// random generator. Component layouts must contain one complete coordinate group per region, and a layout
+/// from `ComponentLayout::new_partial` is an input error.
 /// `sample_count = 0` returns `None` after these configuration checks, without draws or evaluator calls.
 ///
 /// Behavior: a box draws `sample_count` rows uniformly from itself. A component product draws
@@ -115,6 +116,9 @@ pub fn estimate_solution_space_purity_with_sampling(
     rng: &mut impl Rng,
     sampling: &RegionSamplingOptions,
 ) -> Result<Option<SolutionSpacePurityEstimate>> {
+    if let PurityRegion::Components { layout, .. } = &region {
+        crate::components::require_complete_layout(layout)?;
+    }
     if let PurityRegion::Components { regions, layout } = &region
         && (regions.len() != layout.indices().len()
             || regions

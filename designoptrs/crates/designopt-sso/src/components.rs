@@ -34,17 +34,42 @@ use rand_chacha::ChaCha8Rng;
 use serde::Serialize;
 use std::{collections::HashSet, time::Instant};
 
-/// A complete disjoint partition of zero-based full-design column indices.
+/// A disjoint partition of zero-based full-design column indices.
+///
+/// `new` requires a complete partition: every column belongs to exactly one component. `new_partial` also accepts
+/// columns that no component covers. Only `sample_individual_feasible_with` accepts such a partial layout; every
+/// other function that takes a layout refuses one built with `new_partial` (see `require_complete`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ComponentLayout {
     indices: Vec<Vec<usize>>,
     dimension: usize,
+    /// True for a layout from `new`, false for a layout from `new_partial`.
+    require_complete: bool,
 }
 
 impl ComponentLayout {
     /// Validate nonempty components that cover every column from zero through `dimension - 1` exactly once.
     /// Preserve coordinate order inside each component. Return a configuration error for gaps or overlap.
     pub fn new(indices: Vec<Vec<usize>>, dimension: usize) -> Result<Self> {
+        let layout = Self::new_partial(indices, dimension)?;
+        if !layout.covers_every_column() {
+            return Err(DesignOptError::InvalidInput(
+                "component layout must cover every design variable".into(),
+            ));
+        }
+        Ok(Self {
+            require_complete: true,
+            ..layout
+        })
+    }
+    /// Validate nonempty, in-range, disjoint components that need not cover every column (a partial partition).
+    ///
+    /// Inputs: zero-based column indices per component, in their coordinate order, and the positive full-design
+    /// dimension. Output: a layout with `require_complete() == false`. Errors: `InvalidInput` for a zero dimension,
+    /// no component, an empty component, an index outside `0..dimension`, or an index in two components.
+    /// Only `sample_individual_feasible_with` with `require_complete_component_partition = false` accepts this layout;
+    /// it leaves the uncovered columns NaN. Every other component function refuses it.
+    pub fn new_partial(indices: Vec<Vec<usize>>, dimension: usize) -> Result<Self> {
         if dimension == 0 || indices.is_empty() || indices.iter().any(Vec::is_empty) {
             return Err(DesignOptError::InvalidInput(
                 "component layout needs positive dimension and nonempty components".into(),
@@ -61,18 +86,26 @@ impl ComponentLayout {
                 covered[j] = true;
             }
         }
-        if covered.iter().any(|v| !v) {
-            return Err(DesignOptError::InvalidInput(
-                "component layout must cover every design variable".into(),
-            ));
-        }
-        Ok(Self { indices, dimension })
+        Ok(Self {
+            indices,
+            dimension,
+            require_complete: false,
+        })
+    }
+    /// Return true for a layout from `new` (a complete partition is required) and false for one from `new_partial`.
+    pub fn require_complete(&self) -> bool {
+        self.require_complete
+    }
+    /// Return whether the components cover every column from zero through `dimension - 1`.
+    fn covers_every_column(&self) -> bool {
+        self.indices.iter().map(Vec::len).sum::<usize>() == self.dimension
     }
     /// Return each component's ordered zero-based full-design indices.
     pub fn indices(&self) -> &[Vec<usize>] {
         &self.indices
     }
-    /// Return the number of full-design coordinates covered exactly once.
+    /// Return the number of full-design coordinates. A layout from `new` covers each exactly once;
+    /// a layout from `new_partial` can leave some uncovered.
     pub fn dimension(&self) -> usize {
         self.dimension
     }
@@ -110,7 +143,8 @@ pub enum ComponentRegionKind {
 }
 
 /// Initialize one region per component from a contained full-design seed box.
-/// Require one kind per component. Hull seeds need positive width and complete corner enumeration.
+/// Require one kind per component and a complete layout (`ComponentLayout::new`).
+/// Hull seeds need positive width and complete corner enumeration.
 /// Fixed coordinates remain valid seeds for the other concrete region types.
 pub fn initialize_component_regions(
     initial: &DesignBox,
@@ -119,6 +153,7 @@ pub fn initialize_component_regions(
     kinds: &[ComponentRegionKind],
     policy: &GeometryWorkPolicy,
 ) -> Result<Vec<Region>> {
+    require_complete_layout(layout)?;
     if kinds.len() != layout.n_components()
         || initial.dimension() != layout.dimension
         || domain.dimension() != layout.dimension
@@ -168,7 +203,8 @@ where
 }
 
 /// Initialize custom/native components through one shared factory or one factory per component.
-/// Require a contained full-design seed and exact local domains. Each provider constructs its own candidate geometry.
+/// Require a contained full-design seed, exact local domains, and a complete layout (`ComponentLayout::new`).
+/// Each provider constructs its own candidate geometry.
 /// Factory, snapshot, and initialization failures remain explicit errors; no fake native geometry is substituted.
 pub fn initialize_component_regions_with_factories(
     initial: &DesignBox,
@@ -177,6 +213,7 @@ pub fn initialize_component_regions_with_factories(
     factories: &mut [&mut dyn ComponentRegionFactory],
     policy: &GeometryWorkPolicy,
 ) -> Result<Vec<Region>> {
+    require_complete_layout(layout)?;
     if initial.dimension() != layout.dimension
         || domain.dimension() != layout.dimension
         || (factories.len() != 1 && factories.len() != layout.n_components())
@@ -444,6 +481,54 @@ pub fn trim_components_with_ordering(
     })
 }
 
+/// Choices of the independent component sampler that are not shared work caps.
+///
+/// The work caps (`maximum_proposals`, `maximum_batches`, `batch_size`, `adaptive_batch_size`, `maximum_padding`)
+/// stay in `RegionSamplingOptions`. A custom base sampler is the `base_sampler` argument of
+/// `sample_individual_feasible_with`. A closure carries its own settings, so no separate sampler-options field exists.
+#[derive(Debug, Clone, Serialize)]
+pub struct IndividualSamplingOptions {
+    /// Propose in each region's outer `bounds` instead of its `sampling_box`. Default false.
+    /// Fresh padding fillers use the same box. Region membership still decides acceptance, so a larger box
+    /// only lowers the acceptance rate; it also serves a region whose sampling box misses part of the region.
+    pub sample_design_space: bool,
+    /// Additional cap on the membership rows of one component, in the unit of `maximum_proposals`
+    /// (one membership test of one local row; one fresh padding filler row also counts one). Default None, no cap.
+    /// A component that reaches it stops the request with `RegionSamplingTermination::ProposalLimit`.
+    /// Zero is an input error.
+    pub maximum_evaluations_per_component: Option<usize>,
+    /// Require the layout to cover every design column. Default true.
+    /// False accepts a layout from `ComponentLayout::new_partial` that leaves columns uncovered;
+    /// those columns are NaN in `samples` and `padding_samples`.
+    pub require_complete_component_partition: bool,
+}
+
+impl Default for IndividualSamplingOptions {
+    /// Propose in the sampling boxes, set no per-component cap, and require a complete partition:
+    /// the behavior of `sample_individual_feasible`.
+    fn default() -> Self {
+        Self {
+            sample_design_space: false,
+            maximum_evaluations_per_component: None,
+            require_complete_component_partition: true,
+        }
+    }
+}
+
+impl IndividualSamplingOptions {
+    /// Require a positive per-component cap when one is set.
+    ///
+    /// Output: `Ok`, or `InvalidInput("maximum_evaluations_per_component must be positive")`.
+    pub fn validate(&self) -> Result<()> {
+        if self.maximum_evaluations_per_component == Some(0) {
+            return Err(DesignOptError::InvalidInput(
+                "maximum_evaluations_per_component must be positive".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// Independently rejection-sample every component and combine local rows into complete designs.
 /// Rejected local rows supply optional padding. Fresh box rows fill missing padding coordinates.
 /// The proposal cap counts local membership rows and fresh local padding fillers, across all components.
@@ -451,6 +536,7 @@ pub fn trim_components_with_ordering(
 /// Optional padding uses the largest prefix that fits the remaining proposal cap.
 /// An exhausted sampler reports `BatchLimit` or `ProposalLimit` in `termination`, with the attempted work and no full rows. It never exposes unfilled coordinates.
 /// `optimize_components` then stops with `work-limit` and keeps its last accepted regions.
+/// This is `sample_individual_feasible_with` with `IndividualSamplingOptions::default()` and no base sampler.
 pub fn sample_individual_feasible(
     regions: &[Region],
     layout: &ComponentLayout,
@@ -458,7 +544,61 @@ pub fn sample_individual_feasible(
     rng: &mut impl Rng,
     options: &RegionSamplingOptions,
 ) -> Result<RegionSamplingResult> {
-    validate_regions(regions, layout, None)?;
+    sample_individual_feasible_with(
+        regions,
+        layout,
+        count,
+        rng,
+        options,
+        &IndividualSamplingOptions::default(),
+        None,
+    )
+}
+
+/// Independently rejection-sample every component with the choices of `IndividualSamplingOptions` and an optional
+/// custom base sampler, then combine the local rows into complete designs.
+///
+/// Inputs: one region per layout component, the layout, the `count` of designs (0 or more), a caller-owned
+/// generator, the shared work caps `options`, the choices `individual`, and `base_sampler`.
+///
+/// Behavior:
+/// - Each component fills `count` local rows by rejection sampling, as `sample_individual_feasible` describes.
+///   Without a base sampler and with `sample_design_space` false, a component draws through `sample_region`,
+///   which also serves dynamic regions with a direct sampler. Otherwise it runs the same rejection rules
+///   (batch sizes, the needed prefix, padding, history, and limits) in its proposal box: the region `bounds` with
+///   `sample_design_space`, else its `sampling_box`. A dynamic region needs the rejection-sampling capability there.
+/// - `base_sampler(box, n, rng)` draws the proposal rows instead of the uniform sampler. Its output must have the
+///   shape `(n, box width)`, finite values, and every row inside the box (faces included); otherwise the call returns
+///   `InvalidInput("sampler must return finite samples with the requested shape")` or
+///   `InvalidInput("sampler samples must lie within the proposal box")`. The sampler decides the proposal
+///   distribution: rejection keeps its distribution restricted to the region, so only a uniform sampler gives uniform
+///   samples. Fresh padding fillers use the same box and the same sampler.
+/// - `maximum_evaluations_per_component` caps the membership rows of each component in addition to the total cap:
+///   the local cap of a component is `min(remaining total, per-component cap)`. Its exhaustion is
+///   `ProposalLimit`. The padding prefix also keeps each component's work with fillers within that cap.
+/// - `require_complete_component_partition` true requires a layout whose components cover every column, else
+///   `InvalidInput("components must form a complete zero-based partition")`. False accepts a layout from
+///   `ComponentLayout::new_partial`; the uncovered columns of `samples` and `padding_samples` are NaN.
+///   No other component function accepts such a layout.
+///
+/// Output: the `RegionSamplingResult` of `sample_individual_feasible`, with the work of every component.
+/// Errors: invalid options or layout, a base sampler error or invalid output, and region errors.
+pub fn sample_individual_feasible_with(
+    regions: &[Region],
+    layout: &ComponentLayout,
+    count: usize,
+    rng: &mut impl Rng,
+    options: &RegionSamplingOptions,
+    individual: &IndividualSamplingOptions,
+    mut base_sampler: Option<&mut dyn BoxSampler>,
+) -> Result<RegionSamplingResult> {
+    individual.validate()?;
+    validate_region_widths(regions, layout, None)?;
+    if individual.require_complete_component_partition && !layout.covers_every_column() {
+        return Err(DesignOptError::InvalidInput(
+            "components must form a complete zero-based partition".into(),
+        ));
+    }
     let start = Instant::now();
     let minimum = count
         .checked_mul(regions.len())
@@ -478,35 +618,59 @@ pub fn sample_individual_feasible(
         result.termination = RegionSamplingTermination::ProposalLimit;
         return Ok(result);
     }
+    // Without a base sampler and without design-space proposals, every component keeps the `sample_region` path.
+    let custom_proposals = base_sampler.is_some() || individual.sample_design_space;
     let mut local_samples = Vec::new();
     let mut local_padding = Vec::new();
+    let mut local_work = Vec::new();
     for region in regions {
+        let remaining = options
+            .maximum_proposals
+            .map(|cap| cap.saturating_sub(result.attempted_count));
         let local_options = RegionSamplingOptions {
-            maximum_proposals: options
-                .maximum_proposals
-                .map(|cap| cap.saturating_sub(result.attempted_count)),
+            maximum_proposals: match (remaining, individual.maximum_evaluations_per_component) {
+                (Some(total), Some(local)) => Some(total.min(local)),
+                (total, local) => total.or(local),
+            },
             ..options.clone()
         };
-        let local = match sample_region(region, count, rng, &local_options) {
-            Ok(value) => value,
-            Err(RegionError::SamplingLimit {
-                limit,
-                attempted_count,
-                batches,
-                ..
-            }) => {
-                result.attempted_count += attempted_count;
-                result.batches += batches;
-                result.termination = limit;
-                break;
+        let local = if custom_proposals {
+            let proposal = if individual.sample_design_space {
+                region.bounds()
+            } else {
+                region.sampling_box()
+            };
+            sample_component_rejection(
+                region,
+                proposal,
+                count,
+                rng,
+                &local_options,
+                base_sampler.as_deref_mut(),
+            )?
+        } else {
+            match sample_region(region, count, rng, &local_options) {
+                Ok(value) => value,
+                Err(RegionError::SamplingLimit {
+                    limit,
+                    attempted_count,
+                    batches,
+                    ..
+                }) => {
+                    result.attempted_count += attempted_count;
+                    result.batches += batches;
+                    result.termination = limit;
+                    break;
+                }
+                Err(error) => return Err(region_error(error)),
             }
-            Err(error) => return Err(region_error(error)),
         };
         result.attempted_count += local.attempted_count;
         result.batches += local.batches;
         if local.termination != RegionSamplingTermination::Complete {
             result.termination = local.termination;
         }
+        local_work.push(local.attempted_count);
         local_samples.push(local.samples);
         local_padding.push(local.padding_samples);
         if result.termination != RegionSamplingTermination::Complete {
@@ -536,17 +700,31 @@ pub fn sample_individual_feasible(
                     .maximum_proposals
                     .is_none_or(|cap| extra <= cap.saturating_sub(result.attempted_count))
             });
-            if work_ok {
+            let component_work_ok =
+                individual
+                    .maximum_evaluations_per_component
+                    .is_none_or(|cap| {
+                        local_work.iter().zip(&missing).all(|(used, extra)| {
+                            used.checked_add(*extra).is_some_and(|work| work <= cap)
+                        })
+                    });
+            if work_ok && component_work_ok {
                 low = trial;
             } else {
                 high = trial - 1;
             }
         }
-        result.padding_samples = Array2::zeros((low, layout.dimension));
+        // Uncovered columns of a partial layout stay NaN. A complete layout writes every column.
+        result.padding_samples = Array2::from_elem((low, layout.dimension), f64::NAN);
         for (component, rejected) in local_padding.iter().enumerate() {
             let retained = rejected.nrows().min(low);
             let missing = low - retained;
-            let filler = sample_box(regions[component].sampling_box(), missing, rng)?;
+            let filler_box = if individual.sample_design_space {
+                regions[component].bounds()
+            } else {
+                regions[component].sampling_box()
+            };
+            let filler = draw_proposals(filler_box, missing, rng, base_sampler.as_deref_mut())?;
             result.attempted_count += missing;
             result.batches += usize::from(missing > 0);
             for (j, &column) in layout.indices[component].iter().enumerate() {
@@ -565,7 +743,8 @@ pub fn sample_individual_feasible(
             .map(|points| points.nrows())
             .min()
             .unwrap_or(0);
-        result.samples = Array2::zeros((rows, layout.dimension));
+        // Uncovered columns of a partial layout stay NaN. A complete layout writes every column.
+        result.samples = Array2::from_elem((rows, layout.dimension), f64::NAN);
         for (component, points) in local_samples.iter().enumerate() {
             for (j, &column) in layout.indices[component].iter().enumerate() {
                 for i in 0..rows {
@@ -580,6 +759,390 @@ pub fn sample_individual_feasible(
             proposals: result.attempted_count,
             batches: result.batches,
         });
+    }
+    result.elapsed_seconds = start.elapsed().as_secs_f64();
+    Ok(result)
+}
+
+/// Rejection-sample one component region in a chosen proposal box, optionally through a custom base sampler.
+///
+/// Inputs: the region, its proposal box (its `bounds` or its `sampling_box`), the `count` of rows, the generator,
+/// the work caps `options` (with the local proposal cap of this component), and an optional base sampler.
+/// Behavior: the rules of `designopt_regions::sample_rejection`. Each batch holds `min(count, batch_size, remaining
+/// proposals)` rows, or the `need_sized_batch` rows with `adaptive_batch_size` after an accepted row. Rows after the
+/// last needed accepted row are unused; rejected rows before it become padding up to `maximum_padding`.
+/// Output: `count` accepted rows on success. At `maximum_batches` or the proposal cap, the result holds no rows, the
+/// limit in `termination`, and the attempted work, as `sample_individual_feasible` reports a limit.
+/// Errors: a dynamic region without the rejection-sampling capability (unavailable geometry), a zero batch size,
+/// base sampler errors and invalid output, and membership errors.
+fn sample_component_rejection(
+    region: &Region,
+    proposal: &DesignBox,
+    count: usize,
+    rng: &mut impl Rng,
+    options: &RegionSamplingOptions,
+    mut base_sampler: Option<&mut (dyn BoxSampler + '_)>,
+) -> Result<RegionSamplingResult> {
+    if region
+        .as_dynamic()
+        .is_some_and(|dynamic| !dynamic.capabilities().rejection_sampling)
+    {
+        return Err(region_error(RegionError::GeometryUnavailable {
+            status: GeometryStatus::CapabilityUnavailable,
+            message: "dynamic region does not declare proposal-restricted rejection sampling"
+                .into(),
+        }));
+    }
+    if options.batch_size == Some(0) {
+        return Err(DesignOptError::InvalidInput(
+            "sampling batch_size must be positive".into(),
+        ));
+    }
+    let start = Instant::now();
+    let dimension = region.bounds().dimension();
+    let mut samples = Vec::new();
+    let mut padding = Vec::new();
+    let mut accepted = 0;
+    let mut proposals = 0usize;
+    let mut batches = 0usize;
+    let mut history = options.retain_history.then(Vec::new);
+    let mut termination = RegionSamplingTermination::Complete;
+    while accepted < count {
+        if options.maximum_batches.is_some_and(|cap| batches >= cap) {
+            termination = RegionSamplingTermination::BatchLimit;
+            break;
+        }
+        if options
+            .maximum_proposals
+            .is_some_and(|cap| proposals >= cap)
+        {
+            termination = RegionSamplingTermination::ProposalLimit;
+            break;
+        }
+        let remaining = options
+            .maximum_proposals
+            .map_or(usize::MAX, |cap| cap - proposals);
+        let full_batch = options.batch_size.unwrap_or(count).min(count);
+        let batch_count = if options.adaptive_batch_size && accepted > 0 {
+            designopt_core::need_sized_batch(count - accepted, proposals, accepted, full_batch)
+        } else {
+            full_batch
+        }
+        .min(remaining);
+        let points = draw_proposals(proposal, batch_count, rng, base_sampler.as_deref_mut())?;
+        let labels = region.inside_labels(points.view()).map_err(region_error)?;
+        proposals = proposals.checked_add(batch_count).ok_or_else(|| {
+            DesignOptError::InvalidInput("sampler work counter overflowed".into())
+        })?;
+        batches += 1;
+        for (i, row) in points.rows().into_iter().enumerate() {
+            if accepted == count {
+                break;
+            }
+            if labels[i] {
+                samples.extend(row.iter().copied());
+                accepted += 1;
+            } else if padding.len() / dimension < options.maximum_padding {
+                padding.extend(row.iter().copied());
+            }
+        }
+        if let Some(history) = &mut history {
+            history.push(designopt_regions::RegionSamplingRecord {
+                accepted,
+                proposals,
+                batches,
+            });
+        }
+    }
+    let complete = termination == RegionSamplingTermination::Complete;
+    let rows = |values: Vec<f64>| {
+        let values = if complete { values } else { Vec::new() };
+        Array2::from_shape_vec((values.len() / dimension, dimension), values)
+            .map_err(|error| DesignOptError::InvalidInput(error.to_string()))
+    };
+    Ok(RegionSamplingResult {
+        samples: rows(samples)?,
+        padding_samples: rows(padding)?,
+        requested: count,
+        attempted_count: proposals,
+        batches,
+        direction_draws: 0,
+        termination,
+        history,
+        elapsed_seconds: start.elapsed().as_secs_f64(),
+    })
+}
+
+/// Draw `count` proposal rows in `proposal` with the base sampler, or uniformly without one.
+///
+/// Inputs: the proposal box, the row count, the generator, and an optional base sampler. Output: a
+/// `(count, box width)` matrix. The uniform draw is `designopt_core::sample_box` and needs no check.
+/// Errors: a base sampler error; `InvalidInput("sampler must return finite samples with the requested shape")`;
+/// `InvalidInput("sampler samples must lie within the proposal box")` (the faces belong to the box).
+fn draw_proposals(
+    proposal: &DesignBox,
+    count: usize,
+    rng: &mut impl Rng,
+    base_sampler: Option<&mut (dyn BoxSampler + '_)>,
+) -> Result<Array2<f64>> {
+    let Some(sampler) = base_sampler else {
+        return sample_box(proposal, count, rng);
+    };
+    let points = sampler.sample(proposal, count, rng)?;
+    if points.dim() != (count, proposal.dimension()) || points.iter().any(|v| !v.is_finite()) {
+        return Err(DesignOptError::InvalidInput(
+            "sampler must return finite samples with the requested shape".into(),
+        ));
+    }
+    if proposal
+        .contains(points.view())?
+        .iter()
+        .any(|inside| !inside)
+    {
+        return Err(DesignOptError::InvalidInput(
+            "sampler samples must lie within the proposal box".into(),
+        ));
+    }
+    Ok(points)
+}
+
+/// Choices of the joint product sampler that are not shared work caps.
+///
+/// The work caps stay in `RegionSamplingOptions`. A custom base sampler is the `base_sampler` argument of
+/// `sample_all_feasible_with`.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct JointSamplingOptions {
+    /// Propose in each region's outer `bounds` instead of its `sampling_box`. Default false.
+    /// Membership still decides acceptance; the larger box lowers the acceptance rate.
+    pub sample_design_space: bool,
+}
+
+/// Rejection-sample complete designs that lie inside every component region, with the default choices.
+///
+/// This is `sample_all_feasible_with` with `JointSamplingOptions::default()` and no base sampler.
+pub fn sample_all_feasible(
+    regions: &[Region],
+    layout: &ComponentLayout,
+    count: usize,
+    rng: &mut impl Rng,
+    options: &RegionSamplingOptions,
+) -> Result<RegionSamplingResult> {
+    sample_all_feasible_with(
+        regions,
+        layout,
+        count,
+        rng,
+        options,
+        &JointSamplingOptions::default(),
+        None,
+    )
+}
+
+/// Rejection-sample complete designs that lie inside every component region (the joint product sampler).
+///
+/// Inputs: one region per layout component, a layout from `ComponentLayout::new`, the `count` of designs (0 or more),
+/// a caller-owned generator, the work caps `options`, the choices `joint`, and an optional `base_sampler`.
+///
+/// Behavior: the proposal box places each component's `sampling_box` (its `bounds` with `sample_design_space`)
+/// at its layout columns. Each batch draws complete designs in this box, tests every component region on its
+/// columns, and accepts a design only when every region accepts it. A batch holds
+/// `min(missing, batch_size, remaining proposals / k)` designs, with `k` the component count; `batch_size` is the
+/// refill cap (default: no cap). With `adaptive_batch_size`, a batch after an accepted design holds
+/// `need_sized_batch(missing, proposed, accepted, min(count, batch_size))` designs, then the proposal cap applies.
+/// The kept rows end at the last needed accepted design; rejected designs before it become padding, in stream order,
+/// up to `maximum_padding`. A `base_sampler` draws the batches instead of the uniform sampler; its output must have
+/// the shape `(n, layout.dimension())`, finite values, and every row inside the proposal box (else `InvalidInput`).
+///
+/// Theory: this is rejection sampling. With independent uniform proposals, the accepted designs are independent and
+/// uniform in the Cartesian product of the component regions within the proposal box. The acceptance rate is the
+/// product of the component acceptance rates, so this sampler needs more proposals than `sample_individual_feasible`,
+/// which fills each component separately. Its designs are joint draws, so it serves as an independent validation
+/// sampler of the product. "Feasible" means inside every component region: no requirement is evaluated, so the
+/// sampler says nothing about good or valid designs.
+///
+/// Work: each proposed design costs `k` membership tests, so `attempted_count = k * proposed designs`, and each draw is
+/// one batch. `direction_draws` is 0. With `retain_history`, one `RegionSamplingRecord` follows each batch.
+///
+/// Limits: at `maximum_batches`, or when the proposal cap admits no further design, the result holds the limit in
+/// `termination` (`BatchLimit` or `ProposalLimit`), the attempted work and batches, and no sample or padding row.
+/// A partial sample is never `Complete`. A request with `count * k > maximum_proposals` can never fill, so it returns
+/// `ProposalLimit` at once with zero work, as `sample_individual_feasible` does. DesignOptPy `sample_all_feasible`
+/// has no such precheck: it spends the allowance and raises a sampling-limit error; only its component SSO checks first.
+///
+/// Errors: a region count or width that differs from the layout, a layout from `ComponentLayout::new_partial`
+/// (`InvalidInput("all-feasible sampling requires a complete component partition")`), a dynamic region without
+/// the `rejection_sampling` capability (a `Numerical` error that holds the unavailable-geometry status
+/// `CapabilityUnavailable`, before any proposal), `batch_size == Some(0)`, base sampler errors and invalid output,
+/// and region membership errors.
+///
+/// Component SSO can use this sampler through `ComponentSsoCallbacks::sampler` with a closure. Component SSO checks
+/// that the padding lies inside the combined sampling boxes, so keep `sample_design_space` false there when the run
+/// requests padding:
+///
+/// ```
+/// use designopt_regions::{Region, RegionSamplingOptions, RegionSamplingResult};
+/// use designopt_sso::components::{
+///     ComponentLayout, ComponentSsoCallbacks, JointSamplingOptions, sample_all_feasible_with,
+/// };
+/// use rand::RngCore;
+///
+/// let mut joint = |regions: &[Region],
+///                  layout: &ComponentLayout,
+///                  count: usize,
+///                  mut rng: &mut dyn RngCore,
+///                  controls: &RegionSamplingOptions|
+///  -> designopt_core::Result<RegionSamplingResult> {
+///     let choices = JointSamplingOptions { sample_design_space: false };
+///     sample_all_feasible_with(regions, layout, count, &mut rng, controls, &choices, None)
+/// };
+/// let callbacks = ComponentSsoCallbacks {
+///     sampler: Some(&mut joint),
+///     ..Default::default()
+/// };
+/// # drop(callbacks);
+/// ```
+pub fn sample_all_feasible_with(
+    regions: &[Region],
+    layout: &ComponentLayout,
+    count: usize,
+    rng: &mut impl Rng,
+    options: &RegionSamplingOptions,
+    joint: &JointSamplingOptions,
+    mut base_sampler: Option<&mut dyn BoxSampler>,
+) -> Result<RegionSamplingResult> {
+    validate_region_widths(regions, layout, None)?;
+    if !layout.require_complete() {
+        return Err(DesignOptError::InvalidInput(
+            "all-feasible sampling requires a complete component partition".into(),
+        ));
+    }
+    // Uniform proposals are valid for a dynamic region only when its provider permits them,
+    // as in `sample_component_rejection`.
+    if regions.iter().any(|region| {
+        region
+            .as_dynamic()
+            .is_some_and(|dynamic| !dynamic.capabilities().rejection_sampling)
+    }) {
+        return Err(region_error(RegionError::GeometryUnavailable {
+            status: GeometryStatus::CapabilityUnavailable,
+            message: "dynamic region does not declare proposal-restricted rejection sampling"
+                .into(),
+        }));
+    }
+    if options.batch_size == Some(0) {
+        return Err(DesignOptError::InvalidInput(
+            "sampling batch_size must be positive".into(),
+        ));
+    }
+    let start = Instant::now();
+    let dimension = layout.dimension;
+    let components = regions.len();
+    let mut result = RegionSamplingResult {
+        samples: Array2::zeros((0, dimension)),
+        padding_samples: Array2::zeros((0, dimension)),
+        requested: count,
+        attempted_count: 0,
+        batches: 0,
+        direction_draws: 0,
+        termination: RegionSamplingTermination::Complete,
+        history: options.retain_history.then(Vec::new),
+        elapsed_seconds: 0.0,
+    };
+    let minimum = count
+        .checked_mul(components)
+        .ok_or_else(|| DesignOptError::InvalidInput("minimum sampling work overflowed".into()))?;
+    if options.maximum_proposals.is_some_and(|cap| minimum > cap) {
+        result.termination = RegionSamplingTermination::ProposalLimit;
+        result.elapsed_seconds = start.elapsed().as_secs_f64();
+        return Ok(result);
+    }
+    count.checked_mul(dimension).ok_or_else(|| {
+        DesignOptError::InvalidInput("sample matrix exceeds addressable memory".into())
+    })?;
+    let mut lower = Array1::zeros(dimension);
+    let mut upper = Array1::zeros(dimension);
+    for (region, indices) in regions.iter().zip(&layout.indices) {
+        let local = if joint.sample_design_space {
+            region.bounds()
+        } else {
+            region.sampling_box()
+        };
+        for (j, &column) in indices.iter().enumerate() {
+            lower[column] = local.lower()[j];
+            upper[column] = local.upper()[j];
+        }
+    }
+    let proposal = DesignBox::new(lower, upper)?;
+    // The first batch and the largest batch of the adaptive rule: the refill cap, at most the count.
+    let full_batch = options.batch_size.unwrap_or(count).min(count);
+    let mut samples = Vec::new();
+    let mut padding = Vec::new();
+    let mut accepted = 0;
+    let mut designs = 0usize;
+    while accepted < count {
+        if options
+            .maximum_batches
+            .is_some_and(|cap| result.batches >= cap)
+        {
+            result.termination = RegionSamplingTermination::BatchLimit;
+            break;
+        }
+        let missing = count - accepted;
+        let mut batch_count = if options.adaptive_batch_size && accepted > 0 {
+            designopt_core::need_sized_batch(missing, designs, accepted, full_batch)
+        } else {
+            missing.min(full_batch)
+        };
+        if let Some(cap) = options.maximum_proposals {
+            // One design costs one membership test in each of the k component regions.
+            batch_count = batch_count.min((cap - result.attempted_count) / components);
+        }
+        if batch_count == 0 {
+            result.termination = RegionSamplingTermination::ProposalLimit;
+            break;
+        }
+        let points = draw_proposals(&proposal, batch_count, rng, base_sampler.as_deref_mut())?;
+        let mut inside = Array1::from_elem(batch_count, true);
+        for (region, indices) in regions.iter().zip(&layout.indices) {
+            let labels = region
+                .inside_labels(points.select(Axis(1), indices).view())
+                .map_err(region_error)?;
+            inside.zip_mut_with(&labels, |joint_label, &label| *joint_label &= label);
+        }
+        designs += batch_count;
+        result.attempted_count = batch_count
+            .checked_mul(components)
+            .and_then(|tests| result.attempted_count.checked_add(tests))
+            .ok_or_else(|| {
+                DesignOptError::InvalidInput("sampler work counter overflowed".into())
+            })?;
+        result.batches += 1;
+        for (i, row) in points.rows().into_iter().enumerate() {
+            if accepted == count {
+                break;
+            }
+            if inside[i] {
+                samples.extend(row.iter().copied());
+                accepted += 1;
+            } else if padding.len() / dimension < options.maximum_padding {
+                padding.extend(row.iter().copied());
+            }
+        }
+        if let Some(history) = &mut result.history {
+            history.push(designopt_regions::RegionSamplingRecord {
+                accepted,
+                proposals: result.attempted_count,
+                batches: result.batches,
+            });
+        }
+    }
+    if result.termination == RegionSamplingTermination::Complete {
+        let rows = |values: Vec<f64>| {
+            Array2::from_shape_vec((values.len() / dimension, dimension), values)
+                .map_err(|error| DesignOptError::InvalidInput(error.to_string()))
+        };
+        result.samples = rows(samples)?;
+        result.padding_samples = rows(padding)?;
     }
     result.elapsed_seconds = start.elapsed().as_secs_f64();
     Ok(result)
@@ -4167,6 +4730,32 @@ pub(crate) fn product_measure(measures: &[MeasureEstimate]) -> RegionResult<f64>
 
 /// Check region dimensions, complete layout, and optional exact correspondence to the projected outer domain.
 fn validate_regions(
+    regions: &[Region],
+    layout: &ComponentLayout,
+    domain: Option<&DesignBox>,
+) -> Result<()> {
+    require_complete_layout(layout)?;
+    validate_region_widths(regions, layout, domain)
+}
+
+/// Refuse a layout built with `ComponentLayout::new_partial`.
+///
+/// Input: a layout. Output: `Ok` for a layout from `ComponentLayout::new`, otherwise
+/// `InvalidInput("component layout must cover every design variable")`. Component initialization, shape sampling,
+/// trimming, leanness, optimization, purity, and batches need every design column, so they call this check before
+/// any region or random work. Only `sample_individual_feasible_with` accepts a partial layout.
+pub(crate) fn require_complete_layout(layout: &ComponentLayout) -> Result<()> {
+    if !layout.require_complete() {
+        return Err(DesignOptError::InvalidInput(
+            "component layout must cover every design variable".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Validate region counts and widths against a layout, and optional projected outer bounds, without the
+/// complete-partition check of `validate_regions`. The independent sampler uses it, because it accepts partial layouts.
+fn validate_region_widths(
     regions: &[Region],
     layout: &ComponentLayout,
     domain: Option<&DesignBox>,

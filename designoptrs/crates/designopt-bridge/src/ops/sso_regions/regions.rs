@@ -384,7 +384,10 @@ fn box_region(args: &Args, _context: &mut CallContext) -> BridgeResult<Value> {
         BoundingBoxRegion::new(domain)
     };
     Ok(region_value(Region::BoundingBox(
-        result.map_err(region_error)?.with_options(options),
+        result
+            .map_err(region_error)?
+            .with_options(options)
+            .map_err(region_error)?,
     )))
 }
 /// Fit the tight box of rows marked inside. Native validation preserves aligned evidence.
@@ -400,7 +403,8 @@ fn fit_box(args: &Args, _context: &mut CallContext) -> BridgeResult<Value> {
             inside.view(),
         )
         .map_err(region_error)?
-        .with_options(options),
+        .with_options(options)
+        .map_err(region_error)?,
     )))
 }
 /// Fit full-dimensional native hull geometry with explicit geometry caps and lifecycle options.

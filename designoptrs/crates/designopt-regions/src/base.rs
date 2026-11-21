@@ -563,7 +563,7 @@ impl Region {
         Ok(match self {
             Self::BoundingBox(region) => Self::BoundingBox(
                 BoundingBoxRegion::from_box(region.bounds().clone(), initial.clone())?
-                    .with_options(region.options().clone()),
+                    .with_options(region.options().clone())?,
             ),
             Self::ConvexHull(region) => Self::ConvexHull(
                 ConvexHullRegion::from_box(region.bounds().clone(), initial.clone(), policy)?
@@ -855,6 +855,79 @@ pub(crate) fn evidence_box(
         }
     }
     Ok(DesignBox::new(lower, upper)?)
+}
+
+/// Return the strict and the relaxed evidence boxes of a region definition, both clipped to the domain.
+///
+/// Inputs: a definition with finite rows of the domain dimension, and the domain `bounds`.
+/// Output: `(strict, relaxed)`. Without an inside row, both boxes are the domain.
+/// Otherwise the strict box holds the coordinate extrema of the inside rows. Each face of the relaxed box
+/// reaches the nearest outside row whose other coordinates lie inside the strict box; without such a row,
+/// the face is the extremum of all rows in that coordinate (`designopt_core::bounding_boxes`).
+/// Both boxes are then clipped to the domain, so an inside row outside the domain still gives a box face
+/// on the domain face. Errors: rows that `bounding_boxes` rejects (nonfinite values).
+pub(crate) fn definition_boxes(
+    definition: &RegionDefinition,
+    bounds: &DesignBox,
+) -> RegionResult<(DesignBox, DesignBox)> {
+    if !definition.is_inside().iter().any(|inside| *inside) {
+        return Ok((bounds.clone(), bounds.clone()));
+    }
+    let (strict, relaxed) = designopt_core::bounding_boxes(
+        definition.samples().view(),
+        Some(definition.is_inside().view()),
+    )?;
+    Ok((
+        clipped_box(&strict, bounds)?,
+        clipped_box(&relaxed, bounds)?,
+    ))
+}
+
+/// Return `candidate` clipped to `bounds`, coordinate by coordinate.
+///
+/// Inputs: two boxes of one dimension. A coordinate of `candidate` that lies wholly outside `bounds`
+/// collapses onto the nearest face of `bounds`. Output: a box inside `bounds`.
+fn clipped_box(candidate: &DesignBox, bounds: &DesignBox) -> RegionResult<DesignBox> {
+    let dimension = bounds.dimension();
+    let lower = Array1::from_shape_fn(dimension, |j| {
+        candidate.lower()[j]
+            .max(bounds.lower()[j])
+            .min(bounds.upper()[j])
+    });
+    let upper = Array1::from_shape_fn(dimension, |j| {
+        candidate.upper()[j].min(bounds.upper()[j]).max(lower[j])
+    });
+    Ok(DesignBox::new(lower, upper)?)
+}
+
+/// Interpolate a proposal box between a strict box and a relaxed box (the `sampling_box_slack` rule).
+///
+/// Inputs: `strict` and `relaxed`, boxes inside `bounds` with `relaxed` containing `strict`, and `slack` in `[0, 1]`.
+/// Output: the box with endpoints `strict * (1 - slack) + relaxed * slack`, computed per coordinate for the lower
+/// and the upper endpoints, then clipped to `bounds`. The clip changes an endpoint only at rounding level, when
+/// the two products round to a sum just outside the domain. Slack zero gives `strict`, and slack one gives `relaxed`.
+pub(crate) fn interpolated_box(
+    strict: &DesignBox,
+    relaxed: &DesignBox,
+    slack: f64,
+    bounds: &DesignBox,
+) -> RegionResult<DesignBox> {
+    let lower = strict.lower() * (1.0 - slack) + relaxed.lower() * slack;
+    let upper = strict.upper() * (1.0 - slack) + relaxed.upper() * slack;
+    clipped_box(&DesignBox::new(lower, upper)?, bounds)
+}
+
+/// Validate a `sampling_box_slack` value of box or hull region options.
+///
+/// Input: the slack. Output: `Ok` for a finite value in `[0, 1]`; otherwise
+/// `InvalidInput("sampling_box_slack must lie in [0, 1]")`. NaN is rejected.
+pub(crate) fn validate_sampling_box_slack(slack: f64) -> RegionResult<()> {
+    if !(0.0..=1.0).contains(&slack) {
+        return Err(RegionError::InvalidInput(
+            "sampling_box_slack must lie in [0, 1]".into(),
+        ));
+    }
+    Ok(())
 }
 
 /// Enumerate the corners of every positive-width coordinate. A fixed coordinate keeps its one value.

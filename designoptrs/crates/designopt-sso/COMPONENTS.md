@@ -89,6 +89,10 @@ It does not call Python or other external numerical methods.
 `ComponentLayout::new(indices, dimension)` validates a complete disjoint coordinate partition.
 Indices are zero-based. Their order defines each component's local coordinate order.
 Each design variable must appear exactly once.
+`ComponentLayout::new_partial(indices, dimension)` accepts a disjoint partition that leaves columns uncovered.
+Its single use is `sample_individual_feasible_with` with `require_complete_component_partition = false`, which
+leaves the uncovered columns NaN. Every other component function refuses such a layout with
+`InvalidInput("component layout must cover every design variable")`; `sample_all_feasible` names its own reason.
 `initialize_component_regions` projects the domain and seed box into those local coordinates.
 The caller selects `BoundingBox`, `ConvexHull`, `Planar`, or `CornerRemoval` for each component.
 Hull seeds must span their full local dimension.
@@ -129,6 +133,26 @@ An initial measurement cap adds `WorkLimit`. Other unavailable initial geometry 
 Before any evaluated batch, the primary status is `NotRun`. All applicable facts remain in `termination_reasons`.
 Both paths return zero model, iteration, sampler, and leanness counts. They start no model batch.
 Invalid measurement configuration still returns an input error.
+
+### Product samplers
+
+Two samplers draw designs from the product of the component regions. Both report their limits in `termination`
+(`BatchLimit` or `ProposalLimit`) with the attempted work and no partial sample.
+
+- `sample_individual_feasible` fills each component separately by rejection sampling and combines the local rows
+  into designs. Component SSO uses it by default. `sample_individual_feasible_with` adds `IndividualSamplingOptions`:
+  `sample_design_space` (propose in the component domains instead of the sampling boxes),
+  `maximum_evaluations_per_component` (a cap on the membership rows of one component, in addition to the total cap),
+  and `require_complete_component_partition` (false accepts a partial layout). Its `base_sampler` argument replaces
+  the uniform proposals of each component; the sampler output must lie in the proposal box.
+- `sample_all_feasible` draws complete designs in the assembled proposal box and keeps a design only when every
+  component region accepts it. One proposed design costs one membership test per component. The accepted designs are
+  joint uniform draws in the product, so the sampler serves as an independent validation sampler. Its acceptance rate
+  is the product of the component rates, so it needs more proposals than the independent sampler.
+  It refuses a dynamic component region without the `rejection_sampling` capability, because it uses uniform proposals.
+  `RegionSamplingOptions::batch_size` caps each refill. `sample_all_feasible_with` adds `JointSamplingOptions`
+  (`sample_design_space`) and a `base_sampler`. A closure around it can replace the component SSO sampler through
+  `ComponentSsoCallbacks::sampler`.
 
 ## Defining workflow
 

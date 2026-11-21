@@ -25,9 +25,13 @@ use lifecycle::{
     detach_corners, evidence_envelope, evidence_rows, extreme_evidence, inside_center,
     moved_evidence, moved_witness, unit_direction,
 };
+// Fixed-coordinate slice hulls of planar regions. The submodule reads the private planar fields.
+#[path = "planar_slice.rs"]
+mod slice;
 use nalgebra::{DMatrix, DVector};
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 use serde::Serialize;
+pub use slice::{PlanarHullEvidence, PlanarHullOptions, PlanarHullStatus};
 
 /// An inclusive retained half-space through a finite anchor.
 /// A point is retained when `(point - anchor) · (inward_normal / normalization) >= 0`.

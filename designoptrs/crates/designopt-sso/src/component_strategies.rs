@@ -435,6 +435,7 @@ pub struct ComponentStrategyOutcome {
 /// a proposal are rejected this way. Proposal generation, evidence refresh, and the selected update keep their failures.
 /// Whole-trimmer output must preserve domains, prove whole-set containment, and preserve protected rows.
 /// Unknown external completion remains explicit and cannot certify convergence.
+/// A layout from `ComponentLayout::new_partial` is an input error.
 pub fn trim_components_with_strategies(
     input: ComponentTrimmingInput<'_>,
     options: &ComponentTrimmingOptions,
@@ -442,6 +443,7 @@ pub fn trim_components_with_strategies(
     ordering: Option<&mut dyn BoxOrdering>,
     strategies: &mut ComponentTrimmingStrategies<'_>,
 ) -> Result<ComponentStrategyOutcome> {
+    crate::components::require_complete_layout(input.layout)?;
     trim_components_measured(input, options, rng, ordering, strategies, true)
         .map(|(outcome, _)| outcome)
 }

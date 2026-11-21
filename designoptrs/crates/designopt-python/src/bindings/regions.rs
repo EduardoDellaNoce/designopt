@@ -576,7 +576,8 @@ impl PyCandidateRegion {
             inner: Region::BoundingBox(
                 BoundingBoxRegion::fit(domain.inner.clone(), samples.as_array(), inside.0.view())
                     .map_err(region_error)?
-                    .with_options(options),
+                    .with_options(options)
+                    .map_err(region_error)?,
             ),
         })
     }
@@ -596,7 +597,8 @@ impl PyCandidateRegion {
             BoundingBoxRegion::new(domain.inner.clone())
         }
         .map_err(region_error)?
-        .with_options(options);
+        .with_options(options)
+        .map_err(region_error)?;
         Ok(Self {
             inner: Region::BoundingBox(region),
         })

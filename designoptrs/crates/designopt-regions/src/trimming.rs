@@ -105,6 +105,12 @@ impl PlanarTrimmingOptions {
 #[serde(rename_all = "kebab-case")]
 pub enum CornerSearch {
     /// Enumerate every `2^dimension` direction. This is the default.
+    ///
+    /// The proposals come in one fixed order, the order of DesignOptPy. Proposal `k` (zero-based) sets
+    /// orientation entry `j` (zero-based) to bit `d - 1 - j` of `k`, with `d` the coordinate count. So the first
+    /// coordinate is the most significant bit and the last coordinate changes fastest: for `d = 3` the order is
+    /// `FFF, FFT, FTF, FTT, TFF, TFT, TTF, TTT` (F false, T true). The order does not change the set of proposals,
+    /// but component trimming keeps the first of exactly tied proposals, so the order decides such ties.
     All,
     /// Use one orthant pointing away from the preferred keep centroid.
     Away,
@@ -455,6 +461,11 @@ fn planar_cut(
 /// Return actual removal masks. Slack one and blocked limiting faces can leave the target retained.
 /// The complete orientation count is checked before any orientation arrays are allocated.
 /// Construct strict-corner masks from prepared anchors. Empty keep input returns no directions and performs no classifications.
+///
+/// Proposal order of `CornerSearch::All`: proposal `k` (zero-based) sets orientation entry `j` to bit `d - 1 - j`
+/// of `k`, so the last coordinate changes fastest. This is the order of DesignOptPy. The anchor and the mask of a
+/// proposal depend only on its orientation. The order therefore decides only which proposal wins an exact tie,
+/// because component trimming keeps the first of exactly tied proposals (the first-tie rule).
 pub fn corner_removal_candidates(
     samples: ArrayView2<'_, f64>,
     target: usize,
@@ -558,7 +569,10 @@ fn prepare_corner_cuts(
     for candidate in 0..count {
         let direction = Array1::from_shape_fn(dimension, |j| {
             if options.corners_to_test == CornerSearch::All {
-                (candidate >> j) & 1 != 0
+                // The first coordinate is the most significant bit, so the last coordinate changes fastest
+                // (the DesignOptPy order). `j < dimension`, and the count check above bounds `dimension`,
+                // so the shift cannot underflow or overflow.
+                (candidate >> (dimension - 1 - j)) & 1 != 0
             } else {
                 target_row[j] >= center[j]
             }

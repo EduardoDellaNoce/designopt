@@ -1,0 +1,500 @@
+{
+ "description": "Fixed-coordinate slice hulls of DesignOptPy PlanarRegion.convex_hull_evidence. Each region has the domain [0, 1]^d and, when 'defined', the explicit envelope [0, 1]^d; an undefined region has neither evidence nor envelope. Cuts are inclusive half-spaces (point - anchor) . (inward_normal / normalization) >= 0. 'fixed_variables' holds one value per coordinate, NaN for a free coordinate, or null for all free. 'vertices' are rows in the free coordinates, sorted lexicographically; 'facets' index into them. Facet triangulations may differ between hull implementations; every case here is simplicial, so the facet count is comparable. 'invalid' lists inputs that raise an input error. Compare status, completeness, vertex shape and facet count exactly, vertex coordinates within 1e-10 times the domain width, and measures within relative 1e-10.",
+ "cases": [
+  {
+   "name": "triangle",
+   "dimension": 2,
+   "cuts": [
+    {
+     "anchor": [
+      0.5,
+      0.5
+     ],
+     "inward_normal": [
+      -1.0,
+      -1.0
+     ],
+     "normalization": [
+      1.0,
+      1.0
+     ]
+    }
+   ],
+   "defined": true,
+   "tolerance": 1e-09,
+   "fixed_variables": null,
+   "maximum_candidates": 1000000,
+   "status": "complete",
+   "complete": true,
+   "vertices": [
+    [
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     1.0
+    ],
+    [
+     1.0,
+     0.0
+    ]
+   ],
+   "vertex_shape": [
+    3,
+    2
+   ],
+   "facet_count": 3,
+   "facets": [
+    [
+     2,
+     0
+    ],
+    [
+     1,
+     0
+    ],
+    [
+     1,
+     2
+    ]
+   ],
+   "measure": 0.5
+  },
+  {
+   "name": "triangle-slice-x",
+   "dimension": 2,
+   "cuts": [
+    {
+     "anchor": [
+      0.5,
+      0.5
+     ],
+     "inward_normal": [
+      -1.0,
+      -1.0
+     ],
+     "normalization": [
+      1.0,
+      1.0
+     ]
+    }
+   ],
+   "defined": true,
+   "tolerance": 1e-09,
+   "fixed_variables": [
+    0.25,
+    {
+     "state": "nonfinite",
+     "value": "nan"
+    }
+   ],
+   "maximum_candidates": 1000000,
+   "status": "complete",
+   "complete": true,
+   "vertices": [
+    [
+     0.0
+    ],
+    [
+     0.75
+    ]
+   ],
+   "vertex_shape": [
+    2,
+    1
+   ],
+   "facet_count": 2,
+   "facets": [
+    [
+     0
+    ],
+    [
+     1
+    ]
+   ],
+   "measure": 0.75
+  },
+  {
+   "name": "triangle-fixed-point-inside",
+   "dimension": 2,
+   "cuts": [
+    {
+     "anchor": [
+      0.5,
+      0.5
+     ],
+     "inward_normal": [
+      -1.0,
+      -1.0
+     ],
+     "normalization": [
+      1.0,
+      1.0
+     ]
+    }
+   ],
+   "defined": true,
+   "tolerance": 1e-09,
+   "fixed_variables": [
+    0.25,
+    0.25
+   ],
+   "maximum_candidates": 1000000,
+   "status": "complete",
+   "complete": true,
+   "vertices": [
+    []
+   ],
+   "vertex_shape": [
+    1,
+    0
+   ],
+   "facet_count": 0,
+   "facets": [],
+   "measure": 1.0
+  },
+  {
+   "name": "triangle-fixed-point-outside",
+   "dimension": 2,
+   "cuts": [
+    {
+     "anchor": [
+      0.5,
+      0.5
+     ],
+     "inward_normal": [
+      -1.0,
+      -1.0
+     ],
+     "normalization": [
+      1.0,
+      1.0
+     ]
+    }
+   ],
+   "defined": true,
+   "tolerance": 1e-09,
+   "fixed_variables": [
+    0.9,
+    0.9
+   ],
+   "maximum_candidates": 1000000,
+   "status": "complete",
+   "complete": true,
+   "vertices": [],
+   "vertex_shape": [
+    0,
+    0
+   ],
+   "facet_count": 0,
+   "facets": [],
+   "measure": 0.0
+  },
+  {
+   "name": "segment",
+   "dimension": 2,
+   "cuts": [
+    {
+     "anchor": [
+      0.5,
+      0.5
+     ],
+     "inward_normal": [
+      1.0,
+      1.0
+     ],
+     "normalization": [
+      1.0,
+      1.0
+     ]
+    },
+    {
+     "anchor": [
+      0.5,
+      0.5
+     ],
+     "inward_normal": [
+      -1.0,
+      -1.0
+     ],
+     "normalization": [
+      1.0,
+      1.0
+     ]
+    }
+   ],
+   "defined": true,
+   "tolerance": 1e-09,
+   "fixed_variables": null,
+   "maximum_candidates": 1000000,
+   "status": "complete",
+   "complete": true,
+   "vertices": [
+    [
+     0.0,
+     1.0
+    ],
+    [
+     1.0,
+     0.0
+    ]
+   ],
+   "vertex_shape": [
+    2,
+    2
+   ],
+   "facet_count": 0,
+   "facets": [],
+   "measure": 0.0
+  },
+  {
+   "name": "tetrahedron",
+   "dimension": 3,
+   "cuts": [
+    {
+     "anchor": [
+      0.3333333333333333,
+      0.3333333333333333,
+      0.3333333333333333
+     ],
+     "inward_normal": [
+      -1.0,
+      -1.0,
+      -1.0
+     ],
+     "normalization": [
+      1.0,
+      1.0,
+      1.0
+     ]
+    }
+   ],
+   "defined": true,
+   "tolerance": 1e-09,
+   "fixed_variables": null,
+   "maximum_candidates": 1000000,
+   "status": "complete",
+   "complete": true,
+   "vertices": [
+    [
+     0.0,
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0,
+     1.0
+    ],
+    [
+     0.0,
+     1.0,
+     0.0
+    ],
+    [
+     1.0,
+     0.0,
+     0.0
+    ]
+   ],
+   "vertex_shape": [
+    4,
+    3
+   ],
+   "facet_count": 4,
+   "facets": [
+    [
+     2,
+     3,
+     0
+    ],
+    [
+     1,
+     3,
+     0
+    ],
+    [
+     1,
+     2,
+     0
+    ],
+    [
+     1,
+     2,
+     3
+    ]
+   ],
+   "measure": 0.16666666666666669
+  },
+  {
+   "name": "tetrahedron-slice-z",
+   "dimension": 3,
+   "cuts": [
+    {
+     "anchor": [
+      0.3333333333333333,
+      0.3333333333333333,
+      0.3333333333333333
+     ],
+     "inward_normal": [
+      -1.0,
+      -1.0,
+      -1.0
+     ],
+     "normalization": [
+      1.0,
+      1.0,
+      1.0
+     ]
+    }
+   ],
+   "defined": true,
+   "tolerance": 1e-09,
+   "fixed_variables": [
+    {
+     "state": "nonfinite",
+     "value": "nan"
+    },
+    {
+     "state": "nonfinite",
+     "value": "nan"
+    },
+    0.5
+   ],
+   "maximum_candidates": 1000000,
+   "status": "complete",
+   "complete": true,
+   "vertices": [
+    [
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.49999999999999994
+    ],
+    [
+     0.49999999999999994,
+     0.0
+    ]
+   ],
+   "vertex_shape": [
+    3,
+    2
+   ],
+   "facet_count": 3,
+   "facets": [
+    [
+     2,
+     0
+    ],
+    [
+     1,
+     0
+    ],
+    [
+     1,
+     2
+    ]
+   ],
+   "measure": 0.12499999999999996
+  },
+  {
+   "name": "undefined-region",
+   "dimension": 2,
+   "cuts": [
+    {
+     "anchor": [
+      0.5,
+      0.5
+     ],
+     "inward_normal": [
+      -1.0,
+      -1.0
+     ],
+     "normalization": [
+      1.0,
+      1.0
+     ]
+    }
+   ],
+   "defined": false,
+   "tolerance": 1e-09,
+   "fixed_variables": null,
+   "maximum_candidates": 1000000,
+   "status": "undefined",
+   "complete": false,
+   "vertices": {
+    "state": "unavailable"
+   },
+   "vertex_shape": null,
+   "facet_count": null,
+   "measure": {
+    "state": "unavailable"
+   }
+  },
+  {
+   "name": "triangle-work-limit",
+   "dimension": 2,
+   "cuts": [
+    {
+     "anchor": [
+      0.5,
+      0.5
+     ],
+     "inward_normal": [
+      -1.0,
+      -1.0
+     ],
+     "normalization": [
+      1.0,
+      1.0
+     ]
+    }
+   ],
+   "defined": true,
+   "tolerance": 1e-09,
+   "fixed_variables": null,
+   "maximum_candidates": 1,
+   "status": "work-limit",
+   "complete": false,
+   "vertices": {
+    "state": "unavailable"
+   },
+   "vertex_shape": null,
+   "facet_count": null,
+   "measure": {
+    "state": "unavailable"
+   }
+  }
+ ],
+ "invalid": [
+  {
+   "name": "negative-tolerance",
+   "tolerance": -1.0,
+   "fixed_variables": null,
+   "message": "tolerance must be finite and nonnegative"
+  },
+  {
+   "name": "wrong-fixed-length",
+   "tolerance": 1e-09,
+   "fixed_variables": [
+    0.5
+   ],
+   "message": "fixed_variables must contain one value per design variable"
+  },
+  {
+   "name": "fixed-outside-domain",
+   "tolerance": 1e-09,
+   "fixed_variables": [
+    1.5,
+    {
+     "state": "nonfinite",
+     "value": "nan"
+    }
+   ],
+   "message": "fixed variables must lie inside candidate-region bounds"
+  }
+ ]
+}

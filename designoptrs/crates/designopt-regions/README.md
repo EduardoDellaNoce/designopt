@@ -11,6 +11,7 @@ It does not call Python, Qhull, or C/C++ geometry libraries.
 - `bounds()` returns the positive-width outer design domain.
 - `membership_box()` returns optional certified containing bounds for accepted points.
 - `sampling_box()` returns a uniform-proposal envelope. It need not contain all accepted points of custom regions.
+  Box and hull regions can widen it with `sampling_box_slack`.
 - `classify(samples)` returns aligned `is_inside` and `score` arrays.
 - `inside_labels(samples)` returns the `is_inside` labels of `classify` without scores.
   Native box, hull, planar, and corner regions compare coordinates for the box test and stop the cut or facet tests of a
@@ -82,6 +83,18 @@ Explicit seeded boxes retain their envelope before evidence exists.
 The first inferred cut envelope uses retained in-domain rows; later refreshes preserve initialized envelopes.
 `generated` replaces cuts/evidence. `updated` adds cuts and prepares extrema/surviving anchors before one classification.
 `membership_box` certifies support, `sampling_box` controls proposals, and `plot_envelope` controls display extent.
+
+`BoxRegionOptions::sampling_box_slack` and `HullRegionOptions::sampling_box_slack` (a fraction in `[0, 1]`, default 0)
+widen the proposal box of a fitted box or hull toward the relaxed evidence box. Each endpoint becomes
+`strict * (1 - s) + relaxed * s`. The strict box is the fitted box (box) or the box of the inside rows (hull).
+Each face of the relaxed box reaches the nearest outside row whose other coordinates lie inside the strict box,
+or the data extremum without such a row, and the box is clipped to the domain.
+Without definition evidence, the relaxed box is the domain. Zero gives the former proposal box bit for bit.
+The slack changes proposals only. Membership, `membership_box`, `plot_envelope`, exact measures, trimming, and geometry
+comparisons stay those of the fitted geometry. Samplers and purity estimates read the wider box, so they see more
+outside proposals and a lower acceptance rate. `estimate_measure` reports its fraction relative to the wider box,
+and a Monte Carlo estimate (`prefer_exact = false`) draws in it; the measure value keeps its meaning.
+`BoundingBoxRegion::with_options` validates the slack and therefore returns a `RegionResult`.
 
 Pending hull boxes avoid corner enumeration and permit fixed-coordinate seeds.
 A real refit preserves positive-width seed corners after a 100,000-corner preflight.
@@ -382,6 +395,18 @@ Other poorly conditioned combinations return unavailable geometry.
 `convex_hull(policy)` builds a real hull from those vertices.
 Empty or lower-dimensional intersections cannot produce a full-dimensional hull.
 
+`convex_hull_evidence(&PlanarHullOptions)` reconstructs the region, or one slice of it, with the rules of
+DesignOptPy `PlanarRegion.convex_hull_evidence`. `fixed_variables` holds one value per coordinate (NaN for a free
+coordinate, default all free), `tolerance` (default `1e-9`) is the plane tolerance in unit-envelope coordinates,
+and `maximum_candidates` (default one million, `None` for no cap) caps the plane choices before any solve.
+`PlanarHullEvidence` holds the vertices in the free physical coordinates, the facets as rows of vertex indices,
+the measure in the free coordinates, `complete`, and `status`. An empty slice is complete with measure 0.
+A lower-dimensional slice returns its vertices, no facet, and measure 0. A feasible slice with every coordinate
+fixed is one point with measure 1, the counting measure of a point. A region without evidence or envelope reports
+`PlanarHullStatus::Undefined`; a cap reports `WorkLimit` and unavailable arithmetic `ArithmeticUnavailable`, both
+without arrays. The native incremental hull gives the facets and the volume, so facet triangulations can differ
+from the Qhull facets of DesignOptPy; the vertex set and the measure agree.
+
 General planar `exact_measure` returns `None`; `estimate_measure` supplies a Monte Carlo estimate.
 Call `convex_hull` explicitly when exact vertex-based volume is needed and the geometry is available.
 This avoids treating an empty estimate as an empty-set proof.
@@ -423,6 +448,9 @@ Measured (release build, 3 coordinates, 240 keep rows, a loaded 12-thread comput
 10300 rows, 59 to 109 ms with one worker and 17 to 33 ms with four; 1300 rows, 9 to 17 ms and 3 to 6 ms.
 
 `corner_removal_candidates` examines every `2^dimension` orientation by default.
+The proposals come in the DesignOptPy order: proposal `k` sets coordinate `j` to bit `d - 1 - j` of `k`,
+so the last coordinate changes fastest (`FFF, FFT, FTF, ...` for three coordinates).
+The order does not change the set of proposals. It decides exact ties, because component trimming keeps the first tied proposal.
 `CornerSearch::Away` explicitly selects one direction away from the keep centroid.
 It costs less work and can miss an orientation with lower preferred-row loss.
 Each sample's largest signed normalized difference identifies its limiting face.
