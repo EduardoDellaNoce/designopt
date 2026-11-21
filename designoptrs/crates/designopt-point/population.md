@@ -554,6 +554,10 @@ Under `ScalarMerit` no gate applies, and `infeasible_spread` is not read.
 
 `FixedDomain` means every coordinate has one admissible represented value and that value was evaluated.
 It does not imply that the physical constraints are satisfied.
+Differential evolution, particle swarm, and the genetic algorithm report `NoFiniteCandidate` instead when that only design has no finite ranked value, as DesignOptPy does.
+Under `ScalarMerit` the ranked value is the merit, so a merit term can cause this at a physically feasible design: for example, a barrier gives a design on the constraint boundary the merit `+inf`.
+Under `FeasibleFirst` it is the original objective, which an `InvalidObjectivePolicy` other than `Error` can leave without a finite value.
+A skipped objective keeps `FixedDomain`, because the skip happens only at a physically infeasible design.
 `ObjectiveThreshold` requires a physically feasible finite direct-sampling incumbent.
 Budget, callback, and sample-exhaustion stops remain unsuccessful even with a usable feasible observation.
 None of these criteria proves continuous stationarity or general global optimality.

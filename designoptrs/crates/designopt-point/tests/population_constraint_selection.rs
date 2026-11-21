@@ -9,9 +9,9 @@ use std::rc::Rc;
 use designopt_core::{DesignBox, DesignOptError, Result};
 use designopt_point::OptimizationStatus;
 use designopt_point::constrained::{
-    ConstraintResiduals, ConstraintTolerances, NonlinearConstraints,
+    ConstraintResiduals, ConstraintTolerances, NonlinearConstraints, PenaltyFunction,
 };
-use designopt_point::merit::Scalarizer;
+use designopt_point::merit::{Scalarizer, logarithmic_barrier};
 use designopt_point::population::*;
 use ndarray::{Array1, Array2, ArrayView1, Axis, array};
 use rand::SeedableRng;
@@ -749,5 +749,75 @@ fn custom_convergence_waits_for_a_feasible_population() {
         assert_eq!(result.n_iterations, 1);
         assert_eq!(result.public_status(), OptimizationStatus::Infeasible);
         assert!(!result.success);
+    }
+}
+
+#[test]
+/// Under scalar-merit, a fixed domain whose only design has an infinite merit has no finite
+/// candidate. The bounds `[0, 0]` leave one design, with objective 1 and inequality residual 0.
+/// The design is physically feasible, but the logarithmic barrier rejects the boundary, so its
+/// merit is `+inf`. Differential evolution, particle swarm, and the genetic algorithm then stop
+/// with `NoFiniteCandidate` and no success, as DesignOptPy does. With the residual -0.5 the merit
+/// `1 + ln 2` is finite, and the same runs stop with a successful `FixedDomain`.
+///
+/// Regression: the fixed-domain stop qualifies the run with the finite original objective only, so
+/// a run whose only design has an infinite merit reports `Converged` with `success == true`.
+fn scalar_merit_fixed_domain_without_a_finite_merit_finds_no_candidate() {
+    let bounds = DesignBox::new(array![0.0], array![0.0]).unwrap();
+    let mut feasibility = selection_options(ConstraintSelection::ScalarMerit);
+    feasibility.evaluation.penalty_constant = 1.0;
+    feasibility.evaluation.inequality_barrier = Some(PenaltyFunction::new(logarithmic_barrier));
+    for method in 0..3 {
+        for residual in [0.0, -0.5] {
+            let mut objective = |_x: ArrayView1<'_, f64>| -> Result<f64> { Ok(1.0) };
+            let mut residuals =
+                |_x: ArrayView1<'_, f64>| ConstraintResiduals::new(array![residual], array![]);
+            let mut constraints = NonlinearConstraints::new(
+                &mut residuals,
+                ConstraintTolerances::uniform(1, 0, 0.0).unwrap(),
+            )
+            .unwrap();
+            let mut problem = PopulationProblem::new(&mut objective, &bounds);
+            problem.constraints = Some(&mut constraints);
+            let population = PopulationOptions {
+                population_size: 4,
+                ..PopulationOptions::default()
+            };
+            let result = run_method(
+                method,
+                &mut problem,
+                None,
+                array![0.0].view(),
+                None,
+                population,
+                &feasibility,
+                &mut ChaCha8Rng::seed_from_u64(1),
+            )
+            .unwrap();
+            assert!(result.feasible, "method {method}, residual {residual}");
+            assert_eq!(result.objective_value, Some(1.0));
+            assert_eq!(result.n_iterations, 0);
+            if residual == 0.0 {
+                assert_eq!(
+                    result.solver_status,
+                    FeasiblePopulationStop::NoFiniteCandidate,
+                    "method {method}"
+                );
+                assert_eq!(
+                    result.public_status(),
+                    OptimizationStatus::NoFiniteCandidate
+                );
+                assert!(!result.success);
+                assert_eq!(result.best_merit.and_then(|x| x.merit), Some(f64::INFINITY));
+            } else {
+                assert_eq!(
+                    result.solver_status,
+                    FeasiblePopulationStop::FixedDomain,
+                    "method {method}"
+                );
+                assert_eq!(result.public_status(), OptimizationStatus::Converged);
+                assert!(result.success);
+            }
+        }
     }
 }

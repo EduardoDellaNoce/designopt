@@ -2585,6 +2585,8 @@ pub enum FeasiblePopulationStop {
     /// front nor Pareto stationarity.
     ArchiveStall,
     /// Every coordinate has only one admissible represented value, and that value was evaluated.
+    /// In differential evolution, particle swarm, and the genetic algorithm, the design also has a
+    /// finite ranked value or a skipped objective; otherwise they stop with `NoFiniteCandidate`.
     FixedDomain,
     /// A physically feasible finite sample reached the direct-sampling threshold.
     ObjectiveThreshold,
@@ -2600,7 +2602,10 @@ pub enum FeasiblePopulationStop {
     Stopped,
     /// Internal proposal arithmetic lost finite representable coordinates.
     NumericalError,
-    /// Genetic selection has no finite current objective; an earlier incumbent remains available.
+    /// No current member has a finite ranked value (the original objective, or the merit under
+    /// `ScalarMerit`). The genetic algorithm stops so before parent selection, and an earlier
+    /// incumbent remains available. Differential evolution, particle swarm, and the genetic
+    /// algorithm also stop so at a fixed domain whose only design has no finite ranked value.
     NoFiniteCandidate,
     /// CMA-ES had fewer finite offspring than its positive-weight parent count.
     InsufficientValidOffspring,
@@ -2920,7 +2925,7 @@ pub fn differential_evolution_with_callbacks(
     let initial_state = state.clone();
     if state.len() == n {
         if domain.is_fixed(problem.bounds) {
-            status = FeasiblePopulationStop::FixedDomain;
+            status = fixed_domain_stop(&state, feasibility.constraint_selection);
         } else {
             for iteration in 1..=options.population.max_iterations {
                 // Only a custom convergence callback reads the previous population.
@@ -4525,7 +4530,33 @@ fn physical_scalar_population(
     }
 }
 
+/// Return the stop of a fixed domain, where no generation can change the only design.
+///
+/// Inputs: the evaluated initial population and the selection mode. Output: `NoFiniteCandidate`
+/// when no member has a finite ranked value (`ranked_value`: the original objective under
+/// `FeasibleFirst`, the merit under `ScalarMerit`) and no member skipped its objective, else
+/// `FixedDomain`. A merit term can give a physically feasible design the merit `+inf`, for
+/// example a barrier at the constraint boundary. The ranking then has no finite candidate, so the
+/// stop must not qualify the run, as in DesignOptPy. A skipped objective keeps `FixedDomain`;
+/// the skip happens only at a physically infeasible design, so the run reports `Infeasible`.
+fn fixed_domain_stop(
+    state: &[FeasiblePopulationCandidate],
+    selection: ConstraintSelection,
+) -> FeasiblePopulationStop {
+    let finite = state.iter().any(|row| {
+        row.objective_skipped || ranked_value(row, selection).is_some_and(f64::is_finite)
+    });
+    if finite {
+        FeasiblePopulationStop::FixedDomain
+    } else {
+        FeasiblePopulationStop::NoFiniteCandidate
+    }
+}
+
 /// Fill and project initialization rows, then admit the complete paired batch before callbacks.
+///
+/// Output: the evaluated initial population and an optional stop: the budget stop of a denied
+/// batch (with an empty population), or the stop of a fixed domain (`fixed_domain_stop`).
 fn initialize_physical(
     problem: &mut PopulationProblem<'_, '_>,
     initial: Option<ArrayView2<'_, f64>>,
@@ -4578,9 +4609,10 @@ fn initialize_physical(
     }
     // The initial rows are independent, so they form one callback batch per channel.
     state.extend(run.evaluate_rows(problem, domain, projected.view())?);
+    let selection = run.feasibility.constraint_selection;
     let stop = domain
         .is_fixed(problem.bounds)
-        .then_some(FeasiblePopulationStop::FixedDomain);
+        .then(|| fixed_domain_stop(&state, selection));
     Ok((state, stop))
 }
 
@@ -4929,12 +4961,8 @@ pub fn genetic_algorithm_with_callbacks(
     let (mut state, stop) =
         initialize_physical(problem, initial, rng, &domain, &mut run, callbacks)?;
     let initial_state = state.clone();
+    // A fixed domain without a finite ranked value already stops with `NoFiniteCandidate`.
     if let Some(status) = stop {
-        let status = if !state.is_empty() && !has_finite_member(&state) {
-            FeasiblePopulationStop::NoFiniteCandidate
-        } else {
-            status
-        };
         return Ok(run.finish(problem, initial_state, state, status));
     }
     let mut ages = vec![1usize; n];
