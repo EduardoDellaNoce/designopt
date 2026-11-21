@@ -181,6 +181,9 @@ the run ledger (`counts`) and against `max_evaluations`. A denied batch ends the
   `feasible: None`, and keeps the loop termination in `solver_status`.
 
 `feasible` is the box membership and the feasibility of the selected observation row; no fresh constraint query runs.
+`constraint_violation` is the largest raw excess of the same row (tolerance zero): its largest positive inequality or
+absolute equality residual. It is `0.0` without constraints and `None` exactly when `feasible` is `None`. With one
+shared tolerance `t`, a feasible design has `constraint_violation <= t`.
 `success` and `converged()` require `ObjectiveThreshold` with `feasible == Some(true)`. `useful_completion` also
 accepts a finite feasible incumbent at `MaxIterations`, `NoFeasibleStep`, or `FinalObjectiveThresholdFailed`.
 A fresh infeasible final observation withdraws a threshold success with `FinalFeasibilityFailed`; a fresh objective

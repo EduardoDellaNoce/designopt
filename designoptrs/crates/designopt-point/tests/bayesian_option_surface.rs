@@ -566,3 +566,60 @@ fn default_acquisition_search_completes_when_the_bounds_fix_every_variable() {
     assert_eq!(outputs.len(), 1);
     assert_eq!(outputs[0].design, array![1.0]);
 }
+
+#[test]
+/// `constraint_violation` is the raw excess of the selected observation, without tolerances.
+///
+/// Two initial rows, no acquisition iteration, and no kept model. With the shared tolerance
+/// `0.25`, the row `x = 0.5` is feasible (inequality `x - 0.3 = 0.2`, equality `x - 0.5 = 0`) and
+/// the row `x = 0.1` is not (equality `-0.4`). The selected row `0.5` has the violation `0.2`
+/// (tolerance `1e-12`), not zero. A problem without constraints reports `Some(0.0)`, and a denied
+/// initial batch reports `None` together with `feasible`.
+///
+/// Regression: the violation applies the tolerance, reads another row than the verdict, or
+/// reports a value without a verdict.
+fn constraint_violation_reports_the_raw_excess_of_the_selected_observation() {
+    let bounds = DesignBox::new(array![0.0], array![1.0]).unwrap();
+    let initial = array![[0.1], [0.5]];
+    let options = BayesianOptions {
+        initial_evaluations: 2,
+        max_iterations: 0,
+        retain_surrogates: false,
+        constraint_tolerance: Some(0.25),
+        ..BayesianOptions::default()
+    };
+    let mut rng = ChaCha8Rng::seed_from_u64(7);
+
+    let mut objective = |x: ArrayView1<'_, f64>| -> Result<f64> { Ok(-x[0]) };
+    let mut residuals = |x: ArrayView1<'_, f64>| {
+        ConstraintResiduals::new(array![x[0] - 0.3], array![x[0] - 0.5])
+    };
+    let mut constraints =
+        NonlinearConstraints::with_optional_tolerances(&mut residuals, None, None).unwrap();
+    let mut problem = PopulationProblem::new(&mut objective, &bounds);
+    problem.constraints = Some(&mut constraints);
+    let result =
+        bayesian_optimization(&mut problem, Some(initial.view()), &mut rng, &options).unwrap();
+    assert_eq!(result.point, array![0.5]);
+    assert_eq!(result.feasible, Some(true));
+    let violation = result.constraint_violation.unwrap();
+    assert!((violation - 0.2).abs() <= 1e-12, "violation {violation}");
+
+    let mut objective = |x: ArrayView1<'_, f64>| -> Result<f64> { Ok(-x[0]) };
+    let mut problem = PopulationProblem::new(&mut objective, &bounds);
+    let result =
+        bayesian_optimization(&mut problem, Some(initial.view()), &mut rng, &options).unwrap();
+    assert_eq!(result.feasible, Some(true));
+    assert_eq!(result.constraint_violation, Some(0.0));
+
+    let denied = BayesianOptions {
+        max_evaluations: Some(0),
+        ..options
+    };
+    let mut objective = |x: ArrayView1<'_, f64>| -> Result<f64> { Ok(-x[0]) };
+    let mut problem = PopulationProblem::new(&mut objective, &bounds);
+    let result =
+        bayesian_optimization(&mut problem, Some(initial.view()), &mut rng, &denied).unwrap();
+    assert_eq!(result.feasible, None);
+    assert_eq!(result.constraint_violation, None);
+}

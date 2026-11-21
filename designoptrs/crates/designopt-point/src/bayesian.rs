@@ -451,6 +451,13 @@ pub struct BayesianOptimizationResult {
     /// Box membership and feasibility of the selected observation under the run tolerances, or
     /// `None` when no observation exists or the budget denied the requested fresh observation.
     pub feasible: Option<bool>,
+    /// Largest raw excess (tolerance zero) of the selected observation: its largest positive
+    /// inequality or absolute equality residual (`ConstraintResiduals::violation`). It is in
+    /// residual units, `Some(0.0)` for a problem without constraints, and `None` when `feasible`
+    /// is `None`. It reads the same row as `feasible`, so with one shared tolerance `t` a
+    /// feasible design has `constraint_violation <= t`. The returned design lies in the box, so no
+    /// bound excess adds to it.
+    pub constraint_violation: Option<f64>,
     /// Human-readable termination evidence.
     pub message: String,
     /// Completed acquisition iterations, independent of history retention.
@@ -518,6 +525,7 @@ impl fmt::Debug for BayesianOptimizationResult {
             .field("success", &self.success)
             .field("useful_completion", &self.useful_completion)
             .field("feasible", &self.feasible)
+            .field("constraint_violation", &self.constraint_violation)
             .field("message", &self.message)
             .field("n_iterations", &self.n_iterations)
             .field("counts", &self.counts)
@@ -590,8 +598,8 @@ pub fn bayesian_optimization(
 ///    `FinalFeasibilityFailed`; a fresh objective above the threshold with
 ///    `FinalObjectiveThresholdFailed`.
 /// 4. Qualify the result: `feasible` is the box membership and the feasibility of the selected
-///    row; `success` and `useful_completion` require `feasible == Some(true)`. No fresh constraint
-///    query runs.
+///    row, and `constraint_violation` is the raw excess of that row; `success` and
+///    `useful_completion` require `feasible == Some(true)`. No fresh constraint query runs.
 ///
 /// # Budget and result signals
 ///
@@ -1050,6 +1058,8 @@ pub fn bayesian_optimization_with_callbacks(
                 .contains(point.view().insert_axis(Axis(0)))
                 .is_ok_and(|inside| inside[0])
     });
+    // The raw excess comes from the same selected row as the verdict, and is unavailable with it.
+    let constraint_violation = feasible.map(|_| constraints[best_index].violation());
     Ok(BayesianOptimizationResult {
         point,
         objective_value: Some(best_value),
@@ -1060,6 +1070,7 @@ pub fn bayesian_optimization_with_callbacks(
         success: status == OptimizationStatus::ObjectiveThreshold && feasible == Some(true),
         useful_completion: loop_useful && feasible == Some(true),
         feasible,
+        constraint_violation,
         message: status_message(status, &budget_message),
         n_iterations: completed,
         counts: run.ledger.counts(),
@@ -1556,6 +1567,7 @@ fn denied_initial_result(
         success: false,
         useful_completion: false,
         feasible: None,
+        constraint_violation: None,
         message,
         n_iterations: 0,
         counts: run.ledger.counts(),
