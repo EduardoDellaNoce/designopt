@@ -438,6 +438,12 @@ fn iteration_value(result: &ComponentIterationRecord) -> BridgeResult<Value> {
             .transpose()?
             .unwrap_or(Value::None),
     )?;
+    // Serde skips the shared metadata, so the bridge adds the key.
+    set(
+        &mut value,
+        "evaluation_metadata",
+        crate::ops::metadata::to_host(result.evaluation_metadata.as_ref())?,
+    )?;
     Ok(value)
 }
 /// Copy complete native component results without changing optional measures or result signals.
@@ -490,6 +496,11 @@ pub(super) fn result_value(result: &ComponentOptimizationResult) -> BridgeResult
                 .map(iteration_value)
                 .collect::<BridgeResult<_>>()?,
         ),
+    )?;
+    set(
+        &mut value,
+        "evaluator_snapshot",
+        crate::ops::metadata::to_host(result.evaluator_snapshot.as_ref())?,
     )?;
     Ok(value)
 }
@@ -743,7 +754,11 @@ fn run_optimization(
     let layout = layout(args.required("layout")?)?;
     let domain = design_box(args.required("domain")?)?;
     let options = sso_options(args.optional("options"))?;
-    let mut evaluator = Evaluator::new(args.required("evaluator")?, context)?;
+    let mut evaluator = Evaluator::new(args.required("evaluator")?, context)?.with_snapshot(
+        args.optional("evaluator_snapshot"),
+        args.required("evaluator")?,
+        context,
+    )?;
     let seed = default(args, "seed", 0u64)?;
     let mut rng = ChaCha8Rng::seed_from_u64(seed);
     let latch = context.failure_latch.clone();
@@ -1059,7 +1074,7 @@ pub(super) fn register(registry: &mut Registry) {
             Operation {
                 name: "optimize_components",
                 family: "sso_regions",
-                doc: "Run native component growth, sampling, evaluation, and trimming. Lazy ranking probes use synchronous callback scope requests. Finite sampled purity never certifies unsampled feasibility.",
+                doc: "Run native component growth, sampling, evaluation, and trimming. Lazy ranking probes use synchronous callback scope requests. Finite sampled purity never certifies unsampled feasibility. evaluator_snapshot (default None) is called once as evaluator_snapshot(evaluator) before the first batch; its plain value or None is the result key evaluator_snapshot. Each iteration record has evaluation_metadata (DesignEvaluation metadata of its batch) when options.save_evaluation_metadata or retain_evaluations is true, else None.",
                 params: &[
                     p("evaluator", Any),
                     p("initial_regions", List),
@@ -1075,6 +1090,7 @@ pub(super) fn register(registry: &mut Registry) {
                     k("ordering", Optional(&Callback), "None"),
                     k("leanness_ordering", Optional(&Callback), "None"),
                     k("geometry_change", Optional(&Callback), "None"),
+                    k("evaluator_snapshot", Optional(&Callback), "None"),
                 ],
                 run: optimize,
             },
@@ -1098,6 +1114,7 @@ pub(super) fn register(registry: &mut Registry) {
                     k("ordering", Optional(&Callback), "None"),
                     k("leanness_ordering", Optional(&Callback), "None"),
                     k("geometry_change", Optional(&Callback), "None"),
+                    k("evaluator_snapshot", Optional(&Callback), "None"),
                 ],
                 run: optimize_from_box,
             },

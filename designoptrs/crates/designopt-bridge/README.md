@@ -47,6 +47,10 @@ These copies prevent callback mutations from changing retained algorithm state. 
 Real values preserve NaN and signed infinity. Missing values remain `Value::None`.
 Boolean scalars do not count as real numbers. Integer controls require integer values.
 `PlainValue` excludes objects and callbacks and can cross threads as owned data.
+Evaluator metadata uses it. A host attaches a plain tree to a `DesignEvaluation` (`metadata` keyword) or returns one
+from `evaluator_snapshot` and `start_batch_row_metadata`. Native run records must be able to move between threads,
+so the bridge stores the tree as `PlainValue` and returns the same tree in `evaluation_metadata`,
+`evaluator_snapshot`, and the `metadata` getter. An object or a callback in the tree is a type error.
 
 A completed bridge call does not imply optimization success.
 Read the native `status`, `solver_status`, `success`, `feasible`, and `message` fields.

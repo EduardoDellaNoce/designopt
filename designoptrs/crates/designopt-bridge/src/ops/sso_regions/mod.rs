@@ -18,6 +18,8 @@ mod sso;
 
 use crate::Registry;
 
+pub(crate) use evaluators::compensation_diagnostics_value;
+
 /// Register implemented native operations and classes. No unsupported handler enters this inventory.
 pub(crate) fn register(registry: &mut Registry) {
     regions::register(registry);

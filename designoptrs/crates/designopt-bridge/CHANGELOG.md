@@ -20,6 +20,17 @@ These entries complete the exposure of the first parity wave. Results of existin
   box. Native code rejects another shape or nonfinite rows (`sampler must return finite samples with the requested
   shape`) and rows outside the box (`sampler samples must lie within the proposal box`). Rejection keeps the sampler
   distribution restricted to the regions, so only a uniform sampler gives uniform samples.
+- Evaluator metadata: the `DesignEvaluation` constructor takes `metadata` (default None), a plain value tree without
+  objects or callbacks, and the class has the getter `metadata`. The bridge stores the tree as plain data and returns
+  it unchanged: in `evaluation_metadata` of the box and component iteration records (with
+  `save_evaluation_metadata` or evaluation retention), and of the compensation base records, and in the `metadata`
+  getter of retained evaluations. Multi-fidelity evaluations report `{is_uncertain,
+  low_fidelity_evaluation_metadata, high_fidelity_evaluation_metadata}`; compensation evaluations report their
+  diagnostics record. `optimize_box`, `optimize_components`, and `optimize_components_from_box` take
+  `evaluator_snapshot` (host callback, default None), called once as `evaluator_snapshot(evaluator)` before the first
+  batch; the result key `evaluator_snapshot` holds its plain value, or None. `NativeEvaluator.compensation` takes
+  `start_batch_row_metadata` (host callback, default None): with `batch_start_evaluation`, it maps `[call metadata,
+  row]` to the metadata of one start. Without metadata nothing changes.
 
 ### Native options, records, and operations of the first parity wave
 

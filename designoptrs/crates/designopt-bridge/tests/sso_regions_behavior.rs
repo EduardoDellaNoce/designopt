@@ -1163,3 +1163,273 @@ fn component_feasible_samplers_draw_proposals_from_a_host_sampler() {
         );
     }
 }
+
+/// Host evaluator that attaches a plain metadata record `{call, rows}` to every batch.
+struct MetadataLeaf {
+    calls: Rc<Cell<usize>>,
+}
+impl HostCallback for MetadataLeaf {
+    /// Build the evaluation through the registry constructor with its `metadata` keyword.
+    fn call(&self, args: Value, _scope: &mut CallScope<'_>) -> Result<Value, HostFailure> {
+        self.calls.set(self.calls.get() + 1);
+        let rows = args
+            .as_list()
+            .map_err(|error| HostFailure::new(error.message))?[0]
+            .as_real_array()
+            .map_err(|error| HostFailure::new(error.message))?
+            .0[0];
+        let metadata = Value::Record(vec![
+            ("call".into(), Value::UInt(self.calls.get() as u64)),
+            ("rows".into(), Value::UInt(rows as u64)),
+        ]);
+        Registry::shared()
+            .new_object(
+                "DesignEvaluation",
+                &arguments(
+                    vec![Value::RealArray {
+                        shape: vec![rows, 1],
+                        data: vec![-1.0; rows],
+                    }],
+                    vec![("metadata", metadata)],
+                ),
+            )
+            .map(|output| Value::Object(output.object))
+            .map_err(|error| HostFailure::new(error.message))
+    }
+}
+
+/// Host snapshot that checks that it receives the evaluator argument and returns a plain record.
+struct Snapshot {
+    calls: Rc<Cell<usize>>,
+}
+impl HostCallback for Snapshot {
+    /// Return `{label, evaluator_is_callback}` for the one evaluator argument.
+    fn call(&self, args: Value, _scope: &mut CallScope<'_>) -> Result<Value, HostFailure> {
+        self.calls.set(self.calls.get() + 1);
+        let values = args
+            .as_list()
+            .map_err(|error| HostFailure::new(error.message))?;
+        Ok(Value::Record(vec![
+            ("label".into(), Value::Text("leaf".into())),
+            (
+                "evaluator_is_callback".into(),
+                Value::Bool(values.len() == 1 && matches!(values[0], Value::Callback(_))),
+            ),
+            ("scale".into(), Value::Real(f64::NEG_INFINITY)),
+        ]))
+    }
+}
+
+/// Plain host metadata travels unchanged from the evaluator to the box iteration records, and a host
+/// `evaluator_snapshot` runs once with the evaluator and fills the result key.
+///
+/// Regression: C, C++, and Julia callers lose the metadata that their evaluator attaches, get no
+/// snapshot record, or the bridge changes a returned plain value (for example a signed infinity).
+#[test]
+fn plain_evaluator_metadata_and_snapshot_reach_the_box_records() {
+    let registry = Registry::standard();
+    let calls = Rc::new(Cell::new(0));
+    let snapshots = Rc::new(Cell::new(0));
+    let evaluator = Value::Callback(CallbackCell::new(MetadataLeaf {
+        calls: Rc::clone(&calls),
+    }));
+    let domain = Value::Object(ObjectCell::new(
+        "DesignBox",
+        DesignBox::new(Array1::from_vec(vec![-1.0]), Array1::from_vec(vec![2.0])).expect("domain"),
+    ));
+    let options = Value::Record(vec![
+        ("number_samples".into(), Value::UInt(4)),
+        ("maximum_iterations".into(), Value::UInt(2)),
+        ("save_evaluation_metadata".into(), Value::Bool(true)),
+    ]);
+    let result = registry
+        .call(
+            "optimize_box",
+            &arguments(
+                vec![evaluator, unit_box(), domain],
+                vec![
+                    ("options", options),
+                    (
+                        "evaluator_snapshot",
+                        Value::Callback(CallbackCell::new(Snapshot {
+                            calls: Rc::clone(&snapshots),
+                        })),
+                    ),
+                ],
+            ),
+        )
+        .expect("box run")
+        .value;
+    assert_eq!(snapshots.get(), 1);
+    let snapshot = field(&result, "evaluator_snapshot");
+    assert_eq!(field(snapshot, "label").as_text().expect("label"), "leaf");
+    assert!(
+        field(snapshot, "evaluator_is_callback")
+            .as_bool()
+            .expect("flag")
+    );
+    assert_eq!(
+        field(snapshot, "scale").as_real().expect("scale"),
+        f64::NEG_INFINITY
+    );
+    let iterations = field(&result, "iterations").as_list().expect("records");
+    assert!(!iterations.is_empty());
+    for (index, record) in iterations.iter().enumerate() {
+        let metadata = field(record, "evaluation_metadata");
+        assert_eq!(
+            field(metadata, "call").as_uint().expect("call"),
+            index as u64 + 1
+        );
+        assert_eq!(field(metadata, "rows").as_uint().expect("rows"), 4);
+    }
+    assert_eq!(calls.get(), iterations.len());
+
+    // Without the option the records keep no metadata and the result keeps no snapshot.
+    let result = registry
+        .call(
+            "optimize_box",
+            &arguments(
+                vec![
+                    Value::Callback(CallbackCell::new(MetadataLeaf {
+                        calls: Rc::new(Cell::new(0)),
+                    })),
+                    unit_box(),
+                    Value::Object(ObjectCell::new(
+                        "DesignBox",
+                        DesignBox::new(Array1::from_vec(vec![-1.0]), Array1::from_vec(vec![2.0]))
+                            .expect("domain"),
+                    )),
+                ],
+                vec![(
+                    "options",
+                    Value::Record(vec![
+                        ("number_samples".into(), Value::UInt(4)),
+                        ("maximum_iterations".into(), Value::UInt(1)),
+                    ]),
+                )],
+            ),
+        )
+        .expect("box run")
+        .value;
+    assert!(matches!(field(&result, "evaluator_snapshot"), Value::None));
+    for record in field(&result, "iterations").as_list().expect("records") {
+        assert!(matches!(field(record, "evaluation_metadata"), Value::None));
+    }
+}
+
+/// Host start-row metadata: `[call metadata, row] -> {row, call_rows}` from the batch record.
+struct StartRows {
+    calls: Rc<Cell<usize>>,
+}
+impl HostCallback for StartRows {
+    /// Copy the batch row count of the call metadata and add the zero-based start row.
+    fn call(&self, args: Value, _scope: &mut CallScope<'_>) -> Result<Value, HostFailure> {
+        self.calls.set(self.calls.get() + 1);
+        let values = args
+            .as_list()
+            .map_err(|error| HostFailure::new(error.message))?;
+        let call_rows = values[0]
+            .field("rows")
+            .map_err(|error| HostFailure::new(error.message))?
+            .cloned()
+            .unwrap_or(Value::None);
+        Ok(Value::Record(vec![
+            ("row".into(), values[1].clone()),
+            ("call_rows".into(), call_rows),
+        ]))
+    }
+}
+
+/// With batched start evaluation, the host `start_batch_row_metadata` callback gives each start its own
+/// metadata from the plain metadata of the one base call, and the selected evaluation keeps it.
+///
+/// Regression: C, C++, and Julia callers cannot derive start metadata from a batched base call, or the
+/// selected compensation evaluation loses the metadata that the host derived.
+#[test]
+fn batched_compensation_starts_take_host_row_metadata() {
+    let registry = Registry::standard();
+    let base = registry
+        .call(
+            "NativeEvaluator.leaf",
+            &arguments(
+                vec![Value::Callback(CallbackCell::new(MetadataLeaf {
+                    calls: Rc::new(Cell::new(0)),
+                }))],
+                vec![],
+            ),
+        )
+        .expect("native leaf")
+        .value;
+    let derived = Rc::new(Cell::new(0));
+    let options = Value::Record(vec![
+        (
+            "additional_starts".into(),
+            Value::List(vec![
+                Value::real_array(vec![1], vec![0.25]).expect("start"),
+                Value::real_array(vec![1], vec![0.75]).expect("start"),
+            ]),
+        ),
+        ("use_closest".into(), Value::Bool(false)),
+        ("use_current".into(), Value::Bool(false)),
+        ("batch_start_evaluation".into(), Value::Bool(true)),
+        (
+            "do_not_optimize_if_initial_is_valid".into(),
+            Value::Bool(false),
+        ),
+        ("maximum_optimizations".into(), Value::UInt(0)),
+        (
+            "retention".into(),
+            Value::Record(vec![("evaluations".into(), Value::Bool(true))]),
+        ),
+    ]);
+    let evaluator = registry
+        .call(
+            "NativeEvaluator.compensation",
+            &arguments(
+                vec![
+                    base,
+                    Value::bool_array(vec![2], vec![true, false]).expect("mask"),
+                    Value::real_array(vec![1], vec![0.0]).expect("lower"),
+                    Value::real_array(vec![1], vec![1.0]).expect("upper"),
+                ],
+                vec![
+                    ("options", options),
+                    (
+                        "start_batch_row_metadata",
+                        Value::Callback(CallbackCell::new(StartRows {
+                            calls: Rc::clone(&derived),
+                        })),
+                    ),
+                ],
+            ),
+        )
+        .expect("compensation evaluator")
+        .value;
+    let object = evaluator.as_object().expect("evaluator object");
+    registry
+        .call_method(
+            object,
+            "evaluate",
+            &arguments(
+                vec![Value::real_array(vec![1, 1], vec![0.5]).expect("A-space row")],
+                vec![],
+            ),
+        )
+        .expect("evaluated row");
+    // The center and the two additional starts form one base call of three rows.
+    assert_eq!(derived.get(), 3);
+    let diagnostics = registry
+        .call_method(object, "diagnostics", &arguments(vec![], vec![]))
+        .expect("diagnostics")
+        .value;
+    let samples = field(&diagnostics, "samples").as_list().expect("rows");
+    let selected = field(&samples[0], "selected_evaluation")
+        .as_object()
+        .expect("selected evaluation");
+    let metadata = registry
+        .call_method(selected, "metadata", &arguments(vec![], vec![]))
+        .expect("metadata getter")
+        .value;
+    assert!(field(&metadata, "row").as_uint().expect("row") < 3);
+    assert_eq!(field(&metadata, "call_rows").as_uint().expect("rows"), 3);
+}

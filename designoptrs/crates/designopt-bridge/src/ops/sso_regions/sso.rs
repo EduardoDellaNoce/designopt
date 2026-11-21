@@ -240,6 +240,12 @@ fn iteration_value(record: &BoxIterationRecord) -> BridgeResult<Value> {
             .transpose()?
             .unwrap_or(Value::None),
     )?;
+    // Serde skips the shared metadata, so the bridge adds the key.
+    set(
+        &mut value,
+        "evaluation_metadata",
+        crate::ops::metadata::to_host(record.evaluation_metadata.as_ref())?,
+    )?;
     Ok(value)
 }
 /// Copy a native candidate result without inventing an optimality or feasibility signal.
@@ -267,6 +273,11 @@ pub(super) fn result_value(result: &BoxOptimizationResult) -> BridgeResult<Value
         box_value(&result.candidate_box),
     )?;
     set(&mut value, "options", options_value(&result.options)?)?;
+    set(
+        &mut value,
+        "evaluator_snapshot",
+        crate::ops::metadata::to_host(result.evaluator_snapshot.as_ref())?,
+    )?;
     set(
         &mut value,
         "iterations",
@@ -391,7 +402,11 @@ fn optimize(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
     let initial = design_box(args.required("initial")?)?;
     let domain = design_box(args.required("domain")?)?;
     let options = sso_options(args.optional("options"))?;
-    let mut evaluator = Evaluator::new(args.required("evaluator")?, context)?;
+    let mut evaluator = Evaluator::new(args.required("evaluator")?, context)?.with_snapshot(
+        args.optional("evaluator_snapshot"),
+        args.required("evaluator")?,
+        context,
+    )?;
     let seed = default(args, "seed", 0u64)?;
     let mut rng = ChaCha8Rng::seed_from_u64(seed);
     let slot = LatchSlot::default();
@@ -593,7 +608,7 @@ pub(super) fn register(registry: &mut Registry) {
             Operation {
                 name: "optimize_box",
                 family: "sso_regions",
-                doc: "Run native grow/sample/evaluate/trim box optimization. Callbacks receive owned values. Progress True stops normally. Native termination never certifies global optimality or unsampled feasibility.",
+                doc: "Run native grow/sample/evaluate/trim box optimization. Callbacks receive owned values. Progress True stops normally. Native termination never certifies global optimality or unsampled feasibility. evaluator_snapshot (default None) is called once as evaluator_snapshot(evaluator), after the input checks and before the first batch, and returns a plain value or None for the result key evaluator_snapshot. Each iteration record has evaluation_metadata: the metadata of its batch (DesignEvaluation metadata) when options.save_evaluation_metadata or the evaluation retention is true, else None.",
                 params: &[
                     p("evaluator", Any),
                     p("initial", Object),
@@ -609,6 +624,7 @@ pub(super) fn register(registry: &mut Registry) {
                     k("scorers", Optional(&Record), "None"),
                     k("ordering", Optional(&Callback), "None"),
                     k("leanness_ordering", Optional(&Callback), "None"),
+                    k("evaluator_snapshot", Optional(&Callback), "None"),
                 ],
                 run: optimize,
             },
