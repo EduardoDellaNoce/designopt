@@ -51,6 +51,8 @@ use crate::{
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum NonfiniteModelPolicy {
     /// Return an evaluation error for any nonfinite objective or residual. This is the default.
+    /// `verify_constrained_stationarity` reports a refused derivative probe as `Numerical` instead, because the
+    /// derivative is then unavailable.
     #[default]
     Error,
     /// Treat a positive-infinite objective or residual and an infinite equality as a rejected design.
