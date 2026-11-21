@@ -82,6 +82,7 @@ fn run_initial_batch(mapping: &mut dyn BottomUpMapping, noisy: bool) -> MappedOp
         objective: &mut objective,
         inequality: Some(&mut inequality),
         equality: None,
+        combined: None,
     };
     let options = QuantityOptions {
         mapped: MappedOptions {
@@ -190,6 +191,7 @@ fn mapped_workflow_qualifies_a_bayesian_result_without_a_mapping_call() {
         objective: &mut objective,
         inequality: Some(&mut inequality),
         equality: None,
+        combined: None,
     };
     let result = optimize_quantities_of_interest(
         &mut mapping,

@@ -96,6 +96,14 @@ A shared-ledger denial remains sticky. Public status reports the budget stop and
 Swarm, CMA-ES, and Pareto search reserve every offspring or moved population row.
 An incomplete generation never appears as a completed history record.
 
+`PopulationOptions::objective_threshold` (default `None`) stops differential evolution, particle swarm, and the genetic algorithm when the best member reaches the target.
+The test runs after the initial population, unless the box is fixed, and after each completed generation, after the progress callback and before the convergence test.
+A stop request of the callback keeps priority. `Some(-inf)` disables the test, `Some(+inf)` stops at the first acceptable best member, and NaN is an input error.
+The plain routes stop at the best finite objective at or below the target and report `PopulationStop::ObjectiveThreshold`.
+The domain routes require a physically feasible incumbent whose ranked scalar (the objective under `FeasibleFirst`, the merit under `ScalarMerit`) is finite and at or below the target, and report `FeasiblePopulationStop::ObjectiveThreshold`.
+So an infeasible low-merit incumbent never stops a scalar-merit run. The stop is a qualified success, not a convergence certificate.
+Testing the initial population can save one generation of work. CMA-ES has no such option; direct sampling has its own `BruteForceOptions::objective_threshold`.
+
 ## Differential evolution
 
 Call `differential_evolution` with `DifferentialEvolutionOptions`.
@@ -558,7 +566,8 @@ Differential evolution, particle swarm, and the genetic algorithm report `NoFini
 Under `ScalarMerit` the ranked value is the merit, so a merit term can cause this at a physically feasible design: for example, a barrier gives a design on the constraint boundary the merit `+inf`.
 Under `FeasibleFirst` it is the original objective, which an `InvalidObjectivePolicy` other than `Error` can leave without a finite value.
 A skipped objective keeps `FixedDomain`, because the skip happens only at a physically infeasible design.
-`ObjectiveThreshold` requires a physically feasible finite direct-sampling incumbent.
+A fixed domain reports one of these two stops before any objective-threshold test.
+`ObjectiveThreshold` requires a physically feasible incumbent with a finite ranked scalar, in direct sampling and under `PopulationOptions::objective_threshold`.
 Budget, callback, and sample-exhaustion stops remain unsuccessful even with a usable feasible observation.
 None of these criteria proves continuous stationarity or general global optimality.
 
@@ -774,7 +783,7 @@ Custom domain convergence receives its supplied option keywords directly.
 The default limits are 1e-7 for normalized scale and 1e-10 for objective range.
 It describes a contracted search distribution, not a first-order stationarity test.
 `FixedBounds` requires a finite observation in a box with no free coordinate.
-`BestObjectiveChange` records the singleton criterion. `ObjectiveThreshold` records a finite feasible threshold hit.
+`BestObjectiveChange` records the singleton criterion. `ObjectiveThreshold` records a finite feasible threshold hit of direct sampling or of `PopulationOptions::objective_threshold`.
 `ArchiveStall` means a nonempty finite Pareto archive remained within its requested change tolerance.
 It is the convergence test of Pareto search and reports the public status `converged`. It proves neither a complete front nor Pareto stationarity.
 The other reasons in this paragraph are the only successful scalar stopping reasons.

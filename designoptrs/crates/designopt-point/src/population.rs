@@ -105,9 +105,28 @@ pub struct PopulationOptions {
     pub retain_populations: bool,
     /// Optional diagnostic retention controls.
     pub history: PopulationHistoryOptions,
+    /// Optional objective target of differential evolution, particle swarm, and the genetic
+    /// algorithm. `None` (the default) and `Some(-inf)` disable it; NaN is an input error; `+inf`
+    /// stops at the first acceptable best member. DesignOptPy has the same option name.
+    ///
+    /// The run stops with `ObjectiveThreshold` when its best member reaches the target. The test
+    /// runs after the initial population (not for a fixed box, which stops with its own reason, so
+    /// then `n_iterations == 0`), and after each completed generation, after the stop callback
+    /// (a stop request keeps priority) and before the convergence test. The plain routes have no
+    /// constraints: the best finite objective at or below the target stops them. The domain
+    /// routes stop when the incumbent is physically feasible (zero tolerance-adjusted excess,
+    /// inside the domain) and its ranked scalar is finite and at or below the target. The ranked
+    /// scalar is the objective under `ConstraintSelection::FeasibleFirst` and the candidate
+    /// `merit` under `ScalarMerit`, so the target has the units of the ranked scalar. A stop is a
+    /// threshold test, not a convergence certificate; the final check still qualifies the design.
+    /// CMA-ES and direct sampling build their own internal options with `None`; direct sampling
+    /// has `BruteForceOptions::objective_threshold`.
+    pub objective_threshold: Option<f64>,
 }
 
 impl Default for PopulationOptions {
+    /// Use 40 members, 100 generations, no evaluation cap, the objective-range tolerance `1e-5`,
+    /// uniform sampling, retained populations and history, and no objective threshold.
     fn default() -> Self {
         Self {
             evaluation_ledger: None,
@@ -120,6 +139,7 @@ impl Default for PopulationOptions {
             sampling: PopulationSampling::Uniform,
             retain_populations: true,
             history: PopulationHistoryOptions::default(),
+            objective_threshold: None,
         }
     }
 }
@@ -135,7 +155,10 @@ pub enum PopulationStop {
     SamplingSpread,
     /// Every box coordinate is fixed and a finite observation is available.
     FixedBounds,
-    /// Sampling found a finite objective at or below the requested finite threshold.
+    /// The best member reached the objective threshold: direct sampling
+    /// (`BruteForceOptions::objective_threshold`), or differential evolution, particle swarm, and
+    /// the genetic algorithm (`PopulationOptions::objective_threshold`). Pareto search uses it for
+    /// its hypervolume target.
     ObjectiveThreshold,
     /// The finite nondominated archive changed by at most `front_tolerance` for the requested number of
     /// generations. This archive stall is the convergence test of Pareto search. It checks only that the
@@ -449,9 +472,10 @@ impl Default for DifferentialEvolutionOptions {
 }
 
 impl DifferentialEvolutionOptions {
-    /// Reject controls that do not need a box: the history settings, the tolerances, the
-    /// population size (at least four), `mutation_factor` outside `(0, 2]`, and
-    /// `crossover_probability` outside `[0, 1]`. Return an input error before any model work.
+    /// Reject controls that do not need a box: the history settings, the tolerances, a NaN
+    /// `objective_threshold`, the population size (at least four), `mutation_factor` outside
+    /// `(0, 2]`, and `crossover_probability` outside `[0, 1]`. Return an input error before any
+    /// model work.
     pub fn validate(&self) -> Result<()> {
         if self.population.population_size < 4 {
             return input_error("population_size must be at least 4");
@@ -466,6 +490,7 @@ impl DifferentialEvolutionOptions {
         {
             nonnegative(tolerance, "population tolerance")?;
         }
+        validate_objective_threshold(&self.population)?;
         positive(self.mutation_factor, "mutation_factor")?;
         if self.mutation_factor > 2.0 {
             return input_error("mutation_factor must lie in (0, 2]");
@@ -586,6 +611,10 @@ pub fn differential_evolution(
             });
             if run.record(iteration, &state, details, &mut progress) {
                 status = Some(PopulationStop::Stopped);
+                break;
+            }
+            if run.threshold_reached() {
+                status = Some(PopulationStop::ObjectiveThreshold);
                 break;
             }
             if default_population_converged(
@@ -839,6 +868,10 @@ pub fn particle_swarm_with_velocity_sampling(
             });
             if run.record(iteration, &state, details, &mut progress) {
                 status = Some(PopulationStop::Stopped);
+                break;
+            }
+            if run.threshold_reached() {
+                status = Some(PopulationStop::ObjectiveThreshold);
                 break;
             }
             if default_population_converged(
@@ -1516,6 +1549,10 @@ pub fn genetic_algorithm(
                     });
             if run.record(iteration, &state, details, &mut progress) {
                 status = Some(PopulationStop::Stopped);
+                break;
+            }
+            if run.threshold_reached() {
+                status = Some(PopulationStop::ObjectiveThreshold);
                 break;
             }
             if default_population_converged(
@@ -2220,6 +2257,8 @@ pub fn brute_force_sampling(
         sampling: options.sampling,
         retain_populations: options.retain_populations,
         history: options.history.clone(),
+        // Sampling tests its own BruteForceOptions::objective_threshold.
+        objective_threshold: None,
     };
     let mut run = ScalarRun::new(objective, &shared);
     run.initial_rng_state = rng_state;
@@ -2588,7 +2627,10 @@ pub enum FeasiblePopulationStop {
     /// In differential evolution, particle swarm, and the genetic algorithm, the design also has a
     /// finite ranked value or a skipped objective; otherwise they stop with `NoFiniteCandidate`.
     FixedDomain,
-    /// A physically feasible finite sample reached the direct-sampling threshold.
+    /// A physically feasible incumbent with a finite ranked scalar reached the objective
+    /// threshold: the direct-sampling threshold, the `PopulationOptions::objective_threshold` of
+    /// differential evolution, particle swarm, and the genetic algorithm, or the hypervolume
+    /// target of Pareto search.
     ObjectiveThreshold,
     /// The configured completed-generation count ended.
     MaxIterations,
@@ -2770,6 +2812,15 @@ pub struct FeasiblePopulationResult {
     /// True when point satisfies the declared domain policy and original residual tolerances.
     /// Read outside_points and candidate domain_feasible to distinguish an explicit continuous sweep.
     pub feasible: bool,
+    /// Largest raw excess (tolerance zero) of the candidate at `point`: the largest of its
+    /// `raw_violation` (in residual units), its bound excess `max(lower - x, x - upper, 0)`, and,
+    /// for declared integer coordinates, `|x - round(x)|` (in design units). `0.0` for a design
+    /// inside the domain without constraints, `+inf` for a rejecting residual. `None` when
+    /// `point` has no evaluated candidate or qualification is unavailable. Every solver returns
+    /// a design inside the domain, except direct sampling of an explicit sweep row outside it,
+    /// which is not physically feasible and so reports its positive excess. DesignOptPy has the
+    /// same result field.
+    pub constraint_violation: Option<f64>,
     /// True only after a qualified stop, with a physically feasible returned point and a finite
     /// original objective at it.
     ///
@@ -2779,7 +2830,8 @@ pub struct FeasiblePopulationResult {
     /// `SamplingSpread`, or `CustomConvergence` stop qualifies when every final member is physically
     /// feasible. Under `ScalarMerit`, a `PopulationSpread` stop qualifies when the final merits pass
     /// the spread test, and the other three convergence stops qualify without a member condition.
-    /// `FixedDomain` and the feasible `ObjectiveThreshold` of direct sampling qualify in both modes.
+    /// `FixedDomain` and the feasible `ObjectiveThreshold` (of direct sampling, or of
+    /// `PopulationOptions::objective_threshold` in DE, PSO, and GA) qualify in both modes.
     /// Infeasible stops under `StopWithEvidence`, budgets, callbacks, and sample exhaustion never
     /// report success.
     pub success: bool,
@@ -2926,7 +2978,7 @@ pub fn differential_evolution_with_callbacks(
     if state.len() == n {
         if domain.is_fixed(problem.bounds) {
             status = fixed_domain_stop(&state, feasibility.constraint_selection);
-        } else {
+        } else if initial_stop.is_none() {
             for iteration in 1..=options.population.max_iterations {
                 // Only a custom convergence callback reads the previous population.
                 let previous = callbacks.convergence.is_some().then(|| state.clone());
@@ -3043,6 +3095,10 @@ pub fn differential_evolution_with_callbacks(
                 });
                 if run.record(iteration, &state, details, &mut progress) {
                     status = FeasiblePopulationStop::Stopped;
+                    break;
+                }
+                if run.threshold_reached() {
+                    status = FeasiblePopulationStop::ObjectiveThreshold;
                     break;
                 }
                 if let Some(stop) = physical_convergence(
@@ -3240,6 +3296,8 @@ pub fn brute_force_sampling_with_callbacks(
         sampling: options.sampling,
         retain_populations: options.retain_populations,
         history: options.history.clone(),
+        // Sampling tests its own BruteForceOptions::objective_threshold.
+        objective_threshold: None,
     };
     let mut run = PhysicalPopulationRun::new(&shared, feasibility);
     run.initial_rng_state = rng_state;
@@ -3476,6 +3534,23 @@ struct PhysicalPopulationRun<'options> {
 }
 
 impl<'options> PhysicalPopulationRun<'options> {
+    /// Return whether the incumbent of the selection mode reached `objective_threshold`.
+    ///
+    /// The incumbent (`physical_incumbent`) must be physically feasible, and its ranked scalar
+    /// (`ranked_value`: the objective under `FeasibleFirst`, the merit under `ScalarMerit`) must be
+    /// finite and at or below the target. So an infeasible low-merit incumbent never stops a
+    /// scalar-merit run. `None` and `Some(-inf)` never stop the run.
+    fn threshold_reached(&self) -> bool {
+        let Some(target) = self.options.objective_threshold else {
+            return false;
+        };
+        physical_incumbent(self).is_some_and(|best| {
+            best.physically_feasible
+                && ranked_value(best, self.feasibility.constraint_selection)
+                    .is_some_and(|value| value.is_finite() && value <= target)
+        })
+    }
+
     /// Start zero-count original-model work with the existing scalar controls and new domain policies.
     fn new(
         options: &'options PopulationOptions,
@@ -3949,6 +4024,16 @@ impl<'options> PhysicalPopulationRun<'options> {
         let objective_value = selected.and_then(|x| x.objective_value);
         let final_evaluation = selected.and_then(|x| x.evaluation.clone());
         let feasible = selected.is_some_and(|x| x.physically_feasible);
+        let qualification_available = !initial.is_empty() || !state.is_empty();
+        // The verdict also reads the domain, so its bound and integer excess enters. It is zero
+        // for every design inside the domain; only an explicit sweep row can lie outside it.
+        let constraint_violation = selected.filter(|_| qualification_available).map(|x| {
+            x.raw_violation.max(domain_excess(
+                x.point.view(),
+                problem.bounds,
+                &problem.integer_variables,
+            ))
+        });
         let (spread, physical) =
             physical_population_checks(&state, spread_tolerance(self.options), selection);
         // Under scalar-merit no member condition gates a convergence stop.
@@ -3972,7 +4057,8 @@ impl<'options> PhysicalPopulationRun<'options> {
         };
         FeasiblePopulationResult {
             solver_status,
-            qualification_available: !initial.is_empty() || !state.is_empty(),
+            qualification_available,
+            constraint_violation,
             planned_initial_population: self
                 .options
                 .retain_populations
@@ -4031,6 +4117,23 @@ fn physical_violation(residuals: &ConstraintResiduals, tolerances: &ConstraintTo
                 .map(|(h, t)| (h.abs() - t).max(0.0)),
         )
         .fold(0.0, f64::max)
+}
+
+/// Return the largest raw bound and integer excess of a design, in design units.
+///
+/// The bound excess of a coordinate is `max(lower - x, x - upper, 0)`. A declared integer
+/// coordinate adds `|x - round(x)|`. Input: a finite design of the box dimension. Output: a
+/// nonnegative value, exactly zero for a design inside the box and on the integer lattice.
+fn domain_excess(point: ArrayView1<'_, f64>, bounds: &DesignBox, integers: &[usize]) -> f64 {
+    let bound = point
+        .iter()
+        .zip(bounds.lower().iter().zip(bounds.upper()))
+        .map(|(&x, (&lower, &upper))| (lower - x).max(x - upper).max(0.0))
+        .fold(0.0, f64::max);
+    integers
+        .iter()
+        .map(|&index| (point[index] - point[index].round()).abs())
+        .fold(bound, f64::max)
 }
 
 /// Hold one residual record, its physical feasibility, and its violation beyond the tolerances.
@@ -4644,10 +4747,18 @@ fn initialize_physical(
     }
     // The initial rows are independent, so they form one callback batch per channel.
     state.extend(run.evaluate_rows(problem, domain, projected.view())?);
-    let selection = run.feasibility.constraint_selection;
-    let stop = domain
-        .is_fixed(problem.bounds)
-        .then(|| fixed_domain_stop(&state, selection));
+    // A fixed domain stops with its own reason (`fixed_domain_stop`); otherwise the objective
+    // threshold is tested on the initial population (`PopulationOptions::objective_threshold`).
+    let stop = if domain.is_fixed(problem.bounds) {
+        Some(fixed_domain_stop(
+            &state,
+            run.feasibility.constraint_selection,
+        ))
+    } else if run.threshold_reached() {
+        Some(FeasiblePopulationStop::ObjectiveThreshold)
+    } else {
+        None
+    };
     Ok((state, stop))
 }
 
@@ -4851,6 +4962,10 @@ pub fn particle_swarm_with_callbacks(
         });
         if run.record(iteration, &state, details, &mut progress) {
             status = FeasiblePopulationStop::Stopped;
+            break;
+        }
+        if run.threshold_reached() {
+            status = FeasiblePopulationStop::ObjectiveThreshold;
             break;
         }
         if let Some(stop) = physical_convergence(
@@ -5264,6 +5379,10 @@ pub fn genetic_algorithm_with_callbacks(
                 });
         if run.record(iteration, &state, details, &mut progress) {
             status = FeasiblePopulationStop::Stopped;
+            break;
+        }
+        if run.threshold_reached() {
+            status = FeasiblePopulationStop::ObjectiveThreshold;
             break;
         }
         if let Some(stop) = physical_convergence(
@@ -6822,6 +6941,11 @@ pub struct FeasibleParetoResult {
     pub verification_rejections: Vec<FeasibleParetoCandidate>,
     /// True when independently qualified archive rows remain.
     pub feasible: bool,
+    /// Largest raw residual excess (tolerance zero) over the returned `archive` rows: the maximum
+    /// of their `raw_violation`, in residual units. The archive holds only verified feasible rows,
+    /// so with one shared tolerance `t` the value is at most `t`. `None` for an empty archive or
+    /// unavailable qualification. DesignOptPy has the same result field.
+    pub constraint_violation: Option<f64>,
     /// Archive-stall or fixed-domain stop, or a hypervolume target that the checked archive still
     /// reaches, with a nonempty independently qualified finite archive. Without the final check
     /// (`verify_final_archive` false), the search observations alone qualify the archive.
@@ -7238,10 +7362,18 @@ pub fn pareto_search_with_callbacks(
     };
     let target_holds = status != FeasiblePopulationStop::ObjectiveThreshold
         || reaches_target(target, final_hypervolume);
+    let qualification_available = verified && !state.is_empty();
+    // The archive holds only the rows that passed the final check, as the DesignOptPy archive does.
+    let constraint_violation = archive
+        .iter()
+        .map(|row| row.raw_violation)
+        .reduce(f64::max)
+        .filter(|_| qualification_available);
     Ok(FeasibleParetoResult {
-        qualification_available: verified && !state.is_empty(),
+        qualification_available,
         planned_initial_population: options.retain_populations.then_some(initial_plan),
         feasible,
+        constraint_violation,
         success: feasible
             && verified
             && target_holds
@@ -7925,6 +8057,18 @@ impl<'a> ScalarRun<'a> {
         Ok(Some(value))
     }
 
+    /// Return whether the best finite objective of the run reached `objective_threshold`.
+    ///
+    /// The plain routes have no constraints, so the best finite objective decides. `None` and
+    /// `Some(-inf)` never stop the run; `Some(+inf)` stops at the first finite objective.
+    fn threshold_reached(&self) -> bool {
+        self.options.objective_threshold.is_some_and(|target| {
+            self.best
+                .as_ref()
+                .is_some_and(|(_, value)| *value <= target)
+        })
+    }
+
     /// Notify the callback, optionally retain a record, and return its requested stop decision.
     fn record(
         &mut self,
@@ -8106,7 +8250,10 @@ fn initial_designs(
     Ok(points)
 }
 
-/// Return an initialization stop only for incomplete initialization or an evaluated singleton box.
+/// Return an initialization stop: incomplete initialization, an evaluated singleton box, or a
+/// best initial objective at or below `PopulationOptions::objective_threshold`.
+///
+/// The threshold test runs only when the box is not fixed, so a fixed box reports `FixedBounds`.
 fn initial_stop(
     bounds: &DesignBox,
     state: &ScalarPopulation,
@@ -8119,10 +8266,14 @@ fn initial_stop(
     if bounds.lower() == bounds.upper() && run.best.is_some() {
         return Some(PopulationStop::FixedBounds);
     }
+    if run.threshold_reached() {
+        return Some(PopulationStop::ObjectiveThreshold);
+    }
     None
 }
 
-/// Validate box widths, population size, initial rows, tolerances, and retention before model work.
+/// Validate box widths, population size, initial rows, tolerances, the objective threshold, and
+/// retention before model work.
 fn validate_population(
     bounds: &DesignBox,
     initial: Option<ArrayView2<'_, f64>>,
@@ -8140,11 +8291,13 @@ fn validate_population(
     if let Some(tolerance) = options.convergence_tolerance {
         nonnegative(tolerance, "convergence tolerance")?;
     }
+    validate_objective_threshold(options)?;
     validate_initial(bounds, initial, options.population_size)?;
     validate_matrix_size(options.population_size, bounds.dimension())
 }
 
-/// Validate the population controls that need no box: the size, the history, and the tolerances.
+/// Validate the population controls that need no box: the size, the history, the tolerances,
+/// and the objective threshold.
 ///
 /// The checks and messages are those of `validate_population`, which also checks the box and
 /// the initial rows. The `validate` methods of the option records call this function.
@@ -8158,6 +8311,14 @@ fn validate_population_controls(options: &PopulationOptions, minimum: usize) -> 
     }
     if let Some(tolerance) = options.convergence_tolerance {
         nonnegative(tolerance, "convergence tolerance")?;
+    }
+    validate_objective_threshold(options)
+}
+
+/// Reject a NaN `objective_threshold`; `None` and every other value are valid.
+fn validate_objective_threshold(options: &PopulationOptions) -> Result<()> {
+    if options.objective_threshold.is_some_and(f64::is_nan) {
+        return input_error("objective_threshold must not be NaN");
     }
     Ok(())
 }

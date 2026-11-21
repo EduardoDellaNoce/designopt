@@ -5,8 +5,11 @@
 //! several objective columns to one scalar per row (the row sum, or a caller [`Scalarizer`]) and
 //! adds the constraint terms that [`EvaluationOptions`] configures. The result is the *merit*: the
 //! scalar that a solver minimizes. [`ObjectiveEvaluator::evaluate`] also returns one
-//! [`ObjectiveEvaluation`] record per row, which explains the merit term by term. The evaluator
-//! implements [`Objective`], so any scalar solver of this crate can minimize the merit.
+//! [`ObjectiveEvaluation`] record per row, which explains the merit term by term: the totals and
+//! one penalty or barrier term per residual (the per-constraint decomposition).
+//! [`ObjectiveEvaluator::evaluate_batch`] returns the same decomposition as one
+//! [`ObjectiveEvaluationBatch`] with sample-row arrays. The evaluator implements [`Objective`],
+//! so any scalar solver of this crate can minimize the merit.
 //!
 //! With inequality residuals `c` (feasible when `c <= 0`), equality residuals `h`, the scalarized
 //! objective `u`, and the penalty constant `r`, the merit of one row is
@@ -223,9 +226,16 @@ pub fn inverse_barrier(residuals: &Array1<f64>) -> Result<Array1<f64>> {
 
 /// Explain the merit of one evaluated design term by term.
 ///
-/// The penalty and barrier totals are the sums of the policy values before the scaling by
-/// `penalty_constant`. They are zero when no policy ran: for `values` at `penalty_constant == 0`,
-/// for an empty residual group, and for a rejected design.
+/// The record keeps one penalty or barrier term per residual (the *per-constraint
+/// decomposition*) and the three totals, which are the sums of the term arrays. Every term is the
+/// raw policy value before the scaling by `penalty_constant`: the penalties enter the merit
+/// divided by it, the barrier multiplied by it, and both only through the totals. A term is
+/// finite or `+inf` (a saturated penalty, or a barrier at or beyond its boundary).
+///
+/// A term is zero when its policy did not run for that residual: every term for `values` at
+/// `penalty_constant == 0`, every inequality penalty term when the barrier replaces the inequality
+/// penalty, every barrier term otherwise, an inactive `-inf` inequality, and every term of a
+/// rejected design. So the terms show which constraint drives a penalty or barrier total.
 #[derive(Clone, Debug)]
 pub struct ObjectiveEvaluation {
     /// Evaluated design.
@@ -239,12 +249,92 @@ pub struct ObjectiveEvaluation {
     pub objective: f64,
     /// Residuals observed with the objective, or `None` without a constraint source.
     pub constraints: Option<ConstraintResiduals>,
-    /// Sum of the inequality penalty values `P_i(c)`, before the division by `penalty_constant`.
+    /// Sum of `inequality_penalty_terms`: the inequality penalty values `P_i(c)`, before the
+    /// division by `penalty_constant`.
     pub inequality_penalty: f64,
-    /// Sum of the equality penalty values `P_e(h)`, before the division by `penalty_constant`.
+    /// Sum of `equality_penalty_terms`: the equality penalty values `P_e(h)`, before the division
+    /// by `penalty_constant`.
     pub equality_penalty: f64,
-    /// Sum of the barrier values `B(c)`, before the multiplication by `penalty_constant`.
+    /// Sum of `barrier_terms`: the barrier values `B(c)`, before the multiplication by
+    /// `penalty_constant`.
     pub barrier: f64,
+    /// Inequality penalty value of each inequality residual, one entry per residual (empty
+    /// without inequalities). All zero when the barrier replaces the inequality penalty.
+    pub inequality_penalty_terms: Array1<f64>,
+    /// Equality penalty value of each equality residual, one entry per residual (empty without
+    /// equalities).
+    pub equality_penalty_terms: Array1<f64>,
+    /// Barrier value of each inequality residual, one entry per residual (empty without
+    /// inequalities). All zero unless the barrier replaces the inequality penalty.
+    pub barrier_terms: Array1<f64>,
+}
+
+/// Explain the merits of one evaluated batch, with one sample row per design.
+///
+/// Row `i` of every array describes design `i` of the batch, so the record suits batch analysis
+/// and plots; [`Self::record`] returns the per-design record of one row. The fields have the names
+/// and meanings of the [`ObjectiveEvaluation`] fields. [`ObjectiveEvaluator::evaluate_batch`]
+/// returns it.
+#[derive(Clone, Debug)]
+pub struct ObjectiveEvaluationBatch {
+    /// Design rows, shape `(n, d)`.
+    pub points: Array2<f64>,
+    /// Raw objective columns, shape `(n, k)`.
+    pub base_objectives: Array2<f64>,
+    /// Scalarized objective of each row before constraint terms, length `n`.
+    pub unconstrained_objective: Array1<f64>,
+    /// Merit of each row, finite or `+inf`, length `n`.
+    pub objective: Array1<f64>,
+    /// Residuals of each row, one record per row. Without a constraint source every record holds
+    /// two empty vectors, as [`ObjectiveEvaluator::values_and_constraints`] returns them.
+    pub constraints: Vec<ConstraintResiduals>,
+    /// Row sums of `inequality_penalty_terms`, length `n`.
+    pub inequality_penalty: Array1<f64>,
+    /// Row sums of `equality_penalty_terms`, length `n`.
+    pub equality_penalty: Array1<f64>,
+    /// Row sums of `barrier_terms`, length `n`.
+    pub barrier: Array1<f64>,
+    /// Inequality penalty values before the division by `penalty_constant`, shape `(n, m_i)`.
+    pub inequality_penalty_terms: Array2<f64>,
+    /// Equality penalty values before the division by `penalty_constant`, shape `(n, m_e)`.
+    pub equality_penalty_terms: Array2<f64>,
+    /// Barrier values before the multiplication by `penalty_constant`, shape `(n, m_i)`.
+    pub barrier_terms: Array2<f64>,
+    /// True when the evaluator has a constraint source. An empty record in `constraints` cannot
+    /// tell a source without residuals (for example `NonlinearConstraints::bound_only`) from an
+    /// absent source, so [`Self::record`] reads this flag.
+    constraint_source: bool,
+}
+
+impl ObjectiveEvaluationBatch {
+    /// Return the per-design record of one row.
+    ///
+    /// Input: a zero-based row index below the row count. Output: a new record equal, field by
+    /// field, to the record that [`ObjectiveEvaluator::evaluate`] returns for the same design in
+    /// the same batch. An evaluator without a constraint source gives `constraints: None`; an
+    /// evaluator with a source gives `Some`, also when both residual groups are empty.
+    /// Error: `InvalidInput("objective evaluation index is out of range")` for another index.
+    pub fn record(&self, index: usize) -> Result<ObjectiveEvaluation> {
+        if index >= self.points.nrows() {
+            return Err(DesignOptError::InvalidInput(
+                "objective evaluation index is out of range".into(),
+            ));
+        }
+        let residuals = &self.constraints[index];
+        Ok(ObjectiveEvaluation {
+            point: self.points.row(index).to_owned(),
+            base_objectives: self.base_objectives.row(index).to_owned(),
+            unconstrained_objective: self.unconstrained_objective[index],
+            objective: self.objective[index],
+            constraints: self.constraint_source.then(|| residuals.clone()),
+            inequality_penalty: self.inequality_penalty[index],
+            equality_penalty: self.equality_penalty[index],
+            barrier: self.barrier[index],
+            inequality_penalty_terms: self.inequality_penalty_terms.row(index).to_owned(),
+            equality_penalty_terms: self.equality_penalty_terms.row(index).to_owned(),
+            barrier_terms: self.barrier_terms.row(index).to_owned(),
+        })
+    }
 }
 
 /// Compute the merit of one observed design without any objective or constraint callback.
@@ -262,8 +352,11 @@ pub struct ObjectiveEvaluation {
 ///
 /// A rejected observation (a `+inf` objective, a `+inf` inequality, or an infinite equality) gets
 /// merit `+inf` and zero terms, and runs no policy. An inactive `-inf` inequality is left out of
-/// every term, so `0 * -inf` never forms NaN. This is the one merit formula of the crate: the
-/// evaluator and the workflows call it for each row.
+/// every term, so `0 * -inf` never forms NaN. The term arrays have one entry per residual of the
+/// record: the policy value at each active entry, and `0.0` at an inactive `-inf` inequality, at
+/// every entry of a rejected row, and wherever no policy ran. The totals are the sums of these
+/// arrays. This is the one merit formula of the crate: the evaluator and the workflows call it
+/// for each row.
 pub(crate) fn merit_record(
     point: ArrayView1<'_, f64>,
     base_objectives: ArrayView1<'_, f64>,
@@ -290,6 +383,9 @@ pub(crate) fn merit_record(
     } else {
         scalarized(base_objectives, options)?
     };
+    let empty = Array1::zeros(0);
+    let (inequality, equality) =
+        residuals.map_or((&empty, &empty), |r| (&r.inequality, &r.equality));
     let mut record = ObjectiveEvaluation {
         point: point.to_owned(),
         base_objectives: base_objectives.to_owned(),
@@ -299,6 +395,9 @@ pub(crate) fn merit_record(
         inequality_penalty: 0.0,
         equality_penalty: 0.0,
         barrier: 0.0,
+        inequality_penalty_terms: Array1::zeros(inequality.len()),
+        equality_penalty_terms: Array1::zeros(equality.len()),
+        barrier_terms: Array1::zeros(inequality.len()),
     };
     let residuals_rejected = residuals.is_some_and(|r| {
         r.inequality.iter().any(|&c| c == f64::INFINITY)
@@ -307,9 +406,6 @@ pub(crate) fn merit_record(
     if objective_rejected || residuals_rejected {
         return Ok(record);
     }
-    let empty = Array1::zeros(0);
-    let (inequality, equality) =
-        residuals.map_or((&empty, &empty), |r| (&r.inequality, &r.equality));
     // An inactive -inf inequality is removed before any term, as the native solvers remove it.
     let active: Vec<usize> = (0..inequality.len())
         .filter(|&i| inequality[i] != f64::NEG_INFINITY)
@@ -341,18 +437,20 @@ pub(crate) fn merit_record(
             if options.inequality_penalty.is_none()
                 && let Some(barrier) = &options.inequality_barrier
             {
-                record.barrier = policy_total(
+                let values = checked_policy(
                     barrier.call(&active_inequality)?,
                     active_inequality.len(),
                     "inequality_barrier",
                 )?;
+                record.barrier = scatter_terms(&mut record.barrier_terms, &active, &values);
             } else {
                 let values = match &options.inequality_penalty {
                     Some(penalty) => penalty.call(&active_inequality)?,
                     None => squared_inequality_penalty(&active_inequality)?,
                 };
+                let values = checked_policy(values, active_inequality.len(), "inequality_penalty")?;
                 record.inequality_penalty =
-                    policy_total(values, active_inequality.len(), "inequality_penalty")?;
+                    scatter_terms(&mut record.inequality_penalty_terms, &active, &values);
             }
         }
         if !equality.is_empty() {
@@ -360,7 +458,9 @@ pub(crate) fn merit_record(
                 Some(penalty) => penalty.call(equality)?,
                 None => squared_equality_penalty(equality)?,
             };
-            record.equality_penalty = policy_total(values, equality.len(), "equality_penalty")?;
+            record.equality_penalty_terms =
+                checked_policy(values, equality.len(), "equality_penalty")?;
+            record.equality_penalty = record.equality_penalty_terms.sum();
         }
     }
 
@@ -450,12 +550,12 @@ fn coefficients<'a>(
     })
 }
 
-/// Check one policy output and return its sum.
+/// Check one policy output and return it unchanged.
 ///
 /// Inputs: the policy values, the residual count, and the option name. Every value must be finite
 /// or `+inf` (a saturated penalty or a barrier at or beyond its boundary). No sign check applies.
 /// Error: `Evaluation` for another length, NaN, or `-inf`.
-fn policy_total(values: Array1<f64>, residuals: usize, name: &str) -> Result<f64> {
+fn checked_policy(values: Array1<f64>, residuals: usize, name: &str) -> Result<Array1<f64>> {
     if values.len() != residuals
         || values
             .iter()
@@ -465,7 +565,19 @@ fn policy_total(values: Array1<f64>, residuals: usize, name: &str) -> Result<f64
             "{name} must return valid values with the residual shape"
         )));
     }
-    Ok(values.sum())
+    Ok(values)
+}
+
+/// Write the policy values of the active inequalities into their term entries and return the sum.
+///
+/// Inputs: the zero-filled term array of every inequality, the indices of the active entries, and
+/// one checked policy value per active entry. Output: the sum of the term array, which is the
+/// total that enters the merit. An inactive entry keeps its zero.
+fn scatter_terms(terms: &mut Array1<f64>, active: &[usize], values: &Array1<f64>) -> f64 {
+    for (&index, &value) in active.iter().zip(values) {
+        terms[index] = value;
+    }
+    terms.sum()
 }
 
 /// Merits of one batch, its residuals (`None` without a constraint source), and its records.
@@ -497,6 +609,9 @@ pub struct ObjectiveEvaluator<'a, 'c> {
     options: EvaluationOptions,
     /// Invoked objective and constraint rows and batches.
     counts: EvaluationCounts,
+    /// Objective column count of the latest successful objective call: always 1 for a scalar
+    /// objective, 0 for a vector objective before its first call. A zero-row batch reads it.
+    objective_width: usize,
 }
 
 impl<'a, 'c> ObjectiveEvaluator<'a, 'c> {
@@ -516,6 +631,7 @@ impl<'a, 'c> ObjectiveEvaluator<'a, 'c> {
             constraints,
             options,
             counts: EvaluationCounts::default(),
+            objective_width: 1,
         })
     }
 
@@ -533,6 +649,7 @@ impl<'a, 'c> ObjectiveEvaluator<'a, 'c> {
             constraints,
             options,
             counts: EvaluationCounts::default(),
+            objective_width: 0,
         })
     }
 
@@ -549,6 +666,89 @@ impl<'a, 'c> ObjectiveEvaluator<'a, 'c> {
     ) -> Result<(Array1<f64>, Vec<ObjectiveEvaluation>)> {
         let (values, _, records) = self.run(points, true)?;
         Ok((values, records))
+    }
+
+    /// Evaluate design rows and return their merit decomposition as one batch record.
+    ///
+    /// Input: finite design rows, one design per row. Output: an [`ObjectiveEvaluationBatch`]
+    /// with one sample row per design. The callbacks, counts, policy calls, and errors are those
+    /// of [`Self::evaluate`]; only the layout differs (sample-row arrays instead of per-design
+    /// records).
+    ///
+    /// A zero-row batch calls no callback, because native callbacks never receive an empty
+    /// matrix. Its arrays have zero rows, `d` point columns, and the widths that earlier calls of
+    /// this evaluator established: one objective column for a scalar objective, the latest column
+    /// count for a vector objective (0 before any call), and the residual counts of the constraint
+    /// source when its rows are known (0 before the first residual evaluation or without a source).
+    pub fn evaluate_batch(
+        &mut self,
+        points: ArrayView2<'_, f64>,
+    ) -> Result<ObjectiveEvaluationBatch> {
+        let (values, _, records) = self.run(points, true)?;
+        let rows = points.nrows();
+        let (objectives, inequalities, equalities) = match records.first() {
+            Some(first) => (
+                first.base_objectives.len(),
+                first.inequality_penalty_terms.len(),
+                first.equality_penalty_terms.len(),
+            ),
+            None => {
+                let (inequalities, equalities) = self
+                    .constraints
+                    .as_ref()
+                    .filter(|source| source.rows_known())
+                    .map_or((0, 0), |source| {
+                        (
+                            source.tolerances.inequality.len(),
+                            source.tolerances.equality.len(),
+                        )
+                    });
+                (self.objective_width, inequalities, equalities)
+            }
+        };
+        let mut batch = ObjectiveEvaluationBatch {
+            points: points.to_owned(),
+            base_objectives: Array2::zeros((rows, objectives)),
+            unconstrained_objective: Array1::zeros(rows),
+            objective: values,
+            constraints: Vec::with_capacity(rows),
+            inequality_penalty: Array1::zeros(rows),
+            equality_penalty: Array1::zeros(rows),
+            barrier: Array1::zeros(rows),
+            inequality_penalty_terms: Array2::zeros((rows, inequalities)),
+            equality_penalty_terms: Array2::zeros((rows, equalities)),
+            barrier_terms: Array2::zeros((rows, inequalities)),
+            constraint_source: self.constraints.is_some(),
+        };
+        for (row, record) in records.into_iter().enumerate() {
+            batch
+                .base_objectives
+                .row_mut(row)
+                .assign(&record.base_objectives);
+            batch.unconstrained_objective[row] = record.unconstrained_objective;
+            batch.inequality_penalty[row] = record.inequality_penalty;
+            batch.equality_penalty[row] = record.equality_penalty;
+            batch.barrier[row] = record.barrier;
+            batch
+                .inequality_penalty_terms
+                .row_mut(row)
+                .assign(&record.inequality_penalty_terms);
+            batch
+                .equality_penalty_terms
+                .row_mut(row)
+                .assign(&record.equality_penalty_terms);
+            batch
+                .barrier_terms
+                .row_mut(row)
+                .assign(&record.barrier_terms);
+            batch
+                .constraints
+                .push(record.constraints.unwrap_or_else(|| ConstraintResiduals {
+                    inequality: Array1::zeros(0),
+                    equality: Array1::zeros(0),
+                }));
+        }
+        Ok(batch)
     }
 
     /// Evaluate design rows and return only their merits.
@@ -722,6 +922,7 @@ impl<'a, 'c> ObjectiveEvaluator<'a, 'c> {
                         "objective must contain at least one column".into(),
                     ));
                 }
+                self.objective_width = values.ncols();
                 Ok(values)
             }
         }

@@ -81,6 +81,7 @@ fn run_fixture(
         objective: &mut objective,
         inequality: Some(&mut inequality),
         equality: None,
+        combined: None,
     };
     optimize_quantities_of_interest(
         mapping,
@@ -145,6 +146,157 @@ fn quantities_of_interest_reach_the_projected_minimum_with_a_fixed_coordinate() 
         result.number_of_evaluations,
         calls.borrow().iter().map(Array2::nrows).sum::<usize>()
     );
+}
+
+/// Return the fixture measures with a second physical measure `x0 - 0.5`, counting the model rows.
+fn two_physical_measures(
+    rows: &RefCell<usize>,
+) -> impl FnMut(ArrayView2<'_, f64>) -> Result<MappingResponse> + '_ {
+    move |designs: ArrayView2<'_, f64>| {
+        *rows.borrow_mut() += designs.nrows();
+        let p = designs.map_axis(Axis(1), |x| (x[0] - 1.0).powi(2) + (x[2] - 2.0).powi(2));
+        let mut q = Array2::zeros((designs.nrows(), 2));
+        for (row, x) in designs.rows().into_iter().enumerate() {
+            q[[row, 0]] = x[0] + x[2] - 2.0;
+            q[[row, 1]] = x[0] - 0.5;
+        }
+        MappingResponse::new(p.insert_axis(Axis(1)), q)
+    }
+}
+
+/// A combined constraint mapper gives the result of the equal pair of separate mappers.
+///
+/// The fixture adds the physical measure `x0 - 0.5`. The separate form maps physical column 0 to
+/// the inequality and column 1 to the equality; the combined form returns both columns from one
+/// call. The equality is active at the optimum `[0.5, 0.5, 1.5]` (objective `0.5`, tolerance
+/// `1e-6`). Both forms give the same design, objective, status, and model rows. Regression: the
+/// combined form maps residuals differently or costs extra model rows.
+#[test]
+fn combined_mapper_matches_separate_mappers() {
+    let run = |combined_form: bool| -> (MappedOptimizationResult, usize) {
+        let rows = RefCell::new(0_usize);
+        let mut mapping = two_physical_measures(&rows);
+        let mut objective = performance_column;
+        let mut inequality =
+            |_: ArrayView2<'_, f64>, q: ArrayView2<'_, f64>| -> Result<Array2<f64>> {
+                Ok(q.column(0).to_owned().insert_axis(Axis(1)))
+            };
+        let mut equality =
+            |_: ArrayView2<'_, f64>, q: ArrayView2<'_, f64>| -> Result<Array2<f64>> {
+                Ok(q.column(1).to_owned().insert_axis(Axis(1)))
+            };
+        let mut combined = |_: ArrayView2<'_, f64>,
+                            q: ArrayView2<'_, f64>|
+         -> Result<(Array2<f64>, Array2<f64>)> {
+            Ok((
+                q.column(0).to_owned().insert_axis(Axis(1)),
+                q.column(1).to_owned().insert_axis(Axis(1)),
+            ))
+        };
+        let mut mappers = if combined_form {
+            QuantityMappers {
+                objective: &mut objective,
+                inequality: None,
+                equality: None,
+                combined: Some(&mut combined),
+            }
+        } else {
+            QuantityMappers {
+                objective: &mut objective,
+                inequality: Some(&mut inequality),
+                equality: Some(&mut equality),
+                combined: None,
+            }
+        };
+        let options = QuantityOptions {
+            mapped: fixed_middle(),
+            ..Default::default()
+        };
+        let result = optimize_quantities_of_interest(
+            &mut mapping,
+            array![[0.0, 0.5, 0.0]].view(),
+            array![-5.0, -5.0].view(),
+            array![5.0, 5.0].view(),
+            &mut mappers,
+            SolverSelection::Native(&PointSolver::default()),
+            &options,
+        )
+        .unwrap();
+        drop(mapping);
+        let rows = *rows.borrow();
+        (result, rows)
+    };
+    let (separate, separate_rows) = run(false);
+    let (combined, combined_rows) = run(true);
+    for (actual, expected) in separate.design.iter().zip([0.5, 0.5, 1.5]) {
+        assert!(
+            (actual - expected).abs() <= 1e-6,
+            "design {}",
+            separate.design
+        );
+    }
+    assert!((separate.objective.unwrap() - 0.5).abs() <= 1e-6);
+    assert_eq!(combined.design, separate.design);
+    assert_eq!(combined.objective, separate.objective);
+    assert_eq!(combined.optimization.status, separate.optimization.status);
+    assert_eq!(
+        combined.number_of_evaluations,
+        separate.number_of_evaluations
+    );
+    assert_eq!(combined_rows, separate_rows);
+}
+
+/// A combined mapper together with a separate one is an input error before any mapping call.
+///
+/// Both the scalar and the Pareto workflow reject the mix with the documented text. Regression:
+/// one mapper is silently ignored, or the mix is found only after model work.
+#[test]
+fn combined_and_separate_mappers_cannot_be_mixed() {
+    let rows = RefCell::new(0_usize);
+    let mut mapping = two_physical_measures(&rows);
+    let mut objective = performance_column;
+    let mut inequality = physical_column;
+    let mut combined =
+        |p: ArrayView2<'_, f64>, _: ArrayView2<'_, f64>| -> Result<(Array2<f64>, Array2<f64>)> {
+            Ok((p.to_owned(), Array2::zeros((p.nrows(), 0))))
+        };
+    let mut mappers = QuantityMappers {
+        objective: &mut objective,
+        inequality: Some(&mut inequality),
+        equality: None,
+        combined: Some(&mut combined),
+    };
+    let expected = DesignOptError::InvalidInput(
+        "combined constraint mappers cannot be mixed with separate inequality or equality mappers"
+            .into(),
+    );
+    let scalar = optimize_quantities_of_interest(
+        &mut mapping,
+        array![[0.0, 0.5, 0.0]].view(),
+        array![-5.0, -5.0].view(),
+        array![5.0, 5.0].view(),
+        &mut mappers,
+        SolverSelection::Native(&PointSolver::default()),
+        &QuantityOptions {
+            mapped: fixed_middle(),
+            ..Default::default()
+        },
+    );
+    assert_eq!(scalar.unwrap_err(), expected);
+    let pareto = optimize_quantities_of_interest_pareto(
+        &mut mapping,
+        array![[0.0, 0.5, 0.0]].view(),
+        array![-5.0, -5.0].view(),
+        array![5.0, 5.0].view(),
+        &mut mappers,
+        &ParetoQuantityOptions {
+            mapped: fixed_middle(),
+            ..Default::default()
+        },
+    );
+    assert_eq!(pareto.unwrap_err(), expected);
+    drop(mapping);
+    assert_eq!(*rows.borrow(), 0);
 }
 
 /// Rejected rows reach no mapper: they get the placeholders and a positive rejection column.
@@ -253,6 +405,77 @@ fn noisy_mode_qualifies_with_one_fresh_observation() {
     let fresh = result.final_evaluation.unwrap();
     assert_eq!(fresh.physical_feasibility, array![[1.0]]);
     assert_eq!(fresh.designs, array![[0.5, 0.5, 1.5]]);
+}
+
+/// Noisy mode rechecks a population threshold stop with the fresh objective.
+///
+/// Differential evolution (6 members, seed 2) with `objective_threshold = 100` stops after its
+/// initial population, because every fixture objective is below `100` there (mapping calls 1 and
+/// 2). The mapping adds `1000` to `p` from call 3 on, so the fresh final observation misses the
+/// threshold. Expect `FinalObjectiveThresholdFailed`, `success == false`, the solver termination
+/// `ObjectiveThreshold`, and the verdict of the run kept. Regression: the workflow envelope drops
+/// the population threshold, so the recheck never runs.
+#[test]
+fn noisy_population_threshold_stop_is_rechecked() {
+    let calls = std::cell::Cell::new(0_usize);
+    let mut mapping = |designs: ArrayView2<'_, f64>| -> Result<MappingResponse> {
+        calls.set(calls.get() + 1);
+        let shift = if calls.get() >= 3 { 1000.0 } else { 0.0 };
+        let p = designs.map_axis(Axis(1), |x| {
+            (x[0] - 1.0).powi(2) + (x[2] - 2.0).powi(2) + shift
+        });
+        let q = designs.map_axis(Axis(1), |x| x[0] + x[2] - 2.0);
+        MappingResponse::new(p.insert_axis(Axis(1)), q.insert_axis(Axis(1)))
+    };
+    let solver = PointSolver::DifferentialEvolution(PopulationSolver {
+        options: DifferentialEvolutionOptions {
+            population: PopulationOptions {
+                population_size: 6,
+                objective_threshold: Some(100.0),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        seed: 2,
+        ..Default::default()
+    });
+    let mut objective = performance_column;
+    let mut mappers = QuantityMappers {
+        objective: &mut objective,
+        inequality: None,
+        equality: None,
+        combined: None,
+    };
+    let options = QuantityOptions {
+        mapped: MappedOptions {
+            noisy_repeat_evaluations: true,
+            ..fixed_middle()
+        },
+        ..Default::default()
+    };
+    let result = optimize_quantities_of_interest(
+        &mut mapping,
+        array![[0.0, 0.5, 0.0]].view(),
+        array![-5.0, -5.0].view(),
+        array![5.0, 5.0].view(),
+        &mut mappers,
+        SolverSelection::Native(&solver),
+        &options,
+    )
+    .unwrap();
+    assert_eq!(calls.get(), 3);
+    assert_eq!(result.optimization.objective_threshold, Some(100.0));
+    assert_eq!(
+        result.optimization.solver_status,
+        OptimizationStatus::ObjectiveThreshold
+    );
+    assert_eq!(
+        result.optimization.status,
+        OptimizationStatus::FinalObjectiveThresholdFailed
+    );
+    assert!(!result.optimization.success);
+    assert_eq!(result.optimization.feasible, Some(true));
+    assert!(result.objective.unwrap() > 100.0);
 }
 
 /// A budget that denies the initial batch leaves the objective and the verdict unavailable.
@@ -451,6 +674,7 @@ fn mapped_pareto_search_returns_reconstructed_archive_designs() {
         objective: &mut objective,
         inequality: None,
         equality: None,
+        combined: None,
     };
     let options = ParetoQuantityOptions {
         mapped: MappedOptions {
@@ -505,6 +729,7 @@ fn empty_start_runs_population_solvers_only() {
             objective: &mut objective,
             inequality: Some(&mut inequality),
             equality: None,
+            combined: None,
         };
         optimize_quantities_of_interest(
             &mut mapping,

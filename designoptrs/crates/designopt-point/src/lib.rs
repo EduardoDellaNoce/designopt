@@ -50,7 +50,9 @@ pub use limited_memory_bfgs::{
     Gradient, LimitedMemoryBfgsOptions, ObjectiveGradient, limited_memory_bfgs,
     limited_memory_bfgs_with_constraints,
 };
-pub use merit::{EvaluationOptions, ObjectiveEvaluation, ObjectiveEvaluator};
+pub use merit::{
+    EvaluationOptions, ObjectiveEvaluation, ObjectiveEvaluationBatch, ObjectiveEvaluator,
+};
 pub use pattern_search::{
     ConstrainedPatternSearchIteration, ConstrainedPatternSearchOptions,
     ConstrainedPatternSearchProgressCallback, ConstrainedPatternSearchResult,

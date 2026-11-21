@@ -22,13 +22,17 @@ use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 
 use super::logging::{ConstraintLog, ConstraintLogger, ObjectiveLog, ObjectiveLogger};
-use super::policies::{self, Observations, ObservedConstraints, ObservedObjective, Witness};
+use super::policies::{
+    self, Observations, ObservedConstraints, ObservedObjective, ShiftedConstraints, Tightening,
+    Witness,
+};
 use crate::accounting::{EvaluationBudget, EvaluationBudgetExceeded, EvaluationLedger};
 use crate::bayesian::{BayesianOptimizationResult, BayesianOptions, bayesian_optimization};
 use crate::constrained::{
     AugmentedLagrangianOptions, ConstrainedCallbacks, ConstrainedOptimizationResult,
-    ConstraintCallback, ConstraintResiduals, MovingAsymptotesOptions, NonfiniteModelPolicy,
-    NonlinearConstraints, SequentialOptions, augmented_lagrangian_with_callbacks,
+    ConstraintCallback, ConstraintResiduals, DEFAULT_CONSTRAINT_TOLERANCE, FeasibleStartOptions,
+    FeasibleStartResult, MovingAsymptotesOptions, NonfiniteModelPolicy, NonlinearConstraints,
+    SequentialOptions, augmented_lagrangian_with_callbacks, feasible_start,
     method_of_moving_asymptotes_with_callbacks, sequential_linear_programming_with_callbacks,
     sequential_quadratic_programming_with_callbacks,
 };
@@ -586,6 +590,20 @@ pub struct SolveResult {
     pub success: bool,
     /// Domain and constraint verdict at `point`, or `None` when it is unavailable.
     pub feasible: Option<bool>,
+    /// Largest raw excess (tolerance zero) of `point` over the requirements that its verdict
+    /// reads, from the same evidence as `feasible`; `None` exactly when `feasible` is `None`.
+    ///
+    /// A native verdict copies the `constraint_violation` of the native record (`Some(0.0)` for an
+    /// evaluated box-only pattern search). A check of the workflow (a custom solver, a
+    /// best-feasible replacement, the final check of a two-phase solve, a re-check with
+    /// `return_constraint_tolerance`, or the original-constraint query of a tightened phase) takes
+    /// the largest of the bound excess `max(lower - x, x - upper, 0)`, the integer excess
+    /// `|x - round(x)|` of the integer coordinates, and the raw residual excess of its evidence
+    /// (the witness, the largest of the matching verified observations, or the query). A design
+    /// outside the domain is judged without a query, so its value is then a lower bound of the full
+    /// violation. `+inf` marks a rejected residual. With one shared tolerance `t`, a feasible design
+    /// has `constraint_violation <= t`. DesignOptPy has the same result field.
+    pub constraint_violation: Option<f64>,
     /// Human-readable termination evidence.
     pub message: String,
     /// Iterations, generations, polls, or simplex updates of all phases.
@@ -598,6 +616,7 @@ pub struct SolveResult {
     /// Objective at `initial_point`, or `None` when it is unknown.
     pub initial_objective_value: Option<f64>,
     /// Residuals observed together with the objective at `point`, when the native record keeps them.
+    /// A phase with `constraint_backoff` keeps the residuals of its tightened problem here.
     pub final_constraints: Option<ConstraintResiduals>,
     /// Active objective threshold of the solver options, when one is set.
     pub objective_threshold: Option<f64>,
@@ -613,6 +632,11 @@ pub struct SolveResult {
     pub refinement_result: Option<Box<SolveResult>>,
     /// Phase whose design this result returns, for a two-phase solve.
     pub returned_phase: Option<ReturnedPhase>,
+    /// Feasible-start recovery of this phase (`WorkflowOptions::feasible_start`), or `None` when
+    /// no recovery ran: without the option, without constraints or start rows, after a feasible
+    /// start row, and at the top level of a two-phase solve (each phase keeps its own record).
+    /// The record is recovery evidence, not a feasibility certificate of `point`.
+    pub feasibility_result: Option<Box<FeasibleStartResult>>,
     /// Native record of the solver.
     pub details: SolverDetails,
 }
@@ -633,6 +657,7 @@ impl SolveResult {
             solver_status: OptimizationStatus::MaxEvaluations,
             success: false,
             feasible: None,
+            constraint_violation: None,
             message: String::new(),
             n_iterations: 0,
             counts: EvaluationCounts::default(),
@@ -645,6 +670,7 @@ impl SolveResult {
             search_result: None,
             refinement_result: None,
             returned_phase: None,
+            feasibility_result: None,
             details,
         }
     }
@@ -669,10 +695,91 @@ pub struct WorkflowOptions {
     pub reuse_history_residuals: bool,
     /// A second solver that starts from the returned design. Default `None`.
     pub refinement: Option<PointSolver>,
+    /// Recover a feasible start before each phase with `constrained::feasible_start`. Default
+    /// `None` (no recovery).
+    ///
+    /// Before a phase whose problem has constraints and at least one start row, one counted
+    /// constraint batch checks every start row with the source tolerances (never with
+    /// `return_constraint_tolerance`). The phase then starts from the first feasible row, and no
+    /// recovery runs. Otherwise recovery starts from the row with the smallest summed violation
+    /// `sum(max(c, 0)) + sum(|h|)` (the earliest on a tie) and runs on the phase constraints and
+    /// bounds; the phase starts from the recovered `point`, also when recovery did not reach
+    /// feasibility, and keeps the record in `SolveResult::feasibility_result`. Recovery evaluates
+    /// no objective. Its rows are constraint rows of the phase and enter `constraint_log`; it gets
+    /// the smaller of its own `max_evaluations` and the remaining rows. A denied start check is
+    /// an `Evaluation` error with the denial message, as DesignOptPy raises
+    /// `EvaluationBudgetExceededError` there. Without constraints or start rows nothing runs.
+    ///
+    /// Native limits: recovery needs finite bounds and a problem without integer coordinates
+    /// (input errors before any callback when a recovery can run). DesignOptPy minimizes
+    /// `sum(max(c, 0)) + w * sum(h^2)` with SLSQP; the native recovery minimizes the squared
+    /// tolerance excess with its inner solver and restarts, so the recovered start can differ.
+    pub feasible_start: Option<FeasibleStartOptions>,
+    /// One residual tolerance `t` for every returned-design decision. Default `None` keeps the
+    /// constraint-source tolerances.
+    ///
+    /// Behavior: with `Some(t)`, every residual column of a returned design passes when `c <= t`
+    /// and `|h| <= t`; the bounds and integer coordinates stay exact. `t` judges the final verdict
+    /// (a native verdict becomes `native feasible && the witness passes t`; one counted query
+    /// decides only when a constrained problem has no witness of the design), the best-feasible
+    /// candidates, both phase verdicts of a refinement, and the final check of a two-phase solve.
+    /// A nominal `Converged` that fails becomes `Infeasible`. The solvers keep searching with their
+    /// own tolerances, the start check and the recovery of `feasible_start` keep the source
+    /// tolerances, and the mapped workflows keep `constraint_tolerance`. Without constraints `t`
+    /// changes no verdict.
+    ///
+    /// Example: minimize `x` subject to `x >= 0.5`. A search with tolerance 0 returns `0.5`; a
+    /// refinement with `1e-6` returns `0.4999995`. Judged at each source tolerance both pass and
+    /// the cheaper refinement wins; `Some(0.0)` judges both phases with one rule, so the search
+    /// design wins.
+    ///
+    /// Domain: finite, nonnegative, and not larger than the smallest constraint-source tolerance of
+    /// the problem (`DEFAULT_CONSTRAINT_TOLERANCE` when the tolerances are omitted or the problem
+    /// has no constraints). Theory: the returned check can then only be stricter than the search,
+    /// so a design that the search judged infeasible never becomes feasible, and a converged status
+    /// can only change to `Infeasible`; status and `feasible` stay consistent without a second
+    /// nominal status. DesignOptPy has the same keyword and restriction.
+    pub return_constraint_tolerance: Option<f64>,
+    /// Constraint back-off `d`, finite and nonnegative. Default `0.0` (no tightening).
+    ///
+    /// Behavior: with `d > 0`, the solver phase solves a tightened problem (with `refinement`,
+    /// only the refinement phase does). Its bounds come from `backed_off_bounds`, its start rows
+    /// are clipped into them, its nonlinear inequalities are `c(x) + d <= 0` (an inactive `-inf`
+    /// stays `-inf`), its equalities stay, and every residual has the tolerance `backoff_tolerance`,
+    /// or `s_min / 10` with the smallest back-off `s_min`. The tightened source keeps the
+    /// `nonfinite_policy` of the problem. A `feasible_start` recovery of the phase runs on the
+    /// tightened problem, with its start check at the back-off tolerance. The shift sits above the
+    /// loggers and below the counters of a custom solver, so the counts and the logs hold the
+    /// original residuals `c`. A nested `solve` inside a tightened custom phase sees `c + d1` and
+    /// adds its own shift: `(c + d1) + d2 <= 0` with its own tolerance, and its logs keep the outer
+    /// shift. Without constraints only the bounds move. The best-feasible selection of a tightened
+    /// phase runs on the tightened problem with the tightened tolerances.
+    ///
+    /// Final check: the records of a tightened phase (`final_constraints`, candidate residuals)
+    /// describe the tightened problem, so one counted query of the original constraints decides
+    /// `feasible` of its design, at any budget, with the source tolerances or
+    /// `return_constraint_tolerance`. A denied query gives `MaxEvaluations` and `feasible == None`.
+    /// Under a finite budget, a returned tightened refinement keeps the verdict of that query as the
+    /// witness of the returned design, so the final check of the two-phase solve adds no query. The
+    /// phase result keeps its own status: `Infeasible` from the solver means that the run did not
+    /// meet the tightened constraints, while `feasible` describes the original constraints.
+    ///
+    /// Theory: a design that meets the tightened problem within `t` meets each original
+    /// requirement with the margin `s - t >= 0.9 s` (default `t`), so a small model error cannot
+    /// make it infeasible. Tradeoff: the design can cost more than a design on the original
+    /// boundary; to first order, the extra cost is the sum of each active back-off times its
+    /// Lagrange multiplier. Native problems have no linear constraint source, so only nonlinear
+    /// inequalities and bounds move. Integer coordinates are an input error. DesignOptPy has the
+    /// same keyword.
+    pub constraint_backoff: f64,
+    /// Tolerance of every residual of the tightened problem, finite and nonnegative. Default
+    /// `None` uses `s_min / 10`. It needs `constraint_backoff > 0`. DesignOptPy has the same keyword.
+    pub backoff_tolerance: Option<f64>,
 }
 
 impl Default for WorkflowOptions {
-    /// Use the DesignOptPy defaults: no logs, no selection, residual reuse on, no refinement.
+    /// Use the DesignOptPy defaults: no logs, no selection, residual reuse on, no refinement, no
+    /// recovery, the source tolerances for the returned design, and no back-off.
     fn default() -> Self {
         Self {
             log_evaluations: false,
@@ -680,6 +787,10 @@ impl Default for WorkflowOptions {
             return_best_feasible: false,
             reuse_history_residuals: true,
             refinement: None,
+            feasible_start: None,
+            return_constraint_tolerance: None,
+            constraint_backoff: 0.0,
+            backoff_tolerance: None,
         }
     }
 }
@@ -714,10 +825,17 @@ impl Default for WorkflowOptions {
 /// `GeneticAlgorithmOptions::reuse_equal_designs`, `InfeasibleObjectiveEvaluation::Skip` for GA
 /// and CMA-ES, `BruteForceOptions::lazy_sampling` with explicit sampling points, and, for
 /// sampling without explicit points, more start rows than `max_evaluations`
-/// (so a sampling refinement with `max_evaluations == 0`). So an invalid refinement option runs no
-/// search callback. Checks that need the box or the refinement start (for example velocity-limit
-/// lengths, a box-width overflow, or Bayesian start rows outside the box or more than
-/// `initial_evaluations`) run when the phase starts, as the DesignOptPy solvers check them.
+/// (so a sampling refinement with `max_evaluations == 0`); a `return_constraint_tolerance` that is
+/// negative, nonfinite, or larger than the smallest constraint-source tolerance; a negative or
+/// nonfinite `constraint_backoff` or `backoff_tolerance`, a `backoff_tolerance` without a positive
+/// back-off, and a positive back-off with integer coordinates; the
+/// `FeasibleStartOptions::validate` errors of `feasible_start`, and, when a recovery can run
+/// (constraints and a start row), an
+/// infinite bound (`"feasible_start requires finite bounds"`) or integer coordinates
+/// (`"feasible_start requires a problem without integer_variables"`). So an invalid refinement
+/// option runs no search callback. Checks that need the box or the refinement start (for example
+/// velocity-limit lengths, a box-width overflow, or Bayesian start rows outside the box or more
+/// than `initial_evaluations`) run when the phase starts, as the DesignOptPy solvers check them.
 /// Callback errors propagate unchanged.
 ///
 /// # Algorithm and limits
@@ -727,8 +845,22 @@ impl Default for WorkflowOptions {
 ///   remaining rows), and its rows are charged to the solve ledger. Policy checks reserve their
 ///   rows on the same ledger, so the budget covers the whole solve. `counts` reports every row.
 /// - Logging. `log_evaluations` wraps the objective and the constraint callback of every phase in
-///   an `ObjectiveLogger` and a `ConstraintLogger`. Policy checks are not logged. The logs of two
-///   phases are merged in call order under `log_history_limit`.
+///   an `ObjectiveLogger` and a `ConstraintLogger`. Policy checks are not logged; the start check
+///   and the rows of a feasible-start recovery are. The logs of two phases are merged in call
+///   order under `log_history_limit`.
+/// - Recovery. With `feasible_start`, each phase of a constrained problem first checks its start
+///   rows in one counted batch and starts from the first feasible row; without one, it runs
+///   `constrained::feasible_start` and starts from the recovered design (see
+///   `WorkflowOptions::feasible_start`). The phase keeps the record in `feasibility_result`.
+/// - Returned-design tolerance. With `return_constraint_tolerance`, one tolerance `t` judges every
+///   returned-design decision below: a native verdict once more (with its witness, or one counted
+///   query without one), the best-feasible candidates, both phase verdicts, and the final checks.
+///   The domain tests stay exact (see `WorkflowOptions::return_constraint_tolerance`).
+/// - Back-off. With `constraint_backoff > 0`, the solver phase (with `refinement`, the refinement
+///   phase only) solves the tightened problem of `backed_off_bounds` and `c + d <= 0`, and one
+///   counted query of the original constraints decides `feasible` of its design, at any budget.
+///   Under a finite budget a returned tightened refinement keeps that verdict as the witness of the
+///   returned design (see `WorkflowOptions::constraint_backoff`).
 /// - Best-feasible selection. The candidates are the start (with a known objective), each retained
 ///   history record with a design and its objective, and the final design; a custom solver gives
 ///   the start and the final design only. A candidate is feasible when its residuals meet the row
@@ -767,7 +899,8 @@ impl Default for WorkflowOptions {
 ///
 /// A returned earlier design is not a convergence certificate. Success does not certify a global
 /// optimum. Native limits: SLP, augmented Lagrangian, and MMA need a nonlinear constraint
-/// (DesignOptPy SLP and MMA do not), and `refinement` takes only native solvers.
+/// (DesignOptPy SLP and MMA do not), `refinement` takes only native solvers, and a
+/// `feasible_start` recovery needs finite bounds and no integer coordinates.
 pub fn solve(
     problem: &mut PointProblem<'_, '_>,
     solver: SolverSelection<'_>,
@@ -781,10 +914,13 @@ pub fn solve(
     if let Some(refinement) = &workflow.refinement {
         refinement.check(problem, 1)?;
     }
+    validate_workflow(problem, workflow)?;
     let ledger = EvaluationLedger::new(problem.evaluation_budget);
     let finite_budget = problem.evaluation_budget.total.is_some();
     let Some(refinement) = &workflow.refinement else {
-        let mut result = run_phase(problem, solver, workflow, &ledger, finite_budget)?;
+        // Without refinement, the solver phase solves the tightened problem of a back-off.
+        let backoff = workflow.constraint_backoff;
+        let mut result = run_phase(problem, solver, workflow, &ledger, finite_budget, backoff)?;
         result.elapsed_seconds = started.elapsed().as_secs_f64();
         return Ok(result);
     };
@@ -846,7 +982,8 @@ fn run_two_phase(
     observations: &RefCell<Observations>,
 ) -> Result<SolveResult> {
     let finite_budget = problem.evaluation_budget.total.is_some();
-    let search = run_phase(problem, solver, workflow, ledger, finite_budget)?;
+    // With refinement, only the refinement phase solves the tightened problem of a back-off.
+    let search = run_phase(problem, solver, workflow, ledger, finite_budget, 0.0)?;
     let start = problem.bounds.clip(search.point.view())?;
     let starts = std::mem::replace(&mut problem.initial_design, start.insert_axis(Axis(0)));
     let refined = run_phase(
@@ -855,11 +992,14 @@ fn run_two_phase(
         workflow,
         ledger,
         finite_budget,
+        workflow.constraint_backoff,
     );
     problem.initial_design = starts;
     let refined = refined?;
-    let search_verdict = policies::phase_verdict(problem, &search, ledger)?;
-    let refinement_verdict = policies::phase_verdict(problem, &refined, ledger)?;
+    // One acceptance rule judges both phases: the source tolerances, or the returned-design one.
+    let tolerance = workflow.return_constraint_tolerance;
+    let search_verdict = policies::phase_verdict(problem, &search, ledger, tolerance)?;
+    let refinement_verdict = policies::phase_verdict(problem, &refined, ledger, tolerance)?;
     let refinement_returned =
         policies::refinement_is_returned(&search, search_verdict, &refined, refinement_verdict);
     let (returned, phase) = if refinement_returned {
@@ -894,6 +1034,7 @@ fn run_two_phase(
         success: returned.success,
         // The final check below decides the verdict of the returned design.
         feasible: None,
+        constraint_violation: None,
         message: returned.message.clone(),
         n_iterations: search.n_iterations + refined.n_iterations,
         counts: phase_counts,
@@ -915,6 +1056,8 @@ fn run_two_phase(
         search_result: None,
         refinement_result: None,
         returned_phase: Some(phase),
+        // Each phase keeps its own recovery record, as DesignOptPy sets none at the top level.
+        feasibility_result: None,
         details: SolverDetails::Sequential,
     };
     // Qualify the returned design once more, as the DesignOptPy accounting boundary of the
@@ -922,12 +1065,31 @@ fn run_two_phase(
     // budget the verified observations of the returned design decide when they all agree. When
     // they disagree, or none exists, or the budget is unlimited, one counted query decides, so a
     // noisy or stateful model can fail a design that its phase accepted.
-    let observed = observations
-        .borrow()
-        .verdict(combined.point.view(), problem.constraints.as_deref());
-    let witness = observed.map_or(Witness::Query, Witness::Known);
+    //
+    // A returned tightened refinement phase judged its design with one counted query of the
+    // original constraints, with the same tolerance and domain. Under a finite budget that verdict
+    // is the witness and comes first, so the tightened phase costs one query and a budget that
+    // admitted it is not exhausted by a second query of the same design.
+    let tightened_witness =
+        (workflow.constraint_backoff > 0.0 && phase == ReturnedPhase::Refinement && finite_budget)
+            .then(|| {
+                refined
+                    .feasible
+                    .map(|verdict| Witness::Known(verdict, refined.constraint_violation))
+            })
+            .flatten();
+    let witness = tightened_witness.unwrap_or_else(|| {
+        let observed = observations.borrow().verdict(
+            combined.point.view(),
+            problem.constraints.as_deref(),
+            tolerance,
+        );
+        observed.map_or(Witness::Query, |(verdict, violation)| {
+            Witness::Known(verdict, Some(violation))
+        })
+    });
     let mut combined =
-        policies::qualify_returned_design(problem, combined, ledger, witness, false)?;
+        policies::qualify_returned_design(problem, combined, ledger, witness, false, tolerance)?;
     let rows = ledger.counts();
     combined.counts = EvaluationCounts {
         objective: rows.objective,
@@ -969,43 +1131,177 @@ fn validate_problem(problem: &PointProblem<'_, '_>) -> Result<()> {
     Ok(())
 }
 
-/// Run one phase: the solver, the requested logging and selection, and custom qualification.
+/// Return the smallest constraint-source tolerance of a problem.
 ///
-/// Output: the phase result. Its `counts` hold the rows and batches that the phase charged to the
-/// ledger, its policy checks included, and the derivative counts of the solver.
+/// Output: the minimum of the tolerance vectors of `problem.constraints`, or
+/// `DEFAULT_CONSTRAINT_TOLERANCE` when the tolerances are omitted (`rows_known() == false`; they
+/// will all be that value), when the vectors are empty, or when the problem has no constraints.
+fn smallest_source_tolerance(problem: &PointProblem<'_, '_>) -> f64 {
+    problem
+        .constraints
+        .as_deref()
+        .filter(|source| source.rows_known())
+        .and_then(|source| {
+            source
+                .tolerances
+                .inequality
+                .iter()
+                .chain(&source.tolerances.equality)
+                .copied()
+                .reduce(f64::min)
+        })
+        .unwrap_or(DEFAULT_CONSTRAINT_TOLERANCE)
+}
+
+/// Check the workflow options that need the problem, before any callback.
+///
+/// Errors (`InvalidInput`): a `return_constraint_tolerance` that is negative or nonfinite
+/// (`"return_constraint_tolerance must be finite and nonnegative"`) or larger than the smallest
+/// constraint-source tolerance (`"return_constraint_tolerance must not exceed the constraint
+/// tolerance of the problem"`); a `constraint_backoff` that is negative or nonfinite
+/// (`"constraint_backoff must be finite and nonnegative"`); a `backoff_tolerance` that is negative
+/// or nonfinite (`"backoff_tolerance must be finite and nonnegative"`) or set without a positive
+/// back-off (`"backoff_tolerance requires constraint_backoff > 0"`); a positive back-off with
+/// integer coordinates (`"constraint_backoff requires a problem without integer_variables"`); the
+/// `FeasibleStartOptions::validate` errors, and, when a recovery can run (the problem has
+/// constraints and the solve has a start row: at least one row, or a refinement phase), an
+/// infinite bound (`"feasible_start requires finite bounds"`) or integer coordinates
+/// (`"feasible_start requires a problem without integer_variables"`).
+fn validate_workflow(problem: &PointProblem<'_, '_>, workflow: &WorkflowOptions) -> Result<()> {
+    let backoff = workflow.constraint_backoff;
+    if !backoff.is_finite() || backoff < 0.0 {
+        return input_error("constraint_backoff must be finite and nonnegative".into());
+    }
+    if let Some(tolerance) = workflow.backoff_tolerance {
+        if !tolerance.is_finite() || tolerance < 0.0 {
+            return input_error("backoff_tolerance must be finite and nonnegative".into());
+        }
+        if backoff == 0.0 {
+            return input_error("backoff_tolerance requires constraint_backoff > 0".into());
+        }
+    }
+    if backoff > 0.0 && !problem.integer_variables.is_empty() {
+        return input_error(
+            "constraint_backoff requires a problem without integer_variables".into(),
+        );
+    }
+    if let Some(tolerance) = workflow.return_constraint_tolerance {
+        if !tolerance.is_finite() || tolerance < 0.0 {
+            return input_error(
+                "return_constraint_tolerance must be finite and nonnegative".into(),
+            );
+        }
+        if tolerance > smallest_source_tolerance(problem) {
+            return input_error(
+                "return_constraint_tolerance must not exceed the constraint tolerance of the problem"
+                    .into(),
+            );
+        }
+    }
+    if let Some(options) = &workflow.feasible_start {
+        options.validate()?;
+        let recovers = problem.constraints.is_some()
+            && (problem.initial_design.nrows() > 0 || workflow.refinement.is_some());
+        if recovers {
+            let bounds = &problem.bounds;
+            if bounds
+                .lower()
+                .iter()
+                .chain(bounds.upper())
+                .any(|value| !value.is_finite())
+            {
+                return input_error("feasible_start requires finite bounds".into());
+            }
+            if !problem.integer_variables.is_empty() {
+                return input_error(
+                    "feasible_start requires a problem without integer_variables".into(),
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Run one phase: the recovery, the solver, the requested logging and selection, and the
+/// qualification of a custom, replaced, rechecked, or tightened design.
+///
+/// Inputs: the problem, the solver, the workflow options, the solve ledger, the budget rule, and
+/// the back-off of this phase (`0.0` for none; a positive value solves the tightened problem and
+/// qualifies the design with one counted query of the original constraints). Output: the phase
+/// result. Its `counts` hold the rows and batches that the phase charged to the ledger, its policy
+/// checks included, and the derivative counts of the solver.
 fn run_phase(
     problem: &mut PointProblem<'_, '_>,
     solver: SolverSelection<'_>,
     workflow: &WorkflowOptions,
     ledger: &EvaluationLedger,
     finite_budget: bool,
+    backoff: f64,
 ) -> Result<SolveResult> {
     let started = Instant::now();
     let before = ledger.counts();
     let custom = matches!(solver, SolverSelection::Custom(_));
-    let (mut result, objective_log, constraint_log) = if workflow.log_evaluations {
-        logged_dispatch(problem, solver, ledger, workflow.log_history_limit)?
-    } else {
-        (dispatch(problem, solver, ledger)?, None, None)
-    };
+    let recovery = workflow.feasible_start.as_ref();
+    let tolerance = workflow.return_constraint_tolerance;
+    let tightening = (backoff > 0.0)
+        .then(|| Tightening::new(&problem.bounds, backoff, workflow.backoff_tolerance))
+        .transpose()?;
+    let logging = workflow
+        .log_evaluations
+        .then_some(workflow.log_history_limit);
+    let ((mut result, feasibility), objective_log, constraint_log) =
+        if logging.is_none() && tightening.is_none() {
+            (
+                recover_and_dispatch(problem, solver, recovery, ledger)?,
+                None,
+                None,
+            )
+        } else {
+            with_phase_problem(problem, logging, tightening.as_ref(), |phase| {
+                recover_and_dispatch(phase, solver, recovery, ledger)
+            })?
+        };
+    result.feasibility_result = feasibility.map(Box::new);
     let mut replaced = false;
     if workflow.return_best_feasible {
-        (result, replaced) = policies::select_best_feasible(
+        let reuse = workflow.reuse_history_residuals;
+        (result, replaced) = match tightening.as_ref() {
+            // The tightened problem decides the selection with its own tolerances; the original
+            // query below then decides `feasible`.
+            Some(tight) => {
+                with_phase_problem(problem, None, Some(tight), |phase| {
+                    policies::select_best_feasible(phase, result, custom, reuse, ledger, None)
+                })?
+                .0
+            }
+            None => {
+                policies::select_best_feasible(problem, result, custom, reuse, ledger, tolerance)?
+            }
+        };
+    }
+    if tightening.is_some() {
+        // The records of a tightened phase describe the tightened problem, so one counted query
+        // of the original constraints decides, at any budget, for native and custom solvers.
+        result = policies::qualify_returned_design(
             problem,
             result,
-            custom,
-            workflow.reuse_history_residuals,
             ledger,
+            Witness::Query,
+            custom,
+            tolerance,
         )?;
-    }
-    if custom || replaced {
+    } else if custom || replaced {
         // A custom solver gives no trusted verdict, and a replaced design has none of its own.
         let witness = if finite_budget {
             Witness::Recorded
         } else {
             Witness::Query
         };
-        result = policies::qualify_returned_design(problem, result, ledger, witness, custom)?;
+        result =
+            policies::qualify_returned_design(problem, result, ledger, witness, custom, tolerance)?;
+    } else if let Some(tolerance) = tolerance {
+        // A native verdict is judged once more with the one returned-design tolerance.
+        result = policies::recheck_native(problem, result, ledger, tolerance)?;
     }
     let rows = ledger.counts();
     result.counts.objective = rows.objective - before.objective;
@@ -1021,46 +1317,168 @@ fn run_phase(
     Ok(result)
 }
 
-/// Run one solver call with logged callbacks and return the result and both logs.
+/// Outcome of one phase run on wrapped callbacks: the run output and both logs.
+type WrappedPhase<T> = (T, Option<ObjectiveLog>, Option<ConstraintLog>);
+
+/// Run one phase step on a problem with logged or tightened callbacks, and return both logs.
 ///
-/// The loggers wrap the raw callbacks, and the logged constraint source keeps the settings of the
-/// problem source. A tolerance that the logged source sizes is copied back to the problem source.
-fn logged_dispatch(
+/// Inputs: the problem, `logging` (`Some(log_history_limit)` wraps the objective and the
+/// constraint callback in an `ObjectiveLogger` and a `ConstraintLogger`), `tightening` (a
+/// back-off: the bounds of `backed_off_bounds`, the start rows clipped into them, and the
+/// inequalities shifted by `+d` with the back-off tolerance), and the step to run.
+///
+/// Layering, from the solver down: the counters of a custom solver (added by `run_custom`), the
+/// back-off shift, the loggers, and the callbacks of `problem` (with the observers of a two-phase
+/// solve). So the logs and the verified observations hold the original residuals `c`, and a nested
+/// back-off adds to an outer one. Without tightening, the rebound source keeps the settings of the
+/// problem source, and a tolerance that it sizes is copied back. A tightened source has its own
+/// tolerance and is never copied back, so a pending problem source sizes itself with
+/// `DEFAULT_CONSTRAINT_TOLERANCE` at its own first evaluation, the original-constraint query.
+fn with_phase_problem<T>(
     problem: &mut PointProblem<'_, '_>,
-    solver: SolverSelection<'_>,
-    ledger: &EvaluationLedger,
-    limit: Option<usize>,
-) -> Result<(SolveResult, Option<ObjectiveLog>, Option<ConstraintLog>)> {
-    let settings = problem.constraints.as_ref().map(|c| c.settings());
-    let mut objective_logger = ObjectiveLogger::new(&mut *problem.objective, limit);
-    let mut constraint_logger = problem
-        .constraints
-        .as_deref_mut()
-        .map(|c| ConstraintLogger::new(c.callback_mut(), limit));
-    let mut logged_constraints = constraint_logger
-        .as_mut()
-        .zip(settings.as_ref())
-        .map(|(logger, settings)| settings.bind(logger));
-    let mut logged = PointProblem {
-        objective: &mut objective_logger,
-        constraints: logged_constraints.as_mut(),
-        bounds: problem.bounds.clone(),
-        initial_design: problem.initial_design.clone(),
+    logging: Option<Option<usize>>,
+    tightening: Option<&Tightening>,
+    step: impl FnOnce(&mut PointProblem<'_, '_>) -> Result<T>,
+) -> Result<WrappedPhase<T>> {
+    let settings = match (problem.constraints.as_deref(), tightening) {
+        (Some(source), Some(tight)) => Some(source.settings().tightened(tight.tolerance)?),
+        (Some(source), None) => Some(source.settings()),
+        (None, _) => None,
+    };
+    let (bounds, initial_design) = match tightening {
+        Some(tight) => {
+            let mut starts = problem.initial_design.clone();
+            for mut row in starts.rows_mut() {
+                let clipped = tight.bounds.clip(row.view())?;
+                row.assign(&clipped);
+            }
+            (tight.bounds.clone(), starts)
+        }
+        None => (problem.bounds.clone(), problem.initial_design.clone()),
+    };
+    let mut objective_logger = None;
+    let objective: &mut dyn Objective = match logging {
+        Some(limit) => {
+            objective_logger.insert(ObjectiveLogger::new(&mut *problem.objective, limit))
+        }
+        None => &mut *problem.objective,
+    };
+    let mut constraint_logger = None;
+    let mut shifted = None;
+    let mut source = None;
+    if let (Some(constraints), Some(settings)) =
+        (problem.constraints.as_deref_mut(), settings.as_ref())
+    {
+        let raw = constraints.callback_mut();
+        source = Some(match (logging, tightening) {
+            (None, None) => settings.bind(raw),
+            (Some(limit), None) => {
+                settings.bind(constraint_logger.insert(ConstraintLogger::new(raw, limit)))
+            }
+            (None, Some(tight)) => {
+                settings.bind(shifted.insert(ShiftedConstraints::new(raw, tight.backoff)))
+            }
+            (Some(limit), Some(tight)) => {
+                let logger = constraint_logger.insert(ConstraintLogger::new(raw, limit));
+                settings.bind(shifted.insert(ShiftedConstraints::new(logger, tight.backoff)))
+            }
+        });
+    }
+    let mut phase = PointProblem {
+        objective,
+        constraints: source.as_mut(),
+        bounds,
+        initial_design,
         integer_variables: problem.integer_variables.clone(),
         evaluation_budget: problem.evaluation_budget,
     };
-    let result = dispatch(&mut logged, solver, ledger);
-    drop(logged);
-    let learned = logged_constraints
-        .as_ref()
-        .map(NonlinearConstraints::settings);
-    drop(logged_constraints);
+    let outcome = step(&mut phase);
+    drop(phase);
+    let learned = source.as_ref().map(NonlinearConstraints::settings);
+    drop(source);
     let constraint_log = constraint_logger.map(|logger| logger.history());
-    let objective_log = objective_logger.history();
-    if let (Some(constraints), Some(learned)) = (problem.constraints.as_deref_mut(), learned) {
+    let objective_log = objective_logger.map(|logger| logger.history());
+    if tightening.is_none()
+        && let (Some(constraints), Some(learned)) = (problem.constraints.as_deref_mut(), learned)
+    {
         constraints.adopt_rows(&learned);
     }
-    Ok((result?, Some(objective_log), constraint_log))
+    Ok((outcome?, objective_log, constraint_log))
+}
+
+/// Recover a feasible start when requested, then run the selected solver once from it.
+///
+/// Output: the solver result and the recovery record (`None` when no recovery ran). The start
+/// rows of `problem` are restored afterwards, so the recovered start changes only this phase.
+fn recover_and_dispatch(
+    problem: &mut PointProblem<'_, '_>,
+    solver: SolverSelection<'_>,
+    recovery: Option<&FeasibleStartOptions>,
+    ledger: &EvaluationLedger,
+) -> Result<(SolveResult, Option<FeasibleStartResult>)> {
+    let starts = problem.initial_design.clone();
+    let outcome = match recovery {
+        Some(options) => recover_start(problem, options, ledger)
+            .and_then(|feasibility| Ok((dispatch(problem, solver, ledger)?, feasibility))),
+        None => dispatch(problem, solver, ledger).map(|result| (result, None)),
+    };
+    problem.initial_design = starts;
+    outcome
+}
+
+/// Check the start rows of a constrained phase and recover a feasible start when none passes.
+///
+/// Input: the phase problem, whose start rows the function replaces, the recovery options, and the
+/// solve ledger. Without constraints or start rows the function does nothing and returns `None`.
+/// Otherwise one counted constraint batch checks every start row with the source tolerances. The
+/// first feasible row becomes the only start, and the output is `None`. Without a feasible row,
+/// `constrained::feasible_start` runs from the row with the smallest summed violation
+/// `sum(max(c, 0)) + sum(|h|)` (the earliest on a tie), with the phase bounds and the smaller of
+/// its own `max_evaluations` and the remaining rows. Its counted rows are charged to the ledger,
+/// its `point` becomes the only start (also without feasibility), and its record is the output.
+///
+/// Errors: a denied start check returns an `Evaluation` error with the denial message and runs no
+/// callback; callback and recovery errors propagate.
+fn recover_start(
+    problem: &mut PointProblem<'_, '_>,
+    options: &FeasibleStartOptions,
+    ledger: &EvaluationLedger,
+) -> Result<Option<FeasibleStartResult>> {
+    let rows = problem.initial_design.nrows();
+    let Some(constraints) = problem.constraints.as_deref_mut() else {
+        return Ok(None);
+    };
+    if rows == 0 {
+        return Ok(None);
+    }
+    let mut reservation = ledger.reserve(0, rows).map_err(budget_error)?;
+    let records = constraints.evaluate_channel(problem.initial_design.view(), &mut reservation)?;
+    drop(reservation);
+    for (row, record) in records.iter().enumerate() {
+        if record.feasible(&constraints.tolerances)? {
+            let start = problem.initial_design.row(row).to_owned();
+            problem.initial_design = start.insert_axis(Axis(0));
+            return Ok(None);
+        }
+    }
+    // Rank the start rows by their summed violation; the earliest row wins a tie, as argmin does.
+    let summed = |record: &ConstraintResiduals| -> f64 {
+        record.inequality.iter().map(|c| c.max(0.0)).sum::<f64>()
+            + record.equality.iter().map(|h| h.abs()).sum::<f64>()
+    };
+    let mut best = 0;
+    for row in 1..rows {
+        if summed(&records[row]) < summed(&records[best]) {
+            best = row;
+        }
+    }
+    let mut controls = options.clone();
+    controls.max_evaluations = capped(options.max_evaluations, ledger.remaining());
+    let start = problem.initial_design.row(best).to_owned();
+    let recovered = feasible_start(start.view(), &problem.bounds, constraints, &controls)?;
+    ledger.charge(&recovered.counts);
+    problem.initial_design = recovered.point.clone().insert_axis(Axis(0));
+    Ok(Some(recovered))
 }
 
 /// Run the selected solver once on the problem callbacks.
@@ -1202,7 +1620,7 @@ fn run_native(
             run_population(
                 problem,
                 name,
-                None,
+                options.population.objective_threshold,
                 StartRule::BestInitial,
                 |population, initial| {
                     let mut rng = ChaCha8Rng::seed_from_u64(solver.seed);
@@ -1223,7 +1641,7 @@ fn run_native(
             run_population(
                 problem,
                 name,
-                None,
+                options.population.objective_threshold,
                 StartRule::BestInitial,
                 |population, initial| {
                     let mut rng = ChaCha8Rng::seed_from_u64(solver.seed);
@@ -1244,7 +1662,7 @@ fn run_native(
             run_population(
                 problem,
                 name,
-                None,
+                options.population.objective_threshold,
                 StartRule::BestInitial,
                 |population, initial| {
                     let mut rng = ChaCha8Rng::seed_from_u64(solver.seed);
@@ -1584,6 +2002,7 @@ fn from_constrained(result: ConstrainedOptimizationResult, start: Array1<f64>) -
     envelope.initial_point = start;
     envelope.initial_objective_value = result.initial_objective_value;
     envelope.final_constraints = result.final_constraints.clone();
+    envelope.constraint_violation = result.constraint_violation;
     envelope.details = SolverDetails::Constrained(Box::new(result));
     envelope
 }
@@ -1604,6 +2023,7 @@ fn from_pattern(result: ConstrainedPatternSearchResult) -> SolveResult {
     envelope.initial_point = result.initial_point.clone();
     envelope.initial_objective_value = result.initial_objective_value;
     envelope.final_constraints = result.final_constraints.clone();
+    envelope.constraint_violation = result.constraint_violation;
     envelope.details = SolverDetails::PatternSearch(Box::new(result));
     envelope
 }
@@ -1623,6 +2043,8 @@ fn from_box_pattern(result: PatternSearchResult) -> SolveResult {
     );
     envelope.initial_point = result.initial_point.clone();
     envelope.initial_objective_value = result.initial_objective_value;
+    // A box-only search reads no residual: an evaluated design has zero residual excess.
+    envelope.constraint_violation = result.feasible.map(|_| 0.0);
     envelope.details = SolverDetails::UnconstrainedPatternSearch(Box::new(result));
     envelope
 }
@@ -1643,6 +2065,7 @@ fn from_nelder_mead(result: NelderMeadResult) -> SolveResult {
     envelope.initial_point = result.initial_point.clone();
     envelope.initial_objective_value = result.initial_objective_value;
     envelope.final_constraints = result.final_constraints.clone();
+    envelope.constraint_violation = result.constraint_violation;
     envelope.details = SolverDetails::NelderMead(Box::new(result));
     envelope
 }
@@ -1736,6 +2159,7 @@ fn run_population(
     envelope.solver_status = result.solver_status.status();
     envelope.success = result.success;
     envelope.feasible = result.qualification_available.then_some(result.feasible);
+    envelope.constraint_violation = result.constraint_violation;
     envelope.message = format!(
         "The {name} run stopped with {}.",
         result.solver_status.as_str()
@@ -1884,7 +2308,8 @@ pub(super) fn budget_error(denial: EvaluationBudgetExceeded) -> DesignOptError {
 
 /// Run a custom solver on counted callbacks with the remaining budget.
 ///
-/// The counters wrap the (possibly logged) callbacks, so a denied call reaches no logger.
+/// The counters wrap the (possibly logged or tightened) callbacks, so a denied call reaches no
+/// logger, and a nested `solve` of the custom solver sees the residuals of a tightened phase.
 fn run_custom(
     problem: &mut PointProblem<'_, '_>,
     solver: &mut dyn CustomSolver,

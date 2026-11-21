@@ -238,6 +238,14 @@ residuals of their constraints: without a cap one fresh constraint query decides
 agreeing residuals observed with the merit rows of the returned design decide. The constrained methods below use the
 stricter conjunction of the accepted witness and the fresh verdict; for a deterministic callback both rules agree.
 
+`constraint_violation: Option<f64>` is the largest raw excess (tolerance zero) of the returned design, in residual units,
+from the same evidence as `feasible`: positive inequality and absolute equality residuals, and in a workflow check and in
+`FeasiblePopulationResult` also the bound excess and the integer excess. It is `None` exactly when the verdict is unavailable, `0.0` for a design that meets every
+requirement exactly, and `+inf` for a rejected residual. With one shared tolerance `t`, a feasible design has a value at most `t`.
+`ConstrainedOptimizationResult`, `ConstrainedPatternSearchResult` (whose `violation` stays the tolerance-adjusted excess),
+`NelderMeadResult`, `FeasiblePopulationResult`, `FeasibleParetoResult` (the largest value of its archive), `FeasibleStartResult`,
+and `workflow::SolveResult` carry it. Box-only results get no field, because their verdict reads no residual.
+
 `EvaluationBudget { total: None }` is unlimited; `Some(0)` admits no callback rows.
 Cloned `EvaluationLedger` handles share state.
 Reservations admit the complete declared callback operation before it starts.
@@ -291,6 +299,12 @@ The terms change the minimized scalar. They never certify feasibility.
 
 `evaluate` returns one `ObjectiveEvaluation` record per design with the raw columns, the scalarized objective, the merit,
 the residuals, and the penalty and barrier totals before scaling. It runs the policies also at `r == 0`, so records explain the merit.
+Each record also keeps the per-constraint decomposition: `inequality_penalty_terms`, `equality_penalty_terms`, and
+`barrier_terms` hold one raw policy value per residual, and the totals are their sums. A term is zero where its policy did not
+run, for example every penalty term when the barrier replaces the inequality penalty, so the terms show which constraint
+drives a total. `evaluate_batch` returns the same decomposition as one `ObjectiveEvaluationBatch` with sample-row arrays
+(row `i` describes design `i`); `record(i)` gives the per-design record of a row. A zero-row batch calls no callback and keeps
+the objective and residual widths that earlier calls established.
 `values` and `values_and_constraints` run no policy at `r == 0`. `values_and_constraints` also returns the residuals of the same call.
 Policy values may be `+inf` (a saturated penalty or a barrier at its boundary); NaN and `-inf` are evaluation errors.
 Under `NonfiniteModelPolicy::Reject`, a rejected design has merit `+inf` and an inactive `-inf` inequality adds no term.
@@ -460,6 +474,8 @@ Quasi-Newton accepts infinite bounds. `ConstrainedOptions::inner_solver` is `Non
 Projected limited-memory BFGS and pattern search are explicit alternatives with their own controls.
 Inner merit limits remain separate from physical limits.
 Feasible-start recovery reserves its required final residual row before inner work.
+Its objective weights the squared equality excess with `FeasibleStartOptions::equality_residual_weight` (default `1.0`, finite and positive).
+`constrained::nonlinear_constraint_violation` returns the DesignOptPy measure `sum(max(c, 0)) + w * sum(h^2)` of one residual record.
 An inner limit ends one start and permits later restarts while physical capacity remains.
 A completed recovery-satisfying probe prevents unnecessary restarts, including after a custom inner own-limit error.
 Unavailable internal physical derivative evidence returns `NumericalError`; it does not create a zero derivative.
@@ -485,11 +501,17 @@ A gradient method holds `workflow::GradientSolver { options, evaluation }`; with
 The mapped workflows qualify a Bayesian result by its selected observation, as DesignOptPy does.
 One evaluation budget covers every phase and every policy check of a solve.
 `workflow::WorkflowOptions` adds evaluation logs (`log_evaluations`, `log_history_limit`), best-feasible selection
-(`return_best_feasible`, `reuse_history_residuals`), and a second refinement solver (`refinement`, with `returned_phase`).
+(`return_best_feasible`, `reuse_history_residuals`), a second refinement solver (`refinement`, with `returned_phase`),
+feasible-start recovery before each phase (`feasible_start`, with `feasibility_result`; finite bounds and no integer
+coordinates), one returned-design tolerance for every final, phase, and best-feasible verdict
+(`return_constraint_tolerance`, at most the smallest source tolerance), and a constraint back-off
+(`constraint_backoff`, `backoff_tolerance`, and `workflow::backed_off_bounds`) that solves a tightened problem and
+checks its design against the original constraints.
 A returned earlier design reports `BestFeasibleSelected` and never claims convergence.
 
 The mapped workflows `workflow::optimize_quantities_of_interest`, `workflow::optimize_quantities_of_interest_pareto`,
 and `workflow::optimize_performance_score` optimize quantities of a bottom-up mapping over its free coordinates.
+The residuals come from separate inequality and equality mappers, or from one `combined` mapper that returns both groups per call.
 Rejected rows (a `+inf` measure) get finite placeholders and a rejection inequality, and the final check reads the raw response.
 A noisy mode qualifies the returned design with one fresh observation.
 

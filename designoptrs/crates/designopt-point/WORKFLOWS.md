@@ -2,7 +2,8 @@
 
 The `workflow` module gives every native scalar solver of `designopt-point` one entry point,
 `workflow::solve`, and one result envelope, `SolveResult`. It adds optional policies around a
-solver: evaluation logs, best-feasible selection, and a second refinement solver. The mapped
+solver: evaluation logs, best-feasible selection, a second refinement solver, feasible-start
+recovery, one returned-design tolerance, and a constraint back-off. The mapped
 workflows optimize quantities of interest of a bottom-up mapping through the same entry point.
 The names of options, fields, and solvers are those of DesignOptPy `solve` and its mapped workflows.
 
@@ -112,19 +113,30 @@ fn main() -> Result<()> {
 ## Result envelope
 
 `SolveResult` holds the returned `point`, `objective_value` (`None` when no design was evaluated),
-`status`, `solver_status`, `success`, `feasible`, `message`, `n_iterations`, `counts`, the start
+`status`, `solver_status`, `success`, `feasible`, `constraint_violation`, `message`, `n_iterations`,
+`counts`, the start
 (`initial_point`, `initial_objective_value`), the witness `final_constraints` (the residuals
 observed together with the objective at `point`, when the native record keeps them), the active
-`objective_threshold`, `elapsed_seconds`, the logs, the phase results, and `details`, the native
-record. `Ok` means that the solver returned an outcome, not that it converged. `success` is true
+`objective_threshold`, `elapsed_seconds`, the logs, the phase results, the feasible-start recovery
+record `feasibility_result` (`None` when no recovery ran), and `details`, the native record. `Ok` means that the solver returned an outcome, not that it converged. `success` is true
 only for a converged or threshold stop at a verified feasible design.
+
+`constraint_violation` is the largest raw excess (tolerance zero) of `point`, from the evidence of
+`feasible`, and `None` exactly when `feasible` is `None`. A native verdict copies the value of the
+native record (`Some(0.0)` for an evaluated box-only pattern search). A check of the workflow takes
+the largest of the bound excess, the integer excess `|x - round(x)|`, and the raw residual excess of
+its evidence: the witness, the largest of the agreeing verified observations, or the query. A
+design outside the domain is judged without a query, so its value is then a lower bound, as in
+DesignOptPy.
 
 A population or sampling result gives `status = public_status()`, `solver_status` from its stop
 reason, `feasible` only when its qualification was available, and the witness of the candidate at
 `point`. Its start fields follow DesignOptPy: DE, PSO, and GA report the initial member with the
 smallest violation (then the smallest objective); CMA-ES reports its evaluated initial mean and
 sampling its first observed row. A population record in `details` counts the rows of its own phase.
-`message` names its stop reason.
+`message` names its stop reason. `objective_threshold` is `BruteForceOptions::objective_threshold`
+for sampling and `PopulationOptions::objective_threshold` for DE, PSO, and GA, so the noisy recheck
+of the mapped workflows applies to a threshold stop of each of them.
 
 A Bayesian result copies `point`, `objective_value`, `status`, `solver_status`, `success`,
 `feasible`, `message`, `n_iterations`, `initial_point` (the incumbent of the initial batch), and
@@ -170,6 +182,50 @@ a phase result reports its own rows and the rows of its policy checks.
   methods can be higher than in DesignOptPy. Set it to false for a model that can change between calls.
 - `refinement` (default `None`) runs a second native solver from the returned design, clipped into
   the bounds. Any `PointSolver` variant can refine.
+- `feasible_start` (default `None`) holds `constrained::FeasibleStartOptions`. Before each phase of
+  a constrained problem with a start row, one counted constraint batch checks every start row with
+  the source tolerances. The phase starts from the first feasible row. Without one, the native
+  recovery `constrained::feasible_start` runs from the row with the smallest summed violation
+  `sum(max(c, 0)) + sum(|h|)`, and the phase starts from the recovered design, also when recovery
+  did not reach feasibility: recovery is an attempt, not a certificate. The phase keeps the record
+  in `SolveResult::feasibility_result`; a two-phase result keeps it per phase and has none at the
+  top level. Recovery rows are constraint rows of the phase and enter the constraint log; recovery
+  gets the smaller of its own `max_evaluations` and the remaining rows. A denied start check is an
+  `Evaluation` error with the denial message, as DesignOptPy raises `EvaluationBudgetExceededError`
+  there. A custom solver receives the recovered start. The native recovery minimizes the squared
+  tolerance excess, DesignOptPy minimizes `sum(max(c, 0)) + w * sum(h^2)` with SLSQP, so the
+  recovered start can differ; the start-row rule, the counts, and the result field agree.
+- `return_constraint_tolerance` (default `None`, the source tolerances) is one residual tolerance
+  `t` for every returned-design decision: each column passes when `c <= t` and `|h| <= t`, and the
+  bounds and integer coordinates stay exact. `t` judges a native verdict once more (`native
+  feasible && the witness passes t`, with one counted query only when a constrained problem has no
+  witness of the design), the best-feasible candidates, both phase verdicts of a refinement, and
+  the final checks. A nominal `Converged` that fails becomes `Infeasible`. The solvers keep their
+  own tolerances, and `feasible_start` keeps the source tolerances. `t` must be finite,
+  nonnegative, and at most the smallest source tolerance (`DEFAULT_CONSTRAINT_TOLERANCE` when the
+  tolerances are omitted or there are no constraints). So the returned check can only be stricter
+  than the search, and a converged status can only become `Infeasible`. Example: for `x >= 0.5`, a
+  search design `0.5` and a refinement design `0.4999995` both pass at the tolerance `1e-6`, and
+  the cheaper refinement wins; `Some(0.0)` judges both phases with one rule, and the search wins.
+- `constraint_backoff` (default `0.0`) and `backoff_tolerance` (default `None`) tighten the problem
+  of the solver phase, or of the refinement phase only when `refinement` is set. The bounds come
+  from `workflow::backed_off_bounds` (a two-sided coordinate moves inward by `min(d, 1/2)` times its
+  width, a one-sided bound by `d`; fixed coordinates and infinite bounds stay), the start rows are
+  clipped into them, every nonlinear inequality becomes `c(x) + d <= 0`, and every residual of the
+  tightened problem has the tolerance `backoff_tolerance`, or `s_min / 10` with the smallest
+  back-off `s_min`. A design that meets the tightened problem within that tolerance meets each
+  original requirement with the margin `s - t >= 0.9 s`; the tradeoff is a design that can cost more.
+  The shift sits above the loggers and below the counters of a custom solver, so the logs and the
+  counts hold the original residuals, and a nested `solve` with its own back-off adds to the outer
+  one: `(c + d1) + d2 <= 0`. A `feasible_start` recovery of the phase and its best-feasible
+  selection run on the tightened problem. The records of the phase describe the tightened problem,
+  so one counted query of the original constraints decides `feasible` of its design, at any budget,
+  with the source tolerances or `return_constraint_tolerance`; a denied query gives
+  `MaxEvaluations`. The phase keeps its own status, so `Infeasible` from the solver means that the
+  run did not meet the tightened constraints. Input errors before any callback: a negative or
+  nonfinite back-off or tolerance, `backoff_tolerance` without a positive back-off, and integer
+  coordinates. Native problems have no linear constraint source, so only the nonlinear inequalities
+  and the bounds move.
 
 A solver's stopping test certifies the design where it stopped, so a returned earlier design never
 reports convergence.
@@ -180,7 +236,8 @@ With `refinement`, the result has `details = SolverDetails::Sequential`, both ph
 `search_result` and `refinement_result`, and `returned_phase`. The refinement design is returned
 only when its verdict is true and either the search verdict is not true or the refinement objective
 is at most the search objective; a tie keeps the refinement. A phase without a verdict is checked
-at its design with one counted constraint query. Otherwise the search design is returned, also when
+at its design with one counted constraint query. With `return_constraint_tolerance`, both phase
+verdicts and the final check below use its one tolerance. Otherwise the search design is returned, also when
 neither phase qualified. The top-level design, objective, status, and witness come from the
 returned phase; `initial_point` comes from the search phase; counts, iterations, and logs cover both
 phases. `ReturnedPhase::as_str` gives `"search"` or `"refinement"`.
@@ -193,7 +250,11 @@ latest objective call and the latest constraint call had equal design rows, each
 residuals become one verified observation. When the observations of the returned design disagree,
 or none exists, one counted constraint query decides; at an unlimited budget this query always
 decides. `feasible` and `success` describe this final check, a converged design that fails it
-becomes `Infeasible`, and a denied query gives `MaxEvaluations`.
+becomes `Infeasible`, and a denied query gives `MaxEvaluations`. With `constraint_backoff`, a
+returned refinement phase has judged its design with one counted query of the original
+constraints; under a finite budget that verdict and its `constraint_violation` come first and are
+the witness of the returned design, so the tightened phase costs one query and a budget that
+admitted it is not exhausted by a second query of the same design.
 
 The observations match the returned design by its coordinates only, so they cannot tell which
 observation the returned phase accepted. For a deterministic model they all agree, so the check
@@ -237,12 +298,16 @@ fn main() -> Result<()> {
 
 `ObjectiveLogger` and `ConstraintLogger` wrap one callback each. A call counts before the callback
 runs, so a failed call stays in `number_of_calls` and `number_of_evaluations` (design rows); only a
-successful call enters the history. A single-design call is logged as a one-row matrix. The loggers
+successful call enters the history. A standalone `ConstraintLogger` records the raw callback
+output; the constraint source validates it afterwards, so a record that the source rejects (other
+widths, NaN, or `+inf` under the default policy) can stay in the history of a standalone logger. In
+a `solve` run that rejection ends the solve with an error and returns no log. A single-design call is logged as a one-row matrix. The loggers
 forward the row-batch choice of their callback. `ObjectiveLog::samples` and `objectives`, and
 `ConstraintLog::samples`, `inequality`, and `equality`, stack the retained calls. A native
 `ConstraintCallback` always returns both residual groups, so a `ConstraintLog` needs no separate
 inequality or equality samples. A problem without constraints has no constraint log; the internal
-bound-only callback of SQP is not logged. Policy checks are not logged.
+bound-only callback of SQP is not logged. Policy checks are not logged; the start check and the
+recovery rows of `feasible_start` are, because they belong to the phase.
 
 ## Custom solvers
 
@@ -261,8 +326,12 @@ specification there.
 
 - SLP, augmented Lagrangian, and MMA need at least one nonlinear constraint.
 - `refinement` takes only native solvers.
-- `WorkflowOptions` has no `feasible_start` field. DesignOptPy `solve(feasible_start=...)` has no
-  native counterpart in this module yet.
+- A `feasible_start` recovery needs finite bounds (`"feasible_start requires finite bounds"`),
+  because the native recovery searches a finite box, and a problem without integer coordinates
+  (`"feasible_start requires a problem without integer_variables"`), because it has no integer
+  lattice; DesignOptPy uses SciPy differential evolution there. Both are input errors before any
+  callback when a recovery can run (constraints and a start row); otherwise the option changes
+  nothing.
 - No `PointSolver` variant exists for penalty and barrier methods. Use a `CustomSolver` for them.
 - `PointSolver::Bayesian` runs with the native collaborators only; a Bayesian run with callbacks is
   a `CustomSolver`.
@@ -287,6 +356,12 @@ Adapter rules:
   Equality values are finite. A mapper keeps its width and returns one row per usable row. A mapper
   with an unknown width learns it from one zero-row call when a batch has no usable row; a `(0, 0)`
   objective output then means one column.
+- `QuantityMappers::combined` (a `CombinedQuantityMapper`) returns both residual groups,
+  `(inequality, equality)`, from one call per batch, in place of the separate `inequality` and
+  `equality` mappers. Each group follows the rules of its separate mapper, a group with zero
+  columns is an absent group, and with no usable row one zero-row call learns both widths. A
+  combined mapper together with a separate one is an input error before any mapping call
+  (`"combined constraint mappers cannot be mixed with separate inequality or equality mappers"`).
 - One response cache serves the objective and the constraint adapters. Only an identical request
   matrix reuses a response; the cache keeps the `response_cache_size` most recently used requests.
   `number_of_evaluations` counts the model rows of uncached requests, the final observation
@@ -383,6 +458,7 @@ fn main() -> Result<()> {
         objective: &mut objective,
         inequality: Some(&mut inequality),
         equality: None,
+        combined: None,
     };
     // A custom solver that adds evaluation logs to the native SQP run.
     let mut logged_sqp = |problem: &mut PointProblem<'_, '_>| -> Result<SolveResult> {
