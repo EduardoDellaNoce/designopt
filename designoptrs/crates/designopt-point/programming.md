@@ -66,7 +66,7 @@ Its coefficients use `linear * x + constant`, with one coefficient row per outpu
 Each model uses `xᵀquadratic[o]x + linear[o]x + constant[o]`, without a one-half factor.
 An absent low-level callback returns one typed zero-width model without callback work.
 
-`CoefficientProbeOptions` controls the callback domain, center, scale, batch size, and retained samples.
+`CoefficientProbeOptions` controls the callback domain, center, scale, batch size, row cap, and retained samples.
 Finite intervals default to a represented midpoint and an in-bound symmetric radius.
 The radius comes from distances to the represented center, rather than independently rounded endpoint halves.
 An automatic radius rounds inward when its final coordinate additions would leave the bounds.
@@ -95,6 +95,19 @@ A finite constant whose value spacing exceeds the largest probe scale remains a 
 The Python binding emits `RuntimeWarning`; Rust callers inspect the retained diagnostic.
 `batch_size` caps rows per callback call. It does not cap total temporary coefficient or sample storage.
 
+`max_evaluations` caps the design rows of one operation: the probe rows of one recovery, or the four designs of one validation.
+Let `n_free` count the coordinates with a positive scale.
+Affine recovery needs `n_free + 1` rows. Quadratic recovery needs `(n_free + 1) * (n_free + 2) / 2` rows.
+Fixed coordinates add no rows. Batching and output columns do not change the count.
+The default `None` sets no cap. `Some(0)` rejects every operation with a callback, because the center row is always needed.
+An absent recovery callback returns its empty model before the check.
+The operation compares its planned rows with the cap after the probe geometry checks and before any callback.
+A cap below the planned rows returns `InvalidInput` with the text
+`coefficient recovery needs {required} probe rows, which exceeds max_evaluations ({maximum})`,
+or `coefficient validation needs 4 rows, which exceeds max_evaluations ({maximum})`.
+A partial probe set cannot determine the interpolation equations, so no incomplete model is returned.
+To recover a model with fewer rows, fix coordinates with a zero scale or use the affine model.
+
 Coefficient products and quotients keep powers of two separate from their finite normalized factors.
 The normalized factor is the mantissa; the integer power is the binary exponent.
 The combined exponent is restored after multiplication and division.
@@ -107,12 +120,18 @@ Scaled arithmetic adds per-term work. It does not provide exact polynomial arith
 
 `CoefficientRecovery` retains models and `CoefficientRecoveryEvidence` separately from validation.
 The evidence always includes physical geometry, actual row/call counts, and elapsed time.
+The geometry is the probe `center`, the half-steps `scale`, the `free_coordinates`, and the declared probe domain `bounds`.
+Absent probe bounds appear as negative and positive infinity in every coordinate.
+Every probe `center ± scale` lies inside `bounds` up to rounding, so a caller can place independent designs in the same domain.
+Probe options with the reported `bounds`, `center`, and `scale` reproduce the same probe rows.
+An explicit center and scale take precedence over the derived defaults, and infinite bounds clamp nothing.
 `retain_probes` additionally retains points, grouped outputs, and per-batch application metadata.
 
 Call `validate_affine_coefficients` or `validate_quadratic_coefficients` for independent sampled checks.
 Four deterministic designs use the center and three off-center patterns within the physical bounds.
 Their normalized offsets are 0, base, -0.41*base+0.19, and 0.67*base-0.23.
 The batch cap applies to these validation calls.
+`max_evaluations` below 4 rejects the validation after its tolerance and geometry checks and before any callback.
 Validation checks output schemas, model levels, and changes from the first validation point.
 The change check excludes the model constant and allows floating-point rounding of callback differences.
 A large constant therefore cannot alone hide resolved nonlinear variation.
@@ -134,8 +153,15 @@ Residual constants become negative right-hand sides in the native coefficient pr
 The tolerance must be finite and positive, including when validation is disabled.
 The standalone native validation functions also permit zero for an exact sampled comparison.
 Missing probe bounds inherit the program bounds. Explicit probe bounds must stay inside those bounds.
+The recovery evidence then reports the inherited or explicit probe bounds as its `bounds`.
 Every physically movable program coordinate needs a positive probe scale.
 A zero-scale restriction is valid for low-level recovery but cannot define a program on a larger domain.
+`probes.max_evaluations` caps each recovery and each validation operation.
+With validation enabled, the route checks the 4 validation rows against the cap before its first callback.
+It checks them after the program bounds, the tolerance, and the probe bounds.
+The objective recovery runs first and needs at least as many rows as the affine constraint recovery.
+So once the validation check passes, a cap rejection can only come from the objective recovery, still before any callback.
+The final constraint check row after a solve is not capped. Any cap that admits a recovery is at least 1, so it admits that row.
 
 `solve_linear_program_callbacks` and `solve_quadratic_program_callbacks` complete the recovery and solve workflow.
 The initial design must be finite, dimensionally correct, and inside the variable bounds.

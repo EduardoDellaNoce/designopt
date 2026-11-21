@@ -5,11 +5,12 @@
 
 use std::{cell::Cell, collections::BTreeMap};
 
-use designopt_core::Result;
+use designopt_core::{DesignOptError, Result};
 use designopt_point::coefficients::{CoefficientProbeOptions, FunctionEvaluation};
 use designopt_point::programming::{
     ActiveSetOptions, CallbackProgramOptions, ProgramBounds, SimplexOptions,
-    solve_linear_program_callbacks, solve_quadratic_program_callbacks,
+    recover_linear_program, recover_quadratic_program, solve_linear_program_callbacks,
+    solve_quadratic_program_callbacks,
 };
 use ndarray::{Array2, ArrayView2, array};
 
@@ -513,5 +514,63 @@ fn constraint_group_widths_remain_fixed_between_recovery_and_validation() {
             )
             .is_err()
         );
+    }
+}
+
+/// Callback program recovery checks the 4 rows of each validation against `max_evaluations` before any callback.
+///
+/// One variable on `[0, 1]` with `probes.max_evaluations = Some(3)`. `recover_linear_program` (objective `x + 5`)
+/// and `recover_quadratic_program` (objective `(x - 0.25)^2`) with `validate_model = true` return `InvalidInput`
+/// with the validation text, and the objective callback receives no row. With `validate_model = false`, both
+/// recoveries fit the cap and use 2 and 3 objective rows. The comparison of counts and the message is exact.
+///
+/// Regression: program validation exceeds the cap, or the cap fails only after recovery callbacks ran.
+#[test]
+fn callback_programs_check_the_validation_rows_before_any_callback() {
+    let bounds = ProgramBounds::new(array![0.0], array![1.0]).unwrap();
+    for quadratic in [false, true] {
+        for validate_model in [true, false] {
+            let rows = Cell::new(0);
+            let mut objective = |points: ArrayView2<'_, f64>| -> Result<FunctionEvaluation> {
+                rows.set(rows.get() + points.nrows());
+                Ok(FunctionEvaluation::single(points.mapv(|x| {
+                    if quadratic {
+                        (x - 0.25).powi(2)
+                    } else {
+                        x + 5.0
+                    }
+                })))
+            };
+            let options = CallbackProgramOptions {
+                validate_model,
+                probes: CoefficientProbeOptions {
+                    max_evaluations: Some(3),
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let outcome = if quadratic {
+                recover_quadratic_program(&mut objective, None, &bounds, &options)
+                    .map(|recovery| recovery.objective_evidence.counts.rows)
+            } else {
+                recover_linear_program(&mut objective, None, &bounds, &options)
+                    .map(|recovery| recovery.objective_evidence.counts.rows)
+            };
+            if validate_model {
+                assert!(
+                    matches!(
+                        &outcome,
+                        Err(DesignOptError::InvalidInput(text))
+                            if text == "coefficient validation needs 4 rows, which exceeds max_evaluations (3)"
+                    ),
+                    "{outcome:?}"
+                );
+                assert_eq!(rows.get(), 0);
+            } else {
+                let expected = if quadratic { 3 } else { 2 };
+                assert_eq!(outcome.unwrap(), expected);
+                assert_eq!(rows.get(), expected);
+            }
+        }
     }
 }

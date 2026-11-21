@@ -351,6 +351,8 @@ Results retain that program and its result. Its certificates use displacement co
 Callback LP/QP results retain separate recovery, validation, and final original-residual evidence.
 Unresolved coefficient outputs become finite constants with explicit evidence and a Python warning.
 Four independent validation designs are used by default.
+`CoefficientProbeOptions::max_evaluations` (default `None`, no cap) rejects a recovery or validation whose design rows exceed the cap, before any callback.
+`CoefficientRecoveryEvidence::bounds` reports the declared probe domain, with infinities for absent bounds; see [programming.md](programming.md).
 Coefficient certificates do not establish that a callback is globally affine or quadratic.
 Native binary-scaled coefficient products can retain a finite complete transform when an intermediate quotient underflows.
 That representable-domain extension differs from the target NumPy intermediate check.

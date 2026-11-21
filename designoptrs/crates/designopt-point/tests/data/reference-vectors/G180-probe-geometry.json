@@ -1,0 +1,333 @@
+{
+  "description": "Resolved probe geometry of affine and quadratic coefficient recovery (center, half-step scale, zero-based free coordinates, declared bounds with infinities for absent bounds) and the probe rows that a callback sum(x) received. All inputs are dyadic, so the comparison is exact.",
+  "cases": [
+    {
+      "name": "unbounded-default",
+      "n_dimension": 2,
+      "options": {
+        "bounds": null,
+        "center": null,
+        "scale": null
+      },
+      "expected": {
+        "center": [
+          0.0,
+          0.0
+        ],
+        "scale": [
+          1.0,
+          1.0
+        ],
+        "free_coordinates": [
+          0,
+          1
+        ],
+        "bounds": {
+          "lower": [
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            }
+          ],
+          "upper": [
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            }
+          ]
+        },
+        "affine_probe_rows": 3,
+        "quadratic_probe_rows": 6
+      }
+    },
+    {
+      "name": "fixed-coordinate-interval",
+      "n_dimension": 2,
+      "options": {
+        "bounds": {
+          "lower": [
+            2.0,
+            0.0
+          ],
+          "upper": [
+            2.0,
+            4.0
+          ]
+        },
+        "center": null,
+        "scale": null
+      },
+      "expected": {
+        "center": [
+          2.0,
+          2.0
+        ],
+        "scale": [
+          0.0,
+          2.0
+        ],
+        "free_coordinates": [
+          1
+        ],
+        "bounds": {
+          "lower": [
+            2.0,
+            0.0
+          ],
+          "upper": [
+            2.0,
+            4.0
+          ]
+        },
+        "affine_probe_rows": 2,
+        "quadratic_probe_rows": 3
+      }
+    },
+    {
+      "name": "finite-intervals",
+      "n_dimension": 2,
+      "options": {
+        "bounds": {
+          "lower": [
+            2.0,
+            4.0
+          ],
+          "upper": [
+            3.0,
+            6.0
+          ]
+        },
+        "center": null,
+        "scale": null
+      },
+      "expected": {
+        "center": [
+          2.5,
+          5.0
+        ],
+        "scale": [
+          0.5,
+          1.0
+        ],
+        "free_coordinates": [
+          0,
+          1
+        ],
+        "bounds": {
+          "lower": [
+            2.0,
+            4.0
+          ],
+          "upper": [
+            3.0,
+            6.0
+          ]
+        },
+        "affine_probe_rows": 3,
+        "quadratic_probe_rows": 6
+      }
+    },
+    {
+      "name": "one-sided-bounds",
+      "n_dimension": 2,
+      "options": {
+        "bounds": {
+          "lower": [
+            1.0,
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            }
+          ],
+          "upper": [
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            5.0
+          ]
+        },
+        "center": null,
+        "scale": null
+      },
+      "expected": {
+        "center": [
+          2.0,
+          4.0
+        ],
+        "scale": [
+          1.0,
+          1.0
+        ],
+        "free_coordinates": [
+          0,
+          1
+        ],
+        "bounds": {
+          "lower": [
+            1.0,
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            }
+          ],
+          "upper": [
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            5.0
+          ]
+        },
+        "affine_probe_rows": 3,
+        "quadratic_probe_rows": 6
+      }
+    },
+    {
+      "name": "explicit-center-in-bounds",
+      "n_dimension": 2,
+      "options": {
+        "bounds": {
+          "lower": [
+            0.0,
+            0.0
+          ],
+          "upper": [
+            4.0,
+            10.0
+          ]
+        },
+        "center": [
+          1.0,
+          7.0
+        ],
+        "scale": null
+      },
+      "expected": {
+        "center": [
+          1.0,
+          7.0
+        ],
+        "scale": [
+          1.0,
+          3.0
+        ],
+        "free_coordinates": [
+          0,
+          1
+        ],
+        "bounds": {
+          "lower": [
+            0.0,
+            0.0
+          ],
+          "upper": [
+            4.0,
+            10.0
+          ]
+        },
+        "affine_probe_rows": 3,
+        "quadratic_probe_rows": 6
+      }
+    },
+    {
+      "name": "explicit-center-and-scale",
+      "n_dimension": 2,
+      "options": {
+        "bounds": null,
+        "center": [
+          10.0,
+          -3.0
+        ],
+        "scale": [
+          2.0,
+          0.25
+        ]
+      },
+      "expected": {
+        "center": [
+          10.0,
+          -3.0
+        ],
+        "scale": [
+          2.0,
+          0.25
+        ],
+        "free_coordinates": [
+          0,
+          1
+        ],
+        "bounds": {
+          "lower": [
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            }
+          ],
+          "upper": [
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            }
+          ]
+        },
+        "affine_probe_rows": 3,
+        "quadratic_probe_rows": 6
+      }
+    },
+    {
+      "name": "all-fixed",
+      "n_dimension": 1,
+      "options": {
+        "bounds": null,
+        "center": [
+          0.5
+        ],
+        "scale": [
+          0.0
+        ]
+      },
+      "expected": {
+        "center": [
+          0.5
+        ],
+        "scale": [
+          0.0
+        ],
+        "free_coordinates": [],
+        "bounds": {
+          "lower": [
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            }
+          ],
+          "upper": [
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            }
+          ]
+        },
+        "affine_probe_rows": 1,
+        "quadratic_probe_rows": 1
+      }
+    }
+  ]
+}

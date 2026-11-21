@@ -3,9 +3,18 @@ deterministic inputs and the expected outputs of one behavior, with a short
 description and the comparison tolerances. A script wrote each file from the
 DesignOptPy implementation of the same behavior (package designoptpy-point):
 
+- G075-absolute-step-gradient-record.json: the gradient record of one
+  steepest-descent iteration with the nominal stencil and an absolute step.
+  The tests in solver_derivative_controls.rs read it.
+- G075-general-stencil-gradient-record.json: the gradient record of one
+  steepest-descent iteration with a five-point general stencil that shifts at
+  a lower bound. The tests in solver_derivative_controls.rs read it.
 - G077-lagrange-tolerance.json: the release decision of the multiplier-sign
   tolerance of the active-set quadratic program solver. The tests in
   active_set_lagrange_tolerance.rs read it.
+- G081-default-gradient-record.json: the gradient record of one
+  steepest-descent iteration with the default derivative options. The tests in
+  solver_derivative_controls.rs read it.
 - G115-objective-merit.json: the merit, the scalarized objective, and the
   penalty and barrier totals of the objective evaluator (ObjectiveEvaluator in
   evaluation.py) for four one-row cases. The tests in
@@ -13,15 +22,13 @@ DesignOptPy implementation of the same behavior (package designoptpy-point):
 - G118-population-constraint-selection.json: the initial selection of
   differential evolution under the two constraint selection modes. The tests in
   population_constraint_selection.rs read it.
-- G075-absolute-step-gradient-record.json: the gradient record of one
-  steepest-descent iteration with the nominal stencil and an absolute step.
-  The tests in solver_derivative_controls.rs read it.
-- G075-general-stencil-gradient-record.json: the gradient record of one
-  steepest-descent iteration with a five-point general stencil that shifts at
-  a lower bound. The tests in solver_derivative_controls.rs read it.
-- G081-default-gradient-record.json: the gradient record of one
-  steepest-descent iteration with the default derivative options. The tests in
-  solver_derivative_controls.rs read it.
+- G180-probe-geometry.json: the resolved probe geometry (center, scale, free
+  coordinates, and declared bounds) and the probe row counts of affine and
+  quadratic coefficient recovery. The tests in coefficient_recovery_behavior.rs
+  read it.
+- G180-max-evaluations.json: the row-cap decision, the required rows, and the
+  error text of coefficient recovery and model validation. The tests in
+  coefficient_recovery_behavior.rs read it.
 
 The tests of this crate compare the native results with these values within the
 tolerance that each test states, so the native and the Python behavior stay in
