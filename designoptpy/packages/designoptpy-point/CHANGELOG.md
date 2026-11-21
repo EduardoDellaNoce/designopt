@@ -764,6 +764,7 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
 - **Breaking:** the keyword `equality_penalty_factor` of `nonlinear_constraint_violation` is renamed to `equality_residual_weight`.
   The measure `sum(max(c, 0)) + w * sum(h**2)` and its domain (finite and nonnegative; zero gives the inequality-only measure) do not change.
   No alias keeps the old name. Reason: the recovery option below uses the same name for the same weight.
+  Fix: a zero weight now ignores every finite equality, also one whose square overflows. Before, `0 * inf` gave NaN for such a design.
 - `FeasibleStartOptions` has the new option `equality_residual_weight` (default 1.0, the old fixed weight), finite and positive.
   It multiplies the squared nonlinear equality residuals in the recovery objective `sum(max(c, 0)) + w * sum(h**2)`.
   Before, the recovery always used the weight 1. The weight changes only the start preparation, not the constraints of the main solver.

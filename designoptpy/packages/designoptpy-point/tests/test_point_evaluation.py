@@ -1115,6 +1115,31 @@ def test_nonlinear_constraint_violation_weights_squared_equalities(
         nonlinear_constraint_violation([[0.0]], constraints, equality_residual_weight=-1.0)
 
 
+def test_zero_equality_weight_ignores_overflowing_equalities() -> None:
+    """A zero equality weight ignores a finite equality whose square overflows.
+
+    Regression: the zero weight multiplies the overflowed square, and ``0 * inf`` gives NaN
+    instead of the inequality-only measure.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    With ``c = [0.5]`` and ``h = [1e200]``, ``h**2`` overflows to infinity. The weight 0 gives
+    the inequality part 0.5.
+    """
+    constraints = NonlinearConstraints(
+        combined=lambda points: (np.full((len(points), 1), 0.5), np.full((len(points), 1), 1e200))
+    )
+    values = nonlinear_constraint_violation([[0.0]], constraints, equality_residual_weight=0.0)
+    assert_allclose(values, [0.5], rtol=0.0, atol=0.0)
+
+
 def test_constraint_callback_normalizes_residual_channels() -> None:
     """A single callback keeps residual rows and represents the absent equality output group.
 
