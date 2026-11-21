@@ -11,7 +11,7 @@ pub(crate) enum NativeFamily {
     SupportVector(SupportVectorSurrogate),
     Tree(RegressionTreeSurrogate),
     Ensemble(EnsembleTreeSurrogate),
-    Neural(NeuralNetworkSurrogate),
+    Neural(Box<NeuralNetworkSurrogate>),
     Nonlinear(NonlinearSurrogate),
     Stepwise(StepwiseLinearSurrogate),
     RandomFeature(Box<RandomFeatureKernelSurrogate>),
@@ -30,7 +30,7 @@ impl NativeFamily {
             Self::SupportVector(model) => model,
             Self::Tree(model) => model,
             Self::Ensemble(model) => model,
-            Self::Neural(model) => model,
+            Self::Neural(model) => model.as_ref(),
             Self::Nonlinear(model) => model,
             Self::Stepwise(model) => model,
             Self::RandomFeature(model) => model.as_ref(),
@@ -48,7 +48,7 @@ impl NativeFamily {
             Self::SupportVector(model) => model,
             Self::Tree(model) => model,
             Self::Ensemble(model) => model,
-            Self::Neural(model) => model,
+            Self::Neural(model) => model.as_mut(),
             Self::Nonlinear(model) => model,
             Self::Stepwise(model) => model,
             Self::RandomFeature(model) => model.as_mut(),
@@ -71,7 +71,9 @@ impl NativeFamily {
             (Self::SupportVector(model), Self::SupportVector(p)) => model.carry_selection_from(p),
             (Self::Tree(model), Self::Tree(p)) => model.carry_selection_from(p),
             (Self::Ensemble(model), Self::Ensemble(p)) => model.carry_selection_from(p),
-            (Self::Neural(model), Self::Neural(p)) => model.carry_selection_from(p),
+            (Self::Neural(model), Self::Neural(p)) => {
+                model.as_mut().carry_selection_from(p.as_ref())
+            }
             (Self::Nonlinear(model), Self::Nonlinear(p)) => model.carry_selection_from(p),
             (Self::Stepwise(model), Self::Stepwise(p)) => model.carry_selection_from(p),
             (Self::RandomFeature(model), Self::RandomFeature(p)) => {
@@ -332,7 +334,9 @@ pub(crate) fn construct(kind: &str, dictionary: Option<&Value>) -> BridgeResult<
             {
                 settings.l2_regularization = 0.0;
             }
-            Ok(NativeFamily::Neural(NeuralNetworkSurrogate::new(settings)))
+            Ok(NativeFamily::Neural(Box::new(NeuralNetworkSurrogate::new(
+                settings,
+            ))))
         }
         "nonlinear" => {
             let mut settings = NonlinearOptions::default();
