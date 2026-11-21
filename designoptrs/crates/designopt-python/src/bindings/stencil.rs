@@ -246,7 +246,8 @@ impl PyStencilPlan {
     ///
     /// With a known `base_value`, the row `base_value[group]` fills planned row 0 when the plan replaced it.
     /// Without `base_value` the group index is unused and the result equals `from_function_values`.
-    fn from_group_values<'py>(
+    #[pyo3(name = "from_group_values")]
+    fn reconstruct_from_group_values<'py>(
         &self,
         py: Python<'py>,
         #[pyo3(from_py_with = checked_extract)] group: usize,

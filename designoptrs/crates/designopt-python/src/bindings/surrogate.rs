@@ -98,7 +98,8 @@ pub(super) enum NativeSurrogate {
     SupportVector(SupportVectorSurrogate),
     Tree(RegressionTreeSurrogate),
     Ensemble(EnsembleTreeSurrogate),
-    Neural(NeuralNetworkSurrogate),
+    // Boxed, as the Gaussian and factory families are: the validation fields made it the largest variant.
+    Neural(Box<NeuralNetworkSurrogate>),
     Nonlinear(NonlinearSurrogate),
     Stepwise(StepwiseLinearSurrogate),
     RandomFeature(Box<RandomFeatureKernelSurrogate>),
@@ -117,7 +118,7 @@ impl NativeSurrogate {
             Self::SupportVector(model) => model,
             Self::Tree(model) => model,
             Self::Ensemble(model) => model,
-            Self::Neural(model) => model,
+            Self::Neural(model) => model.as_ref(),
             Self::Nonlinear(model) => model,
             Self::Stepwise(model) => model,
             Self::RandomFeature(model) => model.as_ref(),
@@ -135,7 +136,7 @@ impl NativeSurrogate {
             Self::SupportVector(model) => model,
             Self::Tree(model) => model,
             Self::Ensemble(model) => model,
-            Self::Neural(model) => model,
+            Self::Neural(model) => model.as_mut(),
             Self::Nonlinear(model) => model,
             Self::Stepwise(model) => model,
             Self::RandomFeature(model) => model.as_mut(),
@@ -415,8 +416,8 @@ pub(super) fn construct(
             {
                 settings.l2_regularization = 0.0;
             }
-            Ok(NativeSurrogate::Neural(NeuralNetworkSurrogate::new(
-                settings,
+            Ok(NativeSurrogate::Neural(Box::new(
+                NeuralNetworkSurrogate::new(settings),
             )))
         }
         "nonlinear" => {
