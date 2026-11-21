@@ -21,6 +21,8 @@
   `AcquisitionZeroTest`), and `BayesianFigureOptions::include_legend` (default true). The upper panel shades the 95 %
   band `mean ± 1.96 σ`; the lower panel draws the acquisition of the previous model on `[0, 1.05 max]`, or a note when
   the frame is the initial one or the acquisition is at most `1e-12` times the scale of the zero test.
+  The initial and the iteration frames of one `PlotOptions` have one size. Omitted (nonfinite) curve points and
+  designs do not set the vertical range, and a band edge that overflows to an infinity is an input error.
   `BayesianFrame::interval_95`, `BayesianAcquisitionPanel::is_numerically_zero`, and `upper_limit` return the drawn
   decisions. Result signal: none; this is a new figure.
 - Add the internal marker shapes plus and star and an open marker drawing (outline, width, dash) for

@@ -42,6 +42,9 @@ const NEW_LABEL: &str = "new design";
 const NOTE_SIZE: f64 = 13.0;
 /// Text size of the vertical axis labels, in pixels (the crate label size).
 const LABEL_SIZE: f64 = 16.0;
+/// Lines reserved for the acquisition panel title in every frame: the two lines of an iteration
+/// frame. The initial frame uses one of them.
+const TITLE_LINES: usize = 2;
 
 /// Legend switch of the Bayesian progress frames. Size, title, and item budget come from
 /// `PlotOptions`.
@@ -130,7 +133,9 @@ pub struct BayesianFrame {
     pub design: Vec<f64>,
     /// Surrogate mean at each grid point, finite.
     pub mean: Vec<f64>,
-    /// Surrogate standard deviation at each grid point, finite and nonnegative.
+    /// Surrogate standard deviation at each grid point, finite and nonnegative. The band edges
+    /// `mean ± 1.96 standard_deviation` must also be finite: `|mean| + 1.96 standard_deviation`
+    /// stays below the largest `f64` (about `1.8e308`).
     pub standard_deviation: Vec<f64>,
     /// Legend text of the mean, such as `surrogate mean (updated)`.
     pub mean_label: String,
@@ -149,7 +154,8 @@ pub struct BayesianFrame {
 
 impl BayesianFrame {
     /// Return the lower and upper edges of the 95 % band: `mean ∓ 1.96 standard_deviation`,
-    /// one value per grid point.
+    /// one value per grid point. An edge is infinite where `|mean| + 1.96 standard_deviation`
+    /// exceeds the largest `f64` (about `1.8e308`); [`bayesian_frame_svg`] rejects such a frame.
     pub fn interval_95(&self) -> (Vec<f64>, Vec<f64>) {
         self.mean
             .iter()
@@ -182,8 +188,12 @@ fn polyline(path: &mut String, canvas: &Canvas, points: impl Iterator<Item = [f6
 ///
 /// Inputs: the frame, the legend switch, and `plot`. `plot.width` by `plot.height` is the
 /// prediction panel; the acquisition panel below it has the same width and `1.6 / 3` of the
-/// height (at least 160 pixels), the height ratio of DesignOptPy. Both panels share one left edge
+/// height (at least 160 pixels), the height ratio of DesignOptPy. Between them, a band of two
+/// text lines holds the acquisition panel title in every frame, so the initial frame and the
+/// iteration frames of one `plot` have one size. Both panels share one left edge
 /// (18 % of the width, at least 90 pixels) and the design limits `[design[0], design[last]]`.
+/// The vertical range of the prediction panel covers the band, the mean, and the drawn
+/// objective-curve points and designs; an omitted point does not change it.
 /// `plot.title`, when not empty, replaces `frame.title`. `plot.max_points` bounds the grid points
 /// plus the objective-curve points plus the designs. `plot.x_label`, `plot.y_label`,
 /// `plot.x_limits`, `plot.y_limits`, `plot.color_label`, and `plot.equal_aspect` are not used:
@@ -206,8 +216,9 @@ fn polyline(path: &mut String, canvas: &Canvas, points: impl Iterator<Item = [f6
 ///
 /// Errors: `InvalidInput` for invalid `plot` options; a grid that is not at least two finite,
 /// strictly increasing values; means, deviations, or acquisition values not aligned with the grid,
-/// nonfinite, or negative (deviations and acquisition values); a zero-test scale that is not finite
-/// and positive; labels longer than 4096 bytes or with invalid XML characters; more points than
+/// nonfinite, or negative (deviations and acquisition values); a band edge
+/// `mean ± 1.96 standard_deviation` that overflows to an infinity; a zero-test scale that is not
+/// finite and positive; labels longer than 4096 bytes or with invalid XML characters; more points than
 /// `plot.max_points`; and a figure too small for its title, legend, and axes.
 pub fn bayesian_frame_svg(
     frame: &BayesianFrame,
@@ -232,6 +243,14 @@ pub fn bayesian_frame_svg(
     {
         return Err(invalid(
             "Bayesian frames need one finite mean and one finite nonnegative standard deviation per design grid point",
+        ));
+    }
+    // Finite inputs can still give an infinite band edge: 1.96 times a deviation near the
+    // largest f64 overflows. Such a band has no drawable edge, so the frame is rejected.
+    let (band_low, band_high) = frame.interval_95();
+    if band_low.iter().chain(&band_high).any(|v| !v.is_finite()) {
+        return Err(invalid(
+            "Bayesian frames need a finite 95 % band: mean ± 1.96 standard deviations overflows at a design grid point",
         ));
     }
     let acquisition = &frame.acquisition;
@@ -281,7 +300,6 @@ pub fn bayesian_frame_svg(
     };
     let width = plot.width as f64;
     let left = (0.18 * width).max(90.0);
-    let (band_low, band_high) = frame.interval_95();
 
     // Prediction panel: title and legend above, no horizontal tick labels (shared axis).
     let mut legend = Vec::new();
@@ -331,6 +349,9 @@ pub fn bayesian_frame_svg(
             });
         }
     }
+    // Only drawn points set the vertical range: a curve point or a design with a nonfinite
+    // coordinate is omitted from the figure, so its other coordinate must not stretch the axis.
+    let drawn = |p: &&[f64; 2]| p[0].is_finite() && p[1].is_finite();
     let y_values = band_low
         .iter()
         .chain(&band_high)
@@ -340,13 +361,14 @@ pub fn bayesian_frame_svg(
             frame
                 .objective_curve
                 .iter()
-                .flat_map(|c| c.points.iter().map(|p| p[1])),
+                .flat_map(|c| c.points.iter().filter(drawn).map(|p| p[1])),
         )
         .chain(
             frame
                 .earlier_designs
                 .iter()
                 .chain(&frame.new_designs)
+                .filter(drawn)
                 .map(|p| p[1]),
         );
     let upper_options = PlotOptions {
@@ -599,7 +621,11 @@ pub fn bayesian_frame_svg(
             "dotted line: selected design".into(),
         ]
     };
-    let title_band = 6.0 + (NOTE_SIZE + 4.0) * title_lines.len() as f64;
+    // Every frame reserves the two lines of an iteration title, so the initial frame and the
+    // iteration frames of one run have one size and the acquisition panel keeps its place. A
+    // one-line title takes the line next to the acquisition panel.
+    let title_band = 6.0 + (NOTE_SIZE + 4.0) * TITLE_LINES as f64;
+    let first_title_line = TITLE_LINES - title_lines.len();
     let lower_top = upper_height + title_band;
     let height = (lower_top + lower_height + 4.0).round();
     let mut svg = format!(
@@ -626,7 +652,7 @@ pub fn bayesian_frame_svg(
         write!(
             svg,
             "<text x=\"{left:.2}\" y=\"{:.2}\" font-size=\"{NOTE_SIZE}\">{}</text>",
-            upper_height + 4.0 + (NOTE_SIZE + 4.0) * (i as f64 + 0.8),
+            upper_height + 4.0 + (NOTE_SIZE + 4.0) * ((first_title_line + i) as f64 + 0.8),
             escape(text)
         )
         .unwrap();
