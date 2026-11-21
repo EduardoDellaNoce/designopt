@@ -361,15 +361,17 @@ fn invalid_refinement_options_fail_before_any_callback() {
     assert!(failures.is_empty(), "{failures:#?}");
 }
 
-/// A refinement constraint selection that the domain solver always rejects fails before any callback.
+/// A refinement option that the domain solver always rejects fails before any callback.
 ///
-/// The search samples one design. Each refinement holds a constraint selection that its domain form
-/// rejects before its own first callback: scalar-merit selection for direct sampling, which ranks
-/// feasible first only, and scalar-merit selection together with an objective skip at infeasible
-/// designs for differential evolution and particle swarm, because scalar-merit ranking reads every
-/// objective. The error keeps the message of the domain form, which names `constraint_selection`.
-/// Regression: the workflow check accepts these combinations, so the search phase calls the model
-/// before the refinement phase rejects them.
+/// The search samples one design. Each refinement holds an option that its domain form rejects
+/// before its own first callback: scalar-merit selection for direct sampling, which ranks feasible
+/// first only; scalar-merit selection together with an objective skip at infeasible designs for
+/// differential evolution and particle swarm, because scalar-merit ranking reads every objective;
+/// a merit weight under feasible-first differential evolution, which its ranking would not read;
+/// lazy sampling with explicit sampling points, which supply every row; and decomposition
+/// records for direct sampling, which keeps none. The error keeps the message of the domain form.
+/// Regression: the workflow check accepts an option that the domain form always rejects, so the
+/// search phase calls the model before the refinement phase rejects it.
 #[test]
 fn rejected_refinement_constraint_selection_fails_before_any_callback() {
     let scalar_merit = PopulationFeasibilityOptions {
@@ -380,9 +382,12 @@ fn rejected_refinement_constraint_selection_fails_before_any_callback() {
         infeasible_objective: InfeasibleObjectiveEvaluation::Skip,
         ..scalar_merit.clone()
     };
+    let mut merit_weight = PopulationFeasibilityOptions::default();
+    merit_weight.evaluation.inequality_merit_weight = array![10.0];
     let refinements = [
         (
             "sampling scalar-merit",
+            "constraint_selection scalar-merit is supported by",
             PointSolver::Sampling(SamplingSolver {
                 feasibility: scalar_merit,
                 ..Default::default()
@@ -390,6 +395,7 @@ fn rejected_refinement_constraint_selection_fails_before_any_callback() {
         ),
         (
             "differential-evolution scalar-merit skip",
+            "infeasible_objective skip requires constraint_selection feasible-first",
             PointSolver::DifferentialEvolution(PopulationSolver {
                 feasibility: scalar_merit_skip.clone(),
                 ..Default::default()
@@ -397,14 +403,46 @@ fn rejected_refinement_constraint_selection_fails_before_any_callback() {
         ),
         (
             "particle-swarm scalar-merit skip",
+            "infeasible_objective skip requires constraint_selection feasible-first",
             PointSolver::ParticleSwarm(PopulationSolver {
                 feasibility: scalar_merit_skip,
                 ..Default::default()
             }),
         ),
+        (
+            "differential-evolution feasible-first merit weight",
+            "constraint_selection feasible-first does not read inequality_merit_weight",
+            PointSolver::DifferentialEvolution(PopulationSolver {
+                feasibility: merit_weight,
+                ..Default::default()
+            }),
+        ),
+        (
+            "sampling lazy with explicit points",
+            "lazy_sampling applies to generated rows; explicit points supply every row",
+            PointSolver::Sampling(SamplingSolver {
+                options: BruteForceOptions {
+                    lazy_sampling: true,
+                    ..Default::default()
+                },
+                points: Some(array![[0.5]]),
+                ..Default::default()
+            }),
+        ),
+        (
+            "sampling retain evaluations",
+            "retain_evaluations is supported by differential evolution",
+            PointSolver::Sampling(SamplingSolver {
+                feasibility: PopulationFeasibilityOptions {
+                    retain_evaluations: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            }),
+        ),
     ];
     let mut failures = Vec::new();
-    for (case, refinement) in refinements {
+    for (case, domain_message, refinement) in refinements {
         let calls = Cell::new(0_usize);
         let mut objective = |x: ArrayView1<'_, f64>| -> Result<f64> {
             calls.set(calls.get() + 1);
@@ -424,7 +462,7 @@ fn rejected_refinement_constraint_selection_fails_before_any_callback() {
         drop(problem);
         let rejected = matches!(
             &outcome,
-            Err(DesignOptError::InvalidInput(message)) if message.contains("constraint_selection")
+            Err(DesignOptError::InvalidInput(message)) if message.contains(domain_message)
         );
         if !rejected || calls.get() != 0 {
             failures.push(format!(

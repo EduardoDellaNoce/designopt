@@ -185,6 +185,7 @@ pub(super) fn details_to_python<'py>(
             donor_coordinates,
             forced_coordinates,
             accepted,
+            ..
         } => {
             item.set_item("kind", "differential-evolution")?;
             item.set_item(
@@ -239,6 +240,7 @@ pub(super) fn details_to_python<'py>(
             evaluation_is_reused,
             accepted,
             ages,
+            ..
         } => {
             item.set_item("kind", "genetic-algorithm")?;
             item.set_item(

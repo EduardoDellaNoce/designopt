@@ -118,6 +118,14 @@ Each target's finite objective therefore never increases through selection.
 Optional records retain source indices, starting population, clipped projected donors, crossover choices,
 trials, and accepted-replacement masks.
 These choices remain visible even when donor and target coordinates happen to be equal.
+The records also keep the random decision draws and the mutation vectors, as DesignOptPy does.
+`base_vectors` holds `x_r1` and `difference_vectors` holds the unscaled, unclipped `x_r2 - x_r3` of each target,
+so each donor is the clipped (and integer-projected) `base_vectors + F * difference_vectors`.
+`recombination_factors` holds the uniform draws in `[0, 1)` that crossover compared with the crossover probability.
+Binomial crossover draws one value per coordinate and none at the forced coordinate, which holds NaN.
+Whole-vector crossover draws one value per target, and every coordinate of the row holds it.
+Both strategies also draw one row value under binomial crossover; it decides nothing there and is not recorded.
+The records add no draw, so seeded runs do not change.
 
 ## Particle swarm
 
@@ -196,6 +204,9 @@ Accepted selected proposals have age one. Unselected unchanged rows retain their
 Under an explicit `PositiveInfinity` policy, age replacement can admit a rejection merit. A later all-rejected generation stops before selection.
 Retain the best finite observation separately, so age replacements cannot erase the incumbent.
 Optional records retain parents, weights, variation stages, replacement decisions, and ages.
+They also keep the uniform draws that decided the variation, as DesignOptPy does: `crossover_factors`, one per parent pair
+(pair `p` crosses rows `2p` and `2p + 1` when its draw is below the crossover rate), and `mutation_factors`,
+one per member (a member mutates when its draw is below the mutation rate). The records add no draw.
 
 ## Covariance matrix adaptation
 
@@ -319,6 +330,10 @@ The default stall window is ten generations.
 Changing an objective's units changes the dominance margin and stall threshold.
 Use coherent objective scales when selecting this shared tolerance.
 Optional records retain the archive, survivor population, work, front change, and stall count.
+With `history.populations`, each record also keeps `offspring`: the children made and evaluated in its generation,
+in generation order, with their raw objective vectors, as DesignOptPy does. The domain form keeps them as candidates with residual evidence.
+`front_change` and `stall_iterations` are the values of the stall test of that generation.
+Each retained record then adds `offspring_size` rows of memory; `history.populations = false` drops them with the survivor snapshots.
 Selection diagnostics retain the combined-population ranks and crowding distances used for each surviving row.
 Signed zeros compare equally when ordering objective values, consistent with weak dominance.
 
@@ -333,6 +348,17 @@ Latin-hypercube generation uses random permutations and jitter, without maximin 
 A supplied design is known evidence, and it costs one row. The generator fills the remaining rows.
 Alternatively, pass explicit finite box-feasible sample rows through `points`. These rows replace the initial designs.
 Explicit rows replace generation, but they do not override the hard evaluation budget.
+
+By default, one sampler call generates every planned row before the first batch.
+`BruteForceOptions::lazy_sampling` (default false, as DesignOptPy `lazy_sampling`) generates the rows of each batch just before the batch is evaluated.
+Each batch first takes the remaining initial designs; one sampler call then supplies its missing rows, and a batch that the initial designs fill makes no call.
+A batch that the budget denies is not generated, so a threshold, callback, or budget stop leaves later rows ungenerated, and the generator stops earlier.
+The default uniform sampler draws one value per free coordinate in row order, so lazy batches give exactly the rows of one eager call.
+A Latin hypercube or a custom sampler builds one design per call, so one call per batch can give another row set.
+`planned_initial_population` then holds the supplied initial rows and every generated row, in order.
+Lazy sampling applies to generated rows only; with explicit `points` it is an input error.
+DesignOptPy learns of a budget denial only at the callback, so it generates the denied batch first. After a denied run the generator states therefore differ,
+and a run whose first batch is denied returns the first supplied initial row here, or no point without one, where DesignOptPy returns the first generated row.
 
 Check the optional objective threshold after each completed batch. NaN is invalid.
 Negative infinity disables threshold success; positive infinity accepts any finite feasible observation.
@@ -448,12 +474,21 @@ Replacements, swarm memories, the incumbent, the spread and singleton tests, the
 No convergence test waits for a physically feasible population, so `infeasible_spread` is not read.
 The constraints still qualify the returned design: `feasible` and `public_status()` read its physical feasibility.
 `best_merit` keeps the lowest-merit observation and selects `point` in this mode. `objective_value` stays the original objective.
-No penalty, barrier, multiplier, or merit-weight option exists yet, so under `ScalarMerit` the merit is the original objective, or positive infinity for a rejecting residual.
 Tradeoff: scalar-merit can return an infeasible design with a lower objective than every feasible observation, and agreement among infeasible designs can stop it.
 Differential evolution, particle swarm, the genetic algorithm, and CMA-ES support both modes.
 Direct sampling and Pareto search rank feasible first only, so they reject `ScalarMerit` with an input error.
 `ScalarMerit` also rejects `InfeasibleObjectiveEvaluation::Skip`, because it reads every objective.
 A problem without constraints gives the same run in both modes.
+
+The merit terms come from `PopulationFeasibilityOptions::evaluation`, the `EvaluationOptions` merit policy of the `merit` module, as DesignOptPy `PopulationOptions.evaluation` does.
+With the original objective `f`, the inequality residuals `c`, and the equality residuals `h` of a design, the merit is
+`f + sum(lambda_i * c) + sum(w_i * max(c, 0)) + sum(lambda_e * h) + sum(w_e * |h|) + [r > 0] * (r * sum(B(c)) + (sum(P_i(c)) + sum(P_e(h))) / r)`.
+The multipliers `lambda`, the nonnegative merit weights `w`, the penalty constant `r`, the penalties `P`, and the barrier `B` are fields of the policy.
+Without a term the merit is the original objective. A positive-infinite objective or a rejecting residual gives the merit positive infinity, and no penalty or barrier runs for it.
+The terms move the scalar-merit ranking toward the feasible region with weights in objective units. They never decide feasibility; the residual tolerances decide it.
+The policy has effect only under `ScalarMerit`. These combinations are input errors before any draw or callback:
+a merit term under `FeasibleFirst` (also without constraints, as in DesignOptPy), a scalarizer in any domain population method (the domain objective is already scalar), and a merit term or a scalarizer in direct sampling and Pareto search.
+A term is a penalty or barrier callback, or a nonzero penalty constant, multiplier, or merit weight.
 
 For an inequality, the excess is `max(c_i - tolerance_i, 0)`.
 For an equality, the excess is `max(abs(h_i) - tolerance_i, 0)`.
@@ -507,6 +542,8 @@ An adapter can preserve a richer typed failure in its own side channel before re
 ### Physical feasibility and numerical stopping
 
 `population_spread_satisfied` measures only the finite range of the ranked values: the original objectives, or the merits under `ScalarMerit`.
+It uses the range tolerance of the default stop test: `convergence_tolerance` when it is set, else `population_tolerance`.
+The qualification of a `PopulationSpread` stop reads the same value, so a spread stop qualifies with the tolerance of the test that stopped the run, as in DesignOptPy.
 `all_physical_feasible` independently checks the current designs and original residual tolerances.
 Under `FeasibleFirst`, one feasibility gate applies to every convergence test: the spread and singleton tests, the CMA-ES sampling-spread test, and a custom convergence callback.
 The default `InfeasibleSpreadPolicy::ContinueSearch` lets a passed test stop the run only while every current design is physically feasible.
@@ -517,6 +554,10 @@ Under `ScalarMerit` no gate applies, and `infeasible_spread` is not read.
 
 `FixedDomain` means every coordinate has one admissible represented value and that value was evaluated.
 It does not imply that the physical constraints are satisfied.
+Differential evolution, particle swarm, and the genetic algorithm report `NoFiniteCandidate` instead when that only design has no finite ranked value, as DesignOptPy does.
+Under `ScalarMerit` the ranked value is the merit, so a merit term can cause this at a physically feasible design: for example, a barrier gives a design on the constraint boundary the merit `+inf`.
+Under `FeasibleFirst` it is the original objective, which an `InvalidObjectivePolicy` other than `Error` can leave without a finite value.
+A skipped objective keeps `FixedDomain`, because the skip happens only at a physically infeasible design.
 `ObjectiveThreshold` requires a physically feasible finite direct-sampling incumbent.
 Budget, callback, and sample-exhaustion stops remain unsuccessful even with a usable feasible observation.
 None of these criteria proves continuous stationarity or general global optimality.
@@ -550,6 +591,20 @@ Optional populations and histories use the existing retention controls.
 `FeasiblePopulationProgressCallback` observes every completed generation or batch regardless of retention.
 Differential records retain donors after clipping and integer projection, plus final projected trials.
 Their acceptance masks describe the selection of `constraint_selection`.
+
+`PopulationFeasibilityOptions::retain_evaluations` (default false, as DesignOptPy `retain_evaluations`) keeps the
+decomposition record (`ObjectiveEvaluation` of the `merit` module) of each evaluated design in differential evolution,
+particle swarm, the genetic algorithm, and CMA-ES. A record holds the design, the objective, the merit, the residuals,
+and the penalty and barrier sums of `evaluation`, computed also at `penalty_constant == 0`; its `objective` equals the merit.
+The records sit on the candidates (`FeasiblePopulationCandidate::evaluation`, so on every population, initial, and incumbent row),
+on each generation record (`FeasiblePopulationIteration::evaluation`, the record of the incumbent), on the result
+(`final_evaluation`, the record of the returned point), and on the domain differential-evolution details (`trial_evaluations`).
+Each entry is the record of the observation behind the aligned value. A differential-evolution trial equal to its target takes
+the target's record, and a design that the exact-design store serves takes the stored record.
+A skipped objective and an invoked nonfinite objective under `Reject` have no record.
+The records change no callback count, draw, design, or status. Tradeoff: policy work and memory grow with the evaluated rows,
+and a policy error now stops the run also at `penalty_constant == 0`.
+Direct sampling and Pareto search keep no records, as in DesignOptPy, so they reject the switch.
 
 ### Swarm, genetic search, and covariance adaptation
 
@@ -647,6 +702,10 @@ This fallback preserves selection capability for a single positive weight.
 
 `brute_force_sampling_with_callbacks` accepts `DirectSamplingOptions` and optional initialization sampling.
 Generated mode retains `BruteForceOptions::initial_designs`, samples missing rows, and projects every row.
+The custom sampler runs once for all missing rows, or, with `lazy_sampling`, once per batch that needs generated rows,
+with that batch's positive missing count and after the batch reservation.
+Under `PopulationFeasibilityOptions::reuse_equal_designs` the reservation counts only rows without a stored observation,
+so a lazy batch is generated and projected first, and a denied batch stays in `planned_initial_population`.
 Explicit points replace the initial set and bypass the custom sampler.
 Both objective and constraint caps remain hard in either mode.
 
@@ -704,10 +763,12 @@ No result assigns a successful objective to an unevaluated candidate.
 
 `PopulationSpread` requires every current observation to be finite and within the configured absolute range.
 It describes population agreement, not stationarity or global optimality.
-Disable this test with `population_tolerance = None` when agreement is insufficient evidence.
+Disable this test with `population_tolerance = None` and `convergence_tolerance = None` when agreement is insufficient evidence.
 For a singleton, default convergence instead compares successive finite best objectives at tolerance `1e-6`.
 Larger populations use the default range tolerance `1e-5`.
 `convergence_tolerance` overrides the active default. Python `convergence_options` accepts only `tolerance` for that criterion.
+The domain routes qualify a `PopulationSpread` stop and set `population_spread_satisfied` with the same active range tolerance,
+so a feasible spread stop reports `success`.
 Custom domain convergence receives its supplied option keywords directly.
 `SamplingSpread` requires both CMA-ES scale and finite offspring objective spread to pass their limits.
 The default limits are 1e-7 for normalized scale and 1e-10 for objective range.
@@ -738,8 +799,11 @@ Every result includes evaluation counts, completed-iteration count, invalid coun
 Population and history retention are optional.
 `retain_populations` controls initial/final population storage in the result.
 `history.retain` controls iteration records.
-`history.populations` controls population snapshots inside those records.
-`history.algorithm_details` controls scalar algorithm-specific evidence and Pareto survivor-selection ranks and crowding.
+`history.populations` controls population snapshots inside those records, the Pareto `offspring` included.
+`history.algorithm_details` controls scalar algorithm-specific evidence (the differential-evolution and genetic
+decision draws and mutation vectors included) and Pareto survivor-selection ranks and crowding.
+`PopulationFeasibilityOptions::retain_evaluations` adds the decomposition records of the domain population methods
+(see "Original-model result evidence").
 Progress callbacks observe every completed generation or batch, even when history retention is disabled.
 Return `true` from a progress callback to request `Stopped`.
 The selected diagnostic fields also apply to callback records.

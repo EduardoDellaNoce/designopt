@@ -41,6 +41,14 @@ DesignOptPy implementation of the same behavior (package designoptpy-point):
   marginal likelihood, and basis coefficients of the point Gaussian process for
   each kernel and basis family. The tests in bayesian_reference_vectors.rs read
   it.
+- G096-lazy-sampling-batches.json: the sampler requests, the evaluated rows,
+  and the selected observation of direct sampling with and without lazy
+  sampling (sampling_optimization in methods/sampling_optimization.py). The
+  tests in brute_force_lazy_sampling.rs read it.
+- G109-objective-base-terms.json: the four weighted objective base term
+  matrices, the term-definition masks has_nominal, has_lower, and has_upper,
+  and the linear scalarization (objective_base_terms and scalarize_linear in
+  evaluation.py) for two cases. The tests in scalarization_behavior.rs read it.
 - G115-objective-merit.json: the merit, the scalarized objective, and the
   penalty and barrier totals of the objective evaluator (ObjectiveEvaluator in
   evaluation.py) for four one-row cases. The tests in
@@ -59,6 +67,10 @@ DesignOptPy implementation of the same behavior (package designoptpy-point):
   best-objective-change criterion (best_objective_change in
   methods/population.py) with a relative tolerance, on one-member incumbents.
   The tests in objective_change_stopping_behavior.rs read it.
+- G340-nelder-mead-initial-simplex.json: the initial simplex rows, their
+  values, and their decomposition records of Nelder-Mead with retained
+  evaluations (nelder_mead in methods/nelder_mead.py) for three row caps. The
+  tests in nelder_mead_behavior.rs read it.
 
 The tests of this crate compare the native results with these values within the
 tolerance that each test states, so the native and the Python behavior stay in

@@ -84,7 +84,7 @@ No method choice here guarantees a global optimum.
 - `point_tolerance=1e-7`: finite nonnegative normalized maximum distance from the best vertex.
 - `objective_tolerance=1e-10`: finite nonnegative scalar spread.
 - `reflection=1`, `expansion=2`, `contraction=0.5`, and `shrink=0.5`.
-- `retain_history=true`, `retain_simplex=true`, and `retain_trials=true`.
+- `retain_history=true`, `retain_simplex=true`, `retain_trials=true`, and `retain_evaluations=false`.
 - `history_stride=1` and `history_limit=None`.
 
 Reflection must be positive and finite.
@@ -147,6 +147,26 @@ optional aligned scalars, evaluated trial records, operation, diameter, spread, 
 `NelderMeadOperation::as_str()` returns stable operation names.
 Rejected reflections, expansions, and contractions remain in trial evidence when requested.
 Record arrays own their data and cannot change when later vertices move.
+
+`retain_evaluations` (default false, as DesignOptPy `retain_evaluations`) keeps one decomposition record
+(`ObjectiveEvaluation` of the `merit` module) per evaluated design: `NelderMeadTrial::evaluation` for each kept trial
+and `NelderMeadIteration::evaluation` for the best vertex of each update.
+Nelder-Mead minimizes the raw objective, so a record uses the policy without a term, `EvaluationOptions::default()`:
+the objective is the base, unconstrained, and merit value, `constraints` holds the residuals of the same observation,
+and the penalty sums are the default `sum(max(c, 0)^2)` and `sum(h^2)` (barrier 0), nonzero at a violated constraint.
+Under `defer_constraints` no vertex has residuals, so a record holds `constraints: None` and zero sums.
+`record.objective` equals the compared value, except for a vertex that a rejecting residual (`with_rejection`) rejects:
+its record holds the merit `+inf` and zero sums, while the simplex compares the raw objective.
+The records change no row count, design, or status.
+
+The same switch keeps the initial simplex in the result, as DesignOptPy `NelderMeadResult` does:
+`initial_simplex` (physical vertices), `initial_simplex_objectives` (their compared values), and
+`initial_simplex_evaluations` (their records). The rows follow the construction order, not the sorted order of the
+first update: row 0 is the start, and row `k + 1` steps the `k`-th free coordinate toward its farther face.
+Only completely observed vertices appear, so a budget that truncates the initialization keeps fewer rows, and a budget
+that admits no design, or a late constraint denial, gives zero rows. `None` means "not retained".
+Entry 0 of the values equals `initial_objective_value`. The best initial vertex is the row of their first minimum.
+`retain_history`, `retain_simplex`, and history thinning do not affect these fields.
 
 History thinning does not change work counts or progress callback visibility.
 Disable simplex and trial retention when only endpoint, counts, and termination evidence are needed.

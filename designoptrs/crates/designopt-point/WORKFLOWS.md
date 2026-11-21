@@ -65,13 +65,19 @@ only; call `bayesian::bayesian_optimization_with_callbacks` directly or wrap it 
 - Bayesian optimization with constraints that select `NonfiniteModelPolicy::Reject`, because the
   solver has no rejected-design state;
 - the option values that the domain form of a population solver always rejects, with its messages:
-  `ConstraintSelection::ScalarMerit` for sampling (direct sampling ranks feasible first only),
+  an invalid `PopulationFeasibilityOptions::evaluation` merit policy;
+  `ConstraintSelection::ScalarMerit` for sampling (direct sampling ranks feasible first only), and
+  for sampling also a merit term or a scalarizer of `evaluation` and `retain_evaluations` (direct
+  sampling keeps no decomposition records); a scalarizer for DE, PSO, GA,
+  and CMA-ES (their domain objective is already scalar); a merit term under `FeasibleFirst` for DE,
+  PSO, GA, and CMA-ES (feasible-first ranking would not read it);
   `ScalarMerit` together with `InfeasibleObjectiveEvaluation::Skip` for DE, PSO, GA, and CMA-ES
   (scalar-merit ranking reads every objective), `GeneticAlgorithmOptions::reuse_equal_designs`
   (the domain form reads `PopulationFeasibilityOptions::reuse_equal_designs`),
-  `InfeasibleObjectiveEvaluation::Skip` for GA and CMA-ES (both rank finite objectives), and, for
-  sampling without explicit points, more start rows than `max_evaluations` (so a sampling
-  refinement with `max_evaluations == 0`).
+  `InfeasibleObjectiveEvaluation::Skip` for GA and CMA-ES (both rank finite objectives),
+  `BruteForceOptions::lazy_sampling` with explicit sampling points (lazy sampling applies to
+  generated rows only), and, for sampling without explicit points, more start rows than
+  `max_evaluations` (so a sampling refinement with `max_evaluations == 0`).
 
 So an invalid refinement option runs no search callback. Checks that need the box or the
 refinement start (for example velocity-limit lengths, a box-width overflow, or Bayesian start rows
@@ -291,6 +297,10 @@ Adapter rules:
   model rows in noisy mode. Those rows count in `number_of_evaluations` but not in
   `optimization.counts`, because they are not solver callback rows; DesignOptPy counts them as
   constraint rows.
+- A run reads one merit policy, as DesignOptPy does. A population or sampling solver whose
+  `PopulationFeasibilityOptions::evaluation` sets a merit term or a scalarizer would add a second
+  set of terms on the same mapped residuals, so it is an `InvalidInput` error before any model
+  call. Put the terms into the `evaluation` of the workflow options.
 
 Qualification of a scalar mapped run:
 

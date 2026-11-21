@@ -57,6 +57,7 @@ fn incumbent(objective_value: f64) -> FeasiblePopulationCandidate {
         physically_feasible: true,
         raw_violation: 0.0,
         violation: 0.0,
+        evaluation: None,
     }
 }
 

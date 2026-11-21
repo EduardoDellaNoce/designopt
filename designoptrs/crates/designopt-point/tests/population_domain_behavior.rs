@@ -298,6 +298,66 @@ fn infeasible_spread_policy_keeps_feasibility_separate() {
 }
 
 #[test]
+/// A spread stop qualifies with the tolerance of the test that stopped the run.
+///
+/// Fixture: domain differential evolution on `f(x) = x` over `[0, 1]`, no constraints, 4 members,
+/// five generations, default history, and `ChaCha8Rng` seed 1, with the tolerance pairs
+/// (`population_tolerance`, `convergence_tolerance`) = (None, 10), (0, 10), and (10, None). The
+/// active range tolerance is 10 in each case, so each run stops after one generation with
+/// `PopulationSpread`, reports `Converged` and success, and marks the spread as satisfied in the
+/// result and in the last record.
+/// Regression: a spread stop that the active tolerance passed reports `Converged` with
+/// `success == false`, or a record flag reads another tolerance than the stop test.
+fn spread_stop_qualifies_with_the_convergence_tolerance() {
+    let bounds = DesignBox::new(array![0.0], array![1.0]).unwrap();
+    for (population_tolerance, convergence_tolerance) in [
+        (None, Some(10.0)),
+        (Some(0.0), Some(10.0)),
+        (Some(10.0), None),
+    ] {
+        let mut objective = |x: ArrayView1<'_, f64>| -> Result<f64> { Ok(x[0]) };
+        let mut problem = PopulationProblem::new(&mut objective, &bounds);
+        let options = DifferentialEvolutionOptions {
+            population: PopulationOptions {
+                population_size: 4,
+                max_iterations: 5,
+                population_tolerance,
+                convergence_tolerance,
+                ..PopulationOptions::default()
+            },
+            ..DifferentialEvolutionOptions::default()
+        };
+        let result = differential_evolution_with_domain(
+            &mut problem,
+            None,
+            &mut ChaCha8Rng::seed_from_u64(1),
+            &options,
+            &PopulationFeasibilityOptions::default(),
+            None,
+        )
+        .unwrap();
+        let case = format!("{population_tolerance:?}, {convergence_tolerance:?}");
+        assert_eq!(
+            result.solver_status,
+            FeasiblePopulationStop::PopulationSpread,
+            "{case}"
+        );
+        assert_eq!(
+            result.public_status(),
+            designopt_point::OptimizationStatus::Converged
+        );
+        assert_eq!(result.n_iterations, 1, "{case}");
+        assert!(result.feasible, "{case}");
+        assert!(result.population_spread_satisfied, "{case}");
+        assert!(
+            result.history.last().unwrap().population_spread_satisfied,
+            "{case}"
+        );
+        assert!(result.success, "{case}");
+    }
+}
+
+#[test]
 /// Sampling projects half ties before evaluation and requires physical feasibility for a threshold hit.
 fn mixed_sampling_uses_feasible_thresholds_and_complete_batch_caps() {
     let bounds = DesignBox::new(array![0.0], array![4.0]).unwrap();

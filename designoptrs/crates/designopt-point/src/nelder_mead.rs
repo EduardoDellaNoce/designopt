@@ -13,6 +13,7 @@ use ndarray::{Array1, Array2, ArrayView1};
 use crate::constrained::{ConstraintResiduals, NonlinearConstraints};
 use crate::differentiation::stable_norm;
 use crate::evaluation::{CountedObjective, box_feasible, validate_point};
+use crate::merit::{EvaluationOptions, ObjectiveEvaluation, merit_record};
 use crate::results::{QualificationEvidence, qualify_result};
 use crate::{EvaluationCounts, Objective, OptimizationStatus, PointBounds};
 
@@ -58,6 +59,20 @@ pub struct NelderMeadOptions {
     pub retain_simplex: bool,
     /// Retain evaluated rejected and accepted trial points in observed records.
     pub retain_trials: bool,
+    /// Whether the records keep the objective decomposition (`ObjectiveEvaluation`) of the
+    /// evaluated vertices and trials. Default: false.
+    ///
+    /// True builds one record per evaluated design with the default merit policy
+    /// (`EvaluationOptions::default()`), because Nelder-Mead minimizes the raw objective: the
+    /// design, the objective as `base_objectives`, `unconstrained_objective`, and `objective`,
+    /// the residuals of the same observation (`None` without constraints, and under
+    /// `defer_constraints`, where no vertex has residuals), and the default penalty sums
+    /// `sum(max(c, 0)^2)` and `sum(h^2)` (barrier 0), which are nonzero at a violated constraint.
+    /// The records fill `NelderMeadTrial::evaluation`, `NelderMeadIteration::evaluation` (the best
+    /// vertex), and the three initial-simplex fields of `NelderMeadResult`. It changes no callback
+    /// row count, no design, and no status. Tradeoff: memory grows with the evaluated designs.
+    /// DesignOptPy has the same option (`NelderMeadOptions.retain_evaluations`).
+    pub retain_evaluations: bool,
     /// Positive history spacing; first and latest records are also selected.
     pub history_stride: usize,
     /// Positive optional recent-record cap.
@@ -82,6 +97,7 @@ impl Default for NelderMeadOptions {
             retain_history: true,
             retain_simplex: true,
             retain_trials: true,
+            retain_evaluations: false,
             history_stride: 1,
             history_limit: None,
         }
@@ -163,6 +179,12 @@ pub struct NelderMeadTrial {
     pub point: Array1<f64>,
     /// Finite scalar returned at that design.
     pub objective_value: f64,
+    /// Decomposition record of this trial when `NelderMeadOptions::retain_evaluations` is true,
+    /// else `None`. `record.objective` equals `objective_value`, the compared value, except for a
+    /// trial whose residual rejects it (a `+inf` inequality or an infinite equality under
+    /// `NonlinearConstraints::with_rejection`): that record holds the default-policy merit `+inf`
+    /// and zero sums, while the simplex compares the raw objective.
+    pub evaluation: Option<ObjectiveEvaluation>,
 }
 
 /// Explain a geometric simplex update independently of history thinning.
@@ -182,6 +204,10 @@ pub struct NelderMeadIteration {
     pub simplex_objectives: Option<Array1<f64>>,
     /// Optional evaluated proposals, in actual objective-call order.
     pub trial_evaluations: Vec<NelderMeadTrial>,
+    /// Decomposition record of the retained best vertex (`point`) when
+    /// `NelderMeadOptions::retain_evaluations` is true, else `None`. `record.objective` equals
+    /// `objective_value`, with the residual-rejection exception of `NelderMeadTrial::evaluation`.
+    pub evaluation: Option<ObjectiveEvaluation>,
     /// Reflection, expansion, contraction, shrink, or coordinate repair performed.
     pub operation: NelderMeadOperation,
     /// Largest normalized Euclidean distance from the current best vertex.
@@ -238,6 +264,32 @@ pub struct NelderMeadResult {
     pub simplex: Option<Array2<f64>>,
     /// Optional scalars aligned with final simplex rows.
     pub simplex_objectives: Option<Array1<f64>>,
+    /// Physical vertices of the initial simplex, one design per row, in construction order:
+    /// row 0 is the validated start, and row `k + 1` moves the `k`-th free coordinate.
+    ///
+    /// `Some` exactly when `NelderMeadOptions::retain_evaluations` is true; `retain_history`,
+    /// `retain_simplex`, and history thinning do not affect it. It holds only the completely
+    /// observed vertices: `min(free + 1, designs that fit the budget)` rows, and zero rows (shape
+    /// `(0, n_variables)`) when the budget admits no design or a late constraint denial keeps no
+    /// vertex. Zero rows mean "nothing evaluated"; `None` means "not retained". All coordinates
+    /// fixed give one row, the start.
+    ///
+    /// Theory: in normalized coordinates `u = (x - lower) / width`, vertex `k + 1` moves free
+    /// coordinate `k` by `min(initial_step, max(u_k, 1 - u_k))` toward the farther face. The first
+    /// update sorts the vertices, best first, so the update records show the initial simplex only
+    /// after sorting; this field keeps the construction order. The best initial vertex is the
+    /// row of the first minimum of `initial_simplex_objectives`.
+    pub initial_simplex: Option<Array2<f64>>,
+    /// Scalars of `initial_simplex`, aligned with its rows: the raw objective values that the
+    /// simplex compares, as Nelder-Mead has no merit policy. Entry 0 equals
+    /// `initial_objective_value`. `Some` and zero rows as `initial_simplex`.
+    pub initial_simplex_objectives: Option<Array1<f64>>,
+    /// Decomposition records of `initial_simplex`, aligned with its rows: the records of
+    /// `NelderMeadTrial::evaluation`, with the residuals of the same observation (`None` under
+    /// `defer_constraints`) and the default penalty sums. `record.objective` equals the aligned
+    /// value, except for a vertex that a rejecting residual rejects (merit `+inf`, zero sums).
+    /// `Some` and empty as `initial_simplex`.
+    pub initial_simplex_evaluations: Option<Vec<ObjectiveEvaluation>>,
     /// Total wall-clock seconds, including objective and progress callbacks.
     pub elapsed_seconds: f64,
     /// Optional selected update records.
@@ -252,6 +304,8 @@ struct Vertex {
     value: f64,
     /// Residuals from the same accepted observation as value.
     residuals: Option<ConstraintResiduals>,
+    /// Decomposition record of the same observation, under `retain_evaluations`.
+    evaluation: Option<ObjectiveEvaluation>,
 }
 
 /// Map finite free-coordinate geometry to a finite box while preserving fixed coordinates.
@@ -294,6 +348,8 @@ impl NormalizedBox<'_> {
 /// Compare raw objective values; constraints qualify accepted vertices without changing the search merit.
 /// `defer_constraints` evaluates the constraints only once, at the returned vertex, with a reserved row.
 /// Return the best evaluated vertex, counts, geometric convergence evidence, and optional diagnostics.
+/// With `retain_evaluations`, the result also keeps the initial simplex in construction order, its
+/// values, and its decomposition records (`NelderMeadResult::initial_simplex`).
 /// Initialization admits as many complete designs as the row cap permits, in one objective batch then one constraint batch.
 /// An incomplete initialization returns its best complete vertex with `MaxEvaluations` and zero updates.
 /// A zero budget leaves the starting scalar unavailable. Invalid inputs and callback failures return `Err`.
@@ -351,6 +407,7 @@ pub fn nelder_mead(
     } else {
         &mut constraints
     };
+    let records = options.retain_evaluations;
     let initialized = remaining_designs(&calls, plan)
         .map_or(dimension + 1, |remaining| remaining.min(dimension + 1));
     let mut candidates = Vec::with_capacity(initialized);
@@ -374,8 +431,23 @@ pub fn nelder_mead(
     let mut vertices = if candidates.is_empty() {
         Vec::new()
     } else {
-        evaluate_vertices(&mut calls, trial_constraints, candidates)?.unwrap_or_default()
+        evaluate_vertices(&mut calls, trial_constraints, candidates, records)?.unwrap_or_default()
     };
+    // Copy the initial simplex in construction order, before the first update sorts it.
+    let initial_simplex = records.then(|| physical_simplex(&vertices, initial.len()));
+    let initial_simplex_objectives =
+        records.then(|| Array1::from_iter(vertices.iter().map(|vertex| vertex.value)));
+    let initial_simplex_evaluations = records.then(|| {
+        vertices
+            .iter()
+            .map(|vertex| {
+                vertex
+                    .evaluation
+                    .clone()
+                    .expect("records give every vertex an evaluation")
+            })
+            .collect::<Vec<_>>()
+    });
     let initial_value = vertices.first().map(|vertex| vertex.value);
     let mut status = OptimizationStatus::MaxIterations;
     let mut message = "Maximum geometric simplex updates reached.";
@@ -439,7 +511,8 @@ pub fn nelder_mead(
                     let point = domain.decode(&candidate);
                     candidates.push((candidate, point));
                 }
-                let Some(rebuilt) = evaluate_vertices(&mut calls, trial_constraints, candidates)?
+                let Some(rebuilt) =
+                    evaluate_vertices(&mut calls, trial_constraints, candidates, records)?
                 else {
                     status = OptimizationStatus::MaxEvaluations;
                     message = "A callback channel denied coordinate rebuilding; the accepted simplex remains.";
@@ -450,6 +523,7 @@ pub fn nelder_mead(
                         trials.push(NelderMeadTrial {
                             point: vertex.point.clone(),
                             objective_value: vertex.value,
+                            evaluation: vertex.evaluation.clone(),
                         });
                     }
                     vertices[coordinate + 1] = vertex;
@@ -470,6 +544,7 @@ pub fn nelder_mead(
                     reflection,
                     &mut trials,
                     keep_trials,
+                    records,
                 )?
                 else {
                     status = OptimizationStatus::MaxEvaluations;
@@ -487,6 +562,7 @@ pub fn nelder_mead(
                         expansion,
                         &mut trials,
                         keep_trials,
+                        records,
                     )?
                     else {
                         status = OptimizationStatus::MaxEvaluations;
@@ -519,6 +595,7 @@ pub fn nelder_mead(
                         contraction,
                         &mut trials,
                         keep_trials,
+                        records,
                     )?
                     else {
                         status = OptimizationStatus::MaxEvaluations;
@@ -560,6 +637,7 @@ pub fn nelder_mead(
                                 candidate,
                                 &mut trials,
                                 keep_trials,
+                                records,
                             )? {
                                 Some(updated) => *vertex = updated,
                                 None => {
@@ -586,6 +664,7 @@ pub fn nelder_mead(
                 simplex_objectives: (diagnostics && options.retain_simplex)
                     .then(|| Array1::from_iter(vertices.iter().map(|vertex| vertex.value))),
                 trial_evaluations: trials,
+                evaluation: vertices[best].evaluation.clone(),
                 operation,
                 simplex_diameter: diameter,
                 objective_spread: spread,
@@ -684,6 +763,9 @@ pub fn nelder_mead(
         simplex_objectives: options
             .retain_simplex
             .then(|| Array1::from_iter(vertices.iter().map(|vertex| vertex.value))),
+        initial_simplex,
+        initial_simplex_objectives,
+        initial_simplex_evaluations,
         elapsed_seconds: start.elapsed().as_secs_f64(),
         history: Vec::from(history),
     })
@@ -691,10 +773,13 @@ pub fn nelder_mead(
 
 /// Admit objective rows first, then constraint rows, and retain only complete vertex observations.
 /// Late constraint denial preserves charged objective work but supplies no invented residuals.
+/// With `records`, each vertex keeps the decomposition record of its observation under the
+/// default merit policy, built from the same values and residuals, so no callback runs again.
 fn evaluate_vertices(
     calls: &mut CountedObjective<'_>,
     constraints: &mut Option<&mut NonlinearConstraints<'_>>,
     candidates: Vec<(Array1<f64>, Array1<f64>)>,
+    records: bool,
 ) -> Result<Option<Vec<Vertex>>> {
     if candidates.is_empty() {
         return Ok(Some(Vec::new()));
@@ -712,9 +797,9 @@ fn evaluate_vertices(
         };
         if callback.accepts_row_batches() {
             // A row-batch residual callback evaluates all vertices in one call.
-            let records = callback.evaluate_channel(points.view(), &mut reservation);
+            let observed = callback.evaluate_channel(points.view(), &mut reservation);
             calls.refresh_counts();
-            residuals.extend(records?.into_iter().map(Some));
+            residuals.extend(observed?.into_iter().map(Some));
         } else {
             for point in points.rows() {
                 reservation.begin_constraints(1)?;
@@ -726,22 +811,35 @@ fn evaluate_vertices(
     } else {
         residuals.resize_with(candidates.len(), || None);
     }
-    Ok(Some(
-        candidates
-            .into_iter()
-            .zip(values)
-            .zip(residuals)
-            .map(|(((normalized, point), value), residuals)| Vertex {
-                normalized,
-                point,
-                value,
-                residuals,
-            })
-            .collect(),
-    ))
+    // Nelder-Mead compares the raw objective, so its records use the policy without a term.
+    let policy = records.then(EvaluationOptions::default);
+    let mut vertices = Vec::with_capacity(candidates.len());
+    for (((normalized, point), value), residuals) in
+        candidates.into_iter().zip(values).zip(residuals)
+    {
+        let evaluation = match &policy {
+            Some(policy) => Some(merit_record(
+                point.view(),
+                Array1::from_elem(1, value).view(),
+                residuals.as_ref(),
+                policy,
+                true,
+            )?),
+            None => None,
+        };
+        vertices.push(Vertex {
+            normalized,
+            point,
+            value,
+            residuals,
+            evaluation,
+        });
+    }
+    Ok(Some(vertices))
 }
 
 /// Mirror one finite normalized proposal and observe its objective followed by optional constraints.
+/// `retain` keeps the trial in `trials`; `records` builds its decomposition record.
 fn evaluate_trial(
     calls: &mut CountedObjective<'_>,
     constraints: &mut Option<&mut NonlinearConstraints<'_>>,
@@ -749,6 +847,7 @@ fn evaluate_trial(
     mut candidate: Array1<f64>,
     trials: &mut Vec<NelderMeadTrial>,
     retain: bool,
+    records: bool,
 ) -> Result<Option<Vertex>> {
     if candidate.iter().any(|coordinate| !coordinate.is_finite()) {
         return Err(DesignOptError::Numerical(
@@ -760,7 +859,8 @@ fn evaluate_trial(
         *coordinate = if folded <= 1.0 { folded } else { 2.0 - folded };
     }
     let point = domain.decode(&candidate);
-    let Some(mut observed) = evaluate_vertices(calls, constraints, vec![(candidate, point)])?
+    let Some(mut observed) =
+        evaluate_vertices(calls, constraints, vec![(candidate, point)], records)?
     else {
         return Ok(None);
     };
@@ -769,6 +869,7 @@ fn evaluate_trial(
         trials.push(NelderMeadTrial {
             point: vertex.point.clone(),
             objective_value: vertex.value,
+            evaluation: vertex.evaluation.clone(),
         });
     }
     Ok(Some(vertex))

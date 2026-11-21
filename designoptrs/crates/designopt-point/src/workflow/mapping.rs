@@ -48,7 +48,8 @@ use crate::constrained::{
 use crate::hypervolume::pareto_hypervolume_with_options;
 use crate::merit::{EvaluationOptions, ObjectiveEvaluator, merit_record};
 use crate::population::{
-    FeasibleParetoResult, MultiObjective, ParetoProblem, pareto_search_with_domain,
+    FeasibleParetoResult, MultiObjective, ParetoProblem, merit_term_names,
+    pareto_search_with_domain,
 };
 use crate::{OptimizationStatus, PointBounds};
 
@@ -791,8 +792,10 @@ fn checked_weights(weights: &Array1<f64>) -> Result<()> {
 /// The output holds the full design, the reported objective, the qualified solve result, the
 /// retained responses, the model row count, and the qualifying mapping record.
 ///
-/// Errors: `InvalidInput` for invalid inputs (before any model call); `Evaluation` for a mapper
-/// output that breaks the adapter rules. Callback errors propagate.
+/// Errors: `InvalidInput` for invalid inputs (before any model call), also for a population or
+/// sampling solver whose `PopulationFeasibilityOptions::evaluation` sets a merit term or a
+/// scalarizer, because the run minimizes the merit of `options.evaluation` only, as DesignOptPy
+/// does; `Evaluation` for a mapper output that breaks the adapter rules. Callback errors propagate.
 ///
 /// # Algorithm and limits
 ///
@@ -977,6 +980,39 @@ struct MappedRun<'o> {
     omit_constant_rejection: bool,
 }
 
+/// Reject a population or sampling solver whose own merit policy sets a term or a scalarizer.
+///
+/// Input: the native solver of a scalar mapped run. A mapped run minimizes the merit of its own
+/// `evaluation` policy and gives the mapped residuals to the solver as constraints. A merit term of
+/// `PopulationFeasibilityOptions::evaluation` would add a second set of terms on the same
+/// residuals, so the run accepts only the policy of its options, as DesignOptPy reads one policy.
+/// Error: `InvalidInput` that names the terms, before any model call. Other solvers pass.
+fn reject_solver_merit_policy(solver: &PointSolver) -> Result<()> {
+    let feasibility = match solver {
+        PointSolver::DifferentialEvolution(solver) => &solver.feasibility,
+        PointSolver::ParticleSwarm(solver) => &solver.feasibility,
+        PointSolver::GeneticAlgorithm(solver) => &solver.feasibility,
+        PointSolver::CovarianceMatrixAdaptation(solver) => &solver.feasibility,
+        PointSolver::Sampling(solver) => &solver.feasibility,
+        _ => return Ok(()),
+    };
+    let evaluation = &feasibility.evaluation;
+    let names: Vec<&str> = evaluation
+        .scalarizer
+        .as_ref()
+        .map(|_| "scalarizer")
+        .into_iter()
+        .chain(merit_term_names(evaluation))
+        .collect();
+    if names.is_empty() {
+        return Ok(());
+    }
+    input_error(&format!(
+        "mapped workflows minimize the merit of their own evaluation policy; remove {} from the solver feasibility evaluation",
+        names.join(", ")
+    ))
+}
+
 /// Run the shared scalar mapped workflow: build, solve, observe, and qualify.
 fn optimize_mapped(
     response: &mut ResponseSource<'_>,
@@ -1032,6 +1068,7 @@ fn optimize_mapped(
             evaluation_budget: run.mapped.evaluation_budget,
         };
         native.check(&probe, free_initial.nrows())?;
+        reject_solver_merit_policy(native)?;
     }
     let use_constraints = !(run.omit_constant_rejection
         && rejection_is_uninformative(

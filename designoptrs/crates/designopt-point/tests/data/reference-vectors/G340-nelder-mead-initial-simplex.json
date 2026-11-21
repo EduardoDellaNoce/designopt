@@ -1,0 +1,151 @@
+{
+  "description": "Nelder-Mead initial-simplex records with retain_evaluations true. Two variables on [0, 1] x [0, 4], start [0.25, 3.0], objective (x0 - 0.3)**2 + 2.0 * (x1 - 1.0)**2, one inequality x0 + x1 - 3.0 <= 0 (tolerance 1e-6), max_iterations 0, the default merit policy (no constraint term), and initial_step 0.05. One design costs two rows (objective and constraint). Rows are in construction order: the start, then one step per free coordinate toward its farther face. Only complete observations appear: a cap of 4 rows evaluates two vertices, a cap of 1 evaluates none (zero rows). Each record holds its inequality row, the default squared inequality penalty max(c, 0)**2, and zero equality penalty and barrier. initial_objective_value is NaN without an observation. Points exact; values rtol 1e-15; status exact.",
+  "inputs": {
+    "lower": [
+      0.0,
+      0.0
+    ],
+    "upper": [
+      1.0,
+      4.0
+    ],
+    "initial_design": [
+      [
+        0.25,
+        3.0
+      ]
+    ],
+    "objective": "(x0 - 0.3)**2 + 2.0 * (x1 - 1.0)**2",
+    "inequality": "x0 + x1 - 3.0",
+    "max_iterations": 0,
+    "retain_evaluations": true,
+    "cases": {
+      "complete": {
+        "max_evaluations": 10000
+      },
+      "truncated": {
+        "max_evaluations": 4
+      },
+      "no-design": {
+        "max_evaluations": 1
+      }
+    }
+  },
+  "expected": {
+    "complete": {
+      "initial_simplex": [
+        [
+          0.25,
+          3.0
+        ],
+        [
+          0.3,
+          3.0
+        ],
+        [
+          0.25,
+          2.8
+        ]
+      ],
+      "initial_simplex_objectives": [
+        8.0025,
+        8.0,
+        6.482499999999999
+      ],
+      "records": [
+        {
+          "unconstrained_objective": 8.0025,
+          "objective": 8.0025,
+          "inequality": [
+            0.25
+          ],
+          "inequality_penalty": 0.0625,
+          "equality_penalty": 0.0,
+          "barrier": 0.0
+        },
+        {
+          "unconstrained_objective": 8.0,
+          "objective": 8.0,
+          "inequality": [
+            0.2999999999999998
+          ],
+          "inequality_penalty": 0.0899999999999999,
+          "equality_penalty": 0.0,
+          "barrier": 0.0
+        },
+        {
+          "unconstrained_objective": 6.482499999999999,
+          "objective": 6.482499999999999,
+          "inequality": [
+            0.04999999999999982
+          ],
+          "inequality_penalty": 0.0024999999999999823,
+          "equality_penalty": 0.0,
+          "barrier": 0.0
+        }
+      ],
+      "initial_objective_value": 8.0025,
+      "status": "max_iterations",
+      "n_iterations": 0
+    },
+    "truncated": {
+      "initial_simplex": [
+        [
+          0.25,
+          3.0
+        ],
+        [
+          0.3,
+          3.0
+        ]
+      ],
+      "initial_simplex_objectives": [
+        8.0025,
+        8.0
+      ],
+      "records": [
+        {
+          "unconstrained_objective": 8.0025,
+          "objective": 8.0025,
+          "inequality": [
+            0.25
+          ],
+          "inequality_penalty": 0.0625,
+          "equality_penalty": 0.0,
+          "barrier": 0.0
+        },
+        {
+          "unconstrained_objective": 8.0,
+          "objective": 8.0,
+          "inequality": [
+            0.2999999999999998
+          ],
+          "inequality_penalty": 0.0899999999999999,
+          "equality_penalty": 0.0,
+          "barrier": 0.0
+        }
+      ],
+      "initial_objective_value": 8.0025,
+      "status": "max_evaluations",
+      "n_iterations": 0
+    },
+    "no-design": {
+      "initial_simplex": [],
+      "initial_simplex_objectives": [],
+      "records": [],
+      "initial_objective_value": {
+        "state": "nonfinite",
+        "value": "nan"
+      },
+      "status": "max_evaluations",
+      "n_iterations": 0
+    }
+  },
+  "tolerances": {
+    "points": "exact",
+    "values": {
+      "rtol": 1e-15
+    },
+    "status": "exact"
+  }
+}

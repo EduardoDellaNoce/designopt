@@ -17,7 +17,7 @@ fn hand_fixture_retains_terms_and_produces_known_scores() -> Result<()> {
     let base = objective_base_terms(values.view(), Some(&options))?;
     assert_eq!(base.raw, array![[4.0, 5.0], [8.0, 1.0]]);
     assert_eq!(base.nominal, array![[2.0, 3.0], [2.0, 1.0]]);
-    assert_eq!(base.lower, Array2::zeros((2, 2)));
+    assert_eq!(base.lower, Array2::<f64>::zeros((2, 2)));
     assert_eq!(base.upper, array![[0.0, 0.25], [0.0, 0.0]]);
     assert_eq!(
         scalarize_linear(values.view(), Some(&options))?,
@@ -255,6 +255,112 @@ fn empty_rows_validate_options_and_zero_columns_never_fabricate_objectives() -> 
                 false
             )
             .is_err()
+        );
+    }
+    Ok(())
+}
+
+/// Read a reference-vector number: a JSON number or a tagged nonfinite value.
+fn tagged_number(value: &serde_json::Value) -> f64 {
+    if let Some(number) = value.as_f64() {
+        return number;
+    }
+    match value["value"].as_str() {
+        Some("nan") => f64::NAN,
+        Some("positive_infinity") => f64::INFINITY,
+        Some("negative_infinity") => f64::NEG_INFINITY,
+        _ => panic!("unexpected reference-vector value {value}"),
+    }
+}
+
+/// Read a reference-vector vector of tagged numbers.
+fn tagged_vector(value: &serde_json::Value) -> Array1<f64> {
+    value
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(tagged_number)
+        .collect()
+}
+
+/// Read a reference-vector matrix of tagged numbers, one JSON array per row.
+fn tagged_matrix(value: &serde_json::Value) -> Array2<f64> {
+    let rows: Vec<Array1<f64>> = value
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(tagged_vector)
+        .collect();
+    Array2::from_shape_fn((rows.len(), rows[0].len()), |(i, j)| rows[i][j])
+}
+
+/// Assert relative agreement within `1e-15` of the larger magnitude; NaN matches only NaN.
+fn assert_terms_close(actual: &Array2<f64>, expected: &Array2<f64>, name: &str) {
+    assert_eq!(actual.dim(), expected.dim(), "{name}");
+    for (a, e) in actual.iter().zip(expected) {
+        if e.is_nan() {
+            assert!(a.is_nan(), "{name}: {a} is not NaN");
+        } else {
+            let scale = a.abs().max(e.abs()).max(f64::MIN_POSITIVE);
+            assert!(
+                (a - e).abs() <= 1e-15 * scale,
+                "{name}: {a} differs from {e}"
+            );
+        }
+    }
+}
+
+/// The term-definition masks mark the defined targets of each column, and selection follows them.
+///
+/// The cases come from the DesignOptPy reference vector `G109-objective-base-terms.json`: case 1
+/// mixes undefined (NaN) and infinite targets; case 2 has a zero weight whose unweighted nominal
+/// deviation would overflow. Tolerance: the four term matrices and the linear scalarization with
+/// relative tolerance `1e-15` (NaN matches NaN), the masks exactly.
+/// Regression: masks follow NaN term values instead of the declared targets, or selection changes.
+#[test]
+fn objective_base_terms_mark_the_defined_targets() -> Result<()> {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/data/reference-vectors/G109-objective-base-terms.json");
+    let vector: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    for name in ["case-1", "case-2"] {
+        let case = &vector["inputs"]["cases"][name];
+        let expected = &vector["expected"][name];
+        let values = tagged_matrix(&case["values"]);
+        let options = ScalarizationOptions {
+            weights: Some(tagged_vector(&case["weights"])),
+            nominal: Some(tagged_vector(&case["nominal"])),
+            lower: Some(tagged_vector(&case["lower"])),
+            upper: Some(tagged_vector(&case["upper"])),
+            ..Default::default()
+        };
+        let terms = objective_base_terms(values.view(), Some(&options))?;
+        assert_terms_close(&terms.raw, &tagged_matrix(&expected["raw"]), "raw");
+        assert_terms_close(
+            &terms.nominal,
+            &tagged_matrix(&expected["nominal"]),
+            "nominal",
+        );
+        assert_terms_close(&terms.lower, &tagged_matrix(&expected["lower"]), "lower");
+        assert_terms_close(&terms.upper, &tagged_matrix(&expected["upper"]), "upper");
+        for (mask, key) in [
+            (&terms.has_nominal, "has_nominal"),
+            (&terms.has_lower, "has_lower"),
+            (&terms.has_upper, "has_upper"),
+        ] {
+            let expected_mask: Vec<bool> = expected[key]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|flag| flag.as_bool().unwrap())
+                .collect();
+            assert_eq!(mask.to_vec(), expected_mask, "{name} {key}");
+        }
+        let linear = scalarize_linear(values.view(), Some(&options))?.insert_axis(ndarray::Axis(0));
+        assert_terms_close(
+            &linear,
+            &tagged_vector(&expected["linear"]).insert_axis(ndarray::Axis(0)),
+            "linear",
         );
     }
     Ok(())

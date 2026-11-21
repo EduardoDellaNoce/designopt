@@ -41,11 +41,11 @@ use crate::nelder_mead::{NelderMeadOptions, NelderMeadResult, nelder_mead};
 use crate::population::{
     BruteForceOptions, CovarianceMatrixAdaptationOptions, DifferentialEvolutionOptions,
     DirectSamplingOptions, FeasiblePopulationCandidate, FeasiblePopulationResult,
-    GeneticAlgorithmOptions, InfeasibleObjectiveEvaluation, ParetoSearchOptions,
-    ParticleSwarmOptions, PopulationCallbacks, PopulationFeasibilityOptions, PopulationProblem,
-    brute_force_sampling_with_callbacks, covariance_matrix_adaptation_with_domain,
-    differential_evolution_with_domain, genetic_algorithm_with_domain, particle_swarm_with_domain,
-    validate_constraint_selection,
+    GeneticAlgorithmOptions, InfeasibleObjectiveEvaluation, LAZY_SAMPLING_WITH_POINTS,
+    ParetoSearchOptions, ParticleSwarmOptions, PopulationCallbacks, PopulationFeasibilityOptions,
+    PopulationProblem, brute_force_sampling_with_callbacks,
+    covariance_matrix_adaptation_with_domain, differential_evolution_with_domain,
+    genetic_algorithm_with_domain, particle_swarm_with_domain, validate_feasibility_options,
 };
 use crate::trust_region::{
     TrustRegionOptions, TrustRegionResult, trust_region, trust_region_with_constraints,
@@ -375,22 +375,22 @@ impl PointSolver {
                 if solver.options.population.evaluation_ledger.is_some() {
                     return owned("evaluation_ledger");
                 }
-                // The domain form checks the constraint selection first, so it is checked first here.
-                validate_constraint_selection(&solver.feasibility, true)?;
+                // The domain form checks the feasibility options first, so they are checked first here.
+                validate_feasibility_options(&solver.feasibility, true)?;
                 solver.options.validate()
             }
             Self::ParticleSwarm(solver) => {
                 if solver.options.population.evaluation_ledger.is_some() {
                     return owned("evaluation_ledger");
                 }
-                validate_constraint_selection(&solver.feasibility, true)?;
+                validate_feasibility_options(&solver.feasibility, true)?;
                 solver.options.validate()
             }
             Self::GeneticAlgorithm(solver) => {
                 if solver.options.population.evaluation_ledger.is_some() {
                     return owned("evaluation_ledger");
                 }
-                validate_constraint_selection(&solver.feasibility, true)?;
+                validate_feasibility_options(&solver.feasibility, true)?;
                 solver.options.validate()?;
                 // The domain genetic algorithm rejects both values whatever the box and the start.
                 if solver.options.reuse_equal_designs {
@@ -409,7 +409,7 @@ impl PointSolver {
                 if solver.options.evaluation_ledger.is_some() {
                     return owned("evaluation_ledger");
                 }
-                validate_constraint_selection(&solver.feasibility, true)?;
+                validate_feasibility_options(&solver.feasibility, true)?;
                 solver.options.validate()?;
                 // The domain CMA-ES rejects this policy whatever the box and the start.
                 if solver.feasibility.infeasible_objective == InfeasibleObjectiveEvaluation::Skip {
@@ -426,9 +426,13 @@ impl PointSolver {
                 if solver.options.initial_designs.is_some() {
                     return owned("initial_designs");
                 }
-                // Direct sampling ranks feasible first only, so it rejects scalar-merit selection.
-                validate_constraint_selection(&solver.feasibility, false)?;
+                // Direct sampling ranks feasible first only, so it rejects scalar-merit selection
+                // and every merit term.
+                validate_feasibility_options(&solver.feasibility, false)?;
                 solver.options.validate()?;
+                if solver.points.is_some() && solver.options.lazy_sampling {
+                    return input_error(LAZY_SAMPLING_WITH_POINTS.into());
+                }
                 // Without explicit points, the start rows become the initial samples, and the
                 // sampler rejects more initial samples than `max_evaluations`. A refinement phase
                 // has one start row, so `max_evaluations == 0` always fails there.
@@ -701,10 +705,15 @@ impl Default for WorkflowOptions {
 /// Bayesian optimization with constraints that select `NonfiniteModelPolicy::Reject`
 /// (`"bayesian_optimization requires finite model values"`); and the option values that the
 /// domain form of a population solver always rejects, with its messages:
-/// `ConstraintSelection::ScalarMerit` for sampling, `ScalarMerit` together with
+/// an invalid `PopulationFeasibilityOptions::evaluation` policy,
+/// `ConstraintSelection::ScalarMerit` for sampling, a merit term or a scalarizer of
+/// `evaluation` for sampling, `retain_evaluations` for sampling, a scalarizer for DE, PSO, GA,
+/// and CMA-ES, a merit term under
+/// `FeasibleFirst` for DE, PSO, GA, and CMA-ES, `ScalarMerit` together with
 /// `InfeasibleObjectiveEvaluation::Skip` for DE, PSO, GA, and CMA-ES,
 /// `GeneticAlgorithmOptions::reuse_equal_designs`, `InfeasibleObjectiveEvaluation::Skip` for GA
-/// and CMA-ES, and, for sampling without explicit points, more start rows than `max_evaluations`
+/// and CMA-ES, `BruteForceOptions::lazy_sampling` with explicit sampling points, and, for
+/// sampling without explicit points, more start rows than `max_evaluations`
 /// (so a sampling refinement with `max_evaluations == 0`). So an invalid refinement option runs no
 /// search callback. Checks that need the box or the refinement start (for example velocity-limit
 /// lengths, a box-width overflow, or Bayesian start rows outside the box or more than
