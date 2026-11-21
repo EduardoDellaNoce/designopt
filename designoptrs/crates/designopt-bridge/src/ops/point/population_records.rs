@@ -205,6 +205,7 @@ impl ToValue for PopulationDetails {
                 donor_coordinates,
                 forced_coordinates,
                 accepted,
+                ..
             } => {
                 details!("differential-evolution"; starting_population, donor_indices, donors, trials, donor_coordinates, forced_coordinates, accepted)
             }
@@ -229,6 +230,7 @@ impl ToValue for PopulationDetails {
                 evaluation_is_reused,
                 accepted,
                 ages,
+                ..
             } => {
                 details!("genetic-algorithm"; starting_population, fitness, parent_indices, offspring, candidates, crossed, mutated, evaluation_is_reused, accepted, ages)
             }

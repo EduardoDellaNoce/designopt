@@ -118,6 +118,14 @@ Each target's finite objective therefore never increases through selection.
 Optional records retain source indices, starting population, clipped projected donors, crossover choices,
 trials, and accepted-replacement masks.
 These choices remain visible even when donor and target coordinates happen to be equal.
+The records also keep the random decision draws and the mutation vectors, as DesignOptPy does.
+`base_vectors` holds `x_r1` and `difference_vectors` holds the unscaled, unclipped `x_r2 - x_r3` of each target,
+so each donor is the clipped (and integer-projected) `base_vectors + F * difference_vectors`.
+`recombination_factors` holds the uniform draws in `[0, 1)` that crossover compared with the crossover probability.
+Binomial crossover draws one value per coordinate and none at the forced coordinate, which holds NaN.
+Whole-vector crossover draws one value per target, and every coordinate of the row holds it.
+Both strategies also draw one row value under binomial crossover; it decides nothing there and is not recorded.
+The records add no draw, so seeded runs do not change.
 
 ## Particle swarm
 
@@ -196,6 +204,9 @@ Accepted selected proposals have age one. Unselected unchanged rows retain their
 Under an explicit `PositiveInfinity` policy, age replacement can admit a rejection merit. A later all-rejected generation stops before selection.
 Retain the best finite observation separately, so age replacements cannot erase the incumbent.
 Optional records retain parents, weights, variation stages, replacement decisions, and ages.
+They also keep the uniform draws that decided the variation, as DesignOptPy does: `crossover_factors`, one per parent pair
+(pair `p` crosses rows `2p` and `2p + 1` when its draw is below the crossover rate), and `mutation_factors`,
+one per member (a member mutates when its draw is below the mutation rate). The records add no draw.
 
 ## Covariance matrix adaptation
 

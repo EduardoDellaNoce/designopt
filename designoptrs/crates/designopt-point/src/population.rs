@@ -234,12 +234,30 @@ pub enum PopulationDetails {
         starting_population: Array2<f64>,
         /// Three distinct source indices per target, all different from that target.
         donor_indices: Vec<[usize; 3]>,
+        /// Base vectors `x_r1`: row `i` is the starting row `donor_indices[i][0]`.
+        base_vectors: Array2<f64>,
+        /// Difference vectors `x_r2 - x_r3` of each target, before the scaling by
+        /// `mutation_factor` and before clipping. Each donor is the clipped (and, in the domain
+        /// entry points, projected) `base_vectors + mutation_factor * difference_vectors`, so
+        /// `donors` equals that expression wherever it lies inside the box.
+        difference_vectors: Array2<f64>,
         /// Coordinate-projected donors before crossover, including declared integer projection.
         donors: Array2<f64>,
         /// Crossover output, including unchanged targets. Domain entry points project integer coordinates.
         trials: Array2<f64>,
         /// Per-coordinate crossover decisions, including choices equal to target coordinates.
         donor_coordinates: Array2<bool>,
+        /// Uniform draws in `[0, 1)` that crossover compared with `crossover_probability`, one row
+        /// per target and one column per coordinate.
+        ///
+        /// Binomial crossover draws one value per coordinate, and `donor_coordinates` is
+        /// `draw < crossover_probability`, except at the forced coordinate. There it is true
+        /// without a draw (the comparison short-circuits), so the entry is NaN. Whole-vector
+        /// crossover draws one value per target; every coordinate of the row holds it, and the row
+        /// takes the donor when it is below `crossover_probability`. Both routes also draw one row
+        /// value under binomial crossover, which decides nothing there and is not recorded.
+        /// Recording adds no draw, so seeded runs do not change.
+        recombination_factors: Array2<f64>,
         /// Forced donor coordinate per target. None applies to explicit whole-vector crossover.
         forced_coordinates: Vec<Option<usize>>,
         /// Accepted target replacements. The original solver requires strict finite scalar improvement.
@@ -275,8 +293,15 @@ pub enum PopulationDetails {
         candidates: Array2<f64>,
         /// Rows selected for crossover.
         crossed: Vec<bool>,
+        /// Uniform draws in `[0, 1)` that decided crossover, one per parent pair in pair order.
+        /// Pair `p` crosses when its draw is below `crossover_rate`; it then sets `crossed` of rows
+        /// `2p` and `2p + 1` where they exist. Recording adds no draw.
+        crossover_factors: Vec<f64>,
         /// Rows selected for mutation.
         mutated: Vec<bool>,
+        /// Uniform draws in `[0, 1)` that decided mutation, one per member. Row `i` mutates, and
+        /// `mutated[i]` is true, when its draw is below `mutation_rate`. Recording adds no draw.
+        mutation_factors: Vec<f64>,
         /// Changed rows that reuse the first equal generation-start population observation. In the
         /// domain route under `reuse_equal_designs`, also the changed rows that reuse a stored
         /// observation of an equal design from an earlier generation or an earlier sibling.
@@ -473,6 +498,8 @@ pub fn differential_evolution(
             let mut trials = starting.clone();
             let mut sources = Vec::with_capacity(n);
             let mut mask = Array2::from_elem((n, d), false);
+            // The crossover draws; NaN marks a coordinate without a draw.
+            let mut factors = Array2::from_elem((n, d), f64::NAN);
             let mut evaluate = vec![false; n];
             let mut forced_coordinates = Vec::with_capacity(n);
             for row in 0..n {
@@ -485,7 +512,9 @@ pub fn differential_evolution(
                     donors[(row, column)] = (starting[(a, column)] + factor * difference)
                         .clamp(bounds.lower()[column], bounds.upper()[column]);
                 }
-                let whole = rng.random::<f64>() < options.crossover_probability;
+                // Both strategies draw the row value; only whole-vector crossover reads it.
+                let row_draw = rng.random::<f64>();
+                let whole = row_draw < options.crossover_probability;
                 let forced = if options.crossover == DifferentialCrossover::Binomial {
                     Some(rng.random_range(0..d))
                 } else {
@@ -494,10 +523,17 @@ pub fn differential_evolution(
                 forced_coordinates.push(forced);
                 for column in 0..d {
                     let use_donor = match options.crossover {
-                        DifferentialCrossover::WholeVector => whole,
+                        DifferentialCrossover::WholeVector => {
+                            factors[(row, column)] = row_draw;
+                            whole
+                        }
+                        // The forced coordinate takes the donor without a draw.
                         DifferentialCrossover::Binomial => {
-                            forced == Some(column)
-                                || rng.random::<f64>() < options.crossover_probability
+                            forced == Some(column) || {
+                                let draw = rng.random::<f64>();
+                                factors[(row, column)] = draw;
+                                draw < options.crossover_probability
+                            }
                         }
                     };
                     mask[(row, column)] = use_donor;
@@ -523,12 +559,16 @@ pub fn differential_evolution(
                 }
             }
             let details = options.population.history.algorithm_details.then(|| {
+                let (base_vectors, difference_vectors) = mutation_vectors(&starting, &sources);
                 PopulationDetails::DifferentialEvolution {
                     starting_population: starting,
                     donor_indices: sources,
+                    base_vectors,
+                    difference_vectors,
                     donors,
                     trials,
                     donor_coordinates: mask,
+                    recombination_factors: factors,
                     forced_coordinates,
                     accepted,
                 }
@@ -1293,11 +1333,14 @@ pub fn genetic_algorithm(
             let mut offspring = starting.clone();
             let mut parents = Vec::with_capacity(n / 2);
             let mut crossed = vec![false; n];
+            let mut crossover_factors = Vec::with_capacity(n / 2);
             for pair in 0..n / 2 {
                 let a = select_parent(&fitness, None, options.selection, rng);
                 let b = select_parent(&fitness, Some(a), options.selection, rng);
                 parents.push([a, b]);
-                if rng.random::<f64>() < options.crossover_rate {
+                let draw = rng.random::<f64>();
+                crossover_factors.push(draw);
+                if draw < options.crossover_rate {
                     let factor = rng.random::<f64>();
                     let (better, worse) = if fitness[a] > fitness[b] {
                         (a, b)
@@ -1335,9 +1378,12 @@ pub fn genetic_algorithm(
             }
             let mut candidates = offspring.clone();
             let mut mutated = vec![false; n];
+            let mut mutation_factors = Vec::with_capacity(n);
             let mut changed = crossed.clone();
             for row in 0..n {
-                if rng.random::<f64>() < options.mutation_rate {
+                let draw = rng.random::<f64>();
+                mutation_factors.push(draw);
+                if draw < options.mutation_rate {
                     mutated[row] = true;
                     changed[row] = true;
                     match options.mutation {
@@ -1450,7 +1496,9 @@ pub fn genetic_algorithm(
                         offspring,
                         candidates,
                         crossed,
+                        crossover_factors,
                         mutated,
+                        mutation_factors,
                         evaluation_is_reused,
                         accepted,
                         ages: ages.clone(),
@@ -2765,6 +2813,8 @@ pub fn differential_evolution_with_callbacks(
                 let mut trials = starting.clone();
                 let mut sources = Vec::with_capacity(n);
                 let mut donor_coordinates = Array2::from_elem((n, d), false);
+                // The crossover draws; NaN marks a coordinate without a draw.
+                let mut factors = Array2::from_elem((n, d), f64::NAN);
                 let mut evaluate = vec![false; n];
                 let mut forced_coordinates = Vec::with_capacity(n);
                 for row in 0..n {
@@ -2780,7 +2830,9 @@ pub fn differential_evolution_with_callbacks(
                                 problem.bounds.upper()[column],
                             );
                     }
-                    let whole = rng.random::<f64>() < options.crossover_probability;
+                    // Both strategies draw the row value; only whole-vector crossover reads it.
+                    let row_draw = rng.random::<f64>();
+                    let whole = row_draw < options.crossover_probability;
                     let forced = if options.crossover == DifferentialCrossover::Binomial {
                         Some(rng.random_range(0..d))
                     } else {
@@ -2791,10 +2843,17 @@ pub fn differential_evolution_with_callbacks(
                     forced_coordinates.push(forced);
                     for column in 0..d {
                         let use_donor = match options.crossover {
-                            DifferentialCrossover::WholeVector => whole,
+                            DifferentialCrossover::WholeVector => {
+                                factors[(row, column)] = row_draw;
+                                whole
+                            }
+                            // The forced coordinate takes the donor without a draw.
                             DifferentialCrossover::Binomial => {
-                                forced == Some(column)
-                                    || rng.random::<f64>() < options.crossover_probability
+                                forced == Some(column) || {
+                                    let draw = rng.random::<f64>();
+                                    factors[(row, column)] = draw;
+                                    draw < options.crossover_probability
+                                }
                             }
                         };
                         donor_coordinates[(row, column)] = use_donor;
@@ -2832,12 +2891,16 @@ pub fn differential_evolution_with_callbacks(
                     }
                 }
                 let details = options.population.history.algorithm_details.then(|| {
+                    let (base_vectors, difference_vectors) = mutation_vectors(&starting, &sources);
                     PopulationDetails::DifferentialEvolution {
                         starting_population: starting,
                         donor_indices: sources,
+                        base_vectors,
+                        difference_vectors,
                         donors,
                         trials,
                         donor_coordinates,
+                        recombination_factors: factors,
                         forced_coordinates,
                         accepted,
                     }
@@ -4727,9 +4790,10 @@ pub fn genetic_algorithm_with_callbacks(
         let starting = physical_points(&state, d);
         let mut offspring = starting.clone();
         let mut crossed = vec![false; n];
-        let perform: Vec<_> = parents
+        let crossover_factors: Vec<f64> = parents.iter().map(|_| rng.random::<f64>()).collect();
+        let perform: Vec<_> = crossover_factors
             .iter()
-            .map(|_| rng.random::<f64>() < options.crossover_rate)
+            .map(|&draw| draw < options.crossover_rate)
             .collect();
         let selected: Vec<_> = parents
             .iter()
@@ -4812,8 +4876,10 @@ pub fn genetic_algorithm_with_callbacks(
                 }
             }
         }
-        let mutated: Vec<_> = (0..n)
-            .map(|_| rng.random::<f64>() < options.mutation_rate)
+        let mutation_factors: Vec<f64> = (0..n).map(|_| rng.random::<f64>()).collect();
+        let mutated: Vec<_> = mutation_factors
+            .iter()
+            .map(|&draw| draw < options.mutation_rate)
             .collect();
         let selected_rows: Vec<_> = (0..n).filter(|&i| mutated[i]).collect();
         let selected_points = Array2::from_shape_fn((selected_rows.len(), d), |(i, j)| {
@@ -4924,7 +4990,9 @@ pub fn genetic_algorithm_with_callbacks(
                     offspring,
                     candidates,
                     crossed,
+                    crossover_factors,
                     mutated,
+                    mutation_factors,
                     evaluation_is_reused,
                     accepted,
                     ages: ages.clone(),
@@ -7982,6 +8050,20 @@ fn default_population_converged(
 /// Compare finite objectives while ranking invalid observations after every finite observation.
 fn better(candidate: Option<f64>, previous: Option<f64>) -> bool {
     candidate.is_some_and(|candidate| previous.is_none_or(|old| candidate < old))
+}
+
+/// Return the differential base vectors `x_r1` and the unscaled difference vectors `x_r2 - x_r3`.
+///
+/// Inputs: the population at generation start, one design per row, and the three source indices
+/// of each target. Output: two matrices with one row per target. Each entry repeats the float
+/// operation of the mutation step, so a record built afterwards equals the generation values.
+fn mutation_vectors(starting: &Array2<f64>, sources: &[[usize; 3]]) -> (Array2<f64>, Array2<f64>) {
+    let shape = (sources.len(), starting.ncols());
+    let base = Array2::from_shape_fn(shape, |(row, column)| starting[(sources[row][0], column)]);
+    let difference = Array2::from_shape_fn(shape, |(row, column)| {
+        starting[(sources[row][1], column)] - starting[(sources[row][2], column)]
+    });
+    (base, difference)
 }
 
 /// Draw three distinct source indices while excluding a target in a population of at least four rows.
