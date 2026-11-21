@@ -77,6 +77,8 @@ The native registry checks required inputs, keyword-only inputs, option names, a
 `set` inserts a new record key. It rejects duplicate keys and consumes the supplied owned value on failure.
 Build option overrides from an empty record. Native defaults remain in effect for omitted keys.
 `LBFGS::defaults()` fetches the complete current defaults for inspection.
+`LBFGS::minimize_with_constraints` adds a host constraints callback, optional residual tolerances, and the
+`nonfinite_policy`; the solver then minimizes the merit of `options["evaluation"]` and qualifies the design with the residuals.
 It does not change the solver's options.
 
 `result[key]` and `result[index]` return owned clones.

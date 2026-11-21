@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The native names, options, and operations of the first parity wave (`designoptrs/crates/designopt-bridge/CHANGELOG.md`) reach C++
+  through the runtime operation metadata, including the breaking key renames, the record form of `objective_base_terms`, and
+  the state record of convergence callbacks. `LBFGS::minimize_with_constraints` forwards host constraints, residual
+  tolerances, and `nonfinite_policy` to `limited_memory_bfgs`; `minimize` does not change.
 - Error messages name DesignOptRs instead of DesignOpt, for example `DesignOptRs binding failed with status N`,
   `DesignOptRs C++ wrapper requires C ABI major version 1`, and the compile-time texts
   `unsupported DesignOptRs value conversion` and `Build plain-assert DesignOptRs tests without NDEBUG.`

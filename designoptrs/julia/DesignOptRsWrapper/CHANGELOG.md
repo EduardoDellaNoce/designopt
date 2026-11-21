@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The native names, options, and operations of the first parity wave (`designoptrs/crates/designopt-bridge/CHANGELOG.md`) reach Julia
+  through the runtime operation metadata, including the breaking key renames, the record form of `objective_base_terms`, and
+  the state record of convergence callbacks.
 - Error messages name DesignOptRs instead of DesignOpt, for example `DesignOptRs C library is missing: ...`,
   `expected DesignOptRs C interface 1.0; ...`, and `DesignOptRs C interface returned status N`.
   Only the message text changes. The exception types stay the same.

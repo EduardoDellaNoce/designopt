@@ -2,6 +2,88 @@
 
 ## Unreleased
 
+### Native options, records, and operations of the first parity wave
+
+The operation `doc` strings of `Registry::describe()` give the domain and the default of each new keyword.
+
+- **Breaking.** Renamed keys, without aliases: the stencil and `differentiate` options take `use_relative_step_size`
+  instead of `relative_step`; the region sampling options take `maximum_evaluations` and `maximum_refill_batch_size`
+  instead of `maximum_proposals` and `batch_size`; the common-design options take `physical_linear_inequalities`
+  instead of `physical_linear_rows` (its errors name the new key). An old key fails as an unknown option.
+- **Breaking.** `objective_base_terms` returns the record `{raw, nominal, lower, upper, has_nominal, has_lower,
+  has_upper}` instead of the list of four matrices. The masks are true where a target is defined.
+- **Breaking.** A `convergence` callback of `optimize_gradient` and of the constrained methods (`callbacks.convergence`)
+  receives one state record `{iteration, point, starting_point, objective_value, starting_objective_value, tolerance,
+  constraints}` instead of separate scalars. `constraints` is None for the gradient methods.
+- Core family: stencil options `max_evaluations` (None or a row cap), `evaluation_batch_size` (None or a positive row
+  count per call), and `base_value` (known rows, one per output group); the plan getter `replaces_base_row` and the
+  method `from_group_values(group, values)`. A stencil model or adapter may return a `FunctionEvaluation`, whose
+  `metadata` reaches `batch_metadata`. New operations `compute_affine_rank` (None when unavailable),
+  `convert_index_base` (None for an unavailable position), `bfgs_inverse_update_with_record`, and
+  `objective_change_within_tolerance` (keyword defaults `absolute_tolerance=1e-6`, `relative_tolerance=0.0`, as
+  DesignOptPy). `distance.metric` of `closest_points_with_different_labels`, `options.distance.metric` of
+  `select_max_distance` and `sort_min_distance`, and an entry of `boundary_samples` `metrics` may be a host callback
+  `[first, second] -> distance matrix`. `thinning_distance_metric` of hit-and-run accepts `source: pooled`.
+  `SurrogateMapping` takes `performance_measure_index` and `feasibility_measure_index` and checks the group
+  requirements after its models attach; a range or an index without its model fails at construction. The functional
+  setup takes `free_interpolation_nodes`.
+- Point family: the derivative controls `gradient_relative_points`, `hessian_relative_points`,
+  `jacobian_relative_points`, `use_relative_step_size`, `typical_x`, `evaluation_batch_size`, and
+  `retain_derivative_records` of the local, L-BFGS, trust-region, least-squares, SQP, and constrained options, with the
+  records `gradient_record`, `hessian_record`, `jacobian_record`, and `constraint_jacobian_record`;
+  `objective_relative_tolerance`; `retain_derivatives` and `retain_inner_results`; `lagrange_tolerance`;
+  `retain_tableau`, `history_limit`, and the iteration `tableau` of the simplex method; `infeasibility_candidates` of
+  program results; the coefficient probe cap `max_evaluations` and the evidence `bounds`; `equality_penalty_function`
+  of penalty and barrier; `equality_residual_weight` of `find_feasible_start`; `final_damping`; the line-search fields
+  `accepted_trial`, `last_rejected_trial`, and `accepted_evaluation`; and `constraint_violation` of every
+  constrained and gradient-family result. New operations `verify_constrained_stationarity`,
+  `nonlinear_constraint_violation`, and `backed_off_bounds`. `optimize_gradient`, `limited_memory_bfgs`, and
+  `trust_region` take `constraints`, `inequality_tolerances`, `equality_tolerances`, `nonfinite_policy`, and the
+  options key `evaluation` (an `EvaluationOptions` record whose scalarizer, penalties, and barrier are host
+  callbacks); a policy or tolerances without `constraints` fail. Population options take `objective_threshold`;
+  domain feasibility options take `constraint_selection` (`feasible-first` or `scalar-merit`), `evaluation`, and
+  `retain_evaluations`; direct sampling takes `lazy_sampling`; Nelder-Mead takes `retain_evaluations`. Records add
+  `merit`, `best_merit`, `evaluation`, `final_evaluation`, `offspring`, the DE vectors and factors, the GA factors, the
+  initial simplex, and `initial_rng_state` (`{seed, stream, word_pos}`) of the population and Pareto results.
+- Result signal: a supplied `stationarity.simplex_options` record now starts from the stationarity default, which keeps
+  no pivot records, so `retain_history` is false unless the record sets it. Before, it started from the simplex default.
+- sso_regions family: region option keys `linear_program_tolerance` (geometry), `evaluation_batch_size` (measure),
+  `witness_source` (planar), and `sampling_box_slack` (box and hull); box options `minimum_growth_exponent`,
+  `save_evaluation_metadata`, and `leanness_order`; component options `minimum_growth_exponent` and
+  `save_evaluation_metadata`; component trimming options `leanness_order` and `defer_leanness_updates`; common and
+  family options `variant_score_policy` and `variant_score_weights`, with the host scorers `variant_good` and
+  `variant_bad` (`[deficits, weights] -> scores`) of `find_common_design`, `group_regions`,
+  `validate_component_commonality`, `optimize_product_family`, and `optimize_product_family_runs`. `trim_box` takes
+  `candidate=None` (the bounding box of the samples). `ComponentLayout` takes `require_complete` (default true) and
+  has the getter `require_complete`; `sample_individual_feasible` takes `sample_design_space`,
+  `maximum_evaluations_per_component`, and `require_complete_component_partition`. New operations
+  `sample_all_feasible`, `describe_geometry`, `enumerate_assignment_schemes`, `compute_convex_hull`,
+  `find_facet_reference_point_normal`, `find_convex_hull_facet_normal_inside`, `is_in_convex_hull_with_facet_normal`,
+  and `is_in_convex_hull_linear_programming`, and the planar region method `convex_hull_evidence`. The new result
+  fields of the box, component, common-design, and family records (for example `effective_options`,
+  `operation_summary`, `finalization_timings`, `initial_rng_state`, `equality_count`, `minimax_point`,
+  `pooled_rows`, `final_status`, and `selected_assignment`) reach hosts through serde.
+- Surrogate family: strategy option `model_type` (`gaussian` or `point-prediction`) of `scheduled_top_down`; callbacks
+  key `training_weight_function` (`[measures, lower_limits, upper_limits] -> weights`, needs `limits`, excludes
+  `fitter`); SVM option `search_validation` (`{method: k-fold | holdout | partition, ...}`); neural options
+  `validation_fraction` and `validation_patience`; a per-output list of lists for nonlinear `initial_parameters`;
+  host callbacks in `kernel_candidates` and `basis_candidates` (named `python_covariance_<k>` and
+  `python_trend_<k>`); uncertainty-search options `measure_choice` and `deficit_weight` with the new result and
+  history fields. Native and callback models report their sample-weight capability; a host-callback model reports
+  true, and its `fit` callback must apply the weights.
+- Truss family: `tube_section_properties`, `evaluate_truss_bar_properties_movable_nodes` (host modulus functions for
+  the material properties), `nonfinite_material_policy` (`raise` or `reject`) of the three bar-property
+  evaluations, `local_buckling` of `truss_performance_names`, and `truss_topology`, `bar_property_truss_study`,
+  `movable_node_truss_study` with their name lists `truss_topology_names`, `bar_property_truss_study_names`, and
+  `movable_node_truss_study_names`.
+- Result signal: native result signals of this wave reach bridge hosts unchanged: corner proposals come in the
+  DesignOptPy order (`designopt-regions`); component leanness applies one update per removal by default, box records
+  keep the trimmed box in `trimming`, component measure seeds are `seed + i`, leanness counts every update after a
+  fallback, stage times that did not run are None, and batch change ratios after a zero, NaN, or infinite predecessor
+  are undefined (`designopt-sso`); a feasible population-spread stop reports success, and a true custom convergence
+  decision does not stop a population that has an infeasible incumbent (`designopt-point`); and the optimal-acquisition
+  samplers follow the DesignOptPy start replacement rule (`designopt-surrogate`).
+
 ### Performance work from the audit of 2026-11-11
 
 These changes implement findings of the read-only performance audit of DesignOptRs. Entries marked "result signal" change a counter, a record, a status, or a seeded result; all other entries keep every output bit-identical.
