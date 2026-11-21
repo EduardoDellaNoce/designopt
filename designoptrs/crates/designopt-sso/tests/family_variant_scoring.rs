@@ -272,8 +272,9 @@ fn group_searches_use_the_weights_of_their_members() {
 /// A variant-score input that its call would not use is an input error before any region classification.
 ///
 /// The cases: weights or a callback with `use_variant_score` false; a rule with a custom common-design
-/// score; a weight vector of another width or with a zero weight; a nested family setting; box geometry;
-/// and a grouping call whose weights do not have one entry per product variant.
+/// score; a weight vector of another width or with a zero weight; a nested family setting; box geometry,
+/// also in the box exhaustive wrapper with no component; and a grouping call whose weights do not have one
+/// entry per product variant.
 /// Regression: a silently ignored scoring input, or a check that runs after model work.
 #[test]
 fn unused_variant_scoring_inputs_are_input_errors() {
@@ -395,6 +396,25 @@ fn unused_variant_scoring_inputs_are_input_errors() {
                 coordinates: &[0],
             },
         ),
+        "variant scoring requires component geometry",
+    );
+    // An empty component list has no execution record to check, so the options alone must fail.
+    expect(
+        optimize_box_product_family_exhaustive(
+            &boxes,
+            &[],
+            None,
+            &FamilyOptimizationOptions {
+                variant_score_weights: Some(array![2.0]),
+                ..Default::default()
+            },
+            &mut rng,
+            |_, _| Ok(0.0),
+            None,
+            None,
+            &mut [],
+        )
+        .map(|_| ()),
         "variant scoring requires component geometry",
     );
     expect(

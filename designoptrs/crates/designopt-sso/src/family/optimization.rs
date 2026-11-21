@@ -1895,6 +1895,7 @@ pub struct BoxExhaustiveResult {
 /// Optimize independent box components under one shared requested-assignment budget.
 /// Each component execution record supplies its own prepared bounds and start designs.
 /// One stop prevents solving every later component. Later results retain an empty partial prefix.
+/// A variant-score rule, weights, or scorer is an input error, also for an empty component list.
 #[allow(
     clippy::too_many_arguments,
     reason = "Box geometry, component traversal, numerical controls, callbacks, and per-component execution remain explicit."
@@ -1931,6 +1932,13 @@ pub fn optimize_box_product_family_exhaustive<R: Rng>(
             options,
             execution,
         )?;
+    }
+    // An empty component list has no execution, so the loop above does not see the options. Box geometry
+    // builds no coverage column, so a variant score is unused there too.
+    if options.custom_variant_score() {
+        return Err(DesignOptError::InvalidInput(
+            "variant scoring requires component geometry".into(),
+        ));
     }
     let mut completed = Vec::new();
     let mut processed = 0;
