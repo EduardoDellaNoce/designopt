@@ -286,6 +286,10 @@ impl FromValue for SqpCurvaturePolicy {
 }
 impl ToValue for ConstrainedInnerResult {
     /// Copy the actual inner result and tag its native method. Inner counts keep their own scope.
+    ///
+    /// Output: the inner record with one `method` key, the `inner_solver` name of the inner method.
+    /// The quasi-Newton record already has `method` (its direction method, always `quasi-newton`),
+    /// so the tag replaces that entry. A second key would make the record invalid.
     fn value(&self) -> Value {
         let (method, value) = match self {
             Self::DifferentialEvolution(result) => ("differential-evolution", result.value()),
@@ -297,7 +301,10 @@ impl ToValue for ConstrainedInnerResult {
         let Value::Record(mut entries) = value else {
             unreachable!("inner result record")
         };
-        entries.push(("method".into(), method.value()));
+        match entries.iter_mut().find(|(key, _)| key == "method") {
+            Some((_, current)) => *current = method.value(),
+            None => entries.push(("method".into(), method.value())),
+        }
         Value::Record(entries)
     }
 }
@@ -573,6 +580,27 @@ fn common(value: &Value, mut options: ConstrainedOptions) -> BridgeResult<Constr
     Ok(options)
 }
 
+/// Read the `common` record of a constrained method's options over that method's own common defaults.
+///
+/// Inputs: the method options record (None when omitted) and `base`, the `common` field of the
+/// method's native default. Output: `base` with the supplied common keys. An omitted key keeps the
+/// method default, for example 100 outer iterations for SQP and SLP, 1000 for MMA, and the 1e-6
+/// gradient and Jacobian steps of the augmented Lagrangian method. The plain `ConstrainedOptions`
+/// reader starts from the generic defaults instead (50 iterations and the default steps).
+pub(super) fn method_common(
+    record: Option<&Value>,
+    base: ConstrainedOptions,
+) -> BridgeResult<ConstrainedOptions> {
+    match record
+        .map(|record| record.field("common"))
+        .transpose()?
+        .flatten()
+    {
+        Some(value) => common(value, base),
+        None => Ok(base),
+    }
+}
+
 /// Validate physical residual families and own them as one combined callback result.
 fn residual_new(args: &Args, _: &mut CallContext) -> BridgeResult<Value> {
     Ok(ConstraintResiduals::new(
@@ -611,10 +639,7 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
         "augmented-lagrangian" => AugmentedLagrangianOptions::default().common,
         _ => ConstrainedOptions::default(),
     };
-    let common = match settings_value.field("common")? {
-        Some(value) => common(value, common_base)?,
-        None => common_base,
-    };
+    let common = method_common(Some(&settings_value), common_base)?;
     let callbacks = Rc::new(Callbacks::new(context));
     let mut augmented = if method == "augmented-lagrangian" {
         AugmentedLagrangianOptions::read(&settings_value)?
@@ -643,6 +668,13 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
         ..Default::default()
     };
     if matches!(method, "penalty" | "barrier") {
+        // A host callback replaces the native formula. None keeps the native default: the squared
+        // exterior penalty, the natural-log barrier `-log(-c)`, and the squared equality penalty.
+        let host_function = |value: &Value| {
+            (!matches!(value, Value::None))
+                .then(|| transform(value, &callbacks))
+                .transpose()
+        };
         for (name, value) in settings_value.as_record()? {
             match name.as_str() {
                 "common" => {}
@@ -651,16 +683,14 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
                 "factor_reduction" => penalty.factor_reduction = f64::read(value)?,
                 "reuse_observations" => penalty.reuse_observations = bool::read(value)?,
                 "penalty_function" if method == "penalty" => {
-                    penalty.penalty_function = Some(transform(value, &callbacks)?)
+                    penalty.penalty_function = host_function(value)?
                 }
                 "barrier_function" if method != "penalty" => {
-                    penalty.barrier_function = Some(transform(value, &callbacks)?)
+                    penalty.barrier_function = host_function(value)?
                 }
-                // Both methods transform the equality residual row; None keeps the squared default.
+                // Both methods transform the equality residual row.
                 "equality_penalty_function" => {
-                    penalty.equality_penalty_function = (!matches!(value, Value::None))
-                        .then(|| transform(value, &callbacks))
-                        .transpose()?
+                    penalty.equality_penalty_function = host_function(value)?
                 }
                 _ => {
                     return Err(BridgeError::invalid(format!(
@@ -979,7 +1009,7 @@ pub(super) fn register(registry: &mut Registry) {
                 k("vectorized", K::Bool, "False"),
             ]
         },
-        "Select native penalty, barrier, augmented Lagrangian, SLP, SQP, or moving asymptotes. Preserve original physical callbacks, shared budgets, separate inner merit counts, solver_status, feasible=None, retained witnesses, and diagnostics. Scalar derivative/inner scopes expose point.objective; Jacobian scopes expose point.constraints. With vectorized=True the objective and constraints receive one matrix of design rows per call; the objective returns one value per row and the constraints return one residual reply per row. Derivative stencils and inner generations then form one call per channel. callbacks.convergence receives one state record {iteration, point, starting_point, objective_value, starting_objective_value, tolerance, constraints} and returns a Boolean stop request. The common options accept objective_relative_tolerance, gradient_relative_points, jacobian_relative_points, typical_x, use_relative_step_size, evaluation_batch_size, retain_derivative_records, retain_derivatives, and retain_inner_results; penalty and barrier accept equality_penalty_function (a host transform of the equality residual row; None keeps the squared formula). The quasi-newton inner_options accept the LocalOptions keys of the optimize_gradient options (not evaluation) over the inner defaults. Results report constraint_violation and stationarity_evidence; iterations report augmented_lagrangian, linearization, and the optional derivative records.",
+        "Select native penalty, barrier, augmented Lagrangian, SLP, SQP, or moving asymptotes. Preserve original physical callbacks, shared budgets, separate inner merit counts, solver_status, feasible=None, retained witnesses, and diagnostics. Scalar derivative/inner scopes expose point.objective; Jacobian scopes expose point.constraints. With vectorized=True the objective and constraints receive one matrix of design rows per call; the objective returns one value per row and the constraints return one residual reply per row. Derivative stencils and inner generations then form one call per channel. callbacks.convergence receives one state record {iteration, point, starting_point, objective_value, starting_objective_value, tolerance, constraints} and returns a Boolean stop request. The common options accept objective_relative_tolerance, gradient_relative_points, jacobian_relative_points, typical_x, use_relative_step_size, evaluation_batch_size, retain_derivative_records, retain_derivatives, and retain_inner_results; penalty and barrier accept equality_penalty_function (a host transform of the equality residual row); None for penalty_function, barrier_function, or equality_penalty_function keeps the native formula (squared penalty, natural-log barrier, squared equality penalty). The quasi-newton inner_options accept the LocalOptions keys of the optimize_gradient options (not evaluation) over the inner defaults. Results report constraint_violation and stationarity_evidence; iterations report augmented_lagrangian, linearization, and the optional derivative records.",
         solve,
     );
     add(

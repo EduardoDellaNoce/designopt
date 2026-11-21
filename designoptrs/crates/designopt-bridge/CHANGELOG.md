@@ -52,7 +52,10 @@ These entries complete the exposure of the first parity wave. Results of existin
   `integer_variables`, `evaluation_budget`, and `vectorized`. `options` mirrors the native solver variant: the
   options record itself for the first six names, `{options, feasibility, seed}` for the population methods,
   `{options, direct, feasibility, points, seed}` for `sampling`, `{options, seed}` for `bayesian`, and `{options,
-  evaluation}` for the gradient methods. The default `sqp` is the native analog of the DesignOptPy SciPy default.
+  evaluation}` for the gradient methods. A `common` record of `sqp`, `slp`, `augmented-lagrangian`, and `mma` starts
+  from the common defaults of that method, as in `optimize_constrained`: an omitted key keeps 100 outer iterations
+  for SQP and SLP, 1000 for MMA, and the 1e-6 derivative steps of the augmented Lagrangian method.
+  The default `sqp` is the native analog of the DesignOptPy SciPy default.
   The result is the native `SolveResult` record (`constraint_violation`, `feasibility_result`, the phase results, the
   logs) with `details: {kind, result}`. Unknown names fail as `unknown solver: <name>`.
 - Point family: new operations `optimize_quantities_of_interest`, `optimize_performance_score`, and
@@ -116,8 +119,12 @@ The operation `doc` strings of `Registry::describe()` give the domain and the de
   workflow take the derivative controls of the `optimize_gradient` options (`objective_relative_tolerance`,
   `gradient_relative_points`, `hessian_relative_points`, `use_relative_step_size`, `evaluation_batch_size`, and
   `retain_derivative_records`) over the inner defaults; before, they failed as unknown inner quasi-Newton options.
-  An explicit None for `equality_penalty_function` of penalty and barrier keeps the squared equality penalty, as an
-  omitted key does; before, it failed with `expected a callback`. A reply of a host `linear_solver` or
+  An explicit None for `penalty_function`, `barrier_function`, or `equality_penalty_function` of penalty and barrier
+  keeps the native formula (squared penalty, natural-log barrier, or squared equality penalty), as an omitted key
+  does; before, it failed with `expected a callback`. A retained quasi-Newton inner result has one `method` key
+  (`quasi-newton`); before, the record had two, so `optimize_constrained` with the default `augmented-lagrangian`
+  options, with penalty or barrier and `inner_solver` `quasi-newton`, and `solve` with `augmented-lagrangian` failed
+  with `duplicate record key: method`. A reply of a host `linear_solver` or
   `quadratic_solver` keeps a supplied pivot `tableau` (a real matrix or None) and supplied `infeasibility_candidates`
   (a list of `InfeasibilityCandidate` records); both keys stay optional. Before, the bridge replaced them with None
   and an empty list.

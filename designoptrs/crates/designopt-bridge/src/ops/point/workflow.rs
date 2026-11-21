@@ -8,8 +8,9 @@
 //!
 //! Options record of a solver (one rule for every name): the record mirrors the payload of the
 //! native `PointSolver` variant. `sqp`, `slp`, `augmented-lagrangian`, `mma`, `pattern-search`, and
-//! `nelder-mead` take their native options record directly. The seeded and policy-carrying variants
-//! take a record of the wrapper fields: `{options, feasibility, seed}` for
+//! `nelder-mead` take their native options record directly. A `common` record of the first four
+//! starts from the common defaults of that method, as in `optimize_constrained`. The seeded and
+//! policy-carrying variants take a record of the wrapper fields: `{options, feasibility, seed}` for
 //! `differential-evolution`, `particle-swarm`, `genetic-algorithm`, and
 //! `covariance-matrix-adaptation`; `{options, direct, feasibility, points, seed}` for `sampling`;
 //! `{options, seed}` for `bayesian`; and `{options, evaluation}` for the six gradient-method names.
@@ -19,6 +20,7 @@
 //! and copies their shared fields into one envelope. The bridge copies that envelope and keeps the
 //! native record in `details`, so no evidence is lost and no verdict is recomputed.
 
+use super::constrained::method_common;
 use super::support::*;
 use crate::{
     Args, BridgeError, BridgeResult, CallContext, CallbackRef, ParamKind as K, Registry, Value,
@@ -212,13 +214,25 @@ pub(super) fn point_solver(
     let record = options.filter(|value| !matches!(value, Value::None));
     let population = ["options", "feasibility", "seed"];
     Ok(match name {
-        "sqp" => PointSolver::Sqp(record_or_default::<SequentialOptions>(record)?),
-        "slp" => PointSolver::Slp(record_or_default::<SequentialOptions>(record)?),
-        "augmented-lagrangian" => PointSolver::AugmentedLagrangian(record_or_default::<
-            AugmentedLagrangianOptions,
-        >(record)?),
+        // A supplied `common` record of a constrained method starts from that method's common defaults.
+        "sqp" | "slp" => {
+            let mut options = record_or_default::<SequentialOptions>(record)?;
+            options.common = method_common(record, SequentialOptions::default().common)?;
+            if name == "sqp" {
+                PointSolver::Sqp(options)
+            } else {
+                PointSolver::Slp(options)
+            }
+        }
+        "augmented-lagrangian" => {
+            let mut options = record_or_default::<AugmentedLagrangianOptions>(record)?;
+            options.common = method_common(record, AugmentedLagrangianOptions::default().common)?;
+            PointSolver::AugmentedLagrangian(options)
+        }
         "mma" => {
-            PointSolver::MovingAsymptotes(record_or_default::<MovingAsymptotesOptions>(record)?)
+            let mut options = record_or_default::<MovingAsymptotesOptions>(record)?;
+            options.common = method_common(record, MovingAsymptotesOptions::default().common)?;
+            PointSolver::MovingAsymptotes(options)
         }
         "pattern-search" => PointSolver::PatternSearch(record_or_default::<
             ConstrainedPatternSearchOptions,
@@ -747,7 +761,7 @@ fn optimize_score(args: &Args, context: &mut CallContext) -> BridgeResult<Value>
 /// Expand to the shared documentation of the solver selection, for `concat!` in the operation docs.
 macro_rules! solver_doc {
     () => {
-        "solver is one native name (default sqp; DesignOptPy defaults to its SciPy adapter, which has no native analog): sqp, slp, augmented-lagrangian, mma, pattern-search, nelder-mead, differential-evolution, particle-swarm, genetic-algorithm, covariance-matrix-adaptation, sampling, bayesian, steepest-descent, conjugate-gradient, quasi-newton, modified-newton, limited-memory-bfgs, or trust-region. options mirrors the native variant: the options record itself for sqp, slp (sequential options), augmented-lagrangian, mma, pattern-search (constrained pattern-search options), and nelder-mead; {options, feasibility, seed=0} for the four population methods (options as in optimize_population or covariance_matrix_adaptation, feasibility as in optimize_population_domain, with its evaluation key); {options, direct, feasibility, points=None, seed=0} for sampling; {options, seed=0} for bayesian (options as in bayesian_optimization); {options, evaluation} for the six gradient methods (options as in optimize_gradient, limited_memory_bfgs, or trust_region without evaluation; evaluation an EvaluationOptions record). An options record may not carry an evaluation budget; the workflow owns it."
+        "solver is one native name (default sqp; DesignOptPy defaults to its SciPy adapter, which has no native analog): sqp, slp, augmented-lagrangian, mma, pattern-search, nelder-mead, differential-evolution, particle-swarm, genetic-algorithm, covariance-matrix-adaptation, sampling, bayesian, steepest-descent, conjugate-gradient, quasi-newton, modified-newton, limited-memory-bfgs, or trust-region. options mirrors the native variant: the options record itself for sqp, slp (sequential options), augmented-lagrangian, mma, pattern-search (constrained pattern-search options), and nelder-mead, where a common record of the first four starts from the common defaults of that method (as in optimize_constrained); {options, feasibility, seed=0} for the four population methods (options as in optimize_population or covariance_matrix_adaptation, feasibility as in optimize_population_domain, with its evaluation key); {options, direct, feasibility, points=None, seed=0} for sampling; {options, seed=0} for bayesian (options as in bayesian_optimization); {options, evaluation} for the six gradient methods (options as in optimize_gradient, limited_memory_bfgs, or trust_region without evaluation; evaluation an EvaluationOptions record). An options record may not carry an evaluation budget; the workflow owns it."
     };
 }
 

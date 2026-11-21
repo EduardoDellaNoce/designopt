@@ -1483,15 +1483,22 @@ impl HostCallback for HalfEquality {
     }
 }
 
-/// An explicit None for `equality_penalty_function` keeps the native squared equality penalty in the
-/// penalty and barrier methods: the result equals the result with the key omitted.
+/// An explicit None for a penalty or barrier function keeps the native formula: `penalty_function`
+/// (squared exterior penalty) and `equality_penalty_function` (squared equality penalty) of the
+/// penalty method, and `barrier_function` (natural-log barrier) and `equality_penalty_function` of the
+/// barrier method. Each result equals the result with the key omitted.
 ///
 /// Regression: the reader converts None as a callback, so the call fails with "expected a callback"
 /// instead of selecting the default formula.
 #[test]
-fn penalty_methods_take_none_for_the_squared_equality_penalty() {
+fn penalty_methods_take_none_for_the_native_penalty_formulas() {
     let registry = Registry::standard();
-    for method in ["penalty", "barrier"] {
+    for (method, key) in [
+        ("penalty", "penalty_function"),
+        ("penalty", "equality_penalty_function"),
+        ("barrier", "barrier_function"),
+        ("barrier", "equality_penalty_function"),
+    ] {
         let run = |extra: Option<(&str, Value)>| {
             let mut entries = vec![(
                 "common",
@@ -1508,10 +1515,10 @@ fn penalty_methods_take_none_for_the_squared_equality_penalty() {
                 Value::Callback(CallbackCell::new(HalfEquality)),
                 vec![("options", record(entries))],
             )
-            .unwrap()
+            .unwrap_or_else(|error| panic!("{method} {key}: {}", error.message))
         };
         let omitted = run(None);
-        let explicit = run(Some(("equality_penalty_function", Value::None)));
+        let explicit = run(Some((key, Value::None)));
         for name in [
             "point",
             "objective_value",
@@ -1522,7 +1529,7 @@ fn penalty_methods_take_none_for_the_squared_equality_penalty() {
             assert_eq!(
                 format!("{:?}", required(&explicit, name)),
                 format!("{:?}", required(&omitted, name)),
-                "{method} {name}"
+                "{method} {key} {name}"
             );
         }
     }
@@ -1632,5 +1639,149 @@ fn host_linear_solver_results_keep_the_tableaus_and_the_infeasibility_candidates
                 .unwrap()
                 .is_finite()
         );
+    }
+}
+
+/// Record each objective point and return `x^power` of the one coordinate.
+struct RecordedPower {
+    points: Rc<std::cell::RefCell<Vec<f64>>>,
+    power: i32,
+}
+impl HostCallback for RecordedPower {
+    /// Append the coordinate to `points` and return its power.
+    fn call(&self, args: Value, _: &mut CallScope<'_>) -> Result<Value, HostFailure> {
+        let (_, point) = args.as_list().unwrap()[0].as_real_array().unwrap();
+        self.points.borrow_mut().push(point[0]);
+        Ok(Value::Real(point[0].powi(self.power)))
+    }
+}
+
+/// Residual `[x - 1.9]` of the constraint `x <= 1.9`. It stays inactive on the path from `x = 1` to
+/// the minimum `x = 0` of `x^4`.
+struct InactiveLimit;
+impl HostCallback for InactiveLimit {
+    /// Return one inequality residual and no equality.
+    fn call(&self, args: Value, _: &mut CallScope<'_>) -> Result<Value, HostFailure> {
+        let (_, point) = args.as_list().unwrap()[0].as_real_array().unwrap();
+        Ok(Value::List(vec![vector(&[point[0] - 1.9]), vector(&[])]))
+    }
+}
+
+/// In `solve`, a partial `common` record of a constrained method keeps the other common defaults of
+/// that method. With only `objective_tolerance = 0`, the minimization of `x^4` from `x = 1` never meets
+/// the objective test: SQP runs its default 100 outer iterations, and MMA (default 1000) passes 50
+/// iterations until the evaluation budget stops it. The augmented Lagrangian method with only
+/// `retain_inner_results = false` calls the objective at the same points as without a record, so it
+/// keeps its 1e-6 derivative steps.
+///
+/// Regression: the `solve` reader starts a supplied `common` record from the generic constrained
+/// defaults, so SQP, SLP, and MMA stop after 50 outer iterations and the augmented Lagrangian method
+/// takes the generic derivative step.
+#[test]
+fn solve_keeps_the_method_defaults_beside_a_partial_common_record() {
+    let registry = Registry::standard();
+    let run = |solver: &str, power: i32, common: Option<Value>, keywords: Vec<(&str, Value)>| {
+        let points = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let options = common.map_or(Value::None, |common| record(vec![("common", common)]));
+        let mut keywords = keywords;
+        keywords.extend([("solver", Value::Text(solver.into())), ("options", options)]);
+        let result = registry
+            .call(
+                "solve",
+                &arguments(
+                    vec![
+                        Value::Callback(CallbackCell::new(RecordedPower {
+                            points: Rc::clone(&points),
+                            power,
+                        })),
+                        vector(&[1.0]),
+                        domain(&registry),
+                    ],
+                    keywords,
+                ),
+            )
+            .unwrap_or_else(|error| panic!("{solver}: {}", error.message))
+            .value;
+        let points = points.borrow().clone();
+        (result, points)
+    };
+    let iterations = |result: &Value| required(result, "n_iterations").as_uint().unwrap();
+    let exact = || Some(record(vec![("objective_tolerance", Value::Real(0.0))]));
+
+    let (sqp, _) = run("sqp", 4, exact(), vec![]);
+    assert_eq!(iterations(&sqp), 100);
+    assert_eq!(
+        required(&sqp, "status").as_text().unwrap(),
+        "max_iterations"
+    );
+
+    let inactive = || {
+        (
+            "constraints",
+            Value::Callback(CallbackCell::new(InactiveLimit)),
+        )
+    };
+    let (mma, _) = run(
+        "mma",
+        4,
+        exact(),
+        vec![inactive(), ("evaluation_budget", Value::UInt(600))],
+    );
+    assert!(iterations(&mma) > 50, "{}", iterations(&mma));
+
+    let active = || {
+        (
+            "constraints",
+            Value::Callback(CallbackCell::new(LowerLimit)),
+        )
+    };
+    let (_, omitted) = run("augmented-lagrangian", 2, None, vec![active()]);
+    let (_, partial) = run(
+        "augmented-lagrangian",
+        2,
+        Some(record(vec![("retain_inner_results", Value::Bool(false))])),
+        vec![active()],
+    );
+    assert_eq!(partial, omitted);
+}
+
+/// A constrained result that keeps quasi-Newton inner results is a valid record: the default
+/// augmented Lagrangian run and a penalty run with the quasi-Newton inner solver return each retained
+/// inner result with one `method` key, `quasi-newton`.
+///
+/// Regression: the inner-result record adds a second `method` key to the quasi-Newton record, which
+/// already names its direction method, so these calls fail with `duplicate record key: method`.
+#[test]
+fn retained_quasi_newton_inner_results_have_one_method_key() {
+    let registry = Registry::standard();
+    let quasi_newton = record(vec![(
+        "common",
+        record(vec![("inner_solver", Value::Text("quasi-newton".into()))]),
+    )]);
+    for (method, options) in [
+        ("augmented-lagrangian", Value::None),
+        ("penalty", quasi_newton),
+    ] {
+        let output = constrained_square(
+            &registry,
+            method,
+            Value::Callback(CallbackCell::new(LowerLimit)),
+            vec![("options", options)],
+        )
+        .unwrap_or_else(|error| panic!("{method}: {}", error.message));
+        let history = required(&output, "history").as_list().unwrap();
+        assert!(!history.is_empty(), "{method}");
+        for iteration in history {
+            let inner = required(iteration, "inner_result");
+            let methods: Vec<&Value> = inner
+                .as_record()
+                .unwrap()
+                .iter()
+                .filter(|(key, _)| key == "method")
+                .map(|(_, value)| value)
+                .collect();
+            assert_eq!(methods.len(), 1, "{method}");
+            assert_eq!(methods[0].as_text().unwrap(), "quasi-newton", "{method}");
+        }
     }
 }
