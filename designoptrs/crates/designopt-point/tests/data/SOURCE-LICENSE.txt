@@ -21,6 +21,10 @@ DesignOptPy implementation of the same behavior (package designoptpy-point):
 - G118-population-constraint-selection.json: the initial selection of
   differential evolution under the two constraint selection modes. The tests in
   population_constraint_selection.rs read it.
+- G340-nelder-mead-initial-simplex.json: the initial simplex rows, their
+  values, and their decomposition records of Nelder-Mead with retained
+  evaluations (nelder_mead in methods/nelder_mead.py) for three row caps. The
+  tests in nelder_mead_behavior.rs read it.
 
 The tests of this crate compare the native results with these values within the
 tolerance that each test states, so the native and the Python behavior stay in

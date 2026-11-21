@@ -159,6 +159,15 @@ Under `defer_constraints` no vertex has residuals, so a record holds `constraint
 its record holds the merit `+inf` and zero sums, while the simplex compares the raw objective.
 The records change no row count, design, or status.
 
+The same switch keeps the initial simplex in the result, as DesignOptPy `NelderMeadResult` does:
+`initial_simplex` (physical vertices), `initial_simplex_objectives` (their compared values), and
+`initial_simplex_evaluations` (their records). The rows follow the construction order, not the sorted order of the
+first update: row 0 is the start, and row `k + 1` steps the `k`-th free coordinate toward its farther face.
+Only completely observed vertices appear, so a budget that truncates the initialization keeps fewer rows, and a budget
+that admits no design, or a late constraint denial, gives zero rows. `None` means "not retained".
+Entry 0 of the values equals `initial_objective_value`. The best initial vertex is the row of their first minimum.
+`retain_history`, `retain_simplex`, and history thinning do not affect these fields.
+
 History thinning does not change work counts or progress callback visibility.
 Disable simplex and trial retention when only endpoint, counts, and termination evidence are needed.
 This saves diagnostic copies but leaves the numerical search policy unchanged.

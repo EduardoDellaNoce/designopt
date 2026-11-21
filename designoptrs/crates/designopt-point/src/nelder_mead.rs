@@ -264,6 +264,32 @@ pub struct NelderMeadResult {
     pub simplex: Option<Array2<f64>>,
     /// Optional scalars aligned with final simplex rows.
     pub simplex_objectives: Option<Array1<f64>>,
+    /// Physical vertices of the initial simplex, one design per row, in construction order:
+    /// row 0 is the validated start, and row `k + 1` moves the `k`-th free coordinate.
+    ///
+    /// `Some` exactly when `NelderMeadOptions::retain_evaluations` is true; `retain_history`,
+    /// `retain_simplex`, and history thinning do not affect it. It holds only the completely
+    /// observed vertices: `min(free + 1, designs that fit the budget)` rows, and zero rows (shape
+    /// `(0, n_variables)`) when the budget admits no design or a late constraint denial keeps no
+    /// vertex. Zero rows mean "nothing evaluated"; `None` means "not retained". All coordinates
+    /// fixed give one row, the start.
+    ///
+    /// Theory: in normalized coordinates `u = (x - lower) / width`, vertex `k + 1` moves free
+    /// coordinate `k` by `min(initial_step, max(u_k, 1 - u_k))` toward the farther face. The first
+    /// update sorts the vertices, best first, so the update records show the initial simplex only
+    /// after sorting; this field keeps the construction order. The best initial vertex is the
+    /// row of the first minimum of `initial_simplex_objectives`.
+    pub initial_simplex: Option<Array2<f64>>,
+    /// Scalars of `initial_simplex`, aligned with its rows: the raw objective values that the
+    /// simplex compares, as Nelder-Mead has no merit policy. Entry 0 equals
+    /// `initial_objective_value`. `Some` and zero rows as `initial_simplex`.
+    pub initial_simplex_objectives: Option<Array1<f64>>,
+    /// Decomposition records of `initial_simplex`, aligned with its rows: the records of
+    /// `NelderMeadTrial::evaluation`, with the residuals of the same observation (`None` under
+    /// `defer_constraints`) and the default penalty sums. `record.objective` equals the aligned
+    /// value, except for a vertex that a rejecting residual rejects (merit `+inf`, zero sums).
+    /// `Some` and empty as `initial_simplex`.
+    pub initial_simplex_evaluations: Option<Vec<ObjectiveEvaluation>>,
     /// Total wall-clock seconds, including objective and progress callbacks.
     pub elapsed_seconds: f64,
     /// Optional selected update records.
@@ -322,6 +348,8 @@ impl NormalizedBox<'_> {
 /// Compare raw objective values; constraints qualify accepted vertices without changing the search merit.
 /// `defer_constraints` evaluates the constraints only once, at the returned vertex, with a reserved row.
 /// Return the best evaluated vertex, counts, geometric convergence evidence, and optional diagnostics.
+/// With `retain_evaluations`, the result also keeps the initial simplex in construction order, its
+/// values, and its decomposition records (`NelderMeadResult::initial_simplex`).
 /// Initialization admits as many complete designs as the row cap permits, in one objective batch then one constraint batch.
 /// An incomplete initialization returns its best complete vertex with `MaxEvaluations` and zero updates.
 /// A zero budget leaves the starting scalar unavailable. Invalid inputs and callback failures return `Err`.
@@ -405,6 +433,21 @@ pub fn nelder_mead(
     } else {
         evaluate_vertices(&mut calls, trial_constraints, candidates, records)?.unwrap_or_default()
     };
+    // Copy the initial simplex in construction order, before the first update sorts it.
+    let initial_simplex = records.then(|| physical_simplex(&vertices, initial.len()));
+    let initial_simplex_objectives =
+        records.then(|| Array1::from_iter(vertices.iter().map(|vertex| vertex.value)));
+    let initial_simplex_evaluations = records.then(|| {
+        vertices
+            .iter()
+            .map(|vertex| {
+                vertex
+                    .evaluation
+                    .clone()
+                    .expect("records give every vertex an evaluation")
+            })
+            .collect::<Vec<_>>()
+    });
     let initial_value = vertices.first().map(|vertex| vertex.value);
     let mut status = OptimizationStatus::MaxIterations;
     let mut message = "Maximum geometric simplex updates reached.";
@@ -720,6 +763,9 @@ pub fn nelder_mead(
         simplex_objectives: options
             .retain_simplex
             .then(|| Array1::from_iter(vertices.iter().map(|vertex| vertex.value))),
+        initial_simplex,
+        initial_simplex_objectives,
+        initial_simplex_evaluations,
         elapsed_seconds: start.elapsed().as_secs_f64(),
         history: Vec::from(history),
     })
