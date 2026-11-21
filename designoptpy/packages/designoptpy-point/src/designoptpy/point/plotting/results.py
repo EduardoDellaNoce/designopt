@@ -93,6 +93,14 @@ SURFACE_COLORMAP = LinearSegmentedColormap.from_list("designopt_surface", ["#E8E
 ARROW_GID = "summary-gradient-arrow"
 """Identifier of the schematic gradient arrow on the contour panel of the result dashboard."""
 
+SCALARIZED_MAGNITUDE_LIMIT = 1e307
+"""Largest finite objective magnitude that the scalarized objective view draws.
+
+Matplotlib axes fail near the float64 limit (about ``1.8e308``): in checks, a constant value
+of ``9e307`` or a range of ``1.4e308`` raised an error while the figure was drawn. The
+difference panels reach twice the largest magnitude, so this limit keeps a margin of four.
+"""
+
 
 @dataclass(frozen=True, slots=True, eq=False)
 class ReferenceGradientOptions(ImmutableArrayRecord):
@@ -1700,10 +1708,10 @@ def _scalarized_columns(
         ``masked[-1] - masked``: the final value minus each value, same shape. A column whose
         final value is NaN is all NaN.
     normalized : FloatArray
-        ``(masked - low) / max(high - low, tiny)`` per column, same shape. ``low`` and ``high``
-        are the smallest and largest finite values of the column, and ``tiny`` is the smallest
-        positive normal float64 (about ``2.2251e-308``). Values lie in ``[0, 1]``; a constant
-        column maps to zero; NaN stays NaN; a column without a finite value is all NaN.
+        ``(masked - low) / (high - low)`` per column, same shape, without overflow or loss of
+        range for every finite column. ``low`` and ``high`` are the smallest and largest finite
+        values of the column. Values lie in ``[0, 1]``; a constant column maps to zero; NaN
+        stays NaN; a column without a finite value is all NaN.
     normalized_differences : FloatArray
         ``normalized[-1] - normalized``, same shape, in ``[-1, 1]`` or NaN.
 
@@ -1712,8 +1720,19 @@ def _scalarized_columns(
     The display copy is masked first, so an unavailable final value gives unavailable
     differences instead of infinite ones. Normalization is an affine map of each column onto
     ``[0, 1]``. It keeps the order of the values and the ratios of their differences, so the
-    reader can compare the progress of columns with different units on one axis. The floor
-    ``tiny`` keeps the division defined for a constant column.
+    reader can compare the progress of columns with different units on one axis.
+
+    Each column is first multiplied by ``2**-e``, where ``e`` is the binary exponent of its
+    largest finite magnitude, so the scaled values lie in ``(-1, 1)`` and no difference
+    overflows. A power-of-two factor changes only the exponent of a float64, so the scaling is
+    exact and the quotient keeps its value. This technique is called scaled normalization.
+    Without it, ``high - low`` overflows to ``inf`` for a finite range above about ``1.8e308``,
+    and a range below ``tiny`` (the smallest positive normal float64, about ``2.2251e-308``)
+    would be divided by the floor instead of by itself, so the column would not reach 1.
+    After the scaling, a nonzero range is at least ``2**-53`` (about ``1.1e-16``), so the floor
+    ``tiny`` acts only on a constant column, where it keeps the division defined. A scaled
+    value below the normal float64 range is rounded with an absolute error below ``2**-1074``;
+    against a range of at least ``2**-53``, that error is negligible.
     """
     masked = np.where(np.isposinf(rows), np.nan, rows)
     normalized = np.full_like(masked, np.nan)
@@ -1722,8 +1741,12 @@ def _scalarized_columns(
         values = masked[:, column]
         finite = values[np.isfinite(values)]
         if finite.size:
-            low, high = float(np.min(finite)), float(np.max(finite))
-            normalized[:, column] = (values - low) / max(high - low, floor)
+            # Exact power-of-two scaling into (-1, 1), so no difference below overflows.
+            exponent = int(np.frexp(float(np.max(np.abs(finite))))[1])
+            scaled = np.ldexp(values, -exponent)
+            scaled_finite = np.ldexp(finite, -exponent)
+            low, high = float(np.min(scaled_finite)), float(np.max(scaled_finite))
+            normalized[:, column] = (scaled - low) / max(high - low, floor)
     return masked, masked[-1] - masked, normalized, normalized[-1] - normalized
 
 
@@ -1753,13 +1776,15 @@ def plot_point_scalarized_objective_results(
     base_objectives : ArrayLike | None
         Raw objective rows, shape ``(len(result.history) + 1, n_objectives)`` with
         ``n_objectives >= 2``: one row per recorded design, in the order of ``point_history``.
-        Entries are finite or ``+inf``; ``+inf`` is an unavailable value and shows as a gap.
+        Entries are finite with a magnitude of at most ``1e307``
+        (:data:`SCALARIZED_MAGNITUDE_LIMIT`), or ``+inf``; ``+inf`` is an unavailable value
+        and shows as a gap. The callback rows have the same domain.
         None (default) evaluates ``result.problem.objective`` once on all recorded designs. A
         caller whose records all hold ``evaluation`` can stack ``evaluation.base_objectives``,
         with one evaluation of the initial design in front, and pass them here.
     objective_value_names : tuple[str, ...] | None
-        One label per objective column; the default labels are ``$f_{1}$``, ``$f_{2}$``, and so
-        on.
+        One label per objective column. None (default) gives ``$f_{1}$``, ``$f_{2}$``, and so
+        on; a supplied tuple, also an empty one, must hold one label per column.
     line_type : HistoryRenderer
         Renderer of the history panels: ``"line"`` (default), ``"stairs"``, ``"stem"``,
         ``"semilogx"``, ``"semilogy"``, or ``"loglog"``, in any letter case.
@@ -1791,8 +1816,9 @@ def plot_point_scalarized_objective_results(
           circle) and final (open diamond) markers (identifier
           ``"scalarized-objective-projection"``). One colorbar names the scalar: "recorded
           merit" for a merit with constraint terms, otherwise "recorded scalar objective". A
-          design whose recorded scalar is not finite is not drawn there; without any finite
-          scalar, the projections draw no markers and the figure has no colorbar.
+          design whose recorded scalar is not finite is not drawn there, and an undrawn start
+          or final design gets no end marker and no legend entry; without any finite scalar,
+          the projections draw no markers and the figure has no colorbar.
         - Difference row: ``f_i(final) - f_i`` per objective with a dotted zero line
           (identifier ``"scalarized-difference"``). A panel whose final value is unavailable
           draws no curve and says "final value unavailable".
@@ -1809,7 +1835,8 @@ def plot_point_scalarized_objective_results(
     ValueError
         ``line_type`` is not a listed renderer; ``base_objectives`` has another shape; the
         objective callback returns another row count; fewer than two objective columns; a
-        NaN or ``-inf`` objective value; or a name count that does not match the columns.
+        NaN or ``-inf`` objective value; a finite objective value above ``1e307`` in
+        magnitude; or a name count (also an empty tuple) that does not match the columns.
 
     See Also
     --------
@@ -1819,7 +1846,9 @@ def plot_point_scalarized_objective_results(
     -----
     The checks of the arguments and of ``base_objectives`` run before any callback. The checks
     of callback rows run right after the one callback call. All checks run before the figure
-    exists. The callback evaluations are outside the completed solver counts.
+    exists. The callback evaluations are outside the completed solver counts. The magnitude
+    limit ``1e307`` exists because Matplotlib cannot place axes near the float64 limit, and
+    it would report such a value only while it draws the figure.
 
     Scalarization combines several objective columns into one scalar, so a decrease of the
     scalar can hide an increase of one column. Each raw column shows which objective the
@@ -1859,8 +1888,13 @@ def plot_point_scalarized_objective_results(
         raise ValueError("scalarized objective views require at least two objective columns.")
     if np.any(np.isnan(rows) | np.isneginf(rows)):
         raise ValueError("base objectives must not contain NaN or negative infinity.")
-    names = objective_value_names or tuple(
-        f"$f_{{{index + 1}}}$" for index in range(objective_count)
+    finite_rows = rows[np.isfinite(rows)]
+    if finite_rows.size and float(np.max(np.abs(finite_rows))) > SCALARIZED_MAGNITUDE_LIMIT:
+        raise ValueError("finite base objectives must not exceed 1e307 in magnitude.")
+    names = (
+        objective_value_names
+        if objective_value_names is not None
+        else tuple(f"$f_{{{index + 1}}}$" for index in range(objective_count))
     )
     if len(names) != objective_count:
         raise ValueError("objective_value_names must match the objective count.")
@@ -1915,7 +1949,9 @@ def plot_point_scalarized_objective_results(
                 else:
                     projection_axes.append(axis)
                     points = np.column_stack((masked[:, column], masked[:, row]))
-                    path_artists = _draw_design_path(
+                    # A design is drawn only with a finite scalar and two available values.
+                    shown = finite_scalars & np.all(np.isfinite(points), axis=1)
+                    line, start, final = _draw_design_path(
                         axis,
                         points,
                         path_options=_artist_options(
@@ -1929,9 +1965,15 @@ def plot_point_scalarized_objective_results(
                         ),
                         label="recorded order",
                     )
-                    handles: list[Artist] = list(path_artists)
+                    # The start and final markers follow the same rule, so each one marks a
+                    # drawn design; an undrawn end loses its marker and its legend entry.
+                    handles: list[Artist] = [line]
+                    for drawn, marker in ((shown[0], start), (shown[-1], final)):
+                        if drawn:
+                            handles.append(marker)
+                        else:
+                            marker.remove()
                     if norm is not None:
-                        shown = finite_scalars & np.all(np.isfinite(points), axis=1)
                         scatter = axis.scatter(
                             points[shown, 0],
                             points[shown, 1],

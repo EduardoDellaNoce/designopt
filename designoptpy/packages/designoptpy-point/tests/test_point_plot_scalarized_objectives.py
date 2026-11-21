@@ -9,6 +9,7 @@ three designs whose raw columns, differences, and normalized values follow by ha
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import NoReturn
 
 import numpy as np
@@ -240,3 +241,127 @@ def test_scalarized_view_rejects_one_column_and_a_pareto_result() -> None:
     )
     with pytest.raises(TypeError, match="Pareto archive"):
         plot_point_scalarized_objective_results(pareto)  # type: ignore[arg-type]
+
+
+def _normalized_first_column(plot: PlotResult) -> FloatArray:
+    """Return the drawn normalized values of the first objective column.
+
+    Parameters
+    ----------
+    plot : PlotResult
+        Figure and axes of the view.
+
+    Returns
+    -------
+    FloatArray
+        y data of the first ``"scalarized-normalized"`` line, shape (n_designs,).
+    """
+    return _lines(plot, "scalarized-normalized")[0][1]
+
+
+def test_scalarized_normalization_covers_tiny_and_large_finite_ranges() -> None:
+    """Normalize extreme finite ranges onto [0, 1], and reject magnitudes above 1e307 early.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        Assertions raise if a normalized column misses its range or a late library error
+        replaces the input check.
+
+    Notes
+    -----
+    The first column ``[0, 5e-324, 0]`` has a range below the smallest normal float64, so a
+    division by the floor ``tiny`` would give ``[0, 2.2e-16, 0]`` instead of ``[0, 1, 0]``. The
+    column ``[-1e307, 0, 1e307]`` lies at the documented magnitude limit and maps to
+    ``[0, 0.5, 1]``. The column ``[-1e308, 0, 1e308]`` has a range that overflows float64 and
+    magnitudes that Matplotlib axes cannot place, so the view rejects it before drawing.
+
+    Regression: an overflowing or floored normalization, or a late Matplotlib error for
+    magnitudes outside the supported domain.
+    """
+    result = _scalarized_result()
+    second = [1.0, 0.5, 0.0]
+    for first, expected in (
+        ([0.0, 5e-324, 0.0], [0.0, 1.0, 0.0]),
+        ([-1e307, 0.0, 1e307], [0.0, 0.5, 1.0]),
+    ):
+        plotted = plot_point_scalarized_objective_results(
+            result, base_objectives=np.column_stack((first, second))
+        )
+        assert_allclose(_normalized_first_column(plotted), expected, atol=1e-12)
+    with pytest.raises(ValueError, match="must not exceed 1e307 in magnitude"):
+        plot_point_scalarized_objective_results(
+            result, base_objectives=np.column_stack(([-1e308, 0.0, 1e308], second))
+        )
+
+
+def test_scalarized_projections_mark_only_designs_with_a_recorded_scalar() -> None:
+    """Omit the start and final markers of designs whose recorded scalar is unavailable.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        Assertions raise if a projection marks a design that it does not draw.
+
+    Notes
+    -----
+    The fixture path gets an infinite (unavailable) initial scalar. With infinite record
+    scalars, no recorded scalar is finite, so the projections draw no design and no end
+    marker, and the legend names only the recorded order. With the finite record scalars, the
+    final design is drawn and marked, but the start design is not.
+
+    Regression: start and final markers, with legend entries, for designs that the
+    projections do not draw.
+    """
+    base = _scalarized_result()
+    rows = _two_objectives(base.point_history)
+    for scalars, expected in (
+        ((np.inf, np.inf), ["recorded order"]),
+        ((0.25, 0.5), ["recorded order", "recorded design", "final"]),
+    ):
+        result = replace(
+            base,
+            initial_objective_value=np.inf,
+            history=tuple(
+                replace(record, objective_value=scalar)
+                for record, scalar in zip(base.history, scalars, strict=True)
+            ),
+        )
+        plotted = plot_point_scalarized_objective_results(result, base_objectives=rows)
+        projections = [
+            axis
+            for axis in plotted.axes
+            if any(line.get_label() == "recorded order" for line in axis.get_lines())
+        ]
+        assert len(projections) == 2
+        for axis in projections:
+            labels = [line.get_label() for line in axis.get_lines()]
+            assert ("start" in labels, "final" in labels) == (False, "final" in expected)
+        legend = projections[0].get_legend()
+        assert legend is not None
+        assert [text.get_text() for text in legend.get_texts()] == expected
+
+
+def test_scalarized_view_rejects_an_empty_name_tuple() -> None:
+    """Reject an empty ``objective_value_names`` tuple for a two-objective run.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        Assertions raise if the empty tuple draws a figure with default names.
+
+    Notes
+    -----
+    Only None selects the default names. A supplied tuple, also an empty one, must hold one
+    name per objective column.
+
+    Regression: an empty tuple that bypasses the name-count check.
+    """
+    with pytest.raises(ValueError, match="objective_value_names must match"):
+        plot_point_scalarized_objective_results(_scalarized_result(), objective_value_names=())
