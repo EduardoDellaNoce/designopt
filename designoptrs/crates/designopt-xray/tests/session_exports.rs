@@ -112,6 +112,114 @@ fn styled_projection_export_uses_the_quantity_colors() {
     assert_eq!(default.plotted, styled.plotted);
 }
 
+/// Return a current session of the demo configuration after `edit`, with 64 samples per pair and
+/// seed 9, so that both quantities are violated in the first projection.
+fn styled_session(edit: impl FnOnce(&mut designopt_xray::XRayConfig)) -> XRaySession {
+    let mut config = demo::configuration().unwrap();
+    config.samples_per_pair = 64;
+    edit(&mut config);
+    let domain = XRayDomain::new(config).unwrap();
+    let mut model = MeasuresEvaluator {
+        evaluator: demo::measures,
+    };
+    let result =
+        compute_projections(&domain, &mut model, 9, &JobControl::new(30.0).unwrap()).unwrap();
+    let mut session = XRaySession::new(domain);
+    session.commit_projections(result).unwrap();
+    session
+}
+
+/// The display options of the configuration reach the styled projection export, and the default
+/// display options keep the style of the quantity classes alone. Fixture: the demo configuration
+/// with `plot_options_bad` set to filled squares of one color and the interval guides hidden by
+/// `linestyle` `none`.
+///
+/// Regression: the workbook style rows style the window but not the SVG export, or the default
+/// display options change the styled export.
+#[test]
+fn styled_projection_export_applies_the_display_options() {
+    use designopt_xray::{LineStyleCode, MarkerCode, PaintColor};
+    let plain = styled_session(|_| {});
+    let config = plain.domain.config();
+    let expected = designopt_plotting::ProjectionStyle {
+        requirement_colors: config
+            .quantities
+            .iter()
+            .map(|q| q.violation_color)
+            .collect(),
+        requirement_labels: config
+            .quantities
+            .iter()
+            .map(|q| q.violation_text.clone())
+            .collect(),
+        ..designopt_plotting::ProjectionStyle::default()
+    };
+    assert_eq!(designopt_xray::projection_style(config), expected);
+
+    let session = styled_session(|config| {
+        config.display.plot_options_bad.marker = Some(MarkerCode::Square);
+        config.display.plot_options_bad.facecolors = Some(PaintColor::Rgb([0x12, 0x34, 0x56]));
+        config.display.plot_options_intervals.linestyle = Some(LineStyleCode::None);
+    });
+    let style = designopt_xray::projection_style(session.domain.config());
+    assert_eq!(
+        style.bad_options.shape,
+        Some(designopt_plotting::style::MarkerShape::Square)
+    );
+    assert_eq!(style.bad_options.color, Some([0x12, 0x34, 0x56]));
+    assert_eq!(style.bad_options.filled, Some(true));
+    assert!(!style.plot_intervals);
+    let svg = session
+        .projection_svg_with_style(0, &style, &designopt_plotting::PlotOptions::default())
+        .unwrap();
+    assert!(svg.svg.contains("#123456"));
+    assert!(!svg.svg.contains("box intervals"));
+}
+
+/// Without a marker criterion, the styled export draws every violated row in one class "Bad
+/// design" in the shared bad color, as the window does. Fixture: the demo configuration with
+/// `marker_criterion` `None` and two distinct violation texts; its first projection violates both
+/// quantities.
+///
+/// Regression: the styled export keeps one class per requirement, with the quantity colors and
+/// texts, although the configuration asks for the common bad class.
+#[test]
+fn styled_projection_export_draws_one_bad_class_without_a_marker_criterion() {
+    let session = styled_session(|config| {
+        config.marker_criterion = None;
+        config.quantities[0].violation_text = "radius too large".into();
+        config.quantities[1].violation_text = "sum outside its range".into();
+    });
+    let config = session.domain.config();
+    let style = designopt_xray::projection_style(config);
+    assert_eq!(
+        style.requirement_colors,
+        vec![designopt_plotting::style::BAD_COLOR]
+    );
+    assert_eq!(style.requirement_labels, vec!["Bad design".to_string()]);
+    let projection = &session.projection_result().unwrap().projections[0];
+    let violated: Vec<usize> = (0..projection.len())
+        .filter_map(|row| {
+            let labels = projection.row_labels(row);
+            labels
+                .violated_requirement
+                .filter(|_| !labels.model_rejected)
+        })
+        .collect();
+    assert!(violated.contains(&0) && violated.contains(&1));
+    let svg = session
+        .projection_svg_with_style(0, &style, &designopt_plotting::PlotOptions::default())
+        .unwrap();
+    assert!(
+        svg.svg
+            .contains(&format!("Bad design ({})", violated.len()))
+    );
+    assert!(!svg.svg.contains("violates requirement"));
+    for quantity in &config.quantities {
+        assert!(!svg.svg.contains(&quantity.violation_text));
+    }
+}
+
 /// Native workbook values retain all computational inputs while overriding evaluator identity explicitly.
 #[test]
 fn workbook_roundtrip_retains_labels_pairs_active_masks_and_native_settings() {

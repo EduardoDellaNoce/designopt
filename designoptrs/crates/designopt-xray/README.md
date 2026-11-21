@@ -653,7 +653,9 @@ else `facecolors`, else the class color. A shape keeps the native fill and edge 
 `edgecolors` replace them, so a violated class with `marker` `D` draws an open diamond in the requirement color.
 The legend and the class tables draw each class with the look of the plots. A dot with a style key is a polygon, not
 the prerasterized disc of a native dot, and the white outline of the Display menu applies only to native dots.
-The bundle and `export_svg` keep their fixed SVG style; the display options apply to the window only.
+The bundle and `export_svg` keep their fixed SVG style. `projection_style(config)` carries the keys that the SVG
+projection figure can draw into the styled export (see "Native exports and workbooks"); the other keys apply to the
+window only.
 
 Editing rules:
 
@@ -707,8 +709,23 @@ Headless calculations and rendering never enumerate displays or request window p
 `designopt_plotting::ProjectionStyle`: physically infeasible rings, one marker layer per violated performance
 quantity, model-rejected plus signs, valid dots, interval guides, and the solution box, as the DesignOptPy X-Ray app
 draws them. `projection_style(config)` gives the style of the configuration: the `violation_color` and
-`violation_text` of each performance quantity in configuration order. The default export of `projection_svg`,
-`export_svg`, and the bundle keeps its output.
+`violation_text` of each performance quantity in configuration order. With `marker_criterion` `None`, it gives one
+class "Bad design" in `designopt_plotting::style::BAD_COLOR`, and `projection_svg_with_style` draws every violated row
+in that class, as the DesignOptPy X-Ray app merges the classes. The display options of `XRayConfig::display` then
+replace the layer defaults, key by key:
+
+- `plot_options_valid`, `plot_options_bad`, and `plot_options_physically_infeasible` style the valid, the
+  requirement and model-rejected, and the physically infeasible layers: `marker` sets the shape; `facecolors` with a
+  color draws a filled mark of that color; `facecolors` `none` draws an open mark, in the color of `edgecolors` when
+  that key has one.
+- `plot_options_intervals` and `plot_options_box` style the interval guides and the solution box: `color`,
+  `linewidth`, and `linestyle` (solid, or the Matplotlib dash patterns of `--`, `-.`, and `:`). A `linestyle` of
+  `none` or a zero `linewidth` hides those lines.
+
+The default display options keep the style of the classes alone. The SVG figure has no control for the marker area
+`s`, the edge width `linewidths`, the opacity `alpha`, an `edgecolors` color without `facecolors` `none` (an SVG mark
+has one color), the text keys, and the keys of the current box and the selection patches; these keys style the
+window only. The default export of `projection_svg`, `export_svg`, and the bundle keeps its output.
 `export_session` writes versioned JSON configuration and current evidence.
 The current portable session schema is version `5`. Other schemas are rejected.
 A stored session writes its observations once, in the session configuration; the projection record omits them

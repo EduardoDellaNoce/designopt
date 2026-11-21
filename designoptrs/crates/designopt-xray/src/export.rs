@@ -5,12 +5,14 @@
 
 use crate::projection::{ProjectionResultForm, ProjectionResultWire};
 use crate::{
-    ConfigurationStamp, ConfigurationStatus, OptimizationResult, Projection, ProjectionResult,
-    Result, XRayConfig, XRayDomain, XRayError, XRaySession,
+    ConfigurationStamp, ConfigurationStatus, LineStyleCode, LineStyleOptions, MarkerCode,
+    MarkerStyleOptions, OptimizationResult, PaintColor, Projection, ProjectionResult, Result,
+    XRayConfig, XRayDomain, XRayError, XRaySession,
 };
+use designopt_plotting::style::{BAD_COLOR, MarkerShape};
 use designopt_plotting::{
-    BoxOverlay, PlotOptions, ProjectionData, ProjectionStyle, SvgPlot, projection_svg,
-    scatter_svg_colored_with_boxes,
+    BoxOverlay, LineOptions, MarkerOptions, PlotOptions, ProjectionData, ProjectionStyle, SvgPlot,
+    projection_svg, scatter_svg_colored_with_boxes,
 };
 use ndarray::Array2;
 use serde::{Deserialize, Serialize};
@@ -159,7 +161,10 @@ impl XRaySession {
     /// Output: the SVG of [`designopt_plotting::projection_svg`] with the projection rows, their
     /// labels (`Projection::row_labels`), the design and solution-box bounds of the pair, and
     /// `physical_feasibility_required` true when the configuration has physical quantities.
-    /// [`XRaySession::projection_svg`] and the exports keep their own output.
+    /// With the common bad class (`marker_criterion` `None`), every violated row belongs to the
+    /// first requirement class, which [`projection_style`] names "Bad design", as the DesignOptPy
+    /// X-Ray app merges the classes. [`XRaySession::projection_svg`] and the exports keep their
+    /// own output.
     ///
     /// Errors: [`XRayError::StaleResult`] for historical evidence, `InvalidInput` for an invalid
     /// panel index, and the plotting errors of `projection_svg`.
@@ -190,7 +195,12 @@ impl XRaySession {
         let good: Vec<bool> = labels.iter().map(|l| l.is_good_performance).collect();
         let feasible: Vec<bool> = labels.iter().map(|l| l.is_physically_feasible).collect();
         let rejected: Vec<bool> = labels.iter().map(|l| l.model_rejected).collect();
-        let violated: Vec<Option<usize>> = labels.iter().map(|l| l.violated_requirement).collect();
+        // The common bad class merges every violated requirement into the first class.
+        let common = config.marker_criterion.is_none();
+        let violated: Vec<Option<usize>> = labels
+            .iter()
+            .map(|l| l.violated_requirement.map(|q| if common { 0 } else { q }))
+            .collect();
         let data = ProjectionData {
             points: points.view(),
             is_good: &good,
@@ -569,16 +579,44 @@ fn portable_optimization(result: &OptimizationResult) -> OptimizationResult {
     }
 }
 
-/// Return the projection style of a configuration: the default [`ProjectionStyle`] with the
-/// `violation_color` of each performance quantity, in configuration order, as the requirement
-/// colors and their `violation_text` as the requirement labels, as the DesignOptPy X-Ray app
-/// draws its projections. `axes_labels` stays `None`, because the labels depend on the pair. A
-/// configuration without performance quantities keeps the default palette.
+/// Return the projection style of a configuration, as the DesignOptPy X-Ray app passes its
+/// classes and display options to `plot_projection`.
 ///
-/// Input: a configuration. Output: the style; no error.
+/// Behavior: the style starts from the default [`ProjectionStyle`]. The requirement colors are the
+/// `violation_color` of each performance quantity, in configuration order, and the requirement
+/// labels are their `violation_text`; a configuration without performance quantities keeps the
+/// default palette. With the common bad class (`marker_criterion` `None`), the style has one
+/// requirement class instead: the color `BAD_COLOR` and the label "Bad design".
+/// [`XRaySession::projection_svg_with_style`] then draws every violated row in that class.
+///
+/// The display options `config.display` replace the layer defaults, key by key:
+///
+/// - `plot_options_valid`, `plot_options_bad`, and `plot_options_physically_infeasible` style the
+///   valid layer, the requirement and model-rejected layers, and the physically infeasible layer.
+///   `marker` sets the shape. `facecolors` with a color draws a filled mark of that color.
+///   `facecolors` `none` draws an open mark, in the color of `edgecolors` when that key has one.
+/// - `plot_options_intervals` and `plot_options_box` style the interval guides and the solution
+///   box: `color`, `linewidth`, and `linestyle` (solid, or the Matplotlib dash patterns of `--`,
+///   `-.`, and `:`, in multiples of the width). A `linestyle` of `none` or a `linewidth` of zero
+///   hides those lines.
+///
+/// A key that is `None` keeps its layer default, so the default display options give the style
+/// of the classes alone. `axes_labels` stays `None`, because the labels depend on the pair.
+///
+/// Limits: the SVG figure has no control for the marker area `s`, the edge width `linewidths`,
+/// the opacity `alpha` of marks and lines, an `edgecolors` color without `facecolors` `none` (an
+/// SVG mark has one color), the text keys `axis_labels_options` and `legend_options`, and the
+/// keys of the current box and the selection patches. These keys style the native window only.
+///
+/// Input: a configuration with valid display options (see `XRayDisplayOptions::validate`).
+/// Output: the style; no error.
 pub fn projection_style(config: &XRayConfig) -> ProjectionStyle {
     let mut style = ProjectionStyle::default();
-    if !config.quantities.is_empty() {
+    if config.marker_criterion.is_none() {
+        // One common class, as the DesignOptPy app draws `marker_colors_criterion = None`.
+        style.requirement_colors = vec![BAD_COLOR];
+        style.requirement_labels = vec!["Bad design".into()];
+    } else if !config.quantities.is_empty() {
         style.requirement_colors = config
             .quantities
             .iter()
@@ -590,7 +628,75 @@ pub fn projection_style(config: &XRayConfig) -> ProjectionStyle {
             .map(|q| q.violation_text.clone())
             .collect();
     }
+    let display = &config.display;
+    style.valid_options = marker_options(&display.plot_options_valid);
+    style.bad_options = marker_options(&display.plot_options_bad);
+    style.infeasible_options = marker_options(&display.plot_options_physically_infeasible);
+    (style.interval_options, style.plot_intervals) = line_options(&display.plot_options_intervals);
+    (style.box_options, style.plot_solution_box) = line_options(&display.plot_options_box);
     style
+}
+
+/// Return the marker overrides of the projection figure for the portable scatter keys of one
+/// sample class (see [`projection_style`] for the rules). Keys without a figure control are left
+/// out. Input: the keys. Output: the overrides; all `None` for the default keys.
+fn marker_options(keys: &MarkerStyleOptions) -> MarkerOptions {
+    let mut options = MarkerOptions {
+        shape: keys.marker.map(marker_shape),
+        ..MarkerOptions::default()
+    };
+    match keys.facecolors {
+        Some(PaintColor::Rgb(color)) => {
+            options.color = Some(color);
+            options.filled = Some(true);
+        }
+        Some(PaintColor::None) => {
+            options.filled = Some(false);
+            if let Some(PaintColor::Rgb(color)) = keys.edgecolors {
+                options.color = Some(color);
+            }
+        }
+        None => {}
+    }
+    options
+}
+
+/// Return the figure glyph of a Matplotlib marker code. Every portable code has a glyph of the
+/// same shape. Input: the code. Output: the glyph.
+fn marker_shape(code: MarkerCode) -> MarkerShape {
+    match code {
+        MarkerCode::Circle => MarkerShape::Circle,
+        MarkerCode::Square => MarkerShape::Square,
+        MarkerCode::TriangleUp => MarkerShape::TriangleUp,
+        MarkerCode::TriangleDown => MarkerShape::TriangleDown,
+        MarkerCode::Diamond => MarkerShape::Diamond,
+        MarkerCode::Cross => MarkerShape::Cross,
+        MarkerCode::Plus => MarkerShape::Plus,
+        MarkerCode::FilledCross => MarkerShape::FilledCross,
+        MarkerCode::FilledPlus => MarkerShape::FilledPlus,
+    }
+}
+
+/// Return the line overrides of the projection figure for portable line keys, and whether the
+/// lines show (see [`projection_style`] for the rules). Input: validated keys (a width is finite
+/// and nonnegative). Output: the overrides, all `None` for the default keys, and `false` for a
+/// `linestyle` of `none` or a zero `linewidth`.
+fn line_options(keys: &LineStyleOptions) -> (LineOptions, bool) {
+    // The Matplotlib dash patterns (`lines.dashed_pattern` and its peers), in multiples of the width.
+    let dash = keys.linestyle.and_then(|code| match code {
+        LineStyleCode::Solid => Some(Vec::new()),
+        LineStyleCode::Dashed => Some(vec![3.7, 1.6]),
+        LineStyleCode::DashDot => Some(vec![6.4, 1.6, 1.0, 1.6]),
+        LineStyleCode::Dotted => Some(vec![1.0, 1.65]),
+        LineStyleCode::None => None,
+    });
+    let hidden = keys.linestyle == Some(LineStyleCode::None) || keys.linewidth == Some(0.0);
+    let options = LineOptions {
+        color: keys.color,
+        width: keys.linewidth.filter(|width| *width > 0.0),
+        dash,
+    };
+    (options, !hidden)
 }
 
 /// Render projection `projection_index` of `result` as a self-contained SVG with the display

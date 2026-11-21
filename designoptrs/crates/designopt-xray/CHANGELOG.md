@@ -8,6 +8,13 @@
   drawn by `designopt_plotting::projection_svg` with the violation colors and texts of the performance quantities, the
   pair's variable labels, and the physical feasibility layout of the configuration, as the DesignOptPy X-Ray app draws
   it. `projection_svg`, `export_svg`, and the bundle export keep their output. Result signal: none.
+- `projection_style(config)` also carries the display options of `XRayConfig::display` that the SVG figure can draw:
+  the marker shape and the fill or outline color of the valid, bad, and physically infeasible layers, and the color,
+  width, and dash pattern of the interval guides and the solution box (`linestyle` `none` or a zero width hides
+  them). The default display options keep the style. With `marker_criterion` `None`, the style has one class "Bad
+  design" in `designopt_plotting::style::BAD_COLOR`, and `projection_svg_with_style` draws every violated row in that
+  class, as the window does. Marker areas, edge widths, opacities, and text keys style the window only.
+  Result signal: none.
 
 ### Custom strategies for the trim of stored observations
 
