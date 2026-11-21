@@ -489,7 +489,7 @@ pub(super) fn register(registry: &mut Registry) {
                 k("options", K::Any, "None"),
             ]
         },
-        "Recover native affine models from bounded callback batches. Function may be None. Return models, actual counts, optional probes, and unresolved-output warnings.",
+        "Recover native affine models from bounded callback batches. Function may be None. Return models, actual counts, optional probes, and unresolved-output warnings. Probe options take max_evaluations (None: no cap) on the callback rows of the recovery; a probe plan above the cap fails before any callback. Evidence reports the declared probe bounds {lower, upper}, with infinities for absent bounds.",
         extract_affine,
     );
     add(
@@ -502,7 +502,7 @@ pub(super) fn register(registry: &mut Registry) {
                 k("options", K::Any, "None"),
             ]
         },
-        "Recover native quadratic models from bounded callback batches. Function may be None. Preserve unidentified fixed-coordinate and unresolved-output evidence.",
+        "Recover native quadratic models from bounded callback batches. Function may be None. Preserve unidentified fixed-coordinate and unresolved-output evidence. Probe options take max_evaluations (None: no cap) on the callback rows of the recovery; a probe plan above the cap fails before any callback. Evidence reports the declared probe bounds {lower, upper}, with infinities for absent bounds.",
         extract_quadratic,
     );
     add(
@@ -516,7 +516,7 @@ pub(super) fn register(registry: &mut Registry) {
                 k("tolerance", K::Real, "1e-8"),
             ]
         },
-        "Validate affine models against independent native samples. Return normalized errors and actual callback counts. Sample agreement does not prove identity.",
+        "Validate affine models against independent native samples. Return normalized errors and actual callback counts. Sample agreement does not prove identity. Probe options take max_evaluations (None: no cap) on the callback rows of the recovery; a probe plan above the cap fails before any callback. Evidence reports the declared probe bounds {lower, upper}, with infinities for absent bounds.",
         validate_affine,
     );
     add(
@@ -530,7 +530,7 @@ pub(super) fn register(registry: &mut Registry) {
                 k("tolerance", K::Real, "1e-8"),
             ]
         },
-        "Validate quadratic models against independent native samples with retained optional observations and predictions.",
+        "Validate quadratic models against independent native samples with retained optional observations and predictions. Probe options take max_evaluations (None: no cap) on the callback rows of the recovery; a probe plan above the cap fails before any callback. Evidence reports the declared probe bounds {lower, upper}, with infinities for absent bounds.",
         validate_quadratic,
     );
     add(
@@ -545,7 +545,7 @@ pub(super) fn register(registry: &mut Registry) {
                 k("options", K::Any, "None"),
             ]
         },
-        "Recover a native linear coefficient program with separate objective and combined constraint evidence.",
+        "Recover a native linear coefficient program with separate objective and combined constraint evidence. Probe options take max_evaluations (None: no cap) on the callback rows of the recovery; a probe plan above the cap fails before any callback. Evidence reports the declared probe bounds {lower, upper}, with infinities for absent bounds.",
         recover_linear,
     );
     add(
@@ -560,7 +560,7 @@ pub(super) fn register(registry: &mut Registry) {
                 k("options", K::Any, "None"),
             ]
         },
-        "Recover a native quadratic coefficient program with independent sampled validation.",
+        "Recover a native quadratic coefficient program with independent sampled validation. Probe options take max_evaluations (None: no cap) on the callback rows of the recovery; a probe plan above the cap fails before any callback. Evidence reports the declared probe bounds {lower, upper}, with infinities for absent bounds.",
         recover_quadratic,
     );
     add(
@@ -577,7 +577,7 @@ pub(super) fn register(registry: &mut Registry) {
                 k("solver_options", K::Any, "None"),
             ]
         },
-        "Recover, validate, and solve a native callback linear program. Preserve separate row/batch scopes and final physical qualification.",
+        "Recover, validate, and solve a native callback linear program. Preserve separate row/batch scopes and final physical qualification. Probe options take max_evaluations (None: no cap) on the callback rows of the recovery; a probe plan above the cap fails before any callback. Evidence reports the declared probe bounds {lower, upper}, with infinities for absent bounds.",
         solve_linear,
     );
     add(
@@ -594,7 +594,7 @@ pub(super) fn register(registry: &mut Registry) {
                 k("solver_options", K::Any, "None"),
             ]
         },
-        "Recover, validate, and solve a native callback quadratic program. Rejected validation leaves solver_result unavailable.",
+        "Recover, validate, and solve a native callback quadratic program. Rejected validation leaves solver_result unavailable. Probe options take max_evaluations (None: no cap) on the callback rows of the recovery; a probe plan above the cap fails before any callback. Evidence reports the declared probe bounds {lower, upper}, with infinities for absent bounds.",
         solve_quadratic,
     );
 }

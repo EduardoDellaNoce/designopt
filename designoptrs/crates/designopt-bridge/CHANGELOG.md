@@ -10,6 +10,12 @@ The operation `doc` strings of `Registry::describe()` give the domain and the de
   instead of `relative_step`; the region sampling options take `maximum_evaluations` and `maximum_refill_batch_size`
   instead of `maximum_proposals` and `batch_size`; the common-design options take `physical_linear_inequalities`
   instead of `physical_linear_rows` (its errors name the new key). An old key fails as an unknown option.
+- **Breaking.** Common-design results serialize the native records, so the DesignOptPy spellings of the native
+  renames reach hosts without bridge code: the reasons `disjoint-bounds`, `certified-infeasible-subset`,
+  `linear-program`, and `linear-program-certificate` (before `empty-bound-intersection`,
+  `contains-certified-infeasible-subset`, `linear-program-witness`, and `certified-empty-linear-program`), and the
+  linear-program evidence keys `row_count`, `solver_status` (the status name of the last program, or None), and `core`
+  (before `number_rows`, `program_status`, and `certificate_regions`).
 - **Breaking.** `objective_base_terms` returns the record `{raw, nominal, lower, upper, has_nominal, has_lower,
   has_upper}` instead of the list of four matrices. The masks are true where a target is defined.
 - **Breaking.** A `convergence` callback of `optimize_gradient` and of the constrained methods (`callbacks.convergence`)
