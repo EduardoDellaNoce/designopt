@@ -8,7 +8,7 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use std::{cmp::Ordering, time::Instant};
+use std::{cmp::Ordering, collections::VecDeque, time::Instant};
 
 use designopt_core::{DesignBox, DesignOptError, Result};
 use nalgebra::{DMatrix, DVector, Dyn, QR, SVD, SymmetricEigen};
@@ -244,13 +244,27 @@ pub struct SimplexOptions {
     /// It also sets the threshold for a material reduced cost.
     pub optimality_tolerance: f64,
     /// Keep completed pivots. Counts and certificates do not require history.
+    /// False keeps no pivot record, whatever `history_limit` holds.
     pub retain_history: bool,
+    /// Keep the post-pivot tableau in each retained [`ProgramIteration`], default true.
+    ///
+    /// One tableau holds `(rows + 1) * (columns + 1)` numbers: the constraint rows and the reduced-cost row,
+    /// with the right-hand side as the last column. False keeps the records with `tableau: None`,
+    /// which keeps the memory of the records small.
+    pub retain_tableau: bool,
+    /// Keep only the newest retained pivot records. `None` (default) keeps every record.
+    ///
+    /// `Some(k)` keeps at most `k` records, with their absolute iteration numbers, at any time of the solve.
+    /// `Some(0)` keeps no record, as `retain_history: false` does, and builds no snapshot.
+    pub history_limit: Option<usize>,
 }
 
 impl Default for SimplexOptions {
-    /// Return 100 pivots, 1e-10 endpoint tolerances, and retained history.
+    /// Return 100 pivots, 1e-10 endpoint tolerances, and every pivot record with its tableau.
     ///
-    /// DesignOptPy `simplex` uses the same pivot limit and tolerance.
+    /// DesignOptPy `simplex` uses the same pivot limit, tolerance, and retention defaults.
+    /// The three retention controls (`retain_history`, `retain_tableau`, and `history_limit`) never change
+    /// the pivots, `n_iterations`, the shared pivot budget, the phase results, or the result.
     fn default() -> Self {
         Self {
             max_iterations: 100,
@@ -258,6 +272,8 @@ impl Default for SimplexOptions {
             feasibility_tolerance: 1e-10,
             optimality_tolerance: 1e-10,
             retain_history: true,
+            retain_tableau: true,
+            history_limit: None,
         }
     }
 }
@@ -407,6 +423,14 @@ pub struct ProgramIteration {
     pub basis: Vec<usize>,
     /// Accepted direction multiplier, including zero for a working-set release.
     pub step_size: f64,
+    /// Native simplex tableau after this pivot, when [`SimplexOptions::retain_tableau`] keeps it.
+    ///
+    /// Rows are the remaining constraint rows in the order of `basis`, then the reduced-cost row of the phase.
+    /// Columns are the tableau columns of `basis` (Phase I includes the artificial columns), then the right-hand side.
+    /// So the row count is `basis.len() + 1`. The layout is the one of the native tableau model: scaled, shifted, and
+    /// split coordinates, with the guarded or plain row rules of the run. Its values are therefore comparable only
+    /// within DesignOptRs, not with a DesignOptPy tableau. `None` for quadratic records and when the tableau is not retained.
+    pub tableau: Option<Array2<f64>>,
 }
 
 /// Describe a numerical separating certificate for an infeasible affine model.
@@ -427,10 +451,43 @@ pub struct InfeasibilityCertificate {
     pub contradiction: f64,
 }
 
+/// Describe one Phase-I multiplier candidate that the simplex built and tested for an infeasibility proof.
+///
+/// The solver lists the candidates in build order: the plain basis dual, then the dual with a small coefficient margin.
+/// The multipliers are the ones that the verifier tested: the short-grid form (see `programming.md`, "Native two-phase
+/// simplex") for the plain candidate, the unrounded form for the margin candidate. So `contradiction` and
+/// `stationarity_residual` can be recomputed from the listed multipliers alone. The short-grid form divides the
+/// unrounded multipliers by one positive scalar (the smallest significant magnitude), rounds each ratio to a multiple
+/// of `2^-20`, and sets each entry of magnitude at most `2^-30` of the largest one to zero. It is therefore close to
+/// a positive multiple of the unrounded multipliers, but in general not exactly one, and its contradiction is in
+/// those rescaled units.
+/// DesignOptPy `InfeasibilityCandidate` has the same fields.
+#[derive(Clone, Debug)]
+pub struct InfeasibilityCandidate {
+    /// Separation `rhs' y` of the scaled Phase-I rows for the unrounded dual `y`, in native tableau units.
+    /// A proof needs a separation above the optimality tolerance.
+    pub separation: f64,
+    /// Nonnegative multipliers of the caller inequality rows, in caller units, as tested.
+    pub inequality_multipliers: Array1<f64>,
+    /// Unrestricted multipliers of the caller equality rows, in caller units, as tested.
+    pub equality_multipliers: Array1<f64>,
+    /// Verified positive contradiction of these multipliers; `None` when the proof failed or did not run.
+    pub contradiction: Option<f64>,
+    /// Largest `abs(g[j]) / sum_i(abs(A[i, j]) * abs(y[i]))` over the coordinates without a finite bound in the
+    /// descending direction of the rounded combined coefficient `g[j]`. Such a coordinate must cancel exactly for a
+    /// proof. Zero means that no such coordinate exists; a positive value shows how far the multipliers were from
+    /// cancelling there. `None` when the verifier did not compute it: the separation test failed, a right-hand-side
+    /// product was unsafe, or a combined value was not finite. The residual does not change the verdict.
+    pub stationarity_residual: Option<f64>,
+}
+
 /// Return a native program candidate and the evidence for its termination status.
 ///
 /// Success requires `Optimal`, feasibility, and passing endpoint KKT checks.
 /// Multipliers use `gradient + Aᵀλ + Eᵀν - lower + upper = 0`.
+/// Simplex multipliers are converted to caller units without an early overflow, so a representable multiplier is
+/// finite. A multiplier beyond the floating-point range is an infinity; its KKT residuals are then unavailable, and
+/// the status is `NumericalError`. DesignOptPy reports such a multiplier family as `None`.
 /// Infeasible and unbounded outcomes never report success.
 #[derive(Clone, Debug)]
 pub struct ProgramResult {
@@ -459,9 +516,11 @@ pub struct ProgramResult {
     pub phase_one_iterations: usize,
     /// Final sum of artificial variables when a simplex feasibility phase was needed.
     pub phase_one_objective: Option<f64>,
-    /// Multipliers for caller inequality rows only.
+    /// Multipliers for caller inequality rows only. An infinite entry is a multiplier beyond the floating-point
+    /// range; the result is then `NumericalError`.
     pub inequality_multipliers: Array1<f64>,
-    /// Multipliers for caller equality rows only.
+    /// Multipliers for caller equality rows only. An infinite entry is a multiplier beyond the floating-point
+    /// range; the result is then `NumericalError`.
     pub equality_multipliers: Array1<f64>,
     /// One nonnegative lower-bound multiplier per coordinate; zero for an absent bound.
     pub lower_bound_multipliers: Array1<f64>,
@@ -478,7 +537,12 @@ pub struct ProgramResult {
     /// Unavailable exact origin or direction evidence leaves this field absent.
     pub unbounded_ray: Option<Array1<f64>>,
     /// Numerical separating certificate for an infeasible outcome.
+    /// It equals the multipliers and the contradiction of the last listed candidate when that candidate is verified.
     pub infeasibility_certificate: Option<InfeasibilityCertificate>,
+    /// Phase-I multiplier candidates in build order, with their verdicts, zero to two entries.
+    /// Empty unless Phase I ended stationary with a positive artificial sum, and empty for quadratic results.
+    /// After the plain fallback, the candidates describe the plain run.
+    pub infeasibility_candidates: Vec<InfeasibilityCandidate>,
     /// Smallest eigenvalue of the diagonally balanced Q, when Q is nonzero.
     pub minimum_scaled_eigenvalue: Option<f64>,
     /// Wall-clock seconds for this solver call.
@@ -591,7 +655,8 @@ struct SimplexRun<'a> {
     options: &'a SimplexOptions,
     rules: TableauRules,
     pivots: usize,
-    history: Vec<ProgramIteration>,
+    /// Retained pivot records, at most `options.history_limit` of them, oldest first.
+    history: VecDeque<ProgramIteration>,
 }
 
 /// Describe a simplex phase endpoint without assigning mathematical success prematurely.
@@ -607,6 +672,8 @@ enum PhaseEnd {
 /// # Inputs and outputs
 /// Supply finite coefficients, affine rows, ordered bounds, and validated options.
 /// Bounds can be finite or outward infinite. Return a candidate, caller-unit multipliers, phase counts, certificates, and optional pivots.
+/// `retain_history`, `retain_tableau`, and `history_limit` of the options decide which pivot records `history` keeps,
+/// with or without their tableaus. They never change the pivots, the counts, or the result.
 /// No starting point is needed. `initial_point` is the tableau origin: the lower bound, or zero clipped to the upper bound of a free coordinate.
 /// Invalid models and coefficients that coordinate scaling moves outside the floating-point range return `Err`.
 /// Budget or numerical termination returns a non-successful result.
@@ -729,7 +796,7 @@ fn simplex_run(
         options,
         rules,
         pivots: 0,
-        history: Vec::new(),
+        history: VecDeque::new(),
     };
     let mut endpoint = PhaseEnd::Stationary;
     if model.rhs.iter().any(|value| !value.is_finite()) {
@@ -754,13 +821,26 @@ fn simplex_run(
         if matches!(endpoint, PhaseEnd::Stationary)
             && artificial_sum > options.feasibility_tolerance
         {
-            result.infeasibility_certificate = separating_certificate(
+            result.infeasibility_candidates = separating_certificate(
                 &model,
                 &tableau,
                 &phase_one,
                 program,
                 options.optimality_tolerance,
             );
+            result.infeasibility_certificate =
+                result
+                    .infeasibility_candidates
+                    .last()
+                    .and_then(|candidate| {
+                        candidate
+                            .contradiction
+                            .map(|contradiction| InfeasibilityCertificate {
+                                inequality_multipliers: candidate.inequality_multipliers.clone(),
+                                equality_multipliers: candidate.equality_multipliers.clone(),
+                                contradiction,
+                            })
+                    });
             result.status = if result.infeasibility_certificate.is_some() {
                 OptimizationStatus::Infeasible
             } else {
@@ -791,7 +871,7 @@ fn simplex_run(
     let SimplexRun {
         pivots, history, ..
     } = run;
-    result.history = history;
+    result.history = history.into();
     result.n_iterations = pivots;
     result.point = simplex_point(&model, &tableau);
     restore_bound_roundoff(
@@ -1012,6 +1092,8 @@ pub fn solve_quadratic_program(
                 optimality_tolerance: options.optimality_tolerance,
                 retain_history: false,
                 pivot_rule: PivotRule::Dantzig,
+                retain_tableau: false,
+                history_limit: None,
             },
         )?;
         result.preparation_program = Some(Box::new(repair));
@@ -2255,34 +2337,137 @@ fn simplex_direction(model: &SimplexModel, ray: &DVector<f64>) -> Array1<f64> {
     direction
 }
 
-/// Retain one completed simplex pivot only when history storage is enabled.
+/// Retain one completed simplex pivot under the three retention controls of [`SimplexOptions`].
+///
+/// Inputs are the tableau after the pivot, the run, the phase (one for feasibility and cleanup, two for
+/// optimization), and the ratio-test step. The record holds the absolute pivot count `run.pivots`.
+/// No snapshot is built when `retain_history` is false or `history_limit` is `Some(0)`. The tableau is copied
+/// only when `retain_tableau` is true. A record beyond `history_limit` removes the oldest record, so the run never
+/// holds more than the cap. Retention reads the tableau only, so it cannot change a pivot or a count.
 fn record_pivot(tableau: &Tableau, run: &mut SimplexRun<'_>, phase: u8, step: f64) {
-    if run.options.retain_history {
-        let point = simplex_point(run.model, tableau);
-        let objective_value =
-            objective_value(&point, &run.program.linear, run.program.constant, None);
-        run.history.push(ProgramIteration {
-            iteration: run.pivots,
-            phase,
-            point,
-            objective_value,
-            active_inequalities: Vec::new(),
-            basis: tableau.basis.clone(),
-            step_size: step,
-        });
+    let options = run.options;
+    if !options.retain_history || options.history_limit == Some(0) {
+        return;
+    }
+    let point = simplex_point(run.model, tableau);
+    let objective_value = objective_value(&point, &run.program.linear, run.program.constant, None);
+    let rows = &tableau.rows;
+    run.history.push_back(ProgramIteration {
+        iteration: run.pivots,
+        phase,
+        point,
+        objective_value,
+        active_inequalities: Vec::new(),
+        basis: tableau.basis.clone(),
+        step_size: step,
+        tableau: options
+            .retain_tableau
+            .then(|| Array2::from_shape_fn(rows.shape(), |(i, j)| rows[(i, j)])),
+    });
+    if options
+        .history_limit
+        .is_some_and(|limit| run.history.len() > limit)
+    {
+        run.history.pop_front();
     }
 }
 
 /// Convert one dual row weight to the caller multiplier of that row, before any coordinate scale.
 ///
 /// The row sign and the row scale cancel their transformation. `objective_scale` restores the caller objective unit.
+/// The product `-dual * sign * objective_scale / row_scale` uses [`scaled_ratio`], so a representable multiplier stays
+/// finite also when `dual * objective_scale` alone would overflow. A multiplier beyond the floating-point range is an
+/// infinity, and the KKT residuals of the result are then unavailable.
 fn row_multiplier(
     model: &SimplexModel,
     dual: &DVector<f64>,
     row: usize,
     objective_scale: f64,
 ) -> f64 {
-    -dual[row] * model.signs[row] * objective_scale / model.row_scale[row]
+    scaled_ratio(
+        &[-dual[row] * model.signs[row], objective_scale],
+        &[model.row_scale[row]],
+    )
+}
+
+/// Split a finite nonzero value into a binary mantissa and an exponent: `value = mantissa * 2^exponent`.
+///
+/// Input is any `f64`. Output mantissa has a magnitude in `[0.5, 1)` and the sign of `value`. Zero and nonfinite values
+/// return themselves with exponent zero. A subnormal value is first multiplied by `2^64`, which is exact.
+/// The standard library has no `frexp`, so the function reads the exponent field of the IEEE 754 bit layout.
+fn binary_parts(value: f64) -> (f64, i32) {
+    if value == 0.0 || !value.is_finite() {
+        return (value, 0);
+    }
+    let bits = value.to_bits();
+    let biased = ((bits >> 52) & 0x7ff) as i32;
+    if biased == 0 {
+        // 2^64 moves every subnormal value into the normal range without rounding.
+        let (mantissa, exponent) = binary_parts(value * power_of_two(64));
+        return (mantissa, exponent - 64);
+    }
+    // The biased exponent 1022 gives the binade [0.5, 1).
+    let mantissa = f64::from_bits((bits & !(0x7ff_u64 << 52)) | (1022_u64 << 52));
+    (mantissa, biased - 1022)
+}
+
+/// Return the exact power of two `2^exponent` for an exponent of the normal range, `-1022..=1023`.
+fn power_of_two(exponent: i32) -> f64 {
+    debug_assert!((-1022..=1023).contains(&exponent));
+    f64::from_bits(((exponent + 1023) as u64) << 52)
+}
+
+/// Return `value * 2^exponent` for a value with a magnitude in `[2^-3, 2^3)`, rounded once.
+///
+/// Each step multiplies by `2^1000` or `2^-1000`, which keeps such a value normal and finite, so only the last
+/// step rounds, overflows, or underflows. With two or more steps in one direction the result lies far outside the
+/// floating-point range, and every step order gives the same infinity or zero.
+fn scale_by_power_of_two(mut value: f64, mut exponent: i32) -> f64 {
+    while exponent > 1000 {
+        value *= power_of_two(1000);
+        exponent -= 1000;
+    }
+    while exponent < -1000 {
+        value *= power_of_two(-1000);
+        exponent += 1000;
+    }
+    value * power_of_two(exponent)
+}
+
+/// Return the product of `factors` divided by the product of `divisors`, without an early overflow or underflow.
+///
+/// Inputs are at most two factors and two positive divisors. The function multiplies and divides the binary mantissas
+/// ([`binary_parts`]) from left to right, adds and subtracts the exponents, and rebuilds the value with
+/// [`scale_by_power_of_two`]. The mantissa result has a magnitude in `(2^-2, 2^2)`, so only a result beyond the
+/// floating-point range overflows or underflows. In the normal range the result has the same bits as the plain
+/// left-to-right expression, because a power-of-two scale does not change a rounding. For example, `2 * 1e308 / 1e308`
+/// gives `2` here and infinity as a plain expression. A zero or nonfinite input uses the plain expression.
+/// DesignOptPy converts its multipliers with the same mantissa products.
+fn scaled_ratio(factors: &[f64], divisors: &[f64]) -> f64 {
+    debug_assert!(factors.len() <= 2 && divisors.len() <= 2);
+    if factors
+        .iter()
+        .chain(divisors)
+        .any(|value| *value == 0.0 || !value.is_finite())
+    {
+        let product: f64 = factors.iter().product();
+        return divisors
+            .iter()
+            .fold(product, |value, divisor| value / divisor);
+    }
+    let mut mantissa = 1.0;
+    let mut exponent = 0_i32;
+    for &factor in factors {
+        let (part, power) = binary_parts(factor);
+        mantissa *= part;
+        exponent += power;
+    }
+    for &divisor in divisors {
+        let (part, power) = binary_parts(divisor);
+        mantissa /= part;
+        exponent -= power;
+    }
+    scale_by_power_of_two(mantissa, exponent)
 }
 
 /// Return the reduced cost `cost[j] - y' A[j]` of one design column in tableau units.
@@ -2295,6 +2480,9 @@ fn design_reduced_cost(model: &SimplexModel, dual: &DVector<f64>, cost: f64, col
 /// Convert the Phase II dual row weights to multipliers in caller units.
 ///
 /// Inputs are the model, the final tableau, and one weight per model row. Outputs fill the four multiplier arrays of `result`.
+/// Every conversion `a * b / c` (and `a * b / (c * d)` for an upper bound) uses [`scaled_ratio`], so a representable
+/// multiplier is finite. A multiplier beyond the floating-point range stays an infinity; the KKT residuals are then
+/// unavailable, so the status cannot be `Optimal`.
 /// An upper-bound row works in `z`, so dividing by the coordinate scale gives its multiplier per caller unit.
 /// An implied upper bound of the guarded tableau has no row, so its multiplier stays zero, and the implying row carries it.
 /// A finite lower bound has no row. The nonbasic reduced cost of its column is its multiplier, by stationarity.
@@ -2308,11 +2496,15 @@ fn install_simplex_multipliers(
 ) {
     let objective_scale = model.objective_scale;
     for (i, location) in model.locations.iter().enumerate() {
-        let value = row_multiplier(model, dual, i, objective_scale);
         match *location {
-            SimplexRow::Inequality(k) => result.inequality_multipliers[k] = value,
+            SimplexRow::Inequality(k) => {
+                result.inequality_multipliers[k] = row_multiplier(model, dual, i, objective_scale);
+            }
             SimplexRow::Upper(j) => {
-                result.upper_bound_multipliers[j] = value / model.scale[j];
+                result.upper_bound_multipliers[j] = scaled_ratio(
+                    &[-dual[i] * model.signs[i], objective_scale],
+                    &[model.row_scale[i], model.scale[j]],
+                );
             }
         }
     }
@@ -2323,9 +2515,13 @@ fn install_simplex_multipliers(
     }
     for j in 0..model.scale.len() {
         if model.free.binary_search(&j).is_err() && !tableau.basis.contains(&j) {
-            result.lower_bound_multipliers[j] = design_reduced_cost(model, dual, model.cost[j], j)
-                * objective_scale
-                / model.scale[j];
+            result.lower_bound_multipliers[j] = scaled_ratio(
+                &[
+                    design_reduced_cost(model, dual, model.cost[j], j),
+                    objective_scale,
+                ],
+                &[model.scale[j]],
+            );
         }
     }
 }
@@ -2468,14 +2664,15 @@ fn short_multipliers(parts: [&mut Array1<f64>; 2]) {
     }
 }
 
-/// Express the Phase-I dual as a separating certificate in caller units, and verify it against the caller rows.
+/// Express the Phase-I dual as separating certificate candidates in caller units, and verify them against the caller rows.
 ///
 /// Inputs are the model, the tableau at the end of Phase I, the Phase-I cost, the program, and the positive `tolerance`.
-/// Output is `None` when no candidate proves a contradiction. A separating vector `y` has `y' column <= 0` for
-/// each real column and `y' rhs > 0`. Together with nonnegative real variables, this contradicts `Mz = rhs`.
-/// `y' rhs` equals the negative combined right-hand side of the caller multipliers, in exact arithmetic.
-/// The scaled rows are rounded, so that value alone proves nothing. [`verified_contradiction`] therefore decides.
-/// The upper-bound rows of the tableau give no multipliers. The verifier minimizes the combined row over the box, so a bound added to that row cannot raise its minimum.
+/// Output is the list of candidates that the function built, in build order, each with its verdict. A separating
+/// vector `y` has `y' column <= 0` for each real column and `y' rhs > 0`. Together with nonnegative real variables,
+/// this contradicts `Mz = rhs`. `y' rhs` equals the negative combined right-hand side of the caller multipliers, in
+/// exact arithmetic. The scaled rows are rounded, so that value alone proves nothing. [`verified_contradiction`]
+/// therefore decides. The upper-bound rows of the tableau give no multipliers. The verifier minimizes the combined row
+/// over the box, so a bound added to that row cannot raise its minimum.
 ///
 /// The verifier needs an exact coefficient sign on each coordinate without a bound in the descending direction.
 /// A basic column has a zero reduced cost, so rounding alone would set that sign. The function therefore tries two candidates:
@@ -2485,8 +2682,18 @@ fn short_multipliers(parts: [&mut Array1<f64>; 2]) {
 ///    The solve targets a reduced cost equal to the margin on such a basic column.
 ///    The coefficient then points to the finite lower bound beyond the rounding of the solve.
 ///
+/// Listing rule, zero to two entries, as in DesignOptPy:
+/// - A candidate whose basis solve fails ([`basis_dual`] returns `None`, also for a nonfinite weight) is not listed,
+///   and the loop stops.
+/// - A candidate with a finite dual is listed with the multipliers that the verifier tests: the short-grid form for
+///   the plain candidate, the unrounded form for the margin candidate.
+/// - A listed candidate whose separation is not above `tolerance` (or is NaN) has no verdict (`contradiction` and
+///   `stationarity_residual` are `None`), and the loop stops.
+/// - The loop stops after the first verified candidate.
+///
+/// So infeasibility is proven exactly when the last listed candidate has a contradiction.
 /// Each candidate proves infeasibility only through the verifier, so its construction needs no proof.
-/// A margin can use up a very small separation; the result is then `None`.
+/// A margin can use up a very small separation; the second candidate then has no verdict.
 /// Tradeoff: rounded multipliers of general real rows rarely cancel exactly on a free coordinate.
 /// A truly infeasible problem with such rows and a free coordinate in the Phase-I basis can therefore give `NumericalError`.
 fn separating_certificate(
@@ -2495,12 +2702,13 @@ fn separating_certificate(
     phase_one: &DVector<f64>,
     program: &LinearProgram,
     tolerance: f64,
-) -> Option<InfeasibilityCertificate> {
+) -> Vec<InfeasibilityCandidate> {
     let bounds = &program.bounds;
     let n = model.scale.len();
     let caller_count = program.constraints.inequality_rhs.len();
     let inequality_count = model.locations.len();
     let margin_size = 64.0 * 8.0 * (model.rhs.len() + 1) as f64 * f64::EPSILON;
+    let mut candidates = Vec::new();
     for margin in [0.0, margin_size] {
         let mut target = phase_one.clone();
         for &j in &tableau.basis {
@@ -2508,11 +2716,10 @@ fn separating_certificate(
                 target[j] = -margin;
             }
         }
-        let dual = basis_dual(model, tableau, &target)?;
+        let Some(dual) = basis_dual(model, tableau, &target) else {
+            break;
+        };
         let separation = model.rhs.dot(&dual);
-        if separation.is_nan() || separation <= tolerance {
-            return None;
-        }
         let mut caller = Array1::zeros(caller_count);
         for (i, location) in model.locations.iter().enumerate() {
             if let SimplexRow::Inequality(k) = *location {
@@ -2525,24 +2732,48 @@ fn separating_certificate(
         if margin == 0.0 {
             short_multipliers([&mut caller, &mut equality_multipliers]);
         }
-        let Some(contradiction) = verified_contradiction(&caller, &equality_multipliers, program)
-        else {
-            continue;
-        };
-        return Some(InfeasibilityCertificate {
+        if separation.is_nan() || separation <= tolerance {
+            candidates.push(InfeasibilityCandidate {
+                separation,
+                inequality_multipliers: caller,
+                equality_multipliers,
+                contradiction: None,
+                stationarity_residual: None,
+            });
+            break;
+        }
+        let (contradiction, stationarity_residual) =
+            verified_contradiction(&caller, &equality_multipliers, program);
+        candidates.push(InfeasibilityCandidate {
+            separation,
             inequality_multipliers: caller,
             equality_multipliers,
             contradiction,
+            stationarity_residual,
         });
+        if contradiction.is_some() {
+            break;
+        }
     }
-    None
+    candidates
+}
+
+/// Hold the combination of the caller rows in one coordinate `j` for [`verified_contradiction`].
+struct CombinedColumn {
+    /// Pairs of a row multiplier and the coefficient of that row in coordinate `j`.
+    pairs: Vec<(f64, f64)>,
+    /// Combined coefficient `g[j]`, a compensated sum of the pair products.
+    coefficient: f64,
+    /// Term size `sum(abs(multiplier * coefficient))` of `g[j]`.
+    size: f64,
 }
 
 /// Prove a contradiction from multipliers with the caller coefficients and right-hand sides.
 ///
 /// Inputs are the nonnegative caller-row multipliers, the equality multipliers, and the program.
-/// Output is the positive contradiction `min(g' x) - R`, or `None` when the proof is uncertain.
-/// The combination of the rows gives `g' x <= R` for every feasible `x`. Thus `min(g' x) > R` over the box is a contradiction.
+/// Output is `(contradiction, stationarity_residual)`. `contradiction` is the positive `min(g' x) - R`, or `None` when
+/// the proof is uncertain. The combination of the rows gives `g' x <= R` for every feasible `x`. Thus `min(g' x) > R`
+/// over the box is a contradiction.
 /// Compensated sums evaluate `g` and `R`, because their terms cancel by design.
 /// The bounds enter only through this minimum. Adding the bound row `x[j] <= u[j]` with a multiplier `v >= 0` subtracts `v * (u[j] - x[j]) >= 0`
 /// from the contradiction at each box point, so bound multipliers cannot strengthen the proof.
@@ -2554,11 +2785,18 @@ fn separating_certificate(
 /// The contradiction must exceed these errors and the same relative bound on `R` and on the minimum terms.
 /// An unsafe product in any sum rejects the proof ([`product_is_unsafe`]). The rows `2^-1000*x = 2^-500`, `x = 2^500` are feasible,
 /// but the multiplier `-2^-75` has a coefficient that underflows to zero and leaves only `R = -2^-575`.
+///
+/// `stationarity_residual` is a diagnostic that does not change the verdict. It is the largest `abs(g[j]) / size[j]`,
+/// with `size[j] = sum_i abs(A[i, j]) * abs(y[i])`, over the coordinates without a finite bound in the descending
+/// direction of the rounded `g[j]`: `g[j] > 0` with no lower bound, or `g[j] < 0` with no upper bound. Such a
+/// coordinate must cancel exactly for a proof. It is zero when no such coordinate exists. It is computed after the
+/// right-hand-side products passed the safety test, when `R`, every `g[j]`, and every `size[j]` are finite, and before
+/// the exact-sign loop; otherwise it is `None`.
 fn verified_contradiction(
     caller: &Array1<f64>,
     equality: &Array1<f64>,
     program: &LinearProgram,
-) -> Option<f64> {
+) -> (Option<f64>, Option<f64>) {
     let (bounds, constraints) = (&program.bounds, &program.constraints);
     let term_size =
         |pairs: &[(f64, f64)]| -> f64 { pairs.iter().map(|&(a, b)| (a * b).abs()).sum() };
@@ -2576,42 +2814,73 @@ fn verified_contradiction(
         )
         .collect();
     if rhs_pairs.iter().any(|&(a, b)| product_is_unsafe(a, b)) {
-        return None;
+        return (None, None);
     }
     let combined = compensated_dot(rhs_pairs.iter().copied());
+    let columns: Vec<CombinedColumn> = (0..bounds.lower.len())
+        .map(|j| {
+            let pairs: Vec<(f64, f64)> = caller
+                .iter()
+                .copied()
+                .zip(constraints.inequality_matrix.column(j).iter().copied())
+                .chain(
+                    equality
+                        .iter()
+                        .copied()
+                        .zip(constraints.equality_matrix.column(j).iter().copied()),
+                )
+                .collect();
+            let coefficient = compensated_dot(pairs.iter().copied());
+            let size = term_size(&pairs);
+            CombinedColumn {
+                pairs,
+                coefficient,
+                size,
+            }
+        })
+        .collect();
+    let stationarity_residual = (combined.is_finite()
+        && columns
+            .iter()
+            .all(|column| column.coefficient.is_finite() && column.size.is_finite()))
+    .then(|| {
+        columns
+            .iter()
+            .enumerate()
+            .filter(|(j, column)| {
+                (column.coefficient > 0.0 && !bounds.lower[*j].is_finite())
+                    || (column.coefficient < 0.0 && !bounds.upper[*j].is_finite())
+            })
+            .map(|(_, column)| column.coefficient.abs() / column.size)
+            .fold(0.0_f64, f64::max)
+    });
     let mut size = term_size(&rhs_pairs);
     let mut minimum = 0.0_f64;
-    for j in 0..bounds.lower.len() {
-        let pairs: Vec<(f64, f64)> = caller
-            .iter()
-            .copied()
-            .zip(constraints.inequality_matrix.column(j).iter().copied())
-            .chain(
-                equality
-                    .iter()
-                    .copied()
-                    .zip(constraints.equality_matrix.column(j).iter().copied()),
-            )
-            .collect();
-        let sign = exact_dot_sign(pairs.iter().copied())?;
+    for (j, column) in columns.iter().enumerate() {
+        let Some(sign) = exact_dot_sign(column.pairs.iter().copied()) else {
+            return (None, stationarity_residual);
+        };
         let endpoint = match sign {
             Ordering::Equal => continue,
             Ordering::Greater => bounds.lower[j],
             Ordering::Less => bounds.upper[j],
         };
         if !endpoint.is_finite() {
-            return None;
+            return (None, stationarity_residual);
         }
-        let term = compensated_dot(pairs.iter().copied()) * endpoint;
-        minimum += term - roundoff * term_size(&pairs) * endpoint.abs();
+        let term = column.coefficient * endpoint;
+        minimum += term - roundoff * column.size * endpoint.abs();
         size += term.abs();
     }
     let contradiction = minimum - combined;
     // A nonfinite value fails this comparison, so it cannot prove a contradiction.
-    (contradiction > roundoff * size).then_some(contradiction)
+    (
+        (contradiction > roundoff * size).then_some(contradiction),
+        stationarity_residual,
+    )
 }
 
-/// Verify a proposed simplex ray on the caller model: a feasible origin and an improving recession direction.
+// Verify a proposed simplex ray on the caller model: a feasible origin and an improving recession direction.
 ///
 /// Inputs are the origin and the direction in caller coordinates, and the program. Output is true only when every check passes.
 /// The origin must meet each row and bound within rounding. The direction must have `A d <= 0`, `E d = 0`, `d[j] >= 0` on a finite lower bound,
@@ -2733,6 +3002,7 @@ fn empty_result(n: usize, constraints: &LinearConstraints) -> ProgramResult {
         },
         unbounded_ray: None,
         infeasibility_certificate: None,
+        infeasibility_candidates: Vec::new(),
         minimum_scaled_eigenvalue: None,
         elapsed_seconds: 0.0,
         history: Vec::new(),
@@ -3948,6 +4218,7 @@ fn retain_program_iteration(
             active_inequalities: active.to_vec(),
             basis: basis.to_vec(),
             step_size,
+            tableau: None,
         });
     }
 }

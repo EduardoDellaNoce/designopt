@@ -344,29 +344,33 @@ pub(super) fn with_callbacks<T>(
             Err(error) => callback_failure(errors, error),
         }
     };
-    let mut convergence_rule =
-        |old: f64, new: f64, residuals: &ConstraintResiduals, iteration: usize, tolerance: f64| {
-            let result = convergence
-                .as_ref()
-                .expect("convergence supplied")
-                .call1((
-                    old,
-                    new,
-                    PyConstraintResiduals {
-                        inner: residuals.clone(),
-                    },
-                    iteration,
-                    tolerance,
-                ))
-                .and_then(|value| super::scalars::checked_extract::<bool>(&value));
-            match result {
-                Ok(value) => value,
-                Err(error) => {
-                    let _: Result<()> = callback_failure(errors, error);
-                    true
-                }
+    // The host callback keeps its arguments `(previous, next, residuals, iteration, tolerance)` until the binding
+    // exposes the state. Constrained methods always pass the endpoint residuals.
+    let mut convergence_rule = |state: &ConvergenceState<'_>| {
+        let result = convergence
+            .as_ref()
+            .expect("convergence supplied")
+            .call1((
+                state.starting_objective_value,
+                state.objective_value,
+                PyConstraintResiduals {
+                    inner: state
+                        .constraints
+                        .expect("constrained methods pass endpoint residuals")
+                        .clone(),
+                },
+                state.iteration,
+                state.tolerance,
+            ))
+            .and_then(|value| super::scalars::checked_extract::<bool>(&value));
+        match result {
+            Ok(value) => value,
+            Err(error) => {
+                let _: Result<()> = callback_failure(errors, error);
+                true
             }
-        };
+        }
+    };
     let mut inner_optimizer = |objective: &mut dyn Objective,
                                point: ArrayView1<'_, f64>,
                                domain: &PointBounds,
@@ -791,6 +795,8 @@ fn program_iteration_from_python(value: &Bound<'_, PyAny>) -> PyResult<ProgramIt
         )?)?,
         basis: super::scalars::checked_extract(&required(dictionary, "basis")?)?,
         step_size: super::scalars::checked_extract(&required(dictionary, "step_size")?)?,
+        // A host record carries no native tableau.
+        tableau: None,
     })
 }
 
@@ -865,6 +871,8 @@ fn program_result_from_python(value: &Bound<'_, PyAny>) -> PyResult<ProgramResul
             &required(dictionary, "infeasibility_certificate")?,
             infeasibility_certificate_from_python,
         )?,
+        // A host result carries no native Phase-I candidates.
+        infeasibility_candidates: Vec::new(),
         minimum_scaled_eigenvalue: super::scalars::checked_extract(&required(
             dictionary,
             "minimum_scaled_eigenvalue",

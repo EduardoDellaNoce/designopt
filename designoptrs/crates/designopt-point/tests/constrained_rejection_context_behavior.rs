@@ -182,7 +182,7 @@ fn hessian_context_uses_updated_nonzero_physical_multipliers() -> Result<()> {
             }
             Ok(array![[2.0]])
         });
-    let mut keep_going = |_old: f64, _new: f64, _r: &ConstraintResiduals, _i: usize, _t: f64| false;
+    let mut keep_going = |_state: &designopt_point::ConvergenceState<'_>| false;
     let options = SequentialOptions {
         common: ConstrainedOptions {
             max_iterations: 2,

@@ -55,7 +55,11 @@ so under a binding budget its row counts can differ from the row-by-row path.
 The denial still ends the outer solve at the same accepted design, so the outer status and design stay the same.
 The nested solver counts merit rows in its own diagnostics, without charging another physical row.
 Its own merit limit stays separate from the shared physical row limit.
-The convergence callback's final tolerance argument defaults to `common.objective_tolerance`.
+The custom convergence callback (`ConstrainedCallbacks::convergence`) has the type `ConvergenceCallback` of the
+gradient methods. It receives one `ConvergenceState` after each completed outer iteration: the designs
+`starting_point` and `point`, their original objectives, the endpoint residuals in `constraints`, the iteration,
+and `tolerance`, which is `convergence_tolerance` or else `common.objective_tolerance`.
+For the augmented Lagrangian and penalty methods, `starting_point` is the accepted design where the inner solve started.
 Final stationarity controls remain in `common.stationarity`.
 
 A true custom convergence decision has these method-specific effects:
@@ -88,6 +92,28 @@ Unavailable feasibility is `None`, not false.
 Final infeasibility replaces both converged status fields with `Infeasible`, as in the Python target.
 `budget_exhausted` reports a denied required physical operation.
 The iteration count describes completed outer records, including records omitted by retention controls.
+
+Retention controls of `ConstrainedOptions` decide which evidence the outer records keep. None of them changes the
+iterates, the counts, the statuses, the messages, or a stop decision, and a progress callback still observes every
+completed record, built with the switches applied.
+
+| Control | Default | Methods | Effect |
+| --- | --- | --- | --- |
+| `retain_history` | `true` | all | `false` keeps no outer record. |
+| `history_stride` | `1` | all | Positive record spacing; the first and latest records are also kept. |
+| `history_limit` | `None` | all | `Some(k)` keeps the newest `k` selected records; `Some(0)` keeps none, as `retain_history: false` does. |
+| `retain_derivatives` | `true` | SLP, SQP, MMA | `false` sets `linearization`, `SqpDiagnostics::curvature_matrix`, and the MMA coefficients to `None`, and the native SLP elastic LPs keep no tableau. |
+| `retain_inner_results` | `true` | penalty, barrier, augmented Lagrangian | `false` sets `inner_result` to `None`. |
+
+`ConstrainedIteration::linearization` holds the objective gradient and both residual Jacobians of the iteration's
+linearization, taken at the design before the iteration (`linearization.point`), as a `ConstraintLinearization`.
+A record keeps about `n + n * (m + p)` derivative numbers, and SQP keeps `n * n` more for its curvature matrix.
+Record-only copies are built only for a kept record or a progress callback, so a run without history and without a
+progress callback copies no derivative.
+DesignOptPy has the same switches on its SLP, SQP, MMA, augmented-Lagrangian, and penalty options, and also
+`retain_evaluations`, which keeps the objective evaluation record of each design. DesignOptRs has no such switch:
+the native `Objective` returns one scalar, which `objective_value` already holds, so no objective decomposition exists
+to retain.
 
 Feasible-start recovery uses residual-only callback rows and a required final residual observation.
 Its `feasible` value is `Some(bool)` after that observation and `None` when admission is denied.
@@ -152,8 +178,49 @@ A run that ends after an accepted step sweeps fresh derivatives at its new desig
 An LP that ends without an optimum cannot certify stationarity.
 Failed verification changes a convergence claim to `Stalled`.
 A denied probe changes it to `MaxEvaluations`.
-An all-fixed feasible design needs no derivative or verification LP.
+An all-fixed feasible design needs no derivative or verification LP. Its evidence reports the threshold `tolerance`,
+because the projected start gradient of a fixed design is zero, so the scale is exactly one.
 These checks establish tolerance-limited first-order evidence. They do not prove a minimum.
+
+`ConstrainedOptimizationResult::stationarity_evidence` keeps the `StationarityEvidence` of the final check:
+the verdict `stationary`, the descent rate `measure` (`None` when the LP value is not finite), the `threshold`,
+the LP `direction` and `directional_derivative`, the `linearization` (design, objective gradient, and both Jacobians),
+the masks `active_inequalities`, `active_lower_bounds`, and `active_upper_bounds`, the `linear_program` result,
+and the counts `gradient_evaluations` and `jacobian_evaluations`.
+A count is one when the check computed that derivative, analytically or numerically, and zero when every coordinate
+is fixed, when SLP or SQP reused the derivatives of its last sweep, or (for the Jacobians) without residual rows.
+A blocked direction set that is not all fixed computes the derivatives and the masks, solves no LP, and is stationary.
+The evidence is `None` when the check did not run (no convergence claim, an infeasible design, or `verify: false`),
+when it did not complete, and for the augmented Lagrangian, which uses its own KKT checks.
+`stationarity` and `stationarity_threshold` of these results are `measure` and `threshold` of the evidence.
+The default `StationarityOptions::simplex_options` keeps no pivot record, so the evidence holds the LP result
+without pivot history. A caller's `retain_history`, `retain_tableau`, and `history_limit` apply to that LP and
+never change its verdict.
+
+`verify_constrained_stationarity` runs the same check at one caller design, outside a solver.
+`verify_constrained_stationarity_with` adds analytic `gradient` and `jacobian` providers from `ConstrainedCallbacks`;
+it uses no other field.
+`StationarityCheck` supplies the inputs that do not come from the callbacks:
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `scale` | `1` | Positive finite scale of the threshold `tolerance * scale`. The solvers use `max(1, ||pg_0||_inf)`. |
+| `objective_value` | `None` | Known objective at the design, the stencil base value. `None` evaluates it once, unless every coordinate is fixed. |
+| `constraint_values` | `None` | Known residuals at the design. `None` evaluates them once, also when every coordinate is fixed. |
+| `inequality_multipliers` | `None` | Nonnegative estimates, one per inequality residual, for the barrier activity rule. |
+| `gradient_step` | `DEFAULT_GRADIENT_STEP` | Relative step of the numerical objective gradient, `h = step * max(|x_i|, 1)`. |
+| `jacobian_step` | `DEFAULT_GRADIENT_STEP` | Relative step of the numerical residual Jacobians. |
+
+The numerical derivatives always use central differences, whatever the difference scheme of a solver.
+A problem without residual rows uses `NonlinearConstraints::bound_only`, and the check is the projected-gradient test.
+Its Jacobians are empty, so the check does not call a `jacobian` provider, in the solvers and in the public function.
+`options.verify` is ignored, and no evaluation budget applies. Invalid inputs return `InvalidInput` before any
+callback. An unavailable derivative returns `Numerical`: a rejected design, a nonfinite probe value that the
+`nonfinite_policy` of the constraints refuses, or probes without a finite difference quotient.
+A callback error, a derivative of the wrong form, and a refused nonfinite value at the design itself return `Evaluation`.
+The refusal of a probe is itself the `Numerical` error, also inside a derivative provider that probes the model.
+When a provider recovers from it, a later callback error keeps its `Evaluation` kind.
+DesignOptPy `verify_constrained_stationarity` implements the same check; its `derivative_policy` holds the steps.
 
 ## Penalty and barrier continuation
 
@@ -198,7 +265,8 @@ The default factor update halves the factor.
 It runs only when another subproblem will run.
 No minimum-factor floor replaces the continuation criterion.
 An outer stop request takes priority over an inner numerical failure.
-History retains the actual factor and optional duality gap.
+History retains the actual factor, optional duality gap, and the inner result.
+`retain_inner_results: false` sets `inner_result` of each record to `None`; the outer decisions stay.
 
 ## Augmented Lagrangian
 
@@ -237,6 +305,8 @@ Each augmented-Lagrangian record holds `ConstrainedIteration::augmented_lagrangi
 
 With the record's endpoint, updated multipliers, and `penalty_parameter`, these fields explain each penalty decision.
 Other methods leave the field `None`. Progress callbacks see the field also when history is off.
+`retain_inner_results: false` sets `inner_result` of each record to `None`; the outer endpoints, multipliers, and
+penalty decisions stay.
 DesignOptPy stores the same four values in `AugmentedLagrangianIteration`.
 
 Stationarity uses the Lagrangian gradient with only bound-blocked components set to zero.
@@ -260,6 +330,17 @@ subject to  c + J_c d - t <= 0
 ```
 
 This elastic LP remains feasible when no physical feasible step exists inside the move box.
+Each elastic variable of the linearized row `r(d)` has the upper bound `2 * (|r(0)| + sum_j |J_ij| * max(|move_lower_j|, |move_upper_j|))`.
+The sum bounds `|r(d)|` over the move box, and the factor two leaves room for its rounding.
+The elastic costs are positive, so every optimum sets `t = max(0, r(d))`, `u = max(0, r(d))`, and `v = max(0, -r(d))`, inside these bounds.
+The bounds therefore keep every optimum. They give each elastic column a finite movement limit, so the simplex weak-duality bound can charge a
+rounding-level negative reduced cost on such a column instead of rejecting the optimal tableau. Without the limit, an objective slope just above the
+penalty weight left no verified dual bound, and SLP stopped with `NumericalError`.
+A variable stays unbounded above when its bound, or its bound times its cost (the weight, or one for the violation-only LP), is not finite,
+because the simplex scales a bounded column by its bound and an overflowing scaled cost would stop the solve with an error.
+A supplied `linear_solver` receives this bounded program, as in DesignOptPy.
+Tradeoff: each finite bound adds up to one tableau row per elastic variable (the guarded tableau omits a bound row that a caller row implies),
+so the pivot path, and on an elastic LP with several optimal steps the returned step, can change.
 At an infeasible design, SLP also solves a violation-only LP.
 It raises the weight by ten, at most ten times, until restoration and merit decrease are sufficient.
 This feasibility steering permits progress through infeasible physical endpoints.
@@ -289,6 +370,10 @@ The resulting move box must be finite and inside the physical bounds.
 A supplied move callback overrides both selections.
 SLP has no line-search callback in this interface.
 History retains move allowance, weight, actual/predicted reductions, rejected trials, and the elastic LP result.
+With `retain_derivatives` (default `true`), each record also keeps `linearization`, the gradient and Jacobians of its
+elastic LP, and the elastic LP keeps its pivot records with tableaus (`SequentialOptions::simplex_options`).
+`retain_derivatives: false` drops the linearization and solves the native elastic LPs with `retain_tableau: false`;
+a supplied `linear_solver` still receives `simplex_options` unchanged.
 
 ## Sequential quadratic programming
 
@@ -309,6 +394,10 @@ This also handles zero and weak positive curvature.
 `Strict` passes the assembled matrix unchanged to the convex QP validator.
 The shift changes only the current step model, not the stored BFGS approximation.
 History and the final result report shifts.
+With `retain_derivatives` (default `true`), each record keeps `linearization` and `SqpDiagnostics::curvature_matrix`,
+the matrix of the step model before the shift: the numerical or supplied Hessian, or the damped BFGS matrix.
+The step model used this matrix plus `curvature_shift` on its diagonal. DesignOptPy and DesignOptRs differentiate the
+Lagrangian directly when the multipliers are nonzero, so no separate objective Hessian is kept.
 
 The merit line search fits no parabola through a rejected or clipped sample, because a placeholder has no curvature.
 It then takes the best sample of its final bracket.
@@ -351,6 +440,10 @@ r = f-sum(p/(U-x)+q/(x-L))
 ```
 
 The common addition cancels in the first derivative and adds curvature to both reciprocal sides.
+Each record keeps `MovingAsymptotesDiagnostics` with `p` in `positive_coefficients`, `q` in `negative_coefficients`,
+and `r` in `constant`, objective row first, and the iteration's `linearization`. With `retain_derivatives: false`,
+the two coefficient matrices and the linearization are `None`; `constant` stays. A record with every coordinate fixed
+has no reciprocal model: both coefficient fields and the linearization are `None`, and `constant` is empty.
 The default `raa0=1e-2` gives conservative near-stationary steps on normally scaled problems.
 It supports interior optima that the earlier nearly monotone approximation could miss.
 Larger regularization changes step quality and speed. It is an exposed mathematical choice.

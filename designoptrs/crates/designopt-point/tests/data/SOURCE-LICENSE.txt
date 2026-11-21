@@ -3,6 +3,9 @@ deterministic inputs and the expected outputs of one behavior, with a short
 description and the comparison tolerances. A script wrote each file from the
 DesignOptPy implementation of the same behavior (package designoptpy-point):
 
+- G073-stationarity-evidence.json: the verdict and the evidence of the public
+  constrained first-order stationarity check. The tests in
+  constrained_stationarity_evidence.rs read it.
 - G075-absolute-step-gradient-record.json: the gradient record of one
   steepest-descent iteration with the nominal stencil and an absolute step.
   The tests in solver_derivative_controls.rs read it.
@@ -15,6 +18,10 @@ DesignOptPy implementation of the same behavior (package designoptpy-point):
 - G081-default-gradient-record.json: the gradient record of one
   steepest-descent iteration with the default derivative options. The tests in
   solver_derivative_controls.rs read it.
+- G087-simplex-certificates.json: the status, the multipliers, the dual bound,
+  the infeasibility certificate, the Phase I candidates, and the recession ray
+  of the dense two-phase simplex. The tests in
+  simplex_infeasibility_candidates.rs read it.
 - G115-objective-merit.json: the merit, the scalarized objective, and the
   penalty and barrier totals of the objective evaluator (ObjectiveEvaluator in
   evaluation.py) for four one-row cases. The tests in

@@ -1,0 +1,383 @@
+{
+  "description": "Public constrained first-order stationarity check: verdict, descent rate, threshold, LP direction, activity masks, derivative counts, and LP status for small analytic cases. Objective forms: linear f = g @ x with gradient g; shifted-square f = a * sum((x - z)^2) with gradient 2 a (x - z). Inequality forms (one residual): constant c = v with Jacobian row 0; linear c = q @ x - b with Jacobian q; sphere c = sum(x^2) - r^2 with Jacobian 2 x. Exact gradient and Jacobian callbacks, constraint tolerance 1e-6, radius 1, default active-set tolerance, scale 1. tolerance unavailable means the default max(sqrt(1e-6), 1e-6) = 1e-3. A direction marked unavailable is not unique and is not compared. Tolerances: measure rel 1e-10 abs 1e-12; threshold rel 1e-15; direction abs 1e-12; Booleans, counts, and LP status exact.",
+  "source": "designoptpy.point.verify_constrained_stationarity",
+  "cases": [
+    {
+      "name": "narrow-box-at-lower",
+      "objective": {
+        "kind": "linear",
+        "coefficients": [
+          -1.0
+        ]
+      },
+      "inequality": {
+        "kind": "constant",
+        "value": -1.0
+      },
+      "constraint_tolerance": 1e-06,
+      "lower": [
+        0.0
+      ],
+      "upper": [
+        1e-08
+      ],
+      "point": [
+        0.0
+      ],
+      "tolerance": {
+        "state": "unavailable"
+      },
+      "scale": 1.0,
+      "inequality_multipliers": {
+        "state": "unavailable"
+      },
+      "expected": {
+        "stationary": false,
+        "measure": 1.0,
+        "threshold": 0.001,
+        "direction": [
+          1.0
+        ],
+        "active_inequalities": [
+          false
+        ],
+        "active_lower_bounds": [
+          true
+        ],
+        "active_upper_bounds": [
+          false
+        ],
+        "gradient_evaluations": 1,
+        "jacobian_evaluations": 1,
+        "linear_program_status": "optimal"
+      }
+    },
+    {
+      "name": "narrow-box-inside",
+      "objective": {
+        "kind": "linear",
+        "coefficients": [
+          -1.0
+        ]
+      },
+      "inequality": {
+        "kind": "constant",
+        "value": -1.0
+      },
+      "constraint_tolerance": 1e-06,
+      "lower": [
+        0.0
+      ],
+      "upper": [
+        1e-08
+      ],
+      "point": [
+        2.5e-09
+      ],
+      "tolerance": {
+        "state": "unavailable"
+      },
+      "scale": 1.0,
+      "inequality_multipliers": {
+        "state": "unavailable"
+      },
+      "expected": {
+        "stationary": false,
+        "measure": 1.0,
+        "threshold": 0.001,
+        "direction": [
+          1.0
+        ],
+        "active_inequalities": [
+          false
+        ],
+        "active_lower_bounds": [
+          false
+        ],
+        "active_upper_bounds": [
+          false
+        ],
+        "gradient_evaluations": 1,
+        "jacobian_evaluations": 1,
+        "linear_program_status": "optimal"
+      }
+    },
+    {
+      "name": "small-interior-gradient",
+      "objective": {
+        "kind": "linear",
+        "coefficients": [
+          6e-07,
+          6e-07
+        ]
+      },
+      "inequality": {
+        "kind": "constant",
+        "value": -1.0
+      },
+      "constraint_tolerance": 1e-06,
+      "lower": [
+        0.0,
+        0.0
+      ],
+      "upper": [
+        1.0,
+        1.0
+      ],
+      "point": [
+        0.5,
+        0.5
+      ],
+      "tolerance": 1e-06,
+      "scale": 1.0,
+      "inequality_multipliers": {
+        "state": "unavailable"
+      },
+      "expected": {
+        "stationary": true,
+        "measure": 6e-07,
+        "threshold": 1e-06,
+        "direction": {
+          "state": "unavailable"
+        },
+        "active_inequalities": [
+          false
+        ],
+        "active_lower_bounds": [
+          false,
+          false
+        ],
+        "active_upper_bounds": [
+          false,
+          false
+        ],
+        "gradient_evaluations": 1,
+        "jacobian_evaluations": 1,
+        "linear_program_status": "optimal"
+      }
+    },
+    {
+      "name": "active-sphere",
+      "objective": {
+        "kind": "linear",
+        "coefficients": [
+          -1.0,
+          -1.0
+        ]
+      },
+      "inequality": {
+        "kind": "sphere",
+        "radius": 1.0
+      },
+      "constraint_tolerance": 1e-06,
+      "lower": [
+        -2.0,
+        -2.0
+      ],
+      "upper": [
+        2.0,
+        2.0
+      ],
+      "point": [
+        0.7071067811865476,
+        0.7071067811865476
+      ],
+      "tolerance": {
+        "state": "unavailable"
+      },
+      "scale": 1.0,
+      "inequality_multipliers": {
+        "state": "unavailable"
+      },
+      "expected": {
+        "stationary": true,
+        "measure": 0.0,
+        "threshold": 0.001,
+        "direction": {
+          "state": "unavailable"
+        },
+        "active_inequalities": [
+          true
+        ],
+        "active_lower_bounds": [
+          false,
+          false
+        ],
+        "active_upper_bounds": [
+          false,
+          false
+        ],
+        "gradient_evaluations": 1,
+        "jacobian_evaluations": 1,
+        "linear_program_status": "optimal"
+      }
+    },
+    {
+      "name": "barrier-without-multiplier",
+      "objective": {
+        "kind": "shifted-square",
+        "weight": 0.1,
+        "center": [
+          2.0
+        ]
+      },
+      "inequality": {
+        "kind": "linear",
+        "coefficients": [
+          1.0
+        ],
+        "offset": 1.0
+      },
+      "constraint_tolerance": 1e-06,
+      "lower": [
+        0.0
+      ],
+      "upper": [
+        3.0
+      ],
+      "point": [
+        0.999995
+      ],
+      "tolerance": {
+        "state": "unavailable"
+      },
+      "scale": 1.0,
+      "inequality_multipliers": {
+        "state": "unavailable"
+      },
+      "expected": {
+        "stationary": false,
+        "measure": 0.200001,
+        "threshold": 0.001,
+        "direction": [
+          1.0
+        ],
+        "active_inequalities": [
+          false
+        ],
+        "active_lower_bounds": [
+          false
+        ],
+        "active_upper_bounds": [
+          false
+        ],
+        "gradient_evaluations": 1,
+        "jacobian_evaluations": 1,
+        "linear_program_status": "optimal"
+      }
+    },
+    {
+      "name": "barrier-with-multiplier",
+      "objective": {
+        "kind": "shifted-square",
+        "weight": 0.1,
+        "center": [
+          2.0
+        ]
+      },
+      "inequality": {
+        "kind": "linear",
+        "coefficients": [
+          1.0
+        ],
+        "offset": 1.0
+      },
+      "constraint_tolerance": 1e-06,
+      "lower": [
+        0.0
+      ],
+      "upper": [
+        3.0
+      ],
+      "point": [
+        0.999995
+      ],
+      "tolerance": {
+        "state": "unavailable"
+      },
+      "scale": 1.0,
+      "inequality_multipliers": [
+        0.2
+      ],
+      "expected": {
+        "stationary": true,
+        "measure": 0.0,
+        "threshold": 0.001,
+        "direction": {
+          "state": "unavailable"
+        },
+        "active_inequalities": [
+          true
+        ],
+        "active_lower_bounds": [
+          false
+        ],
+        "active_upper_bounds": [
+          false
+        ],
+        "gradient_evaluations": 1,
+        "jacobian_evaluations": 1,
+        "linear_program_status": "optimal"
+      }
+    },
+    {
+      "name": "all-fixed",
+      "objective": {
+        "kind": "linear",
+        "coefficients": [
+          1.0,
+          1.0
+        ]
+      },
+      "inequality": {
+        "kind": "constant",
+        "value": -1.0
+      },
+      "constraint_tolerance": 1e-06,
+      "lower": [
+        1.0,
+        1.0
+      ],
+      "upper": [
+        1.0,
+        1.0
+      ],
+      "point": [
+        1.0,
+        1.0
+      ],
+      "tolerance": {
+        "state": "unavailable"
+      },
+      "scale": 1.0,
+      "inequality_multipliers": {
+        "state": "unavailable"
+      },
+      "expected": {
+        "stationary": true,
+        "measure": 0.0,
+        "threshold": 0.001,
+        "direction": [
+          0.0,
+          0.0
+        ],
+        "active_inequalities": [
+          false
+        ],
+        "active_lower_bounds": [
+          true,
+          true
+        ],
+        "active_upper_bounds": [
+          true,
+          true
+        ],
+        "gradient_evaluations": 0,
+        "jacobian_evaluations": 0,
+        "linear_program_status": {
+          "state": "unavailable"
+        }
+      }
+    }
+  ]
+}

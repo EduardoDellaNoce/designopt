@@ -41,6 +41,12 @@
 
 ## Unreleased
 
+### Constrained solver evidence and retention
+
+- `contracts.py` types `MovingAsymptotesDiagnostics` `positive_coefficients` and `negative_coefficients` as
+  `FloatArray | None`. A method-of-moving-asymptotes record with every coordinate fixed now holds None there, as the
+  native record does, instead of empty arrays with zero rows. `constant` stays an array, empty in that record.
+
 ### Performance work from the audit of 2026-11-11
 
 These changes implement findings of the read-only performance audit of DesignOptRs. Entries marked "result signal" change a counter, a record, a status, or a seeded result; all other entries keep every output bit-identical.

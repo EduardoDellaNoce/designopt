@@ -395,6 +395,40 @@ pub struct LimitedMemoryBfgsIteration {
 /// No `Send` or `Sync` bound is required, so callbacks can hold local mutable state.
 pub type ProgressCallback<'a> = dyn FnMut(&LimitedMemoryBfgsIteration) -> bool + 'a;
 
+/// Read-only state of one completed iteration that a custom stop rule receives.
+///
+/// Behavior: a gradient method or a constrained method builds this state after each completed iteration and passes it
+/// to its custom convergence callback, which returns true to request a stop. The state holds both designs and both
+/// objectives of the iteration, so a rule can test the displacement, a coordinate, or the objective change.
+/// Gradient methods call the rule only after a changed endpoint. A constrained method then still requires its own
+/// gates (for example feasibility), and a feasible stop runs the final stationarity check.
+///
+/// Theory: a small objective change or a small displacement detects stagnation. Neither proves stationarity, so the
+/// solvers verify a requested stop with independent first-order evidence.
+///
+/// For example, a displacement rule is
+/// `|state: &ConvergenceState<'_>| (&state.point - &state.starting_point).iter().all(|d| d.abs() <= 1e-6)`.
+/// DesignOptPy `ConvergenceState` has the same fields.
+#[derive(Clone, Copy, Debug)]
+pub struct ConvergenceState<'a> {
+    /// One-based completed iteration.
+    pub iteration: usize,
+    /// Accepted design after the iteration.
+    pub point: ArrayView1<'a, f64>,
+    /// Accepted design before the iteration; equal to `point` after a zero step. For the augmented Lagrangian and
+    /// penalty methods, the design before the inner solve.
+    pub starting_point: ArrayView1<'a, f64>,
+    /// Original objective at `point`.
+    pub objective_value: f64,
+    /// Original objective at `starting_point`, the known value of the accepted design before the iteration.
+    pub starting_objective_value: f64,
+    /// Absolute objective-change tolerance of the method: `objective_tolerance`, or for a constrained method
+    /// `ConstrainedCallbacks::convergence_tolerance` when it is supplied.
+    pub tolerance: f64,
+    /// Physical residuals at `point`; `None` for unconstrained gradient methods.
+    pub constraints: Option<&'a crate::constrained::ConstraintResiduals>,
+}
+
 /// Return the retained design, numerical evidence, and optional diagnostic records.
 ///
 /// `feasible` certifies only the supplied box. This solver has no general constraints.

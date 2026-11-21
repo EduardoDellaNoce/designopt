@@ -222,6 +222,7 @@ fn directed_vertex_distance(
         feasibility_tolerance: policy.linear_program_tolerance,
         optimality_tolerance: policy.linear_program_tolerance,
         retain_history: false,
+        ..SimplexOptions::default()
     };
     let mut largest = 0.0_f64;
     for (index, point) in source.points.rows().into_iter().enumerate() {

@@ -25,7 +25,7 @@ use crate::line_search::{
     LineDomain, LineSearch, LineSearchOptions, ScalarLineSearchResult, custom_search_counted,
     search_counted,
 };
-use crate::{EvaluationCounts, Gradient, Objective, OptimizationStatus};
+use crate::{ConvergenceState, EvaluationCounts, Gradient, Objective, OptimizationStatus};
 
 /// Configure interval-bounded gradient methods and their progress and stationarity checks.
 #[derive(Clone, Debug)]
@@ -190,10 +190,12 @@ impl LocalOptions {
     }
 }
 
-/// Request a progress stop from consecutive scalar values and the one-based attempted step.
+/// Request a stop from the state of one completed iteration: both designs, both objectives, and the tolerance.
 ///
 /// Returning true requests stationarity verification. It does not itself certify convergence.
-pub type ConvergenceCallback<'a> = dyn FnMut(f64, f64, usize) -> bool + 'a;
+/// Gradient methods call it only after a changed endpoint, with `constraints: None` and the tolerance
+/// `objective_tolerance`. Constrained methods use the same type through `ConstrainedCallbacks::convergence`.
+pub type ConvergenceCallback<'a> = dyn FnMut(&ConvergenceState<'_>) -> bool + 'a;
 
 /// Compute a finite custom conjugacy coefficient from current and previous projected gradients.
 pub type ConjugacyCoefficientCallback<'a> =
@@ -210,6 +212,7 @@ pub struct GradientCallbacks<'a> {
     /// Analytic derivative of the complete scalar. None uses bounded numerical differences.
     pub gradient: Option<&'a mut dyn Gradient>,
     /// Replace the absolute objective-change stop rule, followed by stationarity verification.
+    /// The rule receives the `ConvergenceState` of each iteration with a changed endpoint.
     pub convergence: Option<&'a mut ConvergenceCallback<'a>>,
     /// Observe attempted steps independently of retained history.
     pub progress: Option<&'a mut GradientProgressCallback<'a>>,
@@ -1027,7 +1030,17 @@ fn local_solve_counted(
         if !unchanged {
             stagnant = callbacks.convergence.as_mut().map_or_else(
                 || (next_value - current_value).abs() <= options.objective_tolerance,
-                |callback| callback(current_value, next_value, iteration),
+                |callback| {
+                    callback(&ConvergenceState {
+                        iteration,
+                        point: endpoint.view(),
+                        starting_point: current.view(),
+                        objective_value: next_value,
+                        starting_objective_value: current_value,
+                        tolerance: options.objective_tolerance,
+                        constraints: None,
+                    })
+                },
             );
             norm = None;
         }

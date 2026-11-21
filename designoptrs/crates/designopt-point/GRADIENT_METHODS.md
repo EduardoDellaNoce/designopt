@@ -24,8 +24,12 @@ Analytic gradients describe the complete objective scalar. `ObjectiveGradient` c
 `Hessian` returns a finite symmetric matrix. `ObjectiveHessian` permits counted scalar probes.
 Omitted derivatives use the bounded numerical formulas described below.
 
-The convergence callback receives consecutive scalar values and the completed step number.
+The convergence callback receives one `ConvergenceState` after each completed step with a changed endpoint:
+the one-based `iteration`, the designs `starting_point` and `point`, their objectives `starting_objective_value`
+and `objective_value`, the `tolerance` (`objective_tolerance`), and `constraints: None`.
+A rule can therefore test the displacement or one coordinate, not only the objective change.
 A true return requests a final stationarity check. It does not certify convergence.
+DesignOptPy passes the same state to its `convergence_function`.
 The progress callback observes a completed search and can request `Stopped`.
 This callback runs before the next endpoint derivative check, independently of history retention.
 

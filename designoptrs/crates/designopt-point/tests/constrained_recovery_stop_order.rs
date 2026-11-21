@@ -76,7 +76,7 @@ fn infeasible_custom_stop_and_fresh_feasible_verdict_agree() -> Result<()> {
             equality: Array2::zeros((0, 1)),
         })
     };
-    let mut always = |_: f64, _: f64, _: &ConstraintResiduals, _: usize, _: f64| true;
+    let mut always = |_: &designopt_point::ConvergenceState<'_>| true;
     let result = method_of_moving_asymptotes_with_callbacks(
         &mut objective,
         array![0.5].view(),

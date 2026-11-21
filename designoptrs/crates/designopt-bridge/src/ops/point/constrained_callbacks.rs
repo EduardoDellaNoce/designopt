@@ -8,8 +8,9 @@ use crate::{
 };
 use designopt_point::constrained::*;
 use designopt_point::differentiation::{Hessian, ObjectiveHessian};
+use designopt_point::gradient_methods::ConvergenceCallback;
 use designopt_point::programming::*;
-use designopt_point::{Gradient, Objective, ObjectiveGradient, PointBounds};
+use designopt_point::{ConvergenceState, Gradient, Objective, ObjectiveGradient, PointBounds};
 use ndarray::{Array1, Array2, ArrayView1};
 
 option_record!(MmaSubproblemOptions, "MMA subproblem" { artificial_linear_cost,
@@ -268,22 +269,26 @@ pub(super) fn with_callbacks<T>(
             Err(error) => callbacks.fail(error),
         }
     };
-    let mut stop =
-        |old: f64, new: f64, residuals: &ConstraintResiduals, iteration: usize, tolerance: f64| {
-            callbacks
-                .call::<bool>(
-                    convergence.as_ref().expect("supplied convergence"),
-                    vec![
-                        old.value(),
-                        new.value(),
-                        residuals.value(),
-                        iteration.value(),
-                        tolerance.value(),
-                    ],
-                    None,
-                )
-                .unwrap_or(true)
-        };
+    // The host callback keeps its arguments `(previous, next, residuals, iteration, tolerance)` until the binding
+    // exposes the state. Constrained methods always pass the endpoint residuals.
+    let mut stop = |state: &ConvergenceState<'_>| {
+        callbacks
+            .call::<bool>(
+                convergence.as_ref().expect("supplied convergence"),
+                vec![
+                    state.starting_objective_value.value(),
+                    state.objective_value.value(),
+                    state
+                        .constraints
+                        .expect("constrained methods pass endpoint residuals")
+                        .value(),
+                    state.iteration.value(),
+                    state.tolerance.value(),
+                ],
+                None,
+            )
+            .unwrap_or(true)
+    };
     let mut inner_optimizer = |objective: &mut dyn Objective,
                                point: ArrayView1<'_, f64>,
                                bounds: &PointBounds,
@@ -344,7 +349,7 @@ pub(super) fn with_callbacks<T>(
             .map(|_| &mut move_limits as &mut MoveLimitCallback<'_>),
         convergence: convergence
             .as_ref()
-            .map(|_| &mut stop as &mut ConstraintConvergenceCallback<'_>),
+            .map(|_| &mut stop as &mut ConvergenceCallback<'_>),
         convergence_tolerance,
         inner_optimizer: inner
             .as_ref()

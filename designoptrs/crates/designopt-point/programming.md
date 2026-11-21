@@ -314,6 +314,25 @@ Otherwise, it returns `MaxIterations` when another pivot is required.
 `phase_one_iterations` includes artificial-basis cleanup.
 `phase_one_objective` stores the final artificial-variable sum when Phase I was required.
 
+Three independent controls decide which pivot records `history` keeps. None of them changes the pivots,
+`n_iterations`, the shared pivot budget, the phase results, or the result, because the records only read the tableau.
+
+| Control | Default | Effect |
+| --- | --- | --- |
+| `retain_history` | `true` | `false` keeps no pivot record. |
+| `retain_tableau` | `true` | `false` keeps each record with `tableau: None`. |
+| `history_limit` | `None` | `Some(k)` keeps only the newest `k` records with their absolute iteration numbers; `Some(0)` keeps none. |
+
+A record holds the absolute pivot count, the phase (cleanup pivots are phase 1), the candidate in caller coordinates,
+its caller objective, the basis, the ratio-test step, and the post-pivot tableau when `retain_tableau` keeps it.
+The tableau holds the remaining constraint rows and the reduced-cost row, with the right-hand side as the last column,
+so it has `basis.len() + 1` rows. Its layout is the native tableau of the run (scaled, shifted, and split coordinates,
+guarded or plain rules), so its values are comparable only within DesignOptRs.
+Memory: one tableau holds `(rows + 1) * (columns + 1)` numbers, so the default records grow with the model size.
+The cap applies while the solve runs, so the run never holds more than `history_limit` records, and `Some(0)` builds no snapshot.
+After the plain fallback, the history is the history of the plain run.
+DesignOptPy `SimplexOptions` has `retain_tableau` and `history_limit` with the same meanings; it spells "no record" as `history_limit=0`.
+
 Final finite-point feasibility includes a coordinate scale `s[j]` for each variable.
 Use the positive finite bound width. If finite endpoint subtraction overflows, use the maximum endpoint magnitude.
 Use one for fixed or unbounded coordinates.
@@ -371,6 +390,32 @@ Each minimum term has the coefficient-evaluation error `8 * (rows + 1) * eps * s
 The contradiction `min(g' x) - R` must exceed these errors and the same relative bound on `R`. An unsafe product rejects the proof. An uncertain certificate gives `NumericalError`, not `Infeasible`.
 Two multiplier candidates reach this check. Short multipliers cancel exactly when the true multipliers are small rational numbers. Multipliers with a small coefficient margin give a basic coordinate with only a lower bound a sign that points to that bound.
 Tradeoff: rounded multipliers of general real rows rarely cancel exactly on a free coordinate, so a truly infeasible problem with such rows and a free coordinate in the Phase-I basis can give `NumericalError`.
+
+`ProgramResult::infeasibility_candidates` lists the candidates that the solver built, in build order, as
+`InfeasibilityCandidate` records with `separation`, `inequality_multipliers`, `equality_multipliers`, `contradiction`,
+and `stationarity_residual`. The list has zero to two entries, and it is empty unless Phase I ended stationary with a
+positive artificial sum. Listing rule, as in DesignOptPy:
+
+- A candidate whose basis solve fails, or whose dual has a nonfinite weight, is not listed, and the loop stops.
+- A listed candidate holds the multipliers that the verifier tested: the short-grid form for the plain candidate,
+  the unrounded form for the margin candidate. So its verdict can be recomputed from the listed multipliers alone.
+  The short-grid form divides the unrounded multipliers by one positive scalar (the smallest significant magnitude),
+  rounds each ratio to a multiple of `2^-20`, and sets each entry of magnitude at most `2^-30` of the largest one to
+  zero. It is therefore close to a positive multiple of the unrounded multipliers, but in general not exactly one,
+  and its contradiction is in those rescaled units.
+- A listed candidate whose separation `rhs' y` is not above `optimality_tolerance` has no verdict
+  (`contradiction` and `stationarity_residual` are `None`), and the loop stops.
+- The loop stops after the first verified candidate. `infeasibility_certificate` then equals that last candidate.
+
+`separation` is in native tableau units. `stationarity_residual` is the largest `abs(g[j]) / sum_i(abs(A[i, j]) * abs(y[i]))`
+over the coordinates without a finite bound in the descending direction of the rounded combined coefficient `g[j]`.
+Such a coordinate must cancel exactly for a proof, so a positive value shows how far a failed candidate was from a proof.
+It is zero when no such coordinate exists, and `None` when the verifier stopped before it, for an unsafe right-hand-side
+product or a nonfinite combined value. A verified candidate has zero. The residual never changes a verdict.
+After the plain fallback, the candidates describe the plain run. Quadratic results keep an empty list.
+DesignOptPy `LinearProgrammingResult` also returns a `SimplexDualCertificate` in the internal units of its tableau.
+DesignOptRs has no such record: its native equivalents are `evidence.dual_lower_bound`, `evidence.duality_gap`, and the
+caller-unit multipliers, which the endpoint checks of every status already use.
 
 An unblocked descending variable defines a candidate recession direction.
 The solver checks both its origin and direction against original constraints and bounds before returning `Unbounded`.
@@ -547,6 +592,14 @@ gradient + Aᵀ inequality_multipliers + Eᵀ equality_multipliers
 
 Inequality and bound multipliers must be nonnegative.
 Equality multipliers have no sign restriction.
+Simplex converts each tableau row weight `w` to caller units with `-w * sign * objective_scale / row_scale`, and a bound
+multiplier also divides by the coordinate scale. These conversions multiply the binary mantissas and add the exponents,
+so a representable multiplier stays finite also when one intermediate product would leave the floating-point range:
+`2 * 1e308 / 1e308` gives `2`, not infinity. A multiplier beyond the floating-point range stays an infinity in these
+`Array1<f64>` fields. The KKT residuals of the result are then unavailable, so the status is `NumericalError`, not
+`Optimal`. DesignOptPy reports such a multiplier family as `None` instead.
+Limit: the KKT residuals multiply caller coefficients by multipliers, so coefficients near `1e308` with a multiplier
+above one can still overflow there and give `NumericalError` where DesignOptPy reports `optimal`.
 `active_inequalities` marks tight rows within the feasibility tolerance.
 Its layout is caller inequalities, all upper coordinates, then all lower coordinates.
 An infinite bound has a false entry. A tight row can have a zero multiplier.
@@ -573,7 +626,9 @@ An unavailable finite lower bound remains `None`; numerical KKT checks still app
 These floating-point checks provide numerical evidence, rather than exact arithmetic proofs.
 
 `retain_history` controls diagnostic storage independently from counts and certificates.
-Simplex records completed pivots. Quadratic history records completed working-set changes and accepted steps.
+Simplex records completed pivots. `SimplexOptions::retain_tableau` and `history_limit` also decide whether each pivot record
+keeps its tableau and how many of the newest records stay (see Native two-phase simplex).
+Quadratic history records completed working-set changes and accepted steps, without a tableau.
 Both results include elapsed wall-clock time.
 
 ## Residual-based least squares

@@ -593,13 +593,20 @@ fn iteration_to_python<'py>(
             )?;
             data.set_item("move_lower", record.move_lower.to_owned().into_pyarray(py))?;
             data.set_item("move_upper", record.move_upper.to_owned().into_pyarray(py))?;
+            // A coefficient matrix that the record does not keep is Python None.
             data.set_item(
                 "positive_coefficients",
-                record.positive_coefficients.to_owned().into_pyarray(py),
+                record
+                    .positive_coefficients
+                    .as_ref()
+                    .map(|matrix| matrix.to_owned().into_pyarray(py)),
             )?;
             data.set_item(
                 "negative_coefficients",
-                record.negative_coefficients.to_owned().into_pyarray(py),
+                record
+                    .negative_coefficients
+                    .as_ref()
+                    .map(|matrix| matrix.to_owned().into_pyarray(py)),
             )?;
             data.set_item("constant", record.constant.to_owned().into_pyarray(py))?;
             Ok(data)

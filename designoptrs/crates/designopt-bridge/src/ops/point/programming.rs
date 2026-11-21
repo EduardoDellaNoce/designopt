@@ -59,15 +59,23 @@ value_record!(ProgramIteration {
     basis,
     step_size
 });
-read_record!(ProgramIteration {
-    iteration,
-    phase,
-    point,
-    objective_value,
-    active_inequalities,
-    basis,
-    step_size
-});
+impl FromValue for ProgramIteration {
+    /// Read the listed keys of a host pivot record exactly as `read_record!` does.
+    ///
+    /// A host record carries no native tableau, so `tableau` is `None` and no `tableau` key is required.
+    fn read(value: &Value) -> BridgeResult<Self> {
+        Ok(Self {
+            iteration: FromValue::read(field(value, "iteration")?)?,
+            phase: FromValue::read(field(value, "phase")?)?,
+            point: FromValue::read(field(value, "point")?)?,
+            objective_value: FromValue::read(field(value, "objective_value")?)?,
+            active_inequalities: FromValue::read(field(value, "active_inequalities")?)?,
+            basis: FromValue::read(field(value, "basis")?)?,
+            step_size: FromValue::read(field(value, "step_size")?)?,
+            tableau: None,
+        })
+    }
+}
 value_record!(InfeasibilityCertificate {
     inequality_multipliers,
     equality_multipliers,
@@ -78,31 +86,40 @@ read_record!(InfeasibilityCertificate {
     equality_multipliers,
     contradiction
 });
-read_record!(ProgramResult {
-    point,
-    initial_point,
-    preparation_result,
-    preparation_program,
-    objective_value,
-    status,
-    success,
-    feasible,
-    message,
-    n_iterations,
-    phase_one_iterations,
-    phase_one_objective,
-    inequality_multipliers,
-    equality_multipliers,
-    lower_bound_multipliers,
-    upper_bound_multipliers,
-    active_inequalities,
-    evidence,
-    unbounded_ray,
-    infeasibility_certificate,
-    minimum_scaled_eigenvalue,
-    elapsed_seconds,
-    history
-});
+impl FromValue for ProgramResult {
+    /// Read the listed keys of a host program result exactly as `read_record!` does.
+    ///
+    /// A host result carries no native Phase-I candidates, so `infeasibility_candidates` is empty and no
+    /// `infeasibility_candidates` key is required.
+    fn read(value: &Value) -> BridgeResult<Self> {
+        Ok(Self {
+            point: FromValue::read(field(value, "point")?)?,
+            initial_point: FromValue::read(field(value, "initial_point")?)?,
+            preparation_result: FromValue::read(field(value, "preparation_result")?)?,
+            preparation_program: FromValue::read(field(value, "preparation_program")?)?,
+            objective_value: FromValue::read(field(value, "objective_value")?)?,
+            status: FromValue::read(field(value, "status")?)?,
+            success: FromValue::read(field(value, "success")?)?,
+            feasible: FromValue::read(field(value, "feasible")?)?,
+            message: FromValue::read(field(value, "message")?)?,
+            n_iterations: FromValue::read(field(value, "n_iterations")?)?,
+            phase_one_iterations: FromValue::read(field(value, "phase_one_iterations")?)?,
+            phase_one_objective: FromValue::read(field(value, "phase_one_objective")?)?,
+            inequality_multipliers: FromValue::read(field(value, "inequality_multipliers")?)?,
+            equality_multipliers: FromValue::read(field(value, "equality_multipliers")?)?,
+            lower_bound_multipliers: FromValue::read(field(value, "lower_bound_multipliers")?)?,
+            upper_bound_multipliers: FromValue::read(field(value, "upper_bound_multipliers")?)?,
+            active_inequalities: FromValue::read(field(value, "active_inequalities")?)?,
+            evidence: FromValue::read(field(value, "evidence")?)?,
+            unbounded_ray: FromValue::read(field(value, "unbounded_ray")?)?,
+            infeasibility_certificate: FromValue::read(field(value, "infeasibility_certificate")?)?,
+            minimum_scaled_eigenvalue: FromValue::read(field(value, "minimum_scaled_eigenvalue")?)?,
+            elapsed_seconds: FromValue::read(field(value, "elapsed_seconds")?)?,
+            history: FromValue::read(field(value, "history")?)?,
+            infeasibility_candidates: Vec::new(),
+        })
+    }
+}
 
 impl ToValue for PivotRule {
     /// Convert between an owned typed boundary value and its exact native field domain.
