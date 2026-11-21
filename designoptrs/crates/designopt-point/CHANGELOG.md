@@ -12,7 +12,9 @@
   and, for Hessians, `HessianDifferences::ObjectiveFourProbe`; `validate()` returns `InvalidInput` otherwise. Tradeoff:
   more rows per derivative, and the default steps suit the three-point stencils. A constrained general stencil needs
   all its nodes, so a rejected or nonfinite probe makes that derivative unavailable (`NumericalError` in SLP), without
-  the one-sided fallback of the nominal sweep.
+  the one-sided fallback of the nominal sweep. An inactive inequality (negative-infinite base value) keeps a zero row
+  only when all its probe values are negative infinity; a finite probe value makes the Jacobian unavailable, as in the
+  nominal sweep.
 - Add `use_relative_step_size` (default `true`, no change) to the same option records. False uses each step as an
   absolute step at every design, for every finite-difference derivative of the run. Add `typical_x` (default `1.0`, no
   change) to `LeastSquaresOptions` and `ConstrainedOptions`; their steps stay scalar.
@@ -25,7 +27,9 @@
   hessian_record}`, `LeastSquaresIteration::jacobian_record`, and `ConstrainedIteration::{gradient_record,
   constraint_jacobian_record, hessian_record}`, each `Option<StencilDerivativeResult>`. A record keeps the probes,
   outputs, requested offsets and steps, row count, and conditioning of one finite-difference derivative, with empty call
-  metadata. Penalty and augmented-Lagrangian methods ignore the switch. Records do not change counts or statuses.
+  metadata. Constrained records keep the raw probe residuals, so the column of an inactive inequality holds negative
+  infinity. Their conditioning estimate forms no derivative weights, so a far-clipped probe gives an estimate near zero,
+  not an error. Penalty and augmented-Lagrangian methods ignore the switch. Records do not change counts or statuses.
 - Modified Newton reads its gradient from the Hessian sweep only when the gradient and Hessian offsets are also equal;
   with equal general offsets it evaluates the complete core Hessian plan before the stationarity test. Trust region
   reads it only without offsets.

@@ -145,7 +145,12 @@ pub struct StencilDerivativeResult {
     /// Rows sent to the model in call order, or shape (0, design_dimension) when trace retention
     /// is disabled. A base row that `base_value` replaced is not listed.
     pub evaluation_points: Array2<f64>,
-    /// Row-aligned finite responses, or shape (0, output_width) when retention is disabled.
+    /// Row-aligned responses, or shape (0, output_width) when retention is disabled.
+    ///
+    /// Results of this plan (`evaluate`, `from_function_values`, `from_group_values`) hold finite
+    /// responses only, because the plan rejects nonfinite ones. A record that a solver builds from
+    /// its own sweep keeps the raw responses instead: the constrained solver records of
+    /// `designopt-point` keep negative infinity in the column of an inactive inequality.
     pub function_values: Array2<f64>,
     /// Requested integer offsets before bound fitting or removal of exactly zero weights.
     pub relative_points: Array1<f64>,

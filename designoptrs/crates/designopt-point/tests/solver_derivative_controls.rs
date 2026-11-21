@@ -9,8 +9,8 @@ use std::path::Path;
 
 use designopt_core::{DesignOptError, Result, StencilDerivativeResult};
 use designopt_point::constrained::{
-    ConstrainedOptions, ConstraintResiduals, ConstraintTolerances, DifferenceScheme,
-    NonlinearConstraints, SequentialOptions, sequential_linear_programming,
+    ConstrainedIteration, ConstrainedOptions, ConstraintResiduals, ConstraintTolerances,
+    DifferenceScheme, NonlinearConstraints, SequentialOptions, sequential_linear_programming,
 };
 use designopt_point::differentiation::{FirstDerivativeStencil, HessianDifferences};
 use designopt_point::gradient_methods::{
@@ -568,4 +568,109 @@ fn general_constraint_stencil_reports_rejected_probes_as_unavailable() {
     assert_eq!(statuses[0], OptimizationStatus::NumericalError);
     // The nominal stencil uses the available lower side, so the same start is not unavailable there.
     assert_ne!(statuses[1], OptimizationStatus::NumericalError);
+}
+
+/// An inactive inequality whose probes become finite makes the general Jacobian unavailable.
+///
+/// SLP under the rejection policy on min x0 + x1 in [-3, 3]^2 from (0.5, 0.5), one iteration, and
+/// a progress callback that stops the run. The inequality residual is negative infinity at the
+/// start and x0 + 2 x1 - 3 at every other design, so every probe value is finite. The row is no
+/// longer inactive at the probes, and its derivative from an infinite base is unavailable. Both the
+/// nominal stencil and the offsets `[-1, 0, 1]` return `Ok` with `NumericalError` and no iteration.
+/// Regression: the general path replaced the finite probe values with zeros and returned a zero
+/// Jacobian row from an iteration that stopped normally.
+#[test]
+fn inactive_inequality_with_finite_probes_is_unavailable_on_the_general_stencil() {
+    let bounds = PointBounds::new(array![-3.0, -3.0], array![3.0, 3.0]).unwrap();
+    let mut objective = |x: ArrayView1<'_, f64>| Ok(x[0] + x[1]);
+    let mut residuals = |x: ArrayView1<'_, f64>| {
+        let value = if x[0] == 0.5 && x[1] == 0.5 {
+            f64::NEG_INFINITY
+        } else {
+            x[0] + 2.0 * x[1] - 3.0
+        };
+        ConstraintResiduals::new(array![value], array![])
+    };
+    let mut constraints = NonlinearConstraints::new(
+        &mut residuals,
+        ConstraintTolerances::uniform(1, 0, 1e-6).unwrap(),
+    )
+    .unwrap()
+    .with_rejection();
+    for offsets in [None, Some(array![-1.0, 0.0, 1.0])] {
+        let options = SequentialOptions {
+            common: ConstrainedOptions {
+                jacobian_relative_points: offsets,
+                max_iterations: 1,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut stop = |_: &ConstrainedIteration| true;
+        let result = sequential_linear_programming(
+            &mut objective,
+            array![0.5, 0.5].view(),
+            &bounds,
+            &mut constraints,
+            &options,
+            Some(&mut stop),
+        )
+        .unwrap();
+        assert_eq!(result.status, OptimizationStatus::NumericalError);
+        assert!(result.history.is_empty());
+    }
+}
+
+/// Record retention keeps the result of a constrained sweep whose probes are far shorter than the step.
+///
+/// SLP on min x in [0, 1] from 0.1 with the inequality residual -1, `gradient_step = 1e308`, one
+/// iteration, and a progress callback that stops the run. Both probes clip to the bounds, so the
+/// applied offsets are about 1e-309 in units of the requested step, and the gradient is 1. Runs
+/// with and without `retain_derivative_records` return the same status, point, and iteration count.
+/// The retained gradient record reports its stencil as ill-conditioned. Regression: the record
+/// formed derivative weights in units of the requested step, and their overflow aborted the run
+/// with a `Numerical` error only when records were kept.
+#[test]
+fn record_retention_keeps_the_result_of_a_far_clipped_constrained_sweep() {
+    let bounds = PointBounds::new(array![0.0], array![1.0]).unwrap();
+    let mut objective = |x: ArrayView1<'_, f64>| Ok(x[0]);
+    let mut residuals = |_: ArrayView1<'_, f64>| ConstraintResiduals::new(array![-1.0], array![]);
+    let mut constraints = NonlinearConstraints::new(
+        &mut residuals,
+        ConstraintTolerances::uniform(1, 0, 1e-6).unwrap(),
+    )
+    .unwrap();
+    let mut results = Vec::new();
+    for retain in [false, true] {
+        let options = SequentialOptions {
+            common: ConstrainedOptions {
+                gradient_step: 1e308,
+                max_iterations: 1,
+                retain_derivative_records: retain,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut stop = |_: &ConstrainedIteration| true;
+        results.push(
+            sequential_linear_programming(
+                &mut objective,
+                array![0.1].view(),
+                &bounds,
+                &mut constraints,
+                &options,
+                Some(&mut stop),
+            )
+            .unwrap(),
+        );
+    }
+    let (plain, retained) = (&results[0], &results[1]);
+    assert_eq!(plain.status, OptimizationStatus::Stopped);
+    assert_eq!(retained.status, plain.status);
+    assert_eq!(retained.point, plain.point);
+    assert_eq!(retained.history.len(), 1);
+    assert_eq!(plain.history.len(), 1);
+    let record = retained.history[0].gradient_record.as_ref().unwrap();
+    assert_close(record.jacobian.iter().copied(), &[1.0], 1e-12, 0.0);
+    assert!(record.ill_conditioned);
 }

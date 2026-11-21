@@ -9,10 +9,9 @@
 use std::{cell::RefCell, collections::VecDeque, rc::Rc, time::Instant};
 
 use designopt_core::{
-    DerivativeOrder, DesignBox, DesignOptError, Result, StencilDerivativeResult,
-    finite_differences_coefficients_with_diagnostics, sample_box,
+    DerivativeOrder, DesignBox, DesignOptError, Result, StencilDerivativeResult, sample_box,
 };
-use nalgebra::DMatrix;
+use nalgebra::{DMatrix, SVD};
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis};
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
@@ -1496,7 +1495,9 @@ pub struct ConstrainedIteration {
     /// Finite-difference record of the stacked constraint Jacobian of this SLP, SQP, or MMA iteration.
     ///
     /// Its columns are the inequality residuals, then the equality residuals. `Some` only with the
-    /// switch, a numerical Jacobian, and at least one residual.
+    /// switch, a numerical Jacobian, and at least one residual. Its `function_values` keep the raw
+    /// residuals of the probes: the column of an inactive inequality holds negative infinity, and
+    /// its Jacobian row is zero.
     pub constraint_jacobian_record: Option<StencilDerivativeResult>,
     /// Finite-difference record of the numerical SQP Hessian of this iteration, with the switch.
     ///
@@ -4576,7 +4577,9 @@ type ProbeSides = (Option<(f64, usize)>, Option<(f64, usize)>);
 /// keeps its negative-infinite values), and the derivative rows. The requested offsets are
 /// `[-1, 0, 1]` for the central scheme and `[0, 1]` for the one-sided scheme. The steps are the
 /// requested steps. The reciprocal condition is the smallest estimate over coordinates for the
-/// applied offsets in units of the requested step, `(-a/h, 0, b/h)`, `(0, b/h)`, or `(-a/h, 0)`.
+/// applied offsets in units of the requested step, `(-a/h, 0, b/h)`, `(0, b/h)`, or `(-a/h, 0)`
+/// (see [`moment_reciprocal_condition`]). The record forms no derivative weights, so offsets far
+/// below one unit give an estimate near zero, not an error: record retention keeps the result.
 #[allow(clippy::too_many_arguments)]
 fn constrained_record(
     point: &Array1<f64>,
@@ -4602,12 +4605,7 @@ fn constrained_record(
         if let Some((b, _)) = plus {
             offsets.push(b / requested[j]);
         }
-        let diagnostic = finite_differences_coefficients_with_diagnostics(
-            ArrayView1::from(offsets.as_slice()),
-            1,
-            1e-12,
-        )?;
-        reciprocal_condition = reciprocal_condition.min(diagnostic.reciprocal_condition);
+        reciprocal_condition = reciprocal_condition.min(moment_reciprocal_condition(&offsets)?);
     }
     let (outputs, n) = rows.dim();
     Ok(StencilDerivativeResult {
@@ -4628,6 +4626,39 @@ fn constrained_record(
         reciprocal_condition,
         ill_conditioned: reciprocal_condition < 1e-12,
         batch_metadata: Vec::new(),
+    })
+}
+
+/// Estimate the reciprocal condition of the raw polynomial moment matrix of stencil offsets.
+///
+/// Input: two or three finite offsets in units of the requested step, each of magnitude near one
+/// or below. Entry `(degree, node)` of the moment matrix is `offset[node]^degree`. Output: its
+/// smallest divided by its largest singular value, from zero through one. This is the estimate of
+/// `finite_differences_coefficients_with_diagnostics`, with the same decomposition. That function
+/// also forms the derivative weights, which overflow when the applied probes are far shorter than
+/// the requested step (offsets near 1e-309). This function forms no weights, so such a stencil gets
+/// an estimate near zero instead of a `Numerical` error. Offsets that coincide after the division
+/// give a singular matrix and an estimate near zero. A decomposition that does not converge returns
+/// a `Numerical` error, as in the core diagnostic.
+fn moment_reciprocal_condition(offsets: &[f64]) -> Result<f64> {
+    let count = offsets.len();
+    let matrix = DMatrix::from_fn(count, count, |degree, node| {
+        offsets[node].powi(degree as i32)
+    });
+    let decomposition = SVD::try_new_unordered(matrix, false, false, f64::EPSILON, 1000)
+        .ok_or_else(|| {
+            DesignOptError::Numerical(
+                "finite-difference moment-system singular-value decomposition did not converge"
+                    .into(),
+            )
+        })?;
+    let singular = &decomposition.singular_values;
+    let largest = singular.iter().copied().fold(0.0, f64::max);
+    let smallest = singular.iter().copied().fold(f64::INFINITY, f64::min);
+    Ok(if largest == 0.0 {
+        0.0
+    } else {
+        smallest / largest
     })
 }
 
@@ -4666,7 +4697,12 @@ fn general_numeric_rows(
         }
         for (i, &skip) in inactive.iter().enumerate() {
             let mut column = values.column_mut(i);
-            if skip && column.iter().all(|v| *v == f64::NEG_INFINITY) {
+            if skip {
+                // An inactive row stays inactive only when every probe value stays negative
+                // infinity. A finite probe has no finite base to difference against.
+                if column.iter().any(|v| *v != f64::NEG_INFINITY) {
+                    return Ok(None);
+                }
                 column.fill(0.0);
             } else if column.iter().any(|v| !v.is_finite()) {
                 return Ok(None);
