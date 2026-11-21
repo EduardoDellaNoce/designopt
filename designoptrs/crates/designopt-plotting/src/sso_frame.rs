@@ -730,9 +730,28 @@ pub(crate) fn wrap(text: &str, limit: f64, size: f64) -> Vec<String> {
     result
 }
 
-/// Return the width of a legend entry, including the space before the next entry.
+/// Return the width of a legend entry, including the space before the next entry. An entry text
+/// with line breaks is as wide as its widest line.
 fn key_width(key: &Key) -> f64 {
-    key.handle_width() + 6.0 + key.markup().map_or(0.0, |m| text_width(&m, FONT_SIZE)) + 18.0
+    let text = key.markup().map_or(0.0, |m| {
+        m.split('\n')
+            .map(|line| text_width(line, FONT_SIZE))
+            .fold(0.0, f64::max)
+    });
+    key.handle_width() + 6.0 + text + 18.0
+}
+
+/// Return the number of text lines of a legend entry: a line break in its text starts a line.
+fn key_lines(key: &Key) -> usize {
+    key.markup().map_or(1, |m| m.split('\n').count())
+}
+
+/// Return the height of the legend rows: each row takes one [`LEGEND_ROW`] per line of its entry
+/// with the most lines, so an entry of two lines takes two rows of height.
+fn legend_height(keys: &[Key], rows: &[Vec<usize>]) -> f64 {
+    rows.iter()
+        .map(|row| row.iter().map(|&i| key_lines(&keys[i])).max().unwrap_or(1) as f64 * LEGEND_ROW)
+        .sum()
 }
 
 /// Split legend entries into rows that fit `available` pixels; a [`Key::Break`] starts a row.
@@ -891,7 +910,8 @@ fn total_height(figure: &FigureSpec) -> f64 {
     if !figure.title.is_empty() {
         top += 26.0;
     }
-    top += 2.0 + legend_rows(&figure.legend, figure.width - 32.0).len() as f64 * LEGEND_ROW + 6.0;
+    let rows = legend_rows(&figure.legend, figure.width - 32.0);
+    top += 2.0 + legend_height(&figure.legend, &rows) + 6.0;
     for row in &figure.rows {
         top += row.gap;
         if !row.heading.is_empty() {
@@ -934,7 +954,7 @@ pub(crate) fn render(figure: &FigureSpec) -> SvgPlot {
     }
     let rows = legend_rows(&figure.legend, width - 32.0);
     let legend_top = top + 2.0;
-    top = legend_top + rows.len() as f64 * LEGEND_ROW + 6.0;
+    top = legend_top + legend_height(&figure.legend, &rows) + 6.0;
     // One left and one right margin for every single-panel row, so stacked axes align.
     let single = |row: &PanelRow| row.panels.len() == 1;
     let shared_left = figure
@@ -1061,27 +1081,31 @@ pub(crate) fn render(figure: &FigureSpec) -> SvgPlot {
         )
         .unwrap();
     }
-    for (row_index, row) in rows.iter().enumerate() {
+    let mut row_top = legend_top;
+    for row in &rows {
         let total: f64 = row
             .iter()
             .map(|&i| key_width(&figure.legend[i]))
             .sum::<f64>()
             - 18.0;
         let mut x = ((width - total) / 2.0).max(4.0);
-        let middle = legend_top + row_index as f64 * LEGEND_ROW + LEGEND_ROW / 2.0;
         for &index in row {
             let key = &figure.legend[index];
-            draw_key(&mut svg, key, x, middle);
+            // The handle sits at the middle of the entry's lines; each line takes one row.
+            let lines = key_lines(key) as f64;
+            draw_key(&mut svg, key, x, row_top + lines * LEGEND_ROW / 2.0);
             let text_x = x + key.handle_width() + 6.0;
-            write!(
-                svg,
-                "<text x=\"{text_x:.2}\" y=\"{:.2}\">{}</text>",
-                middle + FONT_SIZE * 0.35,
-                key.markup().unwrap_or_default()
-            )
-            .unwrap();
+            for (line_index, line) in key.markup().unwrap_or_default().split('\n').enumerate() {
+                write!(
+                    svg,
+                    "<text x=\"{text_x:.2}\" y=\"{:.2}\">{line}</text>",
+                    row_top + (line_index as f64 + 0.5) * LEGEND_ROW + FONT_SIZE * 0.35,
+                )
+                .unwrap();
+            }
             x += key_width(key);
         }
+        row_top += legend_height(&figure.legend, std::slice::from_ref(row));
     }
     for (baseline, heading) in headings {
         write!(

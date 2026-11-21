@@ -737,8 +737,10 @@ fn class_colors(colors: &PointColors, count: usize) -> Result<Vec<[u8; 3]>> {
 /// design-space box is a cube. A scene draws no region at the start (a surface has no
 /// outline-only form), so that region is not classified for three coordinates. In a series, the
 /// panel that carries the legend grows by 21 pixels per legend row, so its plot keeps the size of
-/// the other panels; a 3D series legend writes the component and the acceptability rule on three
-/// lines. A separate figure adds three slice panels (300 pixels high): panel
+/// the other panels; a key whose label has a line break (the grown region and the samples
+/// excluded by another component) takes two rows, so no legend line leaves the narrow panel. A 3D
+/// series legend writes the component and the acceptability rule on three lines. A separate
+/// figure adds three slice panels (300 pixels high): panel
 /// `p` fixes local coordinate `2 - p` at the center of the box around the trimmed region
 /// (its membership box, else its bounds; the grown region without a trimmed one), draws the grown
 /// and trimmed slices, and the samples within ±0.05 of the design range of that coordinate, with
@@ -1033,13 +1035,18 @@ pub fn component_evolution(
                 } else {
                     format!("component {}; {title_rule}", j + 1)
                 };
-                // Legend rows of the panel that carries the legend: about one per key, plus the
-                // title; a 3D legend has one row per entry (the title lines, the region keys,
-                // the classes, and two drawing notes).
+                // Legend rows of the panel that carries the legend: one per line of each key (a
+                // label with a line break takes two), plus the title; a 3D legend has one entry
+                // per title line, the region keys, the classes, and two drawing notes.
+                let key_lines: usize = states
+                    .iter()
+                    .map(|state| state.label().lines().count())
+                    .chain(classes.iter().map(|class| class.label().lines().count()))
+                    .sum();
                 let legend_rows = if d == 3 {
-                    series_title.lines().count() + states.len() + classes.len() + 2
+                    series_title.lines().count() + key_lines + 2
                 } else {
-                    states.len() + classes.len() + 3
+                    key_lines + 3
                 };
                 let mut plots = Vec::new();
                 for (index, (_, panel)) in panels.iter().enumerate() {

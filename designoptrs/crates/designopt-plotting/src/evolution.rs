@@ -58,6 +58,19 @@ impl RegionState {
             .into_iter()
             .find(|state| state.as_str() == name)
     }
+
+    /// Return the legend label of the state: "region at the start", "region after
+    /// growth\n(before trimming)", "region before trimming", or "region after trimming". The line
+    /// break starts a second line of the legend entry, as DesignOptPy breaks this key. A single
+    /// figure can merge the keys of equal drawings (see [`EvolutionLegend::states`]).
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Initial => "region at the start",
+            Self::Grown => "region after growth\n(before trimming)",
+            Self::BeforeTrim => "region before trimming",
+            Self::Trimmed => "region after trimming",
+        }
+    }
 }
 
 /// Class of an evaluated sample in the evolution figures of one component.
@@ -101,14 +114,17 @@ impl EvolutionSampleClass {
         Self::ALL.into_iter().find(|class| class.as_str() == name)
     }
 
-    /// Return the legend label of the class.
+    /// Return the legend label of the class. The label of `ExcludedByOtherComponent` has a line
+    /// break before "excluded", as DesignOptPy breaks it, so the legend entry takes two lines. On
+    /// one line, the label is wider than a series panel (305 pixels for two coordinates, 380 for
+    /// three).
     pub const fn label(self) -> &'static str {
         match self {
             Self::Acceptable => "acceptable sample",
             Self::NotAcceptable => "not acceptable sample",
             Self::OutsideTrimmed => "not acceptable, outside the trimmed region",
             Self::ExcludedByOtherComponent => {
-                "not acceptable, inside the trimmed region, excluded by another component"
+                "not acceptable, inside the trimmed region,\nexcluded by another component"
             }
             Self::InsideEveryTrimmed => "not acceptable, inside every trimmed region",
         }
@@ -313,8 +329,8 @@ fn radius_of(area: f64) -> f64 {
 /// Return the label of the grown or before-trim state of a phase.
 fn grown_key(phase: SsoPhase) -> &'static str {
     match phase {
-        SsoPhase::Exploration => "region after growth (before trimming)",
-        SsoPhase::Consolidation => "region before trimming",
+        SsoPhase::Exploration => RegionState::Grown.label(),
+        SsoPhase::Consolidation => RegionState::BeforeTrim.label(),
     }
 }
 
@@ -327,7 +343,8 @@ fn same_drawing(a: &CandidateSliceData, b: &CandidateSliceData) -> bool {
 }
 
 /// Return the legend region keys of a panel, with the merges of equal drawings of a single
-/// figure: "(trimming removed nothing visible)" and "region at the start and before trimming".
+/// figure: "region after trimming\n(trimming removed nothing visible)" and "region at the
+/// start\nand before trimming". The line breaks are those of DesignOptPy.
 fn region_keys(
     panel: &EvolutionPanel,
     legend: &EvolutionLegend,
@@ -341,21 +358,18 @@ fn region_keys(
     match &legend.states {
         Some(states) => {
             for state in states {
-                let (text, style) = match state {
-                    RegionState::Initial if two => ("region at the start", RegionStyle::initial()),
+                let style = match state {
+                    RegionState::Initial if two => RegionStyle::initial(),
                     RegionState::Initial => continue,
-                    RegionState::Grown => (grown_key(SsoPhase::Exploration), RegionStyle::grown()),
-                    RegionState::BeforeTrim => {
-                        (grown_key(SsoPhase::Consolidation), RegionStyle::grown())
-                    }
-                    RegionState::Trimmed => ("region after trimming", RegionStyle::trimmed()),
+                    RegionState::Grown | RegionState::BeforeTrim => RegionStyle::grown(),
+                    RegionState::Trimmed => RegionStyle::trimmed(),
                 };
                 let style = panel
                     .regions
                     .iter()
                     .find(|r| r.state == *state)
                     .map_or(style, |r| r.style.clone());
-                keys.push((text.to_string(), style));
+                keys.push((state.label().to_string(), style));
             }
         }
         None => {
@@ -368,9 +382,9 @@ fn region_keys(
             {
                 keys.push((
                     if start_equals {
-                        "region at the start and before trimming".into()
+                        "region at the start\nand before trimming".into()
                     } else {
-                        "region at the start".into()
+                        RegionState::Initial.label().into()
                     },
                     region.style.clone(),
                 ));
@@ -384,9 +398,9 @@ fn region_keys(
             if let Some(region) = trimmed {
                 keys.push((
                     if removed_nothing {
-                        "region after trimming (trimming removed nothing visible)".into()
+                        "region after trimming\n(trimming removed nothing visible)".into()
                     } else {
-                        "region after trimming".into()
+                        RegionState::Trimmed.label().into()
                     },
                     region.style.clone(),
                 ));
@@ -437,7 +451,10 @@ fn class_color(panel: &EvolutionPanel, class: EvolutionSampleClass) -> [u8; 3] {
 /// (rows 5 to 3: at the start, after growth or before trimming, after trimming) and three sample
 /// rows (2: acceptable; 1: not acceptable outside the trimmed region, or with the trimmed regions
 /// not retained; 0: not acceptable inside the trimmed region), each row named with its count of
-/// samples. `plotted` counts the finite sample rows and `skipped` the others.
+/// samples. The legend above the panel wraps its title to the figure width, then lists the region
+/// keys and the sample classes; a key with a line break in its label (see [`RegionState::label`]
+/// and [`EvolutionSampleClass::label`]) takes one legend row per line. `plotted` counts the finite
+/// sample rows and `skipped` the others.
 ///
 /// Errors (`InvalidInput`): three coordinates (`use component_evolution_scene for three
 /// coordinates`), the panel validation (coordinate count 1 to 3 equal to every slice dimension,
@@ -793,7 +810,9 @@ fn one_coordinate_panel(panel: &EvolutionPanel, finite: &[bool]) -> Panel {
 /// points in their colors, `axis_limits` equal to the panel limits (so the box axes span the
 /// design-space range of each coordinate), `title` equal to the panel title, and legend entries
 /// for the drawn states and classes. The legend title comes first, one legend entry per line, so
-/// a title with line breaks fits a narrow figure. A first iteration adds the entry "no region
+/// a title with line breaks fits a narrow figure. A key with a line break in its label (see
+/// [`RegionState::label`] and [`EvolutionSampleClass::label`]) is one entry of two lines, which
+/// [`crate::scene3d_svg`] writes one below the other. A first iteration adds the entry "no region
 /// before the first iteration" ("region at the start not shown" otherwise) and "a sample drawn
 /// over a surface can lie outside it". Render it with [`crate::scene3d_svg`], which writes the
 /// panel title as the plot title. For a cube, as the two-coordinate panels have a square data
@@ -849,7 +868,7 @@ pub fn component_evolution_scene(
             color: crate::style::NEUTRAL_COLOR,
             symbol: SceneSymbol::DottedLine,
         };
-        // A scene legend entry is one line of text, so each line of the title is an entry.
+        // Each line of the title is a note entry of its own.
         for line in legend.title.lines().filter(|line| !line.is_empty()) {
             scene.legend.push(note(line));
         }
@@ -878,3 +897,7 @@ pub fn component_evolution_scene(
     }
     Ok(scene)
 }
+
+#[cfg(test)]
+#[path = "../tests/private/evolution_legend_bounds.rs"]
+mod evolution_legend_bounds;

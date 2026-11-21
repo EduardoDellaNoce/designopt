@@ -18,9 +18,10 @@
   drawn when its own regions are retained. Three-coordinate figures write the panel title of `plot_title` and draw
   the design-space box as a cube (each axis normalized separately), also for unequal coordinate ranges. They do not
   classify the region at the start, which a surface cannot show, so `query_count` counts the drawn regions only, as in
-  DesignOptPy. In a three-coordinate series, the panel that carries the legend grows by one legend row per entry, so
-  its box keeps the size of the other boxes, and writes the component and the acceptability rule on three lines, so
-  the legend title is not cut off.
+  DesignOptPy. In a series, the panel that carries the legend grows by one legend row per legend line, also for the
+  two-line keys of the grown region and of the samples excluded by another component, so its plot keeps the size of
+  the other plots. A three-coordinate series writes the component and the acceptability rule on three lines, so the
+  legend title is not cut off.
   `evolution_sample_classes` holds the sample-class rule. The library prints nothing.
 - Add `serde_json` (with `float_roundtrip`) as a development dependency for the reference-vector test.
 

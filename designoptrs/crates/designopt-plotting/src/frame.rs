@@ -411,7 +411,8 @@ impl Canvas {
         }
         let rows = legend_rows(&decor.legend, figure_width - 40.0);
         let legend_top = top + 6.0;
-        top = legend_top + rows.len() as f64 * LEGEND_ROW + if decor.axes { 12.0 } else { 6.0 };
+        top =
+            legend_top + legend_height(&decor.legend, &rows) + if decor.axes { 12.0 } else { 6.0 };
         let has_x_label = decor.axes && !options.x_label.is_empty();
         let has_y_label = decor.axes && decor.vertical_axis && !options.y_label.is_empty();
         let bottom = if decor.axes {
@@ -1215,12 +1216,41 @@ fn handle_width(handle: &Handle) -> f64 {
     }
 }
 
-/// Width of one legend entry: handle, gap, text, and the space before the next entry.
-fn entry_width(entry: &LegendEntry) -> f64 {
-    handle_width(&entry.handle) + 6.0 + text_width(&entry.text, FONT_SIZE) + 22.0
+/// Return the text lines of a legend entry: its markup split at line breaks. An abbreviated label
+/// (its complete text in a `<title>` element) stays one line, so the element stays whole.
+fn entry_lines(entry: &LegendEntry) -> Vec<&str> {
+    if entry.text.contains("<title>") {
+        vec![entry.text.as_str()]
+    } else {
+        entry.text.split('\n').collect()
+    }
 }
 
-/// Draw the legend rows centered above the data area.
+/// Width of one legend entry: handle, gap, widest text line, and the space before the next entry.
+fn entry_width(entry: &LegendEntry) -> f64 {
+    let text = entry_lines(entry)
+        .iter()
+        .map(|line| text_width(line, FONT_SIZE))
+        .fold(0.0, f64::max);
+    handle_width(&entry.handle) + 6.0 + text + 22.0
+}
+
+/// Return the height of legend rows: each row takes one [`LEGEND_ROW`] per line of its entry with
+/// the most lines, so a row of one-line entries is one [`LEGEND_ROW`] high.
+pub(crate) fn legend_height(entries: &[LegendEntry], rows: &[Vec<usize>]) -> f64 {
+    rows.iter()
+        .map(|row| {
+            row.iter()
+                .map(|&i| entry_lines(&entries[i]).len())
+                .max()
+                .unwrap_or(1) as f64
+                * LEGEND_ROW
+        })
+        .sum()
+}
+
+/// Draw the legend rows centered above the data area. An entry with a line break in its text
+/// writes one line per row height, with its handle at the middle of its lines.
 pub(crate) fn draw_legend(
     svg: &mut String,
     entries: &[LegendEntry],
@@ -1229,23 +1259,27 @@ pub(crate) fn draw_legend(
     top: f64,
     marker: Option<(f64, f64)>,
 ) {
-    for (row_index, row) in rows.iter().enumerate() {
+    let mut row_top = top;
+    for row in rows {
         let total: f64 = row.iter().map(|&i| entry_width(&entries[i])).sum::<f64>() - 22.0;
         let mut x = (figure_width - total) / 2.0;
-        let middle = top + row_index as f64 * LEGEND_ROW + LEGEND_ROW / 2.0;
         for &index in row {
             let entry = &entries[index];
+            let lines = entry_lines(entry);
+            let middle = row_top + lines.len() as f64 * LEGEND_ROW / 2.0;
             draw_handle(svg, &entry.handle, x, middle, marker);
-            write!(
-                svg,
-                "<text x=\"{:.2}\" y=\"{:.2}\">{}</text>",
-                x + handle_width(&entry.handle) + 6.0,
-                middle + FONT_SIZE * 0.35,
-                entry.text
-            )
-            .unwrap();
+            for (line_index, line) in lines.iter().enumerate() {
+                write!(
+                    svg,
+                    "<text x=\"{:.2}\" y=\"{:.2}\">{line}</text>",
+                    x + handle_width(&entry.handle) + 6.0,
+                    row_top + (line_index as f64 + 0.5) * LEGEND_ROW + FONT_SIZE * 0.35,
+                )
+                .unwrap();
+            }
             x += entry_width(entry);
         }
+        row_top += legend_height(entries, std::slice::from_ref(row));
     }
 }
 

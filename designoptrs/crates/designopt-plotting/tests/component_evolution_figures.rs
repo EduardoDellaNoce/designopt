@@ -97,8 +97,9 @@ fn legend() -> EvolutionLegend {
     }
 }
 
-/// A two-coordinate panel names its three region states and its four sample classes. Fixture:
-/// [`panel`] with two coordinates.
+/// A two-coordinate panel names its three region states and its four sample classes. The keys of
+/// the grown region and of the samples excluded by another component take two lines each, as
+/// DesignOptPy breaks them. Fixture: [`panel`] with two coordinates.
 ///
 /// Regression: a state or class without a key.
 #[test]
@@ -113,16 +114,21 @@ fn two_coordinate_panel_names_its_states_and_classes() {
         },
     )
     .unwrap();
-    for text in [
+    for line in [
         "region at the start",
-        "region after growth (before trimming)",
+        "region after growth",
+        "(before trimming)",
         "region after trimming",
         "acceptable sample",
         "not acceptable, outside the trimmed region",
-        "not acceptable, inside the trimmed region, excluded by another component",
+        "not acceptable, inside the trimmed region,",
+        "excluded by another component",
         "not acceptable, inside every trimmed region",
     ] {
-        assert!(plot.svg.contains(text), "legend lacks {text}");
+        assert!(
+            plot.svg.contains(&format!(">{line}</text>")),
+            "legend lacks the line {line}"
+        );
     }
     assert_eq!(plot.plotted, 4);
 }

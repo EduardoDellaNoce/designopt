@@ -46,7 +46,9 @@ A diverging key keeps zero grey also for asymmetric limits such as [-1, 3]: each
 Layout rules:
 
 - The title, an optional method note, and the legend sit above the data area, so a legend never
-  covers data. A legend that leaves less than 60 pixels of data height returns an error.
+  covers data. A legend that leaves less than 60 pixels of data height returns an error. A line break
+  in a legend label starts a new line of that entry; its row grows by one legend row per line, and
+  the key sits at the middle of the lines. An abbreviated label stays on one line.
 - Ticks are 1, 2, or 5 times a power of ten. Values from 10^-3 to below 10^5 are written plainly;
   others share one ×10^k factor at the axis end. Minus signs are typographic.
 - Automatic axes add 4 % on each side, so markers at the extremes stay whole. Heatmaps and interval
@@ -489,7 +491,12 @@ fills and their outlines in a square data area over the design-space limits; one
 and per sample group, each named with its count; three coordinates draw the grown and trimmed surfaces and the
 samples in a box that spans the design-space limits (`Scene3d::axis_limits`). The scene carries the panel title
 (`Scene3d::title`), and `scene3d_svg` writes it as the plot title. The scene legend writes each line of the legend
-title as one entry, so a title with line breaks fits a narrow panel. Render the scene with
+title as one entry, so a title with line breaks fits a narrow panel. Two legend labels break into two lines, as
+DesignOptPy breaks them: `RegionState::Grown.label()` ("region after growth", "(before trimming)") and the label of
+`EvolutionSampleClass::ExcludedByOtherComponent` ("not acceptable, inside the trimmed region,", "excluded by another
+component"); the merged keys of a single figure break before "(trimming removed nothing visible)" and "and before
+trimming". On one line, the class label is wider than a series panel (305 pixels for two coordinates, 380 for three).
+Render the scene with
 `Camera3d::normalize_axes` for a cube, as the two-coordinate panels are square; the adapter does so. The
 renderers draw supplied geometry and classes only. The
 adapter `designopt_examples::sso_figures::component_evolution` classifies the retained regions, sorts the samples
