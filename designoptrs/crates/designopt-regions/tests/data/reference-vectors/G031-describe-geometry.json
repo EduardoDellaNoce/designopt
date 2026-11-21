@@ -1,0 +1,439 @@
+{
+ "description": "describe_geometry of DesignOptPy for seven regions. Coordinates are normalized to the domain and rounded to 12 decimals. 'kind' is box, convex, or corner. 'status' is 'complete' for a complete record (Rust: None) or the unavailable-geometry status. Corner boundary rows are [zero-based axis, plane, other lower limits, other upper limits]. 'boundary_shape' gives the shape also for zero rows. 'policy' lists the GeometryWorkPolicy fields that differ from the defaults. 'hull' regions are fitted from inside rows with the given classification tolerance. 'change_uncut_planar_to_planar' is geometry_change(uncut-planar, planar). Compare kind, status, and completeness exactly, arrays with absolute tolerance 1e-12, the change with absolute tolerance 1e-9.",
+ "precision_digits": 12,
+ "cases": [
+  {
+   "name": "box",
+   "inputs": {
+    "region": "bounding-box",
+    "bounds": {
+     "lower": [
+      0.0,
+      0.0
+     ],
+     "upper": [
+      10.0,
+      10.0
+     ]
+    },
+    "box": {
+     "lower": [
+      2.0,
+      1.0
+     ],
+     "upper": [
+      6.0,
+      5.0
+     ]
+    }
+   },
+   "policy": {},
+   "kind": "box",
+   "complete": true,
+   "status": "complete",
+   "boundary": [
+    [
+     0.2,
+     0.1
+    ],
+    [
+     0.6,
+     0.5
+    ]
+   ],
+   "boundary_shape": [
+    2,
+    2
+   ],
+   "bounds": [
+    [
+     0.2,
+     0.1
+    ],
+    [
+     0.6,
+     0.5
+    ]
+   ]
+  },
+  {
+   "name": "uncut-planar",
+   "inputs": {
+    "region": "planar",
+    "bounds": {
+     "lower": [
+      0.0,
+      0.0
+     ],
+     "upper": [
+      1.0,
+      1.0
+     ]
+    },
+    "envelope": {
+     "lower": [
+      0.25,
+      0.25
+     ],
+     "upper": [
+      0.75,
+      0.75
+     ]
+    },
+    "cuts": []
+   },
+   "policy": {},
+   "kind": "box",
+   "complete": true,
+   "status": "complete",
+   "boundary": [
+    [
+     0.25,
+     0.25
+    ],
+    [
+     0.75,
+     0.75
+    ]
+   ],
+   "boundary_shape": [
+    2,
+    2
+   ],
+   "bounds": [
+    [
+     0.25,
+     0.25
+    ],
+    [
+     0.75,
+     0.75
+    ]
+   ]
+  },
+  {
+   "name": "planar",
+   "inputs": {
+    "region": "planar",
+    "bounds": {
+     "lower": [
+      0.0,
+      0.0
+     ],
+     "upper": [
+      1.0,
+      1.0
+     ]
+    },
+    "envelope": {
+     "lower": [
+      0.0,
+      0.0
+     ],
+     "upper": [
+      1.0,
+      1.0
+     ]
+    },
+    "cuts": [
+     {
+      "anchor": [
+       0.5,
+       0.5
+      ],
+      "inward_normal": [
+       -1.0,
+       -1.0
+      ],
+      "normalization": [
+       1.0,
+       1.0
+      ]
+     }
+    ]
+   },
+   "policy": {},
+   "kind": "convex",
+   "complete": true,
+   "status": "complete",
+   "boundary": [
+    [
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     1.0
+    ],
+    [
+     1.0,
+     0.0
+    ]
+   ],
+   "boundary_shape": [
+    3,
+    2
+   ],
+   "bounds": [
+    [
+     0.0,
+     0.0
+    ],
+    [
+     1.0,
+     1.0
+    ]
+   ]
+  },
+  {
+   "name": "corner",
+   "inputs": {
+    "region": "corner",
+    "bounds": {
+     "lower": [
+      0.0,
+      0.0
+     ],
+     "upper": [
+      2.0,
+      2.0
+     ]
+    },
+    "envelope": {
+     "lower": [
+      0.0,
+      0.0
+     ],
+     "upper": [
+      2.0,
+      2.0
+     ]
+    },
+    "cuts": [
+     {
+      "anchor": [
+       1.0,
+       1.0
+      ],
+      "corner_direction": [
+       true,
+       true
+      ]
+     }
+    ]
+   },
+   "policy": {},
+   "kind": "corner",
+   "complete": true,
+   "status": "complete",
+   "boundary": [
+    [
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    [
+     0.0,
+     0.5,
+     0.5,
+     1.0
+    ],
+    [
+     0.0,
+     1.0,
+     0.0,
+     0.5
+    ],
+    [
+     1.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    [
+     1.0,
+     0.5,
+     0.5,
+     1.0
+    ],
+    [
+     1.0,
+     1.0,
+     0.0,
+     0.5
+    ]
+   ],
+   "boundary_shape": [
+    6,
+    4
+   ],
+   "bounds": [
+    [
+     0.0,
+     0.0
+    ],
+    [
+     1.0,
+     1.0
+    ]
+   ]
+  },
+  {
+   "name": "hull-tolerance",
+   "inputs": {
+    "region": "hull",
+    "bounds": {
+     "lower": [
+      0.0,
+      0.0
+     ],
+     "upper": [
+      1.0,
+      1.0
+     ]
+    },
+    "inside_rows": [
+     [
+      0.1,
+      0.1
+     ],
+     [
+      0.9,
+      0.1
+     ],
+     [
+      0.1,
+      0.9
+     ]
+    ],
+    "classification_tolerance": 0.001
+   },
+   "policy": {},
+   "kind": "convex",
+   "complete": false,
+   "status": "membership-tolerance",
+   "boundary": {
+    "state": "unavailable"
+   },
+   "boundary_shape": {
+    "state": "unavailable"
+   },
+   "bounds": {
+    "state": "unavailable"
+   }
+  },
+  {
+   "name": "work-limit",
+   "inputs": {
+    "region": "planar",
+    "bounds": {
+     "lower": [
+      0.0,
+      0.0
+     ],
+     "upper": [
+      1.0,
+      1.0
+     ]
+    },
+    "envelope": {
+     "lower": [
+      0.0,
+      0.0
+     ],
+     "upper": [
+      1.0,
+      1.0
+     ]
+    },
+    "cuts": [
+     {
+      "anchor": [
+       0.5,
+       0.5
+      ],
+      "inward_normal": [
+       -1.0,
+       -1.0
+      ],
+      "normalization": [
+       1.0,
+       1.0
+      ]
+     }
+    ]
+   },
+   "policy": {
+    "maximum_combinations": 1
+   },
+   "kind": "convex",
+   "complete": false,
+   "status": "work-limit",
+   "boundary": {
+    "state": "unavailable"
+   },
+   "boundary_shape": {
+    "state": "unavailable"
+   },
+   "bounds": {
+    "state": "unavailable"
+   }
+  },
+  {
+   "name": "empty",
+   "inputs": {
+    "region": "planar",
+    "bounds": {
+     "lower": [
+      0.0,
+      0.0
+     ],
+     "upper": [
+      1.0,
+      1.0
+     ]
+    },
+    "envelope": {
+     "lower": [
+      0.0,
+      0.0
+     ],
+     "upper": [
+      1.0,
+      1.0
+     ]
+    },
+    "cuts": [
+     {
+      "anchor": [
+       1.5,
+       1.5
+      ],
+      "inward_normal": [
+       1.0,
+       1.0
+      ],
+      "normalization": [
+       1.0,
+       1.0
+      ]
+     }
+    ]
+   },
+   "policy": {},
+   "kind": "convex",
+   "complete": true,
+   "status": "complete",
+   "boundary": [],
+   "boundary_shape": [
+    0,
+    2
+   ],
+   "bounds": {
+    "state": "unavailable"
+   }
+  }
+ ],
+ "change_uncut_planar_to_planar": 0.25
+}

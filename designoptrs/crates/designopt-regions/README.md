@@ -572,6 +572,15 @@ Reconstruction combinations, partition cells, and requested linear programs have
 Limits return unavailable work evidence; they do not select a cheaper comparison.
 No complete path infers geometry from sampled volume equality.
 
+`describe_geometry(region, policy)` returns the description that these comparisons compare, as a `GeometryDescription`
+with `kind` (`GeometryDescriptionKind`: `"box"`, `"convex"`, or `"corner"`), `bounds`, `boundary`, `complete`, and `status`.
+It runs the steps of `geometry_change` with the same private helpers, so callers can inspect and keep exactly the compared geometry.
+`boundary` holds the rounded normalized box endpoints (2 by d), the sorted unique rounded vertices (n by d), or the merged
+corner face rows of `corner_boundary_faces` (n by 2d). `bounds` holds the 2-by-d limits of that boundary, or `None` for an
+incomplete or empty description. A work limit, a positive membership tolerance, or unavailable arithmetic gives an incomplete
+record with its status and no arrays; `status` is `None` when complete. A dynamic region is an input error.
+DesignOptPy `describe_geometry` returns the same fields, with the status `"complete"` where Rust has `None`.
+
 ## Work and failure signals
 
 `GeometryWorkPolicy` defaults to 100,000 live hull facets, 100,000 exact geometry cells, and one million planar boundary combinations.

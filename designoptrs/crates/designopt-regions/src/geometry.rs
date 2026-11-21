@@ -567,6 +567,182 @@ pub fn geometry_is_subset(
     }
 }
 
+/// Kind of description that a region enters the geometry comparisons with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum GeometryDescriptionKind {
+    /// Rounded normalized box endpoints: bounding boxes, unfitted hulls, and planar regions without cuts.
+    Box,
+    /// Rounded normalized vertices of a convex set: fitted hulls and planar regions with cuts.
+    Convex,
+    /// Merged exposed coordinate faces of a corner-removal region.
+    Corner,
+}
+
+impl GeometryDescriptionKind {
+    /// Return the public kind name used by every binding: `"box"`, `"convex"`, or `"corner"`.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Box => "box",
+            Self::Convex => "convex",
+            Self::Corner => "corner",
+        }
+    }
+}
+
+/// Normalized description of one region, exactly as `geometry_change` and `geometry_is_subset` compare it.
+///
+/// Coordinates are normalized to the declared domain, `(x - lower) / width`, and rounded to
+/// `GeometryWorkPolicy::precision_digits` decimal places with ties to even. Vertex and face rows are unique and
+/// sorted in increasing lexicographic order. DesignOptPy `GeometryDescription` has the same fields; its `status`
+/// is `"complete"` where this record has `None`.
+#[derive(Debug, Clone, Serialize)]
+pub struct GeometryDescription {
+    /// Kind of the description, also when the description is incomplete.
+    pub kind: GeometryDescriptionKind,
+    /// Shape `(2, d)`: the lower and upper limits of the description in normalized coordinates. `Box`: equal to
+    /// `boundary`. `Convex`: the columnwise minimum and maximum of the vertex rows. `Corner`: the plane coordinate
+    /// of each face row updates the column of its face axis, and its other-axis limits update the other columns.
+    /// None when the description is incomplete, or when `boundary` has no row (empty geometry).
+    pub bounds: Option<Array2<f64>>,
+    /// `Box`: the `(2, d)` matrix of the rounded lower and upper endpoints. `Convex`: the `(n, d)` sorted unique
+    /// rounded vertices. `Corner`: the `(n, 2d)` merged exposed-face rows of `corner_boundary_faces`: the
+    /// zero-based face axis, the plane coordinate, then the lower limits and the upper limits of the other
+    /// coordinates in increasing coordinate order. Zero rows describe complete empty geometry. None when incomplete.
+    pub boundary: Option<Array2<f64>>,
+    /// True when the description was built within the work and arithmetic limits.
+    pub complete: bool,
+    /// None when complete. Otherwise the status of the unavailable-geometry error that stopped the description.
+    /// The values that DesignOptPy shares are `WorkLimit`, `ArithmeticUnavailable`, `MembershipTolerance`, and
+    /// `HullConsistency`; the native steps can also report another `GeometryStatus`.
+    pub status: Option<GeometryStatus>,
+}
+
+/// Return the canonical normalized description of `region` that the geometry comparisons use.
+///
+/// Inputs: a native region and the work policy, whose `precision_digits` sets the rounding.
+/// Output: a `GeometryDescription`. The description follows the steps of `geometry_change` in their order, with
+/// the same private helpers, so the record is exactly what the comparisons compare:
+///
+/// - a bounding box, an unfitted hull, and a planar region without cuts give `Box`: the fitted box, the pending
+///   box, or the envelope; an uninitialized region gives its domain, the unit box;
+/// - a fitted hull and a planar region with cuts give `Convex`, described by their vertices. A positive configured
+///   membership tolerance gives `MembershipTolerance`. The planar reconstruction is limited by
+///   `maximum_combinations` (`WorkLimit`) and by its exact model-conversion and arithmetic checks
+///   (`ArithmeticUnavailable`). A region without vertices gives a complete `0 x d` boundary and no bounds;
+///   a fitted hull gives its sample vertices, which the comparisons read in the same way;
+/// - a corner-removal region gives `Corner`, its merged exposed faces, limited by `maximum_cells` (`WorkLimit`).
+///
+/// Every unavailable-geometry error of these steps (`RegionError::GeometryUnavailable`) gives an incomplete record:
+/// `complete` false, `bounds` and `boundary` None, the kind of the attempted description, and the error status.
+///
+/// Errors: an invalid policy, and a dynamic region (`InvalidInput("dynamic regions have no native geometry
+/// description")`), are input errors. Every other error of the steps propagates unchanged.
+///
+/// Theory: one normalized format lets one metric compare different representations. A box enters a comparison
+/// with convex geometry as its corners, and a convex set is the convex hull of its vertices, so redundant points
+/// can be dropped without changing the set. Rounding gives every path one resolution, so rows that differ only by
+/// floating-point error become one row, and equal sets compare as zero.
+///
+/// Numeric domain: finite normalized coordinates. Defining coordinates that normalization cannot keep apart, or
+/// unrepresentable plane equations, give an incomplete record with `ArithmeticUnavailable`.
+/// DesignOptPy `describe_geometry` returns the same record.
+pub fn describe_geometry(
+    region: &Region,
+    policy: &GeometryWorkPolicy,
+) -> RegionResult<GeometryDescription> {
+    policy.validate()?;
+    if region.as_dynamic().is_some() {
+        return Err(RegionError::InvalidInput(
+            "dynamic regions have no native geometry description".into(),
+        ));
+    }
+    let kind = match region {
+        Region::CornerRemoval(_) => GeometryDescriptionKind::Corner,
+        _ if box_description(region).is_some() => GeometryDescriptionKind::Box,
+        _ => GeometryDescriptionKind::Convex,
+    };
+    let boundary = match (box_description(region), region) {
+        (Some(bounds), _) => rounded_box(region.bounds(), bounds, policy.precision_digits),
+        (None, Region::CornerRemoval(corner)) => reject_membership_tolerance(region)
+            .and_then(|()| corner_faces(corner, policy, &mut ComparisonWork::default())),
+        (None, _) => reject_membership_tolerance(region).and_then(|()| {
+            check_coordinate_resolution(region, region)?;
+            let polytope = convex_polytope(region)?;
+            let vertices =
+                convex_vertices(region, &polytope, policy, &mut ComparisonWork::default())?;
+            Ok(rounded_vertices(vertices, policy.precision_digits)?
+                .0
+                .points)
+        }),
+    };
+    let boundary = match boundary {
+        Ok(boundary) => boundary,
+        Err(RegionError::GeometryUnavailable { status, .. }) => {
+            return Ok(GeometryDescription {
+                kind,
+                bounds: None,
+                boundary: None,
+                complete: false,
+                status: Some(status),
+            });
+        }
+        Err(error) => return Err(error),
+    };
+    let bounds = match kind {
+        GeometryDescriptionKind::Box => Some(boundary.clone()),
+        GeometryDescriptionKind::Convex => vertex_bounds(&boundary),
+        GeometryDescriptionKind::Corner => face_bounds(&boundary),
+    };
+    Ok(GeometryDescription {
+        kind,
+        bounds,
+        boundary: Some(boundary),
+        complete: true,
+        status: None,
+    })
+}
+
+/// Return the `(2, d)` columnwise minimum and maximum of vertex rows, or None for zero rows.
+fn vertex_bounds(vertices: &Array2<f64>) -> Option<Array2<f64>> {
+    if vertices.nrows() == 0 {
+        return None;
+    }
+    let mut bounds = Array2::zeros((2, vertices.ncols()));
+    for (j, column) in vertices.columns().into_iter().enumerate() {
+        bounds[[0, j]] = column.fold(f64::INFINITY, |low, &value| low.min(value));
+        bounds[[1, j]] = column.fold(f64::NEG_INFINITY, |high, &value| high.max(value));
+    }
+    Some(bounds)
+}
+
+/// Return the `(2, d)` limits of corner face rows `[axis, plane, other lower, other upper]`, or None for zero rows.
+///
+/// The plane coordinate of each row updates the lower and upper limit of its axis column. Its other-axis lower and
+/// upper limits update the other columns, in increasing coordinate order.
+fn face_bounds(faces: &Array2<f64>) -> Option<Array2<f64>> {
+    if faces.nrows() == 0 {
+        return None;
+    }
+    let dimension = faces.ncols() / 2;
+    let mut bounds = Array2::zeros((2, dimension));
+    bounds.row_mut(0).fill(f64::INFINITY);
+    bounds.row_mut(1).fill(f64::NEG_INFINITY);
+    for face in faces.rows() {
+        // The axis column holds a small exact integer, so the conversion is exact.
+        let axis = face[0] as usize;
+        let mut update = |column: usize, low: f64, high: f64| {
+            bounds[[0, column]] = bounds[[0, column]].min(low);
+            bounds[[1, column]] = bounds[[1, column]].max(high);
+        };
+        update(axis, face[1], face[1]);
+        for (k, column) in (0..dimension).filter(|&column| column != axis).enumerate() {
+            update(column, face[2 + k], face[1 + dimension + k]);
+        }
+    }
+    Some(bounds)
+}
+
 /// Select the real set comparison and return its scalar and metric identity.
 fn change_impl(
     prior: &Region,

@@ -25,6 +25,7 @@ These files come from the region classes of designoptpy.sso.regions
 - G025-witness-source.json: PlanarRegion.updated with redundancy_rule and
   witness_source, and prune_planar_cuts_by_witness with the rows of each
   witness source.
+- G031-describe-geometry.json: describe_geometry and geometry_change.
 
 Each file has a "description" field that states the behavior, its conventions,
 and the test tolerance. A nonfinite value is written as {"state": "nonfinite",
@@ -32,8 +33,9 @@ and the test tolerance. A nonfinite value is written as {"state": "nonfinite",
 value as {"state": "unavailable"}. These tests read the files:
 point_hull_functions.rs (G168), hull_linear_programming.rs (G169),
 sampling_box_slack.rs (G027), planar_slice_hull.rs (G032),
-corner_orientation_order.rs (G324), and planar_witness_source.rs (G023 and
-G025). DesignOptRs thus keeps the behavior of
+corner_orientation_order.rs (G324), planar_witness_source.rs (G023 and
+G025), and geometry_descriptions.rs (G031). DesignOptRs thus keeps the
+behavior of
 DesignOptPy without the DesignOptPy source tree.
 
 The files hold only generated numbers and short descriptions. They are
