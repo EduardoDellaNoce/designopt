@@ -334,14 +334,22 @@ fn index_base_conversion(a: &Args) -> BridgeResult<Value> {
         }
     };
     if !matches!(shape.len(), 1 | 2) {
-        return Err(BridgeError::invalid("index_query must have one or two axes"));
+        return Err(BridgeError::invalid(
+            "index_query must have one or two axes",
+        ));
     }
-    let columns = if vector { (shape[0], 1) } else { (shape[0], shape[1]) };
+    let columns = if vector {
+        (shape[0], 1)
+    } else {
+        (shape[0], shape[1])
+    };
     let conversion = match a.required("index_query")? {
         Value::IndexArray { data, .. } => {
             let positions = data
                 .iter()
-                .map(|v| usize::try_from(*v).map_err(|_| BridgeError::invalid("index exceeds usize")))
+                .map(|v| {
+                    usize::try_from(*v).map_err(|_| BridgeError::invalid("index exceeds usize"))
+                })
                 .collect::<BridgeResult<Vec<_>>>()?;
             let positions = Array2::from_shape_vec(columns, positions)
                 .map_err(|error| BridgeError::invalid(error.to_string()))?;
@@ -365,7 +373,14 @@ fn index_base_conversion(a: &Args) -> BridgeResult<Value> {
     let position = |entry: &Option<usize>| maybe(*entry, |p| Value::UInt(p as u64));
     let (positions, mask) = if vector {
         (
-            Value::List(conversion.positions.column(0).iter().map(position).collect()),
+            Value::List(
+                conversion
+                    .positions
+                    .column(0)
+                    .iter()
+                    .map(position)
+                    .collect(),
+            ),
             boolean(&conversion.mask.column(0)),
         )
     } else {

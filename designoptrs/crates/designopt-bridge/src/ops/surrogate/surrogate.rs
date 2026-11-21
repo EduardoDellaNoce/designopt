@@ -9,7 +9,11 @@ type Session = Rc<RefCell<FailureLatch>>;
 fn host_covariance(
     callback: CallbackRef,
     session: Session,
-) -> impl Fn(ArrayView2<'_, f64>, ArrayView2<'_, f64>, ArrayView1<'_, f64>) -> designopt_core::Result<Array2<f64>>
+) -> impl Fn(
+    ArrayView2<'_, f64>,
+    ArrayView2<'_, f64>,
+    ArrayView1<'_, f64>,
+) -> designopt_core::Result<Array2<f64>>
 + 'static {
     move |left: ArrayView2<'_, f64>, right: ArrayView2<'_, f64>, scales: ArrayView1<'_, f64>| {
         let latch = session.borrow().clone();
@@ -45,7 +49,10 @@ fn host_trend(
 /// Input: the constructor options and the key `kernel_candidates` or `basis_candidates`. Output: the
 /// list entries, or None when the key is absent, None, or holds built-in names only (the options
 /// reader then sets the native list).
-fn callback_candidates<'a>(options: Option<&'a Value>, key: &str) -> BridgeResult<Option<&'a [Value]>> {
+fn callback_candidates<'a>(
+    options: Option<&'a Value>,
+    key: &str,
+) -> BridgeResult<Option<&'a [Value]>> {
     let Some(list) = options.map(|value| value.field(key)).transpose()?.flatten() else {
         return Ok(None);
     };
@@ -123,9 +130,10 @@ fn new(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
             ));
         };
         if let Some(callback) = covariance {
-            **model = (**model)
-                .clone()
-                .with_covariance("python_covariance", host_covariance(callback, session.clone()))?;
+            **model = (**model).clone().with_covariance(
+                "python_covariance",
+                host_covariance(callback, session.clone()),
+            )?;
         }
         if let Some(callback) = trend {
             **model = (**model)

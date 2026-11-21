@@ -175,13 +175,12 @@ pub(super) fn strategy_options(
                 "exploration_factor" => options.exploration_factor = checked_extract(value)?,
                 "model_type" => {
                     options.model_type = Some(
-                        TopDownModelType::from_name(&checked_extract::<String>(value)?).ok_or_else(
-                            || {
+                        TopDownModelType::from_name(&checked_extract::<String>(value)?)
+                            .ok_or_else(|| {
                                 BridgeError::invalid(
                                     "model_type must be 'gaussian' or 'point-prediction'",
                                 )
-                            },
-                        )?,
+                            })?,
                     )
                 }
                 _ => {

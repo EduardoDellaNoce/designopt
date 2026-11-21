@@ -12,12 +12,16 @@ use crate::{
 };
 use designopt_core::parallel::WorkerCount;
 use designopt_truss::{
-    ConditionMethod, ElementValues, MaterialFeasibilityEstimator, MovableNodeProperties,
-    SampleElementValues, TrussAnalysisOptions, TrussAnalysisResult, TrussApplicationDefinition,
-    TrussError, TrussEvaluationOptions, TrussGeometry, TrussMappingResult, TrussModel,
-    analyze_truss_with_options, evaluate_movable_node_truss_with_options,
+    BarPropertyTrussStudyName, ConditionMethod, ElementValues, MaterialFeasibilityEstimator,
+    MaterialProperty, ModulusFunction, MovableNodeProperties, MovableNodeTrussStudyName,
+    NonfiniteMaterialPolicy, SampleElementValues, TrussAnalysisOptions, TrussAnalysisResult,
+    TrussApplicationDefinition, TrussError, TrussEvaluationOptions, TrussGeometry,
+    TrussMappingResult, TrussModel, TrussTopologyName, TubeMaterial, analyze_truss_with_options,
+    bar_property_truss_study, evaluate_movable_node_truss_with_options,
     evaluate_truss_bar_properties_fixed_material_with_options,
-    evaluate_truss_bar_properties_with_options, prepare_truss_geometry, two_bar_definition,
+    evaluate_truss_bar_properties_movable_nodes_with_options,
+    evaluate_truss_bar_properties_with_options, movable_node_truss_study, prepare_truss_geometry,
+    truss_topology, tube_section_properties, two_bar_definition,
 };
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis};
 
@@ -249,6 +253,17 @@ fn performance_names(args: &Args, _: &mut CallContext) -> BridgeResult<Value> {
         .map(Value::as_bool)
         .transpose()?
         .unwrap_or(true);
+    // The local-buckling form appends one local_buckling_ratio column per element.
+    if args
+        .optional("local_buckling")
+        .map(Value::as_bool)
+        .transpose()?
+        .unwrap_or(false)
+    {
+        return to_value(
+            &designopt_truss::truss_performance_names_with_local_buckling(&definition, normalized),
+        );
+    }
     to_value(&designopt_truss::truss_performance_names(
         &definition,
         normalized,
@@ -437,7 +452,7 @@ fn bar_properties(args: &Args, context: &mut CallContext) -> BridgeResult<Value>
         estimator
             .as_mut()
             .map(|value| &mut **value as &mut dyn MaterialFeasibilityEstimator),
-        &evaluation_options(args)?,
+        &material_evaluation_options(args)?,
     );
     latch.check()?;
     mapping_value(result.map_err(truss_error)?)
@@ -459,7 +474,7 @@ fn fixed_material(args: &Args, context: &mut CallContext) -> BridgeResult<Value>
         estimator
             .as_mut()
             .map(|value| &mut **value as &mut dyn MaterialFeasibilityEstimator),
-        &evaluation_options(args)?,
+        &material_evaluation_options(args)?,
     );
     latch.check()?;
     mapping_value(result.map_err(truss_error)?)
@@ -492,6 +507,249 @@ fn movable(args: &Args, _: &mut CallContext) -> BridgeResult<Value> {
     )
 }
 
+/// Read `nonfinite_material_policy`: `raise` (default, an input error) or `reject` (an infeasible design).
+fn material_policy(args: &Args) -> BridgeResult<NonfiniteMaterialPolicy> {
+    match args.optional("nonfinite_material_policy") {
+        None => Ok(NonfiniteMaterialPolicy::default()),
+        Some(value) => NonfiniteMaterialPolicy::from_name(value.as_text()?).map_err(truss_error),
+    }
+}
+
+/// Read the evaluation options of a material-callback batch operation, with its nonfinite material policy.
+fn material_evaluation_options(args: &Args) -> BridgeResult<TrussEvaluationOptions> {
+    Ok(TrussEvaluationOptions {
+        nonfinite_material_policy: material_policy(args)?,
+        ..evaluation_options(args)?
+    })
+}
+
+/// Host modulus function of a movable-node tube: one call per batch, `(samples, elements)` modulus to the same shape.
+struct HostModulus<'a> {
+    callback: &'a CallbackRef,
+    latch: &'a FailureLatch,
+}
+impl ModulusFunction for HostModulus<'_> {
+    /// Send the modulus matrix and read a real matrix of the same shape. A host failure stays in the latch.
+    fn evaluate(&mut self, modulus: ArrayView2<'_, f64>) -> TrussAnalysisResult<Array2<f64>> {
+        let result = self
+            .callback
+            .call(
+                Value::List(vec![array_value(&modulus)]),
+                &mut CallScope::new(self.latch.clone(), None),
+            )
+            .and_then(|value| matrix(&value));
+        result.map_err(|error| {
+            self.latch.capture(HostFailure::new(error.message.clone()));
+            TrussError::Numerical(error.message)
+        })
+    }
+}
+
+/// Read one tube material property: a host callback of the modulus, or a scalar, element vector, or sample matrix.
+fn material_property<'a>(
+    value: &'a Value,
+    name: &str,
+    latch: &'a FailureLatch,
+    slot: &'a mut Option<HostModulus<'a>>,
+) -> BridgeResult<MaterialProperty<'a>> {
+    match value {
+        Value::Callback(callback) => {
+            let host = slot.insert(HostModulus { callback, latch });
+            Ok(MaterialProperty::OfModulus(host))
+        }
+        _ => Ok(MaterialProperty::Values(sample_elements(value, name)?)),
+    }
+}
+
+/// Evaluate radius, thickness, and modulus blocks plus movable node coordinates with a tube material.
+fn movable_nodes(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
+    let designs = matrix(args.required("designs")?)?;
+    let definition: TrussApplicationDefinition = object(args.required("definition")?)?;
+    let latch = context.failure_latch.clone();
+    let (mut density_slot, mut strength_slot, mut poisson_slot) = (None, None, None);
+    let mut material = TubeMaterial {
+        density: material_property(
+            args.required("density")?,
+            "density",
+            &latch,
+            &mut density_slot,
+        )?,
+        yield_strength: material_property(
+            args.required("yield_strength")?,
+            "yield_strength",
+            &latch,
+            &mut strength_slot,
+        )?,
+        poisson_ratio: args
+            .optional("poisson_ratio")
+            .map(|value| material_property(value, "poisson_ratio", &latch, &mut poisson_slot))
+            .transpose()?,
+    };
+    let mut estimator = material_estimator(args, &latch)?;
+    let result = evaluate_truss_bar_properties_movable_nodes_with_options(
+        designs.view(),
+        &definition,
+        &mut material,
+        estimator
+            .as_mut()
+            .map(|value| &mut **value as &mut dyn MaterialFeasibilityEstimator),
+        &material_evaluation_options(args)?,
+    );
+    latch.check()?;
+    mapping_value(result.map_err(truss_error)?)
+}
+
+/// Return the area, the second moment of area, and the wall deficit of thin-walled tubes of any array shape.
+fn tube_properties(args: &Args, _: &mut CallContext) -> BridgeResult<Value> {
+    let read = |name: &str| -> BridgeResult<ndarray::ArrayD<f64>> {
+        let (shape, data) = args.real_array(name)?;
+        ndarray::ArrayD::from_shape_vec(ndarray::IxDyn(shape), data.to_vec())
+            .map_err(|error| BridgeError::invalid(error.to_string()))
+    };
+    let radius = read("radius")?;
+    let thickness = read("thickness")?;
+    let properties =
+        tube_section_properties(radius.view(), thickness.view()).map_err(truss_error)?;
+    Ok(Value::Record(vec![
+        ("area".into(), array_value(&properties.area)),
+        (
+            "moment_of_inertia".into(),
+            array_value(&properties.moment_of_inertia),
+        ),
+        (
+            "geometry_deficit".into(),
+            array_value(&properties.geometry_deficit),
+        ),
+    ]))
+}
+
+/// Own a truss definition object.
+fn definition_value(definition: &TrussApplicationDefinition) -> Value {
+    Value::Object(ObjectCell::new(
+        "TrussApplicationDefinition",
+        definition.clone(),
+    ))
+}
+/// Copy an optional box as `[lower, upper]` real vectors, or None.
+fn box_bounds(bounds: Option<&designopt_core::DesignBox>) -> Value {
+    bounds.map_or(Value::None, |bounds| {
+        Value::List(vec![
+            array_value(bounds.lower()),
+            array_value(bounds.upper()),
+        ])
+    })
+}
+/// Copy an optional camera position, or None.
+fn camera(position: Option<[f64; 3]>) -> Value {
+    position.map_or(Value::None, |position| {
+        Value::List(position.iter().map(|value| Value::Real(*value)).collect())
+    })
+}
+
+/// Return one built-in truss topology record by its exact name.
+fn topology(args: &Args, _: &mut CallContext) -> BridgeResult<Value> {
+    let name = TrussTopologyName::from_name(args.text("name")?).map_err(truss_error)?;
+    let topology = truss_topology(name);
+    Ok(Value::Record(vec![
+        ("name".into(), Value::Text(topology.name.name().into())),
+        ("definition".into(), definition_value(&topology.definition)),
+        (
+            "initial_design".into(),
+            array_value(&topology.initial_design),
+        ),
+        (
+            "design_space".into(),
+            box_bounds(topology.design_space.as_ref()),
+        ),
+        (
+            "figure_size_multiplier".into(),
+            Value::Real(topology.figure_size_multiplier),
+        ),
+        ("camera_position".into(), camera(topology.camera_position)),
+    ]))
+}
+
+/// Return one built-in bar-property study record by its exact name.
+fn bar_study(args: &Args, _: &mut CallContext) -> BridgeResult<Value> {
+    let name = BarPropertyTrussStudyName::from_name(args.text("name")?).map_err(truss_error)?;
+    let study = bar_property_truss_study(name);
+    Ok(Value::Record(vec![
+        ("name".into(), Value::Text(study.name.name().into())),
+        ("definition".into(), definition_value(&study.definition)),
+        (
+            "maximum_iterations_per_phase".into(),
+            Value::UInt(study.maximum_iterations_per_phase as u64),
+        ),
+        ("growth_rate".into(), Value::Real(study.growth_rate)),
+        (
+            "trimming_passes".into(),
+            Value::Text(study.trimming_passes.into()),
+        ),
+    ]))
+}
+
+/// Return one built-in movable-node study record by its exact name; the units form one record.
+fn movable_study(args: &Args, _: &mut CallContext) -> BridgeResult<Value> {
+    let name = MovableNodeTrussStudyName::from_name(args.text("name")?).map_err(truss_error)?;
+    let study = movable_node_truss_study(name);
+    let count = |value: usize| Value::UInt(value as u64);
+    Ok(Value::Record(vec![
+        ("name".into(), Value::Text(study.name.name().into())),
+        ("definition".into(), definition_value(&study.definition)),
+        (
+            "cross_section_area".into(),
+            Value::Real(study.cross_section_area),
+        ),
+        ("young_modulus".into(), Value::Real(study.young_modulus)),
+        ("density".into(), Value::Real(study.density)),
+        ("units".into(), to_value(&study.units)?),
+        ("initial_design".into(), array_value(&study.initial_design)),
+        (
+            "displacement_design_space".into(),
+            box_bounds(Some(&study.displacement_design_space)),
+        ),
+        (
+            "mass_design_space".into(),
+            box_bounds(Some(&study.mass_design_space)),
+        ),
+        ("number_samples".into(), count(study.number_samples)),
+        (
+            "displacement_maximum_iterations_per_phase".into(),
+            count(study.displacement_maximum_iterations_per_phase),
+        ),
+        (
+            "mass_maximum_iterations_per_phase".into(),
+            count(study.mass_maximum_iterations_per_phase),
+        ),
+        (
+            "displacement_and_mass_maximum_iterations_per_phase".into(),
+            count(study.displacement_and_mass_maximum_iterations_per_phase),
+        ),
+        (
+            "displacement_growth_rate".into(),
+            Value::Real(study.displacement_growth_rate),
+        ),
+        (
+            "mass_growth_rate".into(),
+            Value::Real(study.mass_growth_rate),
+        ),
+        (
+            "trimming_passes".into(),
+            Value::Text(study.trimming_passes.into()),
+        ),
+        ("random_truss_count".into(), count(study.random_truss_count)),
+        ("camera_position".into(), camera(study.camera_position)),
+        (
+            "figure_size_multiplier".into(),
+            Value::Real(study.figure_size_multiplier),
+        ),
+    ]))
+}
+
+/// Return a list of exact names.
+fn names(values: impl Iterator<Item = &'static str>) -> Value {
+    Value::List(values.map(|name| Value::Text(name.into())).collect())
+}
 /// Build a required parameter.
 const fn required(name: &'static str, kind: ParamKind) -> Param {
     Param {
@@ -625,12 +883,104 @@ pub(crate) fn register(registry: &mut Registry) {
             Operation {
                 name: "truss_performance_names",
                 family: "truss",
-                doc: "Return displacement, mass, stress, and buckling column names without evaluating designs.",
+                doc: "Return displacement, mass, stress, and buckling column names without evaluating designs. local_buckling (default false) appends one local_buckling_ratio[e] column per element, the columns of the movable-node tube evaluation.",
                 params: &[
                     required("definition", Object),
                     keyword("normalized_stress", Bool, "true"),
+                    keyword("local_buckling", Bool, "false"),
                 ],
                 run: performance_names,
+            },
+            Operation {
+                name: "evaluate_truss_bar_properties_movable_nodes",
+                family: "truss",
+                doc: "Evaluate radius, thickness, and modulus blocks followed by the movable node coordinates, shape (samples, 3*elements + movable coordinates), with tube sections. density, yield_strength, and the optional poisson_ratio are a scalar, an element vector, a sample-by-element matrix, or a host callback modulus_matrix -> matrix of the same shape (one call per batch). With poisson_ratio the columns include the local buckling ratios. The material callback forms are those of evaluate_truss_bar_properties. nonfinite_material_policy raise (default) fails on a nonfinite material deficit; reject marks the design infeasible.",
+                params: &[
+                    required("designs", RealArray),
+                    required("definition", Object),
+                    required("density", Any),
+                    required("yield_strength", Any),
+                    keyword("poisson_ratio", Any, "None"),
+                    keyword(
+                        "material_feasibility_estimator",
+                        Optional(&Callback),
+                        "None",
+                    ),
+                    keyword(
+                        "material_feasibility_estimator_batch",
+                        Optional(&Callback),
+                        "None",
+                    ),
+                    keyword("keep_diagnostics", Bool, "false"),
+                    keyword("workers", UInt, "1"),
+                    keyword("condition_method", Text, "exact"),
+                    keyword("nonfinite_material_policy", Text, "raise"),
+                ],
+                run: movable_nodes,
+            },
+            Operation {
+                name: "tube_section_properties",
+                family: "truss",
+                doc: "Return {area, moment_of_inertia, geometry_deficit} of thin-walled tubes from radius and thickness arrays of one equal shape. The deficit is thickness - radius, positive infinity for a radius or thickness that is not positive and finite; a positive deficit marks an infeasible wall.",
+                params: &[
+                    required("radius", RealArray),
+                    required("thickness", RealArray),
+                ],
+                run: tube_properties,
+            },
+            Operation {
+                name: "truss_topology",
+                family: "truss",
+                doc: "Return the built-in topology record {name, definition, initial_design, design_space ([lower, upper] or None), figure_size_multiplier, camera_position (or None)} of an exact name of truss_topology_names.",
+                params: &[required("name", Text)],
+                run: topology,
+            },
+            Operation {
+                name: "bar_property_truss_study",
+                family: "truss",
+                doc: "Return the built-in bar-property study record {name, definition, maximum_iterations_per_phase, growth_rate, trimming_passes} of an exact name of bar_property_truss_study_names.",
+                params: &[required("name", Text)],
+                run: bar_study,
+            },
+            Operation {
+                name: "movable_node_truss_study",
+                family: "truss",
+                doc: "Return the built-in movable-node study record of an exact name of movable_node_truss_study_names: definition, cross_section_area, young_modulus, density, units (a record of unit names), initial_design, the displacement and mass design spaces ([lower, upper]), number_samples, the iteration limits and growth rates per study phase, trimming_passes, random_truss_count, camera_position, and figure_size_multiplier.",
+                params: &[required("name", Text)],
+                run: movable_study,
+            },
+            Operation {
+                name: "truss_topology_names",
+                family: "truss",
+                doc: "Return the exact names of the built-in truss topologies.",
+                params: &[],
+                run: |_, _| Ok(names(TrussTopologyName::ALL.iter().map(|name| name.name()))),
+            },
+            Operation {
+                name: "bar_property_truss_study_names",
+                family: "truss",
+                doc: "Return the exact names of the built-in bar-property truss studies.",
+                params: &[],
+                run: |_, _| {
+                    Ok(names(
+                        BarPropertyTrussStudyName::ALL
+                            .iter()
+                            .map(|name| name.name()),
+                    ))
+                },
+            },
+            Operation {
+                name: "movable_node_truss_study_names",
+                family: "truss",
+                doc: "Return the exact names of the built-in movable-node truss studies.",
+                params: &[],
+                run: |_, _| {
+                    Ok(names(
+                        MovableNodeTrussStudyName::ALL
+                            .iter()
+                            .map(|name| name.name()),
+                    ))
+                },
             },
             Operation {
                 name: "evaluate_truss_bar_properties",
@@ -652,6 +1002,7 @@ pub(crate) fn register(registry: &mut Registry) {
                     keyword("keep_diagnostics", Bool, "false"),
                     keyword("workers", UInt, "1"),
                     keyword("condition_method", Text, "exact"),
+                    keyword("nonfinite_material_policy", Text, "raise"),
                 ],
                 run: bar_properties,
             },
@@ -677,6 +1028,7 @@ pub(crate) fn register(registry: &mut Registry) {
                     keyword("keep_diagnostics", Bool, "false"),
                     keyword("workers", UInt, "1"),
                     keyword("condition_method", Text, "exact"),
+                    keyword("nonfinite_material_policy", Text, "raise"),
                 ],
                 run: fixed_material,
             },

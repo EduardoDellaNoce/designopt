@@ -136,9 +136,9 @@ pub(super) fn construct_model(dictionary: Option<&Value>) -> BridgeResult<Native
                 "basis" => options.basis = basis(value)?,
                 // A list with a host callback is installed by the Surrogate constructor instead.
                 "kernel_candidates" | "basis_candidates"
-                    if value
-                        .as_list()
-                        .is_ok_and(|entries| entries.iter().any(|e| matches!(e, Value::Callback(_)))) => {}
+                    if value.as_list().is_ok_and(|entries| {
+                        entries.iter().any(|e| matches!(e, Value::Callback(_)))
+                    }) => {}
                 "kernel_candidates" => {
                     options.kernel_candidates = if matches!(value, Value::None) {
                         None

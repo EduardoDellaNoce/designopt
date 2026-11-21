@@ -4,8 +4,8 @@ use super::support::*;
 use crate::{Args, BridgeError, BridgeResult, CallContext, ParamKind as K, Registry, Value};
 use designopt_point::differentiation::{Hessian, ObjectiveHessian};
 use designopt_point::gradient_methods::*;
-use designopt_point::{ConvergenceState, Gradient, Objective, ObjectiveGradient};
 use designopt_point::line_search::LineSearch;
+use designopt_point::{ConvergenceState, Gradient, Objective, ObjectiveGradient};
 use ndarray::{Array1, Array2, ArrayView1};
 use std::rc::Rc;
 

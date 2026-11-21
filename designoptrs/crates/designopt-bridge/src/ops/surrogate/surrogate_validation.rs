@@ -67,6 +67,8 @@ fn find_uncertainty_score(args: &Args, context: &mut CallContext) -> BridgeResul
                 "evaluation_budget",
                 "evaluation_batch_size",
                 "retain_history",
+                "measure_choice",
+                "deficit_weight",
             ],
         )? {
             match name.as_str() {
@@ -74,6 +76,15 @@ fn find_uncertainty_score(args: &Args, context: &mut CallContext) -> BridgeResul
                 "evaluation_budget" => options.evaluation_budget = checked_extract(value)?,
                 "evaluation_batch_size" => options.evaluation_batch_size = checked_extract(value)?,
                 "retain_history" => options.retain_history = checked_extract(value)?,
+                "measure_choice" => {
+                    options.measure_choice = super::mapping_learning::response_choice(
+                        &checked_extract::<String>(value)?,
+                    )?
+                }
+                "deficit_weight" => {
+                    options.deficit_weight =
+                        checked_extract::<Option<Vec<f64>>>(value)?.map(ndarray::Array1::from_vec)
+                }
                 _ => unreachable!(),
             }
         }

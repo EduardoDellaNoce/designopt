@@ -244,7 +244,10 @@ pub(super) fn register(registry: &mut Registry) {
                     |o, a, _| {
                         o.with::<StencilDifferentiationPlan, _>(|s| {
                             evidence(
-                                &s.from_group_values(a.usize("group")?, v2(a.required("values")?)?)?,
+                                &s.from_group_values(
+                                    a.usize("group")?,
+                                    v2(a.required("values")?)?,
+                                )?,
                             )
                         })
                     },

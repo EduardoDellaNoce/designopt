@@ -116,7 +116,9 @@ pub(super) fn evaluation_options(
 /// Input: the optional `options` argument. Output: the record without `evaluation`, for the native option
 /// reader, and the `evaluation` value. The native solver options keep the policy outside their struct, so
 /// this key is read separately. A record without the key returns a copy and None.
-pub(super) fn split_evaluation(options: Option<&Value>) -> BridgeResult<(Option<Value>, Option<Value>)> {
+pub(super) fn split_evaluation(
+    options: Option<&Value>,
+) -> BridgeResult<(Option<Value>, Option<Value>)> {
     let Some(value) = options.filter(|value| !matches!(value, Value::None)) else {
         return Ok((None, None));
     };
@@ -140,7 +142,9 @@ pub(super) fn split_evaluation(options: Option<&Value>) -> BridgeResult<(Option<
 pub(super) fn require_constraints(args: &Args, evaluation: Option<&Value>) -> BridgeResult<()> {
     if args.optional("constraints").is_none() {
         if evaluation.is_some_and(|value| !matches!(value, Value::None)) {
-            return Err(BridgeError::invalid("evaluation requires a constraints callback"));
+            return Err(BridgeError::invalid(
+                "evaluation requires a constraints callback",
+            ));
         }
         super::constrained::reject_unused_tolerances(args)?;
     }

@@ -815,3 +815,50 @@ fn host_regions_cross_threads_but_call_hosts_only_on_their_owner_thread() {
     );
     assert!(released.get());
 }
+
+/// Sampler options take the DesignOptPy names of B1 rename 2, and the old names fail.
+///
+/// Regression: the bridge reads `maximum_proposals` or `batch_size` again, so C, C++, and Julia callers
+/// use a spelling that DesignOptPy and the Python binding do not have.
+#[test]
+fn region_sampler_options_use_the_shared_names() {
+    let registry = Registry::standard();
+    let region = registry
+        .call(
+            "CandidateRegion.box_region",
+            &arguments(vec![unit_box()], vec![]),
+        )
+        .expect("native region")
+        .value;
+    let options = Value::Record(vec![
+        ("maximum_evaluations".into(), Value::UInt(100)),
+        ("maximum_refill_batch_size".into(), Value::UInt(2)),
+    ]);
+    let result = registry
+        .call(
+            "sample_region",
+            &arguments(
+                vec![region.clone(), Value::UInt(3)],
+                vec![("options", options)],
+            ),
+        )
+        .expect("renamed options")
+        .value;
+    assert_eq!(
+        field(&result, "samples").as_real_array().expect("rows").0,
+        &[3, 1]
+    );
+    for old in ["maximum_proposals", "batch_size"] {
+        let error = registry
+            .call(
+                "sample_region",
+                &arguments(
+                    vec![region.clone(), Value::UInt(3)],
+                    vec![("options", Value::Record(vec![(old.into(), Value::UInt(5))]))],
+                ),
+            )
+            .expect_err("old sampler name");
+        assert_eq!(error.kind, ErrorKind::InvalidInput);
+        assert!(error.message.contains(old), "{}", error.message);
+    }
+}

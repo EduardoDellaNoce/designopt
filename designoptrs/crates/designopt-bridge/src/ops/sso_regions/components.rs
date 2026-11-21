@@ -161,9 +161,10 @@ pub(super) fn trimming_options(
                 }
                 "leanness_order" => {
                     let choice = value.as_text()?;
-                    options.leanness_order = TrimmingOrderMode::from_name(choice).ok_or_else(|| {
-                        BridgeError::invalid(format!("invalid leanness_order: {}", choice))
-                    })?;
+                    options.leanness_order =
+                        TrimmingOrderMode::from_name(choice).ok_or_else(|| {
+                            BridgeError::invalid(format!("invalid leanness_order: {}", choice))
+                        })?;
                 }
                 "defer_leanness_updates" => options.defer_leanness_updates = read(value)?,
                 "maximum_passes" => options.maximum_passes = read(value)?,
@@ -233,9 +234,9 @@ pub(super) fn sso_options(dictionary: Option<&Value>) -> BridgeResult<ComponentS
                 }
                 "minimum_growth_factor" => options.minimum_growth_factor = read(value)?,
                 "maximum_growth_factor" => options.maximum_growth_factor = read(value)?,
-"minimum_growth_exponent" => options.minimum_growth_exponent = read(value)?,
+                "minimum_growth_exponent" => options.minimum_growth_exponent = read(value)?,
                 "save_evaluation_metadata" => options.save_evaluation_metadata = read(value)?,
-                                "growth_adaptation" => {
+                "growth_adaptation" => {
                     let choice = value.as_text()?;
                     options.growth_adaptation =
                         GrowthAdaptation::from_name(choice).ok_or_else(|| {

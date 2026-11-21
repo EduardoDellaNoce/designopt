@@ -864,16 +864,15 @@ fn convex_hull_evidence(
     let defaults = PlanarHullOptions::default();
     let options = PlanarHullOptions {
         tolerance: default(args, "tolerance", defaults.tolerance)?,
-        fixed_variables: args
-            .optional("fixed_variables")
-            .map(vector)
-            .transpose()?,
+        fixed_variables: args.optional("fixed_variables").map(vector).transpose()?,
         maximum_candidates: default(args, "maximum_candidates", defaults.maximum_candidates)?,
     };
     with_region(object, context, |region| match region {
-        Region::Planar(planar) => {
-            to_value(&planar.convex_hull_evidence(&options).map_err(region_error)?)
-        }
+        Region::Planar(planar) => to_value(
+            &planar
+                .convex_hull_evidence(&options)
+                .map_err(region_error)?,
+        ),
         _ => Err(BridgeError::invalid(
             "convex_hull_evidence requires planar geometry",
         )),
@@ -987,7 +986,10 @@ pub(super) fn register(registry: &mut Registry) {
                 name: "describe_geometry",
                 family: "sso_regions",
                 doc: "Describe native region geometry: kind (box, convex, or corner), bounds, boundary rows, complete, and status (None when complete; else work-limit, arithmetic-unavailable, membership-tolerance, or hull-consistency). geometry holds the work limits. An incomplete description is not a failure; dynamic regions fail.",
-                params: &[p("region", Object), k("geometry", Optional(&Record), "None")],
+                params: &[
+                    p("region", Object),
+                    k("geometry", Optional(&Record), "None"),
+                ],
                 run: describe,
             },
             Operation {

@@ -6,8 +6,8 @@ use crate::{
     Param, ParamKind as K, Registry, Value,
 };
 use designopt_point::PatternSearchOptions;
-use designopt_point::differentiation::CoordinateControl;
 use designopt_point::constrained::*;
+use designopt_point::differentiation::CoordinateControl;
 use designopt_point::gradient_methods::LocalOptions;
 use ndarray::{Array1, ArrayView1};
 use std::rc::Rc;
@@ -533,9 +533,7 @@ fn common(value: &Value, mut options: ConstrainedOptions) -> BridgeResult<Constr
             "evaluation_batch_size" => {
                 options.evaluation_batch_size = Option::<usize>::read(value)?
             }
-            "retain_derivative_records" => {
-                options.retain_derivative_records = bool::read(value)?
-            }
+            "retain_derivative_records" => options.retain_derivative_records = bool::read(value)?,
             "retain_derivatives" => options.retain_derivatives = bool::read(value)?,
             "retain_inner_results" => options.retain_inner_results = bool::read(value)?,
             "stationarity" => options.stationarity = StationarityOptions::read(value)?,
@@ -759,9 +757,7 @@ fn feasible(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
                 "max_evaluations" => settings.max_evaluations = Option::<usize>::read(value)?,
                 "strict_margin" => settings.strict_margin = f64::read(value)?,
                 "retain_history" => settings.retain_history = bool::read(value)?,
-                "equality_residual_weight" => {
-                    settings.equality_residual_weight = f64::read(value)?
-                }
+                "equality_residual_weight" => settings.equality_residual_weight = f64::read(value)?,
                 _ => unreachable!("validated feasible control"),
             }
         }

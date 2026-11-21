@@ -620,3 +620,131 @@ fn vectorized_population_objective_receives_one_matrix_per_generation() {
     assert_eq!(required(counts, "objective").as_uint().unwrap(), 32);
     assert_eq!(required(counts, "objective_batches").as_uint().unwrap(), 4);
 }
+
+/// Record each convergence-callback argument list and ask the solver to stop.
+struct StopRecorder {
+    seen: Rc<std::cell::RefCell<Vec<Value>>>,
+}
+impl HostCallback for StopRecorder {
+    /// Keep the copied arguments and return a Boolean stop request.
+    fn call(&self, args: Value, _: &mut CallScope<'_>) -> Result<Value, HostFailure> {
+        self.seen.borrow_mut().push(args);
+        Ok(Value::Bool(true))
+    }
+}
+
+/// Host convergence callbacks of the gradient methods receive one state record with both designs.
+///
+/// Regression: the bridge passes the older `(previous, next, iteration)` scalars again, so a host rule
+/// cannot test the design displacement that the native `ConvergenceState` provides.
+#[test]
+fn convergence_callback_receives_one_state_record_with_both_designs() {
+    let registry = Registry::standard();
+    let seen = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let objective = CallbackCell::new(Objective {
+        calls: Rc::new(Cell::new(0)),
+        fail: false,
+    });
+    registry
+        .call(
+            "optimize_gradient",
+            &arguments(
+                vec![
+                    Value::Text("steepest-descent".into()),
+                    Value::Callback(objective),
+                    vector(&[1.0]),
+                    domain(&registry),
+                ],
+                vec![(
+                    "convergence",
+                    Value::Callback(CallbackCell::new(StopRecorder { seen: seen.clone() })),
+                )],
+            ),
+        )
+        .unwrap();
+    let calls = seen.borrow();
+    assert!(!calls.is_empty());
+    let arguments = calls[0].as_list().unwrap();
+    assert_eq!(arguments.len(), 1);
+    let state = &arguments[0];
+    assert_eq!(required(state, "iteration").as_uint().unwrap(), 1);
+    assert_eq!(
+        required(state, "starting_point").as_real_array().unwrap().1,
+        &[1.0]
+    );
+    assert_eq!(required(state, "point").as_real_array().unwrap().0, &[1]);
+    assert_eq!(
+        required(state, "starting_objective_value")
+            .as_real()
+            .unwrap(),
+        1.0
+    );
+    assert!(required(state, "objective_value").as_real().is_ok());
+    assert!(required(state, "tolerance").as_real().is_ok());
+    assert!(matches!(required(state, "constraints"), Value::None));
+}
+
+/// Residuals `[0.5 - x]` of the constraint `x >= 0.5`, returned in the plain `[inequality, equality]` form.
+struct LowerLimit;
+impl HostCallback for LowerLimit {
+    /// Return one inequality residual and no equality.
+    fn call(&self, args: Value, _: &mut CallScope<'_>) -> Result<Value, HostFailure> {
+        let (_, point) = args.as_list().unwrap()[0].as_real_array().unwrap();
+        Ok(Value::List(vec![vector(&[0.5 - point[0]]), vector(&[])]))
+    }
+}
+
+/// The gradient operation takes a constraints callback and qualifies its design with the residuals.
+///
+/// Regression: the bridge drops the `constraints` keyword or the `evaluation` policy key of G071, so C,
+/// C++, and Julia callers cannot run the constrained gradient methods, or a policy without constraints is
+/// silently ignored.
+#[test]
+fn gradient_constraints_qualify_the_design_and_need_a_callback_for_a_policy() {
+    let registry = Registry::standard();
+    let objective = || {
+        Value::Callback(CallbackCell::new(Objective {
+            calls: Rc::new(Cell::new(0)),
+            fail: false,
+        }))
+    };
+    let positional = |registry: &Registry| {
+        vec![
+            Value::Text("quasi-newton".into()),
+            objective(),
+            vector(&[1.0]),
+            domain(registry),
+        ]
+    };
+    let policy = Value::Record(vec![(
+        "evaluation".into(),
+        Value::Record(vec![("penalty_constant".into(), Value::Real(0.1))]),
+    )]);
+    let error = registry
+        .call(
+            "optimize_gradient",
+            &arguments(positional(&registry), vec![("options", policy.clone())]),
+        )
+        .unwrap_err();
+    assert_eq!(error.kind, ErrorKind::InvalidInput);
+    assert!(error.message.contains("constraints"), "{}", error.message);
+    let output = registry
+        .call(
+            "optimize_gradient",
+            &arguments(
+                positional(&registry),
+                vec![
+                    ("options", policy),
+                    (
+                        "constraints",
+                        Value::Callback(CallbackCell::new(LowerLimit)),
+                    ),
+                ],
+            ),
+        )
+        .unwrap()
+        .value;
+    let violation = required(&output, "constraint_violation").as_real().unwrap();
+    assert!(violation >= 0.0);
+    assert!(required(&output, "feasible").as_bool().is_ok());
+}

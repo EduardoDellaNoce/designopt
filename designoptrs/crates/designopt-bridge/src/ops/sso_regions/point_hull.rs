@@ -20,9 +20,12 @@ fn index_matrix(value: &Value) -> BridgeResult<Array2<usize>> {
     }
     let data = data
         .iter()
-        .map(|index| usize::try_from(*index).map_err(|_| BridgeError::invalid("index exceeds usize")))
+        .map(|index| {
+            usize::try_from(*index).map_err(|_| BridgeError::invalid("index exceeds usize"))
+        })
         .collect::<BridgeResult<Vec<_>>>()?;
-    Array2::from_shape_vec((shape[0], shape[1]), data).map_err(|e| BridgeError::invalid(e.to_string()))
+    Array2::from_shape_vec((shape[0], shape[1]), data)
+        .map_err(|e| BridgeError::invalid(e.to_string()))
 }
 
 /// Read the facet-membership options `{tolerance, facet_offset, coordinate_range, scoring, membership_batch_size}`.
@@ -156,8 +159,13 @@ fn program_membership(args: &Args, _context: &mut CallContext) -> BridgeResult<V
     let options = program_options(args.optional("options"))?;
     let policy = geometry_options(args.optional("geometry"))?;
     to_value(
-        &is_in_convex_hull_linear_programming(hull_points.view(), queries.view(), &options, &policy)
-            .map_err(region_error)?,
+        &is_in_convex_hull_linear_programming(
+            hull_points.view(),
+            queries.view(),
+            &options,
+            &policy,
+        )
+        .map_err(region_error)?,
     )
 }
 
@@ -170,7 +178,10 @@ pub(super) fn register(registry: &mut Registry) {
                 name: "compute_convex_hull",
                 family: "sso_regions",
                 doc: "Return {facet_indices, measure} of the convex hull of finite point rows: zero-based row indices, one facet per row, and the hull measure in [0, +inf]. geometry.maximum_facets limits the live facets.",
-                params: &[p("points", RealArray), k("geometry", Optional(&Record), "None")],
+                params: &[
+                    p("points", RealArray),
+                    k("geometry", Optional(&Record), "None"),
+                ],
                 run: hull,
             },
             Operation {
@@ -188,7 +199,10 @@ pub(super) fn register(registry: &mut Registry) {
                 name: "find_convex_hull_facet_normal_inside",
                 family: "sso_regions",
                 doc: "Return {facet_points, inward_normals, facet_indices, measure, facet_offsets}: facet centers, inward unit normals, the facets, the hull measure, and the nonnegative outward plane shift of each facet (rounding level for a valid hull).",
-                params: &[p("points", RealArray), k("geometry", Optional(&Record), "None")],
+                params: &[
+                    p("points", RealArray),
+                    k("geometry", Optional(&Record), "None"),
+                ],
                 run: inward,
             },
             Operation {

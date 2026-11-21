@@ -412,7 +412,8 @@ impl ToValue for designopt_core::StencilDerivativeResult {
     /// The record holds the derivative values, the stencil diagnostics, the evaluation count, and the
     /// optional trace. NaN, signed infinity, and absent values keep their bits and None.
     fn value(&self) -> Value {
-        crate::ops::evidence::to_value(self).expect("stencil records hold only real, Boolean, and index arrays")
+        crate::ops::evidence::to_value(self)
+            .expect("stencil records hold only real, Boolean, and index arrays")
     }
 }
 
@@ -422,7 +423,8 @@ impl ToValue for rand_chacha::ChaCha8Rng {
     /// `seed` is the 32-byte key, `stream` the stream number, and `word_pos` the position in 32-bit words.
     /// Passing a generator built from these values to the same run with the same inputs repeats it.
     fn value(&self) -> Value {
-        crate::ops::evidence::to_value(self).expect("a ChaCha word position below 2^64 fits the bridge integer")
+        crate::ops::evidence::to_value(self)
+            .expect("a ChaCha word position below 2^64 fits the bridge integer")
     }
 }
 

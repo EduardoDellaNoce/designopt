@@ -248,7 +248,8 @@ pub(super) fn with_callbacks<M: WorkflowModel, A, R>(
             .map(ndarray::Array1::from_vec),
         )
     };
-    let mut weighted_fit = weight_limits.map(|limits| TrainingWeightFitter::new(limits, &mut weights));
+    let mut weighted_fit =
+        weight_limits.map(|limits| TrainingWeightFitter::new(limits, &mut weights));
     let mut callbacks = LearningWorkflowCallbacks::default();
     if initial_sampler.is_some() {
         callbacks.initial_sampler = Some(&mut sample);
@@ -355,7 +356,9 @@ pub(super) fn with_strategy<R>(
     // The point-prediction pool takes its size from candidate_count.
     let preset = |kind: TopDownModelType| match kind {
         TopDownModelType::Gaussian => TopDownSelector::optimal(),
-        TopDownModelType::PointPrediction => TopDownSelector::regional_pool(settings.candidate_count),
+        TopDownModelType::PointPrediction => {
+            TopDownSelector::regional_pool(settings.candidate_count)
+        }
     };
     let mut limit_preset = settings
         .model_type

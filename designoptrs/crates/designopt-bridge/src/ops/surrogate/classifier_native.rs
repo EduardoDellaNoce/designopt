@@ -31,9 +31,9 @@ fn search_validation(value: &Value) -> BridgeResult<SvmSearchValidation> {
     };
     Args::options(value, "SVM search validation", keys)?;
     let required = |name: &str| {
-        value
-            .field(name)?
-            .ok_or_else(|| BridgeError::invalid(format!("{method} search_validation requires {name}")))
+        value.field(name)?.ok_or_else(|| {
+            BridgeError::invalid(format!("{method} search_validation requires {name}"))
+        })
     };
     let repartition = value
         .field("repartition")?

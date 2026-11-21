@@ -135,3 +135,53 @@ fn rejected_design_keeps_a_distinct_error_detail() {
         Some(Value::Bool(true))
     ));
 }
+
+/// Tube sections keep the input shape, and the local-buckling names add one column per element.
+///
+/// Regression: the bridge flattens the tube arrays or ignores `local_buckling`, so the movable-node
+/// columns of C, C++, and Julia callers disagree with the native names.
+#[test]
+fn tube_sections_and_local_buckling_names_follow_the_native_layout() {
+    let registry = Registry::standard();
+    let output = registry
+        .call(
+            "tube_section_properties",
+            &arguments(
+                vec![
+                    real(vec![2, 1], vec![1.0, 2.0]),
+                    real(vec![2, 1], vec![0.1, 3.0]),
+                ],
+                vec![],
+            ),
+        )
+        .unwrap()
+        .value;
+    let deficit = output.field("geometry_deficit").unwrap().unwrap();
+    let (shape, values) = deficit.as_real_array().unwrap();
+    assert_eq!(shape, &[2, 1]);
+    assert!(values[0] < 0.0 && values[1] > 0.0);
+    let definition = registry
+        .call(
+            "two_bar_definition",
+            &arguments(vec![Value::Real(-1.0)], vec![]),
+        )
+        .unwrap()
+        .value;
+    let names = |local: bool| {
+        registry
+            .call(
+                "truss_performance_names",
+                &arguments(
+                    vec![definition.clone()],
+                    vec![("local_buckling", Value::Bool(local))],
+                ),
+            )
+            .unwrap()
+            .value
+            .as_list()
+            .unwrap()
+            .len()
+    };
+    // The two-bar truss has two elements.
+    assert_eq!(names(true), names(false) + 2);
+}

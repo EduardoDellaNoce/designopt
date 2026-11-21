@@ -1377,6 +1377,20 @@ fn restricted(args: &Args, _context: &mut CallContext) -> BridgeResult<Value> {
     )?)
 }
 
+/// Enumerate every set partition of `n_variants` variants in the selected order under an optional state budget.
+fn enumerate(args: &Args, _context: &mut CallContext) -> BridgeResult<Value> {
+    to_value(&enumerate_assignment_schemes(
+        args.usize("n_variants")?,
+        assignment_order(
+            args.optional("order")
+                .map(Value::as_text)
+                .transpose()?
+                .unwrap_or("by-groups"),
+        )?,
+        args.optional("evaluation_budget").map(read).transpose()?,
+    )?)
+}
+
 /// Register real native assignment, common-design, grouping, and product-family operations.
 pub(super) fn register(registry: &mut Registry) {
     use ParamKind::*;
@@ -1535,6 +1549,17 @@ pub(super) fn register(registry: &mut Registry) {
                     k("finder", Optional(&Callback), "None"),
                 ],
                 run: optimize_family_runs,
+            },
+            Operation {
+                name: "enumerate_assignment_schemes",
+                family: "sso_regions",
+                doc: "Enumerate every set partition of n_variants variants (order by-groups or restricted-growth) as canonical assignments. Return {schemes, complete, stop_reason, visited_states}; with evaluation_budget (None: no limit) the search stops after that many entered states and keeps the prefix it found (complete false, stop_reason evaluation-budget).",
+                params: &[
+                    p("n_variants", UInt),
+                    k("order", Text, "by-groups"),
+                    k("evaluation_budget", Optional(&UInt), "None"),
+                ],
+                run: enumerate,
             },
             Operation {
                 name: "restricted_assignment_schemes",

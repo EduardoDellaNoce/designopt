@@ -302,3 +302,145 @@ fn record_ode_replies_match_object_replies() -> BridgeResult<()> {
     }
     Ok(())
 }
+
+/// Linear host model `y = 2 x` on one coordinate. It counts its calls and records the rows of each call.
+struct Linear {
+    calls: Rc<Cell<usize>>,
+    rows: Rc<std::cell::RefCell<Vec<usize>>>,
+}
+impl HostCallback for Linear {
+    /// Return one response group with `2 x` per row.
+    fn call(&self, args: Value, _: &mut CallScope<'_>) -> Result<Value, HostFailure> {
+        self.calls.set(self.calls.get() + 1);
+        let (shape, data) = args.as_list().unwrap()[0].as_real_array().unwrap();
+        self.rows.borrow_mut().push(shape[0]);
+        let doubled: Vec<f64> = data.iter().map(|value| 2.0 * value).collect();
+        Ok(Value::List(vec![array(shape, &doubled)]))
+    }
+}
+
+/// Stencil options take the renamed step flag and the row controls; the old flag name fails.
+///
+/// Regression: the bridge reads `relative_step` again, or drops `evaluation_batch_size` or
+/// `max_evaluations`, so C, C++, and Julia callers get a different spelling or other model calls than
+/// the native options and Python.
+#[test]
+fn stencil_options_take_the_step_flag_and_the_row_controls() -> BridgeResult<()> {
+    let registry = Registry::standard();
+    let calls = Rc::new(Cell::new(0));
+    let rows = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let model = Value::Callback(CallbackCell::new(Linear {
+        calls: calls.clone(),
+        rows: rows.clone(),
+    }));
+    let options = Value::Record(vec![
+        ("use_relative_step_size".into(), Value::Bool(false)),
+        ("step_size".into(), Value::Real(0.25)),
+        ("evaluation_batch_size".into(), Value::UInt(1)),
+    ]);
+    let groups = registry
+        .call(
+            "differentiate_stencil",
+            &args(
+                vec![array(&[1, 1], &[3.0]), model.clone()],
+                vec![("options", options)],
+            ),
+        )?
+        .value;
+    // One result record per response group.
+    let result = &groups.as_list()?[0];
+    // An absolute step keeps h = 0.25 at x = 3; a relative step would give 0.75.
+    assert_eq!(field(result, "step_sizes").as_real_array()?.1, &[0.25]);
+    // The central stencil evaluates its two offset rows, one row per call under the cap.
+    assert_eq!(field(result, "evaluations").as_uint()?, 2);
+    assert_eq!(*rows.borrow(), vec![1, 1]);
+    assert_eq!(calls.get(), 2);
+    let capped = registry.call(
+        "differentiate_stencil",
+        &args(
+            vec![array(&[1, 1], &[3.0]), model.clone()],
+            vec![(
+                "options",
+                Value::Record(vec![("max_evaluations".into(), Value::UInt(0))]),
+            )],
+        ),
+    );
+    assert_eq!(capped.unwrap_err().kind, ErrorKind::InvalidInput);
+    let old = registry.call(
+        "differentiate_stencil",
+        &args(
+            vec![array(&[1, 1], &[3.0]), model],
+            vec![(
+                "options",
+                Value::Record(vec![("relative_step".into(), Value::Bool(false))]),
+            )],
+        ),
+    );
+    assert_eq!(old.unwrap_err().kind, ErrorKind::InvalidInput);
+    Ok(())
+}
+
+/// Position conversion keeps the query shape and reports an unavailable position as None.
+///
+/// Regression: the bridge turns a full position outside the subset into a number (for example 0)
+/// instead of None, or flattens a one-dimensional query into a matrix.
+#[test]
+fn index_base_conversion_reports_unavailable_positions_as_none() -> BridgeResult<()> {
+    let mask = Value::BoolArray {
+        shape: vec![5],
+        data: vec![true, false, true, false, true],
+    };
+    let query = Value::IndexArray {
+        shape: vec![3],
+        data: vec![0, 1, 4],
+    };
+    let result = Registry::standard()
+        .call(
+            "convert_index_base",
+            &args(
+                vec![mask, query, Value::Text("full-to-subset".into())],
+                vec![],
+            ),
+        )?
+        .value;
+    let positions = field(&result, "positions").as_list()?;
+    assert_eq!(positions.len(), 3);
+    assert_eq!(positions[0].as_uint()?, 0);
+    assert!(matches!(positions[1], Value::None));
+    assert_eq!(positions[2].as_uint()?, 2);
+    assert_eq!(
+        field(&result, "mask").as_bool_array()?.1,
+        &[true, false, true]
+    );
+    Ok(())
+}
+
+/// The base terms come back as one record with the three target masks.
+///
+/// Regression: the bridge returns the older list of four matrices and drops `has_nominal`,
+/// `has_lower`, and `has_upper`, so a host cannot tell an undefined target from a zero term.
+#[test]
+fn objective_base_terms_return_the_record_with_target_masks() -> BridgeResult<()> {
+    let options = Value::Record(vec![
+        ("nominal".into(), array(&[2], &[1.0, f64::NAN])),
+        ("weights".into(), array(&[2], &[1.0, 1.0])),
+    ]);
+    let result = Registry::standard()
+        .call(
+            "objective_base_terms",
+            &args(vec![array(&[1, 2], &[2.0, 3.0]), options], vec![]),
+        )?
+        .value;
+    for key in ["raw", "nominal", "lower", "upper"] {
+        assert_eq!(field(&result, key).as_real_array()?.0, &[1, 2]);
+    }
+    assert_eq!(
+        field(&result, "has_nominal").as_bool_array()?.1,
+        &[true, false]
+    );
+    assert_eq!(
+        field(&result, "has_lower").as_bool_array()?.1,
+        &[false, false]
+    );
+    Ok(())
+}
