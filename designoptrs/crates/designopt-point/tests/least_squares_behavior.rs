@@ -390,3 +390,108 @@ fn closed_form_damped_steps_reach_the_augmented_solution() {
         assert!((default - closed).abs() < 1e-7, "{points:?}");
     }
 }
+
+/// Run Levenberg-Marquardt on the residuals `[x0 - 1, 2 (x1 + 1)]` from `[0, 0]` without bounds.
+fn damping_fixture_run(
+    common: LeastSquaresOptions,
+    progress: Option<&mut designopt_point::least_squares::LeastSquaresProgressCallback<'_>>,
+) -> Result<designopt_point::least_squares::LeastSquaresResult> {
+    let mut residual = |x: ArrayView1<'_, f64>| -> Result<Array1<f64>> {
+        Ok(array![x[0] - 1.0, 2.0 * (x[1] + 1.0)])
+    };
+    levenberg_marquardt(
+        &mut residual,
+        array![0.0, 0.0].view(),
+        None,
+        &LevenbergMarquardtOptions {
+            common,
+            ..Default::default()
+        },
+        None,
+        progress,
+    )
+}
+
+/// Levenberg-Marquardt reports the damping of its next trial in every termination.
+///
+/// Fixture: residuals `[x0 - 1, 2 (x1 + 1)]` from `[0, 0]` without bounds. A converged run reports the
+/// `next_damping` of its last record, with and without retained history, and the same value with a
+/// one-record history cap. Zero iterations and a zero residual budget report `initial_damping`. A
+/// progress callback that stops after the first trial reports that trial's `next_damping`, with and
+/// without retained history. Gauss-Newton reports `None`. Damping values compare exactly.
+///
+/// Regression: the damping exists only in records, a stop reports the damping of the stopped trial, or
+/// an early return loses the initial damping.
+#[test]
+fn levenberg_marquardt_reports_the_damping_of_the_next_trial() -> Result<()> {
+    let initial = LevenbergMarquardtOptions::default().initial_damping;
+    let retained = damping_fixture_run(LeastSquaresOptions::default(), None)?;
+    let last = retained.history.last().expect("retained record");
+    assert!(retained.final_damping.is_some());
+    assert_eq!(retained.final_damping, last.next_damping);
+    let unretained = damping_fixture_run(
+        LeastSquaresOptions {
+            retain_history: false,
+            ..Default::default()
+        },
+        None,
+    )?;
+    assert!(unretained.history.is_empty());
+    assert_eq!(unretained.final_damping, retained.final_damping);
+    let capped = damping_fixture_run(
+        LeastSquaresOptions {
+            history_limit: Some(1),
+            ..Default::default()
+        },
+        None,
+    )?;
+    assert_eq!(capped.final_damping, retained.final_damping);
+    for common in [
+        LeastSquaresOptions {
+            max_iterations: 0,
+            ..Default::default()
+        },
+        LeastSquaresOptions {
+            max_evaluations: Some(0),
+            ..Default::default()
+        },
+    ] {
+        assert_eq!(
+            damping_fixture_run(common, None)?.final_damping,
+            Some(initial)
+        );
+    }
+    for retain_history in [true, false] {
+        let mut observed = None;
+        let mut first_trial = |record: &designopt_point::least_squares::LeastSquaresIteration| {
+            observed = record.next_damping;
+            true
+        };
+        let stopped = damping_fixture_run(
+            LeastSquaresOptions {
+                retain_history,
+                ..Default::default()
+            },
+            Some(&mut first_trial),
+        )?;
+        assert_eq!(stopped.status, OptimizationStatus::Stopped);
+        assert!(
+            observed.is_some() && observed != Some(initial),
+            "{observed:?}"
+        );
+        assert_eq!(stopped.final_damping, observed);
+    }
+    let mut residual = |x: ArrayView1<'_, f64>| -> Result<Array1<f64>> {
+        Ok(array![x[0] - 1.0, 2.0 * (x[1] + 1.0)])
+    };
+    let gauss = gauss_newton(
+        &mut residual,
+        array![0.0, 0.0].view(),
+        None,
+        &GaussNewtonOptions::default(),
+        None,
+        None,
+    )?;
+    assert_eq!(gauss.final_damping, None);
+    Ok(())
+}

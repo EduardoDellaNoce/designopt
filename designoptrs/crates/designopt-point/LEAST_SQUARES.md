@@ -72,6 +72,12 @@ Each SVD residual-model solve counts as a subproblem.
 A zero row budget leaves residuals, objective, and feasibility unavailable.
 `solver_status` preserves the solver reason before later shared qualification.
 
+`final_damping` is the Levenberg-Marquardt damping for the next trial, independent of history retention.
+It is `initial_damping` when no trial completed, including a denied initial residual and an initial cost overflow.
+Otherwise it is `next_damping` of the last completed trial, also after a `Stopped` request.
+A budget denial or a numerical stop inside a trial keeps the current damping.
+Gauss-Newton has no damping, so its `final_damping` is always `None`.
+
 Defaults are 100 completed steps, unlimited rows, gradient tolerance `1e-8`,
 relative step tolerance `1e-12`, Jacobian step `cbrt(EPSILON)`, and rank threshold `max(rows, columns) * EPSILON`.
 `rank_tolerance` replaces that threshold with a relative singular-value cutoff in `(0, 1)`.
