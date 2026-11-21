@@ -278,6 +278,12 @@ Adapter rules:
   Equality values are finite. A mapper keeps its width and returns one row per usable row. A mapper
   with an unknown width learns it from one zero-row call when a batch has no usable row; a `(0, 0)`
   objective output then means one column.
+- `QuantityMappers::combined` (a `CombinedQuantityMapper`) returns both residual groups,
+  `(inequality, equality)`, from one call per batch, in place of the separate `inequality` and
+  `equality` mappers. Each group follows the rules of its separate mapper, a group with zero
+  columns is an absent group, and with no usable row one zero-row call learns both widths. A
+  combined mapper together with a separate one is an input error before any mapping call
+  (`"combined constraint mappers cannot be mixed with separate inequality or equality mappers"`).
 - One response cache serves the objective and the constraint adapters. Only an identical request
   matrix reuses a response; the cache keeps the `response_cache_size` most recently used requests.
   `number_of_evaluations` counts the model rows of uncached requests, the final observation
@@ -349,6 +355,7 @@ fn main() -> Result<()> {
         objective: &mut objective,
         inequality: Some(&mut inequality),
         equality: None,
+        combined: None,
     };
     // A custom solver that adds evaluation logs to the native SQP run.
     let mut logged_sqp = |problem: &mut PointProblem<'_, '_>| -> Result<SolveResult> {

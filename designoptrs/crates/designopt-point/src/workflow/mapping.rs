@@ -58,7 +58,21 @@ use crate::{OptimizationStatus, PointBounds};
 pub type QuantityMapper<'a> =
     dyn FnMut(ArrayView2<'_, f64>, ArrayView2<'_, f64>) -> Result<Array2<f64>> + 'a;
 
+/// Map performance and physical-feasibility measures of usable rows to both residual groups.
+///
+/// Inputs: the two measure matrices of the usable rows, as for `QuantityMapper`. Output: the
+/// inequality residuals and the equality residuals, each with one row per input row. A group with
+/// zero columns is an absent group, whatever its row count. One call serves both groups, so a
+/// model that computes both from shared intermediate values runs that computation once.
+pub type CombinedQuantityMapper<'a> =
+    dyn FnMut(ArrayView2<'_, f64>, ArrayView2<'_, f64>) -> Result<(Array2<f64>, Array2<f64>)> + 'a;
+
 /// Hold the mappers of a mapped workflow: one objective and optional constraint residuals.
+///
+/// The constraint residuals come either from the separate `inequality` and `equality` mappers or
+/// from the one `combined` mapper. Both forms together are an input error before any mapping call
+/// (`"combined constraint mappers cannot be mixed with separate inequality or equality mappers"`),
+/// because one of them would be an unused input.
 pub struct QuantityMappers<'a> {
     /// Objective columns. Values of usable rows must be finite; at least one column.
     pub objective: &'a mut QuantityMapper<'a>,
@@ -66,6 +80,25 @@ pub struct QuantityMappers<'a> {
     pub inequality: Option<&'a mut QuantityMapper<'a>>,
     /// Equality residuals, feasible when `0`. Finite.
     pub equality: Option<&'a mut QuantityMapper<'a>>,
+    /// Both residual groups from one call per batch, in place of `inequality` and `equality`.
+    /// Each group follows the rules of its separate mapper; a group with zero columns is absent.
+    /// DesignOptPy has the same keyword.
+    pub combined: Option<&'a mut CombinedQuantityMapper<'a>>,
+}
+
+impl QuantityMappers<'_> {
+    /// Reject a combined constraint mapper together with a separate one, before any mapping call.
+    ///
+    /// Error: `InvalidInput("combined constraint mappers cannot be mixed with separate inequality
+    /// or equality mappers")`.
+    fn check(&self) -> Result<()> {
+        if self.combined.is_some() && (self.inequality.is_some() || self.equality.is_some()) {
+            return input_error(
+                "combined constraint mappers cannot be mixed with separate inequality or equality mappers",
+            );
+        }
+        Ok(())
+    }
 }
 
 /// Select which mapping responses a mapped result keeps.
@@ -459,19 +492,22 @@ impl MappedState<'_, '_> {
             .collect()
     }
 
-    /// Apply one mapper to the usable rows of a response and fill rejected rows with placeholders.
+    /// Return the indices of the usable rows of a response.
+    fn usable_rows(record: &ResponseRecord) -> Vec<usize> {
+        let usable = Self::usable(record);
+        (0..usable.len()).filter(|&row| usable[row]).collect()
+    }
+
+    /// Apply one separate mapper to the usable rows of a response and fill rejected rows with
+    /// placeholders.
     ///
-    /// Output: finite values with one row per response row. Inequality `-inf` becomes `-1`.
+    /// The mapper runs once with the usable rows, or not at all when no row is usable and its
+    /// width is known. Its output then follows the rules of `solver_values`.
     /// Errors (`Evaluation`): see rules A3 to A7 in the module documentation.
     fn mapped_values(&mut self, record: &ResponseRecord, kind: Kind) -> Result<Array2<f64>> {
-        let usable = Self::usable(record);
-        let rows: Vec<usize> = (0..usable.len()).filter(|&row| usable[row]).collect();
-        let slot = kind as usize;
-        let name = kind.name();
-        let values = if rows.is_empty()
-            && let Some(width) = self.widths[slot]
-        {
-            Array2::zeros((0, width))
+        let rows = Self::usable_rows(record);
+        let values = if rows.is_empty() && self.widths[kind as usize].is_some() {
+            None
         } else {
             let performance = record.performance.select(Axis(0), &rows);
             let physical = record.physical_feasibility.select(Axis(0), &rows);
@@ -492,48 +528,114 @@ impl MappedState<'_, '_> {
             if rows.is_empty() && kind == Kind::Objective && values.dim() == (0, 0) {
                 values = Array2::zeros((0, 1));
             }
-            if values.nrows() != rows.len() {
-                return evaluation_error(format!(
-                    "mapped {name} must return one row per usable design"
-                ));
-            }
-            if kind == Kind::Objective && values.ncols() == 0 {
-                return evaluation_error(
-                    "mapped objective must contain at least one output column".into(),
-                );
-            }
-            if values.iter().any(|value| {
-                value.is_nan()
-                    || *value == f64::INFINITY
-                    || (kind != Kind::Inequality && *value == f64::NEG_INFINITY)
-            }) {
-                return evaluation_error(format!(
-                    "mapped {name} must return finite values for usable designs"
-                ));
-            }
-            if kind == Kind::Inequality {
-                // Row-level provenance: a mapped -inf needs a raw -inf response in the same row.
-                for (index, values_row) in values.rows().into_iter().enumerate() {
-                    let raw_inactive = performance
-                        .row(index)
-                        .iter()
-                        .chain(physical.row(index).iter())
-                        .any(|value| *value == f64::NEG_INFINITY);
-                    if values_row.iter().any(|value| *value == f64::NEG_INFINITY) && !raw_inactive {
-                        return evaluation_error(
-                            "mapped inequality -inf requires a raw -inf response in the same row"
-                                .into(),
-                        );
+            Some(values)
+        };
+        self.solver_values(record, &rows, values, kind)
+    }
+
+    /// Apply the combined mapper once to the usable rows of a response and return both groups.
+    ///
+    /// The mapper runs once with the usable rows. With no usable row it runs once with zero-row
+    /// matrices while either width is unknown, so one call learns both widths, and not at all
+    /// when both widths are known. A group with zero columns is an absent group, whatever its row
+    /// count (the form of an absent group of DesignOptPy). Each group then follows the rules of its
+    /// separate mapper (`solver_values`), so both forms share one rule set.
+    fn combined_values(&mut self, record: &ResponseRecord) -> Result<(Array2<f64>, Array2<f64>)> {
+        let rows = Self::usable_rows(record);
+        let known = self.widths[Kind::Inequality as usize].is_some()
+            && self.widths[Kind::Equality as usize].is_some();
+        let (inequality, equality) = if rows.is_empty() && known {
+            (None, None)
+        } else {
+            let performance = record.performance.select(Axis(0), &rows);
+            let physical = record.physical_feasibility.select(Axis(0), &rows);
+            let mapper = self
+                .mappers
+                .combined
+                .as_deref_mut()
+                .expect("a combined mapper exists for the combined form");
+            let (inequality, equality) = mapper(performance.view(), physical.view())?;
+            let present = |group: Array2<f64>| {
+                if group.ncols() == 0 {
+                    Array2::zeros((rows.len(), 0))
+                } else {
+                    group
+                }
+            };
+            (Some(present(inequality)), Some(present(equality)))
+        };
+        Ok((
+            self.solver_values(record, &rows, inequality, Kind::Inequality)?,
+            self.solver_values(record, &rows, equality, Kind::Equality)?,
+        ))
+    }
+
+    /// Check mapper output of the usable rows and fill rejected rows with placeholders.
+    ///
+    /// Inputs: the response, the indices of its usable rows, the mapper output for these rows
+    /// (`None` when no mapper ran: no usable row and a known width), and the output kind.
+    /// Output: finite values with one row per response row; inequality `-inf` becomes `-1`.
+    /// Errors (`Evaluation`, rules A4 to A7): another row count, an objective without columns, a
+    /// nonfinite value (inequalities accept `-inf` only with a raw `-inf` response in the same
+    /// row), and a changed width. A checked output fixes the width of its kind.
+    fn solver_values(
+        &mut self,
+        record: &ResponseRecord,
+        rows: &[usize],
+        values: Option<Array2<f64>>,
+        kind: Kind,
+    ) -> Result<Array2<f64>> {
+        let slot = kind as usize;
+        let name = kind.name();
+        let values = match values {
+            None => Array2::zeros((0, self.widths[slot].unwrap_or(0))),
+            Some(values) => {
+                if values.nrows() != rows.len() {
+                    return evaluation_error(format!(
+                        "mapped {name} must return one row per usable design"
+                    ));
+                }
+                if kind == Kind::Objective && values.ncols() == 0 {
+                    return evaluation_error(
+                        "mapped objective must contain at least one output column".into(),
+                    );
+                }
+                if values.iter().any(|value| {
+                    value.is_nan()
+                        || *value == f64::INFINITY
+                        || (kind != Kind::Inequality && *value == f64::NEG_INFINITY)
+                }) {
+                    return evaluation_error(format!(
+                        "mapped {name} must return finite values for usable designs"
+                    ));
+                }
+                if kind == Kind::Inequality {
+                    // Row-level provenance: a mapped -inf needs a raw -inf response in the same row.
+                    for (values_row, &row) in values.rows().into_iter().zip(rows) {
+                        let raw_inactive = record
+                            .performance
+                            .row(row)
+                            .iter()
+                            .chain(record.physical_feasibility.row(row).iter())
+                            .any(|value| *value == f64::NEG_INFINITY);
+                        if values_row.iter().any(|value| *value == f64::NEG_INFINITY)
+                            && !raw_inactive
+                        {
+                            return evaluation_error(
+                                "mapped inequality -inf requires a raw -inf response in the same row"
+                                    .into(),
+                            );
+                        }
                     }
                 }
+                if self.widths[slot].is_some_and(|width| width != values.ncols()) {
+                    return evaluation_error(format!(
+                        "mapped {name} must preserve its declared output width"
+                    ));
+                }
+                self.widths[slot] = Some(values.ncols());
+                values
             }
-            if self.widths[slot].is_some_and(|width| width != values.ncols()) {
-                return evaluation_error(format!(
-                    "mapped {name} must preserve its declared output width"
-                ));
-            }
-            self.widths[slot] = Some(values.ncols());
-            values
         };
         let values = if kind == Kind::Inequality {
             finite_solver_residuals(values.view(), None)?
@@ -541,7 +643,8 @@ impl MappedState<'_, '_> {
             values
         };
         let placeholder = if kind == Kind::Objective { 1.0 } else { 0.0 };
-        let mut result = Array2::from_elem((usable.len(), values.ncols()), placeholder);
+        let mut result =
+            Array2::from_elem((record.performance.nrows(), values.ncols()), placeholder);
         for (source, &row) in rows.iter().enumerate() {
             result.row_mut(row).assign(&values.row(source));
         }
@@ -551,15 +654,20 @@ impl MappedState<'_, '_> {
     /// Return the solver inequality residuals (rejection column last) and equality residuals.
     fn constraint_values(&mut self, record: &ResponseRecord) -> Result<(Array2<f64>, Array2<f64>)> {
         let rows = record.designs.nrows();
-        let inequality = if self.mappers.inequality.is_some() {
-            self.mapped_values(record, Kind::Inequality)?
+        let (inequality, equality) = if self.mappers.combined.is_some() {
+            self.combined_values(record)?
         } else {
-            Array2::zeros((rows, 0))
-        };
-        let equality = if self.mappers.equality.is_some() {
-            self.mapped_values(record, Kind::Equality)?
-        } else {
-            Array2::zeros((rows, 0))
+            let inequality = if self.mappers.inequality.is_some() {
+                self.mapped_values(record, Kind::Inequality)?
+            } else {
+                Array2::zeros((rows, 0))
+            };
+            let equality = if self.mappers.equality.is_some() {
+                self.mapped_values(record, Kind::Equality)?
+            } else {
+                Array2::zeros((rows, 0))
+            };
+            (inequality, equality)
         };
         let mut residuals = Array2::zeros((rows, inequality.ncols() + 1));
         for (row, usable) in Self::usable(record).into_iter().enumerate() {
@@ -771,7 +879,8 @@ fn checked_weights(weights: &Array1<f64>) -> Result<()> {
 /// - `mapping` returns performance and physical-feasibility measures of full design rows.
 /// - `initial_design`: one full design row, or zero rows (an empty start, for population and
 ///   sampling solvers). `lower`, `upper`: bounds of every variable, or of the free variables only.
-/// - `mappers`: the objective mapper and optional inequality and equality mappers.
+/// - `mappers`: the objective mapper and optional inequality and equality mappers, or one
+///   combined mapper that returns both residual groups in one call per batch.
 /// - `solver`: a native solver (SQP by default) or a `CustomSolver`; `solve` runs it with
 ///   `WorkflowOptions::default()`. A custom solver that calls `workflow::solve` with its own
 ///   `WorkflowOptions` adds logging, best-feasible selection, or refinement.
@@ -780,8 +889,9 @@ fn checked_weights(weights: &Array1<f64>) -> Result<()> {
 /// The output holds the full design, the reported objective, the qualified solve result, the
 /// retained responses, the model row count, and the qualifying mapping record.
 ///
-/// Errors: `InvalidInput` for invalid inputs (before any model call); `Evaluation` for a mapper
-/// output that breaks the adapter rules. Callback errors propagate.
+/// Errors: `InvalidInput` for invalid inputs, also a combined mapper together with a separate
+/// one (before any model call); `Evaluation` for a mapper output that breaks the adapter rules.
+/// Callback errors propagate.
 ///
 /// # Algorithm and limits
 ///
@@ -913,6 +1023,7 @@ pub fn optimize_performance_score(
         objective: &mut objective,
         inequality: Some(&mut inequality),
         equality: None,
+        combined: None,
     };
     let omit_constant_rejection = matches!(solver, SolverSelection::Native(PointSolver::Sqp(_)));
     optimize_mapped(
@@ -962,6 +1073,7 @@ fn optimize_mapped(
     run.mapped.validate()?;
     checked_tolerance(run.constraint_tolerance)?;
     run.evaluation.validate()?;
+    mappers.check()?;
     let inputs = workflow_inputs(
         initial_design,
         lower,
@@ -1244,6 +1356,7 @@ pub fn optimize_quantities_of_interest_pareto(
 ) -> Result<MappedParetoResult> {
     options.mapped.validate()?;
     checked_tolerance(options.constraint_tolerance)?;
+    mappers.check()?;
     if options.pareto.options.evaluation_ledger.is_some() {
         return input_error(
             "pareto-search options must not carry evaluation_ledger; the workflow owns it",

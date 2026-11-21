@@ -389,6 +389,7 @@ A returned earlier design reports `BestFeasibleSelected` and never claims conver
 
 The mapped workflows `workflow::optimize_quantities_of_interest`, `workflow::optimize_quantities_of_interest_pareto`,
 and `workflow::optimize_performance_score` optimize quantities of a bottom-up mapping over its free coordinates.
+The residuals come from separate inequality and equality mappers, or from one `combined` mapper that returns both groups per call.
 Rejected rows (a `+inf` measure) get finite placeholders and a rejection inequality, and the final check reads the raw response.
 A noisy mode qualifies the returned design with one fresh observation.
 
