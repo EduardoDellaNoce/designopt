@@ -2478,8 +2478,8 @@ pub struct PopulationFeasibilityOptions {
     /// The solver keeps every evaluated candidate in a map keyed by the exact coordinates of its
     /// projected design. A later equal design reuses the stored candidate (with its `evaluation`
     /// record), without a callback or a reserved budget row, and the result counts it in
-    /// `reused_evaluations`. On integer and coarse
-    /// mixed domains, a contracting population projects many trials onto evaluated lattice points.
+    /// `reused_evaluations`. On integer and coarse mixed domains, a contracting population
+    /// projects many trials onto evaluated lattice points.
     /// Initialization, differential evolution, the genetic algorithm, and direct sampling reserve
     /// only the designs that need a call. Particle swarm, CMA-ES, and Pareto search reserve their
     /// complete batch before they draw it, and release the unused rows.
