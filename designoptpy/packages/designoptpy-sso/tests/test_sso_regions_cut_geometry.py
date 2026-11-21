@@ -473,6 +473,47 @@ def test_explicit_measure_estimates_preserve_cached_meaning() -> None:
     assert region.measure == pytest.approx(scalar, abs=1e-12)
 
 
+def test_measure_estimate_does_not_depend_on_evaluation_batch_size() -> None:
+    """Draw the estimate in bounded batches without changing its value, counts, or intervals.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    The region is the half of the unit square above the diagonal. Each call refreshes the
+    estimate, so it draws all 1000 rows again instead of reading the count-and-seed cache. The
+    batches continue one row-major generator stream, so every batch size, also one row per
+    batch and one batch larger than the count, classifies the same rows. Each record echoes its
+    requested batch size, and the batch size accepts only positive integers.
+
+    Regression: Prevents batching that changes the estimate while it bounds memory.
+    """
+    region = PlanarRegion(Box([0, 0], [1, 1]), measure_samples=100).generated(
+        [[0, 0], [1, 1]], [PlanarCut([0, 0], [1, -1], [1, 1])]
+    )
+    estimates = {
+        size: region.estimate_measure(1000, seed=5, refresh=True, evaluation_batch_size=size)
+        for size in (None, 1, 7, 1000, 5000)
+    }
+    reference = estimates[None]
+    for size, estimate in estimates.items():
+        assert estimate.evaluation_batch_size == size
+        assert estimate.evaluations == 1000
+        assert estimate.value == reference.value
+        assert estimate.accepted_count == reference.accepted_count
+        assert estimate.fraction_interval == reference.fraction_interval
+        assert estimate.measure_interval == reference.measure_interval
+    with pytest.raises(ValueError, match="evaluation_batch_size"):
+        region.estimate_measure(1000, seed=5, evaluation_batch_size=0)
+    with pytest.raises(TypeError, match="evaluation_batch_size"):
+        region.estimate_measure(1000, seed=5, evaluation_batch_size=True)  # type: ignore[arg-type]
+
+
 def test_zero_and_full_hits_keep_a_positive_width_wilson_interval() -> None:
     """Twenty samples with no hit and with only hits keep the Wilson bound z**2 / (n + z**2).
 

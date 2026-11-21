@@ -469,10 +469,27 @@ Planar pruning:
 - Planar pruning first keeps the strictest of the cuts whose unit normals in unit-domain coordinates are bitwise equal, in its own input position.
   It does not group nearly parallel cuts, because a narrow strip between them can be necessary.
   This is the only cheap rule: a cut that retains or excludes the whole domain stays until the detailed check or growth removes it. Such a cut does not change membership.
-- Detailed pruning then keeps a cut unless the other cuts imply it with at least `redundancy_margin`, default 1e-6 domain fractions.
+- Detailed pruning under the default `redundancy_rule="exact"` then keeps a cut unless the other cuts imply it with at least `redundancy_margin`, default 1e-6 domain fractions.
   A non-redundancy witness is a point of the bounds that satisfies every other cut and projects below this cut's threshold plus the margin.
-- Keeping a cut is always safe, so every tolerance lies on the keep side and pruning never changes the represented set.
-- A bounded linear program finds such a witness or shows that none exists.
+- Keeping a cut is always safe, so every tolerance lies on the keep side and exact pruning never changes the represented set.
+- Under the exact rule, a bounded linear program finds such a witness or shows that none exists.
+- `redundancy_rule="witness"` (opt-in, not exact) solves no linear program in the detailed check.
+  It tests the cuts one at a time, in cut order, against the cuts that are still kept.
+  A cut keeps a stored witness that still holds. Otherwise the check projects the witness rows orthogonally onto the plane of the cut, in unit-domain coordinates, and clips them to the domain.
+  The first projected row that holds is the witness. An older cut without a witness is removed without proof; the cuts of the current update always stay.
+  `prune_planar_cuts_by_witness(cuts, bounds, evidence, is_new, redundancy_margin=..., witnesses=...)` applies the rule to explicit rows.
+  Tradeoff: a failed witness search does not prove redundancy. The rows can miss a face that a cut bounds, so the rule can remove a cut that still bounds the region.
+  The region then grows beyond its former cuts and accepts designs that the cut excluded, and these designs can be bad.
+  Membership, measure, later trimming, and run statuses can then change. A witness-rule removal also discards the stored coordinate-bound optima of `sampling_box`.
+  Proposal masks stay exact for the current members, because a current member satisfies every older cut.
+  The effect on run time and region quality was not measured in this package.
+  Measured in an earlier implementation of a similar rule: a five-product family study took 0.92 to 0.94 times the time of the exact rule with 0.56 to 0.64 times the planes,
+  its fraction of good designs fell by 0.12 percentage points on average and by up to 0.43 points for one product, and two searches stopped at the iteration limit; a truss study took 1.00 to 1.05 times the time.
+- `witness_source` selects the witness rows and has an effect only with `redundancy_rule="witness"`.
+  `"evidence"` (default) uses every stored definition row before the update, then the update rows, then the anchors of the cuts that remain after the equal-normal rule.
+  `"anchors"` uses only those anchors, the new ones included. Each anchor lies on its own plane.
+  The anchors cost less work, but for a cut tested against the same other cuts they find no witness that the full rows miss, so they usually remove more cuts without proof and give a larger region.
+  This is a tendency, not a guarantee for each cut, because a removal makes the tests of later cuts easier.
 - `prune_planar_cuts` returns the witnesses, and a planar region keeps them. A later check solves linear programs only for new cuts and for cuts whose witness no longer holds.
 - Growth moves each witness with the anchor of its cut (`move_witnesses_on_growth=True`, the default).
   Under plane-direction growth a moved witness keeps its distance to its own plane and gains slack to the others,
@@ -500,7 +517,8 @@ Redundancy-check schedule:
 - An update without cuts, such as the evidence refresh before trimming, and a growth step with `check_redundant_trimming_growth` apply only the cheap rule.
   The cheap rule is equal normals for planar cuts and anchor dominance for corner cuts.
 - Each update that adds cuts to a region with at least two cuts counts toward `check_redundancy_cadence` (default 5 for planar and 10 for corner regions).
-- Pruning never changes membership at that moment.
+- Under the default exact planar rule and for corner cuts, pruning never changes membership at that moment.
+  The opt-in planar `redundancy_rule="witness"` can remove cuts that still bound the region (see "Planar pruning").
   A covered cut that stays until the next proof still moves at later growth and still adds its anchor to the evidence, so the cadence can change later iterations.
 - Finite evidence alone cannot certify either kind of geometric redundancy.
 - Corner `detach_tolerance` is a separate optional anchor-alignment operation.
@@ -525,9 +543,10 @@ Rejection sampling draws proposals and keeps only points inside the required reg
 
 Proposal limits:
 
-- `sample_all_feasible` requests only the remaining rows and unused proposal allowance.
+- `sample_all_feasible` requests only the remaining rows and unused proposal allowance, at most the optional `maximum_refill_batch_size` designs per batch (default `None`, no cap).
+  A smaller cap needs more batches at low acceptance and draws fewer unused designs at high acceptance. With the built-in uniform sampler it changes the batch count and the generator end state, not the returned designs.
 - Each `sample_individual_feasible` batch holds `number_samples` proposals, limited by the optional `maximum_refill_batch_size` and the unused allowance. This tolerates acceptance near `1/1000` with the default 1000 batches, instead of near `ln(number_samples)/1000`. The tradeoff is more membership tests per filled sample at high acceptance.
-- `adaptive_batch_size=True` (default `False`) in `sample_individual_feasible` and `sample_all_feasible` uses one rule for later batches: the proposals expected to fill the remaining need at the acceptance fraction observed so far, at most the first batch, which holds `number_samples` proposals.
+- `adaptive_batch_size=True` (default `False`) in `sample_individual_feasible` and `sample_all_feasible` uses one rule for later batches: the proposals expected to fill the remaining need at the acceptance fraction observed so far, at most the first batch, which holds `min(number_samples, maximum_refill_batch_size)` proposals (`number_samples` without a cap).
   The individual sampler then tests fewer unused proposals at high acceptance; in an example at 90 percent acceptance, 1134 instead of 2000.
   The joint sampler, whose default batches hold only the designs still needed, then needs fewer batches at low acceptance; in an example at 0.8 percent joint acceptance, 115 instead of 694.
   Seeded draws, `attempted_count`, `batches`, and the point of a sampling limit change, so the option is off by default.
@@ -571,8 +590,14 @@ A chord is the segment of a random line that lies inside the region. This walk i
 
 Each region owns its proposal options and interprets its selected proposal descriptions.
 
-- `PlanarTrimmingOptions` sets reference designs, `trimming_slack`, normalization, keep-only slack protection, and tolerance.
-- `CornerTrimmingOptions` sets `corners_to_test` (`"all"` or `"away"`), slack, normalization, keep-only protection, and `use_vectorized_operations`.
+- `PlanarTrimmingOptions` sets reference designs, `trimming_slack`, normalization, keep-only slack protection, tolerance, and `maximum_candidates`.
+- `CornerTrimmingOptions` sets `corners_to_test` (`"all"` or `"away"`), slack, normalization, keep-only protection, `use_vectorized_operations`, and `maximum_candidates`.
+- `maximum_candidates` (default `None`, no cap) refuses a proposal call whose enumeration exceeds the cap, before any enumeration or distance work.
+  Corner proposals count `2**dimension` orientations for `"all"` and one for `"away"`; a cap of 1024 permits the complete search through ten coordinates.
+  Planar proposals, also those of bounding-box and hull regions, count the selected reference rows plus one for the keep centroid, before equal normals merge.
+  A call without a keep row returns zero proposals before the check. Zero is a valid cap and refuses every other call.
+  A refused call raises `GeometryUnavailableError` with status `work-limit`, which component trimming records as an incomplete search, not as a search without useful cuts.
+  `planar_trimming_candidates` and `corner_removal_candidates` take the same keyword.
 - With `trimming_slack=1`, the new boundary can stay at the rejected target, so a proposal need not remove it.
 - Keep-row protection can also limit displacement. Inspect the removal mask before you treat a trim as an exclusion.
 - The planar proposal `tolerance` only selects the rows that may limit the displacement. The raw distance to the nearest such row places the anchor.
@@ -875,6 +900,17 @@ Rounding and boxes:
 - A box compared with other convex geometry enters as its `2**k` distinct corners, for `k` positive-width coordinates, within `maximum_cells`.
 - Unsupported analytical or custom comparisons raise an error.
 
+Geometry descriptions:
+
+- `describe_geometry(region, *, policy)` in `designoptpy.sso.regions` returns the normalized description that the comparisons use, as a read-only `GeometryDescription` with the fields `kind`, `bounds`, `boundary`, `complete`, and `status`.
+  It uses the same steps as `geometry_change` and `geometry_is_subset`, so a caller can inspect and keep exactly what they compare.
+- `kind="box"`: `boundary` is the `2 x d` matrix of the rounded normalized lower and upper endpoints, and `bounds` equals it.
+  `kind="convex"`: `boundary` holds the sorted unique rounded vertices, and `bounds` their columnwise minimum and maximum.
+  `kind="corner"`: `boundary` holds the merged exposed-face rows (zero-based face axis, plane coordinate, then the lower and the upper limits of the other coordinates), and `bounds` the limits of these faces.
+- An empty convex or corner set has a `boundary` without rows and `bounds=None`.
+- Every unavailable-geometry error of the description path (`work-limit`, `arithmetic-unavailable`, `membership-tolerance`, or `hull-consistency`) gives `complete=False`, `bounds=None`, `boundary=None`, the attempted `kind`, and that `status`.
+  Invalid inputs and analytical or custom regions still raise.
+
 Work limits and unavailable comparisons:
 
 - `GeometryWorkPolicy` limits this work. Pass the policy as `ComponentSsoOptions.geometry_work`.
@@ -882,6 +918,9 @@ Work limits and unavailable comparisons:
   - `maximum_combinations`, default 1000000, caps planar intersection candidates. `PlanarRegion.convex_hull` and `convex_hull_evidence` have the same default `maximum_candidates`.
   - `maximum_linear_programs` limits convex comparisons. It defaults to `None`, which preserves the full comparison.
     It counts one planned program per vertex of each compared description.
+  - `linear_program_tolerance`, default 1e-9 normalized domain units, a real number in `[1e-10, 1e-3]`, sets the feasibility and optimality tolerances of every convex-distance linear program of `geometry_change`, `geometry_change_evidence`, and `geometry_is_subset`.
+    It is also the convex containment allowance of `geometry_is_subset`: a proposed vertex is contained when its infinity-norm distance to the container is at most this value, because a solve at tolerance `t` can report a boundary vertex at a distance of order `t`.
+    It does not change the metric, box-to-box or corner comparisons, or the planar redundancy proofs. The lower end is the smallest feasibility tolerance that the HiGHS solver accepts; above `1e-3` a containment claim would admit vertices a thousandth of a domain width outside.
 - A convex comparison solves no program for a vertex that both descriptions share, because its distance is exactly zero.
   Two equal descriptions, for example a region compared with itself, therefore change by exactly zero without a program.
   The budget test runs first and counts these vertices, so the `work-limit` status does not depend on the skip.
@@ -1084,6 +1123,9 @@ Measure estimates:
 - Each read-only geometry stores its own reusable estimates. Reusing an estimate for the same sample-count and seed key is memoization.
 - Changing the requested sample count or seed refines the estimate independently of the configured scalar `measure` property.
 - Estimates use a local random generator and have no sample cap: the requested count is the work. They leave the optimizer's or caller's generator unchanged.
+- `evaluation_batch_size` (default `None`, one batch) caps the rows drawn and classified per batch, which bounds temporary memory.
+  The batches continue one row-major generator stream, and a row's membership does not depend on the other rows of its batch, so every batch size gives the same estimate, counts, and intervals, bit for bit.
+  `MeasureEstimate.evaluation_batch_size` echoes the request on every return, also for an exact measure, undefined geometry, and a cache hit.
 - The standard error estimates sampling uncertainty. It does not prove feasibility.
   It is zero when no sample or every sample is inside, although such a sample cannot certify an empty or a full box.
 - The Wilson interval keeps a positive width there: with `n` samples and no hit, its upper end is `z**2 / (n + z**2)`.
@@ -1194,7 +1236,7 @@ Every shape sampler reports its proposals and batches in its `SamplingResult`. I
 A custom evaluated sampler must return the requested number of finite real rows inside the active candidate.
 A custom function receives documented inputs and must return results with the documented shapes and values.
 A custom trimmer must return a finite nonnegative measure and contained, supported geometry.
-Convex containment checks use linear programming with normalized feasibility tolerance 1e-9.
+Convex containment checks use linear programming with the normalized tolerance `GeometryWorkPolicy.linear_program_tolerance`, default 1e-9, which is also their containment allowance.
 Corner containment checks use an exact bounded cell-and-face partition.
 A returned region that is the input region object itself is contained without a check, so an unchanged component needs no proof.
 Containment checks between corner and convex results from custom functions are unsupported. Contained component subdomains are supported.

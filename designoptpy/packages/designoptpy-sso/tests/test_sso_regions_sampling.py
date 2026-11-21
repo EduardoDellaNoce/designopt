@@ -1207,6 +1207,52 @@ def test_padding_count_does_not_depend_on_the_batch_size(batch_size: int) -> Non
     np.testing.assert_array_equal(result.padding_samples[:, 0], [0.7, 0.8, 0.9])
 
 
+def test_joint_sampler_refill_cap_splits_batches_without_changing_samples() -> None:
+    """Split the joint sampler's request into capped batches of one proposal stream.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Each of the two one-coordinate components is fitted to its whole domain, so every proposal
+    is accepted. Twenty designs with a cap of seven need the batches 7, 7, and 6, and each
+    design costs one membership test per component, 40 in all. The uniform sampler draws the
+    rows of one stream in order, so the capped batches return the designs of one uncapped
+    batch. The cap accepts only positive integers.
+
+    Regression: Prevents a refill cap that does not bound each batch or that changes the
+    returned designs.
+    """
+    domain = Box(np.zeros(1), np.ones(1))
+    regions = (BoundingBoxRegion(domain, domain), BoundingBoxRegion(domain, domain))
+    layout = ComponentLayout((np.array([0]), np.array([1])), 2)
+    capped = sample_all_feasible(
+        regions, layout, 20, np.random.default_rng(3), maximum_refill_batch_size=7
+    )
+    uncapped = sample_all_feasible(regions, layout, 20, np.random.default_rng(3))
+    assert capped.batches == 3
+    assert capped.attempted_count == 40
+    assert uncapped.batches == 1
+    np.testing.assert_array_equal(capped.samples, uncapped.samples)
+    with pytest.raises(ValueError, match="maximum_refill_batch_size"):
+        sample_all_feasible(
+            regions, layout, 20, np.random.default_rng(3), maximum_refill_batch_size=0
+        )
+    with pytest.raises(TypeError, match="maximum_refill_batch_size"):
+        sample_all_feasible(
+            regions,
+            layout,
+            20,
+            np.random.default_rng(3),
+            maximum_refill_batch_size=True,  # type: ignore[arg-type]
+        )
+
+
 def test_adaptive_batch_size_sizes_later_batches_by_the_remaining_need() -> None:
     """Check that ``adaptive_batch_size`` sizes later rejection batches from the observed need.
 

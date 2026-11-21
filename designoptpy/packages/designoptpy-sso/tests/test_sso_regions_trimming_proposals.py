@@ -30,6 +30,7 @@ from designoptpy.sso import (
     corner_removal_candidates,
     planar_trimming_candidates,
 )
+from designoptpy.sso.geometry_policy import GeometryUnavailableError
 from designoptpy.sso.regions.base import TrimmingGeometryUnavailableError
 from designoptpy.sso.regions.corner import corner_cut_candidates
 from designoptpy.sso.regions.planar import planar_cut_candidates
@@ -702,3 +703,147 @@ def test_proposal_tolerance_and_stored_tolerance_keep_masks_equal_to_applied_mem
     np.testing.assert_array_equal(masks[:, 0], expected)
     trial = region.apply_trimming(samples, inside & ~masks[:, 0], cuts)
     np.testing.assert_array_equal(inside & trial.classify(samples).is_inside, ~masks[:, 0])
+
+
+# Four rows with three coordinates; row 3 is the target and the other rows are keep rows.
+_CAP_SAMPLES = [[0.1, 0.2, 0.3], [0.9, 0.1, 0.5], [0.4, 0.8, 0.2], [0.6, 0.5, 0.9]]
+_CAP_KEEP = [True, True, True, False]
+_UNIT_CUBE = Box([0.0, 0.0, 0.0], [1.0, 1.0, 1.0])
+
+
+@pytest.mark.parametrize(
+    ("propose", "keep", "settings", "proposals"),
+    [
+        (corner_removal_candidates, _CAP_KEEP, {"maximum_candidates": 4}, None),
+        (corner_removal_candidates, _CAP_KEEP, {"maximum_candidates": 8}, 8),
+        (
+            corner_removal_candidates,
+            _CAP_KEEP,
+            {"corners_to_test": "away", "maximum_candidates": 1},
+            1,
+        ),
+        (corner_removal_candidates, [False] * 4, {"maximum_candidates": 0}, 0),
+        (planar_trimming_candidates, _CAP_KEEP, {"maximum_candidates": 3}, None),
+        (planar_trimming_candidates, _CAP_KEEP, {"maximum_candidates": 4}, 4),
+    ],
+)
+def test_maximum_candidates_rejects_enumerations_above_the_cap(
+    propose: Callable[..., tuple[BoolArray, tuple[PlanarCut, ...] | tuple[CornerCut, ...]]],
+    keep: list[bool],
+    settings: dict[str, str | int],
+    proposals: int | None,
+) -> None:
+    """Refuse a proposal call whose candidate count exceeds the cap, before enumeration.
+
+    Parameters
+    ----------
+    propose : callable
+        Corner or planar proposal function selected by pytest.
+    keep : list of bool
+        Keep rows of the four sample rows; the target is row 3.
+    settings : dict
+        Proposal keywords, including ``maximum_candidates``.
+    proposals : int or None
+        Expected proposal count, or ``None`` when the call must report a work limit.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    The rows have three coordinates, so the complete corner search counts ``2**3 = 8``
+    orientations and the ``"away"`` search counts one. The planar ``"keep"`` references are
+    the three keep rows plus the centroid, four candidates, and the four directions differ. A
+    call without a keep row returns zero proposals before the cap is checked, so even a cap of
+    zero passes. The cap error is an unavailable-geometry error with status ``work-limit``,
+    which component trimming records as an incomplete search, and not the arithmetic error.
+    The options records reject a Boolean and a negative cap.
+
+    Regression: Prevents an exponential corner enumeration that the cap cannot refuse before
+    allocation, and prevents a refused call from counting as a completed search.
+    """
+    if proposals is None:
+        with pytest.raises(GeometryUnavailableError, match="maximum_candidates") as caught:
+            propose(_CAP_SAMPLES, 3, keep, **settings)
+        assert caught.value.status == "work-limit"
+        assert not isinstance(caught.value, TrimmingGeometryUnavailableError)
+    else:
+        removal, cuts = propose(_CAP_SAMPLES, 3, keep, **settings)
+        assert removal.shape == (4, proposals)
+        assert len(cuts) == proposals
+    with pytest.raises(TypeError, match="maximum_candidates"):
+        PlanarTrimmingOptions(maximum_candidates=True)
+    with pytest.raises(ValueError, match="maximum_candidates"):
+        CornerTrimmingOptions(maximum_candidates=-1)
+
+
+@pytest.mark.parametrize("maximum_candidates", [1, 2**14_999], ids=["small-cap", "large-cap"])
+def test_maximum_candidates_refuses_counts_beyond_decimal_text(maximum_candidates: int) -> None:
+    """Give the work-limit error for a corner count or a cap with too many decimal digits.
+
+    Parameters
+    ----------
+    maximum_candidates : int
+        Cap below the count ``2**15000``: a small cap, and a cap whose decimal text also
+        exceeds the Python digit limit.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Two rows with 15000 coordinates ask for ``2**15000`` orientations, an integer of 4516
+    decimal digits. Python refuses decimal text above 4300 digits with a ``ValueError``.
+    The check runs before the orientation table exists, so the call is fast.
+
+    Regression: Prevents the error message from replacing the work-limit error with a plain
+    ``ValueError`` when it formats a large count or cap.
+    """
+    samples = np.zeros((2, 15_000))
+    samples[1] = 1.0
+    with pytest.raises(GeometryUnavailableError, match=r"2\*\*15000") as caught:
+        corner_removal_candidates(samples, 0, [False, True], maximum_candidates=maximum_candidates)
+    assert caught.value.status == "work-limit"
+
+
+@pytest.mark.parametrize(
+    "region",
+    [
+        BoundingBoxRegion(_UNIT_CUBE, trimming_options=PlanarTrimmingOptions(maximum_candidates=3)),
+        ConvexHullRegion(_UNIT_CUBE, trimming_options=PlanarTrimmingOptions(maximum_candidates=3)),
+        PlanarRegion(_UNIT_CUBE, trimming_options=PlanarTrimmingOptions(maximum_candidates=3)),
+        CornerRemovalRegion(
+            _UNIT_CUBE, trimming_options=CornerTrimmingOptions(maximum_candidates=7)
+        ),
+    ],
+    ids=["box", "hull", "planar", "corner"],
+)
+def test_regions_pass_their_candidate_cap_to_the_proposals(
+    region: BoundingBoxRegion | ConvexHullRegion | PlanarRegion | CornerRemovalRegion,
+) -> None:
+    """Apply the candidate cap of the stored trimming options in every region proposal.
+
+    Parameters
+    ----------
+    region : BoundingBoxRegion, ConvexHullRegion, PlanarRegion, or CornerRemovalRegion
+        Region whose trimming options set a cap one below the count of the fixture.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    The fixture of ``test_maximum_candidates_rejects_enumerations_above_the_cap`` needs four
+    planar candidates and eight corner orientations, so a cap of three or seven refuses it.
+
+    Regression: Prevents a region from dropping the cap of its trimming options.
+    """
+    with pytest.raises(GeometryUnavailableError, match="maximum_candidates") as caught:
+        region.propose_trimming(_CAP_SAMPLES, 3, _CAP_KEEP)
+    assert caught.value.status == "work-limit"

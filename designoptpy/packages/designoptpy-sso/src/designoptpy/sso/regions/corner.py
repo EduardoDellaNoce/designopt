@@ -53,7 +53,7 @@ from .base import (
     _validate_region_fields,
     _with_geometric_labels,
 )
-from .trimming import CornerTrimmingOptions, _proposal_inputs
+from .trimming import CornerTrimmingOptions, _check_candidate_count, _proposal_inputs
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -1143,6 +1143,7 @@ class CornerRemovalRegion(ImmutableArrayRecord):
         seed: int = MEASURE_ESTIMATION_SEED,
         confidence_level: float = 0.95,
         refresh: bool = False,
+        evaluation_batch_size: int | None = None,
     ) -> MeasureEstimate:
         """Return the exact cell measure, or a Monte Carlo estimate with its uncertainty.
 
@@ -1167,23 +1168,26 @@ class CornerRemovalRegion(ImmutableArrayRecord):
             Coverage of the Wilson score intervals, strictly between zero and one.
         refresh : bool
             Whether to recompute an existing count-and-seed estimate.
+        evaluation_batch_size : int or None, default=None
+            Positive cap on the rows drawn and classified per batch, which bounds temporary
+            memory. ``None`` draws all rows in one batch. The estimate does not depend on it.
 
         Returns
         -------
         MeasureEstimate
-            Measure, row counts, cache flag, seed, standard error, inside count, and Wilson
-            intervals of the inside fraction and of the measure. Undefined geometry returns
-            ``None`` values and zero work. A region without cuts, or with cells under the cap,
-            returns its exact measure without sampling: zero work, ``accepted_count=None``, and
-            zero-width intervals.
+            Measure, row counts, cache flag, seed, standard error, inside count, Wilson
+            intervals of the inside fraction and of the measure, and the requested batch size.
+            Undefined geometry returns ``None`` values and zero work. A region without cuts, or
+            with cells under the cap, returns its exact measure without sampling: zero work,
+            ``accepted_count=None``, and zero-width intervals.
 
         Raises
         ------
         TypeError
-            ``number_samples`` or ``seed`` is not an integer.
+            ``number_samples``, ``seed``, or ``evaluation_batch_size`` is not an integer.
         ValueError
-            ``number_samples`` is below one, ``confidence_level`` is not strictly between zero
-            and one, or the region has no envelope.
+            ``number_samples`` or ``evaluation_batch_size`` is below one, ``confidence_level``
+            is not strictly between zero and one, or the region has no envelope.
 
         Notes
         -----
@@ -1191,6 +1195,10 @@ class CornerRemovalRegion(ImmutableArrayRecord):
         certify an empty or a full proposal box. The Wilson interval keeps a positive width in
         these cases; see :class:`~designoptpy.sso.regions.base.MeasureEstimate`. Without cuts the
         region is exactly its envelope, so sampling would add only work.
+
+        The batches continue one row-major generator stream, and the membership of a row does
+        not depend on the other rows of its batch. Every batch size therefore gives the same
+        estimate, counts, and intervals, bit for bit.
         """
         exact = None
         if self.cuts and (self.definition is not None or self.sampling_bounds is not None):
@@ -1208,7 +1216,15 @@ class CornerRemovalRegion(ImmutableArrayRecord):
                 )
             assert self._exact_measure_cache is not None
             exact = self._exact_measure_cache[0]
-        return _estimate_measure(self, number_samples, seed, confidence_level, refresh, exact)
+        return _estimate_measure(
+            self,
+            number_samples,
+            seed,
+            confidence_level,
+            refresh,
+            exact,
+            evaluation_batch_size=evaluation_batch_size,
+        )
 
     def classify(
         self,
@@ -1977,6 +1993,7 @@ def corner_removal_candidates(
     consider_only_keep_in_slack: bool = True,
     normalize_variables: bool = True,
     use_vectorized_operations: bool = False,
+    maximum_candidates: int | None = None,
 ) -> tuple[BoolArray, tuple[CornerCut, ...]]:
     """Construct corner-removal masks and cuts from labeled samples.
 
@@ -2017,6 +2034,12 @@ def corner_removal_candidates(
         maximum of the sample-by-corner distances, with workspace samples times corners. Both
         give the same masks and cuts and retain sample-by-corner distances and masks. The
         default matches :class:`CornerTrimmingOptions`.
+    maximum_candidates : int | None
+        Optional nonnegative cap on the orientation count, default ``None`` (no cap). The
+        count is the "Candidate count" column of the table below. The check runs after the
+        input checks and after the zero-proposal return of an all-false ``is_keep``, before
+        the orientation table is built. The count is an exact Python integer, so a large
+        dimension cannot overflow it.
 
     Returns
     -------
@@ -2028,13 +2051,19 @@ def corner_removal_candidates(
 
     Raises
     ------
+    GeometryUnavailableError
+        The orientation count exceeds ``maximum_candidates`` (status ``work-limit``). The
+        message names the count and the cap. This error is not a
+        :class:`TrimmingGeometryUnavailableError`, so a caller that catches only the
+        arithmetic error does not hide a work limit.
     TrimmingGeometryUnavailableError
         A sample span, corner distance, or anchor is outside the floating-point range.
         Unavailable arithmetic never means an ordinary proposal that removes no rows.
     TypeError
-        A setting has the wrong type: a switch is not Boolean.
+        A setting has the wrong type: a switch is not Boolean, or ``maximum_candidates`` is
+        neither ``None`` nor an integer.
     ValueError
-        Samples or settings are invalid.
+        Samples or settings are invalid, or ``maximum_candidates`` is negative.
 
     Notes
     -----
@@ -2058,22 +2087,34 @@ def corner_removal_candidates(
     All exhausts orientations for this anchor construction, not every possible
     corner placement. Its count grows exponentially with dimension. Away saves
     distance work and memory but can miss an orientation with a better retained
-    region or less preferred-row loss.
+    region or less preferred-row loss. ``maximum_candidates`` refuses an exhaustive search
+    above its cap before allocation; a cap of 1024 permits it through ten coordinates.
     """
 
     points, keep = _proposal_inputs(samples, remove_index, is_keep)
     # The options record validates every keyword setting and normalizes the corner mode.
-    mode = CornerTrimmingOptions(
+    options = CornerTrimmingOptions(
         corners_to_test,
         trimming_slack,
         consider_only_keep_in_slack,
         normalize_variables,
         use_vectorized_operations,
-    ).corners_to_test
+        maximum_candidates,
+    )
+    mode = options.corners_to_test
     if not np.any(keep):
         # Without a keep reference no cut can be constructed. Zero proposals state that fact;
         # they are not a proposal that removes no rows.
         return np.empty((points.shape[0], 0), dtype=bool), ()
+    # The exact integer count needs no table, so the cap refuses an exponential enumeration
+    # before any allocation. The message writes the count in power notation: Python refuses
+    # the decimal text of an integer above 4300 digits, which 2**d passes near 14,300
+    # coordinates, and that refusal would replace the work-limit error.
+    count = 1 << points.shape[1] if mode == "all" else 1
+    count_text = f"2**{points.shape[1]}" if mode == "all" else "1"
+    _check_candidate_count(
+        count, options.maximum_candidates, f"corner trimming needs {count_text} orientations"
+    )
     remove = points[remove_index]
     if mode == "all":
         directions = _corner_direction_table(points.shape[1])

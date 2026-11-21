@@ -338,6 +338,10 @@
 - One update per trim: planar and corner passes rank from masks and only record their accepted cuts. The selected pass applies them once per region with `trial=False`, so one trim adds one to the redundancy count, and no redundancy program runs for a discarded pass. An update that disagrees with the masks raises `ValueError`, and an unavailable update keeps its region and sets the search incomplete. Retained diagnostics and custom pass choosers read temporary copies. Seeded component runs change, and the default cadence of 5 now means every fifth trim.
 - Faster component leanness and planar pruning with the same regions. Leanness decides the individual proposals of a region with exact proposal masks (planar, and corner with `detach_tolerance=0`) from the masks and builds no trial region for them; before, it built and checked a full update for every proposal. The equal-normal rule of `prune_planar_cuts` finds equal normals with one dictionary lookup per cut instead of a comparison with every retained cut. The new default `prune_planar_cuts(..., redundancy_proof="screened")` decides most detailed tests with block-diagonal linear programs and weak-duality bounds; `"per-cut"` keeps one program per test. Paired seeded runs of the drone family example give bit-identical cuts, measures, and purities. With this entry and the next one, the component searches run 22 times (Cinematic, 10+10 iterations, 300 samples) and 46 times (Indoor, 5+5 iterations) as fast. A proposal whose own update is unavailable in floating point is now found only when it is applied, so the component stays unchanged for that rejected row instead of trying the next safe proposal.
 - Faster component trimming with the same regions: the row counts of all exact-mask proposals of a component come from one set of column reductions, and single passes no longer store proposals for reuse (4,810 lookups found none in a drone component search, while the stored masks took 853 MB in total). Corner regions classify rows with a running minimum over the coordinates in bounded row blocks instead of one cut at a time, and `prune_corner_cuts` compares a cut only with the retained cuts of its direction. `use_3d_operations` now only selects one block for all rows. Component diagnostics are built without the generic record snapshot, whose type checks took about a fifth of a drone component search. Paired seeded runs give identical cuts and measures; a continuous-area corner search (4 divisions, 500 samples, 15+15 iterations) runs about 2.6 times as fast.
+- New `sample_all_feasible(maximum_refill_batch_size=None)` keyword, with the name of `sample_individual_feasible`. A positive cap
+  bounds the complete designs of each batch, also the first batch and the largest batch of `adaptive_batch_size`. The default keeps
+  every result. The accepted designs and the padding stay a prefix of the proposal stream, so with the built-in uniform sampler the cap
+  changes `batches` and the generator end state, not the returned designs.
 - `sample_individual_feasible` batches hold `number_samples` proposals, limited by the new `maximum_refill_batch_size` and the budgets. Tradeoff: more membership tests per filled sample at high acceptance, and tolerance of acceptance near `1/1000` instead of `ln(N)/1000`.
 - Padding is a prefix of the proposal stream: every rejected row of earlier batches stays, and the final batch stops at its last needed accepted row. The padding count no longer depends on the batch size. Seeded runs that refill change.
 - A dropped proposal still blocks convergence, but iteration leanness now runs. Only a trim that kept its regions skips leanness.
@@ -354,6 +358,35 @@
 - `trimming_order` accepts a score of negative infinity. NaN stays an error.
 - `make_box_lean` returns early when every inside row is kept.
 - Remove `maximum_candidates` from `PlanarTrimmingOptions`, `CornerTrimmingOptions`, and the proposal functions. The `convex_hull` combination cap stays.
+- Restore `maximum_candidates` in `PlanarTrimmingOptions`, `CornerTrimmingOptions`, `planar_trimming_candidates`, and
+  `corner_removal_candidates`, with the DesignOptRs name and default (`None`, no cap). A proposal call whose count exceeds the cap
+  raises `GeometryUnavailableError` with status `work-limit` before any enumeration: `2**dimension` orientations for the complete
+  corner search, one for `"away"`, and the selected planar reference rows plus the keep centroid. A call without a keep row still
+  returns zero proposals. Bounding-box, hull, planar, and corner regions apply the cap of their options, and component trimming
+  records a refused call as an incomplete search. Zero is a valid cap. Before, nothing bounded the exponential corner enumeration.
+- New `PlanarRegion(redundancy_rule="exact")` option and `prune_planar_cuts_by_witness` function, with the DesignOptRs name and
+  rule. The default `"exact"` keeps every result. The opt-in `"witness"` rule solves no linear program in the detailed check: it
+  tests the cuts one at a time against the cuts that are still kept, projects witness rows onto each plane, and removes without
+  proof every older cut without a witness; the cuts of the current update stay. A removal also discards the stored coordinate-bound
+  optima of `sampling_box`. Tradeoff: a failed witness search proves nothing, so the rule can remove a cut that still bounds the
+  region. The region then grows, can accept bad designs, and seeded runs, measures, and statuses can change. Its effect on run
+  time was not measured in this package.
+- New `PlanarRegion(witness_source="evidence")` option, used only with `redundancy_rule="witness"`. `"evidence"` projects the stored
+  definition rows before the update, the update rows, and the current anchors; `"anchors"` projects only the current anchors.
+  Tradeoff: the anchors cost less work but usually remove more cuts without proof, so the region grows more.
+- New `estimate_measure(evaluation_batch_size=None)` keyword of `PlanarRegion` and `CornerRemovalRegion`, and the last field
+  `MeasureEstimate.evaluation_batch_size`. A positive batch size draws and classifies the Monte Carlo rows in batches of at most
+  that many rows, which bounds temporary memory. The batches continue one row-major stream, so the estimate, its counts, and its
+  intervals are the same for every batch size, bit for bit. The record echoes the request on every return path.
+- New `GeometryWorkPolicy.linear_program_tolerance`, default 1e-9 in normalized domain units, a real number in `[1e-10, 1e-3]`.
+  It sets the feasibility and optimality tolerances of the convex-distance linear programs of `geometry_change`,
+  `geometry_change_evidence`, and `geometry_is_subset`, and the convex containment allowance of `geometry_is_subset`, which was a
+  fixed 1e-9. The default keeps every result. Tradeoff: a larger tolerance accepts a containment whose vertices lie up to that
+  distance outside the container.
+- New `describe_geometry(region, *, policy)` and `GeometryDescription` in `designoptpy.sso.regions`. The function returns the
+  normalized description that `geometry_change` and `geometry_is_subset` compare (kind `"box"`, `"convex"`, or `"corner"`, with
+  `bounds`, `boundary`, `complete`, and `status`), built with the same steps. An unavailable-geometry error gives an incomplete
+  record with its status instead of an exception. Comparisons do not change.
 - `LeannessPolicy.END_ONLY` has the value `end-only`.
 - `geometry-incomplete` is appended to `termination_reasons`, and it replaces only a lone `iteration-limit` as `termination_reason`.
 - Compensation metadata reports `termination`, `attempted_starts`, `attempted_refinements`, `skipped_starts`, and `skipped_refinements` per row.

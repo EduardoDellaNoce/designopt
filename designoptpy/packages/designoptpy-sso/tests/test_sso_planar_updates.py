@@ -1,11 +1,12 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Protect planar shape policies, coordinate bounds, exact removal labels, and redundancy proofs.
+"""Protect planar shape policies, coordinate bounds, exact removal labels, and redundancy rules.
 
 The tests use finite double-precision geometry and compare public membership with proposed
 removal labels. They also compare reused coordinate bounds with independently rebuilt regions,
-and the cuts and solver work of the redundancy proofs with a reference proof.
+and the cuts and solver work of the redundancy proofs with a reference proof. Hand-computed
+fixtures fix the kept cuts and witnesses of the opt-in witness rule and its witness sources.
 """
 
 from __future__ import annotations
@@ -24,6 +25,7 @@ from designoptpy.sso import (
     RegionDefinition,
     planar_trimming_candidates,
     prune_planar_cuts,
+    prune_planar_cuts_by_witness,
 )
 from designoptpy.sso.geometry_policy import GeometryUnavailableError
 from designoptpy.sso.regions._planar_geometry import planar_deficits, planar_rounding_factor
@@ -828,3 +830,210 @@ def test_cut_direction_is_the_checked_quotient_as_one_read_only_array() -> None:
     moved = replace(cut, anchor=np.array([0.1, 0.2]))
     np.testing.assert_array_equal(moved.direction, cut.direction)
     assert moved != cut
+
+
+def test_witness_rule_drops_an_older_unwitnessed_cut_that_still_bounds_the_region() -> None:
+    """Remove an older cut without a projected witness, although it bounds the region.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        Assertions compare the exact proof, the witness rule, and the region of the kept cut.
+
+    Notes
+    -----
+    The domain is the unit square. The older cut ``x >= 1/4`` and the current cut
+    ``y >= 1/4`` both bound the region, so the exact proof keeps both. The only evidence row
+    ``(0.1, 0.1)`` projects onto ``x = 1/4`` at ``(0.25, 0.1)``, which the current cut
+    excludes. The witness rule therefore finds no witness for the older cut and removes it
+    without proof. The current cut has no other kept cut to test against, so it stays with
+    no witness. The region of the kept cut accepts ``(0.1, 0.5)``, which the older cut
+    excluded. The region validates and normalizes the rule name, and its default stays exact.
+
+    Regression: Prevents the opt-in rule from changing the exact default, and keeps its
+    documented loss of a bounding cut visible.
+    """
+    domain = Box([0.0, 0.0], [1.0, 1.0])
+    older = PlanarCut([0.25, 0.5], [1.0, 0.0], [1.0, 1.0])
+    current = PlanarCut([0.5, 0.25], [0.0, 1.0], [1.0, 1.0])
+    exact_cuts, _ = prune_planar_cuts((older, current), domain)
+    assert exact_cuts == (older, current)
+    kept, witnesses = prune_planar_cuts_by_witness(
+        (older, current), domain, [[0.1, 0.1]], (False, True)
+    )
+    assert kept == (current,)
+    assert witnesses == (None,)
+    region = PlanarRegion(domain, cuts=kept, sampling_bounds=domain)
+    assert region.contains([[0.1, 0.5]]).tolist() == [True]
+    assert PlanarRegion(domain).redundancy_rule == "exact"
+    assert PlanarRegion(domain, redundancy_rule="Witness").redundancy_rule == "witness"
+    with pytest.raises(ValueError, match="redundancy_rule must be exact or witness"):
+        PlanarRegion(domain, redundancy_rule="linear-program")
+    with pytest.raises(TypeError, match="redundancy_rule must be a string"):
+        PlanarRegion(domain, redundancy_rule=1)  # type: ignore[arg-type]
+
+
+def test_witness_rule_keeps_new_cuts_and_finds_projected_witnesses() -> None:
+    """Keep every new cut, and keep an older cut whose projected row is a witness.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        Assertions compare the kept cuts and their witnesses.
+
+    Notes
+    -----
+    The fixture is the one of
+    ``test_witness_rule_drops_an_older_unwitnessed_cut_that_still_bounds_the_region``. With both
+    cuts marked new, no evidence row is a witness, but both cuts stay without a witness. With
+    the row ``(0.1, 0.5)``, its projection ``(0.25, 0.5)`` onto ``x = 1/4`` satisfies the
+    current cut and lies on the plane, so it is the witness of the older cut.
+
+    Regression: Prevents the witness rule from removing a new cut, and prevents the
+    projection from missing on-plane witnesses.
+    """
+    domain = Box([0.0, 0.0], [1.0, 1.0])
+    older = PlanarCut([0.25, 0.5], [1.0, 0.0], [1.0, 1.0])
+    current = PlanarCut([0.5, 0.25], [0.0, 1.0], [1.0, 1.0])
+    kept, witnesses = prune_planar_cuts_by_witness(
+        (older, current), domain, [[0.1, 0.1]], (True, True)
+    )
+    assert kept == (older, current)
+    assert witnesses == (None, None)
+    kept, witnesses = prune_planar_cuts_by_witness(
+        (older, current), domain, [[0.1, 0.5]], (False, True)
+    )
+    assert kept == (older, current)
+    assert witnesses[1] is None
+    assert witnesses[0] is not None
+    np.testing.assert_allclose(witnesses[0], [0.25, 0.5], rtol=0.0, atol=1e-12)
+
+
+@pytest.mark.parametrize(
+    ("redundancy_rule", "witness_source", "kept_anchors", "probe_inside"),
+    [
+        ("witness", "evidence", [[0.2, 0.5], [0.5, 0.2], [0.45, 0.45]], False),
+        ("witness", "anchors", [[0.45, 0.45]], True),
+        ("exact", "anchors", [[0.2, 0.5], [0.5, 0.2], [0.45, 0.45]], False),
+    ],
+)
+def test_witness_source_anchors_removes_bounding_cuts_that_evidence_witnesses_keep(
+    redundancy_rule: str,
+    witness_source: str,
+    kept_anchors: list[list[float]],
+    probe_inside: bool,
+) -> None:
+    """Change only the witness rows, so the anchors alone can lose bounding cuts.
+
+    Parameters
+    ----------
+    redundancy_rule : str
+        Detailed-check rule of the region.
+    witness_source : str
+        Witness rows of the region. The exact rule reads no projected row.
+    kept_anchors : list of list of float
+        Expected anchors of the cuts after the update, in cut order.
+    probe_inside : bool
+        Expected membership of ``(0.05, 0.95)`` after the update.
+
+    Returns
+    -------
+    None
+        Assertions compare the kept cuts, the probe, and the function-level witnesses.
+
+    Notes
+    -----
+    The region on the unit square has the older cuts ``x >= 0.2`` and ``y >= 0.2`` and the
+    stored rows ``(0.3, 0.9)`` and ``(0.9, 0.3)``. The update adds ``x + y >= 0.9``. Both older
+    cuts bound the region on the faces ``x = 0.2, y >= 0.7`` and ``y = 0.2, x >= 0.7``, so
+    the exact rule keeps all three. The stored rows project onto these faces at
+    ``(0.2, 0.9)`` and ``(0.9, 0.2)``, so the ``"evidence"`` rows witness both older cuts. The
+    anchors ``(0.2, 0.5)``, ``(0.5, 0.2)``, and ``(0.45, 0.45)`` project onto each older plane
+    at points that the other older cut or the new cut excludes. The ``"anchors"`` rows
+    therefore remove both older cuts, and the region then accepts ``(0.05, 0.95)``, which
+    ``x >= 0.2`` excluded. The anchor ``(0.2, 0.5)`` projects onto the new plane at
+    ``(0.3, 0.6)``, its witness under the ``"evidence"`` rows.
+
+    Regression: Prevents the source option from changing anything but the witness rows.
+    """
+    domain = Box([0.0, 0.0], [1.0, 1.0])
+    first = PlanarCut([0.2, 0.5], [1.0, 0.0], [1.0, 1.0])
+    second = PlanarCut([0.5, 0.2], [0.0, 1.0], [1.0, 1.0])
+    new = PlanarCut([0.45, 0.45], [1.0, 1.0], [1.0, 1.0])
+    stored = np.array([[0.3, 0.9], [0.9, 0.3]])
+    region = PlanarRegion(
+        domain,
+        check_redundancy_cadence=1,
+        redundancy_rule=redundancy_rule,
+        witness_source=witness_source,
+    ).generated(stored, (first, second), envelope=domain)
+    updated = region.updated((new,))
+    np.testing.assert_array_equal(np.stack([cut.anchor for cut in updated.cuts]), kept_anchors)
+    assert updated.contains([[0.05, 0.95]]).tolist() == [probe_inside]
+    if redundancy_rule == "witness":
+        anchors = np.stack([first.anchor, second.anchor, new.anchor])
+        rows = anchors if witness_source == "anchors" else np.vstack((stored, anchors))
+        kept, witnesses = prune_planar_cuts_by_witness(
+            (first, second, new), domain, rows, (False, False, True)
+        )
+        np.testing.assert_array_equal(np.stack([cut.anchor for cut in kept]), kept_anchors)
+        expected = [None] if witness_source == "anchors" else [[0.2, 0.9], [0.9, 0.2], [0.3, 0.6]]
+        for witness, point in zip(witnesses, expected, strict=True):
+            if point is None:
+                assert witness is None
+            else:
+                assert witness is not None
+                np.testing.assert_allclose(witness, point, rtol=0.0, atol=1e-12)
+
+
+def test_witness_rule_removal_discards_stale_sampling_box_optima() -> None:
+    """Solve the sampling box again after the witness rule removes a cut without proof.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        Assertions compare the kept cuts and the sampling boxes of both witness sources.
+
+    Notes
+    -----
+    The region on the unit square has the older cuts ``x >= 0.2`` and ``y - x >= 0.5`` and the
+    stored row ``(0.3, 0.9)``. The second cut is not axis-aligned, so its sampling box
+    ``[0.2, 0.5] x [0.7, 1]`` comes from linear programs, whose optima the region stores. The
+    update adds ``2 x + y >= 1``, which does not cut the old region, so every stored optimum
+    satisfies it. With the ``"anchors"`` rows no projected anchor is a witness of an older
+    cut, so both older cuts leave and the region of the new cut alone, with sampling box
+    ``[0, 1]^2``, remains. Reusing the stored optima would return the old box. With the
+    ``"evidence"`` rows, the stored row projects onto both older planes inside the other cuts,
+    so all cuts and the old box stay. The region validates and normalizes the source name.
+
+    Regression: Prevents a witness-rule removal from reusing stale coordinate-bound optima.
+    """
+    domain = Box([0.0, 0.0], [1.0, 1.0])
+    first = PlanarCut([0.2, 0.5], [1.0, 0.0], [1.0, 1.0])
+    oblique = PlanarCut([0.1, 0.6], [-1.0, 1.0], [1.0, 1.0])
+    new = PlanarCut([0.3, 0.4], [2.0, 1.0], [1.0, 1.0])
+    old_box = np.array([[0.2, 0.7], [0.5, 1.0]])
+    for witness_source, kept_cuts, box in (
+        ("anchors", (new,), domain.as_array()),
+        ("evidence", (first, oblique, new), old_box),
+    ):
+        region = PlanarRegion(
+            domain,
+            check_redundancy_cadence=1,
+            redundancy_rule="witness",
+            witness_source=witness_source.upper(),
+        ).generated([[0.3, 0.9]], (first, oblique), envelope=domain)
+        np.testing.assert_allclose(region.sampling_box.as_array(), old_box, rtol=0.0, atol=1e-12)
+        updated = region.updated((new,))
+        assert updated.cuts == kept_cuts
+        np.testing.assert_allclose(updated.sampling_box.as_array(), box, rtol=0.0, atol=1e-12)
+    with pytest.raises(ValueError, match="witness_source must be evidence or anchors"):
+        PlanarRegion(domain, witness_source="rows")
+    with pytest.raises(TypeError, match="witness_source must be a string"):
+        PlanarRegion(domain, witness_source=None)  # type: ignore[arg-type]

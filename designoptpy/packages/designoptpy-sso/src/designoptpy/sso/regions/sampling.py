@@ -450,6 +450,7 @@ def sample_all_feasible(
     *,
     controls: SamplingControls = _DEFAULT_SAMPLING_CONTROLS,
     maximum_batches: int = 1_000,
+    maximum_refill_batch_size: int | None = None,
     sample_design_space: bool = False,
     sampler: SamplingMethod | None = None,
     sampling_method_options: Mapping[str, object] | None = None,
@@ -466,6 +467,11 @@ def sample_all_feasible(
     Each complete-design proposal is tested against all ``k`` component regions, so it costs
     ``k`` units of the proposal count: ``n`` proposals report ``attempted_count = k * n``.
 
+    A batch holds the designs still needed, at most ``maximum_refill_batch_size`` designs and
+    at most the remaining allowance divided by ``k``. The accepted designs and the padding are
+    a prefix of the proposal stream, so with the built-in uniform sampler the refill cap
+    changes the batch count and the end state of ``rng``, not the returned designs.
+
     Parameters
     ----------
     regions : sequence of CandidateRegion
@@ -478,22 +484,30 @@ def sample_all_feasible(
         Generator used for every proposal.
     controls : SamplingControls, default=SamplingControls()
         ``maximum_evaluations`` caps the total count of membership tests, ``k`` per
-        complete-design proposal. Refills use only the remaining needed rows and the remaining
-        allowance; a remaining allowance below ``k`` admits no further proposal.
+        complete-design proposal. Refills use only the remaining needed rows, at most
+        ``maximum_refill_batch_size`` designs, and the remaining allowance; a remaining
+        allowance below ``k`` admits no further proposal.
         ``maximum_padding`` caps the rejected complete designs retained as padding. ``None``
         keeps every rejected row of the proposal stream up to the last needed accepted row.
         Retained padding memory grows with the number of rejected proposals.
     maximum_batches : int, default=1000
         Hard proposal-batch limit.
+    maximum_refill_batch_size : int | None, default=None
+        Optional positive cap on the complete designs of one batch, independent of the total
+        allowance and of ``number_samples``. ``None`` sets no cap. A smaller cap needs more
+        batches at low acceptance and draws fewer unused designs at high acceptance.
     sample_design_space : bool, default=False
         Sample full region bounds instead of tighter sampling boxes.
     adaptive_batch_size : bool, default=False
-        If false, every batch holds the designs still needed. If true, a later batch holds
-        the designs expected to fill the need at the joint acceptance fraction observed so
-        far, at most ``number_samples`` (see :func:`_adaptive_batch_rows`). At low joint
-        acceptance this needs fewer batches. Tradeoff: more designs are drawn after the
-        last needed one, so the generator ends in another state and later seeded draws,
-        ``attempted_count``, ``batches``, and the point of a sampling limit change.
+        If false, every batch holds the designs still needed, at most
+        ``maximum_refill_batch_size``. If true, the first batch holds
+        ``full = min(number_samples, maximum_refill_batch_size)`` designs (``number_samples``
+        without a cap), and a later batch holds the designs expected to fill the need at the
+        joint acceptance fraction observed so far, at most ``full`` (see
+        :func:`_adaptive_batch_rows`). At low joint acceptance this needs fewer batches.
+        Tradeoff: more designs are drawn after the last needed one, so the generator ends in
+        another state and later seeded draws, ``attempted_count``, ``batches``, and the point
+        of a sampling limit change.
     sampler : callable, optional
         Proposal sampler returning ``(batch_size, layout.dimension)``.
     sampling_method_options : mapping, optional
@@ -509,10 +523,11 @@ def sample_all_feasible(
     Raises
     ------
     TypeError
-        ``number_samples`` or ``maximum_batches`` is not an integer.
+        ``number_samples`` or ``maximum_batches`` is not an integer, or
+        ``maximum_refill_batch_size`` is neither an integer nor None.
     ValueError
-        ``number_samples`` is negative, ``maximum_batches`` is below one, or the regions do not
-        match a complete layout.
+        ``number_samples`` is negative, ``maximum_batches`` or ``maximum_refill_batch_size``
+        is below one, or the regions do not match a complete layout.
     SamplingLimitError
         ``maximum_evaluations`` or ``maximum_batches`` is reached before ``number_samples`` rows
         are accepted. The error keeps the completed counts. It is a ``RuntimeError``.
@@ -529,6 +544,10 @@ def sample_all_feasible(
     maximum_evaluations = _require_sampling_controls(controls).maximum_evaluations
     maximum_padding = controls.maximum_padding
     number_samples, maximum_batches, _ = _validate_sampling_limits(number_samples, maximum_batches)
+    if maximum_refill_batch_size is not None:
+        maximum_refill_batch_size = validate_integer(
+            maximum_refill_batch_size, "maximum_refill_batch_size", minimum=1
+        )
     if cancellation is not None and not callable(cancellation):
         raise TypeError("cancellation must be callable or None")
     base_sampler = _sample_uniform if sampler is None else sampler
@@ -555,12 +574,19 @@ def sample_all_feasible(
     proposal_box = Box(lower, upper)
     # One complete-design proposal is one membership test in each of the k component regions.
     tests_per_proposal = len(regions)
+    # The first batch and the largest batch of the adaptive rule.
+    full_batch_size = (
+        number_samples
+        if maximum_refill_batch_size is None
+        else min(number_samples, maximum_refill_batch_size)
+    )
     limit = "maximum_batches"
     while need > 0 and batches < maximum_batches:
-        batch_size = need
+        # Without a cap, full_batch_size is number_samples, so the batch is the need.
+        batch_size = min(need, full_batch_size)
         if adaptive_batch_size and batches:
             batch_size = _adaptive_batch_rows(
-                need, number_samples, attempted // tests_per_proposal, number_samples - need
+                need, full_batch_size, attempted // tests_per_proposal, number_samples - need
             )
         if maximum_evaluations is not None:
             batch_size = min(batch_size, (maximum_evaluations - attempted) // tests_per_proposal)

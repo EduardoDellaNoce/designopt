@@ -622,6 +622,11 @@ class MeasureEstimate:
     measure_interval : tuple of float or None
         ``fraction_interval`` multiplied by the proposal-box volume, in measure units;
         ``None`` for undefined geometry.
+    evaluation_batch_size : int or None, default=None
+        Requested positive cap on the rows drawn and classified per batch, or ``None`` for one
+        batch. Every return path echoes the request, also an exact measure, undefined
+        geometry, and a cache hit, which draw no row. The batch size bounds temporary memory;
+        it does not change the other fields.
 
     Notes
     -----
@@ -646,6 +651,7 @@ class MeasureEstimate:
     confidence_level: float
     fraction_interval: tuple[float, float] | None
     measure_interval: tuple[float, float] | None
+    evaluation_batch_size: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -775,13 +781,15 @@ def _estimate_measure(
     confidence_level: float,
     refresh: bool,
     exact_measure: float | None = None,
+    evaluation_batch_size: int | None = None,
 ) -> MeasureEstimate:
     """Estimate one read-only region without changing caller random number generator (RNG) state.
 
     The function counts uniformly sampled points inside the region and multiplies their
     fraction by proposal-box volume. This is Monte Carlo estimation.
     Reusing the saved estimate for an identical count and seed is memoization. A local generator
-    isolates sampling from caller state.
+    isolates sampling from caller state. The rows are drawn and classified in consecutive
+    batches of at most ``evaluation_batch_size`` rows, and the inside counts are added.
 
     Parameters
     ----------
@@ -798,6 +806,8 @@ def _estimate_measure(
         Recompute even when the count and seed already have a cached estimate.
     exact_measure : float or None, default=None
         Exact measure that the region computed, or ``None`` to draw the samples.
+    evaluation_batch_size : int or None, default=None
+        Positive cap on the rows drawn and classified per batch, or ``None`` for one batch.
 
     Returns
     -------
@@ -806,15 +816,15 @@ def _estimate_measure(
         and without an envelope (``definition`` and ``sampling_bounds`` both ``None``) is
         undefined: it returns ``None`` fields and zero work. A region without cuts returns the
         exact envelope measure with zero work and zero-width intervals. A supplied
-        ``exact_measure`` has the same form.
+        ``exact_measure`` has the same form. Every return echoes ``evaluation_batch_size``.
 
     Raises
     ------
     TypeError
-        ``seed`` or ``number_samples`` is not an integer.
+        ``seed``, ``number_samples``, or ``evaluation_batch_size`` is not an integer.
     ValueError
-        ``number_samples`` is below one, or ``confidence_level`` is not a real number strictly
-        between zero and one.
+        ``number_samples`` or ``evaluation_batch_size`` is below one, or ``confidence_level``
+        is not a real number strictly between zero and one.
 
     Notes
     -----
@@ -824,8 +834,19 @@ def _estimate_measure(
     domain, so the region is exactly the envelope box. Its measure is then known without
     sampling. This covers a region initialized from a box, which has an envelope but no
     evidence.
+
+    NumPy fills a ``(rows, d)`` sample row by row from one generator stream, so consecutive
+    batches from one generator give the rows of one large draw. The membership of a row does
+    not depend on the other rows of its batch for the built-in regions. The estimate, its
+    counts, and its intervals therefore do not depend on the batch size, bit for bit, and the
+    count-and-seed cache stays valid for every batch size. The batch size bounds only the
+    temporary memory of the sample and its labels.
     """
     seed = validate_integer(seed, "seed")
+    if evaluation_batch_size is not None:
+        evaluation_batch_size = validate_integer(
+            evaluation_batch_size, "evaluation_batch_size", minimum=1
+        )
     if (
         isinstance(confidence_level, bool)
         or not isinstance(confidence_level, (int, float, np.integer, np.floating))
@@ -839,7 +860,19 @@ def _estimate_measure(
         else _measure_property_count(region)
     )
     if region.definition is None and region.sampling_bounds is None:
-        return MeasureEstimate(None, 0, 0, seed, False, None, None, confidence_level, None, None)
+        return MeasureEstimate(
+            None,
+            0,
+            0,
+            seed,
+            False,
+            None,
+            None,
+            confidence_level,
+            None,
+            None,
+            evaluation_batch_size=evaluation_batch_size,
+        )
     if exact_measure is None and not region.cuts:
         # Without cuts, membership is the whole envelope box, so its measure is exact.
         exact_measure = region.sampling_box.measure
@@ -858,6 +891,7 @@ def _estimate_measure(
             confidence_level,
             (fraction, fraction),
             (exact_measure, exact_measure),
+            evaluation_batch_size=evaluation_batch_size,
         )
     box = region.sampling_box
     cache = region._estimate_cache
@@ -866,8 +900,14 @@ def _estimate_measure(
     if cache_hit:
         accepted = cache[key]
     else:
-        points = box.interpolate(np.random.default_rng(seed).random((count, box.dimension)))
-        accepted = int(np.count_nonzero(_inside_labels(region, points)))
+        generator = np.random.default_rng(seed)
+        batch = count if evaluation_batch_size is None else evaluation_batch_size
+        accepted = 0
+        # Each batch continues the same row-major stream, so the rows equal one large draw.
+        for start in range(0, count, batch):
+            rows = min(batch, count - start)
+            points = box.interpolate(generator.random((rows, box.dimension)))
+            accepted += int(np.count_nonzero(_inside_labels(region, points)))
         cache[key] = accepted
     fraction = accepted / count
     lower, upper = _wilson_interval(accepted, count, confidence_level)
@@ -882,6 +922,7 @@ def _estimate_measure(
         confidence_level,
         (lower, upper),
         (box.measure * lower, box.measure * upper),
+        evaluation_batch_size=evaluation_batch_size,
     )
 
 

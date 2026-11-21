@@ -39,9 +39,11 @@ from .corner import (
     prune_corner_cuts,
 )
 from .geometry import (
+    GeometryDescription,
     GeometryEvidence,
     GeometryUnavailableError,
     GeometryWorkPolicy,
+    describe_geometry,
     geometry_change,
     geometry_change_evidence,
     geometry_is_subset,
@@ -53,6 +55,7 @@ from .planar import (
     PlanarHullEvidence,
     PlanarRegion,
     prune_planar_cuts,
+    prune_planar_cuts_by_witness,
 )
 from .sampling import (
     SamplingControls,
@@ -75,6 +78,7 @@ __all__ = [
     "CornerRemovalRegion",
     "CornerTrimmingOptions",
     "GeometryComparable",
+    "GeometryDescription",
     "GeometryEvidence",
     "GeometryUnavailableError",
     "GeometryWorkPolicy",
@@ -93,11 +97,13 @@ __all__ = [
     "SamplingResult",
     "TrimmableCandidateRegion",
     "all_corner_directions",
+    "describe_geometry",
     "geometry_change",
     "geometry_change_evidence",
     "geometry_is_subset",
     "prune_corner_cuts",
     "prune_planar_cuts",
+    "prune_planar_cuts_by_witness",
     "sample_all_feasible",
     "sample_individual_feasible",
     "sample_set_hit_and_run",
