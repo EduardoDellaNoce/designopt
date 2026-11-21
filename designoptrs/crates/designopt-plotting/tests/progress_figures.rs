@@ -594,6 +594,53 @@ fn objective_progress_pairs_match_reference_vectors() {
     }
 }
 
+/// A one-panel budget of a 2000-variable design shows no pair and counts all 1,999,000 pairs; the
+/// returned list keeps no storage for the hidden pairs. A dimension whose pair count exceeds
+/// `usize` gives an input error.
+///
+/// Regression: pair selection that stores every pair before it applies `panel_budget`, so memory
+/// grows with the square of the dimension even when only the objective history is drawn (for
+/// `usize::MAX` variables the storage request itself fails).
+#[test]
+fn objective_progress_pairs_store_only_the_shown_pairs() {
+    let (pairs, available) = objective_progress_pairs(2000, None, Some(1)).unwrap();
+    assert!(pairs.is_empty());
+    assert!(pairs.capacity() <= 64, "capacity {}", pairs.capacity());
+    assert_eq!(available, 1_999_000);
+    let (pairs, available) = objective_progress_pairs(2000, None, Some(4)).unwrap();
+    assert_eq!(pairs, [[0, 1], [0, 2], [0, 3]]);
+    assert_eq!(available, 1_999_000);
+    assert!(matches!(
+        objective_progress_pairs(usize::MAX, None, Some(2)),
+        Err(DesignOptError::InvalidInput(_))
+    ));
+}
+
+/// Limits that would leave the floating-point range give an input error, never infinite limits.
+///
+/// Regression: equal finite bounds at `f64::MAX` widened to an infinite upper limit inside `Ok`.
+#[test]
+fn design_limits_reject_limits_beyond_the_floating_point_range() {
+    for (lower, upper, history, use_design_space_limits) in [
+        (f64::MAX, f64::MAX, &[][..], true),
+        (f64::NEG_INFINITY, f64::INFINITY, &[f64::MAX][..], false),
+        (
+            f64::NEG_INFINITY,
+            f64::INFINITY,
+            &[-f64::MAX, f64::MAX][..],
+            true,
+        ),
+    ] {
+        assert!(
+            matches!(
+                design_limits(lower, upper, history, use_design_space_limits),
+                Err(DesignOptError::InvalidInput(_))
+            ),
+            "{lower} {upper} {history:?}"
+        );
+    }
+}
+
 /// Every case of `G130-design-limits.json` gives the recorded display limits within relative
 /// tolerance `1e-12`.
 ///

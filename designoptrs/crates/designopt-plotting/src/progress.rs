@@ -89,7 +89,9 @@ const TITLE_BAND: f64 = 34.0;
 /// Errors: an input error when `lower > upper` or a bound is NaN, when the history is needed and
 /// has no finite value, or when the history lies outside a finite bound so that the limits do not
 /// increase (for example a finite lower bound above every history value with an infinite upper
-/// bound). Solver designs lie inside their bounds, so the last case means inconsistent input.
+/// bound). Solver designs lie inside their bounds, so that case means inconsistent input. The
+/// limits also give an input error when they leave the floating-point range: equal values near
+/// `f64::MAX` widen past it, and a history range wider than `f64::MAX` pads past it.
 pub fn design_limits(
     lower: f64,
     upper: f64,
@@ -117,21 +119,19 @@ pub(crate) fn coordinate_limits(
             "bounds of {name} must not be NaN and must satisfy lower <= upper"
         )));
     }
-    if use_design_space_limits && lower.is_finite() && upper.is_finite() {
-        return Ok(finite_limits(lower, upper));
-    }
     let (low, high) = history
         .iter()
         .filter(|v| v.is_finite())
         .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), &v| {
             (a.min(v), b.max(v))
         });
-    if !low.is_finite() {
+    let limits = if use_design_space_limits && lower.is_finite() && upper.is_finite() {
+        finite_limits(lower, upper)
+    } else if !low.is_finite() {
         return Err(invalid(&format!(
             "display limits of {name} need a finite recorded value"
         )));
-    }
-    let limits = if !use_design_space_limits {
+    } else if !use_design_space_limits {
         finite_limits(low, high)
     } else {
         let (fallback_low, fallback_high) = if low == high {
@@ -153,7 +153,14 @@ pub(crate) fn coordinate_limits(
             },
         )
     };
-    if !(limits.0.is_finite() && limits.1.is_finite() && limits.0 < limits.1) {
+    // Widening equal values near the largest float, or padding a history range wider than it,
+    // leaves the floating-point range.
+    if !(limits.0.is_finite() && limits.1.is_finite()) {
+        return Err(invalid(&format!(
+            "display limits of {name} exceed the floating-point range"
+        )));
+    }
+    if limits.0 >= limits.1 {
         return Err(invalid(&format!(
             "design history lies outside the bounds of {name}"
         )));

@@ -39,8 +39,11 @@
   `objective_progress_pairs`: coordinate-pair panels (a triangular matrix for three to six variables) with the
   path, iteration colors, populations, and a step arrow, beside the objective history drawn with `line_type`
   (`HistoryLine::Straight` or `Step`). DesignOptPy counterpart: `plot_objective_value_progress_nd`.
-- Add `design_limits(lower, upper, history, use_design_space_limits)`, the display limits of one design coordinate
-  with the DesignOptPy rule for infinite bounds and constant histories.
+  `objective_progress_pairs` stores only the pairs that `panel_budget` keeps, so its memory does not grow with the
+  square of the dimension.
+- Add `design_limits(lower, upper, history, use_design_space_limits)`, the finite display limits of one design
+  coordinate with the DesignOptPy rule for infinite bounds and constant histories. Limits that would leave the
+  floating-point range (equal bounds at `f64::MAX`, for example) give an input error.
 - The progress views keep linear axes. Where DesignOptPy draws a logarithmic objective axis or a symmetric
   logarithmic violation axis, the panel writes a note that names the wide range.
 - Every frame of a progress view and its static view have one SVG size. Data groups carry a role class (for example

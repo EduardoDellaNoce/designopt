@@ -137,11 +137,13 @@ impl ObjectiveProgressOptions {
 /// order (`dimension (dimension - 1) / 2` available), or the selected pairs in their order and
 /// orientation (their count available; a pair may repeat); a `panel_budget` keeps the first
 /// `panel_budget - 1` of them, because the objective history takes one panel. Call it before
-/// computing contour slices, so only shown pairs are evaluated.
+/// computing contour slices, so only shown pairs are evaluated. The function stores the shown
+/// pairs only, so its memory grows with the budget, not with the square of `dimension`.
 ///
-/// Errors: "panel_budget must be a positive integer" for a zero budget, and "selected_pairs must
+/// Errors: "panel_budget must be a positive integer" for a zero budget, "selected_pairs must
 /// contain distinct valid zero-based coordinate pairs" for a pair with equal coordinates or a
-/// coordinate not below `dimension`.
+/// coordinate not below `dimension`, and an input error when `dimension (dimension - 1) / 2`
+/// exceeds `usize`.
 pub fn objective_progress_pairs(
     dimension: usize,
     selected_pairs: Option<&[[usize; 2]]>,
@@ -159,15 +161,38 @@ pub fn objective_progress_pairs(
             "selected_pairs must contain distinct valid zero-based coordinate pairs",
         ));
     }
-    let all: Vec<[usize; 2]> = match selected_pairs {
-        Some(pairs) => pairs.to_vec(),
+    // Count the pairs first and apply the budget before any pair is stored, so a small figure of a
+    // large design costs memory for its shown pairs only, not for all n (n - 1) / 2 pairs.
+    let available = match selected_pairs {
+        Some(pairs) => pairs.len(),
+        None => unordered_pair_count(dimension)?,
+    };
+    let shown = panel_budget.map_or(available, |budget| available.min(budget - 1));
+    let pairs = match selected_pairs {
+        Some(pairs) => pairs[..shown].to_vec(),
         None => (0..dimension)
             .flat_map(|a| (a + 1..dimension).map(move |b| [a, b]))
+            .take(shown)
             .collect(),
     };
-    let available = all.len();
-    let shown = panel_budget.map_or(available, |budget| available.min(budget - 1));
-    Ok((all.into_iter().take(shown).collect(), available))
+    Ok((pairs, available))
+}
+
+/// Return `dimension (dimension - 1) / 2`, the number of unordered coordinate pairs, or an input
+/// error when the count exceeds `usize`. Halving the even factor first keeps every intermediate
+/// product within the count itself.
+fn unordered_pair_count(dimension: usize) -> Result<usize> {
+    let below = dimension.saturating_sub(1);
+    let count = if dimension.is_multiple_of(2) {
+        (dimension / 2).checked_mul(below)
+    } else {
+        dimension.checked_mul(below / 2)
+    };
+    count.ok_or_else(|| {
+        invalid(&format!(
+            "dimension {dimension} has more coordinate pairs than this platform can count"
+        ))
+    })
 }
 
 /// Return whether the pairs form the lower triangle of a scatterplot matrix: all pairs of three to
