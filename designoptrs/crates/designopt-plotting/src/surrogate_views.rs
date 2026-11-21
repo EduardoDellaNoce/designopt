@@ -464,11 +464,13 @@ fn section_grid(
         .collect();
     // A band whose full width is below 2 % of its row's vertical range is very narrow at this
     // scale: its edge lines would look like a doubled prediction line, so the panels draw it
-    // without them. The test uses data units, not the rendered line width.
+    // without them. The test uses data units, not the rendered line width. It compares halves:
+    // the half-width with 2 % of half the span. The ends are halved before the subtraction, so
+    // the span of finite ends cannot overflow to infinity and mark a wide band as narrow.
     let narrow: Vec<bool> = widest
         .iter()
         .zip(&row_axes)
-        .map(|(width, axis)| 2.0 * width < 0.02 * (axis.high - axis.low))
+        .map(|(half_width, axis)| *half_width < 0.02 * (0.5 * axis.high - 0.5 * axis.low))
         .collect();
 
     // Layout: the first column holds the vertical tick labels and axis label, the bottom row the

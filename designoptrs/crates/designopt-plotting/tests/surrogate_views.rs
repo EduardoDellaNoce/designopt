@@ -223,6 +223,39 @@ fn section_band_appears_only_with_deviations() -> Result<()> {
     Ok(())
 }
 
+/// The narrow-band note follows the band width also when the span of the vertical axis exceeds the largest
+/// `f64`. The training measures `-1e308` and `1e308` give a span near `2e308`. A deviation of `1e307` gives a
+/// band of about 19 % of that span, which is not narrow. A deviation of `1e305` gives about 0.2 %, which is.
+///
+/// Regression: an axis span that overflows to infinity and marks every band as narrower than 2 %.
+#[test]
+fn narrow_band_note_holds_when_the_axis_span_overflows() -> Result<()> {
+    let designs = array![[0.0], [1.0]];
+    let measures = array![[-1e308], [1e308]];
+    for (deviation, narrow) in [(1e307, false), (1e305, true)] {
+        let mut predict = |query: ArrayView2<'_, f64>| {
+            Ok(SectionPrediction {
+                mean: Array2::zeros((query.nrows(), 1)),
+                standard_deviation: Some(Array2::from_elem((query.nrows(), 1), deviation)),
+                includes_observation_noise: Some(true),
+            })
+        };
+        let plot = surrogate_sections_svg(
+            designs.view(),
+            measures.view(),
+            &mut predict,
+            &SectionPlotOptions::default(),
+        )?;
+        parse(&plot.svg);
+        assert_eq!(
+            plot.svg.contains("band narrower than 2 %"),
+            narrow,
+            "deviation {deviation:e}"
+        );
+    }
+    Ok(())
+}
+
 /// A prediction with a wrong column count or a nonfinite mean returns `Evaluation` with the shared text
 /// instead of drawing a panel from the wrong columns.
 ///
