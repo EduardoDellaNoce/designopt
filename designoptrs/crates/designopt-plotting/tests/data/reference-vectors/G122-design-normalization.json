@@ -1,0 +1,253 @@
+{
+ "description": "Normalized design histories of the point-optimization dashboard and their final-minus-current differences, read from the normalized panels of plot_point_optimization_results (make_normalized_design_variable_plots=True). A coordinate with two finite bounds is normalized by its bounds; another coordinate by its history range, which history_range flags; a fixed interval or a constant history maps to zero. normalized_error is normalized[-1] - normalized. Generated with Python 3.13.5, NumPy 2.5.2, and Matplotlib 3.11.1 from DesignOptPy (package designoptpy-point) at commit 612b43c144338710fa684db538a0a61965fa4ad2.",
+ "tolerance": {
+  "absolute": 1e-12
+ },
+ "cases": [
+  {
+   "name": "finite bounds",
+   "lower_bounds": [
+    -1.0,
+    0.0
+   ],
+   "upper_bounds": [
+    1.0,
+    4.0
+   ],
+   "designs": [
+    [
+     0.5,
+     1.0
+    ],
+    [
+     0.0,
+     2.0
+    ],
+    [
+     -0.5,
+     3.0
+    ]
+   ],
+   "expected": {
+    "normalized": [
+     [
+      0.75,
+      0.25
+     ],
+     [
+      0.5,
+      0.5
+     ],
+     [
+      0.25,
+      0.75
+     ]
+    ],
+    "normalized_error": [
+     [
+      -0.5,
+      0.5
+     ],
+     [
+      -0.25,
+      0.25
+     ],
+     [
+      0.0,
+      0.0
+     ]
+    ],
+    "history_range": [
+     false,
+     false
+    ]
+   }
+  },
+  {
+   "name": "one infinite bound",
+   "lower_bounds": [
+    0.0,
+    {
+     "state": "nonfinite",
+     "value": "negative_infinity"
+    }
+   ],
+   "upper_bounds": [
+    2.0,
+    1.0
+   ],
+   "designs": [
+    [
+     2.0,
+     -3.0
+    ],
+    [
+     1.0,
+     -1.0
+    ],
+    [
+     0.5,
+     0.0
+    ]
+   ],
+   "expected": {
+    "normalized": [
+     [
+      1.0,
+      0.0
+     ],
+     [
+      0.5,
+      0.6666666666666666
+     ],
+     [
+      0.25,
+      1.0
+     ]
+    ],
+    "normalized_error": [
+     [
+      -0.75,
+      1.0
+     ],
+     [
+      -0.25,
+      0.33333333333333337
+     ],
+     [
+      0.0,
+      0.0
+     ]
+    ],
+    "history_range": [
+     false,
+     true
+    ]
+   }
+  },
+  {
+   "name": "equal bounds",
+   "lower_bounds": [
+    0.5,
+    -1.0
+   ],
+   "upper_bounds": [
+    0.5,
+    1.0
+   ],
+   "designs": [
+    [
+     0.5,
+     1.0
+    ],
+    [
+     0.5,
+     0.0
+    ],
+    [
+     0.5,
+     -0.5
+    ]
+   ],
+   "expected": {
+    "normalized": [
+     [
+      0.0,
+      1.0
+     ],
+     [
+      0.0,
+      0.5
+     ],
+     [
+      0.0,
+      0.25
+     ]
+    ],
+    "normalized_error": [
+     [
+      0.0,
+      -0.75
+     ],
+     [
+      0.0,
+      -0.25
+     ],
+     [
+      0.0,
+      0.0
+     ]
+    ],
+    "history_range": [
+     false,
+     false
+    ]
+   }
+  },
+  {
+   "name": "constant unbounded history",
+   "lower_bounds": [
+    {
+     "state": "nonfinite",
+     "value": "negative_infinity"
+    },
+    -1.0
+   ],
+   "upper_bounds": [
+    {
+     "state": "nonfinite",
+     "value": "positive_infinity"
+    },
+    1.0
+   ],
+   "designs": [
+    [
+     3.0,
+     -1.0
+    ],
+    [
+     3.0,
+     0.0
+    ],
+    [
+     3.0,
+     1.0
+    ]
+   ],
+   "expected": {
+    "normalized": [
+     [
+      0.0,
+      0.0
+     ],
+     [
+      0.0,
+      0.5
+     ],
+     [
+      0.0,
+      1.0
+     ]
+    ],
+    "normalized_error": [
+     [
+      0.0,
+      1.0
+     ],
+     [
+      0.0,
+      0.5
+     ],
+     [
+      0.0,
+      0.0
+     ]
+    ],
+    "history_range": [
+     true,
+     false
+    ]
+   }
+  }
+ ]
+}

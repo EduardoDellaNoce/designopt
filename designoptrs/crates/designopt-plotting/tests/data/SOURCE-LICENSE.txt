@@ -51,6 +51,30 @@ module designoptpy.point.plotting):
   frame_band_and_acquisition_decisions_match_the_reference_vector in
   tests/bayesian_progress_frames.rs reads it (values 1e-12, flags and texts exact).
 
+Point-optimization result views (package designoptpy-point, modules
+designoptpy.point.plotting.results and designoptpy.point.plotting.base):
+
+- G122-design-normalization.json: the normalized design histories and their
+  final-minus-current differences of plot_point_optimization_results. The test
+  normalized_histories_match_the_reference_vectors in
+  tests/private/point_result_vectors.rs reads it (absolute 1e-12, flags exact).
+- G122-display-limits.json: the display limits of one design coordinate,
+  _design_limits with use_design_space_limits=True. The test
+  display_limits_match_the_reference_vectors in the same file reads it
+  (relative 1e-12).
+- G122-quantile-contour-levels.json: the contour levels of the objective field,
+  _contour_levels. The test quantile_levels_match_the_reference_vectors in the
+  same file reads it (exact, three significant digits).
+- G122-gradient-arrow-displacement.json: the displacement of the schematic
+  gradient arrow of plot_point_optimization_results. The test
+  arrow_displacements_match_the_reference_vectors in the same file reads it
+  (absolute 1e-12).
+- G125-pareto-archive-order.json: the archive order, the ringed population
+  rows, the value range, and the magnification note of
+  plot_point_multiobjective_optimization_results. The test
+  pareto_archive_rules_match_the_reference_vectors in the same file reads it
+  (order and membership exact; the test states the value tolerance).
+
 The tests of this crate compare the native results with these values within the
 tolerance that each test states, so DesignOptRs keeps the DesignOptPy behavior
 without a Python runtime or the Python source tree.

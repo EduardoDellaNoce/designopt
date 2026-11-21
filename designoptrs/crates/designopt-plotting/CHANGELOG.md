@@ -87,6 +87,30 @@
   vectors of DesignOptPy in `tests/data/reference-vectors` (source note in
   `tests/data/SOURCE-LICENSE.txt`).
 
+### Point-optimization result views
+
+- Add `point_optimization_results_svg(data, style, options) -> PointResultFigure`, the result dashboard of one
+  point-optimization run (port of DesignOptPy `plot_point_optimization_results`). It takes plain data
+  (`PointResultData` with `PointHistoryData`, an optional `LandscapeData` of a two-variable result, and an optional
+  `GradientArrow`) and `PointResultPlotOptions` (DesignOptPy names and defaults; `SubplotStructure` and `ContourLevels`
+  with `as_str` and `from_name` for the layout). Panels, in DesignOptPy order: design and objective histories, optional
+  normalized and per-variable panels, the objective contour (cell-wise field at quantile levels with a banded key that names
+  quantiles only when the quantile rule set the levels, constraint boundaries, hatched infeasible region, path, and
+  schematic gradient arrow), and the surface. `PointResultFigure::panels` lists the drawn `ResultPanel` values; the counts
+  sum the panel counts. The axes stay linear: where DesignOptPy draws a logarithmic objective axis, the objective panel
+  notes "positive values span more than two decades; a linear axis compresses late progress". The function calls no model.
+- Add `pareto_archive_svg(data, style, options)`, the Pareto archive view (port of DesignOptPy
+  `plot_point_multiobjective_optimization_results`): the archive front sorted stably by the first objective, rings for final
+  members that equal no archive row, the archive designs in the same first-objective colors with a color key, and the
+  panel heading with the projection, the fitted-axes note, and the magnification of a narrow axis. With
+  `use_design_space_as_axis_limits`, an infinite bound of a displayed design coordinate is an input error.
+- The `show_*` switches hide supplied data, as in DesignOptPy: `show_contour` and `show_surface` hide the landscape
+  objective, `show_constraints: false` hides the residual matrices, and `show_population: false` hides the population.
+  Hidden data is checked, but it is not drawn or counted.
+- Add `serde_json` (with `float_roundtrip`) as a dev-dependency for the reference vectors in
+  `tests/data/reference-vectors`, generated from DesignOptPy and listed in `tests/data/SOURCE-LICENSE.txt`.
+- Result signal: none for the existing figures. The new style constants and the banded color key are crate-private.
+
 ### Convex hull figures
 
 - Add `convex_hull_svg(points, facet_indices, options)`, which draws supplied hull facets in one or two

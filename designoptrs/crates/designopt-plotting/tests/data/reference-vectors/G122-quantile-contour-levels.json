@@ -1,0 +1,267 @@
+{
+ "description": "Contour levels of the dashboard objective field (_contour_levels). An integer count gives level values at evenly spaced quantiles of the finite samples (linear interpolation), rounded to three significant digits, unique, and strictly inside the sampled range, when at least two remain; expected is then that list. expected is \"count\" when the rule keeps the count (constant field, fewer than two levels left, no finite sample, or a count below one); the plotting library then chooses the levels and the color key names no quantiles. Explicit levels are returned unchanged. values are indexed [y, x]. Generated with Python 3.13.5, NumPy 2.5.2, and Matplotlib 3.11.1 from DesignOptPy (package designoptpy-point) at commit 612b43c144338710fa684db538a0a61965fa4ad2.",
+ "tolerance": {
+  "exact": true
+ },
+ "cases": [
+  {
+   "name": "quadratic, count 10",
+   "values": [
+    [
+     2.0,
+     1.25,
+     1.0,
+     1.25,
+     2.0
+    ],
+    [
+     1.25,
+     0.5,
+     0.25,
+     0.5,
+     1.25
+    ],
+    [
+     1.0,
+     0.25,
+     0.0,
+     0.25,
+     1.0
+    ],
+    [
+     1.25,
+     0.5,
+     0.25,
+     0.5,
+     1.25
+    ],
+    [
+     2.0,
+     1.25,
+     1.0,
+     1.25,
+     2.0
+    ]
+   ],
+   "levels": 10,
+   "expected": [
+    0.25,
+    0.341,
+    0.5,
+    0.864,
+    1.0,
+    1.25
+   ]
+  },
+  {
+   "name": "quadratic, count 3",
+   "values": [
+    [
+     2.0,
+     1.25,
+     1.0,
+     1.25,
+     2.0
+    ],
+    [
+     1.25,
+     0.5,
+     0.25,
+     0.5,
+     1.25
+    ],
+    [
+     1.0,
+     0.25,
+     0.0,
+     0.25,
+     1.0
+    ],
+    [
+     1.25,
+     0.5,
+     0.25,
+     0.5,
+     1.25
+    ],
+    [
+     2.0,
+     1.25,
+     1.0,
+     1.25,
+     2.0
+    ]
+   ],
+   "levels": 3,
+   "expected": [
+    0.5,
+    1.0,
+    1.25
+   ]
+  },
+  {
+   "name": "quadratic, count 1 leaves one level",
+   "values": [
+    [
+     2.0,
+     1.25,
+     1.0,
+     1.25,
+     2.0
+    ],
+    [
+     1.25,
+     0.5,
+     0.25,
+     0.5,
+     1.25
+    ],
+    [
+     1.0,
+     0.25,
+     0.0,
+     0.25,
+     1.0
+    ],
+    [
+     1.25,
+     0.5,
+     0.25,
+     0.5,
+     1.25
+    ],
+    [
+     2.0,
+     1.25,
+     1.0,
+     1.25,
+     2.0
+    ]
+   ],
+   "levels": 1,
+   "expected": "count"
+  },
+  {
+   "name": "constant field, count 10",
+   "values": [
+    [
+     3.0,
+     3.0,
+     3.0,
+     3.0,
+     3.0
+    ],
+    [
+     3.0,
+     3.0,
+     3.0,
+     3.0,
+     3.0
+    ],
+    [
+     3.0,
+     3.0,
+     3.0,
+     3.0,
+     3.0
+    ],
+    [
+     3.0,
+     3.0,
+     3.0,
+     3.0,
+     3.0
+    ],
+    [
+     3.0,
+     3.0,
+     3.0,
+     3.0,
+     3.0
+    ]
+   ],
+   "levels": 10,
+   "expected": "count"
+  },
+  {
+   "name": "explicit levels",
+   "values": [
+    [
+     2.0,
+     1.25,
+     1.0,
+     1.25,
+     2.0
+    ],
+    [
+     1.25,
+     0.5,
+     0.25,
+     0.5,
+     1.25
+    ],
+    [
+     1.0,
+     0.25,
+     0.0,
+     0.25,
+     1.0
+    ],
+    [
+     1.25,
+     0.5,
+     0.25,
+     0.5,
+     1.25
+    ],
+    [
+     2.0,
+     1.25,
+     1.0,
+     1.25,
+     2.0
+    ]
+   ],
+   "levels": [
+    0.1,
+    0.5,
+    1.5
+   ],
+   "expected": [
+    0.1,
+    0.5,
+    1.5
+   ]
+  },
+  {
+   "name": "ramp, count 4",
+   "values": [
+    [
+     0.0,
+     6.666666666666666,
+     13.333333333333332,
+     20.0
+    ],
+    [
+     0.5,
+     7.166666666666666,
+     13.833333333333332,
+     20.5
+    ],
+    [
+     1.0,
+     7.666666666666666,
+     14.333333333333332,
+     21.0
+    ]
+   ],
+   "levels": 4,
+   "expected": [
+    2.13,
+    7.37,
+    13.6,
+    18.9
+   ]
+  }
+ ]
+}

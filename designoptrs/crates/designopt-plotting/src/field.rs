@@ -536,7 +536,7 @@ fn point_key<const N: usize>(point: [f64; N]) -> [u64; N] {
 /// starts at an endpoint used by one segment; a closed curve returns to its first point. Where
 /// more than two segments meet, the walk continues on one of them and the others start new
 /// polylines. Every segment is used once.
-fn polylines(segments: &[&ContourSegment], spans: [f64; 2]) -> Vec<Vec<[f64; 2]>> {
+pub(crate) fn polylines(segments: &[&ContourSegment], spans: [f64; 2]) -> Vec<Vec<[f64; 2]>> {
     // Keys are positions relative to a common origin in millionths of the span, so large
     // coordinate offsets do not saturate the integer conversion.
     let origin = segments.first().map_or([0.0, 0.0], |s| s.points[0]);

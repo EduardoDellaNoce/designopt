@@ -644,6 +644,7 @@ pub fn boxes_svg(
             map: ColorMap::Order,
             integer: true,
             data: None,
+            bands: None,
         });
         if let Some(row) = last {
             let color = ColorMap::Order.color(rows.fraction(row as f64 + 1.0));
@@ -779,6 +780,7 @@ pub fn heatmap_svg(
             map,
             integer: false,
             data: crate::frame::data_range(values.iter().copied()),
+            bands: None,
         });
     }
     if missing > 0 {

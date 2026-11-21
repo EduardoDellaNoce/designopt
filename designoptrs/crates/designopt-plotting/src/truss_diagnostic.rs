@@ -276,6 +276,7 @@ pub fn truss_diagnostic_svg(
             map,
             integer: false,
             data: crate::frame::data_range(response_values.iter().copied()),
+            bands: None,
         });
     let plotted = data.members.len() - omitted;
     // Two-column nodes without a camera are a plane truss: draw it on Cartesian axes, as
