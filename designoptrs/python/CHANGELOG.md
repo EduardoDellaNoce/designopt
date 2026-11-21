@@ -160,6 +160,62 @@
   constrained `linearization` and `augmented_lagrangian`, SQP `curvature_matrix`, simplex `tableau`, and
   probe `bounds`. `contracts.py` describes every key.
 
+### Regions, samplers, evaluator metadata, and surrogate controls (wave-1 exposure, second part)
+
+- `CoreHitAndRunOptions.thinning_distance_metric` is a `RegionMetricSource` record (before: a flat
+  `DistanceOptions` record). `{"source": "pooled", "metric": "seuclidean"}` or `"mahalanobis"` estimates
+  the variance or covariance again at each max-distance selection from the chain states; a singular
+  estimate raises `ValueError`. A flat supplied record keeps its former meaning, so results do not change.
+- Distance functions (custom metrics): `closest_points_with_different_labels(distance={"metric": f})`,
+  `select_max_distance` and `sort_min_distance` with `options={"distance": {"metric": f}}`, and callable
+  entries of `boundary_samples(options={"metrics": [...]})`. `f(first, second)` returns the
+  `(n_first, n_second)` matrix of finite nonnegative distances (`DistanceFunction`). A wrong shape raises
+  `ValueError`, a NaN, infinite, or negative entry raises `RuntimeError`, and a function adds no effective
+  metric. Named metrics keep their results.
+- New `describe_geometry(region, *, geometry=None) -> GeometryDescription` and the planar method
+  `CandidateRegion.convex_hull_evidence(tolerance=1e-9, fixed_variables=None, *, maximum_candidates=1000000)
+  -> PlanarHullEvidence`. A work cap or unavailable arithmetic gives `complete=False` with a status, not an error.
+- New point-hull functions `compute_convex_hull`, `find_facet_reference_point_normal`,
+  `find_convex_hull_facet_normal_inside`, `is_in_convex_hull_with_facet_normal` (options `tolerance`,
+  `facet_offset`, `coordinate_range`, `scoring`, `membership_batch_size`; scorers `variant_good`,
+  `variant_bad`), and `is_in_convex_hull_linear_programming` (options `tolerance`, default `1e-9`, and
+  `hull_vertices_only`, default `False`; the faster vertex-only programs can change labels within the
+  tolerance of the boundary). New records `ConvexHullFacets`, `FacetReferences`, `InwardHullFacets`,
+  `FacetMembershipOptions`, `LinearProgrammingMembershipOptions`, and `LinearProgrammingMembership`.
+- Result signal: `DesignEvaluation.metadata` of a multi-fidelity evaluation is the
+  `MultiFidelityEvaluationMetadata` record and that of a compensation evaluation its `CompensationDiagnostics`
+  record (before: None). Retained `CompensationBaseEvaluationRecord` entries add `evaluation_metadata`.
+  Python metadata objects keep their identity.
+- `NativeEvaluator.compensation` accepts `start_batch_row_metadata(call_metadata, row)`, which gives each
+  start of a batched base call its own metadata (`StartBatchRowMetadata`). Without it a batched start has
+  no metadata, as before.
+- `sample_individual_feasible` and `sample_all_feasible` accept `sampler(bounds, count, seed)`, a custom
+  base sampler of the proposals (default None keeps the uniform proposals). Rows outside the proposal box
+  raise `ValueError`.
+- `GaussianProcessOptions.kernel_candidates` and `basis_candidates` accept Python callables of the
+  `covariance` and `trend` forms beside built-in names; entry `k` is named `python_covariance_<k>` or
+  `python_trend_<k>` in scores and provenance. A fixed `covariance` or `trend` with a callable list of its
+  axis raises `ValueError`.
+- `NonlinearOptions.initial_parameters` accepts a list of start vectors, one per output. A flat list keeps
+  one shared start.
+- `SvmClassifierOptions.search_validation` selects the hyperparameter-search validation:
+  `SvmKFoldValidation` (default 5 folds, dealt once), `SvmHoldoutValidation` (cheaper; fewer rows per
+  score), or `SvmPartitionValidation` (caller folds). Keys of another method raise `ValueError`.
+- `LearningWorkflowStrategyOptions.model_type` (`"gaussian"` or `"point-prediction"`, scheduled top-down
+  only) installs the matching default regional selector on each slot without a supplied selector. Without
+  the key the selection does not change.
+- `LearningWorkflowCallbacks.training_weight_function(measures, lower_limits, upper_limits)` recomputes the
+  observation weights before every fit of `train_learning_workflow` (scheduled top-down, with `limits`).
+  A model without weight support raises `ValueError` before any evaluation; a custom `fitter` with it
+  raises `ValueError`. Python callback models report weight support.
+- `find_uncertainty_score` accepts `bounds=None` (the relaxed box of the training designs labeled good),
+  a `LearningEvaluation` reply of `evaluate`, `sampler`, `score_good`, and `score_bad`, and the options
+  `measure_choice` (default `"performance"`), `deficit_weight`, and `evaluation_budget=None`. The result adds
+  `nearest_error_score`, `checked_indices`, `score_strata`, `scoring_policy`, `deficit_weight`,
+  `custom_score_good`, `custom_score_bad`, `candidate_count`, `evaluation_budget`, `evaluation_batch_size`,
+  and `initial_rng_state`; batch records add `iteration`, `performance`, `physical_feasibility`, and
+  `predicted_deficit`. Defaults keep the former results.
+
 ### Constrained solver evidence and retention
 
 - `contracts.py` types `MovingAsymptotesDiagnostics` `positive_coefficients` and `negative_coefficients` as

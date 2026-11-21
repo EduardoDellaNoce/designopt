@@ -142,6 +142,52 @@ class ComponentRegionBehavior(unittest.TestCase):
         self.assertEqual(sample["samples"].shape, (4, 2))
         self.assertEqual(sample["termination"], "complete")
 
+    def test_custom_base_sampler_draws_the_component_proposals(self) -> None:
+        """Protect the sampler keyword of sample_individual_feasible and sample_all_feasible.
+
+        A base sampler that returns the midpoint of each proposal box decides every proposal, so every sample is
+        that midpoint. It receives a DesignBox, the count, and an integer seed. A row outside the box raises
+        ValueError, and the sampler exception keeps its identity. Regression: the keyword is ignored, or the
+        proposals bypass the native containment check.
+        """
+        from designoptrs import sample_all_feasible
+
+        layout = ComponentLayout([[0], [1]], 2)
+        domain = DesignBox([0.0, 10.0], [1.0, 12.0])
+        regions = initialize_component_regions(domain, domain, layout)
+        requests: list[tuple[int, int]] = []
+
+        def midpoint(bounds: DesignBox, count: int, seed: int) -> FloatArray:
+            """Return the box midpoint count times and record the request."""
+            self.assertIsInstance(seed, int)
+            requests.append((len(bounds.lower), count))
+            return np.tile((bounds.lower + bounds.upper) / 2.0, (count, 1))
+
+        individual = sample_individual_feasible(regions, layout, 3, seed=1, sampler=midpoint)
+        np.testing.assert_array_equal(individual["samples"], np.tile([0.5, 11.0], (3, 1)))
+        self.assertTrue(requests and all(width == 1 for width, _ in requests))
+        requests.clear()
+        joint = sample_all_feasible(regions, layout, 3, seed=1, sampler=midpoint)
+        np.testing.assert_array_equal(joint["samples"], np.tile([0.5, 11.0], (3, 1)))
+        self.assertTrue(requests and all(width == 2 for width, _ in requests))
+
+        def outside(bounds: DesignBox, count: int, seed: int) -> FloatArray:
+            """Return rows above the upper bound of the box."""
+            del seed
+            return np.tile(bounds.upper + 1.0, (count, 1))
+
+        with self.assertRaisesRegex(ValueError, "within the proposal box"):
+            sample_individual_feasible(regions, layout, 2, sampler=outside)
+        original = LookupError("original base sampler failure")
+
+        def failing(bounds: DesignBox, count: int, seed: int) -> FloatArray:
+            """Raise one original exception."""
+            raise original
+
+        with self.assertRaises(LookupError) as caught:
+            sample_all_feasible(regions, layout, 2, sampler=failing)
+        self.assertIs(caught.exception, original)
+
     def test_component_diagnostics_keep_infinity_zero_axes_and_owned_callback_arrays(self) -> None:
         """Inactive deficits remain negative infinity; callback edits cannot alter retained native samples."""
         domain = DesignBox([0.0], [1.0])

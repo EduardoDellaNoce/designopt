@@ -349,6 +349,8 @@ struct CallbackSet {
     physical_bad: Option<PythonScore>,
     /// A pair or batch Python distance. The two forms have different callback signatures.
     distance: Option<Box<dyn CompensationDistance>>,
+    /// Python metadata of one start of a batched base call: `(call_metadata, row) -> metadata or None`.
+    start_batch_row_metadata: Option<Box<StartBatchRowMetadata<'static>>>,
 }
 impl CallbackSet {
     /// Borrow callback trait objects without Send, Sync, global state, or retained Python array views.
@@ -376,7 +378,10 @@ impl CallbackSet {
                 .distance
                 .as_mut()
                 .map(|value| &mut **value as &mut dyn CompensationDistance),
-            start_batch_row_metadata: None,
+            start_batch_row_metadata: self
+                .start_batch_row_metadata
+                .as_mut()
+                .map(|value| &mut **value as &mut StartBatchRowMetadata<'_>),
         }
     }
 }
@@ -508,7 +513,9 @@ impl SharedEvaluator {
 
 /// Copy native compensation diagnostics and expose selected deficit records through their checked Python class.
 /// Each row and the record serialize once; the replaced fields are None placeholders until their typed value is set.
-fn compensation_diagnostics(
+/// Each retained base record also gets `evaluation_metadata`, the metadata of its verified base evaluation (see
+/// `metadata_to_python`), or None. Serde skips that field, so the binding adds it.
+pub(super) fn compensation_diagnostics(
     py: Python<'_>,
     value: &CompensationDiagnostics,
 ) -> PyResult<Py<PyAny>> {
@@ -517,9 +524,16 @@ fn compensation_diagnostics(
         .cast_into::<PyDict>()?;
     let samples = PyList::empty(py);
     for row in &value.samples {
-        let item = to_python_except(py, row, &["selected_evaluation"])?
-            .into_bound(py)
-            .cast_into::<PyDict>()?;
+        let item = to_python_except(
+            py,
+            row,
+            &[
+                "selected_evaluation",
+                "base_evaluation_records_optimization",
+            ],
+        )?
+        .into_bound(py)
+        .cast_into::<PyDict>()?;
         item.set_item(
             "selected_evaluation",
             row.selected_evaluation
@@ -528,6 +542,25 @@ fn compensation_diagnostics(
                     inner: value.clone(),
                 }),
         )?;
+        let records = row
+            .base_evaluation_records_optimization
+            .as_ref()
+            .map(|records| -> PyResult<Bound<'_, PyList>> {
+                let list = PyList::empty(py);
+                for record in records {
+                    let entry = to_python(py, record)?
+                        .into_bound(py)
+                        .cast_into::<PyDict>()?;
+                    entry.set_item(
+                        "evaluation_metadata",
+                        super::metadata_to_python(py, record.evaluation_metadata.as_ref())?,
+                    )?;
+                    list.append(entry)?;
+                }
+                Ok(list)
+            })
+            .transpose()?;
+        item.set_item("base_evaluation_records_optimization", records)?;
         samples.append(item)?;
     }
     output.set_item("samples", samples)?;
@@ -657,8 +690,11 @@ impl PyNativeEvaluator {
     /// `distance_batch(query, candidates)` is the one-to-many form: one call per native distance request,
     /// returning one real per candidate row. It gives the same distances with fewer Python calls.
     /// Supply at most one of `distance` and `distance_batch`.
+    /// With `options["batch_start_evaluation"]`, one base call evaluates all starts of an A-space row.
+    /// `start_batch_row_metadata(call_metadata, row)` then returns the metadata of each start (row is zero-based
+    /// within that call), or None. Without it a batched start has no metadata; a call without metadata makes no call.
     #[staticmethod]
-    #[pyo3(signature = (base, a_mask, lower, upper, *, options=None, precomputed_designs=None, distance=None, distance_batch=None, scorers=None))]
+    #[pyo3(signature = (base, a_mask, lower, upper, *, options=None, precomputed_designs=None, distance=None, distance_batch=None, scorers=None, start_batch_row_metadata=None))]
     #[allow(
         clippy::too_many_arguments,
         reason = "Independent Python keywords expose model, partition, solver, and hooks."
@@ -673,6 +709,7 @@ impl PyNativeEvaluator {
         distance: Option<Py<PyAny>>,
         distance_batch: Option<Py<PyAny>>,
         scorers: Option<&Bound<'_, PyDict>>,
+        start_batch_row_metadata: Option<Py<PyAny>>,
     ) -> PyResult<Self> {
         let space =
             CompensationSpace::new(a_mask.0.to_vec(), lower.0, upper.0).map_err(native_error)?;
@@ -697,6 +734,9 @@ impl PyNativeEvaluator {
         };
         let mut callbacks = CallbackSet {
             distance,
+            start_batch_row_metadata: start_batch_row_metadata
+                .map(|callback| start_row_metadata(callback, errors.clone()))
+                .transpose()?,
             ..CallbackSet::default()
         };
         if let Some(scorers) = scorers {
@@ -755,6 +795,38 @@ impl PyNativeEvaluator {
     fn diagnostics(&self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
         self.inner.diagnostics(py)
     }
+}
+
+/// Adapt a Python `start_batch_row_metadata(call_metadata, row)` callable as the native start-metadata hook.
+///
+/// Inputs: the callable and the error slot of the evaluator. The callable receives the Python form of the call
+/// metadata (see `metadata_to_python`) and the zero-based row of one start in that call. It returns the metadata
+/// of that start, which the start keeps shared, or None for no metadata. Output: the native hook; the first Python
+/// exception is kept in `errors`. Error: `TypeError` for a value that is not callable.
+fn start_row_metadata(
+    callback: Py<PyAny>,
+    errors: ErrorSlot,
+) -> PyResult<Box<StartBatchRowMetadata<'static>>> {
+    if !Python::attach(|py| callback.bind(py).is_callable()) {
+        return Err(pyo3::exceptions::PyTypeError::new_err(
+            "start_batch_row_metadata must be callable or None",
+        ));
+    }
+    Ok(Box::new(
+        move |metadata: &designopt_core::EvaluationMetadata, row: usize| {
+            Python::attach(|py| {
+                let reply = super::metadata_to_python(py, Some(metadata))
+                    .and_then(|value| callback.bind(py).call1((value, row)));
+                match reply {
+                    Ok(value) if value.is_none() => Ok(None),
+                    Ok(value) => Ok(Some(designopt_core::EvaluationMetadata::new(
+                        super::PythonMetadata(value.unbind()),
+                    ))),
+                    Err(error) => callback_failure(&errors, error),
+                }
+            })
+        },
+    ))
 }
 
 /// Return native compensation options with independent retention flags and unchanged search defaults.

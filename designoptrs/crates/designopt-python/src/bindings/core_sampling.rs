@@ -1,6 +1,6 @@
 //! Full native Latin designs, criterion-based hit-and-run chains, and complete-batch region-filtered box sampling.
 
-use super::distance::metric_from_python;
+use super::core_regions::metric_source;
 use super::scalars::checked_extract;
 use super::{BooleanArray1, PyDesignBox, RealArray1, RealArray2, callback_failure, native_error};
 use designopt_core::{
@@ -480,11 +480,9 @@ fn hit_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<HitAndRunOpti
                         }
                     }
                 }
+                // A record with source "pooled" estimates the statistics from the chain states at each selection.
                 "thinning_distance_metric" => {
-                    options.thinning_distance_metric =
-                        designopt_core::DistanceMetricSource::Supplied(metric_from_python(Some(
-                            value.cast::<PyDict>()?,
-                        ))?)
+                    options.thinning_distance_metric = metric_source(value.cast::<PyDict>()?)?
                 }
                 _ => {
                     return Err(PyValueError::new_err(format!(

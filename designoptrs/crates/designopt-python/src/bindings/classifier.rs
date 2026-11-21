@@ -5,12 +5,72 @@ use super::scalars::checked_extract;
 use super::{BooleanArray1, RealArray1, RealArray2, native_error};
 use designopt_surrogate::{
     ClassifierModel, LogisticClassifier, LogisticOptions, RegressionKernel, SvmClassifier,
-    SvmClassifierOptions,
+    SvmClassifierOptions, SvmSearchValidation,
 };
 use numpy::{IntoPyArray, PyArray1, PyArray2};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
+
+/// Read the SVM hyperparameter-search validation record.
+///
+/// Input: `{"method": "k-fold", "fold_count": 5, "repartition": False}`, `{"method": "holdout", "fraction": f,
+/// "repartition": False}`, or `{"method": "partition", "folds": [...]}` with one zero-based fold per training row.
+/// An omitted `method` is `"k-fold"`; omitted `fold_count` and `repartition` keep 5 and False. Output: the native
+/// validation; the fit checks the domains (`fold_count >= 2`, `fraction` in (0, 1), every fold validates once).
+/// Errors: `ValueError` for an unknown method, a key of another method, or a missing `fraction` or `folds`.
+fn search_validation(value: &Bound<'_, PyDict>) -> PyResult<SvmSearchValidation> {
+    let method = value
+        .get_item("method")?
+        .map(|item| item.extract::<String>())
+        .transpose()?
+        .unwrap_or_else(|| "k-fold".into());
+    let keys: &[&str] = match method.as_str() {
+        "k-fold" => &["method", "fold_count", "repartition"],
+        "holdout" => &["method", "fraction", "repartition"],
+        "partition" => &["method", "folds"],
+        _ => {
+            return Err(PyValueError::new_err(
+                "search_validation method must be k-fold, holdout, or partition",
+            ));
+        }
+    };
+    for (key, _) in value {
+        let name: String = key.extract()?;
+        if !keys.contains(&name.as_str()) {
+            return Err(PyValueError::new_err(format!(
+                "unknown SVM search validation option: {name}"
+            )));
+        }
+    }
+    let required = |name: &str| {
+        value.get_item(name)?.ok_or_else(|| {
+            PyValueError::new_err(format!("{method} search_validation requires {name}"))
+        })
+    };
+    let repartition = value
+        .get_item("repartition")?
+        .map(|item| checked_extract::<bool>(&item))
+        .transpose()?
+        .unwrap_or(false);
+    Ok(match method.as_str() {
+        "k-fold" => SvmSearchValidation::KFold {
+            fold_count: value
+                .get_item("fold_count")?
+                .map(|item| checked_extract::<usize>(&item))
+                .transpose()?
+                .unwrap_or(5),
+            repartition,
+        },
+        "holdout" => SvmSearchValidation::Holdout {
+            fraction: checked_extract(&required("fraction")?)?,
+            repartition,
+        },
+        _ => SvmSearchValidation::Partition {
+            folds: ndarray::Array1::from_vec(checked_extract::<Vec<usize>>(&required("folds")?)?),
+        },
+    })
+}
 
 /// Keep concrete classifier families so their different fit evidence remains available.
 #[derive(Clone)]
@@ -77,6 +137,10 @@ impl PyClassifier {
                             }
                             "retain_history" => settings.retain_history = checked_extract(&value)?,
                             "workers" => settings.workers = super::surrogate::worker_count(&value)?,
+                            "search_validation" => {
+                                settings.search_validation =
+                                    search_validation(value.cast::<PyDict>()?)?
+                            }
                             _ => {
                                 return Err(PyValueError::new_err(format!(
                                     "unknown SVM classifier option: {name}"

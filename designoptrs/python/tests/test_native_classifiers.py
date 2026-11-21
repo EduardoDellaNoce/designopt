@@ -9,7 +9,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from designoptrs import Classifier
-from designoptrs.contracts import ClassifierKind, SvmClassifierOptions
+from designoptrs.contracts import ClassifierKind, SvmClassifierOptions, SvmFitDiagnostics, SvmSearchValidation
 
 FloatArray = NDArray[np.float64]
 
@@ -172,6 +172,32 @@ class NativeClassifierBehavior(unittest.TestCase):
                 details = logistic.diagnostics
                 assert details is not None and details["kind"] == "logistic"
                 self.assertEqual(details["constant_class"], observed)
+
+    def test_svm_search_validation_selects_the_partition_of_the_search(self) -> None:
+        """Protect the search_validation option of the SVM classifier.
+
+        A supplied partition is the retained fold of each row, and a holdout search makes at most trials + 1 fits.
+        Keys of another method and an unknown method raise ValueError. Regression: the option is ignored, so the
+        default five-fold search runs, or a holdout record accepts k-fold keys.
+        """
+        samples = np.array([[-4.0], [-3.0], [-2.0], [-1.0], [1.0], [2.0], [3.0], [4.0]])
+        labels = np.array([False, False, False, False, True, True, True, True])
+        folds = [0, 1, 0, 1, 0, 1, 0, 1]
+        partition = Classifier("svm", options={"hyperparameter_trials": 3, "retain_history": True,
+                               "search_validation": {"method": "partition", "folds": folds}})
+        partition.fit(samples, labels)
+        diagnostics = cast(SvmFitDiagnostics, partition.diagnostics)
+        retained = diagnostics["folds"]
+        assert retained is not None
+        np.testing.assert_array_equal(retained, folds)
+        holdout = Classifier("svm", options={"hyperparameter_trials": 3,
+                             "search_validation": {"method": "holdout", "fraction": 0.25}})
+        holdout.fit(samples, labels)
+        self.assertLessEqual(cast(SvmFitDiagnostics, holdout.diagnostics)["estimator_fits"], 4)
+        with self.assertRaisesRegex(ValueError, "fold_count"):
+            Classifier("svm", options={"search_validation": cast(SvmSearchValidation, {"method": "holdout", "fold_count": 2})})
+        with self.assertRaises(ValueError):
+            Classifier("svm", options={"search_validation": cast(SvmSearchValidation, {"method": "bootstrap"})})
 
 
 if __name__ == "__main__":

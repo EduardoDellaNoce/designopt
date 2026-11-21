@@ -264,7 +264,13 @@ It combines directional ray moves and adaptive shell moves. Initialization failu
 Actual criterion row and call counts include initialization, ray probes, and candidate checks.
 Adaptation and distance thinning do not guarantee independent or uniformly distributed output rows.
 Criterion membership should be deterministic for meaningful feasibility and boundary evidence.
-`thinning_distance_metric` uses the existing flat `DistanceOptions` dictionary.
+`thinning_distance_metric` takes a `RegionMetricSource` record, as the region distance options do.
+A supplied record (`source` omitted or `"supplied"`) keeps its parameters fixed and checks them once before the chain.
+`{'source': 'pooled', 'metric': 'seuclidean'}` or `{'source': 'pooled', 'metric': 'mahalanobis'}` estimates the
+unbiased variance or covariance again at each max-distance selection, from the earlier returned rows and the states of
+that thinning group, after the optional `thinning_normalize_dimensions` mapping. A singular estimate (for example a
+fixed coordinate) raises `ValueError` at that selection. The pooled form follows the spread of the chain itself, so
+no caller statistic is needed; the estimate changes from one selection to the next.
 `max_steps` (default None) is a hard transition budget, checked before criterion work.
 The option `line_search_batched_first_search` (default false) sends the complete initial probe ladder of both rays
 of a directional move in one criterion call. The ladder uses the probe steps of the sequential search, so the
@@ -351,7 +357,7 @@ class CoreHitAndRunOptions(TypedDict, total=False):
     line_search_tolerance: float | None
     line_search_batched_first_search: bool
     thinning_normalize_dimensions: bool
-    thinning_distance_metric: DistanceOptions
+    thinning_distance_metric: RegionMetricSource
     max_steps: int | None
     retain_history: bool
 

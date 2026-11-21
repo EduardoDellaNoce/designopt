@@ -14,10 +14,11 @@ use designopt_surrogate::{
     LearningFitStage, LearningPredictionWork, LearningSamplingEvidence, LearningSnapshotMode,
     LearningWorkflowCallbacks, LearningWorkflowInitialization, LearningWorkflowIteration,
     LearningWorkflowOptions, LearningWorkflowResult, LearningWorkflowSelection,
-    LearningWorkflowSnapshot, LearningWorkflowStrategy, PredictedRegion, ScheduledTopDownStrategy,
-    SurrogateModel,
+    LearningWorkflowSnapshot, LearningWorkflowStrategy, PredictedRegion, ResponseLimits,
+    ScheduledTopDownStrategy, SurrogateModel, TopDownModelType, TopDownSelector,
+    TrainingWeightFitter,
 };
-use ndarray::{Array2, ArrayD, ArrayView2};
+use ndarray::{Array1, Array2, ArrayD, ArrayView2};
 use numpy::IntoPyArray;
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
@@ -182,6 +183,7 @@ fn learning_workflow_defaults<'py>(py: Python<'py>, profile: &str) -> PyResult<B
 struct Collaborators {
     initial_sampler: Option<Py<PyAny>>,
     fitter: Option<Py<PyAny>>,
+    training_weight_function: Option<Py<PyAny>>,
     parameter_snapshotter: Option<Py<PyAny>>,
     model_snapshotter: Option<Py<PyAny>>,
     trace_sink: Option<Py<PyAny>>,
@@ -196,6 +198,7 @@ fn collaborators(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<Collaborato
             let target = match name.as_str() {
                 "initial_sampler" => &mut callbacks.initial_sampler,
                 "fitter" => &mut callbacks.fitter,
+                "training_weight_function" => &mut callbacks.training_weight_function,
                 "parameter_snapshotter" => &mut callbacks.parameter_snapshotter,
                 "model_snapshotter" => &mut callbacks.model_snapshotter,
                 "trace_sink" => &mut callbacks.trace_sink,
@@ -472,6 +475,29 @@ pub(super) struct StrategySettings {
     pub(super) individual_limit_cadence: IndividualLimitCadence,
     pub(super) exploration_cadence: Option<usize>,
     pub(super) exploration_factor: f64,
+    /// Top-down preset of the regional selectors without a supplied selector; None keeps the built-in selection.
+    pub(super) model_type: Option<TopDownModelType>,
+}
+
+/// Return the preset selector of the top-down model type for one selector slot, or None.
+///
+/// Inputs: the strategy settings and whether the caller supplied a selector for the slot. Output: None without a
+/// `model_type` or with a supplied selector; else `TopDownSelector::optimal()` for `"gaussian"` and
+/// `TopDownSelector::regional_pool(candidate_count)` for `"point-prediction"`. The preset owns its sampler settings,
+/// so `exploration_factor` and `retain_candidates` do not apply to its slot; the pool takes `candidate_count`.
+pub(super) fn preset_selector(
+    settings: &StrategySettings,
+    supplied: bool,
+) -> Option<TopDownSelector> {
+    settings
+        .model_type
+        .filter(|_| !supplied)
+        .map(|kind| match kind {
+            TopDownModelType::Gaussian => TopDownSelector::optimal(),
+            TopDownModelType::PointPrediction => {
+                TopDownSelector::regional_pool(settings.candidate_count)
+            }
+        })
 }
 
 /// Parse strategy-specific controls and reject controls that the selected native strategy cannot use.
@@ -490,6 +516,7 @@ pub(super) fn strategy_options(
         individual_limit_cadence: IndividualLimitCadence::Every(3),
         exploration_cadence: None,
         exploration_factor: 0.5,
+        model_type: None,
     };
     if !matches!(strategy, "uncertainty" | "distance" | "scheduled_top_down") {
         return Err(PyValueError::new_err(
@@ -502,7 +529,10 @@ pub(super) fn strategy_options(
             if (name == "region" && strategy == "scheduled_top_down")
                 || (matches!(
                     name.as_str(),
-                    "individual_limit_cadence" | "exploration_cadence" | "exploration_factor"
+                    "individual_limit_cadence"
+                        | "exploration_cadence"
+                        | "exploration_factor"
+                        | "model_type"
                 ) && strategy != "scheduled_top_down")
             {
                 return Err(PyValueError::new_err(format!(
@@ -536,6 +566,17 @@ pub(super) fn strategy_options(
                 }
                 "exploration_cadence" => options.exploration_cadence = checked_extract(&value)?,
                 "exploration_factor" => options.exploration_factor = checked_extract(&value)?,
+                "model_type" => {
+                    options.model_type = Some(
+                        TopDownModelType::from_name(&value.extract::<String>()?).ok_or_else(
+                            || {
+                                PyValueError::new_err(
+                                    "model_type must be 'gaussian' or 'point-prediction'",
+                                )
+                            },
+                        )?,
+                    )
+                }
                 _ => {
                     return Err(PyValueError::new_err(format!(
                         "unknown workflow strategy option: {name}"
@@ -578,6 +619,9 @@ pub(super) fn initialization(
 /// Run native response learning with explicit initialization, fit/batch policies, pre-update snapshots, and optional trace callbacks.
 /// New designs remain in bounds; historical observations may lie outside narrowed proposal bounds. Fitted-model initialization costs no initial work.
 /// Custom snapshot providers must return independent state. Completed physical work and external callback side effects cannot roll back.
+/// `callbacks["training_weight_function"](measures, lower_limits, upper_limits)` (scheduled top-down with `limits`)
+/// returns one observation weight per fit row before every fit; it needs a model with weight support and excludes
+/// `fitter`. `strategy_options["model_type"]` installs the top-down preset selectors on slots without a selector.
 #[pyfunction]
 #[pyo3(signature=(model, evaluate, bounds, *, initialization="sample", initial_designs=None, initial_measures=None, initial_region=None, strategy="uncertainty", limits=None, options=None, strategy_options=None, callbacks=None, limit_selector=None, exploration_selector=None, seed=0))]
 #[allow(
@@ -632,6 +676,21 @@ fn train_learning_workflow<'py>(
             "limit_selector and exploration_selector require strategy=scheduled_top_down",
         ));
     }
+    // Training weights need the response limits of the run and own the fitter slot.
+    let weight_limits: Option<ResponseLimits> = match &callbacks.training_weight_function {
+        None => None,
+        Some(_) if callbacks.fitter.is_some() => {
+            return Err(PyValueError::new_err(
+                "training_weight_function and fitter both set observation weights; supply one",
+            ));
+        }
+        Some(_) => Some(
+            limits
+                .ok_or_else(|| PyValueError::new_err("training_weight_function requires limits"))?
+                .inner
+                .clone(),
+        ),
+    };
     let initial = self::initialization(
         initialization,
         &model.inner,
@@ -644,6 +703,8 @@ fn train_learning_workflow<'py>(
     let mut limit_adapter = limit_selector.map(|selector| selector.adapter(errors.clone()));
     let mut exploration_adapter =
         exploration_selector.map(|selector| selector.adapter(errors.clone()));
+    let mut limit_preset = preset_selector(&settings, limit_adapter.is_some());
+    let mut exploration_preset = preset_selector(&settings, exploration_adapter.is_some());
     let mut selected: Box<dyn LearningWorkflowStrategy<RoundState = State> + '_> =
         if strategy == "scheduled_top_down" {
             let limits = limits
@@ -656,8 +717,12 @@ fn train_learning_workflow<'py>(
             scheduler.retain_candidates = settings.retain_candidates;
             if let Some(selector) = limit_adapter.as_mut() {
                 scheduler.limit_selector = Some(selector);
+            } else if let Some(selector) = limit_preset.as_mut() {
+                scheduler.limit_selector = Some(selector);
             }
             if let Some(selector) = exploration_adapter.as_mut() {
+                scheduler.exploration_selector = Some(selector);
+            } else if let Some(selector) = exploration_preset.as_mut() {
                 scheduler.exploration_selector = Some(selector);
             }
             Box::new(scheduler)
@@ -739,6 +804,30 @@ fn train_learning_workflow<'py>(
         *current = fitted;
         Ok(())
     };
+    // Python weight rule: (measures, lower_limits, upper_limits) -> one weight per fit row.
+    let mut weights =
+        |measures: ArrayView2<'_, f64>, limits: &ResponseLimits| -> Result<Array1<f64>> {
+            callback_result(
+                &errors,
+                Python::attach(|py| {
+                    let callback = callbacks
+                        .training_weight_function
+                        .as_ref()
+                        .expect("the weight function is installed only when supplied");
+                    let value = callback.call1(
+                        py,
+                        (
+                            measures.to_owned().into_pyarray(py),
+                            limits.lower.to_owned().into_pyarray(py),
+                            limits.upper.to_owned().into_pyarray(py),
+                        ),
+                    )?;
+                    Ok(value.extract::<super::RealArray1>(py)?.0)
+                }),
+            )
+        };
+    let mut weighted_fitter =
+        weight_limits.map(|limits| TrainingWeightFitter::new(limits, &mut weights));
     let mut parameters = |current: &BindingModel| -> Result<ArrayD<f64>> {
         callback_result(
             &errors,
@@ -795,6 +884,8 @@ fn train_learning_workflow<'py>(
     }
     if callbacks.fitter.is_some() {
         collaborators.fitter = Some(&mut fitter);
+    } else if let Some(weighted) = weighted_fitter.as_mut() {
+        collaborators.fitter = Some(weighted);
     }
     if callbacks.parameter_snapshotter.is_some() {
         collaborators.parameter_snapshotter = Some(&mut parameters);
