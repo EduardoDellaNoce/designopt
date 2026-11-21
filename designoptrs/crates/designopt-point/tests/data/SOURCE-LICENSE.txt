@@ -13,6 +13,17 @@ DesignOptPy implementation of the same behavior (package designoptpy-point):
 - G118-population-constraint-selection.json: the initial selection of
   differential evolution under the two constraint selection modes. The tests in
   population_constraint_selection.rs read it.
+- G092-acquisition-values.json: expected improvement and probability of
+  improvement from a latent predictive mean and standard deviation. The tests in
+  bayesian_reference_vectors.rs read it.
+- G092-deterministic-loop.json: a complete Bayesian optimization loop with stub
+  sampler, acquisition, acquisition optimizer, and model trainer: loop order,
+  candidate selection, counts, statuses, and records. The tests in
+  bayesian_reference_vectors.rs read it.
+- G094-gaussian-process-families.json: fixed-setting predictions, profile log
+  marginal likelihood, and basis coefficients of the point Gaussian process for
+  each kernel and basis family. The tests in bayesian_reference_vectors.rs read
+  it.
 
 The tests of this crate compare the native results with these values within the
 tolerance that each test states, so the native and the Python behavior stay in

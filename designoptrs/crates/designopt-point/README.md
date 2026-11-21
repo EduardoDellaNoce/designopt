@@ -17,6 +17,7 @@ dense quasi-Newton, modified Newton, bounded derivatives, and native or custom l
 See [TRUST_REGION.md](TRUST_REGION.md) for truncated-Newton trust-region models and acceptance evidence.
 See [NELDER_MEAD.md](NELDER_MEAD.md) for distinct derivative-free mirrored geometric simplex updates.
 See [population.md](population.md) for stochastic population methods, explicit generators, and Pareto results.
+See [bayesian.md](bayesian.md) for Gaussian-process Bayesian optimization of expensive objectives with actual constraint evidence.
 `hypervolume::pareto_hypervolume` measures the objective region that a Pareto archive dominates up to a reference point.
 Pareto search uses it for its optional hypervolume target, its only success criterion besides fixed bounds.
 `HypervolumeOptions::workers` computes the top-level slices of four or more objectives on several threads.
@@ -315,6 +316,24 @@ Under `FeasibleFirst` with the default `ContinueSearch`, no convergence test, al
 The callback still runs after every generation. Under `ScalarMerit` no such gate applies.
 The constraints qualify the returned design in both modes, so a scalar-merit stop at an infeasible point reports `Infeasible`.
 See [population.md](population.md), "Feasible-first comparison".
+
+## Bayesian optimization
+
+`bayesian::bayesian_optimization` minimizes an expensive scalar inside a finite box with a Gaussian-process surrogate.
+It ports DesignOptPy `bayesian_optimization` with its option, record, and result names; see [bayesian.md](bayesian.md).
+`bayesian_optimization_with_callbacks` replaces the sampler, the acquisition, the acquisition optimizer, the exploration schedule, the model trainer, or the stop rule.
+
+- Work and budget: `max_iterations` (30), `initial_evaluations` (10), `trial_batch_size` (100), `evaluate_from_batch` (1), `max_evaluations`, and `evaluation_ledger`.
+  Every objective row, constraint row, direct acquisition query, and fresh final observation counts. A denied batch ends the run with `MaxEvaluations`.
+- Acquisition: expected improvement (default) or probability of improvement with latent uncertainty, or a custom acquisition, and the exploration offset `initial_exploration` (0.2), halved from iteration 2 by default.
+- Constraints: inequalities `c <= tolerance` and equalities `abs(h) <= tolerance`. The search queries the actual constraints by default (one budget row per query) or the predicted means of per-column models (`use_surrogate_constraints`). Actual residuals decide feasibility.
+- Model: `GaussianProcess` with the kernel families `squared_exponential` (default), `exponential`, `matern32`, `matern52`, and `rational_quadratic`, and the bases `zero`, `constant` (default), `linear`, and `quadratic`. The fit maximizes the marginal likelihood from data-based starts.
+- Result signals: `success` and `converged()` require a feasible `ObjectiveThreshold`. `useful_completion` also accepts a finite feasible incumbent at `MaxIterations`, `NoFeasibleStep`, or `FinalObjectiveThresholdFailed`. `feasible` comes from the selected observation row; it is `None` when no observation exists or a requested fresh final observation was denied.
+- Records: each `BayesianIteration` keeps one `AcquisitionOptimizerOutput` per trial start when `retain_trial_points` is true. Unreported evidence is `None`.
+
+The default acquisition search is the native sequential quadratic programming method, the analog of the SciPy SLSQP default of DesignOptPy.
+Tradeoff: it does not reproduce SLSQP trajectories and uses more direct constraint queries per search than SLSQP, because its derivatives are central differences.
+Seeded runs differ from DesignOptPy anyway, because native seeds do not reproduce NumPy samples.
 
 ## Constrained algorithms
 

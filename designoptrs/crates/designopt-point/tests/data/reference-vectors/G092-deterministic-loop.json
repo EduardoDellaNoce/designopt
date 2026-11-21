@@ -1,0 +1,741 @@
+{
+ "description": "Complete Bayesian optimization loop with stub collaborators: loop order, candidate selection, observation counts, statuses, and records. Common inputs: bounds [0, 1]; objective (x - 0.3)**2; one combined constraint source with inequality 0.2 - x and equality max(0, x - 0.8) (residual signs c <= 0 and h = 0, tolerance 1e-6); supplied initial design [[0.0], [1.0]]; initial_evaluations 3; the sampler returns [[0.5]] in phase initial and the next list of trial_batches in phase trial; trial_batch_size 4; acquisition 1 / (1 + 10 * abs(x - 0.3)); the acquisition optimizer returns its start; the model trainer returns a model with zero mean and unit deviation; initial exploration 0.2. exploration_update 'halving' is the default (current / 2 from iteration 2); 'plus-one' returns current + 1. budget_total is a hard limit on objective plus constraint callback rows (null: no limit). Indices are zero-based. Tolerance: exact for designs, indices, counts, statuses, and flags; 1e-15 relative for objective values and scores.",
+ "common_inputs": {
+  "lower": [
+   0.0
+  ],
+  "upper": [
+   1.0
+  ],
+  "initial_design": [
+   [
+    0.0
+   ],
+   [
+    1.0
+   ]
+  ],
+  "initial_evaluations": 3,
+  "initial_sample": [
+   [
+    0.5
+   ]
+  ],
+  "trial_batch_size": 4,
+  "initial_exploration": 0.2,
+  "constraint_tolerance": 1e-06
+ },
+ "cases": [
+  {
+   "name": "no-unevaluated-design",
+   "inputs": {
+    "max_iterations": 3,
+    "evaluate_from_batch": 1,
+    "objective_threshold": {
+     "state": "nonfinite",
+     "value": "negative_infinity"
+    },
+    "allow_repeated_evaluations": false,
+    "budget_total": null,
+    "exploration_update": "halving",
+    "trial_batches": [
+     [
+      0.1,
+      0.25,
+      0.4,
+      0.9
+     ],
+     [
+      0.25,
+      0.3,
+      0.5,
+      0.9
+     ],
+     [
+      0.3,
+      0.25,
+      0.5,
+      0.0
+     ]
+    ]
+   },
+   "expected": {
+    "status": "no_feasible_step",
+    "solver_status": "no_feasible_step",
+    "success": false,
+    "useful_completion": true,
+    "n_iterations": 3,
+    "counts": {
+     "objective": 5,
+     "constraints": 5
+    },
+    "selected_observation_index": 4,
+    "point": [
+     0.3
+    ],
+    "objective_value": 0.0,
+    "feasible": true,
+    "evaluated_points": [
+     [
+      0.0
+     ],
+     [
+      0.5
+     ],
+     [
+      1.0
+     ],
+     [
+      0.25
+     ],
+     [
+      0.3
+     ]
+    ],
+    "evaluated_objectives": [
+     0.09,
+     0.04000000000000001,
+     0.48999999999999994,
+     0.0024999999999999988,
+     0.0
+    ],
+    "observation_feasible": [
+     false,
+     true,
+     false,
+     true,
+     true
+    ],
+    "history": [
+     {
+      "iteration": 1,
+      "exploration": 0.2,
+      "predicted_improvement": [
+       0.3333333333333333,
+       0.6666666666666666,
+       0.4999999999999999,
+       0.14285714285714285
+      ],
+      "evaluated_points": [
+       [
+        0.25
+       ]
+      ],
+      "evaluation_offset": 3
+     },
+     {
+      "iteration": 2,
+      "exploration": 0.1,
+      "predicted_improvement": [
+       0.6666666666666666,
+       1.0,
+       0.3333333333333333,
+       0.14285714285714285
+      ],
+      "evaluated_points": [
+       [
+        0.3
+       ]
+      ],
+      "evaluation_offset": 4
+     },
+     {
+      "iteration": 3,
+      "exploration": 0.05,
+      "predicted_improvement": [
+       1.0,
+       0.6666666666666666,
+       0.3333333333333333,
+       0.25
+      ],
+      "evaluated_points": [],
+      "evaluation_offset": 5
+     }
+    ]
+   }
+  },
+  {
+   "name": "objective-threshold",
+   "inputs": {
+    "max_iterations": 3,
+    "evaluate_from_batch": 1,
+    "objective_threshold": 0.0,
+    "allow_repeated_evaluations": false,
+    "budget_total": null,
+    "exploration_update": "halving",
+    "trial_batches": [
+     [
+      0.1,
+      0.25,
+      0.4,
+      0.9
+     ],
+     [
+      0.25,
+      0.3,
+      0.5,
+      0.9
+     ],
+     [
+      0.3,
+      0.25,
+      0.5,
+      0.0
+     ]
+    ]
+   },
+   "expected": {
+    "status": "objective_threshold",
+    "solver_status": "objective_threshold",
+    "success": true,
+    "useful_completion": true,
+    "n_iterations": 2,
+    "counts": {
+     "objective": 5,
+     "constraints": 5
+    },
+    "selected_observation_index": 4,
+    "point": [
+     0.3
+    ],
+    "objective_value": 0.0,
+    "feasible": true,
+    "evaluated_points": [
+     [
+      0.0
+     ],
+     [
+      0.5
+     ],
+     [
+      1.0
+     ],
+     [
+      0.25
+     ],
+     [
+      0.3
+     ]
+    ],
+    "evaluated_objectives": [
+     0.09,
+     0.04000000000000001,
+     0.48999999999999994,
+     0.0024999999999999988,
+     0.0
+    ],
+    "observation_feasible": [
+     false,
+     true,
+     false,
+     true,
+     true
+    ],
+    "history": [
+     {
+      "iteration": 1,
+      "exploration": 0.2,
+      "predicted_improvement": [
+       0.3333333333333333,
+       0.6666666666666666,
+       0.4999999999999999,
+       0.14285714285714285
+      ],
+      "evaluated_points": [
+       [
+        0.25
+       ]
+      ],
+      "evaluation_offset": 3
+     },
+     {
+      "iteration": 2,
+      "exploration": 0.1,
+      "predicted_improvement": [
+       0.6666666666666666,
+       1.0,
+       0.3333333333333333,
+       0.14285714285714285
+      ],
+      "evaluated_points": [
+       [
+        0.3
+       ]
+      ],
+      "evaluation_offset": 4
+     }
+    ]
+   }
+  },
+  {
+   "name": "exploration-plus-one",
+   "inputs": {
+    "max_iterations": 3,
+    "evaluate_from_batch": 1,
+    "objective_threshold": {
+     "state": "nonfinite",
+     "value": "negative_infinity"
+    },
+    "allow_repeated_evaluations": false,
+    "budget_total": null,
+    "exploration_update": "plus-one",
+    "trial_batches": [
+     [
+      0.1,
+      0.25,
+      0.4,
+      0.9
+     ],
+     [
+      0.25,
+      0.3,
+      0.5,
+      0.9
+     ],
+     [
+      0.3,
+      0.25,
+      0.5,
+      0.0
+     ]
+    ]
+   },
+   "expected": {
+    "status": "no_feasible_step",
+    "solver_status": "no_feasible_step",
+    "success": false,
+    "useful_completion": true,
+    "n_iterations": 3,
+    "counts": {
+     "objective": 5,
+     "constraints": 5
+    },
+    "selected_observation_index": 4,
+    "point": [
+     0.3
+    ],
+    "objective_value": 0.0,
+    "feasible": true,
+    "evaluated_points": [
+     [
+      0.0
+     ],
+     [
+      0.5
+     ],
+     [
+      1.0
+     ],
+     [
+      0.25
+     ],
+     [
+      0.3
+     ]
+    ],
+    "evaluated_objectives": [
+     0.09,
+     0.04000000000000001,
+     0.48999999999999994,
+     0.0024999999999999988,
+     0.0
+    ],
+    "observation_feasible": [
+     false,
+     true,
+     false,
+     true,
+     true
+    ],
+    "history": [
+     {
+      "iteration": 1,
+      "exploration": 0.2,
+      "predicted_improvement": [
+       0.3333333333333333,
+       0.6666666666666666,
+       0.4999999999999999,
+       0.14285714285714285
+      ],
+      "evaluated_points": [
+       [
+        0.25
+       ]
+      ],
+      "evaluation_offset": 3
+     },
+     {
+      "iteration": 2,
+      "exploration": 1.2,
+      "predicted_improvement": [
+       0.6666666666666666,
+       1.0,
+       0.3333333333333333,
+       0.14285714285714285
+      ],
+      "evaluated_points": [
+       [
+        0.3
+       ]
+      ],
+      "evaluation_offset": 4
+     },
+     {
+      "iteration": 3,
+      "exploration": 2.2,
+      "predicted_improvement": [
+       1.0,
+       0.6666666666666666,
+       0.3333333333333333,
+       0.25
+      ],
+      "evaluated_points": [],
+      "evaluation_offset": 5
+     }
+    ]
+   }
+  },
+  {
+   "name": "budget-denies-constraint-row",
+   "inputs": {
+    "max_iterations": 3,
+    "evaluate_from_batch": 1,
+    "objective_threshold": {
+     "state": "nonfinite",
+     "value": "negative_infinity"
+    },
+    "allow_repeated_evaluations": false,
+    "budget_total": 7,
+    "exploration_update": "halving",
+    "trial_batches": [
+     [
+      0.1,
+      0.25,
+      0.4,
+      0.9
+     ],
+     [
+      0.25,
+      0.3,
+      0.5,
+      0.9
+     ],
+     [
+      0.3,
+      0.25,
+      0.5,
+      0.0
+     ]
+    ]
+   },
+   "expected": {
+    "status": "max_evaluations",
+    "solver_status": "max_evaluations",
+    "success": false,
+    "useful_completion": false,
+    "n_iterations": 0,
+    "counts": {
+     "objective": 4,
+     "constraints": 3
+    },
+    "selected_observation_index": 1,
+    "point": [
+     0.5
+    ],
+    "objective_value": 0.04000000000000001,
+    "feasible": true,
+    "evaluated_points": [
+     [
+      0.0
+     ],
+     [
+      0.5
+     ],
+     [
+      1.0
+     ]
+    ],
+    "evaluated_objectives": [
+     0.09,
+     0.04000000000000001,
+     0.48999999999999994
+    ],
+    "observation_feasible": [
+     false,
+     true,
+     false
+    ],
+    "history": []
+   }
+  },
+  {
+   "name": "budget-denies-objective-row",
+   "inputs": {
+    "max_iterations": 3,
+    "evaluate_from_batch": 1,
+    "objective_threshold": {
+     "state": "nonfinite",
+     "value": "negative_infinity"
+    },
+    "allow_repeated_evaluations": false,
+    "budget_total": 8,
+    "exploration_update": "halving",
+    "trial_batches": [
+     [
+      0.1,
+      0.25,
+      0.4,
+      0.9
+     ],
+     [
+      0.25,
+      0.3,
+      0.5,
+      0.9
+     ],
+     [
+      0.3,
+      0.25,
+      0.5,
+      0.0
+     ]
+    ]
+   },
+   "expected": {
+    "status": "max_evaluations",
+    "solver_status": "max_evaluations",
+    "success": false,
+    "useful_completion": false,
+    "n_iterations": 1,
+    "counts": {
+     "objective": 4,
+     "constraints": 4
+    },
+    "selected_observation_index": 3,
+    "point": [
+     0.25
+    ],
+    "objective_value": 0.0024999999999999988,
+    "feasible": true,
+    "evaluated_points": [
+     [
+      0.0
+     ],
+     [
+      0.5
+     ],
+     [
+      1.0
+     ],
+     [
+      0.25
+     ]
+    ],
+    "evaluated_objectives": [
+     0.09,
+     0.04000000000000001,
+     0.48999999999999994,
+     0.0024999999999999988
+    ],
+    "observation_feasible": [
+     false,
+     true,
+     false,
+     true
+    ],
+    "history": [
+     {
+      "iteration": 1,
+      "exploration": 0.2,
+      "predicted_improvement": [
+       0.3333333333333333,
+       0.6666666666666666,
+       0.4999999999999999,
+       0.14285714285714285
+      ],
+      "evaluated_points": [
+       [
+        0.25
+       ]
+      ],
+      "evaluation_offset": 3
+     }
+    ]
+   }
+  },
+  {
+   "name": "two-candidates-per-iteration",
+   "inputs": {
+    "max_iterations": 1,
+    "evaluate_from_batch": 2,
+    "objective_threshold": {
+     "state": "nonfinite",
+     "value": "negative_infinity"
+    },
+    "allow_repeated_evaluations": false,
+    "budget_total": null,
+    "exploration_update": "halving",
+    "trial_batches": [
+     [
+      0.1,
+      0.25,
+      0.4,
+      0.9
+     ]
+    ]
+   },
+   "expected": {
+    "status": "max_iterations",
+    "solver_status": "max_iterations",
+    "success": false,
+    "useful_completion": true,
+    "n_iterations": 1,
+    "counts": {
+     "objective": 5,
+     "constraints": 5
+    },
+    "selected_observation_index": 3,
+    "point": [
+     0.25
+    ],
+    "objective_value": 0.0024999999999999988,
+    "feasible": true,
+    "evaluated_points": [
+     [
+      0.0
+     ],
+     [
+      0.5
+     ],
+     [
+      1.0
+     ],
+     [
+      0.25
+     ],
+     [
+      0.4
+     ]
+    ],
+    "evaluated_objectives": [
+     0.09,
+     0.04000000000000001,
+     0.48999999999999994,
+     0.0024999999999999988,
+     0.010000000000000007
+    ],
+    "observation_feasible": [
+     false,
+     true,
+     false,
+     true,
+     true
+    ],
+    "history": [
+     {
+      "iteration": 1,
+      "exploration": 0.2,
+      "predicted_improvement": [
+       0.3333333333333333,
+       0.6666666666666666,
+       0.4999999999999999,
+       0.14285714285714285
+      ],
+      "evaluated_points": [
+       [
+        0.25
+       ],
+       [
+        0.4
+       ]
+      ],
+      "evaluation_offset": 3
+     }
+    ]
+   }
+  },
+  {
+   "name": "repeated-evaluation-keeps-order",
+   "inputs": {
+    "max_iterations": 1,
+    "evaluate_from_batch": 1,
+    "objective_threshold": {
+     "state": "nonfinite",
+     "value": "negative_infinity"
+    },
+    "allow_repeated_evaluations": true,
+    "budget_total": null,
+    "exploration_update": "halving",
+    "trial_batches": [
+     [
+      0.5,
+      0.9,
+      0.95,
+      1.0
+     ]
+    ]
+   },
+   "expected": {
+    "status": "max_iterations",
+    "solver_status": "max_iterations",
+    "success": false,
+    "useful_completion": true,
+    "n_iterations": 1,
+    "counts": {
+     "objective": 4,
+     "constraints": 4
+    },
+    "selected_observation_index": 2,
+    "point": [
+     0.5
+    ],
+    "objective_value": 0.04000000000000001,
+    "feasible": true,
+    "evaluated_points": [
+     [
+      0.0
+     ],
+     [
+      1.0
+     ],
+     [
+      0.5
+     ],
+     [
+      0.5
+     ]
+    ],
+    "evaluated_objectives": [
+     0.09,
+     0.48999999999999994,
+     0.04000000000000001,
+     0.04000000000000001
+    ],
+    "observation_feasible": [
+     false,
+     false,
+     true,
+     true
+    ],
+    "history": [
+     {
+      "iteration": 1,
+      "exploration": 0.2,
+      "predicted_improvement": [
+       0.3333333333333333,
+       0.14285714285714285,
+       0.13333333333333336,
+       0.125
+      ],
+      "evaluated_points": [
+       [
+        0.5
+       ]
+      ],
+      "evaluation_offset": 3
+     }
+    ]
+   }
+  }
+ ]
+}
