@@ -1,0 +1,111 @@
+{
+  "description": "Query matrices that plot_surrogate_sections of designoptpy.surrogate sends to a recording model, one call per selected design variable in column order. Each query repeats the training mean (center) and replaces the column of its variable with interpolation_points equally spaced values from the training minimum to the training maximum of that column. Generated with Python 3.13.5 and NumPy 2.5.2. Compare with absolute tolerance 1e-12; call counts compare exactly.",
+  "training_designs": [
+    [
+      0.0,
+      0.0
+    ],
+    [
+      1.0,
+      0.0
+    ],
+    [
+      0.0,
+      2.0
+    ],
+    [
+      3.0,
+      2.5
+    ]
+  ],
+  "training_measures": [
+    [
+      1.0
+    ],
+    [
+      2.0
+    ],
+    [
+      3.0
+    ],
+    [
+      4.0
+    ]
+  ],
+  "interpolation_points": 3,
+  "cases": [
+    {
+      "name": "every design variable",
+      "variable_indices": null,
+      "center": [
+        1.0,
+        1.125
+      ],
+      "queries": [
+        {
+          "variable_index": 0,
+          "query": [
+            [
+              0.0,
+              1.125
+            ],
+            [
+              1.5,
+              1.125
+            ],
+            [
+              3.0,
+              1.125
+            ]
+          ]
+        },
+        {
+          "variable_index": 1,
+          "query": [
+            [
+              1.0,
+              0.0
+            ],
+            [
+              1.0,
+              1.25
+            ],
+            [
+              1.0,
+              2.5
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "name": "second design variable only",
+      "variable_indices": [
+        1
+      ],
+      "center": [
+        1.0,
+        1.125
+      ],
+      "queries": [
+        {
+          "variable_index": 1,
+          "query": [
+            [
+              1.0,
+              0.0
+            ],
+            [
+              1.0,
+              1.25
+            ],
+            [
+              1.0,
+              2.5
+            ]
+          ]
+        }
+      ]
+    }
+  ]
+}

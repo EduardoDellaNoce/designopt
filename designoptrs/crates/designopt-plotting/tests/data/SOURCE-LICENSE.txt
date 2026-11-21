@@ -105,6 +105,13 @@ designoptpy.point.plotting.base; commit 612b43c14, Python 3.13.5, Matplotlib
 Each of these files states its tolerance in its description field and in the
 test that reads it.
 
+Surrogate model sections (package designoptpy-surrogate):
+
+- G149-section-queries.json: the section queries that plot_surrogate_sections
+  of designoptpy.surrogate sends to a recording model. The test
+  section_queries_match_the_reference_vector in tests/surrogate_views.rs reads
+  it (absolute 1e-12, call counts exact).
+
 The tests of this crate compare the native results with these values within the
 tolerance that each test states, so DesignOptRs keeps the DesignOptPy behavior
 without a Python runtime or the Python source tree.

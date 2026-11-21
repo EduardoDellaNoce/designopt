@@ -145,6 +145,7 @@ below the current folder, write `index.html`, and open it. `--output DIRECTORY` 
 | `surrogate_svg` | Observed/predicted slices and optional nonnegative standard deviations. Includes the identity line at 45 degrees (one shared range and scale) and a note with the root-mean-square error, the mean residual, and the share within ±1 standard deviation. |
 | `surrogate_residual_svg` | The same inputs as a residual plot: prediction minus observation against the observation, with ±1 standard deviation bars and a zero line. |
 | `surrogate_calibration_svg` | Observed coverage of Gaussian central intervals (mean ± z standard deviations) against the nominal coverage, with the identity line and the ±2 binomial standard-error band of a calibrated model. |
+| `surrogate_sections_svg` | Training designs and measures, a prediction closure, and `SectionPlotOptions`. One-variable sections through the training mean: one panel per selected measure and design variable with the predicted mean, the ±2 standard-deviation band, and the projected training data. One closure call per selected variable. |
 | `truss_svg` | Node rows, zero-based member endpoints, two projection axes, optional member scalars, and optional displacements. Signed scalars use a diverging key named by `PlotOptions::color_label` (default "member value"); the undeformed shape is dashed. |
 | `diagnostic_svg` | Labeled explicit-coordinate curves/scatter, shaded bounds, and horizontal/vertical reference lines. |
 | `contour_svg` | Extracted two-dimensional scalar-level segments with per-level legend labels and one inline label per connected curve. Signed levels use the diverging map; negative levels are dashed. |
@@ -268,8 +269,9 @@ A legend that leaves no room for the data returns an error. Increase figure heig
 Series `i` uses marker shape `i mod 4` (circle, square, diamond, triangle).
 Reference lines are dotted, behind the data, and labeled directly at the line instead of in the legend.
 
-This route covers other histories, batch comparisons, surrogate sections, and uncertainty envelopes.
+This route covers other histories, batch comparisons, caller-supplied sections, and uncertainty envelopes.
 Retained SSO metrics have their own view suites (see "SSO run histories").
+`surrogate_sections_svg` builds the sections of a model itself (see "Surrogate model sections").
 The caller selects actual record coordinates and supplies missing evidence explicitly.
 It also selects uncertainty bounds. Shading alone does not establish probability calibration.
 `svg_grid(plots, columns)` combines at most 64 generated panels and 64 MiB of source SVG.
@@ -316,6 +318,55 @@ global best positions). `designopt_examples::population_stages` converts `design
   proportions of the DesignOptPy figure. The one-column print layout of DesignOptPy
   (`column="single"`: a four-panel cap, a two-column grid, wrapped texts, and scaled marks) is not
   ported; set a smaller `plot.width` and `plot.height` for a column figure.
+
+## Surrogate model sections
+
+`surrogate_sections_svg(training_designs, training_measures, predict, options)` draws one-variable sections of a fitted model.
+The center is the column mean of the training designs.
+For each selected design variable, the function calls `predict` once with `interpolation_points` query rows (default 100).
+The rows hold the center, and the varied column runs in equal steps from its training minimum to its training maximum.
+The closure returns a `SectionPrediction { mean, standard_deviation, includes_observation_noise }`
+with one row per query row and one column per measure.
+The figure has one panel per selected measure (rows) and selected design variable (columns), in column order.
+Panels of a row share the vertical range, and panels of a column share the horizontal range.
+Each panel shows the predicted mean, the band of the mean ±2 standard deviations when the prediction has deviations,
+and the training data projected onto the variable and the measure.
+A note states the largest band half-width of each measure and whether the band includes observation noise.
+`plotted` counts the training points over all panels. The training data must be finite, so `skipped` is zero.
+
+`SectionPlotOptions` holds `interpolation_points`, `design_variable_names`, `measure_names`, `show_uncertainty`,
+`variable_indices`, and `measure_indices`, with the names and defaults of DesignOptPy `plot_surrogate_sections`,
+and `panel_width`, `panel_height`, and `max_points`. The default names are `x1`, `f1`, and so on.
+The function checks every option before the first `predict` call. A malformed prediction is an `Evaluation` error.
+
+A section holds all other variables at the training mean. It can pass through variable combinations that the
+training data do not contain, and it does not show interactions away from the mean.
+A projected training point can lie far from a correct section, because its other coordinates differ from the mean.
+For a Gaussian marginal prediction, the band holds the response with a probability of about 95 %.
+This crate does not depend on `designopt-surrogate`. The rustdoc of `surrogate_sections_svg` shows the conversion
+from a surrogate model.
+
+```rust
+use designopt_plotting::{SectionPlotOptions, SectionPrediction, surrogate_sections_svg};
+use ndarray::{Array2, ArrayView2, array};
+
+let designs = array![[0.0, 0.0], [1.0, 0.0], [0.0, 2.0], [1.0, 2.0]];
+let measures = array![[0.1], [1.0], [4.1], [5.0]];
+// An affine model with a constant standard deviation stands in for a fitted surrogate.
+let mut predict = |query: ArrayView2<'_, f64>| {
+    let mean = query.dot(&array![[1.0], [2.0]]);
+    Ok(SectionPrediction {
+        standard_deviation: Some(Array2::from_elem(mean.dim(), 0.2)),
+        mean,
+        includes_observation_noise: Some(true),
+    })
+};
+let options = SectionPlotOptions::default();
+let plot = surrogate_sections_svg(designs.view(), measures.view(), &mut predict, &options)?;
+// Two panels (one measure, two design variables), each with the four training points.
+assert_eq!((plot.plotted, plot.skipped), (8, 0));
+# Ok::<(), designopt_core::DesignOptError>(())
+```
 
 ## Sampled boundaries and spatial scenes
 

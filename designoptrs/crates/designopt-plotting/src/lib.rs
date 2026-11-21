@@ -47,6 +47,8 @@ mod sso_metrics;
 // Number text of the SSO views.
 mod sso_text;
 pub mod style;
+// Model-driven surrogate figures that query a prediction closure.
+mod surrogate_views;
 mod truss_diagnostic;
 
 pub use bayesian_progress::{
@@ -113,6 +115,7 @@ pub use sso_history::{
 };
 pub use sso_metrics::{SsoMetricOptions, sso_metric_views};
 use std::io::Write as _;
+pub use surrogate_views::{SectionPlotOptions, SectionPrediction, surrogate_sections_svg};
 pub use truss_diagnostic::{TrussData, TrussPlotOptions, truss_diagnostic_svg};
 
 /// Linear Cartesian plot appearance and resource limits.
