@@ -732,8 +732,33 @@ fn feasible(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
     super::constrained_callbacks::validate("feasible-start", args.optional("callbacks"))?;
     let domain = bounds(args.required("bounds")?)?;
     let initial = Array1::read(args.required("initial_point")?)?;
+    let settings = feasible_start_options(args.optional("options"))?;
+    let callback = args.callback("constraints")?;
+    let callbacks = Callbacks::new(context);
+    let mut residual = |point: ArrayView1<'_, f64>| {
+        callbacks.call::<ConstraintResiduals>(callback, vec![point.value()], None)
+    };
+    let mut nonlinear = nonlinear_constraints(args, &mut residual)?;
+    let result = super::constrained_callbacks::with_callbacks(
+        args.optional("callbacks"),
+        &domain,
+        &callbacks,
+        |hooks| {
+            feasible_start_with_callbacks(initial.view(), &domain, &mut nonlinear, &settings, hooks)
+        },
+    );
+    Ok(callbacks.finish(result)?.value())
+}
+
+/// Read a feasible-start options record over the native defaults.
+///
+/// Input: None (the defaults) or a record with `inner_solver`, `inner_options`, `random_restarts`,
+/// `random_seed`, `max_evaluations`, `strict_margin`, `retain_history`, and
+/// `equality_residual_weight`. Output: the native options; `validate` runs in the native call.
+/// Errors: an unknown key (`unknown feasible-start option: <name>`) and a wrong kind.
+pub(super) fn feasible_start_options(value: Option<&Value>) -> BridgeResult<FeasibleStartOptions> {
     let mut settings = FeasibleStartOptions::default();
-    if let Some(value) = args.optional("options") {
+    if let Some(value) = value {
         settings.inner_solver = inner(value, Some(settings.inner_solver))?
             .expect("the feasible-start default names a solver");
         for (name, value) in Args::options(
@@ -762,21 +787,7 @@ fn feasible(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
             }
         }
     }
-    let callback = args.callback("constraints")?;
-    let callbacks = Callbacks::new(context);
-    let mut residual = |point: ArrayView1<'_, f64>| {
-        callbacks.call::<ConstraintResiduals>(callback, vec![point.value()], None)
-    };
-    let mut nonlinear = nonlinear_constraints(args, &mut residual)?;
-    let result = super::constrained_callbacks::with_callbacks(
-        args.optional("callbacks"),
-        &domain,
-        &callbacks,
-        |hooks| {
-            feasible_start_with_callbacks(initial.view(), &domain, &mut nonlinear, &settings, hooks)
-        },
-    );
-    Ok(callbacks.finish(result)?.value())
+    Ok(settings)
 }
 
 /// Check first-order constrained stationarity at one design with the native linear-program test.

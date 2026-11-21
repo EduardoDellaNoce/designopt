@@ -909,3 +909,489 @@ fn bayesian_optimization_serves_host_acquisition_stop_and_models() {
         .unwrap_err();
     assert_eq!(error.kind, ErrorKind::InvalidInput);
 }
+
+/// Inequality `0.5 - x <= 0`: the feasible set is `x >= 0.5`.
+struct LowerHalf;
+impl HostCallback for LowerHalf {
+    /// Reply with the list form `[inequality, equality]`.
+    fn call(&self, args: Value, _: &mut CallScope<'_>) -> Result<Value, HostFailure> {
+        let (_, point) = args.as_list().unwrap()[0].as_real_array().unwrap();
+        Ok(Value::List(vec![vector(&[0.5 - point[0]]), vector(&[])]))
+    }
+}
+
+/// Run `solve` on the squared norm over `[-2, 2]` from `x = 1` with extra keywords.
+fn solve_square(registry: &Registry, keywords: Vec<(&str, Value)>) -> Result<Value, ErrorKind> {
+    registry
+        .call(
+            "solve",
+            &arguments(
+                vec![
+                    Value::Callback(CallbackCell::new(Objective {
+                        calls: Rc::new(Cell::new(0)),
+                        fail: false,
+                    })),
+                    vector(&[1.0]),
+                    domain(registry),
+                ],
+                keywords,
+            ),
+        )
+        .map(|output| output.value)
+        .map_err(|error| error.kind)
+}
+
+/// Build a record value from named entries.
+fn record(entries: Vec<(&str, Value)>) -> Value {
+    Value::Record(
+        entries
+            .into_iter()
+            .map(|(name, value)| (name.into(), value))
+            .collect(),
+    )
+}
+
+/// `solve` runs every kind of native solver by its exact name, reads the options record of the variant,
+/// and reports the native record in `details`; unknown names and keys fail before any callback.
+///
+/// Regression: C, C++, and Julia callers cannot reach the native workflow, a solver name or an options
+/// layout differs from the native variant, or the native record of the solver is lost.
+#[test]
+fn solve_runs_each_native_solver_kind_with_its_options_record() {
+    let registry = Registry::standard();
+    let population = record(vec![(
+        "options",
+        record(vec![(
+            "population",
+            record(vec![
+                ("population_size", Value::UInt(6)),
+                ("max_iterations", Value::UInt(3)),
+            ]),
+        )]),
+    )]);
+    let cases = vec![
+        ("sqp", Value::None, "constrained"),
+        ("nelder-mead", Value::None, "nelder-mead"),
+        (
+            "pattern-search",
+            Value::None,
+            "unconstrained-pattern-search",
+        ),
+        ("quasi-newton", Value::None, "gradient"),
+        ("limited-memory-bfgs", Value::None, "limited-memory-bfgs"),
+        ("trust-region", Value::None, "trust-region"),
+        ("differential-evolution", population, "population"),
+        (
+            "sampling",
+            record(vec![(
+                "options",
+                record(vec![("max_evaluations", Value::UInt(5))]),
+            )]),
+            "population",
+        ),
+        (
+            "bayesian",
+            record(vec![
+                (
+                    "options",
+                    record(vec![
+                        ("max_iterations", Value::UInt(1)),
+                        ("initial_evaluations", Value::UInt(3)),
+                        ("trial_batch_size", Value::UInt(2)),
+                    ]),
+                ),
+                ("seed", Value::UInt(2)),
+            ]),
+            "bayesian",
+        ),
+    ];
+    for (solver, options, kind) in cases {
+        let result = solve_square(
+            &registry,
+            vec![("solver", Value::Text(solver.into())), ("options", options)],
+        )
+        .unwrap_or_else(|error| panic!("{solver}: {error:?}"));
+        let details = required(&result, "details");
+        assert_eq!(
+            required(details, "kind").as_text().unwrap(),
+            kind,
+            "{solver}"
+        );
+        assert!(
+            matches!(required(details, "result"), Value::Record(_)),
+            "{solver}"
+        );
+        assert!(
+            required(required(&result, "counts"), "total")
+                .as_uint()
+                .unwrap()
+                > 0,
+            "{solver}"
+        );
+        assert_eq!(required(&result, "point").as_real_array().unwrap().0, &[1]);
+    }
+    assert_eq!(
+        solve_square(
+            &registry,
+            vec![("solver", Value::Text("scipy-minimize".into()))]
+        )
+        .err(),
+        Some(ErrorKind::InvalidInput)
+    );
+    assert_eq!(
+        solve_square(
+            &registry,
+            vec![
+                ("solver", Value::Text("differential-evolution".into())),
+                ("options", record(vec![("population_size", Value::UInt(6))])),
+            ],
+        )
+        .err(),
+        Some(ErrorKind::InvalidInput)
+    );
+}
+
+/// The workflow keywords of `solve` reach the native policies: a refinement phase, the evaluation logs,
+/// a feasible-start recovery, and the returned-design tolerance on a constrained problem.
+///
+/// Regression: a workflow keyword is ignored, or the two-phase and recovery records do not reach hosts.
+#[test]
+fn solve_workflow_keywords_reach_the_native_policies() {
+    let registry = Registry::standard();
+    let result = solve_square(
+        &registry,
+        vec![
+            ("solver", Value::Text("sampling".into())),
+            (
+                "options",
+                record(vec![(
+                    "options",
+                    record(vec![("max_evaluations", Value::UInt(4))]),
+                )]),
+            ),
+            ("refinement", Value::Text("nelder-mead".into())),
+            ("log_evaluations", Value::Bool(true)),
+        ],
+    )
+    .unwrap();
+    assert_eq!(
+        required(required(&result, "details"), "kind")
+            .as_text()
+            .unwrap(),
+        "sequential"
+    );
+    assert!(matches!(
+        required(&result, "search_result"),
+        Value::Record(_)
+    ));
+    assert!(matches!(
+        required(&result, "refinement_result"),
+        Value::Record(_)
+    ));
+    assert!(matches!(
+        required(&result, "returned_phase"),
+        Value::Text(_)
+    ));
+    let log = required(&result, "objective_log");
+    assert_eq!(
+        required(log, "number_of_evaluations").as_uint().unwrap(),
+        required(required(&result, "counts"), "objective")
+            .as_uint()
+            .unwrap()
+    );
+
+    // Start at the infeasible x = -1: the recovery runs first and the returned design meets x >= 0.5.
+    let output = registry
+        .call(
+            "solve",
+            &arguments(
+                vec![
+                    Value::Callback(CallbackCell::new(Objective {
+                        calls: Rc::new(Cell::new(0)),
+                        fail: false,
+                    })),
+                    vector(&[-1.0]),
+                    domain(&registry),
+                ],
+                vec![
+                    ("constraints", Value::Callback(CallbackCell::new(LowerHalf))),
+                    ("feasible_start", record(vec![])),
+                    ("return_constraint_tolerance", Value::Real(0.0)),
+                ],
+            ),
+        )
+        .unwrap()
+        .value;
+    assert!(matches!(
+        required(&output, "feasibility_result"),
+        Value::Record(_)
+    ));
+    assert!(required(&output, "feasible").as_bool().unwrap());
+    let (_, point) = required(&output, "point").as_real_array().unwrap();
+    assert!(point[0] >= 0.5 - 1e-9, "{point:?}");
+    assert_eq!(
+        required(&output, "constraint_violation").as_real().unwrap(),
+        0.0
+    );
+}
+
+/// Host bottom-up mapping: the performance measure is the design and no physical measure exists.
+struct IdentityMapping;
+impl HostCallback for IdentityMapping {
+    /// Return a `MappingResponse` object built through the registry constructor.
+    fn call(&self, args: Value, _: &mut CallScope<'_>) -> Result<Value, HostFailure> {
+        let designs = args.as_list().unwrap()[0].clone();
+        Registry::shared()
+            .new_object("MappingResponse", &arguments(vec![designs], vec![]))
+            .map(|output| Value::Object(output.object))
+            .map_err(|error| HostFailure::new(error.message))
+    }
+}
+
+/// Objective mapper: the squared performance measure of each row, one column.
+struct SquaredMeasure {
+    columns: usize,
+}
+impl HostCallback for SquaredMeasure {
+    /// Return `p^2` (and `(p - 1)^2` with two columns) for each row of the performance matrix.
+    fn call(&self, args: Value, _: &mut CallScope<'_>) -> Result<Value, HostFailure> {
+        let (shape, data) = args.as_list().unwrap()[0].as_real_array().unwrap();
+        let rows = shape[0];
+        let mut values = Vec::with_capacity(rows * self.columns);
+        for &value in &data[..rows] {
+            values.push(value * value);
+            if self.columns == 2 {
+                values.push((value - 1.0) * (value - 1.0));
+            }
+        }
+        Value::real_array(vec![rows, self.columns], values)
+            .map_err(|error| HostFailure::new(error.message))
+    }
+}
+
+/// Combined constraint mapper: inequality `0.5 - p <= 0` and no equality group (None).
+struct CombinedHalf;
+impl HostCallback for CombinedHalf {
+    /// Return `[0.5 - p, None]` with one inequality column per row.
+    fn call(&self, args: Value, _: &mut CallScope<'_>) -> Result<Value, HostFailure> {
+        let (shape, data) = args.as_list().unwrap()[0].as_real_array().unwrap();
+        let rows = shape[0];
+        let inequality = data[..rows].iter().map(|value| 0.5 - value).collect();
+        Ok(Value::List(vec![
+            Value::real_array(vec![rows, 1], inequality)
+                .map_err(|error| HostFailure::new(error.message))?,
+            Value::None,
+        ]))
+    }
+}
+
+/// The mapped workflows run through the bridge: the combined constraint mapper bounds the scalar
+/// optimum, the Pareto workflow returns two objective columns, and a combined mapper together with a
+/// separate one fails before any model call.
+///
+/// Regression: C, C++, and Julia callers cannot run the mapped workflows, the combined mapper is
+/// ignored, or the mixing rule does not reach hosts.
+#[test]
+fn mapped_workflows_take_host_mappings_and_the_combined_mapper() {
+    let registry = Registry::standard();
+    let mapping = || Value::Callback(CallbackCell::new(IdentityMapping));
+    let result = registry
+        .call(
+            "optimize_quantities_of_interest",
+            &arguments(
+                vec![
+                    mapping(),
+                    vector(&[1.5]),
+                    vector(&[-2.0]),
+                    vector(&[2.0]),
+                    Value::Callback(CallbackCell::new(SquaredMeasure { columns: 1 })),
+                ],
+                vec![("combined", Value::Callback(CallbackCell::new(CombinedHalf)))],
+            ),
+        )
+        .unwrap()
+        .value;
+    let (_, design) = required(&result, "design").as_real_array().unwrap();
+    assert!((design[0] - 0.5).abs() < 1e-4, "{design:?}");
+    assert!(
+        required(required(&result, "optimization"), "feasible")
+            .as_bool()
+            .unwrap()
+    );
+    assert!(
+        required(&result, "number_of_evaluations")
+            .as_uint()
+            .unwrap()
+            > 0
+    );
+
+    let pareto = registry
+        .call(
+            "optimize_quantities_of_interest_pareto",
+            &arguments(
+                vec![
+                    mapping(),
+                    vector(&[0.5]),
+                    vector(&[-1.0]),
+                    vector(&[2.0]),
+                    Value::Callback(CallbackCell::new(SquaredMeasure { columns: 2 })),
+                ],
+                vec![(
+                    "options",
+                    record(vec![(
+                        "options",
+                        record(vec![
+                            ("population_size", Value::UInt(6)),
+                            ("max_iterations", Value::UInt(2)),
+                        ]),
+                    )]),
+                )],
+            ),
+        )
+        .unwrap()
+        .value;
+    let (shape, _) = required(&pareto, "objectives").as_real_array().unwrap();
+    assert_eq!(shape[1], 2);
+    assert!(shape[0] > 0);
+
+    let error = registry
+        .call(
+            "optimize_quantities_of_interest",
+            &arguments(
+                vec![
+                    mapping(),
+                    vector(&[1.5]),
+                    vector(&[-2.0]),
+                    vector(&[2.0]),
+                    Value::Callback(CallbackCell::new(SquaredMeasure { columns: 1 })),
+                ],
+                vec![
+                    ("combined", Value::Callback(CallbackCell::new(CombinedHalf))),
+                    (
+                        "inequality",
+                        Value::Callback(CallbackCell::new(CombinedHalf)),
+                    ),
+                ],
+            ),
+        )
+        .unwrap_err();
+    assert_eq!(error.kind, ErrorKind::InvalidInput);
+    assert!(
+        error
+            .message
+            .contains("combined constraint mappers cannot be mixed"),
+        "{}",
+        error.message
+    );
+}
+
+/// Host evaluator: performance deficit `x - 0.25` (satisfied for `x <= 0.25`), no physical requirement.
+struct QuarterDeficit;
+impl HostCallback for QuarterDeficit {
+    /// Return a `DesignEvaluation` object with one performance column.
+    fn call(&self, args: Value, _: &mut CallScope<'_>) -> Result<Value, HostFailure> {
+        let (shape, data) = args.as_list().unwrap()[0].as_real_array().unwrap();
+        let rows = shape[0];
+        let deficits = data[..rows].iter().map(|value| value - 0.25).collect();
+        Registry::shared()
+            .new_object(
+                "DesignEvaluation",
+                &arguments(
+                    vec![
+                        Value::real_array(vec![rows, 1], deficits)
+                            .map_err(|error| HostFailure::new(error.message))?,
+                    ],
+                    vec![],
+                ),
+            )
+            .map(|output| Value::Object(output.object))
+            .map_err(|error| HostFailure::new(error.message))
+    }
+}
+
+/// The performance-score workflow minimizes the deficit score of a host evaluator and rejects an
+/// unknown rule name.
+///
+/// Regression: C, C++, and Julia callers cannot run `optimize_performance_score`, or a rule name is
+/// accepted with another spelling than the native one.
+#[test]
+fn performance_score_workflow_runs_a_host_evaluator() {
+    let registry = Registry::standard();
+    let run = |keywords: Vec<(&str, Value)>| {
+        registry.call(
+            "optimize_performance_score",
+            &arguments(
+                vec![
+                    Value::Callback(CallbackCell::new(QuarterDeficit)),
+                    vector(&[1.0]),
+                    vector(&[-1.0]),
+                    vector(&[1.0]),
+                ],
+                keywords,
+            ),
+        )
+    };
+    let result = run(vec![("score_bad", Value::Text("worst-case".into()))])
+        .unwrap()
+        .value;
+    let (_, design) = required(&result, "design").as_real_array().unwrap();
+    assert!(design[0] < 1.0, "{design:?}");
+    assert!(matches!(required(&result, "objective"), Value::Real(_)));
+    let error = run(vec![("score_good", Value::Text("geometric_mean".into()))]).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::InvalidInput);
+}
+
+/// With constraints and a merit record, both standalone line searches minimize the evaluator merit and
+/// keep the decomposition record of the accepted design; without them the record stays None.
+///
+/// Regression: C, C++, and Julia callers cannot run the evaluator form of the line searches, or the
+/// accepted decomposition record is lost.
+#[test]
+fn line_searches_take_an_evaluator_form_with_the_accepted_record() {
+    let registry = Registry::standard();
+    let search = |name: &str, keywords: Vec<(&str, Value)>| {
+        registry
+            .call(
+                name,
+                &arguments(
+                    vec![
+                        Value::Callback(CallbackCell::new(Objective {
+                            calls: Rc::new(Cell::new(0)),
+                            fail: false,
+                        })),
+                        vector(&[1.0]),
+                        vector(&[-1.0]),
+                        Value::Real(1.0),
+                    ],
+                    keywords,
+                ),
+            )
+            .unwrap()
+            .value
+    };
+    for name in ["golden_section_search", "backtracking_search"] {
+        let plain = search(name, vec![]);
+        assert!(
+            matches!(required(&plain, "accepted_evaluation"), Value::None),
+            "{name}"
+        );
+        let merit = search(
+            name,
+            vec![
+                ("constraints", Value::Callback(CallbackCell::new(LowerHalf))),
+                (
+                    "evaluation",
+                    record(vec![("penalty_constant", Value::Real(0.01))]),
+                ),
+            ],
+        );
+        let accepted = required(&merit, "accepted_evaluation");
+        assert!(
+            matches!(required(accepted, "constraints"), Value::Object(_)),
+            "{name}"
+        );
+        let (_, point) = required(&merit, "point").as_real_array().unwrap();
+        // The penalty (residual squares divided by 0.01) keeps the step near the boundary x = 0.5.
+        assert!(point[0] > 0.3, "{name}: {point:?}");
+    }
+}

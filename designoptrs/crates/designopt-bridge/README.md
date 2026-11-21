@@ -26,7 +26,7 @@ Solution space optimization (SSO) combines box and component workflows.
 | Family | Native workflows |
 | --- | --- |
 | Core | Checked arrays, boxes, geometry, measures, distances, mappings, sampling, derivatives, filters, and integration. |
-| Point | Local, population, constrained, linear/quadratic, least-squares, and multiobjective optimization. |
+| Point | Local, population, constrained, Bayesian, linear/quadratic, least-squares, and multiobjective optimization; the `solve` workflow and the mapped quantity workflows. |
 | Regions and SSO | Region lifecycles, custom providers, box/component search, evaluators, families, and numerical batch studies. |
 | Surrogates | Regression, classification, uncertainty, validation, selection, acquisitions, sampling, and learning. |
 | Truss | Sparse analysis, prepared geometry, parametric batches, and truss definitions. A rejected design has the error detail `truss_rejection`. |
@@ -79,7 +79,7 @@ or a record with the keys `inequality` and `equality`.
 The plain forms pass the same constructor checks. They avoid one nested constructor call per evaluation.
 The point operations `optimize_population`, `covariance_matrix_adaptation`, `sampling`, `pareto_search`,
 `optimize_population_domain`, `pareto_search_domain`, `optimize_gradient`, `limited_memory_bfgs`,
-`pattern_search`, `pattern_search_with_constraints`, `optimize_constrained`, and `verify_constrained_stationarity` accept `vectorized=False` by default.
+`pattern_search`, `pattern_search_with_constraints`, `optimize_constrained`, `verify_constrained_stationarity`, `bayesian_optimization`, and `solve` accept `vectorized=False` by default.
 Other point operations do not accept the keyword.
 With `vectorized=True`, the objective receives one real matrix with one design per row and returns one value per row.
 A Pareto objective returns one objective row per design. A constraints callback returns a list with one residual reply per row.

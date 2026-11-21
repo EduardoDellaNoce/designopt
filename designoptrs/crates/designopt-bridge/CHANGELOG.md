@@ -42,6 +42,26 @@ These entries complete the exposure of the first parity wave. Results of existin
   service `point.surrogate_prediction`. The result and the iteration records keep the native fields; fitted models
   are objects of the new factory-only class `BayesianSurrogate` with `predict(points, *,
   uncertainty_kind="response")`.
+- Point family: new operation `solve(objective, initial_design, bounds, *, solver="sqp", options=None, ...)` with every
+  native solver name (`sqp`, `slp`, `augmented-lagrangian`, `mma`, `pattern-search`, `nelder-mead`,
+  `differential-evolution`, `particle-swarm`, `genetic-algorithm`, `covariance-matrix-adaptation`, `sampling`,
+  `bayesian`, `steepest-descent`, `conjugate-gradient`, `quasi-newton`, `modified-newton`, `limited-memory-bfgs`,
+  `trust-region`) and the workflow keywords `log_evaluations`, `log_history_limit`, `return_best_feasible`,
+  `reuse_history_residuals`, `refinement`, `refinement_options`, `feasible_start`, `return_constraint_tolerance`,
+  `constraint_backoff`, and `backoff_tolerance` with the DesignOptPy defaults, plus `constraints`, the tolerances,
+  `integer_variables`, `evaluation_budget`, and `vectorized`. `options` mirrors the native solver variant: the
+  options record itself for the first six names, `{options, feasibility, seed}` for the population methods,
+  `{options, direct, feasibility, points, seed}` for `sampling`, `{options, seed}` for `bayesian`, and `{options,
+  evaluation}` for the gradient methods. The default `sqp` is the native analog of the DesignOptPy SciPy default.
+  The result is the native `SolveResult` record (`constraint_violation`, `feasibility_result`, the phase results, the
+  logs) with `details: {kind, result}`. Unknown names fail as `unknown solver: <name>`.
+- Point family: new operations `optimize_quantities_of_interest`, `optimize_performance_score`, and
+  `optimize_quantities_of_interest_pareto` with host mappings (`MappingResponse` replies), host evaluators
+  (`DesignEvaluation` replies), and host mappers, including `combined` (one call for `[inequality, equality]`;
+  together with a separate constraint mapper it is an input error). Keywords and results have the native names.
+- Point family: `golden_section_search` and `backtracking_search` take `constraints`, `inequality_tolerances`,
+  `equality_tolerances`, `nonfinite_policy`, and `evaluation`. With constraints or a merit record they run the
+  evaluator form of the native searches and report `accepted_evaluation`; the plain form does not change.
 
 ### Native options, records, and operations of the first parity wave
 

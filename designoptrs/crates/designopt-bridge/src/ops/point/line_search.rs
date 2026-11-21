@@ -75,11 +75,59 @@ fn standalone(args: &Args, context: &mut CallContext, backtracking: bool) -> Bri
     let maximum = args.real("maximum_step")?;
     let domain = args.optional("bounds").map(bounds).transpose()?;
     let starting_value = optional::<f64>(args, "starting_value")?;
-    let callbacks = Callbacks::new(context);
+    let callbacks = std::rc::Rc::new(Callbacks::new(context));
     let objective = args.callback("objective")?;
     let mut scalar =
         |point: ArrayView1<'_, f64>| callbacks.call(objective, vec![point.value()], None);
-    let result = if backtracking {
+    let constraint = args
+        .optional("constraints")
+        .map(Value::as_callback)
+        .transpose()?;
+    let evaluation = args.optional("evaluation");
+    if constraint.is_none() {
+        super::constrained::reject_unused_tolerances(args)?;
+    }
+    // With constraints or a merit policy, the search minimizes the merit of an objective evaluator and
+    // keeps the decomposition record of the accepted design, as DesignOptPy does with an evaluator.
+    let result = if constraint.is_some() || evaluation.is_some() {
+        let policy = super::merit::evaluation_options(evaluation, &callbacks)?;
+        let mut residual = constraint.map(|callback| HostConstraints {
+            callbacks: &callbacks,
+            callback,
+            vectorized: false,
+        });
+        let mut nonlinear = residual
+            .as_mut()
+            .map(|residual| super::constrained::nonlinear_constraints(args, residual))
+            .transpose()?;
+        let mut evaluator = designopt_point::merit::ObjectiveEvaluator::new(
+            &mut scalar,
+            nonlinear.as_mut(),
+            policy,
+        )?;
+        if backtracking {
+            backtracking_search_with_evaluator(
+                &mut evaluator,
+                start.view(),
+                direction.view(),
+                maximum,
+                domain.as_ref(),
+                optional(args, "directional_derivative")?,
+                &options::<BacktrackingOptions>(args)?,
+                starting_value,
+            )
+        } else {
+            golden_section_search_with_evaluator(
+                &mut evaluator,
+                start.view(),
+                direction.view(),
+                maximum,
+                domain.as_ref(),
+                &options::<GoldenSectionOptions>(args)?,
+                starting_value,
+            )
+        }
+    } else if backtracking {
         backtracking_search(
             &mut scalar,
             start.view(),
@@ -192,6 +240,13 @@ pub(super) fn custom(
     }
 }
 
+/// Expand to the shared documentation of the evaluator form of both standalone searches.
+macro_rules! evaluator_doc {
+    () => {
+        "With constraints (ConstraintResiduals replies, physical tolerances, and nonfinite_policy error or reject, as in optimize_constrained) or evaluation (an EvaluationOptions merit record; default: the raw objective), the search minimizes the merit of an objective evaluator: every trial is one evaluator row, so the penalties and the barrier run for every trial, and accepted_evaluation holds the decomposition record of the accepted design. A +inf trial merit (barrier boundary, saturated penalty, or rejected design) stays +inf and is rejected at any finite merit. Tolerances without constraints fail."
+    };
+}
+
 /// Register both standalone search contracts. Custom search is an optimize callback.
 pub(super) fn register(registry: &mut Registry) {
     add(
@@ -206,9 +261,18 @@ pub(super) fn register(registry: &mut Registry) {
                 k("options", K::Any, "None"),
                 k("starting_value", K::Any, "None"),
                 k("bounds", K::Any, "None"),
+                k("constraints", K::Any, "None"),
+                k("inequality_tolerances", K::Any, "None"),
+                k("equality_tolerances", K::Any, "None"),
+                k("nonfinite_policy", K::Text, "error"),
+                k("evaluation", K::Any, "None"),
             ]
         },
-        "Native golden-section search on a nonnegative ray. Return selected and best evaluated points, optional values, counts, and phase history. Unimodality is assumed for interval reduction.",
+        concat!(
+            "Native golden-section search on a nonnegative ray. Return selected and best evaluated points, optional values, counts, and phase history. Unimodality is assumed for interval reduction.",
+            " ",
+            evaluator_doc!()
+        ),
         golden,
     );
     add(
@@ -224,9 +288,19 @@ pub(super) fn register(registry: &mut Registry) {
                 k("options", K::Any, "None"),
                 k("starting_value", K::Any, "None"),
                 k("bounds", K::Any, "None"),
+                k("constraints", K::Any, "None"),
+                k("inequality_tolerances", K::Any, "None"),
+                k("equality_tolerances", K::Any, "None"),
+                k("nonfinite_policy", K::Text, "error"),
+                k("evaluation", K::Any, "None"),
             ]
         },
-        "Native Armijo sufficient-decrease search. Optional finite directional derivative avoids native derivative probes. Zero step means no usable tested step passed.",
+        concat!(
+            "Native Armijo sufficient-decrease search. Optional finite directional derivative avoids native derivative probes. Zero step means no usable tested step passed.",
+            " ",
+            evaluator_doc!(),
+            " A +inf merit at a finite-difference probe of an omitted derivative is an evaluation error, because the slope is undefined there."
+        ),
         armijo,
     );
 }

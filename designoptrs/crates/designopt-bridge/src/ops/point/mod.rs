@@ -24,6 +24,7 @@ mod population_operators;
 mod population_records;
 mod programming;
 mod programming_callbacks;
+mod workflow;
 
 use crate::Registry;
 
@@ -45,4 +46,5 @@ pub(crate) fn register(registry: &mut Registry) {
     population_domain::register(registry);
     population_extra::register(registry);
     population_operators::register(registry);
+    workflow::register(registry);
 }
