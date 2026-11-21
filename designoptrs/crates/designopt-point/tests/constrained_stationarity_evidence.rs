@@ -12,7 +12,7 @@ use designopt_point::constrained::{
     sequential_linear_programming, verify_constrained_stationarity,
     verify_constrained_stationarity_with,
 };
-use designopt_point::{OptimizationStatus, PointBounds};
+use designopt_point::{Objective, ObjectiveGradient, OptimizationStatus, PointBounds};
 use ndarray::{Array1, ArrayView1, array};
 use serde_json::Value;
 
@@ -398,6 +398,75 @@ fn stationarity_check_reports_a_refused_nonfinite_probe_as_numerical() -> Result
                 "{result:?}"
             );
         }
+    }
+    Ok(())
+}
+
+/// A provider that recovers from a refused nonfinite probe leaves a later callback error as `Evaluation`.
+///
+/// The problem with `x - 2 <= 0` on `[-1, 1]` is checked at `x = 0` with the known objective value 0, under the
+/// default `NonfiniteModelPolicy::Error`. The objective returns positive infinity, so the policy refuses the one
+/// probe of the analytic gradient provider, and the provider receives `Numerical`. When the provider recovers and
+/// returns a gradient, the Jacobian provider fails with an evaluation error, and the check returns that error
+/// unchanged. When the provider returns the refusal, the check returns `Numerical`.
+///
+/// Regression: a recovered refused probe turns a later callback error into `Numerical`.
+#[test]
+fn stationarity_check_keeps_a_callback_error_after_a_recovered_refused_probe() -> Result<()> {
+    let bounds = PointBounds::new(array![-1.0], array![1.0])?;
+    let check = StationarityCheck {
+        objective_value: Some(0.0),
+        ..Default::default()
+    };
+    for recover in [true, false] {
+        let mut objective = |_: ArrayView1<'_, f64>| Ok(f64::INFINITY);
+        let mut refused_as_numerical = false;
+        let mut gradient =
+            ObjectiveGradient::new(|scalar: &mut dyn Objective, x: ArrayView1<'_, f64>| {
+                let refusal = scalar
+                    .evaluate(array![x[0] + 1e-6].view())
+                    .expect_err("the policy refuses the positive-infinite probe");
+                refused_as_numerical = matches!(refusal, DesignOptError::Numerical(_));
+                if recover {
+                    Ok(array![0.0])
+                } else {
+                    Err(refusal)
+                }
+            });
+        let mut jacobian = |_: ArrayView1<'_, f64>| -> Result<ConstraintJacobians> {
+            Err(DesignOptError::Evaluation(
+                "jacobian callback failed".into(),
+            ))
+        };
+        let mut callback =
+            |x: ArrayView1<'_, f64>| ConstraintResiduals::new(array![x[0] - 2.0], array![]);
+        let mut constraints =
+            NonlinearConstraints::new(&mut callback, ConstraintTolerances::uniform(1, 0, 1e-8)?)?;
+        let result = verify_constrained_stationarity_with(
+            &mut objective,
+            array![0.0].view(),
+            &bounds,
+            &mut constraints,
+            &StationarityOptions::default(),
+            &check,
+            &mut ConstrainedCallbacks {
+                gradient: Some(&mut gradient),
+                jacobian: Some(&mut jacobian),
+                ..Default::default()
+            },
+        );
+        if recover {
+            assert!(
+                matches!(&result, Err(DesignOptError::Evaluation(message)) if message == "jacobian callback failed"),
+                "{result:?}"
+            );
+        } else {
+            assert!(
+                matches!(result, Err(DesignOptError::Numerical(_))),
+                "{result:?}"
+            );
+        }
+        assert!(refused_as_numerical);
     }
     Ok(())
 }

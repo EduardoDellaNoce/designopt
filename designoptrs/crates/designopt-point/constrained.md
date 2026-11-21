@@ -216,6 +216,8 @@ Its Jacobians are empty, so the check does not call a `jacobian` provider, in th
 callback. An unavailable derivative returns `Numerical`: a rejected design, a nonfinite probe value that the
 `nonfinite_policy` of the constraints refuses, or probes without a finite difference quotient.
 A callback error, a derivative of the wrong form, and a refused nonfinite value at the design itself return `Evaluation`.
+The refusal of a probe is itself the `Numerical` error, also inside a derivative provider that probes the model.
+When a provider recovers from it, a later callback error keeps its `Evaluation` kind.
 DesignOptPy `verify_constrained_stationarity` implements the same check; its `derivative_policy` holds the steps.
 
 ## Penalty and barrier continuation

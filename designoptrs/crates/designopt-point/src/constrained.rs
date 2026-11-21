@@ -304,9 +304,11 @@ pub struct NonlinearConstraints<'a> {
     /// Meaning of a raw nonfinite objective or residual at the solver callback boundary.
     /// The default is an error. `with_rejection` selects explicit rejection.
     pub nonfinite_policy: NonfiniteModelPolicy,
-    /// True after `nonfinite_policy` refused a value with an evaluation error. The public stationarity check
-    /// reads it to tell a refused derivative probe from an error that a callback returned.
-    refused_nonfinite: bool,
+    /// True only during the derivative sweep of the public stationarity check. A nonfinite value that
+    /// `nonfinite_policy` refuses then returns `Numerical`, because the derivative is unavailable; otherwise
+    /// it returns `Evaluation`. The refusal error itself carries this kind, so a provider that recovers from a
+    /// refused probe cannot change the kind of a later callback error.
+    probing_derivatives: bool,
 }
 
 /// Store physical residual derivatives, with one row per residual and one column per design coordinate.
@@ -585,7 +587,7 @@ impl<'a> NonlinearConstraints<'a> {
             rows_pending: false,
             bound_only: false,
             nonfinite_policy: NonfiniteModelPolicy::Error,
-            refused_nonfinite: false,
+            probing_derivatives: false,
         })
     }
 
@@ -622,7 +624,7 @@ impl<'a> NonlinearConstraints<'a> {
                 rows_pending: true,
                 bound_only: false,
                 nonfinite_policy: NonfiniteModelPolicy::Error,
-                refused_nonfinite: false,
+                probing_derivatives: false,
             });
         }
         Self::new(
@@ -663,7 +665,7 @@ impl<'a> NonlinearConstraints<'a> {
             rows_pending: false,
             bound_only: true,
             nonfinite_policy: NonfiniteModelPolicy::Error,
-            refused_nonfinite: false,
+            probing_derivatives: false,
         }
     }
 
@@ -737,7 +739,7 @@ impl<'a> NonlinearConstraints<'a> {
     }
 
     /// Size an omitted tolerance from the first record, then check its widths and nonfinite values.
-    /// A nonfinite value that `nonfinite_policy` refuses sets `refused_nonfinite`.
+    /// A nonfinite value that `nonfinite_policy` refuses returns the error of [`Self::refusal`].
     fn checked_residuals(&mut self, residuals: ConstraintResiduals) -> Result<ConstraintResiduals> {
         if self.rows_pending {
             if residuals.inequality.is_empty() && residuals.equality.is_empty() {
@@ -760,9 +762,8 @@ impl<'a> NonlinearConstraints<'a> {
                 .chain(&residuals.equality)
                 .any(|value| !value.is_finite())
         {
-            self.refused_nonfinite = true;
-            return Err(DesignOptError::Evaluation(
-                "constraint residuals must be finite; select NonfiniteModelPolicy::Reject for rejection".into(),
+            return Err(self.refusal(
+                "constraint residuals must be finite; select NonfiniteModelPolicy::Reject for rejection",
             ));
         }
         Ok(residuals)
@@ -771,17 +772,30 @@ impl<'a> NonlinearConstraints<'a> {
     /// Validate one raw objective value against the policy of this constrained problem.
     ///
     /// The input is the value and the output is the same value. Positive infinity passes only under
-    /// `Reject`. NaN and negative infinity are always errors. A refused value sets `refused_nonfinite`.
-    pub(crate) fn checked_objective(&mut self, value: f64) -> Result<f64> {
+    /// `Reject`. NaN and negative infinity are always errors, with the error of [`Self::refusal`].
+    pub(crate) fn checked_objective(&self, value: f64) -> Result<f64> {
         let rejection =
             value == f64::INFINITY && self.nonfinite_policy == NonfiniteModelPolicy::Reject;
         if !value.is_finite() && !rejection {
-            self.refused_nonfinite = true;
-            return Err(DesignOptError::Evaluation(
-                "constrained objective must be finite; select NonfiniteModelPolicy::Reject for rejection of positive infinity".into(),
+            return Err(self.refusal(
+                "constrained objective must be finite; select NonfiniteModelPolicy::Reject for rejection of positive infinity",
             ));
         }
         Ok(value)
+    }
+
+    /// Return the error for a nonfinite value that `nonfinite_policy` refuses.
+    ///
+    /// The input is the reason. The output is `Numerical` during the derivative sweep of the public stationarity
+    /// check, because the refused probe leaves the derivative unavailable, and `Evaluation` everywhere else.
+    fn refusal(&self, reason: &str) -> DesignOptError {
+        if self.probing_derivatives {
+            DesignOptError::Numerical(format!(
+                "stationarity derivatives are unavailable: {reason}"
+            ))
+        } else {
+            DesignOptError::Evaluation(reason.into())
+        }
     }
 }
 
@@ -2795,6 +2809,9 @@ pub fn verify_constrained_stationarity(
 /// Inputs, output, and errors follow [`verify_constrained_stationarity`]. The function uses only
 /// `callbacks.gradient` and `callbacks.jacobian`; an analytic provider replaces the numerical derivative and still
 /// counts as one evaluation in the evidence. A provider can probe the objective and residual callbacks.
+/// A probe value that the nonfinite policy refuses returns `Numerical` to the provider. When the provider returns
+/// that error, the check returns it. Every other provider error keeps its kind, also after the provider recovered
+/// from a refused probe.
 /// Without residual rows the Jacobians are empty, and the function does not call `callbacks.jacobian`.
 pub fn verify_constrained_stationarity_with(
     objective: &mut dyn Objective,
@@ -2890,9 +2907,10 @@ pub fn verify_constrained_stationarity_with(
         residuals,
     };
     let multipliers = check.inequality_multipliers.map(|lambda| lambda.to_owned());
-    // The policy check refuses a nonfinite probe value with an evaluation error. A refused probe, like a
-    // rejected one, leaves the derivative unavailable, so it becomes `Numerical`. A callback error stays.
-    calls.constraints.refused_nonfinite = false;
+    // A refused nonfinite probe value, like a rejected one, leaves the derivative unavailable. During the sweep the
+    // refusal itself returns `Numerical`, so only that error changes kind. An error that a callback or a provider
+    // returns keeps its kind, also after a provider recovered from a refused probe.
+    calls.constraints.probing_derivatives = true;
     let evidence = stationarity_evidence(
         &mut calls,
         &value,
@@ -2907,20 +2925,13 @@ pub fn verify_constrained_stationarity_with(
         None,
         check.scale,
     );
-    let unavailable = || {
+    calls.constraints.probing_derivatives = false;
+    evidence?.ok_or_else(|| {
         DesignOptError::Numerical(
             "stationarity derivatives are unavailable: the design or a derivative probe was rejected or not finite"
                 .into(),
         )
-    };
-    match evidence {
-        Ok(Some(evidence)) => Ok(evidence),
-        Ok(None) => Err(unavailable()),
-        Err(DesignOptError::Evaluation(_)) if calls.constraints.refused_nonfinite => {
-            Err(unavailable())
-        }
-        Err(error) => Err(error),
-    }
+    })
 }
 
 /// Run the final feasible-direction check of a solver at its final observation `value`.
