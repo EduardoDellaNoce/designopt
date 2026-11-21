@@ -2926,20 +2926,16 @@ fn run_components(
             let executed_rate = rate;
             let requested = options.sample_count(phase, iteration)?;
             let (minimum_padding, maximum_padding) = options.padding_limits(iteration)?;
+            // Whole-batch admission: the batch runs only when it fits every remaining cap. Both caps are tested,
+            // so the classification and the summary know each cap that refused it.
             let phase_refused =
                 phase_cap.is_some_and(|cap| requested > cap.saturating_sub(phase_evaluations));
             let total_refused = options
                 .maximum_function_evaluations
                 .is_some_and(|cap| requested > cap.saturating_sub(evaluated_rows));
-            if phase_refused {
-                facts.phase_refused[phase_index] = true;
-                // The classification names only the phase cap here. The summary also keeps a total-cap refusal
-                // of the same batch.
-                facts.total_refused_after_phase |= total_refused;
-                break;
-            }
-            if total_refused {
-                facts.total_refused = true;
+            if phase_refused || total_refused {
+                facts.phase_refused[phase_index] |= phase_refused;
+                facts.total_refused |= total_refused;
                 break;
             }
             let prior_regions = regions.clone();

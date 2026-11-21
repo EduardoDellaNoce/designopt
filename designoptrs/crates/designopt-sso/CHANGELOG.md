@@ -86,9 +86,20 @@
   `consolidation_iterations_exhausted` (a zero limit counts), `purity_satisfied`, `converged_exploration`,
   `converged_consolidation`, `last_batch_invalid`, and `trimming_search_incomplete`. A batch counts when it reaches the
   evaluator, also when a later work limit stops its iteration. A component search counts as incomplete at a work limit
-  only for a pass-cap stop or a geometry work limit, not for unavailable geometry alone. A component batch that both a
-  phase cap and the total cap refuse marks `total_budget_exhausted`, while `termination_reasons` keep naming only the
-  phase cap, as before. No status or termination reason changes.
+  only for a pass-cap stop or a geometry work limit, not for unavailable geometry alone.
+- Result signal: component runs test the phase cap and the total cap of a scheduled batch independently, as box runs
+  and DesignOptPy do. When both caps refuse the same batch, `termination_reasons` include `EvaluationLimit`, and
+  `operation_summary.total_budget_exhausted` is true. Before, the loop stopped at the phase-cap refusal and did not test
+  the total cap. So when no later batch tested the total cap (for example, without a consolidation phase), the reasons
+  omitted `EvaluationLimit`, and the status changes in that case from `ExplorationEvaluationLimit` or
+  `ConsolidationEvaluationLimit` to `EvaluationLimit` when no higher-priority fact applies. Reason: the box and component
+  workflows and both implementations report the same caps. Evaluated rows, batches, and regions do not change.
+- Result signal: box runs record the convergence of an iteration before the progress-callback stop check, as component
+  runs do. A stop in the iteration that met a convergence criterion now keeps `converged_exploration` or
+  `converged_consolidation` true, and without a consolidation phase `termination_reasons` gain `ExplorationConverged`
+  after `Stopped`. The status stays `Stopped`. Before, the stop ended the run before convergence was recorded, so the
+  flag was false. Reason: the flags state that the criterion was met, in both workflows. DesignOptPy box runs have no
+  progress callback.
 - Add `ComponentTrimResult::stopped_at_pass_cap` (`Option<bool>`): `Some(true)` when the pass cap refused a further
   requested pass of the built-in search, `Some(false)` otherwise, and `None` for a whole trimmer. It has the meaning of
   the DesignOptPy field of the same name. A struct literal of `ComponentTrimResult` needs the new field.

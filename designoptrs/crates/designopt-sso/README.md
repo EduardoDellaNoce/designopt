@@ -213,8 +213,10 @@ limit counts), the consolidation purity of the last consolidation batch, converg
 an acceptable and useful row, and a trimming search that stopped at a work limit. A component search counts when the
 pass cap refused a further requested pass (`ComponentTrimResult::stopped_at_pass_cap`) or a geometry work limit occurred;
 unavailable geometry alone does not count. The flags do not depend on the status priority, so `termination_reasons`
-can omit a fact that the summary keeps. A progress-callback stop in the box iteration that met a convergence criterion
-leaves that convergence flag false; a component run records convergence before its progress callback.
+can omit a fact that the summary keeps. Box and component runs test the total cap and the phase cap independently, so a
+batch that both caps refuse sets both flags, and `termination_reasons` include `EvaluationLimit`.
+Both workflows record convergence before the progress callback. A progress-callback stop in the iteration that met a
+convergence criterion keeps that convergence flag true, and the status stays `Stopped`.
 
 ### Exact trimming reuse and internal timing
 

@@ -776,18 +776,20 @@ pub fn optimize_box_with<E: DesignEvaluator + ?Sized, R: Rng + 'static>(
                 current = after;
                 current_measure = measure_after;
             }
-            // A requested stop ends the run before the convergence fact of this iteration is recorded.
+            // Each phase sets only its own fact, so a consolidation stop keeps the exploration convergence that came
+            // before it. The fact is recorded before the stop check, so a requested stop in the iteration that met the
+            // criterion keeps it, as in component runs.
+            if converged {
+                match phase {
+                    OptimizationPhase::Exploration => facts.exploration_converged = true,
+                    OptimizationPhase::Consolidation => facts.consolidation_converged = true,
+                }
+            }
             if requested_stop {
                 facts.stopped = true;
                 break 'phases;
             }
             if converged {
-                // Each phase sets only its own fact, so a consolidation stop keeps the exploration convergence
-                // that came before it.
-                match phase {
-                    OptimizationPhase::Exploration => facts.exploration_converged = true,
-                    OptimizationPhase::Consolidation => facts.consolidation_converged = true,
-                }
                 break;
             }
             if rollback && phase == OptimizationPhase::Consolidation {

@@ -290,6 +290,8 @@ pub struct SsoOperationSummary {
     /// Evaluated batches of consolidation.
     pub consolidation_iterations: usize,
     /// `total_evaluations` reached `maximum_function_evaluations`, or that cap refused a scheduled batch in either phase.
+    /// Box and component runs test the total cap and the phase cap independently, so a batch that both caps refuse
+    /// sets this flag and the flag of the phase cap.
     pub total_budget_exhausted: bool,
     /// `exploration_evaluations` reached `maximum_exploration_evaluations`, or that cap refused an exploration batch.
     pub exploration_budget_exhausted: bool,
@@ -304,8 +306,8 @@ pub struct SsoOperationSummary {
     pub purity_satisfied: bool,
     /// Exploration stopped at its convergence criterion.
     ///
-    /// A progress-callback stop in the box iteration that met the criterion leaves it false, because the box run
-    /// stops before it records convergence. A component run records convergence before its progress callback.
+    /// Box and component runs record convergence before the progress callback. So a progress-callback stop in the
+    /// iteration that met the criterion keeps the flag true, and the status stays `Stopped`.
     pub converged_exploration: bool,
     /// The purity test stopped consolidation early, which needs `fixed_consolidation_iterations = false`.
     /// A progress-callback stop follows the rule of `converged_exploration`.
@@ -345,9 +347,6 @@ pub(crate) struct TerminationFacts {
     pub work_stop: Option<SsoTerminationReason>,
     pub incomplete_trim: Option<SsoTerminationReason>,
     pub total_refused: bool,
-    /// The total cap also refused a batch that a phase cap refused first. The component loop stops at the phase
-    /// cap and records only that cap for the classification, so only the summary reads this fact.
-    pub total_refused_after_phase: bool,
     pub phase_refused: [bool; 2],
     pub stopped: bool,
 }
@@ -376,11 +375,7 @@ impl TerminationFacts {
             consolidation_evaluations: self.phase_rows[1],
             exploration_iterations: self.phase_iterations[0],
             consolidation_iterations: self.phase_iterations[1],
-            total_budget_exhausted: exhausted(
-                total_cap,
-                total,
-                self.total_refused || self.total_refused_after_phase,
-            ),
+            total_budget_exhausted: exhausted(total_cap, total, self.total_refused),
             exploration_budget_exhausted: exhausted(
                 phase_caps[0],
                 self.phase_rows[0],

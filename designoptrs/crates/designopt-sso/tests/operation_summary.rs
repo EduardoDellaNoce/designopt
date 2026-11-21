@@ -1,4 +1,5 @@
-//! Protect the operation summary of box and component runs: work counts, exhausted caps and limits, and run facts.
+//! Protect the operation summary of box and component runs: work counts, exhausted caps and limits, and run facts,
+//! with the termination reasons of the cap refusals and progress stops that set them.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -11,12 +12,13 @@ use designopt_regions::{
     RegionDescriptor, RegionError, RegionResult,
 };
 use designopt_sso::components::{
-    ComponentLayout, ComponentRegionKind, ComponentSsoCallbacks, ComponentSsoOptions,
-    ComponentTerminationReason, optimize_components_from_box, optimize_components_seeded,
+    ComponentIterationRecord, ComponentLayout, ComponentRegionKind, ComponentSsoCallbacks,
+    ComponentSsoOptions, ComponentTerminationReason, optimize_components_from_box,
+    optimize_components_seeded,
 };
 use designopt_sso::{
-    BoxSsoOptions, LeannessPolicy, SsoOperationSummary, SsoTerminationReason, TrimmingPasses,
-    optimize_box_seeded,
+    BoxIterationRecord, BoxSsoCallbacks, BoxSsoOptions, LeannessPolicy, SsoOperationSummary,
+    SsoTerminationReason, TrimmingPasses, optimize_box_seeded, optimize_box_with,
 };
 use ndarray::{Array2, ArrayView1, ArrayView2, Axis, array};
 use rand::SeedableRng;
@@ -207,6 +209,152 @@ fn operation_summary_keeps_the_convergence_of_both_phases() -> Result<()> {
     assert_eq!(
         result.termination_reason,
         ComponentTerminationReason::ConsolidationComplete
+    );
+    Ok(())
+}
+
+/// A batch that the phase cap and the total cap both refuse reports both caps, in box and component runs.
+///
+/// Every row is good, `number_samples = 10`, exploration has fixed iterations and no consolidation phase follows, and
+/// both the exploration cap and the total cap are 15. The first batch uses 10 rows; the second batch of 10 rows fits
+/// neither cap. No later batch tests the total cap, so only this refusal can report it.
+/// Regression: the component loop stops at the phase-cap refusal and omits `EvaluationLimit`.
+#[test]
+fn both_refusing_caps_report_the_total_cap_in_box_and_component_runs() -> Result<()> {
+    let (space, center) = unit_boxes()?;
+    let box_options = BoxSsoOptions {
+        number_samples: 10,
+        maximum_exploration_iterations: Some(3),
+        maximum_consolidation_iterations: Some(0),
+        maximum_exploration_evaluations: Some(15),
+        maximum_function_evaluations: Some(15),
+        ..BoxSsoOptions::default()
+    };
+    let result = optimize_box_seeded(&mut all_good, &center, &space, &box_options, 0)?;
+    assert_eq!(
+        result.termination_reasons,
+        [
+            SsoTerminationReason::EvaluationLimit,
+            SsoTerminationReason::ExplorationEvaluationLimit
+        ]
+    );
+
+    let options = ComponentSsoOptions {
+        number_samples: 10,
+        maximum_exploration_iterations: Some(3),
+        maximum_consolidation_iterations: Some(0),
+        maximum_exploration_evaluations: Some(15),
+        maximum_function_evaluations: Some(15),
+        ..ComponentSsoOptions::default()
+    };
+    let result = optimize_components_from_box(
+        &mut all_good,
+        &center,
+        &space,
+        &two_components()?,
+        &[ComponentRegionKind::Planar, ComponentRegionKind::Planar],
+        &options,
+        &mut ChaCha8Rng::seed_from_u64(0),
+        &mut ComponentSsoCallbacks::default(),
+    )?;
+    assert_eq!(
+        result.termination_reasons,
+        [
+            ComponentTerminationReason::EvaluationLimit,
+            ComponentTerminationReason::ExplorationEvaluationLimit
+        ]
+    );
+    assert_eq!(
+        result.termination_reason,
+        ComponentTerminationReason::EvaluationLimit
+    );
+    let summary = result.operation_summary;
+    assert_eq!(summary.total_evaluations, 10);
+    assert!(summary.total_budget_exhausted);
+    assert!(summary.exploration_budget_exhausted);
+    Ok(())
+}
+
+/// A progress-callback stop in the iteration that met the exploration criterion keeps the convergence fact, in box
+/// and component runs, and the status stays `Stopped`.
+///
+/// The fixture is that of `operation_summary_keeps_the_convergence_of_both_phases` without a consolidation phase.
+/// Exploration converges after one batch for a box and after two for components. The callback requests a stop in the
+/// iteration whose record states convergence (box: every iteration, because the first one converges).
+/// Regression: the box run stops before it records convergence, so `converged_exploration` is false and
+/// `termination_reasons` lack `ExplorationConverged`.
+#[test]
+fn progress_stop_keeps_the_convergence_of_its_iteration() -> Result<()> {
+    let (space, center) = unit_boxes()?;
+    let box_options = BoxSsoOptions {
+        number_samples: 10,
+        maximum_exploration_iterations: Some(3),
+        maximum_consolidation_iterations: Some(0),
+        fixed_exploration_iterations: false,
+        growth_rate: 0.0,
+        adaptive_growth: false,
+        apply_leanness: LeannessPolicy::Never,
+        ..BoxSsoOptions::default()
+    };
+    let mut stop_box = |_: &BoxIterationRecord| true;
+    let result = optimize_box_with(
+        &mut all_good,
+        &center,
+        &space,
+        &box_options,
+        &mut ChaCha8Rng::seed_from_u64(0),
+        &mut BoxSsoCallbacks {
+            progress: Some(&mut stop_box),
+            ..BoxSsoCallbacks::default()
+        },
+    )?;
+    assert_eq!(result.operation_summary.exploration_iterations, 1);
+    assert!(result.operation_summary.converged_exploration);
+    assert_eq!(
+        result.termination_reasons,
+        [
+            SsoTerminationReason::Stopped,
+            SsoTerminationReason::ExplorationConverged
+        ]
+    );
+    assert_eq!(result.termination_reason, SsoTerminationReason::Stopped);
+
+    let options = ComponentSsoOptions {
+        number_samples: 10,
+        maximum_exploration_iterations: Some(3),
+        maximum_consolidation_iterations: Some(0),
+        fixed_exploration_iterations: false,
+        growth_rate: 0.0,
+        adaptive_growth: false,
+        apply_leanness: LeannessPolicy::Never,
+        ..ComponentSsoOptions::default()
+    };
+    let mut stop_converged = |record: &ComponentIterationRecord| record.phase_converged;
+    let result = optimize_components_from_box(
+        &mut all_good,
+        &center,
+        &space,
+        &two_components()?,
+        &[ComponentRegionKind::Planar, ComponentRegionKind::Planar],
+        &options,
+        &mut ChaCha8Rng::seed_from_u64(0),
+        &mut ComponentSsoCallbacks {
+            progress: Some(&mut stop_converged),
+            ..ComponentSsoCallbacks::default()
+        },
+    )?;
+    assert_eq!(result.operation_summary.exploration_iterations, 2);
+    assert!(result.operation_summary.converged_exploration);
+    assert_eq!(
+        result.termination_reasons,
+        [
+            ComponentTerminationReason::Stopped,
+            ComponentTerminationReason::ExplorationConverged
+        ]
+    );
+    assert_eq!(
+        result.termination_reason,
+        ComponentTerminationReason::Stopped
     );
     Ok(())
 }
