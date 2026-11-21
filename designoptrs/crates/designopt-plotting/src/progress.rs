@@ -521,7 +521,8 @@ pub(crate) fn draw_bounds_outline(canvas: &mut Canvas, outline: [[f64; 2]; 2]) {
 pub(crate) type Limits = Option<(f64, f64)>;
 
 /// Return the plot options of one panel of a composed figure: the given size, labels, and limits,
-/// without a title, and the resource limit of the figure.
+/// without a title, and the resource limit and axis scales of the figure. The panels draw linear
+/// axes, so the panel canvas rejects a scale that is not linear instead of ignoring it.
 pub(crate) fn panel_options(
     plot: &PlotOptions,
     size: (u32, u32),
@@ -539,6 +540,9 @@ pub(crate) fn panel_options(
         max_points: plot.max_points,
         color_label: String::new(),
         equal_aspect: None,
+        // The panels draw linear axes; the canvas rejects another scale of `plot`.
+        x_scale: plot.x_scale,
+        y_scale: plot.y_scale,
     }
 }
 

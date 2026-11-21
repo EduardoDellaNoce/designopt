@@ -386,6 +386,9 @@ pub fn bayesian_frame_svg(
         max_points: plot.max_points,
         color_label: String::new(),
         equal_aspect: Some(false),
+        // The panels draw linear axes; the canvas rejects another scale of `plot`.
+        x_scale: plot.x_scale,
+        y_scale: plot.y_scale,
     };
     let upper_decor = Decor {
         legend,
@@ -501,6 +504,9 @@ pub fn bayesian_frame_svg(
         max_points: plot.max_points,
         color_label: String::new(),
         equal_aspect: Some(false),
+        // The panels draw linear axes; the canvas rejects another scale of `plot`.
+        x_scale: plot.x_scale,
+        y_scale: plot.y_scale,
     };
     let lower_decor = Decor {
         y_tick_labels: curve.is_some(),

@@ -177,6 +177,36 @@
 - Add `serde_json` as a dev-dependency for the reference-vector test `tests/surrogate_views.rs`.
   The source note `tests/data/SOURCE-LICENSE.txt` lists the copied file.
 
+### Palettes, figure text, axis scales, and rotation frames
+
+- Add the `palettes` module: the IBM, Okabe-Ito, and 18 Paul Tol palettes with zero-based, name, and
+  cyclic Tol selection, as in DesignOptPy. `color_palette_ibm`, `color_palette_okabe_ito`, and
+  `color_palette_tol` return byte rows (the DesignOptPy values times 255); `TolPalette` has `as_str`,
+  exact `from_name`, and `colors`. Unknown names and out-of-range IBM and Okabe-Ito indices are input errors.
+- Add `azimuth_rotation_frame` with `AzimuthRotationOptions` (`validate`, `frame_count`) and `AzimuthRotationFrame`:
+  frame `k` of one full azimuth turn of a `Scene3d` at constant elevation, with one scale and size for every frame
+  and the DesignOptPy frame schedule (no repeated end frame; frame count rounded half to even). `camera_position`
+  together with `initial_azimuth` or `elevation` is an input error, because the angles would have no effect.
+  `scene3d_svg` is unchanged.
+- `diagnostic_svg` honors `PlotOptions::equal_aspect`: `Some(true)` draws one screen scale on both axes. `None`,
+  the default, keeps independent scales, so no current figure changes. Before, the option had no effect on
+  `diagnostic_svg`.
+- Add `AxisScale` (`Linear`, `Log`, `SymmetricLog { linear_threshold }`) and the `PlotOptions` fields `x_scale` and
+  `y_scale` (default `Linear`: no visible change). `history_svg`, `history_xy_svg`, and `diagnostic_svg` draw base-10
+  logarithmic and symmetric logarithmic axes (the Matplotlib `log` and `symlog` scales with the DesignOptPy
+  `linscale` 0.6); the other plot functions reject them. Every finite value has a finite position on a symmetric
+  logarithmic axis, also when `|v| / t` exceeds the `f64` range. A value that a logarithmic axis cannot show is omitted,
+  counted in `skipped`, and named in the count note. `PlotOptions::validate` rejects a symmetric logarithmic
+  threshold that is not finite and positive, logarithmic limits at or below zero, and `equal_aspect: Some(true)`
+  with a scale that is not linear. Result signal: `skipped` and the count note also count values that a
+  logarithmic axis cannot show; with the default linear axes, no count changes.
+- Add `HistoryLine::Stem` and `HistoryLine::as_str` and `from_name` (`line`, `stairs`, `stem`). A stem history
+  draws one stem from zero per record over a baseline at zero; a logarithmic vertical axis is an input error.
+- Add `HistoryRenderer`, the six DesignOptPy history renderers, and `AxisScale::log_if_wide`, the DesignOptPy
+  rule for wide positive values.
+- Add `serde_json` (with `float_roundtrip`) as a dev-dependency, so the tests read the DesignOptPy reference
+  vectors in `tests/data/reference-vectors` bit for bit. `tests/data/SOURCE-LICENSE.txt` lists their sources.
+
 ### Convex hull figures
 
 - Add `convex_hull_svg(points, facet_indices, options)`, which draws supplied hull facets in one or two

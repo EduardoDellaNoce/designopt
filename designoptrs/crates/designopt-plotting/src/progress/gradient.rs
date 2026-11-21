@@ -1116,6 +1116,7 @@ fn render(
         None,
         note,
         Some(count_note("records", plotted, skipped)),
+        false,
     )?;
     svg.plotted = plotted;
     svg.skipped = skipped;

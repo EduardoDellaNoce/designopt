@@ -6,7 +6,8 @@
 use crate::frame::{Handle, LegendEntry, Shape, marker_svg, scatter_marker};
 use crate::style::{NEUTRAL_COLOR, is_light_color};
 use crate::{
-    Axis, Canvas, Decor, PlotOptions, Result, SvgPlot, escape, invalid, invalid_xml_character,
+    Axis, AxisScale, Canvas, Decor, PlotOptions, Result, SvgPlot, escape, invalid,
+    invalid_xml_character,
 };
 use std::fmt::Write;
 
@@ -79,7 +80,8 @@ pub enum ReferenceLine {
     },
 }
 
-/// Draw labeled curves, scatter samples, envelopes, and reference lines on shared linear axes.
+/// Draw labeled curves, scatter samples, envelopes, and reference lines on shared linear,
+/// logarithmic, or symmetric logarithmic axes.
 /// The legend sits above the axes and wraps into rows. Series `i` uses marker shape `i mod 4`
 /// (circle, square, diamond, triangle), all of equal area, so series also differ without color.
 /// Series with more than 40 records drop their markers and use thinner lines.
@@ -96,18 +98,42 @@ pub enum ReferenceLine {
 /// types; [`crate::surrogate_sections_svg`] builds the sections of a model.
 /// Legend labels longer than 60 characters are abbreviated, with their complete text in SVG titles.
 /// A legend that leaves no room for the data returns an error: increase the figure height or use a grid.
+/// `options.equal_aspect == Some(true)` draws one screen scale on both axes, for geometry in one
+/// physical unit such as ellipses or boundaries; `None` and `Some(false)` keep independent scales.
+///
+/// Axis scales: `options.x_scale` and `options.y_scale` select linear, logarithmic, or symmetric
+/// logarithmic axes. On a logarithmic axis, a series record or a band row whose value on that axis
+/// is zero or negative (for a band: its x, or one of its bounds) has no position: it breaks the
+/// curve or splits the envelope, gets no marker or gap mark, takes no part in the automatic
+/// range, counts in `skipped`, and is named in the count note ("omitted as nonpositive on a log
+/// axis"). A record counts once: as nonfinite when a value is not finite, else as nonpositive.
+/// A reference line at zero or below on a logarithmic axis is an input error. Each symmetric
+/// logarithmic axis gets the note "horizontal scale: linear up to t, logarithmic above" or the
+/// same for the vertical axis.
+///
+/// Errors (`InvalidInput`): the errors of [`PlotOptions::validate`]; more than 64 layers or more
+/// records than `max_points`; invalid labels; coordinates that violate an ordering rule; band
+/// lower values above upper values; nonfinite reference coordinates; reference lines at zero or
+/// below on a logarithmic axis; and a legend that leaves no room for the data.
 pub fn diagnostic_svg(
     series: &[Series2d],
     bands: &[Band2d],
     references: &[ReferenceLine],
     options: &PlotOptions,
 ) -> Result<SvgPlot> {
+    // `None` keeps independent scales, so no current figure changes. The shared-unit rule of the
+    // spatial views would switch on one scale for figures whose axis labels share a unit.
     diagnostic_layout(
         series,
         bands,
         references,
         options,
-        &DiagnosticExtras::default(),
+        &DiagnosticExtras {
+            equal_aspect: options.equal_aspect.unwrap_or(false),
+            axis_scales: true,
+            note: options.scale_notes().join("; "),
+            ..DiagnosticExtras::default()
+        },
     )
 }
 
@@ -138,6 +164,9 @@ pub(crate) struct DiagnosticExtras {
     pub(crate) x_tick_labels: bool,
     /// Escaped method note below the title.
     pub(crate) note: String,
+    /// Draw the axis scales of `PlotOptions::x_scale` and `y_scale` (true only for
+    /// [`diagnostic_svg`]). False rejects a scale that is not linear (see `Decor::axis_scales`).
+    pub(crate) axis_scales: bool,
 }
 
 impl Default for DiagnosticExtras {
@@ -155,6 +184,7 @@ impl Default for DiagnosticExtras {
             integer_x: false,
             x_tick_labels: true,
             note: String::new(),
+            axis_scales: false,
         }
     }
 }
@@ -212,7 +242,33 @@ pub(crate) fn diagnostic_layout(
             return Err(invalid("reference coordinates must be finite"));
         }
     }
-    let x = Axis::from_values(
+    // Only `diagnostic_svg` draws axis scales; for the other users of this layout, `Canvas::new`
+    // rejects a scale that is not linear.
+    let (x_scale, y_scale) = if extras.axis_scales {
+        (options.x_scale, options.y_scale)
+    } else {
+        (AxisScale::Linear, AxisScale::Linear)
+    };
+    for r in references {
+        let (value, scale) = match r {
+            ReferenceLine::Vertical { value, .. } => (*value, x_scale),
+            ReferenceLine::Horizontal { value, .. } => (*value, y_scale),
+        };
+        if scale.scaled(value).is_none() {
+            return Err(invalid(
+                "reference lines on a logarithmic axis need positive values",
+            ));
+        }
+    }
+    // The scaled positions of the checked reference lines.
+    let at_x = |value: f64| x_scale.scaled(value).unwrap_or(value);
+    let at_y = |value: f64| y_scale.scaled(value).unwrap_or(value);
+    let shows_x = |value: f64| value.is_finite() && x_scale.scaled(value).is_some();
+    // A band row with a zero or negative bound on a logarithmic vertical axis is omitted.
+    let nonpositive_bound = |p: &[f64; 3]| {
+        y_scale == AxisScale::Log && p[1..].iter().any(|b| b.is_finite() && *b <= 0.0)
+    };
+    let x = Axis::from_scaled_values(
         series
             .iter()
             .flat_map(|s| s.points.iter().map(|p| p[0]))
@@ -231,15 +287,17 @@ pub(crate) fn diagnostic_layout(
                     .flat_map(|cell| [cell[0][0], cell[1][0]]),
             ),
         options.x_limits,
+        x_scale,
     );
-    let y = Axis::from_values(
+    // Vertical bounds use the records whose x the horizontal axis can show.
+    let y = Axis::from_scaled_values(
         series
             .iter()
-            .flat_map(|s| s.points.iter().filter(|p| p[0].is_finite()).map(|p| p[1]))
+            .flat_map(|s| s.points.iter().filter(|p| shows_x(p[0])).map(|p| p[1]))
             .chain(bands.iter().flat_map(|b| {
                 b.values
                     .iter()
-                    .filter(|p| p[0].is_finite())
+                    .filter(|p| shows_x(p[0]) && !nonpositive_bound(p))
                     .flat_map(|p| [p[1], p[2]])
             }))
             .chain(references.iter().filter_map(|r| {
@@ -256,6 +314,7 @@ pub(crate) fn diagnostic_layout(
                     .flat_map(|cell| [cell[0][1], cell[1][1]]),
             ),
         options.y_limits,
+        y_scale,
     );
     // Dense series drop their per-record markers and use thinner lines.
     let dense = |s: &Series2d| s.points.len() > 40;
@@ -337,10 +396,11 @@ pub(crate) fn diagnostic_layout(
             if !ordered {
                 continue;
             }
+            // A value is unavailable at an x that the horizontal axis can show.
             let missing: Vec<f64> = s
                 .points
                 .iter()
-                .filter(|p| p[0].is_finite() && !p[1].is_finite())
+                .filter(|p| shows_x(p[0]) && !p[1].is_finite())
                 .map(|p| p[0])
                 .collect();
             if missing.is_empty() {
@@ -396,6 +456,7 @@ pub(crate) fn diagnostic_layout(
         integer_x: extras.integer_x,
         x_tick_labels: extras.x_tick_labels,
         note: extras.note.clone(),
+        axis_scales: extras.axis_scales,
         ..Decor::default()
     };
     let mut canvas = Canvas::new(options, x, y, &decor)?;
@@ -427,8 +488,8 @@ pub(crate) fn diagnostic_layout(
                 label,
                 color,
             } => (
-                canvas.point(*value, y.low),
-                canvas.point(*value, y.high),
+                canvas.screen(at_x(*value), y.low),
+                canvas.screen(at_x(*value), y.high),
                 *color,
                 label,
             ),
@@ -437,8 +498,8 @@ pub(crate) fn diagnostic_layout(
                 label,
                 color,
             } => (
-                canvas.point(x.low, *value),
-                canvas.point(x.high, *value),
+                canvas.screen(x.low, at_y(*value)),
+                canvas.screen(x.high, at_y(*value)),
                 *color,
                 label,
             ),
@@ -456,13 +517,22 @@ pub(crate) fn diagnostic_layout(
         .unwrap();
     }
     let mut plotted = 0;
+    // Finite records that a logarithmic axis cannot show.
+    let mut nonpositive = 0;
     // Screen positions of all drawn records, so that labels can avoid them.
     let mut occupied: Vec<(f64, f64)> = Vec::new();
     for b in bands {
         let fill = rgb(b.color);
         let mut run = Vec::new();
         for p in &b.values {
-            if p.iter().all(|v| v.is_finite()) {
+            let finite = p.iter().all(|v| v.is_finite());
+            let shown = finite
+                && canvas.try_point(p[0], p[1]).is_some()
+                && canvas.try_point(p[0], p[2]).is_some();
+            if finite && !shown {
+                nonpositive += 1;
+            }
+            if shown {
                 run.push(*p);
                 plotted += 1;
                 // The band area counts as occupied, so reference labels avoid it.
@@ -493,16 +563,24 @@ pub(crate) fn diagnostic_layout(
         let mut run: Vec<(f64, f64)> = Vec::new();
         let mut isolated = Vec::new();
         for p in &s.points {
-            if p.iter().any(|v| !v.is_finite()) {
+            let finite = p.iter().all(|v| v.is_finite());
+            let position = if finite {
+                canvas.try_point(p[0], p[1])
+            } else {
+                None
+            };
+            let Some((px, py)) = position else {
+                if finite {
+                    nonpositive += 1;
+                }
                 if run.len() == 1 {
                     isolated.push(run[0]);
                 }
                 run.clear();
                 connected = false;
                 continue;
-            }
+            };
             plotted += 1;
-            let (px, py) = canvas.point(p[0], p[1]);
             occupied.push((px, py));
             if !matches!(s.style, SeriesStyle::Scatter) {
                 write!(path, "{}{px:.3},{py:.3}", if connected { 'L' } else { 'M' }).unwrap();
@@ -585,7 +663,7 @@ pub(crate) fn diagnostic_layout(
                 label,
                 color,
             } => {
-                let (px, _) = canvas.point(*value, y.high);
+                let (px, _) = canvas.screen(at_x(*value), y.high);
                 (
                     vec![
                         (px + 5.0, top_edge + 15.0, "start"),
@@ -602,7 +680,7 @@ pub(crate) fn diagnostic_layout(
                 label,
                 color,
             } => {
-                let (_, py) = canvas.point(x.high, *value);
+                let (_, py) = canvas.screen(x.high, at_y(*value));
                 (
                     vec![
                         (right_edge - 6.0, py - 6.0, "end"),
@@ -637,14 +715,14 @@ pub(crate) fn diagnostic_layout(
         canvas.svg.push_str("</g>");
         let axis_y = canvas.top + canvas.height + 5.0;
         for (gap, color) in gaps {
-            let (px, _) = canvas.point(gap, y.low);
+            let (px, _) = canvas.screen(at_x(gap), y.low);
             if px >= canvas.left - 0.5 && px <= canvas.left + canvas.width + 0.5 {
                 marker_svg(&mut canvas.svg, Shape::Gap, px, axis_y, 4.5, color, 1.0);
             }
         }
         canvas.svg.push_str("<g>");
     }
-    Ok(canvas.finish(plotted, count - plotted))
+    Ok(canvas.finish_scaled(plotted, count - plotted - nonpositive, nonpositive))
 }
 
 /// Draw text with a white halo at screen coordinates, in a darker shade of `color`.

@@ -112,6 +112,30 @@ Surrogate model sections (package designoptpy-surrogate):
   section_queries_match_the_reference_vector in tests/surrogate_views.rs reads
   it (absolute 1e-12, call counts exact).
 
+Color palettes, azimuth rotation, and axis scales (packages designoptpy-core
+and designoptpy-point, and the Matplotlib 3.11.1 scales that DesignOptPy uses):
+
+- G190-palette-tables.json: color_palette_ibm, color_palette_okabe_ito, and
+  color_palette_tol of designoptpy.core.plotting.colors, with the color names of
+  their tables. The test palette_tables_match_the_reference_vector in
+  tests/palettes.rs reads it (exact).
+- G190-palette-selection.json: color_palette_ibm, color_palette_okabe_ito, and
+  color_palette_tol of designoptpy.core.plotting.colors with index and name
+  requests. The test palette_selection_matches_the_reference_vector in
+  tests/palettes.rs reads it (exact).
+- G198-azimuth-rotation-schedule.json: save_gif_video_3d_azimuth_rotation of
+  designoptpy.core.plotting.figures (Matplotlib 3.11.1), recorded at the
+  view_init calls of the axes. The test
+  rotation_views_match_the_reference_schedule in tests/azimuth_rotation.rs
+  reads it; the tolerance is stated in the description field and in that test.
+- G347-axis-scales.json: the Matplotlib 3.11.1 "log" and "symlog" (linscale
+  0.6) axis transforms that designoptpy.point.plotting sets, and _log_if_wide of
+  designoptpy.point.plotting.base, checked against _is_wide of
+  designoptpy.sso.batch_plotting. The tests
+  axis_positions_match_the_reference_vector and
+  wide_value_rule_matches_the_reference_vector in tests/axis_scales.rs read it;
+  the tolerance is stated in the description field and in those tests.
+
 The tests of this crate compare the native results with these values within the
 tolerance that each test states, so DesignOptRs keeps the DesignOptPy behavior
 without a Python runtime or the Python source tree.

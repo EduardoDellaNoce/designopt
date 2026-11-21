@@ -2,7 +2,7 @@
 
 use crate::frame::{ColorMap, Colorbar, Handle, LegendEntry, Shape, marker_svg, scatter_marker};
 use crate::style::{BAD_COLOR, BLUE, GOOD_COLOR, MUTED_TEXT, NEUTRAL_COLOR, PHASE_COLOR, hex};
-use crate::{Axis, Canvas, Decor, PlotOptions, Result, SvgPlot, escape, invalid};
+use crate::{Axis, AxisScale, Canvas, Decor, PlotOptions, Result, SvgPlot, escape, invalid};
 use ndarray::ArrayView2;
 use std::fmt::Write;
 
@@ -399,18 +399,149 @@ pub enum HistoryLine {
     /// for values that hold until the next record changes them, such as the best value so far: a
     /// straight segment would show values that the history never had.
     Step,
+    /// A vertical line (a stem) from zero to each finite value, with a marker at the value, and a
+    /// horizontal baseline at zero from the first to the last drawn coordinate. No line joins two
+    /// records, so the figure shows no value between records. The automatic vertical range
+    /// includes zero, so a stem needs a vertical axis that contains zero: a logarithmic vertical
+    /// axis is an input error.
+    Stem,
+}
+
+impl HistoryLine {
+    /// Return the shared name: `"line"` (`Straight`), `"stairs"` (`Step`), or `"stem"` (`Stem`),
+    /// the DesignOptPy `line_type` spellings.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Straight => "line",
+            Self::Step => "stairs",
+            Self::Stem => "stem",
+        }
+    }
+
+    /// Return the variant with this exact shared name, or `None`; no case folding, no aliases.
+    pub fn from_name(name: &str) -> Option<Self> {
+        [Self::Straight, Self::Step, Self::Stem]
+            .into_iter()
+            .find(|line| line.as_str() == name)
+    }
+}
+
+/// A DesignOptPy history renderer: how a history joins its records, and which axes are
+/// logarithmic.
+///
+/// Behavior: `Line`, `Stairs`, and `Stem` join records with [`HistoryLine::Straight`],
+/// [`HistoryLine::Step`], and [`HistoryLine::Stem`] on linear axes. `SemilogX`, `SemilogY`, and
+/// `LogLog` are straight lines on base-10 logarithmic axes: the horizontal axis, the vertical
+/// axis, or both. A caller with a renderer passes `renderer.line()` to [`history_xy_svg`] and
+/// sets `PlotOptions::x_scale` and `y_scale` from `x_scale()` and `y_scale()`. A view that applies
+/// the DesignOptPy wide-range rule to `Line` and `Stairs` calls [`AxisScale::log_if_wide`] itself.
+/// The names are the DesignOptPy `line_type` values; DesignOptPy also folds their letter case.
+///
+/// Theory: `semilogx`, `semilogy`, and `loglog` are plotting functions of Matplotlib that combine
+/// a straight line with logarithmic axes. Here the line shape and the axis scales are separate
+/// choices, so each renderer is a pair of them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HistoryRenderer {
+    /// Straight segments on linear axes. This is the default.
+    #[default]
+    Line,
+    /// Steps on linear axes.
+    Stairs,
+    /// Stems from zero on linear axes.
+    Stem,
+    /// Straight segments with a logarithmic horizontal axis.
+    SemilogX,
+    /// Straight segments with a logarithmic vertical axis.
+    SemilogY,
+    /// Straight segments with logarithmic horizontal and vertical axes.
+    LogLog,
+}
+
+impl HistoryRenderer {
+    /// Every renderer in the DesignOptPy order.
+    pub const ALL: [HistoryRenderer; 6] = [
+        Self::Line,
+        Self::Stairs,
+        Self::Stem,
+        Self::SemilogX,
+        Self::SemilogY,
+        Self::LogLog,
+    ];
+
+    /// Return the shared name: `"line"`, `"stairs"`, `"stem"`, `"semilogx"`, `"semilogy"`, or
+    /// `"loglog"`.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Line => "line",
+            Self::Stairs => "stairs",
+            Self::Stem => "stem",
+            Self::SemilogX => "semilogx",
+            Self::SemilogY => "semilogy",
+            Self::LogLog => "loglog",
+        }
+    }
+
+    /// Return the renderer with this exact shared name, or `None`; no case folding, no aliases.
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|renderer| renderer.as_str() == name)
+    }
+
+    /// Return the joining rule: `Stairs` gives `Step`, `Stem` gives `Stem`, and every other
+    /// renderer gives `Straight`.
+    pub const fn line(self) -> HistoryLine {
+        match self {
+            Self::Stairs => HistoryLine::Step,
+            Self::Stem => HistoryLine::Stem,
+            Self::Line | Self::SemilogX | Self::SemilogY | Self::LogLog => HistoryLine::Straight,
+        }
+    }
+
+    /// Return the horizontal scale: `Log` for `SemilogX` and `LogLog`, else `Linear`.
+    pub const fn x_scale(self) -> AxisScale {
+        match self {
+            Self::SemilogX | Self::LogLog => AxisScale::Log,
+            _ => AxisScale::Linear,
+        }
+    }
+
+    /// Return the vertical scale: `Log` for `SemilogY` and `LogLog`, else `Linear`.
+    pub const fn y_scale(self) -> AxisScale {
+        match self {
+            Self::SemilogY | Self::LogLog => AxisScale::Log,
+            _ => AxisScale::Linear,
+        }
+    }
 }
 
 /// Draw history values against supplied iteration, evaluation-count, time, or other numerical coordinates.
 /// `coordinates` and `values` must have matching lengths within `options.max_points`.
 /// `order` checks the complete finite coordinate subsequence, including records with nonfinite values.
-/// `line` joins consecutive finite records with straight segments or with steps; a step history
-/// names its rule in a note below the title.
+/// `line` joins consecutive finite records with straight segments or with steps, or draws one stem
+/// from zero per record; a step history names its rule in a note below the title.
 /// Nonfinite coordinates or values omit and count their record, and break the connecting line.
 /// Automatic horizontal bounds retain all finite coordinates, including records with missing values.
 /// Coordinates remain in their supplied units and spacing. No sorting, renumbering, or filling occurs.
 /// Up to 40 finite records get a marker each; denser histories show a thinner line only.
 /// Set `options.x_label` to identify the chosen coordinate. The plot does not certify solver convergence.
+///
+/// Axis scales: `options.x_scale` and `options.y_scale` select linear, logarithmic, or symmetric
+/// logarithmic axes. On a logarithmic axis, a record whose coordinate or value is zero or negative
+/// has no position: it is omitted as a nonfinite record is (it breaks the line and gets no marker,
+/// stem, or gap mark), counted in `skipped`, and named in the count note ("omitted as nonpositive
+/// on a log axis"). A record counts once: as nonfinite when a value is not finite, else as
+/// nonpositive. Automatic vertical bounds use only records whose coordinate the horizontal axis
+/// can show. Each symmetric logarithmic axis gets the note "horizontal scale: linear up to t,
+/// logarithmic above" or the same for the vertical axis.
+///
+/// Stems (`HistoryLine::Stem`): one vertical segment from zero to each drawn value, in the history
+/// color and line width, a marker at each value up to 40 drawn records, and a grey baseline at zero
+/// from the smallest to the largest drawn coordinate. The automatic vertical range includes zero;
+/// explicit `y_limits` stay as given and clip the stems.
+///
+/// Errors (`InvalidInput`): the errors of [`PlotOptions::validate`]; unmatched or too long slices;
+/// coordinates that violate `order`; and `HistoryLine::Stem` with a logarithmic vertical axis.
 pub fn history_xy_svg(
     coordinates: &[f64],
     values: &[f64],
@@ -442,26 +573,38 @@ pub fn history_xy_svg(
         }
         previous = Some(coordinate);
     }
-    let x = Axis::from_values(coordinates.iter().copied(), options.x_limits);
-    let y = Axis::from_values(
-        coordinates
-            .iter()
-            .zip(values)
-            .filter(|(coordinate, _)| coordinate.is_finite())
-            .map(|(_, &value)| value),
-        options.y_limits,
-    );
-    let mut decor = history_decor(coordinates.iter().copied(), values);
-    let step = line == HistoryLine::Step;
-    if step {
-        decor.note = "step line: each value holds until the next record".into();
+    if line == HistoryLine::Stem && options.y_scale == AxisScale::Log {
+        return Err(invalid(
+            "stem lines need a vertical axis that contains zero: use a linear or symmetric logarithmic vertical axis",
+        ));
     }
+    let x = Axis::from_scaled_values(
+        coordinates.iter().copied(),
+        options.x_limits,
+        options.x_scale,
+    );
+    // Vertical bounds use the records whose coordinate the horizontal axis can show. A stem
+    // starts at zero, so its automatic range includes zero, as the baseline does in Matplotlib.
+    let shown = coordinates
+        .iter()
+        .zip(values)
+        .filter(|(coordinate, _)| has_position(options.x_scale, **coordinate))
+        .map(|(_, &value)| value);
+    let zero = (line == HistoryLine::Stem).then_some(0.0);
+    let y = Axis::from_scaled_values(shown.chain(zero), options.y_limits, options.y_scale);
+    let mut decor = history_decor(coordinates.iter().copied(), values, options.x_scale);
+    let mut notes = Vec::new();
+    if line == HistoryLine::Step {
+        notes.push("step line: each value holds until the next record".to_string());
+    }
+    notes.extend(options.scale_notes());
+    decor.note = notes.join("; ");
     let canvas = Canvas::new(options, x, y, &decor)?;
     Ok(draw_history(
         canvas,
         coordinates.iter().copied(),
         values,
-        step,
+        line,
     ))
 }
 
@@ -469,21 +612,49 @@ pub fn history_xy_svg(
 /// Nonfinite values are omitted and break the connecting line. No gap is bridged.
 /// Up to 40 finite records get a marker each; denser histories show a thinner line only.
 /// This graph displays supplied history; it does not certify convergence or best-so-far monotonicity.
+///
+/// Axis scales: `options.x_scale` and `options.y_scale` select linear, logarithmic, or symmetric
+/// logarithmic axes, with the omission, count, and note rules of [`history_xy_svg`]. On a
+/// logarithmic horizontal axis, record 0 has no position and is omitted and counted, and the
+/// integer ticks keep only values of at least 1.
+///
+/// Errors (`InvalidInput`): the errors of [`PlotOptions::validate`] and a history longer than
+/// `options.max_points`.
 pub fn history_svg(values: &[f64], options: &PlotOptions) -> Result<SvgPlot> {
     options.validate()?;
     if values.len() > options.max_points {
         return Err(invalid("history exceeds its item limit"));
     }
-    let x = Axis::from_values((0..values.len()).map(|i| i as f64), options.x_limits);
-    let y = Axis::from_values(values.iter().copied(), options.y_limits);
+    let x = Axis::from_scaled_values(
+        (0..values.len()).map(|i| i as f64),
+        options.x_limits,
+        options.x_scale,
+    );
     let indices = || (0..values.len()).map(|index| index as f64);
+    let shown = indices()
+        .zip(values)
+        .filter(|(index, _)| has_position(options.x_scale, *index))
+        .map(|(_, &value)| value);
+    let y = Axis::from_scaled_values(shown, options.y_limits, options.y_scale);
     // Record numbers are integers.
     let decor = Decor {
         integer_x: true,
-        ..history_decor(indices(), values)
+        note: options.scale_notes().join("; "),
+        ..history_decor(indices(), values, options.x_scale)
     };
     let canvas = Canvas::new(options, x, y, &decor)?;
-    Ok(draw_history(canvas, indices(), values, false))
+    Ok(draw_history(
+        canvas,
+        indices(),
+        values,
+        HistoryLine::Straight,
+    ))
+}
+
+/// Return whether a finite value has a position on an axis of `scale`: every finite value on a
+/// linear or symmetric logarithmic axis, and a positive one on a logarithmic axis.
+fn has_position(scale: AxisScale, value: f64) -> bool {
+    value.is_finite() && scale.scaled(value).is_some()
 }
 
 /// Draw finite closed intervals, one per input index, as horizontal lines with endpoint marks.
@@ -823,17 +994,24 @@ pub fn heatmap_svg(
     Ok(canvas.finish(finite, missing))
 }
 
-/// Return the frame decorations of a history: a legend entry for unavailable values, if any.
+/// Return the frame decorations of a history: a legend entry for unavailable values, if any, and
+/// the axis scales of the options.
 /// A record with a finite coordinate and a nonfinite value is unavailable; it is marked with a
 /// open grey triangle on the horizontal axis, outside the data area, so the reader sees where the
-/// line breaks and cannot read the marker as a value.
-fn history_decor(coordinates: impl Iterator<Item = f64>, values: &[f64]) -> Decor {
+/// line breaks and cannot read the marker as a value. A coordinate that the horizontal axis of
+/// `x_scale` cannot show gets no mark.
+fn history_decor(
+    coordinates: impl Iterator<Item = f64>,
+    values: &[f64],
+    x_scale: AxisScale,
+) -> Decor {
     let unavailable = coordinates
         .zip(values)
-        .filter(|(c, v)| c.is_finite() && !v.is_finite())
+        .filter(|(c, v)| has_position(x_scale, *c) && !v.is_finite())
         .count();
     let mut decor = Decor {
         items: "records",
+        axis_scales: true,
         ..Decor::default()
     };
     if unavailable > 0 {
@@ -861,20 +1039,30 @@ pub(crate) fn missing_pattern(svg: &mut String) {
 /// Draw one history line, with markers for sparse records, and close the canvas.
 /// Nonfinite coordinates or values omit their record and break the line. A record with a finite
 /// coordinate and a nonfinite value gets an open grey triangle on the horizontal axis.
-/// `step` joins two records by a horizontal segment and a vertical jump at the later coordinate.
+/// A record that a logarithmic axis cannot show (a zero or negative value there) is omitted in the
+/// same way, without a triangle, and counted separately.
+/// `line` joins two records by a straight segment, or by a horizontal segment and a vertical jump
+/// at the later coordinate, or draws each record as a stem from zero over a baseline at zero.
 fn draw_history(
     mut canvas: Canvas,
     coordinates: impl Iterator<Item = f64>,
     values: &[f64],
-    step: bool,
+    line: HistoryLine,
 ) -> SvgPlot {
     let records: Vec<_> = coordinates.zip(values.iter().copied()).collect();
-    let finite = records
+    // Screen position of each record that both axes can show.
+    let positions: Vec<Option<(f64, f64)>> = records
         .iter()
-        .filter(|(c, v)| c.is_finite() && v.is_finite())
+        .map(|&(c, v)| canvas.try_point(c, v))
+        .collect();
+    let nonfinite = records
+        .iter()
+        .filter(|(c, v)| !c.is_finite() || !v.is_finite())
         .count();
+    let shown = positions.iter().flatten().count();
+    let nonpositive = records.len() - nonfinite - shown;
     // Dense histories drop the per-record markers and use a thinner line.
-    let (line_width, markers) = if finite > 40 {
+    let (line_width, markers) = if shown > 40 {
         (1.3, false)
     } else {
         (1.8, true)
@@ -886,14 +1074,15 @@ fn draw_history(
     // A finite record between two breaks has no line segment; it always gets a marker.
     let mut run: Vec<(f64, f64)> = Vec::new();
     let mut isolated = Vec::new();
-    for (coordinate, value) in records {
-        if !coordinate.is_finite() || !value.is_finite() {
+    for (&(coordinate, value), position) in records.iter().zip(&positions) {
+        let Some((px, py)) = *position else {
             if run.len() == 1 {
                 isolated.push(run[0]);
             }
             run.clear();
-            let px = canvas.point(coordinate, canvas.y.low).0;
-            if coordinate.is_finite()
+            // A value is unavailable at a coordinate that the horizontal axis can show.
+            if !value.is_finite()
+                && let Some(px) = canvas.x_screen(coordinate)
                 && px >= canvas.left - 0.5
                 && px <= canvas.left + canvas.width + 0.5
             {
@@ -901,9 +1090,8 @@ fn draw_history(
             }
             active = false;
             continue;
-        }
-        let (px, py) = canvas.point(coordinate, value);
-        if active && step {
+        };
+        if active && line == HistoryLine::Step {
             write!(path, "H{px:.3}V{py:.3} ").unwrap();
         } else {
             write!(path, "{}{px:.3},{py:.3} ", if active { "L" } else { "M" }).unwrap();
@@ -915,12 +1103,18 @@ fn draw_history(
     if run.len() == 1 {
         isolated.push(run[0]);
     }
-    write!(
-        canvas.svg,
-        "<path d=\"{path}\" fill=\"none\" stroke=\"{}\" stroke-width=\"{line_width}\" stroke-linejoin=\"round\"/>",
-        hex(BLUE)
-    )
-    .unwrap();
+    if line == HistoryLine::Stem {
+        // Each stem stands alone, so no record is isolated.
+        isolated.clear();
+        draw_stems(&mut canvas, &points, line_width);
+    } else {
+        write!(
+            canvas.svg,
+            "<path d=\"{path}\" fill=\"none\" stroke=\"{}\" stroke-width=\"{line_width}\" stroke-linejoin=\"round\"/>",
+            hex(BLUE)
+        )
+        .unwrap();
+    }
     if markers {
         for (px, py) in points {
             marker_svg(&mut canvas.svg, Shape::Circle, px, py, 3.6, BLUE, 1.0);
@@ -947,5 +1141,35 @@ fn draw_history(
         }
         canvas.svg.push_str("<g>");
     }
-    canvas.finish(finite, values.len() - finite)
+    canvas.finish_scaled(shown, nonfinite, nonpositive)
+}
+
+/// Draw the stems of a history: a grey baseline at zero from the smallest to the largest drawn
+/// coordinate, then one vertical segment from zero to each drawn value, as one path in the
+/// history color. Nothing is drawn without a drawn record. The vertical axis contains zero, because
+/// stems reject a logarithmic vertical axis.
+fn draw_stems(canvas: &mut Canvas, points: &[(f64, f64)], line_width: f64) {
+    let Some(zero) = canvas.y_screen(0.0).filter(|_| !points.is_empty()) else {
+        return;
+    };
+    let (first, last) = points.iter().fold(
+        (f64::INFINITY, f64::NEG_INFINITY),
+        |(low, high), &(px, _)| (low.min(px), high.max(px)),
+    );
+    write!(
+        canvas.svg,
+        "<path d=\"M{first:.3},{zero:.3}H{last:.3}\" fill=\"none\" stroke=\"{}\" stroke-width=\"1\"/>",
+        hex(NEUTRAL_COLOR)
+    )
+    .unwrap();
+    let mut stems = String::new();
+    for &(px, py) in points {
+        write!(stems, "M{px:.3},{zero:.3}V{py:.3}").unwrap();
+    }
+    write!(
+        canvas.svg,
+        "<path d=\"{stems}\" fill=\"none\" stroke=\"{}\" stroke-width=\"{line_width}\"/>",
+        hex(BLUE)
+    )
+    .unwrap();
 }

@@ -667,6 +667,9 @@ fn draw_panel(
         max_points: plot.max_points,
         color_label: String::new(),
         equal_aspect: Some(panel.equal_aspect),
+        // The panels draw linear axes; the canvas rejects another scale of `plot`.
+        x_scale: plot.x_scale,
+        y_scale: plot.y_scale,
     };
     let decor = Decor {
         equal_aspect: panel.equal_aspect,

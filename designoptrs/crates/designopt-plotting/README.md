@@ -21,6 +21,8 @@ Explicit axes clip the data group. They do not change the input data.
 `skipped` counts omitted nonfinite items. Invalid dimensions and limits return errors.
 Every figure ends with a grey count note that names its items, for example
 `samples shown: 2000; omitted as nonfinite: 0`.
+On a logarithmic axis (see "Axis scales"), `skipped` also counts the items whose zero or negative value
+the axis cannot show, and the count note then names them: `...; omitted as nonpositive on a log axis: 1`.
 
 ## Figure style
 
@@ -50,7 +52,8 @@ Layout rules:
   in a legend label starts a new line of that entry; its row grows by one legend row per line, and
   the key sits at the middle of the lines. An abbreviated label stays on one line.
 - Ticks are 1, 2, or 5 times a power of ten. Values from 10^-3 to below 10^5 are written plainly;
-  others share one ×10^k factor at the axis end. Minus signs are typographic.
+  others share one ×10^k factor at the axis end. Minus signs are typographic. Logarithmic axes label
+  their decades `10^k` instead (see "Axis scales").
 - Automatic axes add 4 % on each side, so markers at the extremes stay whole. Heatmaps and interval
   rows keep their exact extent.
 - Equal-area markers (circle, square, diamond, triangle) tell series apart without color. Dense
@@ -65,10 +68,65 @@ Layout rules:
   breaks their lines and counts in `skipped`.
 - Figures with one screen scale on both axes (`truss_svg`, `ellipse_svg`, `convex_hull_svg` with two
   coordinates, `surrogate_svg`, 3D scenes, and spatial views whose two axis labels end with the same unit in parentheses, such as
-  "(mm)", or set by `PlotOptions::equal_aspect`) share one tick step. Wide content makes such a figure shorter than `height`; tall content
+  "(mm)", or set by `PlotOptions::equal_aspect`, and `diagnostic_svg` with `equal_aspect: Some(true)`) share one tick step. Wide content makes such a figure shorter than `height`; tall content
   is centered at the full `width`. Thus `height` is an upper bound for these figures.
   The contour panel of `point_optimization_results_svg` uses one scale when its two design spans differ by at most a factor of four,
   and the two-variable design panel of `pareto_archive_svg` keeps independent scales; `equal_aspect` set to `Some` overrides both rules.
+
+## Color palettes
+
+The public `palettes` module holds colorblind-safe categorical palettes for figures that need
+more colors than the color roles above. The palettes carry no good or bad meaning: use
+`GOOD_COLOR` and `BAD_COLOR` for good and bad designs, and `item_color` for plain series.
+Three functions return `[red, green, blue]` byte rows, the DesignOptPy values times 255:
+
+- `color_palette_ibm(selection)`: the five IBM colors.
+- `color_palette_okabe_ito(selection)`: the eight Okabe-Ito colors.
+- `color_palette_tol(selection, palette)`: one of the 18 Paul Tol palettes of `TolPalette`.
+
+| Palette | Colors | Named colors |
+| --- | --- | --- |
+| IBM (`IBM`) | 5 | yes: blue, purple, pink, orange, yellow |
+| Okabe-Ito (`OKABE_ITO`) | 8 | yes: black, orange, sky-blue, bluish-green, yellow, blue, vermilion, reddish-purple |
+| Tol `bright` (the default `TolPalette`) | 7 | yes: the color roles of `style` |
+| Tol `high-contrast` | 5 | yes |
+| Tol `vibrant` | 7 | yes |
+| Tol `muted` | 10 | yes |
+| Tol `medium-contrast` | 8 | yes |
+| Tol `pale` | 6 | yes |
+| Tol `dark` | 6 | yes |
+| Tol `light` | 9 | yes |
+| Tol `sunset` | 12 | no |
+| Tol `nightfall` | 18 | no |
+| Tol `burd` | 10 | no |
+| Tol `prgn` | 10 | no |
+| Tol `ylorbr` | 10 | no |
+| Tol `iridescent` | 24 | no |
+| Tol `incandescent` | 12 | no |
+| Tol `discrete-rainbow` | 15 | no |
+| Tol `discrete-rainbow-23` | 24 | no |
+| Tol `smooth-rainbow` | 35 | no |
+
+Selection rules, as in DesignOptPy:
+
+- `None` selects every color in palette order. A slice of `ColorChoice` requests keeps their order
+  and repetitions; an empty slice selects no color.
+- `ColorChoice::Index(i)` is zero-based. IBM and Okabe-Ito need `0 <= i < n`. Tol indices are cyclic:
+  `i` selects row `i mod n` with a nonnegative remainder, so `n` selects the first color and `-1` the last.
+- `ColorChoice::Name(name)` matches a stored name such as `sky-blue` in any ASCII letter case. The ten
+  unnamed Tol palettes reject every name request.
+- An unknown name or an index outside the palette is an input error before any output.
+- The last row of `muted`, of every unnamed Tol palette, is the author's color for missing data. The
+  functions return it as an ordinary row and never resample a palette.
+- `TolPalette::from_name` takes the exact lowercase names of the table; DesignOptPy also folds letter case.
+
+```rust
+use designopt_plotting::palettes::{ColorChoice, TolPalette, color_palette_tol};
+
+let grey = color_palette_tol(Some(&[ColorChoice::Index(-1)]), TolPalette::Bright)?;
+assert_eq!(grey, vec![[0xBB, 0xBB, 0xBB]]);
+# Ok::<(), designopt_core::DesignOptError>(())
+```
 
 ## Run folders, figure index, and default viewer
 
@@ -135,8 +193,8 @@ below the current folder, write `index.html`, and open it. `--output DIRECTORY` 
 | `scatter_svg` | Two-column sample rows and optional Boolean labels. True is good: green circles. False is bad: red crosses. The legend reads "good design (n)" and "bad design (m)". |
 | `scatter_svg_colored` | Two-column samples with one RGB color per row. Optional `ColorCategory` names give a legend with counts and one marker shape per category. |
 | `scatter_svg_colored_with_boxes` | Colored samples with finite `BoxOverlay` rectangles using the same axes. A labeled rectangle gets a legend entry. Counts describe samples only. |
-| `history_svg` | Values at equally spaced record indices `0,1,2,...`. Nonfinite values break the connecting line. |
-| `history_xy_svg` | Values at supplied iteration, evaluation-count, time, or other coordinates, with an explicit ordering rule and straight or step lines (`HistoryLine`). |
+| `history_svg` | Values at equally spaced record indices `0,1,2,...`, on linear, logarithmic, or symmetric logarithmic axes. Nonfinite values break the connecting line. |
+| `history_xy_svg` | Values at supplied iteration, evaluation-count, time, or other coordinates, with an explicit ordering rule and straight, step, or stem lines (`HistoryLine`), on linear, logarithmic, or symmetric logarithmic axes. |
 | `intervals_svg` | Matching lower and upper slices. Interval `i` occupies the one-based row `i + 1` (variable number) on the vertical axis. |
 | `boxes_svg` | Matching two-column lower and upper matrices, with one projected box per row. More than four boxes form a sequence: outlines colored by one-based row number, the last box filled. |
 | `box_history_svg` | The same lower and upper matrices with any number of columns (at most 24): one stacked panel per variable shows its bounds against the iteration or another coordinate. |
@@ -147,9 +205,10 @@ below the current folder, write `index.html`, and open it. `--output DIRECTORY` 
 | `surrogate_calibration_svg` | Observed coverage of Gaussian central intervals (mean ± z standard deviations) against the nominal coverage, with the identity line and the ±2 binomial standard-error band of a calibrated model. |
 | `surrogate_sections_svg` | Training designs and measures, a prediction closure, and `SectionPlotOptions`. One-variable sections through the training mean: one panel per selected measure and design variable with the predicted mean, the ±2 standard-deviation band, and the projected training data. One closure call per selected variable. |
 | `truss_svg` | Node rows, zero-based member endpoints, two projection axes, optional member scalars, and optional displacements. Signed scalars use a diverging key named by `PlotOptions::color_label` (default "member value"); the undeformed shape is dashed. |
-| `diagnostic_svg` | Labeled explicit-coordinate curves/scatter, shaded bounds, and horizontal/vertical reference lines. |
+| `diagnostic_svg` | Labeled explicit-coordinate curves/scatter, shaded bounds, and horizontal/vertical reference lines, on linear, logarithmic, or symmetric logarithmic axes. |
 | `contour_svg` | Extracted two-dimensional scalar-level segments with per-level legend labels and one inline label per connected curve. Signed levels use the diverging map; negative levels are dashed. |
 | `scene3d_svg` | Inspectable points, lines, triangles, and labels under an orthographic camera, with tick values on the edges of the data bounding box. |
+| `azimuth_rotation_frame` | Frame k of one full azimuth turn of a 3D scene; every frame has one scale and size. |
 | `truss_diagnostic_svg` | Undeformed/deformed overlays, area widths with smallest and largest area keys, member response colors, scalar key, and optional member numbers. A plane truss without a camera uses Cartesian axes like `truss_svg`; other trusses are 3D scenes. |
 | `scatter_matrix_svg` | Pairwise sample-column projections in a bounded panel grid; optional good/bad classes and a projected box in every pair panel; the full matrix shows a histogram of each variable on its diagonal. |
 | `svg_grid` | A grid of generated numerical SVG panels with independent clipping and summed counts. |
@@ -177,9 +236,12 @@ Overlays retain caller-defined geometric meaning. They do not classify samples.
 Automatic axes include these rectangles.
 
 `PlotOptions` exposes `title`, `x_label`, `y_label`, `width`, `height`, `x_limits`, `y_limits`, `max_points`,
-`color_label`, and `equal_aspect`. `color_label` names the color key of `heatmap_svg` and `truss_svg`.
+`color_label`, `equal_aspect`, `x_scale`, and `y_scale`. `color_label` names the color key of `heatmap_svg` and `truss_svg`.
+`x_scale` and `y_scale` (default `AxisScale::Linear`) select the axis scales of `history_svg`, `history_xy_svg`,
+and `diagnostic_svg`; every other plot function rejects a scale that is not linear (see "Axis scales").
 `equal_aspect` set to `Some(true)` or `Some(false)` overrides the shared-unit rule of the spatial views and
-the one-scale default of `surrogate_svg`; `None` keeps the rule of each function.
+the one-scale default of `surrogate_svg`, and sets the scales of `diagnostic_svg`; `None` keeps the rule of
+each function, which is independent scales for `diagnostic_svg`.
 Use `PlotOptions::default()` for a 640 by 480 pixel plot on white and 100000-item input limit.
 The default gives 14-pixel text on a 640-pixel width, the ratio of the Matplotlib defaults.
 For a figure scaled to one journal column, a smaller `width` and `height` give larger text.
@@ -220,6 +282,14 @@ horizontal segment to the next coordinate and then a vertical jump. Use it for a
 next record changes it, such as the best value so far: a straight segment would show values between records
 that the history never had. A step history names its rule in a note below the title.
 
+`HistoryLine::Stem` draws each record as a vertical line (a stem) from zero to its value, with a marker at the
+value up to 40 drawn records, and a grey baseline at zero from the smallest to the largest drawn coordinate.
+No line joins two records, so the figure shows no value between records. The automatic vertical range includes
+zero; explicit `y_limits` stay as given and clip the stems. A record with a finite coordinate and a missing
+value gets the triangle on the axis and no stem. A logarithmic vertical axis has no zero, so stems with
+`y_scale: AxisScale::Log` are an input error. `HistoryLine::as_str` and `from_name` use the DesignOptPy
+`line_type` names `line`, `stairs`, and `stem`.
+
 A nonfinite coordinate or value omits one record and increases `skipped` once.
 It also breaks the line. Missing records do not become zero, and no line crosses the missing record.
 Automatic horizontal bounds include every finite supplied coordinate, including records with missing values.
@@ -248,6 +318,74 @@ assert_eq!((plot.plotted, plot.skipped), (2, 1));
 The separate `history_svg(values, options)` function keeps equally spaced record-index behavior.
 Use it when record order itself is the intended horizontal coordinate.
 
+## Axis scales
+
+`PlotOptions::x_scale` and `y_scale` take an `AxisScale`. The position of a value between the axis limits is
+the linear map of its scaled value `s(v)`:
+
+- `AxisScale::Linear` (the default): `s(v) = v`. Equal value differences get equal lengths.
+- `AxisScale::Log`: `s(v) = log10(v)`. Equal value ratios get equal lengths, so every decade has one length.
+  Zero and negative values have no position.
+- `AxisScale::SymmetricLog { linear_threshold: t }`: `s(v) = c v / t` for `|v| <= t` and
+  `s(v) = sign(v) (c + log10(|v| / t))` beyond, with `c = 0.6 / (1 - 1/10) = 2/3`. The linear part `[0, t]`
+  takes 2/3 of one decade, as with the Matplotlib `symlog` scale and `linscale=0.6` that DesignOptPy uses.
+  Every finite value has a finite position, so zero, small values, and large values share one axis. When `|v| / t`
+  exceeds the `f64` range (for example `1e300 / 1e-300`), the logarithm is computed as `log10(|v|) - log10(t)`.
+
+`history_svg`, `history_xy_svg`, and `diagnostic_svg` honor the scales. Every other plot function returns the
+input error "this plot draws linear axes only: set x_scale and y_scale to linear", so no scale is silently ignored.
+On a logarithmic axis, a record whose value on that axis is zero or negative is omitted as a nonfinite record is:
+it breaks the line, gets no marker, stem, or gap mark, and takes no part in the automatic range. It counts in
+`skipped`, and the count note adds "omitted as nonpositive on a log axis: k". A record counts once: as nonfinite
+when a value is not finite, else as nonpositive. A band row of `diagnostic_svg` with such a value splits the
+envelope. A reference line at zero or below on a logarithmic axis is an input error, and so are explicit
+logarithmic limits with a lower limit at or below zero and a symmetric logarithmic threshold that is not finite
+and positive. One data unit has no fixed length on a logarithmic axis, so `equal_aspect: Some(true)` needs linear axes.
+
+Automatic ranges act on the scaled values: on a logarithmic axis, a constant value gets at least one decade on each
+side, an axis without a positive value spans `[1, 10]`, and the 4 % padding is 4 % of the decades.
+A logarithmic axis labels the decades `10^k` inside its range. When they exceed the tick count of the axis, only the
+exponents that are multiples of the smallest fitting stride stay; with stride one, unlabeled minor ticks mark
+`2, ..., 9 × 10^k`. With fewer than two decades, the ticks are `1, 2, 5 × 10^k`; with fewer than two of those, the
+linear rule applies. A symmetric logarithmic axis labels 0 and `±10^k` from the threshold outward, thinned with one
+stride on both signs, and the figure names its threshold in a note: "vertical scale: linear up to 1, logarithmic
+above" (or "horizontal scale: ..."). A logarithmic axis has no shared ×10^k factor.
+
+`AxisScale::log_if_wide(values)` is the DesignOptPy wide-range rule: `Log` when at least two finite values exist,
+all are positive, and the largest is more than 100 times the smallest; otherwise `Linear`. Nonfinite values are
+ignored. A view that applies the rule calls it and sets the scale.
+
+`HistoryRenderer` names the six DesignOptPy history renderers. Pass `renderer.line()` to `history_xy_svg` and set
+the scales from `renderer.x_scale()` and `renderer.y_scale()`. Names are exact; DesignOptPy also folds letter case.
+
+| `HistoryRenderer` | Name | `line()` | `x_scale()` | `y_scale()` |
+| --- | --- | --- | --- | --- |
+| `Line` (default) | `line` | `Straight` | `Linear` | `Linear` |
+| `Stairs` | `stairs` | `Step` | `Linear` | `Linear` |
+| `Stem` | `stem` | `Stem` | `Linear` | `Linear` |
+| `SemilogX` | `semilogx` | `Straight` | `Log` | `Linear` |
+| `SemilogY` | `semilogy` | `Straight` | `Linear` | `Log` |
+| `LogLog` | `loglog` | `Straight` | `Log` | `Log` |
+
+```rust
+use designopt_plotting::{AxisScale, HistoryLine, HistoryOrder, PlotOptions, history_xy_svg};
+
+let options = PlotOptions {
+    x_scale: AxisScale::Log,
+    y_scale: AxisScale::log_if_wide([1e4, 1e2, 1.0]),
+    ..Default::default()
+};
+let plot = history_xy_svg(
+    &[1.0, 10.0, 100.0],
+    &[1e4, 1e2, 1.0],
+    HistoryOrder::StrictlyIncreasing,
+    HistoryLine::Straight,
+    &options,
+)?;
+assert_eq!((plot.plotted, plot.skipped), (3, 0));
+# Ok::<(), designopt_core::DesignOptError>(())
+```
+
 ## Labeled diagnostics and scientific panels
 
 `diagnostic_svg(series, bands, references, options)` combines numerical evidence on shared axes.
@@ -268,6 +406,9 @@ A legend that leaves no room for the data returns an error. Increase figure heig
 `Series2d::dashed` draws a line dashed, for a "before" or alternative state; solid lines show the main state.
 Series `i` uses marker shape `i mod 4` (circle, square, diamond, triangle).
 Reference lines are dotted, behind the data, and labeled directly at the line instead of in the legend.
+`PlotOptions::equal_aspect` set to `Some(true)` draws one screen scale on both axes, so geometry in one
+physical unit, such as an ellipse or a boundary in millimeters, keeps its true shape. `None`, the default,
+and `Some(false)` keep independent scales, so each axis fills the data area.
 
 This route covers other histories, batch comparisons, caller-supplied sections, and uncertainty envelopes.
 Retained SSO metrics have their own view suites (see "SSO run histories").
@@ -441,6 +582,49 @@ zero (default 0), two triangles per face at that opacity; a fully transparent fa
 give zero-length edges and flat faces, which are kept. Bounds must be finite and ordered, `alpha` in `[0, 1]`, and
 `line_width` within `(0, 32]`. One and two coordinates already have their figures: `intervals_svg` draws boxes as
 interval rows, `boxes_svg` as rectangles, and `BoxOverlay` adds a box to a scatter.
+
+`azimuth_rotation_frame(scene, camera, rotation, options, k)` renders frame `k` of one full turn of the
+camera around the vertical z axis at a constant elevation, for an animation of a 3D scene.
+`AzimuthRotationOptions` holds `initial_azimuth`, `elevation`, `camera_position`, `duration` (default 5 s),
+and `frames_per_second` (default 30), the inputs of DesignOptPy `save_gif_video_3d_azimuth_rotation`.
+The turn has `frame_count() = round(duration × frames_per_second)` frames, rounded half to even, so
+2.5 gives 2 frames and 3.5 gives 4. Frame `k` views the scene from azimuth `start + 360 × k / n`, wrapped
+into [0, 360), so the last frame stops one step before the start view and a loop shows no frame twice.
+`camera_position` sets both start angles from a viewing direction; it cannot be combined with
+`initial_azimuth` or `elevation`. Otherwise these replace the angles of `camera`, and `None` keeps them.
+Every frame uses one fixed window: the sphere through the corners of the data bounding box, which no
+orthographic view leaves, with the tick-label room of `scene3d_svg`. So all frames of one turn have
+one scale and one root size. Each call renders one frame and keeps nothing, so memory does not depend
+on the frame count. The run-folder index lists the frames as separate files.
+
+```rust,no_run
+use designopt_plotting::output::{create_run_folder, write_gallery_index};
+use designopt_plotting::{
+    AzimuthRotationOptions, Camera3d, Line3d, LinePattern, PlotOptions, Scene3d,
+    azimuth_rotation_frame,
+};
+
+let scene = Scene3d {
+    lines: vec![Line3d {
+        points: [[0.0, 0.0, 0.0], [1.0, 1.0, 0.5]],
+        color: designopt_plotting::style::BLUE,
+        width: 1.8,
+        pattern: LinePattern::Solid,
+    }],
+    ..Scene3d::default()
+};
+let camera = Camera3d::default();
+let rotation = AzimuthRotationOptions { duration: 2.0, frames_per_second: 12.0, ..Default::default() };
+let folder = create_run_folder("RESULTS", "rotation_study")?;
+std::fs::create_dir_all(folder.join("rotation"))
+    .map_err(|error| designopt_core::DesignOptError::Io(error.to_string()))?;
+for k in 0..rotation.frame_count()? {
+    let frame = azimuth_rotation_frame(&scene, &camera, &rotation, &PlotOptions::default(), k)?;
+    frame.plot.write(folder.join("rotation").join(format!("frame_{k:04}.svg")))?;
+}
+write_gallery_index(&folder, "Rotation study")?;
+# Ok::<(), designopt_core::DesignOptError>(())
+```
 
 ## Structural diagnostic diagrams
 
@@ -788,14 +972,15 @@ sequences that the figure index plays with a slider, and, with the `gif-export` 
 The population stage views and the Bayesian progress frames draw retained records as static SVG
 views and as animation frames of one size, one per retained record.
 The point-result views draw supplied trajectories; `designopt_point::trajectory` converts solver results.
-For a rotating view, callers can export native SVG frames with successive camera angles.
+`azimuth_rotation_frame` renders one full azimuth turn frame by frame.
 No Python runtime is required. The existing record-index history and projected-truss APIs retain their original behavior.
 
 ## Numerical interpretation
 
-Axes use a linear map, except the logarithmic measure axes of the SSO views (a log scale maps `log10` of the
-values linearly) and their axis break, an upper panel with its own scale. Scaled coordinate arithmetic avoids
-opposite-sign span overflow.
+Linear axes map values linearly; logarithmic and symmetric logarithmic axes (`PlotOptions::x_scale`
+and `y_scale`) map the scaled value linearly. The SSO views draw their own logarithmic measure axes
+(a log scale maps `log10` of the values linearly) and an axis break, an upper panel with its own scale.
+Scaled coordinate arithmetic avoids opposite-sign span overflow.
 A constant coordinate gets a visible axis range. An empty plot uses `[0,1]` axes.
 Labels are XML escaped, and invalid XML characters are rejected.
 Nonfinite data stay omitted. They do not become zero or get joined across history gaps.

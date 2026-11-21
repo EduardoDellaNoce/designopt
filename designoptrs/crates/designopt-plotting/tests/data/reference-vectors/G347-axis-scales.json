@@ -1,0 +1,184 @@
+{
+ "description": "Axis scales. transforms: the Matplotlib axes fractions (axis.transScale + axis.transLimits).transform(points)[:, 1] of the points (0.5, v) after set_yscale('log') or set_yscale('symlog', linthresh=linear_threshold, linscale=0.6), the scales that DesignOptPy sets, and set_ylim(low, high); in Rust the fraction of v between the limits of AxisScale::Log or AxisScale::SymmetricLog. log_if_wide: the wide-range rule of DesignOptPy _log_if_wide (designoptpy.point.plotting.base), which the SSO _is_wide (designoptpy.sso.batch_plotting) matches on every case: expected is 'log' when at least two finite values exist, all are positive, and the largest exceeds 100 times the smallest; nonfinite inputs are the strings 'nan', 'inf', and '-inf' and are ignored; in Rust AxisScale::log_if_wide. Generated with Python 3.13.5 and Matplotlib 3.11.1. Tolerance: positions 0.01 pixel through the SVG; scales exact.",
+ "transforms": [
+  {
+   "scale": "log",
+   "limits": [
+    0.001,
+    1000.0
+   ],
+   "values": [
+    0.001,
+    0.5,
+    1.0,
+    10.0,
+    1000.0
+   ],
+   "fractions": [
+    0.0,
+    0.44982833405600314,
+    0.5,
+    0.6666666666666666,
+    1.0
+   ]
+  },
+  {
+   "scale": "symlog",
+   "linear_threshold": 1.0,
+   "limits": [
+    0.0,
+    100.0
+   ],
+   "values": [
+    0.0,
+    0.5,
+    1.0,
+    10.0,
+    100.0
+   ],
+   "fractions": [
+    0.0,
+    0.125,
+    0.25,
+    0.625,
+    1.0
+   ]
+  },
+  {
+   "scale": "symlog",
+   "linear_threshold": 1.0,
+   "limits": [
+    -100.0,
+    100.0
+   ],
+   "values": [
+    -100.0,
+    -1.0,
+    0.0,
+    1.0,
+    10.0
+   ],
+   "fractions": [
+    0.0,
+    0.375,
+    0.5,
+    0.625,
+    0.8125
+   ]
+  },
+  {
+   "scale": "symlog",
+   "linear_threshold": 1e-06,
+   "limits": [
+    0.0,
+    0.3
+   ],
+   "values": [
+    0.0,
+    5e-07,
+    1e-06,
+    1e-05,
+    0.01,
+    0.3
+   ],
+   "fractions": [
+    0.0,
+    0.054255345008412593,
+    0.10851069001682519,
+    0.2712767250420629,
+    0.7595748301177762,
+    1.0
+   ]
+  },
+  {
+   "scale": "symlog",
+   "linear_threshold": 0.001,
+   "limits": [
+    -0.0001,
+    10.0
+   ],
+   "values": [
+    -0.0001,
+    0.0,
+    0.001,
+    1.0
+   ],
+   "fractions": [
+    0.0,
+    0.014084507042253523,
+    0.15492957746478875,
+    0.7887323943661971
+   ]
+  }
+ ],
+ "log_if_wide": [
+  {
+   "values": [
+    1.0,
+    1000.0
+   ],
+   "expected": "log"
+  },
+  {
+   "values": [
+    1.0,
+    100.0
+   ],
+   "expected": "linear"
+  },
+  {
+   "values": [
+    1.0,
+    100.0001
+   ],
+   "expected": "log"
+  },
+  {
+   "values": [
+    0.0,
+    1000.0
+   ],
+   "expected": "linear"
+  },
+  {
+   "values": [
+    -1.0,
+    100000.0
+   ],
+   "expected": "linear"
+  },
+  {
+   "values": [
+    5.0
+   ],
+   "expected": "linear"
+  },
+  {
+   "values": [],
+   "expected": "linear"
+  },
+  {
+   "values": [
+    "nan",
+    1.0,
+    1000.0
+   ],
+   "expected": "log"
+  },
+  {
+   "values": [
+    "inf",
+    1.0,
+    1000.0
+   ],
+   "expected": "log"
+  },
+  {
+   "values": [
+    1e-300,
+    1e+300
+   ],
+   "expected": "log"
+  }
+ ]
+}

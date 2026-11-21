@@ -422,6 +422,7 @@ pub fn truss_diagnostic_svg(
         colorbar,
         &escape(&note),
         Some(count),
+        false,
     )?;
     plot.plotted = plotted;
     plot.skipped = omitted;
