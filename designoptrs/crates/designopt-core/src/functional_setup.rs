@@ -16,6 +16,16 @@ use crate::{
 pub struct ContinuousMappingOptions {
     /// One shared positive node count or one positive count per functional variable. Defaults to one midpoint node.
     pub number_of_free_interpolation_nodes: Vec<usize>,
+    /// Optional explicit free node coordinates, one strictly increasing finite vector per functional variable,
+    /// inside its base-variable bounds (bounds included). Default `None`: the grid of the node counts.
+    ///
+    /// The vectors replace the grid. Fixed points then replace coincident free nodes, and the value bounds,
+    /// initial values, and component indices expand over the remaining free nodes, as for the grid. Explicit
+    /// nodes place the free values where the design needs resolution, for example denser near a load. A
+    /// node count other than one cannot be combined with them; one is the default count, so it cannot be
+    /// told apart from an omitted count and passes.
+    #[serde(default)]
+    pub free_interpolation_nodes: Option<Vec<Array1<f64>>>,
     /// Optional row-by-variable fixed locations. NaN locations mark absent fixed points.
     pub fixed_point_locations: Option<Array2<f64>>,
     /// Fixed values aligned with locations. Values at present locations must be finite.
@@ -32,6 +42,7 @@ impl Default for ContinuousMappingOptions {
     fn default() -> Self {
         Self {
             number_of_free_interpolation_nodes: vec![1],
+            free_interpolation_nodes: None,
             fixed_point_locations: None,
             fixed_point_values: None,
             component_indices: Vec::new(),
@@ -63,6 +74,16 @@ impl<M> ContinuousVariableMapping<M> {
     /// Node counts accept one shared value or one positive value per variable.
     /// One node uses the interval midpoint. More nodes include both ends of an equally spaced unit-coordinate grid.
     /// On an equal-endpoint domain the midpoint is that endpoint. More nodes would coincide and are invalid.
+    ///
+    /// `options.free_interpolation_nodes` replaces the grid with explicit node coordinates: one strictly
+    /// increasing finite vector per functional variable, inside its location bounds. The checks run in this
+    /// order: the node-count format, then the conflict with a node count other than one
+    /// (`"free_interpolation_nodes and number_of_free_interpolation_nodes cannot be combined"`), then the
+    /// vectors (`"free_interpolation_nodes must contain one node vector per functional variable"` and
+    /// `"free_interpolation_nodes must be strictly increasing finite vectors inside the base-variable
+    /// bounds"`). The equal-endpoint rule applies to the grid only. Example: nodes `([0, 0.25, 1], [15])`
+    /// with a fixed point at 0.25 for the first variable leave the free nodes `([0, 1], [15])`, so the value
+    /// bounds and the initial value of the first variable appear twice and those of the second once.
     ///
     /// Prescribed fixed support points replace coincident free nodes before setup data is expanded.
     /// Fixed values need not lie inside free-node value bounds. Their finite values are prescribed independently.
@@ -107,37 +128,27 @@ impl<M> ContinuousVariableMapping<M> {
         {
             return Err(DesignOptError::InvalidInput("functional setup needs positive shared or per-variable node counts and in-range component indices".into()));
         }
+        if let Some(nodes) = &options.free_interpolation_nodes {
+            // A count other than one asks for a grid, which explicit nodes replace.
+            if counts.iter().any(|&count| count != 1) {
+                return Err(DesignOptError::InvalidInput(
+                    "free_interpolation_nodes and number_of_free_interpolation_nodes cannot be combined"
+                        .into(),
+                ));
+            }
+            validate_explicit_nodes(nodes, base_variable_bounds)?;
+        }
         let fixed = fixed_support(options, dimension)?;
         let mut variables = Vec::with_capacity(dimension);
         for variable in 0..dimension {
-            let count = counts[if counts.len() == 1 { 0 } else { variable }];
-            if count > 1
-                && base_variable_bounds[(0, variable)] == base_variable_bounds[(1, variable)]
-            {
-                return Err(DesignOptError::InvalidInput(
-                    "an equal-endpoint base-variable domain accepts only one free interpolation node".into(),
-                ));
-            }
-            if count
-                .checked_mul(std::mem::size_of::<f64>())
-                .is_none_or(|bytes| bytes > isize::MAX as usize)
-            {
-                return Err(DesignOptError::InvalidInput(
-                    "functional node grid exceeds addressable memory".into(),
-                ));
-            }
-            let unit = Array2::from_shape_fn((count, 1), |(row, _)| {
-                if count == 1 {
-                    0.5
-                } else {
-                    row as f64 / (count - 1) as f64
-                }
-            });
-            let interval = DesignBox::new(
-                array![base_variable_bounds[(0, variable)]],
-                array![base_variable_bounds[(1, variable)]],
-            )?;
-            let locations = interval.interpolate(unit.view())?.column(0).to_owned();
+            let locations = match &options.free_interpolation_nodes {
+                Some(nodes) => nodes[variable].clone(),
+                None => grid_nodes(
+                    counts[if counts.len() == 1 { 0 } else { variable }],
+                    base_variable_bounds[(0, variable)],
+                    base_variable_bounds[(1, variable)],
+                )?,
+            };
             variables.push(FunctionalVariable::new(
                 locations,
                 fixed[variable].0.clone(),
@@ -197,6 +208,67 @@ impl<M> ContinuousVariableMapping<M> {
             component_indices: components,
         })
     }
+}
+
+/// Return the grid of `count` free nodes on the location interval `[lower, upper]`.
+///
+/// One node lies at the midpoint; more nodes are equally spaced and include both ends. An equal-endpoint
+/// interval accepts only one node, because more nodes would coincide. Errors (`InvalidInput`): that rule,
+/// and a grid that exceeds addressable memory.
+fn grid_nodes(count: usize, lower: f64, upper: f64) -> Result<Array1<f64>> {
+    if count > 1 && lower == upper {
+        return Err(DesignOptError::InvalidInput(
+            "an equal-endpoint base-variable domain accepts only one free interpolation node"
+                .into(),
+        ));
+    }
+    if count
+        .checked_mul(std::mem::size_of::<f64>())
+        .is_none_or(|bytes| bytes > isize::MAX as usize)
+    {
+        return Err(DesignOptError::InvalidInput(
+            "functional node grid exceeds addressable memory".into(),
+        ));
+    }
+    let unit = Array2::from_shape_fn((count, 1), |(row, _)| {
+        if count == 1 {
+            0.5
+        } else {
+            row as f64 / (count - 1) as f64
+        }
+    });
+    let interval = DesignBox::new(array![lower], array![upper])?;
+    Ok(interval.interpolate(unit.view())?.column(0).to_owned())
+}
+
+/// Require one nonempty, strictly increasing, finite node vector per functional variable, inside its
+/// location bounds (bounds included). `base_variable_bounds` holds the validated lower and upper rows.
+fn validate_explicit_nodes(
+    nodes: &[Array1<f64>],
+    base_variable_bounds: ArrayView2<'_, f64>,
+) -> Result<()> {
+    if nodes.len() != base_variable_bounds.ncols() {
+        return Err(DesignOptError::InvalidInput(
+            "free_interpolation_nodes must contain one node vector per functional variable".into(),
+        ));
+    }
+    for (variable, vector) in nodes.iter().enumerate() {
+        let increasing = vector
+            .iter()
+            .zip(vector.iter().skip(1))
+            .all(|(first, second)| first < second);
+        if vector.is_empty()
+            || vector.iter().any(|value| !value.is_finite())
+            || !increasing
+            || vector[0] < base_variable_bounds[(0, variable)]
+            || vector[vector.len() - 1] > base_variable_bounds[(1, variable)]
+        {
+            return Err(DesignOptError::InvalidInput(
+                "free_interpolation_nodes must be strictly increasing finite vectors inside the base-variable bounds".into(),
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Extract present finite fixed locations and values per variable, treating absent or empty matrices as unavailable.

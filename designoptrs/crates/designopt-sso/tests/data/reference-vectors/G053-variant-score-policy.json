@@ -1,0 +1,226 @@
+{
+  "description": "Membership-signed cumulative score with variant-score weights and rules. Each cumulative-score case is one design row with the given region scores; a region accepts the row exactly when its score is at most zero (inside). The score is -|s| when every region accepts the row, else max(|s|, tiny), where s is the deficit score of the region scores with the weights (unavailable = unit weights) and the named rules, or the largest region score when use_variant_score is false. The family case gives one coverage column per group; each group uses the weights of its members in member order. Compare with relative tolerance 1e-12.",
+  "encoding": "Non-finite numbers are {state: nonfinite, value: nan | positive_infinity | negative_infinity}; an unavailable value (Python None) is {state: unavailable}. Matrices are {shape: [rows, columns], data: row-major values}.",
+  "cases": [
+    {
+      "kind": "cumulative-score",
+      "region_scores": [
+        -1.0,
+        -4.0
+      ],
+      "inside": [
+        true,
+        true
+      ],
+      "use_variant_score": true,
+      "variant_score_weights": {
+        "state": "unavailable"
+      },
+      "score_good": "geometric-mean",
+      "score_bad": "euclidean-norm",
+      "expected_signed_score": -2.0
+    },
+    {
+      "kind": "cumulative-score",
+      "region_scores": [
+        3.0,
+        -4.0
+      ],
+      "inside": [
+        false,
+        true
+      ],
+      "use_variant_score": true,
+      "variant_score_weights": {
+        "state": "unavailable"
+      },
+      "score_good": "geometric-mean",
+      "score_bad": "euclidean-norm",
+      "expected_signed_score": 3.0
+    },
+    {
+      "kind": "cumulative-score",
+      "region_scores": [
+        -1.0,
+        -4.0
+      ],
+      "inside": [
+        true,
+        true
+      ],
+      "use_variant_score": true,
+      "variant_score_weights": [
+        2.0,
+        2.0
+      ],
+      "score_good": "geometric-mean",
+      "score_bad": "euclidean-norm",
+      "expected_signed_score": -2.0
+    },
+    {
+      "kind": "cumulative-score",
+      "region_scores": [
+        3.0,
+        -4.0
+      ],
+      "inside": [
+        false,
+        true
+      ],
+      "use_variant_score": true,
+      "variant_score_weights": [
+        2.0,
+        2.0
+      ],
+      "score_good": "geometric-mean",
+      "score_bad": "euclidean-norm",
+      "expected_signed_score": 6.0
+    },
+    {
+      "kind": "cumulative-score",
+      "region_scores": [
+        -0.5,
+        -1.0
+      ],
+      "inside": [
+        true,
+        true
+      ],
+      "use_variant_score": true,
+      "variant_score_weights": [
+        2.0,
+        1.0
+      ],
+      "score_good": "worst-case",
+      "score_bad": "euclidean-norm",
+      "expected_signed_score": -0.25
+    },
+    {
+      "kind": "cumulative-score",
+      "region_scores": [
+        -2.0,
+        -8.0,
+        {
+          "state": "nonfinite",
+          "value": "negative_infinity"
+        }
+      ],
+      "inside": [
+        true,
+        true,
+        true
+      ],
+      "use_variant_score": true,
+      "variant_score_weights": [
+        1.0,
+        1.0,
+        100.0
+      ],
+      "score_good": "geometric-mean",
+      "score_bad": "euclidean-norm",
+      "expected_signed_score": -4.0
+    },
+    {
+      "kind": "cumulative-score",
+      "region_scores": [
+        {
+          "state": "nonfinite",
+          "value": "negative_infinity"
+        },
+        {
+          "state": "nonfinite",
+          "value": "negative_infinity"
+        }
+      ],
+      "inside": [
+        true,
+        true
+      ],
+      "use_variant_score": true,
+      "variant_score_weights": {
+        "state": "unavailable"
+      },
+      "score_good": "geometric-mean",
+      "score_bad": "euclidean-norm",
+      "expected_signed_score": -1.0
+    },
+    {
+      "kind": "cumulative-score",
+      "region_scores": [
+        3.0,
+        1.0
+      ],
+      "inside": [
+        false,
+        false
+      ],
+      "use_variant_score": true,
+      "variant_score_weights": [
+        2.0,
+        1.0
+      ],
+      "score_good": "geometric-mean",
+      "score_bad": "worst-case",
+      "expected_signed_score": 6.0
+    },
+    {
+      "kind": "cumulative-score",
+      "region_scores": [
+        -1.0,
+        -4.0
+      ],
+      "inside": [
+        true,
+        true
+      ],
+      "use_variant_score": false,
+      "variant_score_weights": {
+        "state": "unavailable"
+      },
+      "score_good": "geometric-mean",
+      "score_bad": "euclidean-norm",
+      "expected_signed_score": -1.0
+    },
+    {
+      "kind": "family-coverage-columns",
+      "threshold_limits": [
+        2.0,
+        5.0,
+        3.0
+      ],
+      "region_rule": "region i on [0, 10] accepts x <= limit_i with the score x - limit_i",
+      "variant_score_weights": [
+        1.0,
+        2.0,
+        3.0
+      ],
+      "score_good": "geometric-mean",
+      "score_bad": "euclidean-norm",
+      "assignment": [
+        0,
+        1,
+        0
+      ],
+      "design_rows": {
+        "shape": [
+          1,
+          2
+        ],
+        "data": [
+          4.0,
+          1.0
+        ]
+      },
+      "expected_columns": {
+        "shape": [
+          1,
+          2
+        ],
+        "data": [
+          3.605551275463989,
+          -4.0
+        ]
+      }
+    }
+  ]
+}

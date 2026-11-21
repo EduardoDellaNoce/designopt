@@ -3,10 +3,14 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use super::common::classify_common_rows;
+use super::common::{
+    VariantScoring, check_variant_weights, classify_common_rows, member_weights,
+    validate_variant_scoring,
+};
 use super::grouping::{SearchMemo, SubsetSearch};
 use super::verification::{VerificationModel, solve_subproblem, validate_residuals};
 use super::*;
+use designopt_core::DeficitScoringPolicy;
 use designopt_core::parallel::{WorkerCount, item_stream};
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -249,6 +253,16 @@ pub struct FamilyOptimizationOptions {
     pub continuous: ContinuousSearchOptions,
     pub common_design: CommonDesignOptions,
     pub use_variant_score: bool,
+    /// Built-in rules of the variant score of the group coverage columns and of the group searches.
+    /// Default: the geometric mean and the Euclidean norm (see `component_cumulative_score_with_policy`).
+    /// The group searches inherit it, so `common_design` keeps the default. It needs component geometry,
+    /// `use_variant_score`, and no custom `execution.common.common.score`.
+    pub variant_score_policy: DeficitScoringPolicy,
+    /// Optional positive finite variant-score weights: one for every product variant, or one per product
+    /// variant. Default `None`: unit weights. Each group search and each group coverage column uses the
+    /// weights of its members, in member order. The group searches inherit them, so `common_design` keeps
+    /// `None`. The same requirements as `variant_score_policy` apply.
+    pub variant_score_weights: Option<Array1<f64>>,
     pub feasibility_tolerance: f64,
     pub retain_candidates: bool,
     /// Reuse search misses inside one call: a missed group search (as `GroupingOptions::reuse_search_misses`)
@@ -262,9 +276,10 @@ pub struct FamilyOptimizationOptions {
     ///
     /// A solver point changes one coordinate for each derivative probe, so all other group blocks keep
     /// their values. Each group block then costs one classification and one physical call, instead of one
-    /// for every probe. The values are the same for a deterministic constraint, so only
-    /// `classification_cells` and `constraint_evaluations` change. Set false for a physical constraint whose
-    /// repeated calls at the same design can differ. The whole-family constraint runs at every point.
+    /// for every probe. The values are the same for a deterministic constraint and deterministic variant
+    /// scorers, so only `classification_cells` and `constraint_evaluations` change. Set false for a physical
+    /// constraint or a variant scorer whose repeated calls at the same design can differ. The whole-family
+    /// constraint runs at every point.
     pub reuse_group_evaluations: bool,
     /// Let the start and proposal checks of each assignment solve reuse a cost that the solve already
     /// evaluated at the same design bits. Default true.
@@ -325,6 +340,8 @@ impl Default for FamilyOptimizationOptions {
             },
             common_design: CommonDesignOptions::default(),
             use_variant_score: true,
+            variant_score_policy: DeficitScoringPolicy::default(),
+            variant_score_weights: None,
             feasibility_tolerance: DEFAULT_FEASIBILITY_TOLERANCE,
             retain_candidates: true,
             reuse_search_misses: false,
@@ -338,6 +355,13 @@ impl Default for FamilyOptimizationOptions {
 
 impl FamilyOptimizationOptions {
     /// Reject conflicting supplied common-design tolerances before any model or solver work.
+    ///
+    /// The group searches inherit the tolerance, `use_variant_score`, and the variant score of the family,
+    /// so `common_design` must keep their defaults. The variant-score errors (`InvalidInput`) are
+    /// `"set variant_score_policy and variant_score_weights on the family; its common-design search inherits
+    /// them"`, `"variant_score_weights must be positive finite values with scalar or region width"`, and
+    /// `"variant scoring requires use_variant_score"`. The calls check the geometry, the weight width, and
+    /// the variant scorers of their execution record.
     pub fn validate(&self) -> Result<()> {
         self.continuous.validate()?;
         self.common_design.validate()?;
@@ -355,10 +379,84 @@ impl FamilyOptimizationOptions {
                 "set use_variant_score on the family; its common-design search inherits it".into(),
             ));
         }
+        if self.common_design.custom_variant_score() {
+            return Err(DesignOptError::InvalidInput(
+                "set variant_score_policy and variant_score_weights on the family; its common-design search inherits them".into(),
+            ));
+        }
+        check_variant_weights(
+            self.variant_score_weights
+                .as_ref()
+                .map(|weights| weights.view()),
+            None,
+        )?;
+        if !self.use_variant_score && self.custom_variant_score() {
+            return Err(DesignOptError::InvalidInput(
+                "variant scoring requires use_variant_score".into(),
+            ));
+        }
         if let FamilyAssignmentSearch::Genetic(options) = &self.assignment_search {
             options.validate()?;
         }
         Ok(())
+    }
+
+    /// Return true when the variant-score rules or weights differ from the defaults.
+    fn custom_variant_score(&self) -> bool {
+        self.variant_score_policy != DeficitScoringPolicy::default()
+            || self.variant_score_weights.is_some()
+    }
+
+    /// Return the options of the group searches: `common_design` with the family tolerance and the
+    /// variant score of the family. The weights keep one entry per product variant; each group search
+    /// selects the entries of its members.
+    fn group_search_options(&self) -> CommonDesignOptions {
+        let mut common = self.common_design.clone();
+        common.feasibility_tolerance = self.feasibility_tolerance;
+        common.use_variant_score = self.use_variant_score;
+        common.variant_score_policy = self.variant_score_policy;
+        common.variant_score_weights = self.variant_score_weights.clone();
+        common
+    }
+}
+
+/// Reject the variant-score inputs of a family call that its geometry or score would not use.
+///
+/// Inputs: the geometry, the validated options, and the execution record of the call. A rule other than
+/// the default, weights, or a variant scorer of `execution.common.common.variant_scorers` needs component
+/// geometry, because box geometry tests membership directly and builds no coverage column
+/// (`"variant scoring requires component geometry"`). With component geometry, the rules of
+/// `validate_variant_scoring` apply, and the weights need one entry or one entry per product variant.
+/// The checks need no region, so they also hold for an empty family. They run before any model work.
+fn validate_family_variant_scoring(
+    geometry: &FamilyGeometry<'_>,
+    options: &FamilyOptimizationOptions,
+    execution: &FamilyExecution<'_>,
+) -> Result<()> {
+    let scorers = execution.common.common.variant_scorers.is_supplied();
+    match geometry {
+        FamilyGeometry::Boxes { .. } => {
+            if options.custom_variant_score() || scorers {
+                return Err(DesignOptError::InvalidInput(
+                    "variant scoring requires component geometry".into(),
+                ));
+            }
+            Ok(())
+        }
+        FamilyGeometry::Components { regions } => {
+            validate_variant_scoring(
+                options.use_variant_score,
+                options.custom_variant_score(),
+                &execution.common.common,
+            )?;
+            check_variant_weights(
+                options
+                    .variant_score_weights
+                    .as_ref()
+                    .map(|weights| weights.view()),
+                Some(regions.len()),
+            )
+        }
     }
 }
 
@@ -454,6 +552,62 @@ pub struct AssignmentResult {
     pub status: SearchOutcome,
 }
 
+/// Final status of a metaheuristic family search (`FamilyAssignmentSearch::Genetic` or `Custom`).
+///
+/// The names are those of `SearchOutcome` plus `empty-family`. The status describes the reported design:
+/// - `Custom`: the outcome of the selected assignment, from its last evaluation in the call
+///   (`SearchMiss` when the call stopped before any evaluation of it). DesignOptPy uses this rule.
+/// - `Genetic`: `Feasible` when `best` holds a verified candidate; `CertifiedInfeasible` when at least
+///   one entry was processed and every processed entry was certified infeasible; `SearchMiss` otherwise.
+///   DesignOptRs reports the cheapest verified candidate, not the genetic selection, so this rule never
+///   claims more than the record shows. Without a feasible assignment, DesignOptPy reports the outcome of
+///   its selected assignment instead, which can be `certified-infeasible` where this rule gives `SearchMiss`.
+/// - `EmptyFamily`: component geometry with zero product variants. No model callback runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum FamilyFinalStatus {
+    /// The reported design is a verified feasible design.
+    Feasible,
+    /// The reported assignment is certified infeasible: a group has no common design.
+    CertifiedInfeasible,
+    /// The search found no verified design. This does not prove infeasibility.
+    SearchMiss,
+    /// The family has no product variant, so no assignment exists.
+    EmptyFamily,
+}
+
+impl FamilyFinalStatus {
+    /// Return the hyphenated name that DesignOptPy also uses.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Feasible => "feasible",
+            Self::CertifiedInfeasible => "certified-infeasible",
+            Self::SearchMiss => "search-miss",
+            Self::EmptyFamily => "empty-family",
+        }
+    }
+
+    /// Parse an exact name, or return None for an unsupported name. No aliases or case folding.
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "feasible" => Some(Self::Feasible),
+            "certified-infeasible" => Some(Self::CertifiedInfeasible),
+            "search-miss" => Some(Self::SearchMiss),
+            "empty-family" => Some(Self::EmptyFamily),
+            _ => None,
+        }
+    }
+
+    /// Return the status of one assignment outcome.
+    fn from_outcome(outcome: SearchOutcome) -> Self {
+        match outcome {
+            SearchOutcome::Feasible => Self::Feasible,
+            SearchOutcome::CertifiedInfeasible => Self::CertifiedInfeasible,
+            SearchOutcome::SearchMiss => Self::SearchMiss,
+        }
+    }
+}
+
 /// Family output, including an optional candidate history and always-available conclusive summaries.
 #[derive(Debug, Clone, Serialize)]
 pub struct FamilyOptimizationResult {
@@ -475,6 +629,11 @@ pub struct FamilyOptimizationResult {
     /// Output text of the `Custom` outer search. `None` for the built-in searches, and when the
     /// metaheuristic returned no text.
     pub metaheuristic_output: Option<String>,
+    /// Final status of a `Genetic` or `Custom` search, or `EmptyFamily` for component geometry without a
+    /// product variant (see [`FamilyFinalStatus`] for the rules). `None` for the `Exhaustive` search, which
+    /// has no final status in DesignOptPy either. Without a feasible assignment, the `Genetic` rule can give
+    /// `SearchMiss` where DesignOptPy reports `certified-infeasible` for its selected assignment.
+    pub final_status: Option<FamilyFinalStatus>,
 }
 
 /// Build a truthful unavailable assignment record before any continuous work.
@@ -663,10 +822,8 @@ fn solve_assignment<R: Rng>(
                 let mut lower = Vec::new();
                 let mut upper = Vec::new();
                 let mut initial = Vec::new();
-                // The group searches inherit the family tolerance and score rule. One copy serves every group.
-                let mut common = options.common_design.clone();
-                common.feasibility_tolerance = options.feasibility_tolerance;
-                common.use_variant_score = options.use_variant_score;
+                // The group searches inherit the family tolerance and variant score. One copy serves every group.
+                let common = options.group_search_options();
                 let work = GroupingOptions {
                     reuse_search_misses: options.reuse_search_misses,
                     ..GroupingOptions::default()
@@ -696,6 +853,7 @@ fn solve_assignment<R: Rng>(
                             optimizer: execution.common.common.optimizer.as_mut().map(|adapter| {
                                 &mut **adapter as &mut dyn FamilyContinuousOptimizer
                             }),
+                            variant_scorers: execution.common.common.variant_scorers.reborrow(),
                         },
                         finder: execution
                             .common
@@ -767,11 +925,19 @@ fn solve_assignment<R: Rng>(
             .collect(),
         FamilyGeometry::Boxes { .. } => Vec::new(),
     };
+    // The variant-score weights of each group: the family weights of its members, in member order.
+    let group_weights: Vec<Option<Array1<f64>>> = memberships
+        .iter()
+        .map(|members| member_weights(options.variant_score_weights.as_ref(), members))
+        .collect();
     let block_memo = RefCell::new(GroupBlockMemo::new(
         memberships.len(),
         width,
         options.reuse_group_evaluations,
     ));
+    // The coverage columns share the variant scorers of the group searches. The memo stores their
+    // values, so `reuse_group_evaluations` also assumes deterministic scorers.
+    let variant_scorers = RefCell::new(execution.common.common.variant_scorers.reborrow());
     // Common membership and coverage score of one group block, from one classification.
     let group_coverage = |group: usize, block: ArrayView1<'_, f64>| -> Result<(bool, f64)> {
         let mut memo = block_memo.borrow_mut();
@@ -782,7 +948,12 @@ fn solve_assignment<R: Rng>(
         let (inside, scores) = classify_common_rows(
             block.insert_axis(ndarray::Axis(0)),
             &group_regions[group],
-            options.use_variant_score,
+            &mut VariantScoring {
+                use_variant_score: options.use_variant_score,
+                policy: options.variant_score_policy,
+                weights: group_weights[group].as_ref().map(|weights| weights.view()),
+                scorers: &mut variant_scorers.borrow_mut(),
+            },
         )?;
         add_count(
             &mut diagnostics.borrow_mut().classification_cells,
@@ -1047,7 +1218,45 @@ fn new_family_result(options: &FamilyOptimizationOptions) -> FamilyOptimizationR
         assignment_results: Vec::new(),
         selected_assignment: None,
         metaheuristic_output: None,
+        final_status: None,
     }
+}
+
+/// Return true for a metaheuristic search (`Genetic` or `Custom`) on component geometry without regions.
+fn empty_metaheuristic_family(
+    geometry: &FamilyGeometry<'_>,
+    options: &FamilyOptimizationOptions,
+) -> bool {
+    matches!(geometry, FamilyGeometry::Components { regions } if regions.is_empty())
+        && matches!(
+            options.assignment_search,
+            FamilyAssignmentSearch::Genetic(_) | FamilyAssignmentSearch::Custom
+        )
+}
+
+/// Reject a group physical constraint in the nested common-design callbacks of a family call.
+/// The group searches inherit the physical constraint of the family call.
+fn validate_nested_constraint(execution: &FamilyExecution<'_>) -> Result<()> {
+    if execution.common.common.constraint.is_some() {
+        return Err(DesignOptError::InvalidInput(
+            "set constraint_function on the family; common-design preparation inherits it".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Return the result of a metaheuristic search on zero product variants: no candidate, no work, a complete
+/// traversal, and the final status `EmptyFamily`. `started` is the start of the measured elapsed time.
+/// The caller validated every input that needs no region; no model callback runs.
+fn empty_family_result(
+    options: &FamilyOptimizationOptions,
+    started: Instant,
+) -> FamilyOptimizationResult {
+    let mut result = new_family_result(options);
+    result.traversal_complete = true;
+    result.final_status = Some(FamilyFinalStatus::EmptyFamily);
+    result.diagnostics.elapsed_seconds = started.elapsed().as_secs_f64();
+    result
 }
 
 /// Check explicit assignments and prepared bounds and starts against `variants` products and
@@ -1122,6 +1331,10 @@ pub fn optimize_product_family<R: Rng>(
 /// order (the default), or one stream per requested entry. `options.workers` must be one, because the
 /// callbacks are mutable and run on the calling thread; `optimize_box_product_family_parallel` takes
 /// thread-safe models for several workers.
+///
+/// A `Genetic` or `Custom` search on component geometry with zero regions returns the empty-family result
+/// (`FamilyFinalStatus::EmptyFamily`, no candidate, no work) after the checks that need no region. No model
+/// callback and no metaheuristic runs. The exhaustive search and box geometry need at least one product.
 #[allow(
     clippy::too_many_arguments,
     reason = "Geometry, traversal, numerical controls, generator, callbacks, and execution state are distinct inputs."
@@ -1143,12 +1356,16 @@ pub fn optimize_product_family_with_execution<R: Rng>(
             "workers above one need optimize_box_product_family_parallel, because these family callbacks are mutable and run on the calling thread only".into(),
         ));
     }
-    let (variants, width) = geometry.dimensions()?;
-    if execution.common.common.constraint.is_some() {
-        return Err(DesignOptError::InvalidInput(
-            "set constraint_function on the family; common-design preparation inherits it".into(),
-        ));
+    validate_family_variant_scoring(&geometry, options, execution)?;
+    if empty_metaheuristic_family(&geometry, options) {
+        // Zero product variants: check the inputs that need no region, then return without model work.
+        let started = Instant::now();
+        validate_nested_constraint(execution)?;
+        validate_assignment_inputs(assignments, options, &execution.prepared_assignments, 0, 0)?;
+        return Ok(empty_family_result(options, started));
     }
+    let (variants, width) = geometry.dimensions()?;
+    validate_nested_constraint(execution)?;
     validate_assignment_inputs(
         assignments,
         options,
@@ -1187,7 +1404,8 @@ pub fn optimize_product_family_with_execution<R: Rng>(
 /// `generators`, and an optional `run_started` callback. `run_started` receives the zero-based run index
 /// before each run starts, so a caller can report each run as it occurs.
 /// Output: one family result per run, in run order. A cancelled run ends the call, so the output then
-/// ends with that run.
+/// ends with that run. Component geometry with zero regions gives one empty-family result per run, without
+/// model work; `run_started` still reports each run.
 ///
 /// Conditions, checked as input errors before any model work: the search must be genetic,
 /// `options.workers` must be one, and every solve must be repeatable. A repeatable solve draws no random
@@ -1259,12 +1477,23 @@ pub fn optimize_product_family_runs<R: Rng>(
     }
     validate_metaheuristic_pairing(options, execution)?;
     validate_repeatable_solves(&geometry, options, execution)?;
-    let (variants, width) = geometry.dimensions()?;
-    if execution.common.common.constraint.is_some() {
-        return Err(DesignOptError::InvalidInput(
-            "set constraint_function on the family; common-design preparation inherits it".into(),
-        ));
+    validate_family_variant_scoring(&geometry, options, execution)?;
+    if empty_metaheuristic_family(&geometry, options) {
+        // Zero product variants: one empty result per run, without model work. The progress callback
+        // still reports each run, and each run measures its own time after that report.
+        validate_nested_constraint(execution)?;
+        validate_assignment_inputs(None, options, &execution.prepared_assignments, 0, 0)?;
+        let mut results = Vec::with_capacity(generators.len());
+        for run in 0..generators.len() {
+            if let Some(callback) = run_started.as_mut() {
+                callback(run);
+            }
+            results.push(empty_family_result(options, Instant::now()));
+        }
+        return Ok(results);
     }
+    let (variants, width) = geometry.dimensions()?;
+    validate_nested_constraint(execution)?;
     validate_assignment_inputs(
         None,
         options,
@@ -1376,6 +1605,11 @@ fn run_family_search<R: Rng>(
     let mut result = new_family_result(options);
     let mut memo = SearchMemo::default();
     let mut candidates = options.retain_candidates.then(Vec::new);
+    // Evidence of the final status: the processed entries that were certified infeasible (genetic rule),
+    // and the outcome of the last evaluation of each assignment (custom rule).
+    let mut certified_entries = 0_usize;
+    let mut last_outcomes = matches!(options.assignment_search, FamilyAssignmentSearch::Custom)
+        .then(BTreeMap::<AssignmentScheme, SearchOutcome>::new);
     // The request closure below borrows `execution` for the solves, so the outer search leaves it first.
     // It returns to `execution` before this function returns.
     let mut metaheuristic = execution.metaheuristic.take();
@@ -1426,6 +1660,12 @@ fn run_family_search<R: Rng>(
             candidate
         };
         account_entry(&mut result, &candidate)?;
+        if candidate.outcome == SearchOutcome::CertifiedInfeasible {
+            add_count(&mut certified_entries, 1)?;
+        }
+        if let Some(outcomes) = last_outcomes.as_mut() {
+            outcomes.insert(assignment.clone(), candidate.outcome);
+        }
         Ok(Some(candidate))
     };
     // Each arm returns the selection of the custom outer search: its decoded assignment and output text.
@@ -1613,6 +1853,29 @@ fn run_family_search<R: Rng>(
         result.selected_assignment = Some(assignment);
         result.metaheuristic_output = output;
     }
+    // See `FamilyFinalStatus` for the rules and the difference of the genetic rule to DesignOptPy.
+    result.final_status = match &options.assignment_search {
+        FamilyAssignmentSearch::Exhaustive => None,
+        FamilyAssignmentSearch::Genetic(_) => Some(if result.best.is_some() {
+            FamilyFinalStatus::Feasible
+        } else if result.processed_assignments > 0
+            && certified_entries == result.processed_assignments
+        {
+            FamilyFinalStatus::CertifiedInfeasible
+        } else {
+            FamilyFinalStatus::SearchMiss
+        }),
+        FamilyAssignmentSearch::Custom => Some(
+            result
+                .selected_assignment
+                .as_ref()
+                .and_then(|assignment| last_outcomes.as_ref()?.get(assignment).copied())
+                .map_or(
+                    FamilyFinalStatus::SearchMiss,
+                    FamilyFinalStatus::from_outcome,
+                ),
+        ),
+    };
     result.stop_reason = stop_reason(result.termination);
     result.candidates = candidates;
     result.subset_results = memo.results();
@@ -1632,6 +1895,7 @@ pub struct BoxExhaustiveResult {
 /// Optimize independent box components under one shared requested-assignment budget.
 /// Each component execution record supplies its own prepared bounds and start designs.
 /// One stop prevents solving every later component. Later results retain an empty partial prefix.
+/// A variant-score rule, weights, or scorer is an input error, also for an empty component list.
 #[allow(
     clippy::too_many_arguments,
     reason = "Box geometry, component traversal, numerical controls, callbacks, and per-component execution remain explicit."
@@ -1661,8 +1925,20 @@ pub fn optimize_box_product_family_exhaustive<R: Rng>(
     }
     // A later component is solved only after the earlier ones, or not at all after a stop, so every
     // execution is checked here, before any model work.
-    for execution in executions.iter() {
+    for (execution, coordinates) in executions.iter().zip(components) {
         validate_metaheuristic_pairing(options, execution)?;
+        validate_family_variant_scoring(
+            &FamilyGeometry::Boxes { boxes, coordinates },
+            options,
+            execution,
+        )?;
+    }
+    // An empty component list has no execution, so the loop above does not see the options. Box geometry
+    // builds no coverage column, so a variant score is unused there too.
+    if options.custom_variant_score() {
+        return Err(DesignOptError::InvalidInput(
+            "variant scoring requires component geometry".into(),
+        ));
     }
     let mut completed = Vec::new();
     let mut processed = 0;
@@ -1703,6 +1979,7 @@ pub fn optimize_box_product_family_exhaustive<R: Rng>(
                 assignment_results: Vec::new(),
                 selected_assignment: None,
                 metaheuristic_output: None,
+                final_status: None,
             }
         };
         add_count(&mut processed, result.processed_assignments)?;

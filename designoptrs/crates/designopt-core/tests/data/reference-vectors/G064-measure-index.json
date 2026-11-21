@@ -1,0 +1,229 @@
+{
+  "description": "SurrogateMapping prediction column selection: the model of the named group predicts designs @ W.T, and the measure index keeps zero-based columns in the given order. A trusted range [lower; upper] gives +inf in every selected column of a design outside it. An index at or above the prediction width is an input error at the response. Compare exactly (error cases: class and message).",
+  "encoding": "Non-finite numbers are {state: nonfinite, value: nan | positive_infinity | negative_infinity}; an unavailable value (Python None) is {state: unavailable}. Matrices are {shape: [rows, columns], data: row-major values}.",
+  "cases": [
+    {
+      "name": "performance index [2, 0, 0]",
+      "model": "measures = designs @ W.T",
+      "model_group": "performance",
+      "W": {
+        "shape": [
+          3,
+          2
+        ],
+        "data": [
+          1.0,
+          0.0,
+          2.0,
+          0.0,
+          3.0,
+          1.0
+        ]
+      },
+      "designs": {
+        "shape": [
+          2,
+          2
+        ],
+        "data": [
+          1.0,
+          0.0,
+          2.0,
+          1.0
+        ]
+      },
+      "options": {
+        "performance_measure_index": [
+          2,
+          0,
+          0
+        ]
+      },
+      "expected": {
+        "measures": {
+          "shape": [
+            2,
+            3
+          ],
+          "data": [
+            3.0,
+            1.0,
+            1.0,
+            7.0,
+            2.0,
+            2.0
+          ]
+        }
+      }
+    },
+    {
+      "name": "performance index [2, 0, 0] with trusted range x0 <= 1.5",
+      "model": "measures = designs @ W.T",
+      "model_group": "performance",
+      "W": {
+        "shape": [
+          3,
+          2
+        ],
+        "data": [
+          1.0,
+          0.0,
+          2.0,
+          0.0,
+          3.0,
+          1.0
+        ]
+      },
+      "designs": {
+        "shape": [
+          2,
+          2
+        ],
+        "data": [
+          1.0,
+          0.0,
+          2.0,
+          1.0
+        ]
+      },
+      "options": {
+        "performance_measure_index": [
+          2,
+          0,
+          0
+        ],
+        "performance_trusted_range": {
+          "shape": [
+            2,
+            2
+          ],
+          "data": [
+            0.0,
+            {
+              "state": "nonfinite",
+              "value": "negative_infinity"
+            },
+            1.5,
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "measures": {
+          "shape": [
+            2,
+            3
+          ],
+          "data": [
+            3.0,
+            1.0,
+            1.0,
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            },
+            {
+              "state": "nonfinite",
+              "value": "positive_infinity"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "feasibility index [1]",
+      "model": "measures = designs @ W.T",
+      "model_group": "feasibility",
+      "W": {
+        "shape": [
+          3,
+          2
+        ],
+        "data": [
+          1.0,
+          0.0,
+          2.0,
+          0.0,
+          3.0,
+          1.0
+        ]
+      },
+      "designs": {
+        "shape": [
+          2,
+          2
+        ],
+        "data": [
+          1.0,
+          0.0,
+          2.0,
+          1.0
+        ]
+      },
+      "options": {
+        "feasibility_measure_index": [
+          1
+        ]
+      },
+      "expected": {
+        "measures": {
+          "shape": [
+            2,
+            1
+          ],
+          "data": [
+            2.0,
+            4.0
+          ]
+        }
+      }
+    },
+    {
+      "name": "performance index [3] outside the width",
+      "model": "measures = designs @ W.T",
+      "model_group": "performance",
+      "W": {
+        "shape": [
+          3,
+          2
+        ],
+        "data": [
+          1.0,
+          0.0,
+          2.0,
+          0.0,
+          3.0,
+          1.0
+        ]
+      },
+      "designs": {
+        "shape": [
+          2,
+          2
+        ],
+        "data": [
+          1.0,
+          0.0,
+          2.0,
+          1.0
+        ]
+      },
+      "options": {
+        "performance_measure_index": [
+          3
+        ]
+      },
+      "expected": {
+        "error_class": "input",
+        "message": "performance_measure_index selects a column outside the prediction width"
+      }
+    }
+  ]
+}

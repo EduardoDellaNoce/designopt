@@ -61,6 +61,12 @@
 - The tests read DesignOptPy reference vectors from `tests/data/reference-vectors`; `tests/data/SOURCE-LICENSE.txt`
   describes them.
 
+### Surrogate column selection and explicit free interpolation nodes agree with DesignOptPy (breaking)
+
+- Add `SurrogateMapping::with_performance_measure_index` and `with_feasibility_measure_index` (default `None`, every column, no change). A zero-based index keeps the prediction columns in the given order, and a repeated index repeats its column. The response validates the whole prediction first and then selects; a design outside the trusted range gets `+inf` in every selected column. An index at or above the prediction width is an input error at the response, also for the zero-row prediction of an all-skipped group. An empty index vector is an input error.
+- **Breaking:** add `SurrogateMapping::validate`, which `response` (and so `BottomUpMapping::map`) calls first. A trusted range or a measure index without the model of its group is an input error: `"performance_trusted_range requires a performance model"`, `"feasibility_trusted_range requires a feasibility model"`, `"performance_measure_index requires a performance model"`, and `"feasibility_measure_index requires a feasibility model"`, in this order. Before, a range without its model was accepted and changed nothing, because a default row has no prediction to restrict. Every mapping that supplies the model of each configured range behaves as before.
+- Add `ContinuousMappingOptions::free_interpolation_nodes` (serde default `None`, the node-count grid, no change): explicit free node coordinates, one strictly increasing finite vector per functional variable inside its location bounds. Fixed points replace coincident nodes, and bounds, initial values, and component indices expand over the remaining free nodes, as for the grid. A node count other than one with explicit nodes, a wrong vector count, and an invalid vector are input errors with the DesignOptPy messages. **Breaking:** a `ContinuousMappingOptions` literal without `..Default::default()` needs the new field.
+
 ### Pooled statistics in hit-and-run thinning (breaking)
 
 - Interface change: `HitAndRunOptions::thinning_distance_metric` is a `DistanceMetricSource` (was `DistanceMetric`).

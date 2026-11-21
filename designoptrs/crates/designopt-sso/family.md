@@ -11,9 +11,10 @@ Equal labels identify variants that share one component design.
 The first label is zero. Each later label introduces at most one new group.
 `canonicalize` relabels arbitrary nonnegative labels by first appearance.
 `canonicalize_assignment_with_arrays` also moves the column blocks of companion matrices with their groups.
-Each companion holds one equal-width block per distinct label, and block `j` belongs to label `j`.
+Each companion holds one equal-width block per distinct label, in ascending label order: block `j` belongs to
+the label of rank `j`. Gapped labels are valid, so labels `[9, 5, 9]` with `[[50, 51, 90, 91]]` give `[0, 1, 0]`
+and `[[90, 91, 50, 51]]`. Labels `0..k` keep the label-indexed layout, because their rank equals their value.
 After relabeling, block `g` holds the values of canonical group `g`, and every row is kept.
-With a companion, each label must index a block from zero.
 
 `vectors_for_assignment_scheme` packs values for one assignment.
 For each group in label order, it takes the value row of the pattern row that equals the group membership.
@@ -28,6 +29,14 @@ To bound it, pass the assignments of a budgeted `restricted_assignment_schemes` 
 `ByGroups` increases group count first. `RestrictedGrowth` uses restricted-growth order.
 `all_assignment_schemes` and `all_commonality_patterns` collect complete traversals without item caps.
 Use lazy iterators when complete results would be too large.
+`enumerate_assignment_schemes(n_variants, order, evaluation_budget)` is the budgeted form of the unrestricted enumeration.
+It counts entered search states (`visited_states`, the unit of `restricted_assignment_schemes` below):
+one state per partial assignment, counted when the search enters it. By groups, each target group count runs one
+traversal, and a child that cannot reach the target is skipped at no cost.
+The search stops immediately before it would enter a state beyond the budget, keeps the assignments found, in the
+order of `AssignmentIter`, and reports `complete` and `stop_reason`. A complete run for three variants enters
+12 states by groups and 8 in restricted-growth order. `AssignmentOrder::as_str` and `from_name` use the names
+`by-groups` and `restricted-growth`, as DesignOptPy does.
 The number of assignments grows as the Bell numbers.
 `compute_bell_number` returns the Bell number, the Stirling row `S(n, 1), ..., S(n, n)`, and the complete Stirling table.
 Each table row is one level of the recurrence `S(m, k) = k S(m - 1, k) + S(m - 1, k - 1)`.
@@ -67,6 +76,28 @@ NaN scores are errors.
 Custom common-design scores keep their own sign inside the regions.
 They cannot override actual membership.
 
+The variant score treats the region scores `d_i` of a row as requirement deficits.
+`variant_score_policy` selects its built-in rules, `variant_score_weights` its positive weights `w_i`,
+and `VariantScorers` optional callbacks that replace a rule.
+`component_cumulative_score_with_policy` and `component_product_family_constraints_with_policy` take them directly.
+The default rules are the geometric mean of a satisfying row, `-prod(|d_i| ^ (w_i / sum(w_i)))` over the
+active scores, and the Euclidean norm of a violating row, `norm(w_i * max(d_i, 0))`.
+The good score does not change when every weight is multiplied by one factor; the violation norm does.
+`WorstCase` takes the largest weighted active score: a positive score times its weight, a nonpositive score divided by it.
+A callback receives the rows of its kind and the expanded weights, and it runs once per scored batch.
+Membership still fixes the sign, so no rule or callback can make a rejected row a witness.
+With unit weights, `[-1, -4]` inside both regions gives -2, and `[3, -4]` outside the first region gives 3, or 6 with weights `[2, 2]`.
+
+`find_common_design` takes one weight for every region or one weight per supplied region.
+The grouping functions and the family workflows take one weight per product variant of the call.
+Each subset search, finder witness check, and group coverage column then uses the weights of its members, in member order.
+The variant score reaches the solver objective, the membership inequality, the `Cumulative` retained-row ranking,
+the comparison of the refinement with the retained witness, the finder witness check, and the coverage columns.
+A rule other than the default, weights, or a callback needs `use_variant_score` and no custom common-design score.
+In a family call, it also needs component geometry, because box geometry builds no coverage column.
+Each such unused input is an input error before model work.
+`random_compatible_groups` keeps its fixed default ranking.
+
 ## One tolerance and separate residual channels
 
 High-level common and family options use `feasibility_tolerance`, with default `1e-6`.
@@ -94,10 +125,12 @@ Infinite inequalities receive finite placeholders only at the local solver bound
 `-1` replaces inactive negative infinity; `+1` replaces rejecting positive infinity.
 Verification uses raw residuals. Infinite equalities reject a design.
 
-Family witness preparation inherits the family tolerance, physical callback, and `use_variant_score`.
+Family witness preparation inherits the family tolerance, physical callback, `use_variant_score`,
+`variant_score_policy`, and `variant_score_weights`, and it uses the variant scorers of `execution.common.common`.
 Conflicting nondefault nested common tolerances reject before model work.
-The default nested tolerance means inheritance.
+The default nested tolerance means inheritance. A nested rule other than the default, or nested weights, is an input error.
 Configure physical constraints and variant-score selection on the family.
+The coverage memo of `reuse_group_evaluations` also stores the values of the variant scorers, so it assumes deterministic scorers.
 
 ## Common-design selection
 
@@ -109,6 +142,10 @@ It checks exact bounds and signed scores, and ranks the qualifying rows.
 The physical inequalities are then tested in ascending rank order, and the first passing row is kept.
 This is the passing row of lowest rank; the first row wins an exact ranking tie.
 The physical callback therefore runs only until the first pass, not once for every qualifying row.
+`FamilyDiagnostics::pooled_rows` counts the rows that this step scores, and `pooled_member_rows` the
+qualifying rows (inside the exact bounds with a score at most zero), counted before the physical check.
+Without a physical constraint, each qualifying row is a verified witness. Both are zero when the step scores
+nothing. Unlike `scored_rows`, they count no solver point. Family totals add the counts of each new search.
 
 Each solver point is classified once. The solver asks for the objective, the residuals, and the
 membership at the same point, and its derivative sweeps visit the same probes twice. A point with
@@ -151,21 +188,27 @@ an outer linear description of the physical constraint such as catalogue hull fa
 In domain-normalized coordinates, each row is divided by its Euclidean norm, after a scale by its largest coefficient.
 The program minimizes `s` subject to every normalized row residual `<= s` and every box-face distance `<= s`.
 Its point is the Chebyshev center, the center of the largest inscribed ball, so it lies far from every boundary.
-`s < 0` gives a point that is checked like every other witness; a passing point gives `LinearProgramWitness`.
+`s < 0` gives `Interior`, and its point is checked like every other witness; a passing point gives `LinearProgramWitness`.
 Otherwise the row multipliers are checked as a Farkas certificate in original units with rounding allowances that
 cover the planar membership allowance (`K = max(10, d + 2) * eps`), the rounding of the membership test, and the
 feasibility tolerance of the caller rows. A passing certificate gives `CertifiedInfeasible` with
 `CertifiedEmptyLinearProgram`. The certificate trusts no solver output: any multipliers that pass prove emptiness.
 Grouping caches the certified group and prunes its supersets, as for disjoint bounds.
-Anything else, including another region class (`NotApplicable`) or a set of zero measure such as two half-planes that
-share one line, keeps the earlier outcome. `CommonDesignResult::linear_program` holds the evidence, and
-`FamilyDiagnostics::linear_program_tests` counts the tests. The arithmetic is `f64` only, so the proof needs no precision rule.
+Without a certificate, the test is `Undecided`, for example for an intersection of zero volume such as two
+half-planes that share one line, or for a system that is empty only by a margin below the allowance of its caller
+rows. Its minimax-residual point (`minimax_point`, `s >= 0`) is checked like any witness as well, and a passing
+point also gives `LinearProgramWitness`: a point on a shared plane that every region accepts, or a design that the
+physical check accepts within `feasibility_tolerance`, becomes the witness. The check does not trust the program,
+so the point cannot be a false witness. A point that fails the check, an undecided test without a point, and an
+inapplicable test (`NotApplicable`) keep the earlier outcome. `CommonDesignResult::linear_program` holds the evidence,
+and `FamilyDiagnostics::linear_program_tests` counts the tests. The arithmetic is `f64` only, so the proof needs no precision rule.
 Result signal: a group that ended as a search miss can now be feasible or certified infeasible.
+The check of an undecided point costs at most one scored row and one physical call per test.
 `check_with_linear_program = false` keeps the sampled and numerical search alone.
 
 The program has one variable per free coordinate and one for `t = -s`; a fixed coordinate has no variable.
-It minimizes `-t`. Its simplex then starts at the lower bounds, a point that meets every row, so it needs no
-feasibility phase. With more than `max(2 f, 8)` rows for `f` free coordinates, the program is solved by
+It minimizes `-t`. Without equality rows, its simplex starts at the lower bounds, a point that meets every row,
+so it needs no feasibility phase. With more than `max(2 f, 8)` rows for `f` free coordinates, the program is solved by
 constraint generation: the first program holds the box-face rows only, each solve adds the most violated
 left-out rows (at most `max(2 f, 8)`), and a solve with `s >= 0` first tries its own multipliers as a
 certificate. The loop stops at a passing certificate or when the point meets every row. A row subset has a
@@ -174,17 +217,35 @@ multipliers of any subset that pass the check prove emptiness. The decision is t
 with all rows; only the returned point can differ when several points are optimal. The evidence records
 `active_rows` and `program_solves`.
 
+`polyhedral_intersection_with_equalities` also takes caller equality rows `E x = e` (`LinearEqualities`);
+`polyhedral_intersection` is the form without them. Every physically feasible design meets an equality row
+within the feasibility tolerance, so the certificate gives it the allowance
+`delta_e = tol + K (|e_row| · reach + |e|)` with `reach = max(|lower|, |upper|)`, the form of the caller
+inequality rows. The normalized equality rows hold exactly in every program, without an `s` term. The simplex
+then needs its feasibility phase, and the program can be infeasible, for example `x = 3` in the box `[0, 1]`;
+the test is then `Undecided` without a point. The certificate combines the inequality multipliers `y >= 0` and
+the equality multipliers `z` of any sign: `g = y'A + z'E` and `R = y'(b + delta) + z'e + |z|'delta_e`.
+Equality rows own no region in `certificate_regions`. An equality row without a free coefficient is dropped at
+an offset of exactly zero and makes the test `Undecided` otherwise. An interior point meets the equality rows
+only up to the simplex tolerance, so a direct caller checks `|E x - e| <= feasibility_tolerance` before use.
+`equality_count` reports the equality rows. The common-design search passes no equality rows.
+
+Every program optimum keeps its point in `minimax_point`, for every decision: the design of smallest largest
+normalized residual `s`, mapped and clamped to the bounds as the interior point. It equals `point` for
+`Interior`. It is `None` when no program ran, when the last program has no optimum, or when the point is not
+finite. With constraint generation it is the minimax point of the active rows of the last program.
+
 `linear_program_placement` selects when the test runs. `AfterScoreSearch` is the default.
 `BeforeScoreSearch` runs it after the retained rows and before the score search. A certificate then ends the
-search without the score search, its callbacks, and its random draws; a checked interior point becomes the
-witness and the solver start. A subset that the score search alone resolves pays one program more.
-`WitnessBeforeScoreSearch` also returns a checked interior point without the score search. Its witness is the
-Chebyshev center, not the design with the best aggregate score, so it reduces search thoroughness.
-The score search remains the fallback for an undecided or inapplicable test and for a point that fails its check.
+search without the score search, its callbacks, and its random draws; a checked program point (interior or
+undecided) becomes the witness and the solver start. A subset that the score search alone resolves pays one program more.
+`WitnessBeforeScoreSearch` also returns a checked program point without the score search. Its witness is the
+program point, not the design with the best aggregate score, so it reduces search thoroughness.
+The score search remains the fallback for an inapplicable test, a test without a point, and a point that fails its check.
 
 Inside one grouping or family call, the evidence of a subset that ended as a search miss is kept.
 A repeated search of that subset reuses it instead of solving the same program again, and counts it in
-`linear_program_reuses`. An interior point is still checked again, because callbacks can hold state.
+`linear_program_reuses`. Its point (interior or undecided) is still checked again, because callbacks can hold state.
 A certificate lists the regions whose rows carry it (`certificate_regions`). When they form a smaller subset,
 grouping tests that subset with its own common bounds. A passing certificate stores it as certified
 infeasible, so each of its supersets is pruned without a search. Such core subsets appear in `subset_results`.
@@ -311,6 +372,22 @@ After the search returns, the call decodes the selected labels and requests that
 `best` keeps its meaning: the cheapest verified candidate of all requests.
 A metaheuristic with another search, or the custom search without one, is an input error before model work.
 Explicit assignment lists and `optimize_product_family_runs` do not take the custom search.
+
+`FamilyOptimizationResult::final_status` (`FamilyFinalStatus`) reports the status of a `Genetic` or `Custom` search:
+`feasible`, `certified-infeasible`, `search-miss`, or `empty-family`. It is `None` for the exhaustive search,
+which has no final status in DesignOptPy either.
+The custom search reports the outcome of its selected assignment, from the last evaluation of that assignment
+in the call, or `search-miss` when the call stopped before any evaluation of it. DesignOptPy uses the same rule.
+The genetic search reports `feasible` when `best` holds a verified candidate, `certified-infeasible` when at
+least one entry was processed and every processed entry was certified infeasible, and `search-miss` otherwise.
+DesignOptRs reports the cheapest verified candidate, not a genetic selection, so this rule never claims more than
+the record shows. Without a feasible assignment, DesignOptPy reports the outcome of its selected assignment, which
+can be `certified-infeasible` where the genetic rule gives `search-miss`.
+A `Genetic` or `Custom` search with component geometry and zero regions returns an empty family: no candidate,
+no work, a complete traversal, and `empty-family`. It first checks every input that needs no region, as a
+nonempty call does, and it runs no model callback and no metaheuristic. `optimize_product_family_runs` returns one
+such result per generator and still calls `run_started` for each run. The exhaustive search and box geometry
+keep their input error for an empty family.
 
 `FamilyOptimizationOptions::reuse_search_misses` (default false) reuses missed group searches and missed
 assignment solves inside one call, with the same thoroughness tradeoff as in grouping.

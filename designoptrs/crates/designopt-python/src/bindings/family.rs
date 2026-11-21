@@ -889,6 +889,7 @@ fn py_find_common_design<'py>(
         optimizer: optimizer
             .as_mut()
             .map(|value| value as &mut dyn FamilyContinuousOptimizer),
+        variant_scorers: Default::default(),
     };
     let result = find_common_design_with_execution(
         &refs,
@@ -1068,6 +1069,7 @@ fn group_regions<'py>(
                 optimizer: optimizer
                     .as_mut()
                     .map(|value| value as &mut dyn FamilyContinuousOptimizer),
+                variant_scorers: Default::default(),
             },
             finder: finder
                 .as_ref()
@@ -1196,6 +1198,7 @@ fn py_component_commonality<'py>(
             optimizer: optimizer
                 .as_mut()
                 .map(|value| value as &mut dyn FamilyContinuousOptimizer),
+            variant_scorers: Default::default(),
         },
         finder: finder
             .as_ref()
@@ -1546,6 +1549,7 @@ fn family_search<'py>(
                 optimizer: common_optimizer
                     .as_mut()
                     .map(|value| value as &mut dyn FamilyContinuousOptimizer),
+                variant_scorers: Default::default(),
             },
             finder: finder
                 .as_ref()

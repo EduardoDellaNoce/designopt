@@ -92,6 +92,12 @@ pub fn optimize_box_product_family_parallel(
             "the parallel box-family search supports exhaustive traversal only".into(),
         ));
     }
+    // Box geometry tests membership directly and builds no coverage column, so a variant score is unused.
+    if options.custom_variant_score() {
+        return Err(DesignOptError::InvalidInput(
+            "variant scoring requires component geometry".into(),
+        ));
+    }
     if options.assignment_streams == AssignmentStreams::Shared && solves_draw(options, execution) {
         return Err(DesignOptError::InvalidInput(
             "the parallel box-family search has no shared generator; with differential evolution or a custom optimizer, set assignment_streams to per-assignment".into(),

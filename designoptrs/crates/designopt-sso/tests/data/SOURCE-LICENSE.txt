@@ -13,13 +13,29 @@ sources of the same repository:
 - G009-default-start-boxes.json: trim_box and make_box_lean of designoptpy.sso
   without a start box, and bounding_boxes of designoptpy.core.geometry.
 - G030-refill-batches.json: sample_all_feasible of designoptpy.sso.regions.
-- G055-canonicalize-with-arrays.json: canonicalize_assignment_with_arrays of
+- G053-variant-score-policy.json: component_cumulative_score and
+  component_product_family_constraints of designoptpy.sso.family with
+  variant_score_policy.
+- G054-budgeted-enumeration.json: enumerate_assignment_schemes of
   designoptpy.sso.family.
+- G055-canonicalize-with-arrays.json: canonicalize_assignment_with_arrays of
+  designoptpy.sso.family. This copy omits the two cases of the former
+  label-index error and keeps the input of the second one as a success case of
+  the label-rank rule; G326-canonicalize-gapped-labels.json covers gapped labels.
 - G056-vectors-for-assignment-schemes.json: vectors_for_assignment_scheme and
   vectors_for_assignment_schemes of designoptpy.sso.family.
 - G057-stirling-table.json: compute_bell_number of designoptpy.sso.family.
 - G058-commonality-pattern-order.json: all_commonality_patterns and its lazy
   iterator of designoptpy.sso.family.
+- G059-polyhedral-equality-rows.json and G060-minimax-point.json:
+  polyhedral_intersection of designoptpy.sso.family with caller inequality and
+  equality rows.
+- G061-pooled-row-counts.json: the pooled-row counts of find_common_design of
+  designoptpy.sso.family.
+- G325-undecided-linear-program-witness.json: find_common_design of
+  designoptpy.sso.family with an undecided linear-program test.
+- G326-canonicalize-gapped-labels.json: canonicalize_assignment_with_arrays of
+  designoptpy.sso.family with gapped labels.
 
 Each file states its tolerance in its description field or in the test that
 reads it. The native tests read these files, so DesignOptRs keeps the

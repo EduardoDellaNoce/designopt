@@ -1,0 +1,237 @@
+{
+  "description": "polyhedral_intersection with caller inequality rows A @ x <= b and equality rows E @ x = e and the allowance feasibility_tolerance. Decisions compare exactly; point, minimax_point, and largest_normalized_residual with absolute tolerance 1e-9; the sign of the certificate residual exactly (unavailable when no multipliers were checked).",
+  "encoding": "Non-finite numbers are {state: nonfinite, value: nan | positive_infinity | negative_infinity}; an unavailable value (Python None) is {state: unavailable}. Matrices are {shape: [rows, columns], data: row-major values}.",
+  "cases": [
+    {
+      "name": "A: equality x0 + x1 = 0.5",
+      "lower": [
+        0.0,
+        0.0
+      ],
+      "upper": [
+        1.0,
+        1.0
+      ],
+      "regions": "one bounding-box region whose domain and box equal the bounds",
+      "inequalities": {
+        "state": "unavailable"
+      },
+      "equalities": {
+        "matrix": {
+          "shape": [
+            1,
+            2
+          ],
+          "data": [
+            1.0,
+            1.0
+          ]
+        },
+        "rhs": [
+          0.5
+        ]
+      },
+      "feasibility_tolerance": 1e-06,
+      "expected": {
+        "decision": "interior",
+        "row_count": 0,
+        "equality_count": 1,
+        "point": [
+          0.25,
+          0.25
+        ],
+        "minimax_point": [
+          0.25,
+          0.25
+        ],
+        "largest_normalized_residual": -0.25,
+        "certificate_residual_negative": {
+          "state": "unavailable"
+        }
+      }
+    },
+    {
+      "name": "B: x0 <= 0.1 and x0 = 0.6",
+      "lower": [
+        0.0
+      ],
+      "upper": [
+        1.0
+      ],
+      "regions": "one bounding-box region whose domain and box equal the bounds",
+      "inequalities": {
+        "matrix": {
+          "shape": [
+            1,
+            1
+          ],
+          "data": [
+            1.0
+          ]
+        },
+        "rhs": [
+          0.1
+        ]
+      },
+      "equalities": {
+        "matrix": {
+          "shape": [
+            1,
+            1
+          ],
+          "data": [
+            1.0
+          ]
+        },
+        "rhs": [
+          0.6
+        ]
+      },
+      "feasibility_tolerance": 1e-06,
+      "expected": {
+        "decision": "empty",
+        "row_count": 1,
+        "equality_count": 1,
+        "point": {
+          "state": "unavailable"
+        },
+        "minimax_point": [
+          0.6
+        ],
+        "largest_normalized_residual": 0.5,
+        "certificate_residual_negative": true
+      }
+    },
+    {
+      "name": "C: x0 = 3 has no solution in the box",
+      "lower": [
+        0.0
+      ],
+      "upper": [
+        1.0
+      ],
+      "regions": "one bounding-box region whose domain and box equal the bounds",
+      "inequalities": {
+        "state": "unavailable"
+      },
+      "equalities": {
+        "matrix": {
+          "shape": [
+            1,
+            1
+          ],
+          "data": [
+            1.0
+          ]
+        },
+        "rhs": [
+          3.0
+        ]
+      },
+      "feasibility_tolerance": 1e-06,
+      "expected": {
+        "decision": "undecided",
+        "row_count": 0,
+        "equality_count": 1,
+        "point": {
+          "state": "unavailable"
+        },
+        "minimax_point": {
+          "state": "unavailable"
+        },
+        "largest_normalized_residual": {
+          "state": "unavailable"
+        },
+        "certificate_residual_negative": {
+          "state": "unavailable"
+        }
+      }
+    },
+    {
+      "name": "D: gap 5e-7 with tolerance 1e-6",
+      "lower": [
+        0.0
+      ],
+      "upper": [
+        1.0
+      ],
+      "regions": "one bounding-box region whose domain and box equal the bounds",
+      "inequalities": {
+        "matrix": {
+          "shape": [
+            2,
+            1
+          ],
+          "data": [
+            1.0,
+            -1.0
+          ]
+        },
+        "rhs": [
+          0.4,
+          -0.40000050000000004
+        ]
+      },
+      "equalities": {
+        "state": "unavailable"
+      },
+      "feasibility_tolerance": 1e-06,
+      "expected": {
+        "decision": "undecided",
+        "row_count": 2,
+        "equality_count": 0,
+        "point": {
+          "state": "unavailable"
+        },
+        "minimax_point": [
+          0.40000025000000006
+        ],
+        "largest_normalized_residual": 2.500000000349445e-07,
+        "certificate_residual_negative": false
+      }
+    },
+    {
+      "name": "D: gap 5e-7 with tolerance 0",
+      "lower": [
+        0.0
+      ],
+      "upper": [
+        1.0
+      ],
+      "regions": "one bounding-box region whose domain and box equal the bounds",
+      "inequalities": {
+        "matrix": {
+          "shape": [
+            2,
+            1
+          ],
+          "data": [
+            1.0,
+            -1.0
+          ]
+        },
+        "rhs": [
+          0.4,
+          -0.40000050000000004
+        ]
+      },
+      "equalities": {
+        "state": "unavailable"
+      },
+      "feasibility_tolerance": 0.0,
+      "expected": {
+        "decision": "empty",
+        "row_count": 2,
+        "equality_count": 0,
+        "point": {
+          "state": "unavailable"
+        },
+        "minimax_point": [
+          0.40000025000000006
+        ],
+        "largest_normalized_residual": 2.500000000349445e-07,
+        "certificate_residual_negative": true
+      }
+    }
+  ]
+}

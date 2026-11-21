@@ -4,8 +4,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use super::common::{
-    PoolClassifications, SearchReuse, classify_common_rows, find_common_design_reusing,
-    unavailable_common,
+    PoolClassifications, SearchReuse, VariantScoring, check_variant_weights, classify_common_rows,
+    find_common_design_reusing, member_weights, unavailable_common, validate_variant_scoring,
 };
 use super::*;
 
@@ -243,6 +243,8 @@ impl<R: Rng> SubsetSearch<'_, '_, '_, '_, R> {
         }
         let selected = members.iter().map(|&i| self.regions[i]).collect::<Vec<_>>();
         let common = self.common;
+        // The call holds one weight per product variant; this subset scores its members only.
+        let weights = member_weights(common.variant_score_weights.as_ref(), members);
         let mut result = if let Some(finder) = self.execution.finder.as_mut() {
             finder(&selected)?
         } else {
@@ -257,6 +259,7 @@ impl<R: Rng> SubsetSearch<'_, '_, '_, '_, R> {
                 SearchReuse {
                     linear_program: self.memo.miss_programs.get(members),
                     pool: Some((&mut self.memo.pool, members)),
+                    member_weights: weights.clone(),
                 },
             )?
         };
@@ -285,7 +288,12 @@ impl<R: Rng> SubsetSearch<'_, '_, '_, '_, R> {
             let (inside, scores) = classify_common_rows(
                 design.view().insert_axis(ndarray::Axis(0)),
                 &selected,
-                common.use_variant_score,
+                &mut VariantScoring {
+                    use_variant_score: common.use_variant_score,
+                    policy: common.variant_score_policy,
+                    weights: weights.as_ref().map(|values| values.view()),
+                    scorers: &mut self.execution.common.variant_scorers,
+                },
             )?;
             add_count(&mut self.diagnostics.classification_cells, selected.len())?;
             if !inside[0] {
@@ -591,8 +599,35 @@ fn select_clique<R: Rng>(
     ))
 }
 
+/// Reject the variant-score inputs of a grouping call before any model work.
+///
+/// The rules of `validate_variant_scoring` apply. `common.variant_score_weights` holds one entry for every
+/// product variant or one entry per product variant; each subset search uses the entries of its members.
+fn validate_grouping_variant_scoring(
+    regions: &[&dyn CandidateRegion],
+    common: &CommonDesignOptions,
+    execution: &GroupingExecution<'_>,
+) -> Result<()> {
+    validate_variant_scoring(
+        common.use_variant_score,
+        common.custom_variant_score(),
+        &execution.common,
+    )?;
+    check_variant_weights(
+        common
+            .variant_score_weights
+            .as_ref()
+            .map(|weights| weights.view()),
+        Some(regions.len()),
+    )
+}
+
 /// Build a witnessed clique cover, preserving unresolved edges and honest partial coverage.
 /// Budget counts actual finder calls. Pairwise feasibility alone never certifies a full group.
+///
+/// `common.variant_score_weights` takes one weight per product variant (or one for all). Each subset
+/// search and each finder witness check uses the weights of its members, in member order, with the rules
+/// of `common.variant_score_policy` and the callbacks of `execution.common.variant_scorers`.
 pub fn clique_compatible_groups<R: Rng>(
     regions: &[&dyn CandidateRegion],
     requested: CliqueSelectionMethod,
@@ -607,6 +642,7 @@ pub fn clique_compatible_groups<R: Rng>(
     if !regions.is_empty() {
         validate_regions(regions)?;
     }
+    validate_grouping_variant_scoring(regions, common, execution)?;
     let started = Instant::now();
     let method = if requested != CliqueSelectionMethod::Auto {
         requested
@@ -980,6 +1016,8 @@ pub struct CommonalityValidationResult {
 
 /// Validate subsets in increasing cardinality and return the first unprocessed row after a budget stop.
 /// Supplied patterns preserve caller order. Automatic validation grows witnessed and unresolved rows.
+///
+/// The variant-score weights follow the member-weight rule of `clique_compatible_groups`.
 pub fn validate_component_commonality<R: Rng>(
     regions: &[&dyn CandidateRegion],
     patterns: Option<&[Vec<bool>]>,
@@ -994,6 +1032,7 @@ pub fn validate_component_commonality<R: Rng>(
     if !regions.is_empty() {
         validate_regions(regions)?;
     }
+    validate_grouping_variant_scoring(regions, common, execution)?;
     if let Some(patterns) = patterns {
         validate_patterns(patterns, regions.len())?;
     }

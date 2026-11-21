@@ -1,0 +1,176 @@
+{
+  "description": "Pooled-row counts of the retained-sample step of find_common_design: pooled_rows are the scored known designs plus retained inside samples; pooled_member_rows are those inside the exact common bounds with a signed score at most zero, counted before the physical check. Regions are bounding-box regions with the given domain and boxes. The physical residual rows give constraint_function(x) = C @ x - c. Compare exactly.",
+  "encoding": "Non-finite numbers are {state: nonfinite, value: nan | positive_infinity | negative_infinity}; an unavailable value (Python None) is {state: unavailable}. Matrices are {shape: [rows, columns], data: row-major values}.",
+  "cases": [
+    {
+      "name": "five known designs, no physical constraint",
+      "domain": {
+        "lower": [
+          0.0
+        ],
+        "upper": [
+          4.0
+        ]
+      },
+      "boxes": [
+        {
+          "lower": [
+            0.0
+          ],
+          "upper": [
+            2.0
+          ]
+        },
+        {
+          "lower": [
+            1.0
+          ],
+          "upper": [
+            3.0
+          ]
+        }
+      ],
+      "known_designs": {
+        "shape": [
+          5,
+          1
+        ],
+        "data": [
+          0.5,
+          1.5,
+          2.5,
+          1.2,
+          3.5
+        ]
+      },
+      "physical_residual_rows": {
+        "state": "unavailable"
+      },
+      "options": {
+        "check_existing_samples": false,
+        "check_score_optimization": false,
+        "check_with_linear_program": false
+      },
+      "expected": {
+        "feasible": true,
+        "pooled_rows": 5,
+        "pooled_member_rows": 2
+      }
+    },
+    {
+      "name": "five known designs, physical residual 1.4 - x0",
+      "domain": {
+        "lower": [
+          0.0
+        ],
+        "upper": [
+          4.0
+        ]
+      },
+      "boxes": [
+        {
+          "lower": [
+            0.0
+          ],
+          "upper": [
+            2.0
+          ]
+        },
+        {
+          "lower": [
+            1.0
+          ],
+          "upper": [
+            3.0
+          ]
+        }
+      ],
+      "known_designs": {
+        "shape": [
+          5,
+          1
+        ],
+        "data": [
+          0.5,
+          1.5,
+          2.5,
+          1.2,
+          3.5
+        ]
+      },
+      "physical_residual_rows": {
+        "matrix": {
+          "shape": [
+            1,
+            1
+          ],
+          "data": [
+            -1.0
+          ]
+        },
+        "rhs": [
+          -1.4
+        ]
+      },
+      "options": {
+        "check_existing_samples": false,
+        "check_score_optimization": false,
+        "check_with_linear_program": false
+      },
+      "expected": {
+        "feasible": true,
+        "pooled_rows": 5,
+        "pooled_member_rows": 2
+      }
+    },
+    {
+      "name": "no known design",
+      "domain": {
+        "lower": [
+          0.0
+        ],
+        "upper": [
+          4.0
+        ]
+      },
+      "boxes": [
+        {
+          "lower": [
+            0.0
+          ],
+          "upper": [
+            2.0
+          ]
+        },
+        {
+          "lower": [
+            1.0
+          ],
+          "upper": [
+            3.0
+          ]
+        }
+      ],
+      "known_designs": {
+        "shape": [
+          0,
+          1
+        ],
+        "data": []
+      },
+      "physical_residual_rows": {
+        "state": "unavailable"
+      },
+      "options": {
+        "check_existing_samples": false,
+        "check_score_optimization": false,
+        "check_with_linear_program": false
+      },
+      "expected": {
+        "feasible": false,
+        "pooled_rows": 0,
+        "pooled_member_rows": 0
+      }
+    }
+  ]
+}

@@ -3,6 +3,9 @@
 //! The test returns an interior point (the Chebyshev center of the intersection) or a checked
 //! Farkas certificate of emptiness. It trusts no solver output: the interior point is checked like
 //! every other witness, and the certificate is checked in original units with rounding allowances.
+//! Every program optimum also keeps its point, the minimax-residual point (`minimax_point`), for every
+//! decision. The common-design search checks the point of an undecided test like any witness.
+//! Caller equality rows can make the program infeasible; the decision is then undecided.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -29,6 +32,18 @@ pub struct LinearInequalities {
     pub rhs: Array1<f64>,
 }
 
+/// Caller equality rows `matrix * x = rhs` in physical design coordinates.
+///
+/// Every physically feasible design satisfies each row within the feasibility tolerance:
+/// `|matrix_row · x - rhs| <= feasibility_tolerance`. Only the linear program uses them.
+#[derive(Debug, Clone, Serialize)]
+pub struct LinearEqualities {
+    /// Finite coefficients, one row per equality and one column per design coordinate.
+    pub matrix: Array2<f64>,
+    /// Finite right-hand sides, one per row.
+    pub rhs: Array1<f64>,
+}
+
 /// Decision of the linear-program intersection test.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -37,7 +52,10 @@ pub enum PolyhedralOutcome {
     Interior,
     /// A checked Farkas certificate proves that no accepted point exists.
     Empty,
-    /// Neither an interior point nor a checked certificate was found.
+    /// Neither an interior point nor a checked certificate was found. A program optimum keeps its point in
+    /// `PolyhedralEvidence::minimax_point`, for example on the shared plane of two touching regions; the
+    /// common-design search checks it like any witness. A program without an optimum, such as one with
+    /// inconsistent equality rows, has no point.
     Undecided,
     /// A region has no linear membership description (hull, corner removal, or custom geometry).
     NotApplicable,
@@ -49,12 +67,16 @@ pub struct PolyhedralEvidence {
     /// Decision of the test.
     pub outcome: PolyhedralOutcome,
     /// Chebyshev center in physical coordinates for `Interior`. It must still pass the witness checks.
+    /// With caller equality rows, it meets them only up to the simplex feasibility tolerance.
     pub point: Option<Array1<f64>>,
     /// Whether every region has a linear membership description.
     pub is_applicable: bool,
     /// Region and caller inequality rows of the test, after constant rows are removed.
     /// Constraint generation can solve the program with a subset of them (see `active_rows`).
     pub number_rows: usize,
+    /// Caller equality rows of the test. Every program holds all of them, except a constant row
+    /// with an offset of exactly zero, which holds everywhere.
+    pub equality_count: usize,
     /// Region and caller rows in the last solved program. It equals `number_rows` for one direct solve.
     pub active_rows: usize,
     /// Simplex solves of the test. Zero when no program ran.
@@ -72,6 +94,17 @@ pub struct PolyhedralEvidence {
     /// The certificate uses the common bounds of all input regions, so this smaller list is a
     /// candidate empty core, not a proof by itself.
     pub certificate_regions: Option<Vec<usize>>,
+    /// Point of the last solved program in physical coordinates, mapped and clamped to the common bounds
+    /// as the interior point, for every decision: the design of smallest largest normalized residual `s`
+    /// (the minimax-residual point). It equals `point` for `Interior`.
+    ///
+    /// `None` when no program ran, when the last program has no optimum (as `largest_normalized_residual`),
+    /// or when the mapped point is not finite. With constraint generation (`active_rows < number_rows`) it
+    /// is the minimax point of the active rows. When the loop ends because no left-out row is violated, it
+    /// also meets every left-out row within the generation tolerance. With one direct solve it is the
+    /// minimax point of all rows. The test does not verify it; the common-design search checks it as the
+    /// witness candidate of an `Undecided` test.
+    pub minimax_point: Option<Array1<f64>>,
 }
 
 /// Return the evidence of a test that could not use a program, with the given outcome.
@@ -79,18 +112,21 @@ fn evidence_without_program(
     outcome: PolyhedralOutcome,
     is_applicable: bool,
     number_rows: usize,
+    equality_count: usize,
 ) -> PolyhedralEvidence {
     PolyhedralEvidence {
         outcome,
         point: None,
         is_applicable,
         number_rows,
+        equality_count,
         active_rows: 0,
         program_solves: 0,
         program_status: None,
         largest_normalized_residual: None,
         certificate_residual: None,
         certificate_regions: None,
+        minimax_point: None,
     }
 }
 
@@ -117,27 +153,56 @@ struct NormalizedRow {
     unit_row: usize,
 }
 
+/// One caller equality `e · x = rhs` in physical units, accepted points satisfying it within `delta`,
+/// and its normalized form `coefficients · u = normalized_rhs` over the free unit coordinates.
+struct EqualityRow {
+    /// Physical coefficients.
+    e: Array1<f64>,
+    /// Physical right-hand side.
+    rhs: f64,
+    /// `feasibility_tolerance` plus the rounding of the residual `e · x - rhs` over the box.
+    delta: f64,
+    /// Unit-norm coefficients over all `d` unit coordinates. Fixed coordinates hold zero.
+    coefficients: Array1<f64>,
+    /// Normalized right-hand side.
+    normalized_rhs: f64,
+    /// Factor that divides the physical row to give the normalized row.
+    norm: f64,
+}
+
 /// Solve the Chebyshev program on the selected normalized rows, over the free unit coordinates only.
 ///
-/// Inputs: all normalized rows, the indices of the rows in this program, the free coordinate indices,
-/// and the finite bound `s_upper` above every row residual of the unit box. Output: the simplex result.
-/// The variables are `(v, t)`: `v` holds the free unit coordinates and `t = -s`. The rows are
-/// `c · v + t <= r` for each selected row, then `-v_k + t <= 0` and `v_k + t <= 1` for each free
-/// coordinate. The bounds are `v in [0, 1]` and `t in [-s_upper, 1]`, and the objective is `-t`.
+/// Inputs: all normalized rows, the indices of the rows in this program, the normalized equality rows,
+/// the free coordinate indices, and the finite bound `s_upper` above every row residual of the unit box.
+/// Output: the simplex result. The variables are `(v, t)`: `v` holds the free unit coordinates and
+/// `t = -s`. The rows are `c · v + t <= r` for each selected row, then `-v_k + t <= 0` and
+/// `v_k + t <= 1` for each free coordinate, then the equality rows `e · v = r_e` without a `t` term.
+/// The bounds are `v in [0, 1]` and `t in [-s_upper, 1]`, and the objective is `-t`.
 ///
 /// Theory: this is `minimize s` with `s` written as `-t`. A fixed coordinate has zero coefficients in
-/// every row, so it needs no variable. The simplex starts at the lower bounds, `v = 0` and
-/// `t = -s_upper`. That point meets every row, because `s_upper` exceeds every row residual of the
-/// box. No row needs an artificial variable, so the simplex skips its feasibility phase (Phase I).
-/// The rows keep their meaning, so the row multipliers are the multipliers of `minimize s`.
+/// every row, so it needs no variable. Without equality rows, the lower bounds `v = 0` and
+/// `t = -s_upper` meet every row, because `s_upper` exceeds every row residual of the box. No row then
+/// needs an artificial variable, so the simplex skips its feasibility phase (Phase I). An equality row
+/// needs an artificial variable, so with equality rows the simplex runs Phase I, and the program can be
+/// infeasible, for example `x = 3` in the box `[0, 1]`. The rows keep their meaning, so the row
+/// multipliers are the multipliers of `minimize s`.
 fn solve_chebyshev_program(
     normalized: &[NormalizedRow],
     selected: &[usize],
+    equalities: &[EqualityRow],
     free_columns: &[usize],
     s_upper: f64,
 ) -> Result<ProgramResult> {
     let f = free_columns.len();
     let total_rows = selected.len() + 2 * f;
+    let mut equality_matrix = Array2::zeros((equalities.len(), f + 1));
+    let mut equality_rhs = Array1::zeros(equalities.len());
+    for (row, equality) in equalities.iter().enumerate() {
+        for (k, &j) in free_columns.iter().enumerate() {
+            equality_matrix[[row, k]] = equality.coefficients[j];
+        }
+        equality_rhs[row] = equality.normalized_rhs;
+    }
     let mut matrix = Array2::zeros((total_rows, f + 1));
     let mut rhs = Array1::zeros(total_rows);
     for (row, &index) in selected.iter().enumerate() {
@@ -165,42 +230,101 @@ fn solve_chebyshev_program(
         linear: objective,
         constant: 0.0,
         bounds: ProgramBounds::new(program_lower, program_upper)?,
-        constraints: LinearConstraints::new(
-            matrix,
-            rhs,
-            Array2::zeros((0, f + 1)),
-            Array1::zeros(0),
-        )?,
+        constraints: LinearConstraints::new(matrix, rhs, equality_matrix, equality_rhs)?,
     };
     solve_linear_program(
         &model,
         &SimplexOptions {
-            max_iterations: (total_rows + f + 1).saturating_mul(10).max(1000),
+            max_iterations: (total_rows + equalities.len() + f + 1)
+                .saturating_mul(10)
+                .max(1000),
             retain_history: false,
             ..Default::default()
         },
     )
 }
 
+/// Return the multipliers of the selected rows and of the equality rows of one program solve.
+///
+/// Every certificate reads the multipliers through this function. The selected rows come first in the
+/// inequality multipliers of the program, before the box-face rows. The signs are those of the simplex
+/// stationarity convention `gradient + Aᵀλ + Eᵀν = 0`, so `λ >= 0` and `ν` has any sign.
+/// Output: `None`, which means no certificate and keeps the test undecided, when a family is shorter than
+/// its rows or holds a nonfinite value.
+fn program_multipliers(
+    result: &ProgramResult,
+    rows: usize,
+    equalities: usize,
+) -> Option<(ArrayView1<'_, f64>, ArrayView1<'_, f64>)> {
+    if result.inequality_multipliers.len() < rows || result.equality_multipliers.len() != equalities
+    {
+        return None;
+    }
+    let inequality = result
+        .inequality_multipliers
+        .slice_axis(Axis(0), Slice::from(0..rows));
+    let equality = result.equality_multipliers.view();
+    inequality
+        .iter()
+        .chain(equality.iter())
+        .all(|value| value.is_finite())
+        .then_some((inequality, equality))
+}
+
+/// Return the normalized form of one row over the free unit coordinates, or `None` for a nonfinite value.
+///
+/// Inputs: the unit-box coefficients `scaled` (zero at fixed coordinates), their largest magnitude
+/// `largest` (positive and finite), and the offset of the row, its right-hand side minus the row at the
+/// lower bounds. Output: the unit-norm coefficients, the normalized right-hand side, and the divisor of the
+/// physical row. The first scale by `largest` keeps every coefficient in `[-1, 1]`, so the norm cannot
+/// overflow or underflow; a tiny coefficient can still make the right-hand side overflow.
+fn normalized_form(
+    scaled: Array1<f64>,
+    largest: f64,
+    offset: f64,
+) -> Option<(Array1<f64>, f64, f64)> {
+    let unit = scaled.mapv(|value| value / largest);
+    let length = unit.iter().fold(0.0_f64, |norm, value| norm.hypot(*value));
+    let coefficients = unit / length;
+    let rhs = offset / largest / length;
+    let norm = largest * length;
+    (rhs.is_finite() && norm.is_finite() && coefficients.iter().all(|value| value.is_finite()))
+        .then_some((coefficients, rhs, norm))
+}
+
 /// Share of the largest row multiplier below which a multiplier counts as rounding residue of zero
 /// when the empty core is selected. The certificate itself uses every positive multiplier.
 const CORE_MULTIPLIER_SHARE: f64 = 1e-9;
 
-/// Check the multipliers of the selected rows as a Farkas certificate in original units.
+/// Check the multipliers of the selected rows and the equality rows as a Farkas certificate in original units.
 ///
 /// Inputs: the physical and normalized rows, the indices of the rows in the solved program, their
-/// multipliers in program row order, the common bounds, and the coordinate reach `max(|lower|, |upper|)`.
-/// Output: the residual `R - M + rounding` and the sorted regions of the rows that carry the proof, or
-/// `None` for a nonfinite residual. A negative residual proves that no accepted point exists.
-/// Any nonnegative multipliers of any row subset give a valid proof, so a subset program suffices.
+/// multipliers in program row order, the equality rows and their multipliers, the common bounds, and the
+/// coordinate reach `max(|lower|, |upper|)`. Output: the residual `R - M + rounding` and the sorted
+/// regions of the rows that carry the proof, or `None` for a nonfinite residual. A negative residual
+/// proves that no accepted point exists.
+///
+/// With inequality multipliers `y >= 0` and equality multipliers `z` (any sign), both divided by the norm
+/// of their row, the combination is `g = y'A + z'E` and `R = y'(b + delta) + z'e + |z|'delta_e`. Every
+/// accepted point satisfies `A x <= b + delta` and `|E x - e| <= delta_e`, so `z'E x <= z'e + |z|'delta_e`,
+/// and `g · x <= R`. Any nonnegative `y` and any `z` of any row subset give a valid proof, so a subset
+/// program suffices and a wrong multiplier sign can only fail the check. The rounding bound adds the
+/// equality terms `|z|'(|E| reach + |e| + delta_e)` to the magnitude and counts the equality rows.
 /// A row carries the proof when its multiplier exceeds `CORE_MULTIPLIER_SHARE` of the largest one. A
 /// zero multiplier of a degenerate optimum can come back as a tiny positive value; leaving it out keeps
-/// the core small. The core is tested again before it is stored, so this choice proves nothing by itself.
+/// the core small. Equality rows own no region. The core is tested again before it is stored, so this
+/// choice proves nothing by itself.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "The two row families, their multipliers, the bounds, and the reach are distinct inputs of the check."
+)]
 fn farkas_residual(
     unit_rows: &[UnitRow],
     normalized: &[NormalizedRow],
     selected: &[usize],
-    multipliers: &Array1<f64>,
+    multipliers: ArrayView1<'_, f64>,
+    equalities: &[EqualityRow],
+    equality_multipliers: ArrayView1<'_, f64>,
     bounds: &DesignBox,
     reach: &Array1<f64>,
 ) -> Option<(f64, Vec<usize>)> {
@@ -231,8 +355,20 @@ fn farkas_residual(
             regions.extend(unit_row.region);
         }
     }
+    for (equality, &weight) in equalities.iter().zip(equality_multipliers) {
+        let multiplier = weight / equality.norm;
+        if multiplier == 0.0 {
+            continue;
+        }
+        for j in 0..d {
+            g[j] += multiplier * equality.e[j];
+            g_magnitude[j] += (multiplier * equality.e[j]).abs();
+        }
+        combined += multiplier * equality.rhs + multiplier.abs() * equality.delta;
+        combined_magnitude += multiplier.abs() * (equality.rhs.abs() + equality.delta);
+    }
     let minimum: f64 = (0..d).map(|j| (g[j] * lower[j]).min(g[j] * upper[j])).sum();
-    let terms = (selected.len() + d + 2) as f64;
+    let terms = (selected.len() + equalities.len() + d + 2) as f64;
     let rounding = 2.0
         * terms
         * f64::EPSILON
@@ -246,38 +382,70 @@ fn farkas_residual(
     residual.is_finite().then_some((residual, regions))
 }
 
+/// Decide whether the regions, the common bounds, and optional caller inequality rows share a point.
+///
+/// This is `polyhedral_intersection_with_equalities` without caller equality rows; see there for the
+/// inputs, the outputs, the method, and its theory.
+pub fn polyhedral_intersection(
+    regions: &[&dyn CandidateRegion],
+    bounds: &DesignBox,
+    rows: Option<&LinearInequalities>,
+    feasibility_tolerance: f64,
+) -> Result<PolyhedralEvidence> {
+    polyhedral_intersection_with_equalities(regions, bounds, rows, None, feasibility_tolerance)
+}
+
 /// Decide whether the regions, the common bounds, and optional caller rows share a point.
 ///
 /// Inputs: regions of one coordinate width, their finite common bounds (an intersection of their
-/// domains and membership boxes), optional caller rows, and the nonnegative feasibility tolerance
-/// that applies to the caller rows. Output: the outcome, the interior point, and the evidence.
-/// Errors: an input error for rows of another width or nonfinite rows.
+/// domains and membership boxes), optional caller inequality rows `A x <= b` and equality rows
+/// `E x = e`, and the nonnegative feasibility tolerance that applies to the caller rows: every
+/// physically feasible design satisfies `A x - b <= feasibility_tolerance` and
+/// `|E x - e| <= feasibility_tolerance`. Output: the outcome, the interior point, the minimax-residual
+/// point, and the evidence. Errors: an input error for rows of another width or nonfinite rows.
 ///
 /// Behavior: every planar cut gives one row `-c · x <= -c · a`, and every box adds no row, because
 /// the common bounds already hold its membership box. Another region class gives `NotApplicable`.
 /// In domain-normalized coordinates `u = (x - lower) / (upper - lower)`, each row is divided by its
 /// Euclidean norm (after a scale by its largest coefficient, so no norm overflows). The program
-/// minimizes `s` subject to every normalized row residual `<= s` and every box-face distance `<= s`:
-/// its point is the Chebyshev center, the center of the largest inscribed ball. `s < 0` gives
-/// `Interior`. Otherwise the row multipliers `y >= 0` are checked as a Farkas certificate in original
-/// units: `g = y'A`, `R = y'(b + delta)`, `M = sum(min(g .* lower, g .* upper))`. `R - M + rounding < 0`
-/// proves `Empty`. Anything else, including a nonfinite normalized value, is `Undecided`.
+/// minimizes `s` subject to every normalized inequality residual `<= s`, every box-face distance `<= s`,
+/// and every normalized equality row exactly (no `s` term): without equality rows its point is the
+/// Chebyshev center, the center of the largest inscribed ball; with them, the ball lies in the plane of
+/// the equality rows. `s < 0` gives `Interior`. Otherwise the multipliers `y >= 0` of the inequality
+/// rows and `z` (any sign) of the equality rows are checked as a Farkas certificate in original units:
+/// `g = y'A + z'E`, `R = y'(b + delta) + z'e + |z|'delta_e`, `M = sum(min(g .* lower, g .* upper))`.
+/// `R - M + rounding < 0` proves `Empty`. Anything else, including a nonfinite normalized value, is
+/// `Undecided`. With equality rows, the program needs its feasibility phase and can be infeasible (for
+/// example `x = 3` in the box `[0, 1]`); the decision is then `Undecided` without a point.
+/// Every program optimum keeps its point in `minimax_point`, for every decision; it equals `point` for
+/// `Interior`. The common-design search checks the point of an `Undecided` test like any witness.
 ///
-/// The program is solved by constraint generation when it has more than `max(2 f, 8)` rows for `f`
-/// free coordinates: the first program holds the face rows only. After each solve, every left-out row
-/// is tested at the program point. The most violated rows, at most `max(2 f, 8)`, join the program,
-/// and it is solved again. A solve with `s >= 0` first tries its own multipliers as a certificate.
-/// The loop stops at a passing certificate, or when no left-out row is violated. Fewer rows give one
-/// direct solve.
+/// An equality row without a free coefficient is constant over the box. It is dropped when its offset
+/// `e - E_row · lower` is exactly zero. Otherwise the test is `Undecided` without a program, because a
+/// design can still meet the row within the feasibility tolerance. An `Interior` point meets the equality
+/// rows only up to the simplex feasibility tolerance, so a direct caller checks
+/// `|E x - e| <= feasibility_tolerance` before use.
 ///
-/// Theory: every accepted point `x` satisfies `A x <= b + delta` and lies in the box, so
-/// `g · x <= R` and `g · x >= M`; `R < M` is a contradiction. The allowance `delta` of a planar row
+/// The program is solved by constraint generation when it has more than `max(2 f, 8)` inequality rows
+/// for `f` free coordinates: the first program holds the face rows and the equality rows only. After
+/// each solve, every left-out row is tested at the program point. The most violated rows, at most
+/// `max(2 f, 8)`, join the program, and it is solved again. Equality rows stay in every program. A solve
+/// with `s >= 0` first tries its own multipliers as a certificate. The loop stops at a passing
+/// certificate, at a program without an optimum, or when no left-out row is violated. Fewer rows give
+/// one direct solve.
+///
+/// Theory: every accepted point `x` satisfies `A x <= b + delta`, `|E x - e| <= delta_e`, and lies in the
+/// box, so `g · x <= R` and `g · x >= M`; `R < M` is a contradiction. The allowance `delta` of a planar row
 /// covers its membership allowance and the rounding of its membership test and of `c · a`,
 /// `delta = t + 2 K Lmax + K sum(|c .* a|)` with `K = max(10, d + 2) * eps`, `Lmax` the largest
-/// `sum(|c .* (a - x)|)` over the box, and `t` the explicit tolerance or `K Lmax`. A caller row adds
-/// the feasibility tolerance and the rounding of its own evaluation. The Chebyshev center lies far
-/// from every boundary, so a thin overlap still yields a robust witness. The program uses `f64`
-/// only, so the proof needs no precision rule.
+/// `sum(|c .* (a - x)|)` over the box, and `t` the explicit tolerance or `K Lmax`. A caller inequality row
+/// adds the feasibility tolerance and the rounding of its own evaluation,
+/// `delta = tol + K (|a| · reach + |b|)`, and an equality row the same,
+/// `delta_e = tol + K (|e_row| · reach + |e|)`, with `reach = max(|lower|, |upper|)`. So a design that the
+/// physical check accepts within the tolerance never contradicts the certificate, and a system that is
+/// empty only by a margin below the allowance is `Undecided`. The Chebyshev center lies far from every
+/// boundary, so a thin overlap still yields a robust witness. The program uses `f64` only, so the proof
+/// needs no precision rule.
 ///
 /// Constraint generation keeps the decision of one program with all rows, in exact arithmetic. A row
 /// subset gives a larger feasible set, so its minimum `s` is a lower bound of the full minimum. A point
@@ -285,10 +453,11 @@ fn farkas_residual(
 /// Multipliers of any row subset that pass the check prove emptiness. Only the returned point can differ
 /// when the program has several minimizing points. The dense simplex work grows with the cube of the row
 /// count, so a few small programs cost far less than one large program, and they fail less often.
-pub fn polyhedral_intersection(
+pub fn polyhedral_intersection_with_equalities(
     regions: &[&dyn CandidateRegion],
     bounds: &DesignBox,
     rows: Option<&LinearInequalities>,
+    equalities: Option<&LinearEqualities>,
     feasibility_tolerance: f64,
 ) -> Result<PolyhedralEvidence> {
     let d = bounds.dimension();
@@ -307,6 +476,21 @@ pub fn polyhedral_intersection(
                 .into(),
         ));
     }
+    if let Some(rows) = equalities
+        && (rows.matrix.ncols() != d
+            || rows.matrix.nrows() != rows.rhs.len()
+            || rows
+                .matrix
+                .iter()
+                .chain(rows.rhs.iter())
+                .any(|value| !value.is_finite()))
+    {
+        return Err(DesignOptError::InvalidInput(
+            "linear equality rows need finite coefficients of the region width and one right-hand side per row"
+                .into(),
+        ));
+    }
+    let equality_count = equalities.map_or(0, |rows| rows.rhs.len());
     let mut planes: Vec<(usize, MembershipHalfSpace)> = Vec::new();
     for (position, region) in regions.iter().enumerate() {
         match region.membership_half_spaces() {
@@ -315,6 +499,7 @@ pub fn polyhedral_intersection(
                 return Ok(evidence_without_program(
                     PolyhedralOutcome::NotApplicable,
                     false,
+                    0,
                     0,
                 ));
             }
@@ -367,6 +552,7 @@ pub fn polyhedral_intersection(
             PolyhedralOutcome::Undecided,
             true,
             unit_rows.len(),
+            equality_count,
         ));
     }
     // Normalize each row over the free unit coordinates. A row without free coefficients is constant.
@@ -380,6 +566,7 @@ pub fn polyhedral_intersection(
                 PolyhedralOutcome::Undecided,
                 true,
                 unit_rows.len(),
+                equality_count,
             ));
         }
         if largest == 0.0 {
@@ -393,8 +580,12 @@ pub fn polyhedral_intersection(
                         .map(|(a, r)| (a * r).abs())
                         .sum::<f64>());
             if row.offset + row.delta + rounding < 0.0 {
-                let mut evidence =
-                    evidence_without_program(PolyhedralOutcome::Empty, true, unit_rows.len());
+                let mut evidence = evidence_without_program(
+                    PolyhedralOutcome::Empty,
+                    true,
+                    unit_rows.len(),
+                    equality_count,
+                );
                 evidence.certificate_residual = Some(row.offset + row.delta + rounding);
                 evidence.certificate_regions = Some(row.region.into_iter().collect());
                 return Ok(evidence);
@@ -404,22 +595,19 @@ pub fn polyhedral_intersection(
                     PolyhedralOutcome::Undecided,
                     true,
                     unit_rows.len(),
+                    equality_count,
                 ));
             }
             continue;
         }
-        let unit = scaled.mapv(|value| value / largest);
-        let length = unit.iter().fold(0.0_f64, |norm, value| norm.hypot(*value));
-        let coefficients = unit / length;
-        let rhs = row.offset / largest / length;
-        let norm = largest * length;
-        if !rhs.is_finite() || !norm.is_finite() || coefficients.iter().any(|v| !v.is_finite()) {
+        let Some((coefficients, rhs, norm)) = normalized_form(scaled, largest, row.offset) else {
             return Ok(evidence_without_program(
                 PolyhedralOutcome::Undecided,
                 true,
                 unit_rows.len(),
+                equality_count,
             ));
-        }
+        };
         normalized.push(NormalizedRow {
             coefficients,
             rhs,
@@ -428,8 +616,53 @@ pub fn polyhedral_intersection(
         });
     }
     let number_rows = normalized.len();
+    // Normalize the caller equality rows in the same way. They own no region.
+    let mut equality_rows: Vec<EqualityRow> = Vec::new();
+    if let Some(rows) = equalities {
+        for (row, &rhs) in rows.matrix.rows().into_iter().zip(&rows.rhs) {
+            let scale: f64 = (0..d).map(|j| row[j].abs() * reach[j]).sum::<f64>() + rhs.abs();
+            let delta = feasibility_tolerance + k * scale;
+            let offset = rhs - (0..d).map(|j| row[j] * lower[j]).sum::<f64>();
+            let scaled =
+                Array1::from_shape_fn(d, |j| if free[j] { row[j] * widths[j] } else { 0.0 });
+            let largest = scaled.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
+            let undecided = || {
+                evidence_without_program(
+                    PolyhedralOutcome::Undecided,
+                    true,
+                    number_rows,
+                    equality_count,
+                )
+            };
+            if !delta.is_finite() || !offset.is_finite() || !largest.is_finite() {
+                return Ok(undecided());
+            }
+            if largest == 0.0 {
+                // A constant equality row holds everywhere at offset zero and exactly nowhere otherwise.
+                // A design can still meet it within the tolerance, so a nonzero offset cannot decide.
+                if offset != 0.0 {
+                    return Ok(undecided());
+                }
+                continue;
+            }
+            let Some((coefficients, normalized_rhs, norm)) =
+                normalized_form(scaled, largest, offset)
+            else {
+                return Ok(undecided());
+            };
+            equality_rows.push(EqualityRow {
+                e: row.to_owned(),
+                rhs,
+                delta,
+                coefficients,
+                normalized_rhs,
+                norm,
+            });
+        }
+    }
     let free_columns: Vec<usize> = (0..d).filter(|&j| free[j]).collect();
-    // Any point of the box meets every row with s at this bound, so each program is feasible and bounded.
+    // Any point of the box meets every inequality row with s at this bound, so each program is bounded.
+    // Without equality rows it is also feasible. Equality rows can make it infeasible, which gives `Undecided`.
     let s_upper = 1.0
         + normalized
             .iter()
@@ -437,21 +670,28 @@ pub fn polyhedral_intersection(
             .fold(0.0_f64, f64::max);
     let batch = (2 * free_columns.len()).max(8);
     let tolerance = SimplexOptions::default().feasibility_tolerance;
-    // Few rows give one direct solve. More rows start from the face rows alone.
+    // Few rows give one direct solve. More rows start from the face rows (and equality rows) alone.
     let mut active: Vec<usize> = if number_rows <= batch {
         (0..number_rows).collect()
     } else {
         Vec::new()
     };
     let mut is_active = vec![number_rows <= batch; number_rows];
-    let mut evidence = evidence_without_program(PolyhedralOutcome::Undecided, true, number_rows);
+    let mut evidence = evidence_without_program(
+        PolyhedralOutcome::Undecided,
+        true,
+        number_rows,
+        equality_count,
+    );
     loop {
-        let result = solve_chebyshev_program(&normalized, &active, &free_columns, s_upper)?;
+        let result =
+            solve_chebyshev_program(&normalized, &active, &equality_rows, &free_columns, s_upper)?;
         evidence.program_solves += 1;
         evidence.active_rows = active.len();
         evidence.program_status = Some(result.status.as_str().into());
         evidence.largest_normalized_residual = None;
         evidence.certificate_residual = None;
+        evidence.minimax_point = None;
         let Some(value) = result.objective_value.filter(|_| {
             result.status == OptimizationStatus::Optimal
                 && result.success
@@ -465,6 +705,11 @@ pub fn polyhedral_intersection(
         for (column, &j) in free_columns.iter().enumerate() {
             unit_point[j] = result.point[column];
         }
+        // The minimax-residual point of this program in design coordinates, clamped to the bounds.
+        let point = Array1::from_shape_fn(d, |j| {
+            (lower[j] + widths[j] * unit_point[j].clamp(0.0, 1.0)).clamp(lower[j], upper[j])
+        });
+        evidence.minimax_point = point.iter().all(|value| value.is_finite()).then_some(point);
         // Left-out rows whose residual exceeds `s` at the program point, most violated first.
         // Equal violations keep the row order, so the rounds are reproducible.
         let mut violated: Vec<(f64, usize)> = (0..number_rows)
@@ -477,14 +722,19 @@ pub fn polyhedral_intersection(
             .collect();
         if value >= 0.0 {
             // The full minimum is at least this value, so no interior point exists. Try the certificate.
-            if let Some((residual, certificate_regions)) = farkas_residual(
-                &unit_rows,
-                &normalized,
-                &active,
-                &result.inequality_multipliers,
-                bounds,
-                &reach,
-            ) {
+            if let Some((inequality, equality)) =
+                program_multipliers(&result, active.len(), equality_rows.len())
+                && let Some((residual, certificate_regions)) = farkas_residual(
+                    &unit_rows,
+                    &normalized,
+                    &active,
+                    inequality,
+                    &equality_rows,
+                    equality,
+                    bounds,
+                    &reach,
+                )
+            {
                 evidence.certificate_residual = Some(residual);
                 if residual < 0.0 {
                     evidence.outcome = PolyhedralOutcome::Empty;
@@ -514,12 +764,9 @@ pub fn polyhedral_intersection(
                 }
                 continue;
             }
-            let point = Array1::from_shape_fn(d, |j| {
-                (lower[j] + widths[j] * unit_point[j].clamp(0.0, 1.0)).clamp(lower[j], upper[j])
-            });
-            if point.iter().all(|value| value.is_finite()) {
+            if let Some(point) = &evidence.minimax_point {
                 evidence.outcome = PolyhedralOutcome::Interior;
-                evidence.point = Some(point);
+                evidence.point = Some(point.clone());
             }
             return Ok(evidence);
         }

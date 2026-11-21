@@ -1,5 +1,5 @@
 {
-  "description": "canonicalize_assignment_with_arrays: labels become first-appearance labels, and the equal-width column blocks of each companion matrix move with their groups. Rows are kept. With at least one companion, every label must index a block from zero. Error cases record the DesignOptPy class and message; compare the error class only.",
+  "description": "canonicalize_assignment_with_arrays: labels become first-appearance labels, and the equal-width column blocks of each companion matrix move with their groups. The blocks follow the ascending distinct labels (label rank). Rows are kept. Error cases record the DesignOptPy class and message; compare the error class only. This copy omits the two cases of the former label-index error (labels [5, 5, 9] with a companion, and labels [2, 0] with a zero-column companion); G326-canonicalize-gapped-labels.json covers gapped labels, and the second input is kept as a success case under the rank rule.",
   "encoding": "arrays are {shape: [rows, columns], data: row-major values}",
   "cases": [
     {
@@ -288,33 +288,7 @@
       }
     },
     {
-      "name": "gapped labels with a companion",
-      "labels": [
-        5,
-        5,
-        9
-      ],
-      "arrays": [
-        {
-          "shape": [
-            1,
-            4
-          ],
-          "data": [
-            50.0,
-            51.0,
-            90.0,
-            91.0
-          ]
-        }
-      ],
-      "error": {
-        "class": "ValueError",
-        "message": "group labels must index the supplied array blocks from zero"
-      }
-    },
-    {
-      "name": "label outside the blocks of a zero-column companion",
+      "name": "gapped labels with a zero-column companion",
       "labels": [
         2,
         0
@@ -328,9 +302,20 @@
           "data": []
         }
       ],
-      "error": {
-        "class": "ValueError",
-        "message": "group labels must index the supplied array blocks from zero"
+      "expected": {
+        "groups": [
+          0,
+          1
+        ],
+        "arrays": [
+          {
+            "shape": [
+              1,
+              0
+            ],
+            "data": []
+          }
+        ]
       }
     }
   ],

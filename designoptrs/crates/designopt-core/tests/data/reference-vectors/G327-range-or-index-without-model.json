@@ -1,0 +1,82 @@
+{
+  "description": "A trusted range or a measure index of SurrogateMapping without the model of its group is an input error. Each case sets the option and the default row of its group, without any model. Compare the error class and the message exactly.",
+  "encoding": "Non-finite numbers are {state: nonfinite, value: nan | positive_infinity | negative_infinity}; an unavailable value (Python None) is {state: unavailable}. Matrices are {shape: [rows, columns], data: row-major values}.",
+  "cases": [
+    {
+      "options": {
+        "performance_trusted_range": {
+          "shape": [
+            2,
+            1
+          ],
+          "data": [
+            0.0,
+            1.0
+          ]
+        },
+        "default_performance": [
+          1.0
+        ]
+      },
+      "models": "none",
+      "expected": {
+        "error_class": "input",
+        "message": "performance_trusted_range requires a performance model"
+      }
+    },
+    {
+      "options": {
+        "feasibility_trusted_range": {
+          "shape": [
+            2,
+            1
+          ],
+          "data": [
+            0.0,
+            1.0
+          ]
+        },
+        "default_feasibility": [
+          5.0,
+          6.0
+        ]
+      },
+      "models": "none",
+      "expected": {
+        "error_class": "input",
+        "message": "feasibility_trusted_range requires a feasibility model"
+      }
+    },
+    {
+      "options": {
+        "performance_measure_index": [
+          0
+        ],
+        "default_performance": [
+          1.0
+        ]
+      },
+      "models": "none",
+      "expected": {
+        "error_class": "input",
+        "message": "performance_measure_index requires a performance model"
+      }
+    },
+    {
+      "options": {
+        "feasibility_measure_index": [
+          1
+        ],
+        "default_feasibility": [
+          5.0,
+          6.0
+        ]
+      },
+      "models": "none",
+      "expected": {
+        "error_class": "input",
+        "message": "feasibility_measure_index requires a feasibility model"
+      }
+    }
+  ]
+}

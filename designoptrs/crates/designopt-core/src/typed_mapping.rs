@@ -292,6 +292,10 @@ pub struct SurrogateMappingMetadata<P, F> {
 }
 
 /// Optional typed mutable predictors with independent defaults and retained prediction evidence.
+///
+/// Each group (performance and physical feasibility) can take a trusted design range and a measure index
+/// (prediction column selection). Both apply to the model predictions of their group only, so both need
+/// the model of their group: `validate` and `response` reject a range or an index without it.
 pub struct SurrogateMapping<'callback, P = (), F = ()> {
     performance_model: Option<Box<MappingPredictor<'callback, P>>>,
     feasibility_model: Option<Box<MappingPredictor<'callback, F>>>,
@@ -299,6 +303,8 @@ pub struct SurrogateMapping<'callback, P = (), F = ()> {
     default_feasibility: Option<Array1<f64>>,
     performance_trusted_range: Option<Array2<f64>>,
     feasibility_trusted_range: Option<Array2<f64>>,
+    performance_measure_index: Option<Vec<usize>>,
+    feasibility_measure_index: Option<Vec<usize>>,
     last_output: Option<SurrogateMappingMetadata<P, F>>,
 }
 
@@ -312,6 +318,8 @@ impl SurrogateMapping<'static, (), ()> {
             default_feasibility: None,
             performance_trusted_range: None,
             feasibility_trusted_range: None,
+            performance_measure_index: None,
+            feasibility_measure_index: None,
             last_output: None,
         }
     }
@@ -339,12 +347,15 @@ impl<'callback, P, F> SurrogateMapping<'callback, P, F> {
             default_feasibility: self.default_feasibility,
             performance_trusted_range: self.performance_trusted_range,
             feasibility_trusted_range: self.feasibility_trusted_range,
+            performance_measure_index: self.performance_measure_index,
+            feasibility_measure_index: self.feasibility_measure_index,
             last_output: None,
         }
     }
 
     /// Select a mutable typed feasibility model and clear earlier bridge metadata. The performance model and defaults remain configured.
     /// Independent callback captures replace source dynamic parameter passing without opaque Python storage.
+    /// The configured trusted ranges and measure indices remain configured.
     pub fn with_feasibility_model<'next, M, O>(self, model: M) -> SurrogateMapping<'next, P, O>
     where
         'callback: 'next,
@@ -357,6 +368,8 @@ impl<'callback, P, F> SurrogateMapping<'callback, P, F> {
             default_feasibility: self.default_feasibility,
             performance_trusted_range: self.performance_trusted_range,
             feasibility_trusted_range: self.feasibility_trusted_range,
+            performance_measure_index: self.performance_measure_index,
+            feasibility_measure_index: self.feasibility_measure_index,
             last_output: None,
         }
     }
@@ -378,7 +391,8 @@ impl<'callback, P, F> SurrogateMapping<'callback, P, F> {
     /// Set the performance model's optional inclusive trusted design range and clear earlier bridge metadata.
     /// The owned range has shape (2, dimensions), with lower then upper bounds. NaN is invalid.
     /// Infinite and reversed bounds are valid. Reversed bounds admit no design. None predicts every design.
-    /// The range affects only a present model. Defaults remain independent of it.
+    /// The range needs the performance model, because a default row has no prediction to restrict:
+    /// `validate` and `response` reject a range without the model. The model can be set before or after it.
     pub fn with_performance_trusted_range(mut self, range: Option<Array2<f64>>) -> Result<Self> {
         self.performance_trusted_range =
             validate_trusted_range(range, "performance_trusted_range")?;
@@ -389,11 +403,80 @@ impl<'callback, P, F> SurrogateMapping<'callback, P, F> {
     /// Set the feasibility model's optional inclusive trusted design range and clear earlier bridge metadata.
     /// The owned range has two bound rows without NaN. Infinite or reversed bounds are valid.
     /// None predicts every design. A model's range width is checked against the design width when used.
+    /// The range needs the feasibility model: `validate` and `response` reject a range without it.
     pub fn with_feasibility_trusted_range(mut self, range: Option<Array2<f64>>) -> Result<Self> {
         self.feasibility_trusted_range =
             validate_trusted_range(range, "feasibility_trusted_range")?;
         self.last_output = None;
         Ok(self)
+    }
+
+    /// Select zero-based performance prediction columns, in the given order, and clear earlier bridge metadata.
+    ///
+    /// Input: `None` (default) keeps every column; `Some(index)` keeps the columns `index`, and a repeated
+    /// index repeats its column. The response validates the whole prediction first and then selects; a
+    /// design outside the trusted range gets `+inf` in every selected column. An index at or above the
+    /// prediction width is an input error at the response, also when every design is skipped and the
+    /// zero-row prediction declares the width. The index needs the performance model, because a default
+    /// row already describes the selected response: `validate` and `response` reject an index without it.
+    /// Errors (`InvalidInput`): `"performance_measure_index must be None or a nonempty index vector"` for
+    /// an empty vector, because `None` already means every column.
+    pub fn with_performance_measure_index(mut self, index: Option<Vec<usize>>) -> Result<Self> {
+        self.performance_measure_index =
+            validate_measure_index(index, "performance_measure_index")?;
+        self.last_output = None;
+        Ok(self)
+    }
+
+    /// Select zero-based feasibility prediction columns, in the given order, and clear earlier bridge metadata.
+    ///
+    /// The rules of `with_performance_measure_index` apply to the feasibility model and its field name:
+    /// `"feasibility_measure_index must be None or a nonempty index vector"` for an empty vector.
+    pub fn with_feasibility_measure_index(mut self, index: Option<Vec<usize>>) -> Result<Self> {
+        self.feasibility_measure_index =
+            validate_measure_index(index, "feasibility_measure_index")?;
+        self.last_output = None;
+        Ok(self)
+    }
+
+    /// Require the model of each group that has a trusted range or a measure index.
+    ///
+    /// A range or an index applies to model predictions only, so without the model of its group it would
+    /// change nothing; it is an input error. The format checks ran in the builders. The requirements are
+    /// checked in this order (`InvalidInput`): `"performance_trusted_range requires a performance model"`,
+    /// `"feasibility_trusted_range requires a feasibility model"`, `"performance_measure_index requires a
+    /// performance model"`, and `"feasibility_measure_index requires a feasibility model"`. `response`
+    /// calls this check first, before any model call, because the builders can attach a model after the
+    /// range or the index.
+    pub fn validate(&self) -> Result<()> {
+        let requirements = [
+            (
+                self.performance_trusted_range.is_some(),
+                self.performance_model.is_some(),
+                "performance_trusted_range requires a performance model",
+            ),
+            (
+                self.feasibility_trusted_range.is_some(),
+                self.feasibility_model.is_some(),
+                "feasibility_trusted_range requires a feasibility model",
+            ),
+            (
+                self.performance_measure_index.is_some(),
+                self.performance_model.is_some(),
+                "performance_measure_index requires a performance model",
+            ),
+            (
+                self.feasibility_measure_index.is_some(),
+                self.feasibility_model.is_some(),
+                "feasibility_measure_index requires a feasibility model",
+            ),
+        ];
+        for (configured, model, message) in requirements {
+            if configured && !model {
+                return Err(DesignOptError::InvalidInput(message.into()));
+            }
+        }
+        Ok(())
     }
 
     /// Evaluate admitted designs with each predictor, or repeat defaults across finite sample-major rows.
@@ -404,21 +487,30 @@ impl<'callback, P, F> SurrogateMapping<'callback, P, F> {
     /// Each trusted range screens designs before prediction, so unsupported rows never reach the model.
     /// An all-skipped group still queries zero rows once to declare output width, then discards that model output.
     /// The result retains per-model skip masks. A trusted range is a support heuristic, not a feasibility certificate.
+    /// A measure index keeps the selected prediction columns after the prediction is validated.
+    /// The model requirements of `validate` are checked first, before the samples and any model call.
     pub fn response(
         &mut self,
         samples: ArrayView2<'_, f64>,
     ) -> Result<MappingResult<SurrogateMappingMetadata<P, F>>> {
+        self.validate()?;
         validate_samples(samples)?;
         let performance = prediction_or_default(
             &mut self.performance_model,
             self.default_performance.as_ref(),
             self.performance_trusted_range.as_ref(),
+            self.performance_measure_index
+                .as_deref()
+                .map(|index| (index, "performance_measure_index")),
             samples,
         )?;
         let feasibility = prediction_or_default(
             &mut self.feasibility_model,
             self.default_feasibility.as_ref(),
             self.feasibility_trusted_range.as_ref(),
+            self.feasibility_measure_index
+                .as_deref()
+                .map(|index| (index, "feasibility_measure_index")),
             samples,
         )?;
         MappingResult::new(
@@ -536,6 +628,30 @@ fn validate_trusted_range(range: Option<Array2<f64>>, name: &str) -> Result<Opti
     Ok(range)
 }
 
+/// Validate an optional measure index: `None` keeps every column, and an empty vector is an input error.
+fn validate_measure_index(index: Option<Vec<usize>>, name: &str) -> Result<Option<Vec<usize>>> {
+    if index.as_ref().is_some_and(Vec::is_empty) {
+        return Err(DesignOptError::InvalidInput(format!(
+            "{name} must be None or a nonempty index vector"
+        )));
+    }
+    Ok(index)
+}
+
+/// Keep the columns `index` of a validated prediction, in order, or return the prediction unchanged.
+/// An index at or above the prediction width is an input error that names the index field.
+fn select_columns(values: Array2<f64>, index: Option<(&[usize], &str)>) -> Result<Array2<f64>> {
+    let Some((index, name)) = index else {
+        return Ok(values);
+    };
+    if index.iter().any(|&column| column >= values.ncols()) {
+        return Err(DesignOptError::InvalidInput(format!(
+            "{name} selects a column outside the prediction width"
+        )));
+    }
+    Ok(values.select(Axis(1), index))
+}
+
 /// One prepared prediction group keeps its mean rows, model evidence, and skipped-design mask together.
 struct PredictionGroup<M> {
     measure: Option<Array2<f64>>,
@@ -546,10 +662,14 @@ struct PredictionGroup<M> {
 /// Predict only rows admitted by a model's trusted range and restore their original row positions.
 /// Return optional sample-major means, original admitted-row metadata, and a per-design skip mask.
 /// Missing models use finite defaults and have no mask. All-skipped models receive a zero-row query for their output width.
+/// An optional measure index (with its field name) selects the columns of the validated prediction; the
+/// zero-row prediction of an all-skipped model also declares the width for this selection. Defaults are
+/// never indexed: `SurrogateMapping::validate` requires the model of an index.
 fn prediction_or_default<M>(
     model: &mut Option<Box<MappingPredictor<'_, M>>>,
     default: Option<&Array1<f64>>,
     trusted_range: Option<&Array2<f64>>,
+    measure_index: Option<(&[usize], &str)>,
     samples: ArrayView2<'_, f64>,
 ) -> Result<PredictionGroup<M>> {
     let Some(model) = model else {
@@ -563,7 +683,7 @@ fn prediction_or_default<M>(
         let prediction = model(samples)?;
         validate_group(&prediction.values, samples.nrows(), true)?;
         return Ok(PredictionGroup {
-            measure: Some(prediction.values),
+            measure: Some(select_columns(prediction.values, measure_index)?),
             output: Some(prediction.output),
             skipped: Some(Array1::from_elem(samples.nrows(), false)),
         });
@@ -583,9 +703,11 @@ fn prediction_or_default<M>(
     let query = samples.select(Axis(0), &admitted);
     let prediction = model(query.view())?;
     validate_group(&prediction.values, admitted.len(), true)?;
+    // The zero-row prediction of an all-skipped query still declares the width for the selection.
+    let selected = select_columns(prediction.values, measure_index)?;
     if samples
         .nrows()
-        .checked_mul(prediction.values.ncols())
+        .checked_mul(selected.ncols())
         .and_then(|size| size.checked_mul(std::mem::size_of::<f64>()))
         .is_none_or(|bytes| bytes > isize::MAX as usize)
     {
@@ -593,9 +715,9 @@ fn prediction_or_default<M>(
             "trusted prediction groups exceed addressable memory".into(),
         ));
     }
-    let mut values = Array2::from_elem((samples.nrows(), prediction.values.ncols()), f64::INFINITY);
+    let mut values = Array2::from_elem((samples.nrows(), selected.ncols()), f64::INFINITY);
     for (local, &row) in admitted.iter().enumerate() {
-        values.row_mut(row).assign(&prediction.values.row(local));
+        values.row_mut(row).assign(&selected.row(local));
     }
     let output = if admitted.is_empty() {
         None

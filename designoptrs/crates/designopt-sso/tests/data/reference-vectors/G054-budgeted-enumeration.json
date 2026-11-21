@@ -1,0 +1,1563 @@
+{
+  "description": "enumerate_assignment_schemes(n_variants, order, evaluation_budget): every set partition as zero-based restricted-growth labels, with a budget of entered search states (a partial assignment of length >= 1, counted when entered; n = 0 has one state, the empty partition). The search stops immediately before it would enter a state when visited_states equals the budget. An unavailable budget means no limit. Compare exactly.",
+  "encoding": "Non-finite numbers are {state: nonfinite, value: nan | positive_infinity | negative_infinity}; an unavailable value (Python None) is {state: unavailable}. Matrices are {shape: [rows, columns], data: row-major values}.",
+  "cases": [
+    {
+      "n_variants": 0,
+      "order": "by-groups",
+      "evaluation_budget": {
+        "state": "unavailable"
+      },
+      "expected": {
+        "schemes": [
+          []
+        ],
+        "complete": true,
+        "stop_reason": "completed",
+        "visited_states": 1
+      }
+    },
+    {
+      "n_variants": 0,
+      "order": "by-groups",
+      "evaluation_budget": 0,
+      "expected": {
+        "schemes": [],
+        "complete": false,
+        "stop_reason": "evaluation-budget",
+        "visited_states": 0
+      }
+    },
+    {
+      "n_variants": 0,
+      "order": "by-groups",
+      "evaluation_budget": 1,
+      "expected": {
+        "schemes": [
+          []
+        ],
+        "complete": true,
+        "stop_reason": "completed",
+        "visited_states": 1
+      }
+    },
+    {
+      "n_variants": 0,
+      "order": "by-groups",
+      "evaluation_budget": 2,
+      "expected": {
+        "schemes": [
+          []
+        ],
+        "complete": true,
+        "stop_reason": "completed",
+        "visited_states": 1
+      }
+    },
+    {
+      "n_variants": 0,
+      "order": "by-groups",
+      "evaluation_budget": 3,
+      "expected": {
+        "schemes": [
+          []
+        ],
+        "complete": true,
+        "stop_reason": "completed",
+        "visited_states": 1
+      }
+    },
+    {
+      "n_variants": 0,
+      "order": "by-groups",
+      "evaluation_budget": 5,
+      "expected": {
+        "schemes": [
+          []
+        ],
+        "complete": true,
+        "stop_reason": "completed",
+        "visited_states": 1
+      }
+    },
+    {
+      "n_variants": 0,
+      "order": "by-groups",
+      "evaluation_budget": 8,
+      "expected": {
+        "schemes": [
+          []
+        ],
+        "complete": true,
+        "stop_reason": "completed",
+        "visited_states": 1
+      }
+    },
+    {
+      "n_variants": 0,
+      "order": "by-groups",
+      "evaluation_budget": 12,
+      "expected": {
+        "schemes": [
+          []
+        ],
+        "complete": true,
+        "stop_reason": "completed",
+        "visited_states": 1
+      }
+    },
+    {
+      "n_variants": 0,
+      "order": "restricted-growth",
+      "evaluation_budget": {
+        "state": "unavailable"
+      },
+      "expected": {
+        "schemes": [
+          []
+        ],
+        "complete": true,
+        "stop_reason": "completed",
+        "visited_states": 1
+      }
+    },
+    {
+      "n_variants": 0,
+      "order": "restricted-growth",
+      "evaluation_budget": 0,
+      "expected": {
+        "schemes": [],
+        "complete": false,
+        "stop_reason": "evaluation-budget",
+        "visited_states": 0
+      }
+    },
+    {
+      "n_variants": 0,
+      "order": "restricted-growth",
+      "evaluation_budget": 1,
+      "expected": {
+        "schemes": [
+          []
+        ],
+        "complete": true,
+        "stop_reason": "completed",
+        "visited_states": 1
+      }
+    },
+    {
+      "n_variants": 0,
+      "order": "restricted-growth",
+      "evaluation_budget": 2,
+      "expected": {
+        "schemes": [
+          []
+        ],
+        "complete": true,
+        "stop_reason": "completed",
+        "visited_states": 1
+      }
+    },
+    {
+      "n_variants": 0,
+      "order": "restricted-growth",
+      "evaluation_budget": 3,
+      "expected": {
+        "schemes": [
+          []
+        ],
+        "complete": true,
+        "stop_reason": "completed",
+        "visited_states": 1
+      }
+    },
+    {
+      "n_variants": 0,
+      "order": "restricted-growth",
+      "evaluation_budget": 5,
+      "expected": {
+        "schemes": [
+          []
+        ],
+        "complete": true,
+        "stop_reason": "completed",
+        "visited_states": 1
+      }
+    },
+    {
+      "n_variants": 0,
+      "order": "restricted-growth",
+      "evaluation_budget": 8,
+      "expected": {
+        "schemes": [
+          []
+        ],
+        "complete": true,
+        "stop_reason": "completed",
+        "visited_states": 1
+      }
+    },
+    {
+      "n_variants": 0,
+      "order": "restricted-growth",
+      "evaluation_budget": 12,
+      "expected": {
+        "schemes": [
+          []
+        ],
+        "complete": true,
+        "stop_reason": "completed",
+        "visited_states": 1
+      }
+    },
+    {
+      "n_variants": 1,
+      "order": "by-groups",
+      "evaluation_budget": {
+        "state": "unavailable"
+      },
+      "expected": {
+        "schemes": [
+          [
+            0
+          ]
+        ],
+        "complete": true,
+        "stop_reason": "completed",
+        "visited_states": 1
+      }
+    },
+    {
+      "n_variants": 1,
+      "order": "by-groups",
+      "evaluation_budget": 0,
+      "expected": {
+        "schemes": [],
+        "complete": false,
+        "stop_reason": "evaluation-budget",
+        "visited_states": 0
+      }
+    },
+    {
+      "n_variants": 1,
+      "order": "by-groups",
+      "evaluation_budget": 1,
+      "expected": {
+        "schemes": [
+          [
+            0
+          ]
+        ],
+        "complete": true,
+        "stop_reason": "completed",
+        "visited_states": 1
+      }
+    },
+    {
+      "n_variants": 1,
+      "order": "by-groups",
+      "evaluation_budget": 2,
+      "expected": {
+        "schemes": [
+          [
+            0
+          ]
+        ],
+        "complete": true,
+        "stop_reason": "completed",
+        "visited_states": 1
+      }
+    },
+    {
+      "n_variants": 1,
+      "order": "by-groups",
+      "evaluation_budget": 3,
+      "expected": {
+        "schemes": [
+          [
+            0
+          ]
+        ],
+        "complete": true,
+        "stop_reason": "completed",
+        "visited_states": 1
+      }
+    },
+    {
+      "n_variants": 1,
+      "order": "by-groups",
+      "evaluation_budget": 5,
+      "expected": {
+        "schemes": [
+          [
+            0
+          ]
+        ],
+        "complete": true,
+        "stop_reason": "completed",
+        "visited_states": 1
+      }
+    },
+    {
+      "n_variants": 1,
+      "order": "by-groups",
+      "evaluation_budget": 8,
+      "expected": {
+        "schemes": [
+          [
+            0
+          ]
+        ],
+        "complete": true,
+        "stop_reason": "completed",
+        "visited_states": 1
+      }
+    },
+    {
+      "n_variants": 1,
+      "order": "by-groups",
+      "evaluation_budget": 12,
+      "expected": {
+        "schemes": [
+          [
+            0
+          ]
+        ],
+        "complete": true,
+        "stop_reason": "completed",
+        "visited_states": 1
+      }
+    },
+    {
+      "n_variants": 1,
+      "order": "restricted-growth",
+      "evaluation_budget": {
+        "state": "unavailable"
+      },
+      "expected": {
+        "schemes": [
+          [
+            0
+          ]
+        ],
+        "complete": true,
+        "stop_reason": "completed",
+        "visited_states": 1
+      }
+    },
+    {
+      "n_variants": 1,
+      "order": "restricted-growth",
+      "evaluation_budget": 0,
+      "expected": {
+        "schemes": [],
+        "complete": false,
+        "stop_reason": "evaluation-budget",
+        "visited_states": 0
+      }
+    },
+    {
+      "n_variants": 1,
+      "order": "restricted-growth",
+      "evaluation_budget": 1,
+      "expected": {
+        "schemes": [
+          [
+            0
+          ]
+        ],
+        "complete": true,
+        "stop_reason": "completed",
+        "visited_states": 1
+      }
+    },
+    {
+      "n_variants": 1,
+      "order": "restricted-growth",
+      "evaluation_budget": 2,
+      "expected": {
+        "schemes": [
+          [
+            0
+          ]
+        ],
+        "complete": true,
+        "stop_reason": "completed",
+        "visited_states": 1
+      }
+    },
+    {
+      "n_variants": 1,
+      "order": "restricted-growth",
+      "evaluation_budget": 3,
+      "expected": {
+        "schemes": [
+          [
+            0
+          ]
+        ],
+        "complete": true,
+        "stop_reason": "completed",
+        "visited_states": 1
+      }
+    },
+    {
+      "n_variants": 1,
+      "order": "restricted-growth",
+      "evaluation_budget": 5,
+      "expected": {
+        "schemes": [
+          [
+            0
+          ]
+        ],
+        "complete": true,
+        "stop_reason": "completed",
+        "visited_states": 1
+      }
+    },
+    {
+      "n_variants": 1,
+      "order": "restricted-growth",
+      "evaluation_budget": 8,
+      "expected": {
+        "schemes": [
+          [
+            0
+          ]
+        ],
+        "complete": true,
+        "stop_reason": "completed",
+        "visited_states": 1
+      }
+    },
+    {
+      "n_variants": 1,
+      "order": "restricted-growth",
+      "evaluation_budget": 12,
+      "expected": {
+        "schemes": [
+          [
+            0
+          ]
+        ],
+        "complete": true,
+        "stop_reason": "completed",
+        "visited_states": 1
+      }
+    },
+    {
+      "n_variants": 2,
+      "order": "by-groups",
+      "evaluation_budget": {
+        "state": "unavailable"
+      },
+      "expected": {
+        "schemes": [
+          [
+            0,
+            0
+          ],
+          [
+            0,
+            1
+          ]
+        ],
+        "complete": true,
+        "stop_reason": "completed",
+        "visited_states": 4
+      }
+    },
+    {
+      "n_variants": 2,
+      "order": "by-groups",
+      "evaluation_budget": 0,
+      "expected": {
+        "schemes": [],
+        "complete": false,
+        "stop_reason": "evaluation-budget",
+        "visited_states": 0
+      }
+    },
+    {
+      "n_variants": 2,
+      "order": "by-groups",
+      "evaluation_budget": 1,
+      "expected": {
+        "schemes": [],
+        "complete": false,
+        "stop_reason": "evaluation-budget",
+        "visited_states": 1
+      }
+    },
+    {
+      "n_variants": 2,
+      "order": "by-groups",
+      "evaluation_budget": 2,
+      "expected": {
+        "schemes": [
+          [
+            0,
+            0
+          ]
+        ],
+        "complete": false,
+        "stop_reason": "evaluation-budget",
+        "visited_states": 2
+      }
+    },
+    {
+      "n_variants": 2,
+      "order": "by-groups",
+      "evaluation_budget": 3,
+      "expected": {
+        "schemes": [
+          [
+            0,
+            0
+          ]
+        ],
+        "complete": false,
+        "stop_reason": "evaluation-budget",
+        "visited_states": 3
+      }
+    },
+    {
+      "n_variants": 2,
+      "order": "by-groups",
+      "evaluation_budget": 5,
+      "expected": {
+        "schemes": [
+          [
+            0,
+            0
+          ],
+          [
+            0,
+            1
+          ]
+        ],
+        "complete": true,
+        "stop_reason": "completed",
+        "visited_states": 4
+      }
+    },
+    {
+      "n_variants": 2,
+      "order": "by-groups",
+      "evaluation_budget": 8,
+      "expected": {
+        "schemes": [
+          [
+            0,
+            0
+          ],
+          [
+            0,
+            1
+          ]
+        ],
+        "complete": true,
+        "stop_reason": "completed",
+        "visited_states": 4
+      }
+    },
+    {
+      "n_variants": 2,
+      "order": "by-groups",
+      "evaluation_budget": 12,
+      "expected": {
+        "schemes": [
+          [
+            0,
+            0
+          ],
+          [
+            0,
+            1
+          ]
+        ],
+        "complete": true,
+        "stop_reason": "completed",
+        "visited_states": 4
+      }
+    },
+    {
+      "n_variants": 2,
+      "order": "restricted-growth",
+      "evaluation_budget": {
+        "state": "unavailable"
+      },
+      "expected": {
+        "schemes": [
+          [
+            0,
+            0
+          ],
+          [
+            0,
+            1
+          ]
+        ],
+        "complete": true,
+        "stop_reason": "completed",
+        "visited_states": 3
+      }
+    },
+    {
+      "n_variants": 2,
+      "order": "restricted-growth",
+      "evaluation_budget": 0,
+      "expected": {
+        "schemes": [],
+        "complete": false,
+        "stop_reason": "evaluation-budget",
+        "visited_states": 0
+      }
+    },
+    {
+      "n_variants": 2,
+      "order": "restricted-growth",
+      "evaluation_budget": 1,
+      "expected": {
+        "schemes": [],
+        "complete": false,
+        "stop_reason": "evaluation-budget",
+        "visited_states": 1
+      }
+    },
+    {
+      "n_variants": 2,
+      "order": "restricted-growth",
+      "evaluation_budget": 2,
+      "expected": {
+        "schemes": [
+          [
+            0,
+            0
+          ]
+        ],
+        "complete": false,
+        "stop_reason": "evaluation-budget",
+        "visited_states": 2
+      }
+    },
+    {
+      "n_variants": 2,
+      "order": "restricted-growth",
+      "evaluation_budget": 3,
+      "expected": {
+        "schemes": [
+          [
+            0,
+            0
+          ],
+          [
+            0,
+            1
+          ]
+        ],
+        "complete": true,
+        "stop_reason": "completed",
+        "visited_states": 3
+      }
+    },
+    {
+      "n_variants": 2,
+      "order": "restricted-growth",
+      "evaluation_budget": 5,
+      "expected": {
+        "schemes": [
+          [
+            0,
+            0
+          ],
+          [
+            0,
+            1
+          ]
+        ],
+        "complete": true,
+        "stop_reason": "completed",
+        "visited_states": 3
+      }
+    },
+    {
+      "n_variants": 2,
+      "order": "restricted-growth",
+      "evaluation_budget": 8,
+      "expected": {
+        "schemes": [
+          [
+            0,
+            0
+          ],
+          [
+            0,
+            1
+          ]
+        ],
+        "complete": true,
+        "stop_reason": "completed",
+        "visited_states": 3
+      }
+    },
+    {
+      "n_variants": 2,
+      "order": "restricted-growth",
+      "evaluation_budget": 12,
+      "expected": {
+        "schemes": [
+          [
+            0,
+            0
+          ],
+          [
+            0,
+            1
+          ]
+        ],
+        "complete": true,
+        "stop_reason": "completed",
+        "visited_states": 3
+      }
+    },
+    {
+      "n_variants": 3,
+      "order": "by-groups",
+      "evaluation_budget": {
+        "state": "unavailable"
+      },
+      "expected": {
+        "schemes": [
+          [
+            0,
+            0,
+            0
+          ],
+          [
+            0,
+            0,
+            1
+          ],
+          [
+            0,
+            1,
+            0
+          ],
+          [
+            0,
+            1,
+            1
+          ],
+          [
+            0,
+            1,
+            2
+          ]
+        ],
+        "complete": true,
+        "stop_reason": "completed",
+        "visited_states": 12
+      }
+    },
+    {
+      "n_variants": 3,
+      "order": "by-groups",
+      "evaluation_budget": 0,
+      "expected": {
+        "schemes": [],
+        "complete": false,
+        "stop_reason": "evaluation-budget",
+        "visited_states": 0
+      }
+    },
+    {
+      "n_variants": 3,
+      "order": "by-groups",
+      "evaluation_budget": 1,
+      "expected": {
+        "schemes": [],
+        "complete": false,
+        "stop_reason": "evaluation-budget",
+        "visited_states": 1
+      }
+    },
+    {
+      "n_variants": 3,
+      "order": "by-groups",
+      "evaluation_budget": 2,
+      "expected": {
+        "schemes": [],
+        "complete": false,
+        "stop_reason": "evaluation-budget",
+        "visited_states": 2
+      }
+    },
+    {
+      "n_variants": 3,
+      "order": "by-groups",
+      "evaluation_budget": 3,
+      "expected": {
+        "schemes": [
+          [
+            0,
+            0,
+            0
+          ]
+        ],
+        "complete": false,
+        "stop_reason": "evaluation-budget",
+        "visited_states": 3
+      }
+    },
+    {
+      "n_variants": 3,
+      "order": "by-groups",
+      "evaluation_budget": 5,
+      "expected": {
+        "schemes": [
+          [
+            0,
+            0,
+            0
+          ]
+        ],
+        "complete": false,
+        "stop_reason": "evaluation-budget",
+        "visited_states": 5
+      }
+    },
+    {
+      "n_variants": 3,
+      "order": "by-groups",
+      "evaluation_budget": 8,
+      "expected": {
+        "schemes": [
+          [
+            0,
+            0,
+            0
+          ],
+          [
+            0,
+            0,
+            1
+          ],
+          [
+            0,
+            1,
+            0
+          ]
+        ],
+        "complete": false,
+        "stop_reason": "evaluation-budget",
+        "visited_states": 8
+      }
+    },
+    {
+      "n_variants": 3,
+      "order": "by-groups",
+      "evaluation_budget": 12,
+      "expected": {
+        "schemes": [
+          [
+            0,
+            0,
+            0
+          ],
+          [
+            0,
+            0,
+            1
+          ],
+          [
+            0,
+            1,
+            0
+          ],
+          [
+            0,
+            1,
+            1
+          ],
+          [
+            0,
+            1,
+            2
+          ]
+        ],
+        "complete": true,
+        "stop_reason": "completed",
+        "visited_states": 12
+      }
+    },
+    {
+      "n_variants": 3,
+      "order": "restricted-growth",
+      "evaluation_budget": {
+        "state": "unavailable"
+      },
+      "expected": {
+        "schemes": [
+          [
+            0,
+            0,
+            0
+          ],
+          [
+            0,
+            0,
+            1
+          ],
+          [
+            0,
+            1,
+            0
+          ],
+          [
+            0,
+            1,
+            1
+          ],
+          [
+            0,
+            1,
+            2
+          ]
+        ],
+        "complete": true,
+        "stop_reason": "completed",
+        "visited_states": 8
+      }
+    },
+    {
+      "n_variants": 3,
+      "order": "restricted-growth",
+      "evaluation_budget": 0,
+      "expected": {
+        "schemes": [],
+        "complete": false,
+        "stop_reason": "evaluation-budget",
+        "visited_states": 0
+      }
+    },
+    {
+      "n_variants": 3,
+      "order": "restricted-growth",
+      "evaluation_budget": 1,
+      "expected": {
+        "schemes": [],
+        "complete": false,
+        "stop_reason": "evaluation-budget",
+        "visited_states": 1
+      }
+    },
+    {
+      "n_variants": 3,
+      "order": "restricted-growth",
+      "evaluation_budget": 2,
+      "expected": {
+        "schemes": [],
+        "complete": false,
+        "stop_reason": "evaluation-budget",
+        "visited_states": 2
+      }
+    },
+    {
+      "n_variants": 3,
+      "order": "restricted-growth",
+      "evaluation_budget": 3,
+      "expected": {
+        "schemes": [
+          [
+            0,
+            0,
+            0
+          ]
+        ],
+        "complete": false,
+        "stop_reason": "evaluation-budget",
+        "visited_states": 3
+      }
+    },
+    {
+      "n_variants": 3,
+      "order": "restricted-growth",
+      "evaluation_budget": 5,
+      "expected": {
+        "schemes": [
+          [
+            0,
+            0,
+            0
+          ],
+          [
+            0,
+            0,
+            1
+          ]
+        ],
+        "complete": false,
+        "stop_reason": "evaluation-budget",
+        "visited_states": 5
+      }
+    },
+    {
+      "n_variants": 3,
+      "order": "restricted-growth",
+      "evaluation_budget": 8,
+      "expected": {
+        "schemes": [
+          [
+            0,
+            0,
+            0
+          ],
+          [
+            0,
+            0,
+            1
+          ],
+          [
+            0,
+            1,
+            0
+          ],
+          [
+            0,
+            1,
+            1
+          ],
+          [
+            0,
+            1,
+            2
+          ]
+        ],
+        "complete": true,
+        "stop_reason": "completed",
+        "visited_states": 8
+      }
+    },
+    {
+      "n_variants": 3,
+      "order": "restricted-growth",
+      "evaluation_budget": 12,
+      "expected": {
+        "schemes": [
+          [
+            0,
+            0,
+            0
+          ],
+          [
+            0,
+            0,
+            1
+          ],
+          [
+            0,
+            1,
+            0
+          ],
+          [
+            0,
+            1,
+            1
+          ],
+          [
+            0,
+            1,
+            2
+          ]
+        ],
+        "complete": true,
+        "stop_reason": "completed",
+        "visited_states": 8
+      }
+    },
+    {
+      "n_variants": 4,
+      "order": "by-groups",
+      "evaluation_budget": {
+        "state": "unavailable"
+      },
+      "expected": {
+        "schemes": [
+          [
+            0,
+            0,
+            0,
+            0
+          ],
+          [
+            0,
+            0,
+            0,
+            1
+          ],
+          [
+            0,
+            0,
+            1,
+            0
+          ],
+          [
+            0,
+            0,
+            1,
+            1
+          ],
+          [
+            0,
+            1,
+            0,
+            0
+          ],
+          [
+            0,
+            1,
+            0,
+            1
+          ],
+          [
+            0,
+            1,
+            1,
+            0
+          ],
+          [
+            0,
+            1,
+            1,
+            1
+          ],
+          [
+            0,
+            0,
+            1,
+            2
+          ],
+          [
+            0,
+            1,
+            0,
+            2
+          ],
+          [
+            0,
+            1,
+            1,
+            2
+          ],
+          [
+            0,
+            1,
+            2,
+            0
+          ],
+          [
+            0,
+            1,
+            2,
+            1
+          ],
+          [
+            0,
+            1,
+            2,
+            2
+          ],
+          [
+            0,
+            1,
+            2,
+            3
+          ]
+        ],
+        "complete": true,
+        "stop_reason": "completed",
+        "visited_states": 35
+      }
+    },
+    {
+      "n_variants": 4,
+      "order": "by-groups",
+      "evaluation_budget": 0,
+      "expected": {
+        "schemes": [],
+        "complete": false,
+        "stop_reason": "evaluation-budget",
+        "visited_states": 0
+      }
+    },
+    {
+      "n_variants": 4,
+      "order": "by-groups",
+      "evaluation_budget": 1,
+      "expected": {
+        "schemes": [],
+        "complete": false,
+        "stop_reason": "evaluation-budget",
+        "visited_states": 1
+      }
+    },
+    {
+      "n_variants": 4,
+      "order": "by-groups",
+      "evaluation_budget": 2,
+      "expected": {
+        "schemes": [],
+        "complete": false,
+        "stop_reason": "evaluation-budget",
+        "visited_states": 2
+      }
+    },
+    {
+      "n_variants": 4,
+      "order": "by-groups",
+      "evaluation_budget": 3,
+      "expected": {
+        "schemes": [],
+        "complete": false,
+        "stop_reason": "evaluation-budget",
+        "visited_states": 3
+      }
+    },
+    {
+      "n_variants": 4,
+      "order": "by-groups",
+      "evaluation_budget": 5,
+      "expected": {
+        "schemes": [
+          [
+            0,
+            0,
+            0,
+            0
+          ]
+        ],
+        "complete": false,
+        "stop_reason": "evaluation-budget",
+        "visited_states": 5
+      }
+    },
+    {
+      "n_variants": 4,
+      "order": "by-groups",
+      "evaluation_budget": 8,
+      "expected": {
+        "schemes": [
+          [
+            0,
+            0,
+            0,
+            0
+          ],
+          [
+            0,
+            0,
+            0,
+            1
+          ]
+        ],
+        "complete": false,
+        "stop_reason": "evaluation-budget",
+        "visited_states": 8
+      }
+    },
+    {
+      "n_variants": 4,
+      "order": "by-groups",
+      "evaluation_budget": 12,
+      "expected": {
+        "schemes": [
+          [
+            0,
+            0,
+            0,
+            0
+          ],
+          [
+            0,
+            0,
+            0,
+            1
+          ],
+          [
+            0,
+            0,
+            1,
+            0
+          ],
+          [
+            0,
+            0,
+            1,
+            1
+          ]
+        ],
+        "complete": false,
+        "stop_reason": "evaluation-budget",
+        "visited_states": 12
+      }
+    },
+    {
+      "n_variants": 4,
+      "order": "restricted-growth",
+      "evaluation_budget": {
+        "state": "unavailable"
+      },
+      "expected": {
+        "schemes": [
+          [
+            0,
+            0,
+            0,
+            0
+          ],
+          [
+            0,
+            0,
+            0,
+            1
+          ],
+          [
+            0,
+            0,
+            1,
+            0
+          ],
+          [
+            0,
+            0,
+            1,
+            1
+          ],
+          [
+            0,
+            0,
+            1,
+            2
+          ],
+          [
+            0,
+            1,
+            0,
+            0
+          ],
+          [
+            0,
+            1,
+            0,
+            1
+          ],
+          [
+            0,
+            1,
+            0,
+            2
+          ],
+          [
+            0,
+            1,
+            1,
+            0
+          ],
+          [
+            0,
+            1,
+            1,
+            1
+          ],
+          [
+            0,
+            1,
+            1,
+            2
+          ],
+          [
+            0,
+            1,
+            2,
+            0
+          ],
+          [
+            0,
+            1,
+            2,
+            1
+          ],
+          [
+            0,
+            1,
+            2,
+            2
+          ],
+          [
+            0,
+            1,
+            2,
+            3
+          ]
+        ],
+        "complete": true,
+        "stop_reason": "completed",
+        "visited_states": 23
+      }
+    },
+    {
+      "n_variants": 4,
+      "order": "restricted-growth",
+      "evaluation_budget": 0,
+      "expected": {
+        "schemes": [],
+        "complete": false,
+        "stop_reason": "evaluation-budget",
+        "visited_states": 0
+      }
+    },
+    {
+      "n_variants": 4,
+      "order": "restricted-growth",
+      "evaluation_budget": 1,
+      "expected": {
+        "schemes": [],
+        "complete": false,
+        "stop_reason": "evaluation-budget",
+        "visited_states": 1
+      }
+    },
+    {
+      "n_variants": 4,
+      "order": "restricted-growth",
+      "evaluation_budget": 2,
+      "expected": {
+        "schemes": [],
+        "complete": false,
+        "stop_reason": "evaluation-budget",
+        "visited_states": 2
+      }
+    },
+    {
+      "n_variants": 4,
+      "order": "restricted-growth",
+      "evaluation_budget": 3,
+      "expected": {
+        "schemes": [],
+        "complete": false,
+        "stop_reason": "evaluation-budget",
+        "visited_states": 3
+      }
+    },
+    {
+      "n_variants": 4,
+      "order": "restricted-growth",
+      "evaluation_budget": 5,
+      "expected": {
+        "schemes": [
+          [
+            0,
+            0,
+            0,
+            0
+          ],
+          [
+            0,
+            0,
+            0,
+            1
+          ]
+        ],
+        "complete": false,
+        "stop_reason": "evaluation-budget",
+        "visited_states": 5
+      }
+    },
+    {
+      "n_variants": 4,
+      "order": "restricted-growth",
+      "evaluation_budget": 8,
+      "expected": {
+        "schemes": [
+          [
+            0,
+            0,
+            0,
+            0
+          ],
+          [
+            0,
+            0,
+            0,
+            1
+          ],
+          [
+            0,
+            0,
+            1,
+            0
+          ],
+          [
+            0,
+            0,
+            1,
+            1
+          ]
+        ],
+        "complete": false,
+        "stop_reason": "evaluation-budget",
+        "visited_states": 8
+      }
+    },
+    {
+      "n_variants": 4,
+      "order": "restricted-growth",
+      "evaluation_budget": 12,
+      "expected": {
+        "schemes": [
+          [
+            0,
+            0,
+            0,
+            0
+          ],
+          [
+            0,
+            0,
+            0,
+            1
+          ],
+          [
+            0,
+            0,
+            1,
+            0
+          ],
+          [
+            0,
+            0,
+            1,
+            1
+          ],
+          [
+            0,
+            0,
+            1,
+            2
+          ],
+          [
+            0,
+            1,
+            0,
+            0
+          ]
+        ],
+        "complete": false,
+        "stop_reason": "evaluation-budget",
+        "visited_states": 12
+      }
+    }
+  ]
+}

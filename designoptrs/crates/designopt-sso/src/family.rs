@@ -78,23 +78,26 @@ impl AssignmentScheme {
 ///
 /// Behavior: `labels` holds one group label per product variant. The function returns the canonical
 /// first-appearance labels of [`AssignmentScheme::canonicalize`]. Each companion matrix in `arrays` holds
-/// equal-width column blocks, one block per distinct label: block `j` holds the values of label `j`.
+/// equal-width column blocks, one block per distinct label, in ascending order of the distinct labels:
+/// for `N` distinct labels and `K` columns per label, the label of rank `j` (zero-based, ascending) owns
+/// the columns `j K .. (j + 1) K`. Gapped labels are valid, and a large label needs no large array.
 /// The returned matrix keeps every row. Its block `g` is the input block of the label that becomes
 /// canonical label `g`, so each group keeps its own values. Labels `[2, 0, 2, 1]` with the companion
-/// `[[0, 1, 10, 11, 20, 21]]` give `[0, 1, 0, 2]` and `[[20, 21, 0, 1, 10, 11]]`.
+/// `[[0, 1, 10, 11, 20, 21]]` give `[0, 1, 0, 2]` and `[[20, 21, 0, 1, 10, 11]]`. Labels `[9, 5, 9]` with
+/// `[[50, 51, 90, 91]]` (label 5 owns columns 0 and 1, label 9 owns columns 2 and 3) give `[0, 1, 0]` and
+/// `[[90, 91, 50, 51]]`. Labels `0..k` give the same blocks as a label-indexed layout, because their rank
+/// equals their value.
 ///
 /// Inputs: `labels`, a nonempty vector of nonnegative labels; `arrays`, zero or more matrices whose
 /// column count is a multiple of the number `k` of distinct labels. Pass a one-dimensional companion
-/// as a one-row matrix. With at least one companion, every label must be below `k`, so that it can index
-/// a block. Without a companion, any nonnegative labels are valid.
+/// as a one-row matrix.
 /// Output: the canonical assignment and one reordered matrix per companion, in input order, with the
 /// input shapes.
-/// Errors (`InvalidInput`): `"groups must be a nonempty label vector"`,
-/// `"grouped array columns must divide evenly by the group count"`, and
-/// `"group labels must index the supplied array blocks from zero"`.
+/// Errors (`InvalidInput`): `"groups must be a nonempty label vector"` and
+/// `"grouped array columns must divide evenly by the group count"`.
 ///
 /// Theory: a set partition does not depend on the names of its labels. Canonical relabeling is a
-/// permutation of the label names. The companion blocks are indexed by the label names, so the same
+/// permutation of the label names. The companion blocks are indexed by the label ranks, so the same
 /// permutation must move the blocks, or a group would read the values of another group. The output
 /// is therefore a block permutation of the columns of each companion.
 pub fn canonicalize_assignment_with_arrays(
@@ -114,6 +117,17 @@ pub fn canonicalize_assignment_with_arrays(
         .filter(|label| seen.insert(*label))
         .collect();
     let groups = original.len();
+    // Entry g is the rank of that label among the distinct labels in ascending order: its block.
+    // `seen` iterates in ascending order, so the position of a label in it is its rank.
+    let ascending: Vec<usize> = seen.into_iter().collect();
+    let ranks: Vec<usize> = original
+        .iter()
+        .map(|label| {
+            ascending
+                .binary_search(label)
+                .expect("each original label is a distinct label")
+        })
+        .collect();
     let mut reordered = Vec::with_capacity(arrays.len());
     for array in arrays {
         if array.ncols() % groups != 0 {
@@ -121,19 +135,12 @@ pub fn canonicalize_assignment_with_arrays(
                 "grouped array columns must divide evenly by the group count".into(),
             ));
         }
-        if original.iter().any(|&label| label >= groups) {
-            return Err(DesignOptError::InvalidInput(
-                "group labels must index the supplied array blocks from zero".into(),
-            ));
-        }
         let width = array.ncols() / groups;
         let mut output = Array2::zeros(array.raw_dim());
-        for (group, &label) in original.iter().enumerate() {
+        for (group, &rank) in ranks.iter().enumerate() {
             output
                 .slice_axis_mut(Axis(1), Slice::from(group * width..(group + 1) * width))
-                .assign(
-                    &array.slice_axis(Axis(1), Slice::from(label * width..(label + 1) * width)),
-                );
+                .assign(&array.slice_axis(Axis(1), Slice::from(rank * width..(rank + 1) * width)));
         }
         reordered.push(output);
     }
@@ -148,6 +155,26 @@ pub enum AssignmentOrder {
     ByGroups,
     /// Increase canonical labels lexicographically without sorting group counts.
     RestrictedGrowth,
+}
+
+impl AssignmentOrder {
+    /// Return the hyphenated name that DesignOptPy also uses: `by-groups` or `restricted-growth`.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ByGroups => "by-groups",
+            Self::RestrictedGrowth => "restricted-growth",
+        }
+    }
+
+    /// Parse an exact name, or return None for an unsupported name.
+    /// Accept `by-groups` and `restricted-growth` without aliases or case folding.
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "by-groups" => Some(Self::ByGroups),
+            "restricted-growth" => Some(Self::RestrictedGrowth),
+            _ => None,
+        }
+    }
 }
 
 /// Prefix tree of allowed Boolean group patterns.
@@ -438,6 +465,7 @@ pub fn bell_number(n_elements: usize) -> Result<u128> {
 
 /// Collect every canonical partition without an item-count cap.
 /// Use AssignmentIter when only a prefix is needed. Allocation failure is not a work-budget result.
+/// `enumerate_assignment_schemes` bounds the work with a search-state budget and reports completion.
 pub fn all_assignment_schemes(
     n_variants: usize,
     order: AssignmentOrder,
@@ -729,6 +757,17 @@ pub struct FamilyDiagnostics {
     pub classification_cells: usize,
     /// Candidate rows scored during common-design search.
     pub scored_rows: usize,
+    /// Rows that the retained-sample step of the common-design search scores: the known designs plus the
+    /// retained inside samples. Only that step counts here; `scored_rows` also counts every scored solver
+    /// point. Zero when the step scores nothing: no regions, disjoint bounds, an empty pool, or cancellation.
+    #[serde(default)]
+    pub pooled_rows: usize,
+    /// Pooled rows inside the exact common bounds whose membership-signed score is at most zero, counted
+    /// before the physical check. They are the candidates of that check, and without a physical constraint
+    /// each of them is a verified witness. With the default score this means that every region accepts the
+    /// row; a custom score must also be at most zero. At most `pooled_rows`.
+    #[serde(default)]
+    pub pooled_member_rows: usize,
     /// Family objective callback calls.
     pub objective_evaluations: usize,
     /// User constraint callback calls.
@@ -1855,6 +1894,8 @@ fn merge_diagnostics(total: &mut FamilyDiagnostics, current: &FamilyDiagnostics)
         current.classification_cells,
     )?;
     add_count(&mut total.scored_rows, current.scored_rows)?;
+    add_count(&mut total.pooled_rows, current.pooled_rows)?;
+    add_count(&mut total.pooled_member_rows, current.pooled_member_rows)?;
     add_count(
         &mut total.objective_evaluations,
         current.objective_evaluations,
