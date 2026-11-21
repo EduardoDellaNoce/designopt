@@ -81,6 +81,26 @@
   `inequality_tolerances`, `equality_tolerances`, and `evaluation`; with either `constraints` or
   `evaluation` they search the merit of the native objective evaluator and report
   `accepted_evaluation`. Defaults keep the former behavior.
+- New `solve(objective, initial_design, bounds, *, solver="sqp", options=None, ...)`: the native solver-selection
+  workflow with every solver name (`sqp`, `slp`, `augmented-lagrangian`, `mma`, `pattern-search`, `nelder-mead`, the
+  four population methods, `sampling`, `bayesian`, the four gradient methods, `limited-memory-bfgs`, `trust-region`)
+  and the DesignOptPy workflow keywords `log_evaluations`, `log_history_limit`, `return_best_feasible`,
+  `reuse_history_residuals`, `refinement`, `refinement_options`, `feasible_start`, `return_constraint_tolerance`,
+  `constraint_backoff`, and `backoff_tolerance`. The options record mirrors the native variant (`PopulationSolverOptions`,
+  `SamplingSolverOptions`, `BayesianSolverOptions`, `GradientSolverOptions`, or the standalone options). The result is a
+  `SolveResult` with `ObjectiveLog` and `ConstraintLog` records, the phase results, `feasibility_result`,
+  `constraint_violation`, and `details` (`{kind, result}` with the native record). The default solver is SQP, because
+  the DesignOptPy SciPy default has no native analog.
+- New mapped workflows `optimize_quantities_of_interest` (with the `combined` mapper and an `evaluation` record whose
+  `scalarizer` reduces several objective columns), `optimize_quantities_of_interest_pareto`, and
+  `optimize_performance_score`, with Python mappings, evaluators, mappers, and scorers. Results are
+  `MappedOptimizationResult` and `MappedParetoResult` records.
+- New `bayesian_optimization(objective, bounds, *, ...)` with `sampling_function`, `acquisition_function`,
+  `acquisition_optimizer`, `exploration_update`, `model_trainer`, and `stop_callback`, the `BayesianOptions` keys, and the
+  `BayesianOptimizationResult` and `BayesianIteration` records. Fitted native models are `BayesianSurrogate` objects with
+  `predict(points, *, uncertainty_kind="response")`. A custom acquisition receives the caller's trainer model or a
+  `BayesianSurrogate`. A custom `acquisition_optimizer` can be a generator that yields designs (and
+  `("constraints", design)` requests) and receives the native values; each direct constraint request counts one row.
 - Result signal (native wave 1, reaches Python unchanged): under `"feasible-first"`, a custom population
   convergence callback stops a run only through the feasibility gate of the default tests; with
   `convergence_options`, the spread flags and the qualification of a spread stop read that tolerance.

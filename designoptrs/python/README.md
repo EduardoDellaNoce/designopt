@@ -244,6 +244,15 @@ These policies can follow different paths and select different endpoints.
 Convergence means that a complete unsuccessful poll reduced the mesh to tolerance.
 It does not certify gradient stationarity. Results retain `final_mesh_size` and optional poll history.
 
+`solve` selects one native point solver by its name (default `"sqp"`) and adds the workflow policies:
+evaluation logs, best-feasible selection, refinement, feasible-start recovery, the returned-design tolerance, and the constraint back-off.
+Its `details` keep the native record of the solver.
+`optimize_quantities_of_interest`, `optimize_quantities_of_interest_pareto`, and `optimize_performance_score` optimize
+quantities of a bottom-up mapping, or the deficit score of an evaluator, with the same solver selection.
+`bayesian_optimization` minimizes an expensive objective with a Gaussian-process surrogate and optional Python
+samplers, acquisitions, acquisition optimizers, model trainers, and stop callbacks.
+See [the solver selection workflow](OPTIMIZATION_INTERFACES.md#solver-selection-workflow) for the options records and the result records.
+
 ## Native mappings and sampling
 
 `MappingResponse` stores physical response groups before requirement conversion.

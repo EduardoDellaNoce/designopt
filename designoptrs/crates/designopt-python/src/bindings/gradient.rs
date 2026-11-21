@@ -107,7 +107,7 @@ pub(super) fn line_options(dictionary: &Bound<'_, PyDict>) -> PyResult<LineSearc
 }
 
 /// Read local method controls without silently replacing the native line-search default.
-fn local_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<LocalOptions> {
+pub(super) fn local_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<LocalOptions> {
     local_options_onto(dictionary, LocalOptions::default())
 }
 

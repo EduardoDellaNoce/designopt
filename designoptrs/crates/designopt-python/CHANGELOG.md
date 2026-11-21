@@ -6,6 +6,21 @@
 
 ## Unreleased
 
+- New `solve` (native `workflow::solve` with every `PointSolver` name, the `WorkflowOptions` keywords, and the
+  `SolveResult` envelope with the evaluation logs, the phase results, `feasibility_result`, `constraint_violation`,
+  and `details`), `optimize_quantities_of_interest` (with `combined` and the `evaluation` record with a Python
+  `scalarizer`), `optimize_quantities_of_interest_pareto`, and `optimize_performance_score`. The options record of a
+  solver mirrors its native variant. Errors: `unknown solver: <name>`, `unknown <name> solver option: <key>`, and
+  `refinement_options needs a refinement solver`.
+- New `bayesian_optimization` with the class `BayesianSurrogate` and the native records. Python sampler, acquisition,
+  exploration, and stop callables use the existing callback forms. A `model_trainer` returns a Python model with
+  `predict`, and a custom acquisition receives the object of the lent model through a weak model registry. A custom
+  `acquisition_optimizer` is a request generator (design -> negative acquisition, `("constraints", design)` ->
+  `ConstraintResiduals`), so no borrowed native object reaches Python. Unknown options raise
+  `unknown bayesian option: <name>`.
+- The option readers of `optimize_constrained` (sequential, multiplier, and moving-asymptotes keys),
+  `find_feasible_start`, `pattern_search_with_constraints`, the direct sampling controls, and the Pareto-domain result
+  conversion are shared functions. Their keys, errors, and results do not change.
 - **Breaking.** Gradient and constrained convergence callbacks receive one `ConvergenceState` dictionary
   instead of positional scalars; `objective_base_terms` returns a dictionary with the four term matrices and
   the masks `has_nominal`, `has_lower`, and `has_upper` instead of a tuple.

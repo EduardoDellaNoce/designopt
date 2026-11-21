@@ -521,7 +521,9 @@ fn least_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<LeastSquare
 }
 
 /// Read strict native TrustRegionOptions controls while retaining omitted defaults.
-fn trust_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<TrustRegionOptions> {
+pub(super) fn trust_options(
+    dictionary: Option<&Bound<'_, PyDict>>,
+) -> PyResult<TrustRegionOptions> {
     let mut options = TrustRegionOptions::default();
     if let Some(dictionary) = dictionary {
         for (key, value) in dictionary {
@@ -600,7 +602,9 @@ fn trust_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<TrustRegion
 }
 
 /// Read strict native NelderMeadOptions controls while retaining omitted defaults.
-fn simplex_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<NelderMeadOptions> {
+pub(super) fn simplex_options(
+    dictionary: Option<&Bound<'_, PyDict>>,
+) -> PyResult<NelderMeadOptions> {
     let mut options = NelderMeadOptions::default();
     if let Some(dictionary) = dictionary {
         for (key, value) in dictionary {
@@ -799,7 +803,10 @@ fn trust_iteration<'py>(
 }
 
 /// Copy every native TrustRegionResult field, preserving unavailable evidence and exact counts.
-fn trust_result<'py>(py: Python<'py>, value: &TrustRegionResult) -> PyResult<Bound<'py, PyDict>> {
+pub(super) fn trust_result<'py>(
+    py: Python<'py>,
+    value: &TrustRegionResult,
+) -> PyResult<Bound<'py, PyDict>> {
     let item = PyDict::new(py);
     item.set_item("point", value.point.to_owned().into_pyarray(py))?;
     item.set_item("objective_value", value.objective_value)?;
@@ -887,7 +894,10 @@ fn simplex_iteration<'py>(
 }
 
 /// Copy every native NelderMeadResult field, preserving unavailable evidence and exact counts.
-fn simplex_result<'py>(py: Python<'py>, value: &NelderMeadResult) -> PyResult<Bound<'py, PyDict>> {
+pub(super) fn simplex_result<'py>(
+    py: Python<'py>,
+    value: &NelderMeadResult,
+) -> PyResult<Bound<'py, PyDict>> {
     let item = PyDict::new(py);
     item.set_item("point", value.point.to_owned().into_pyarray(py))?;
     item.set_item("objective_value", value.objective_value)?;

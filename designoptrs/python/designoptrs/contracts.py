@@ -2554,6 +2554,266 @@ class ConstrainedPatternSearchResult(TypedDict):
     elapsed_seconds: float
     history: list[ConstrainedPatternSearchIteration]
 
+if TYPE_CHECKING:
+    from ._native import BayesianSurrogate
+
+SolverName: TypeAlias = Literal['sqp', 'slp', 'augmented-lagrangian', 'mma', 'pattern-search', 'nelder-mead', 'differential-evolution', 'particle-swarm', 'genetic-algorithm', 'covariance-matrix-adaptation', 'sampling', 'bayesian', 'steepest-descent', 'conjugate-gradient', 'quasi-newton', 'modified-newton', 'limited-memory-bfgs', 'trust-region']
+
+class PopulationSolverOptions(TypedDict, total=False):
+    """Options record of a population solver of solve: method options, domain policies, and the seed (default 0)."""
+    options: DifferentialEvolutionOptions | ParticleSwarmOptions | GeneticAlgorithmOptions | CovarianceMatrixAdaptationOptions
+    feasibility: PopulationFeasibilityOptions
+    seed: int
+
+class SamplingSolverOptions(TypedDict, total=False):
+    """Options record of sampling in solve; explicit points replace the start rows."""
+    options: BruteForceOptions
+    direct: DirectSamplingOptions
+    feasibility: PopulationFeasibilityOptions
+    points: ArrayLike | None
+    seed: int
+
+class BayesianSolverOptions(TypedDict, total=False):
+    """Options record of bayesian in solve: the BayesianOptions and the seed (default 0); solve passes no callbacks."""
+    options: BayesianOptions
+    seed: int
+
+class GradientSolverOptions(TypedDict, total=False):
+    """Options record of a gradient method in solve: the method options without evaluation, and the merit record."""
+    options: LocalOptions | LimitedMemoryBfgsOptions | TrustRegionOptions
+    evaluation: EvaluationOptions
+
+SolveOptions: TypeAlias = 'SequentialOptions | AugmentedLagrangianOptions | MovingAsymptotesOptions | ConstrainedPatternSearchOptions | NelderMeadOptions | PopulationSolverOptions | SamplingSolverOptions | BayesianSolverOptions | GradientSolverOptions'
+
+class ObjectiveLog(TypedDict):
+    """Retained objective calls of solve: one design matrix and one value vector per call, in call order."""
+    inputs: list[FloatArray]
+    values: list[FloatArray]
+    number_of_calls: int
+    number_of_evaluations: int
+    truncated: bool
+
+class ConstraintLog(TypedDict):
+    """Retained constraint calls of solve: one design matrix and one residual list per call, in call order."""
+    inputs: list[FloatArray]
+    values: list[list[ConstraintResiduals]]
+    number_of_calls: int
+    number_of_evaluations: int
+    truncated: bool
+
+SolverDetailsKind: TypeAlias = Literal['constrained', 'pattern-search', 'unconstrained-pattern-search', 'nelder-mead', 'population', 'bayesian', 'gradient', 'limited-memory-bfgs', 'trust-region', 'sequential', 'custom']
+
+class SolverDetails(TypedDict):
+    """Native record of the solver of one solve phase; result is None for a two-phase solve (sequential)."""
+    kind: SolverDetailsKind
+    result: ConstrainedOptimizationResult | ConstrainedPatternSearchResult | PatternSearchResult | NelderMeadResult | FeasiblePopulationResult | BayesianOptimizationResult | GradientOptimizationResult | PointOptimizationResult | TrustRegionResult | None
+
+class SolveResult(TypedDict):
+    """Return one solve envelope. success needs a converged or threshold stop at a verified feasible design.
+
+    constraint_violation is None exactly when feasible is None. A returned earlier design
+    (best_feasible_selected) is never a convergence certificate.
+    """
+    point: FloatArray
+    objective_value: float | None
+    status: OptimizationStatus
+    solver_status: OptimizationStatus
+    success: bool
+    feasible: bool | None
+    constraint_violation: float | None
+    message: str
+    n_iterations: int
+    counts: EvaluationCounts
+    initial_point: FloatArray
+    initial_objective_value: float | None
+    final_constraints: ConstraintResiduals | None
+    objective_threshold: float | None
+    elapsed_seconds: float
+    objective_log: ObjectiveLog | None
+    constraint_log: ConstraintLog | None
+    search_result: SolveResult | None
+    refinement_result: SolveResult | None
+    returned_phase: Literal['search', 'refinement'] | None
+    feasibility_result: FeasibleStartResult | None
+    details: SolverDetails
+
+QuantityMapper: TypeAlias = Callable[[FloatArray, FloatArray], ArrayLike]
+CombinedQuantityMapper: TypeAlias = Callable[[FloatArray, FloatArray], tuple[ArrayLike | None, ArrayLike | None]]
+ResponseRetention: TypeAlias = Literal['none', 'metrics', 'all']
+
+class QuantityEvaluationOptions(EvaluationOptions, total=False):
+    """Merit record of optimize_quantities_of_interest; scalarizer reduces two or more objective columns to one value per row."""
+    scalarizer: Callable[[FloatArray], ArrayLike] | None
+
+class ParetoQuantitySolverOptions(TypedDict, total=False):
+    """Options record of the mapped Pareto workflow: pareto_search_domain options, domain policies, and the seed."""
+    options: ParetoSearchOptions
+    feasibility: PopulationFeasibilityOptions
+    seed: int
+
+class ResponseRecord(TypedDict):
+    """One uncached mapping call: full design rows and their performance and physical-feasibility measures."""
+    designs: FloatArray
+    performance: FloatArray
+    physical_feasibility: FloatArray
+
+class MappedOptimizationResult(TypedDict):
+    """Return a mapped scalar result; objective is None without an evaluated design and +inf for a rejected design."""
+    design: FloatArray
+    objective: float | None
+    optimization: SolveResult
+    evaluations: list[ResponseRecord]
+    number_of_evaluations: int
+    response_retention: ResponseRetention
+    responses_truncated: bool
+    final_evaluation: ResponseRecord | None
+
+class MappedParetoResult(TypedDict):
+    """Return the reconstructed mapped Pareto archive. Success does not certify a complete Pareto front."""
+    designs: FloatArray
+    objectives: FloatArray
+    rejected: BoolArray
+    final_feasible: BoolArray
+    status: OptimizationStatus
+    success: bool
+    feasible: bool | None
+    final_hypervolume: float | None
+    message: str
+    optimization: FeasibleParetoResult
+    evaluations: list[ResponseRecord]
+    final_evaluation: ResponseRecord | None
+    number_of_evaluations: int
+    response_retention: ResponseRetention
+    responses_truncated: bool
+
+class BayesianOptions(TypedDict, total=False):
+    """Override Bayesian optimization controls; the call owns the run ledger, and max_evaluations caps every row."""
+    max_iterations: int
+    initial_evaluations: int
+    trial_batch_size: int
+    evaluate_from_batch: int
+    initial_exploration: float
+    objective_threshold: float
+    constraint_tolerance: float | None
+    allow_repeated_evaluations: bool
+    use_surrogate_constraints: bool
+    kernel: Literal['squared_exponential', 'exponential', 'matern32', 'matern52', 'rational_quadratic']
+    basis: Literal['zero', 'constant', 'linear', 'quadratic']
+    rational_quadratic_alpha: float | None
+    kernel_length_scale: float | None
+    signal_variance: float | None
+    noise: float | None
+    fit_hyperparameters: bool
+    noise_standard_deviation_lower_bound: float | None
+    hyperparameter_max_iterations: int
+    acquisition_max_iterations: int
+    max_training_samples: int | None
+    reevaluate_final_candidate: bool
+    retain_surrogates: bool
+    retain_trial_points: bool
+    history_stride: int
+    history_limit: int | None
+    max_evaluations: int | None
+
+UncertaintyKind: TypeAlias = Literal['response', 'latent']
+
+class BayesianPrediction(TypedDict):
+    """Predictive mean and nonnegative standard deviation of each design row."""
+    mean: FloatArray
+    standard_deviation: FloatArray
+    uncertainty_kind: UncertaintyKind
+
+class SurrogatePredictionLike(Protocol):
+    """Any prediction object with one mean and one standard deviation per design row."""
+
+    @property
+    def mean(self) -> ArrayLike:
+        """Return one predictive mean per design row."""
+        ...
+
+    @property
+    def standard_deviation(self) -> ArrayLike:
+        """Return one nonnegative predictive standard deviation per design row."""
+        ...
+
+class BayesianModel(Protocol):
+    """Structural type of a caller model: an object with predict(points, *, uncertainty_kind)."""
+
+    def predict(self, points: FloatArray, *, uncertainty_kind: UncertaintyKind = 'response') -> BayesianPrediction | SurrogatePredictionLike:
+        """Return one mean and one standard deviation per design row."""
+        ...
+
+class AcquisitionOptimizerOutput(TypedDict):
+    """One acquisition search from one trial start; unreported evidence stays None."""
+    design: FloatArray
+    negative_acquisition: NotRequired[float | None]
+    converged: NotRequired[bool | None]
+    termination: NotRequired[str | None]
+    iterations: NotRequired[int | None]
+    acquisition_evaluations: NotRequired[int | None]
+
+class BayesianConstraintTolerances(TypedDict):
+    """Feasibility tolerances of a Bayesian run, one per inequality and per equality residual."""
+    inequality: FloatArray
+    equality: FloatArray
+
+class BayesianIteration(TypedDict):
+    """One retained Bayesian iteration; scores come from previous_surrogate, surrogate is the refit."""
+    iteration: int
+    point: FloatArray
+    objective_value: float
+    exploration: float
+    trial_points: FloatArray
+    candidate_points: FloatArray
+    predicted_improvement: FloatArray
+    acquisition_optimizer_outputs: list[AcquisitionOptimizerOutput]
+    evaluated_points: FloatArray
+    evaluated_objectives: FloatArray
+    surrogate: BayesianSurrogate | BayesianModel | None
+    previous_surrogate: BayesianSurrogate | BayesianModel | None
+    previous_best_value: float
+    evaluation_offset: int
+    acquisition_uncertainty_kind: UncertaintyKind | None
+    training_sample_count: int | None
+
+class BayesianOptimizationResult(TypedDict):
+    """Return the best feasible observation. success needs a feasible objective-threshold stop."""
+    point: FloatArray
+    objective_value: float | None
+    initial_point: FloatArray
+    initial_objective_value: float | None
+    status: OptimizationStatus
+    solver_status: OptimizationStatus
+    success: bool
+    useful_completion: bool
+    feasible: bool | None
+    constraint_violation: float | None
+    message: str
+    n_iterations: int
+    counts: EvaluationCounts
+    elapsed_seconds: float
+    history: list[BayesianIteration]
+    evaluated_points: FloatArray
+    evaluated_objectives: FloatArray
+    evaluated_constraints: list[ConstraintResiduals]
+    constraint_tolerances: BayesianConstraintTolerances | None
+    selected_observation_index: int | None
+    surrogate: BayesianSurrogate | BayesianModel | None
+    initial_surrogate: BayesianSurrogate | BayesianModel | None
+    initial_points: FloatArray | None
+    objective_threshold: float
+    constraint_tolerance: float | None
+    training_sample_count: int | None
+    final_reevaluated: bool | None
+    initial_rng_state: ChaChaGeneratorState | None
+
+BayesianSampler: TypeAlias = Callable[[FloatArray, FloatArray, int, int, Literal['initial', 'trial']], ArrayLike]
+BayesianAcquisition: TypeAlias = 'Callable[[FloatArray, BayesianSurrogate | BayesianModel, float, float], ArrayLike]'
+AcquisitionRequest: TypeAlias = "FloatArray | tuple[Literal['constraints'], FloatArray]"
+AcquisitionOptimizer: TypeAlias = 'Callable[[FloatArray, DesignBox, BayesianConstraintTolerances | None], ArrayLike | AcquisitionOptimizerOutput | Generator[AcquisitionRequest, float | ConstraintResiduals, ArrayLike | AcquisitionOptimizerOutput]]'
+ExplorationUpdate: TypeAlias = Callable[[float, float, int], float]
+ModelTrainer: TypeAlias = 'Callable[[FloatArray, FloatArray, BayesianOptions], BayesianSurrogate | BayesianModel]'
+
 class LinearConstraintsEvidence(TypedDict):
     """Describe checked native fields for LinearConstraintsEvidence."""
     inequality_matrix: FloatArray

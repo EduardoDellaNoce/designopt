@@ -2083,3 +2083,165 @@ These standalone operators do not project complete designs or claim physical fea
 All array outputs are independent owned copies.
 
 Release-note fragment: added native fitness, weighted parent-pair selection, crossover, and mutation utilities with explicit reproducible seeds.
+
+## Solver selection workflow
+
+Registration: declare `mod workflow;` and call `workflow::register(module)?`.
+
+```python
+def solve(objective: Objective | VectorizedObjective, initial_design: ArrayLike, bounds: PointBounds | DesignBox, *, solver: SolverName='sqp', options: SolveOptions | None=None, constraints: Callable[[FloatArray], ConstraintResiduals] | Callable[[FloatArray], Sequence[ConstraintResiduals]] | None=None, nonfinite_policy: Literal['error', 'reject']='error', inequality_tolerances: ArrayLike | None=None, equality_tolerances: ArrayLike | None=None, integer_variables: list[int] | None=None, evaluation_budget: int | None=None, vectorized: bool=False, log_evaluations: bool=False, log_history_limit: int | None=None, return_best_feasible: bool=False, reuse_history_residuals: bool=True, refinement: SolverName | None=None, refinement_options: SolveOptions | None=None, feasible_start: FeasibleStartOptions | None=None, return_constraint_tolerance: float | None=None, constraint_backoff: float=0.0, backoff_tolerance: float | None=None) -> SolveResult:
+    ...
+```
+
+`solve` runs the native `workflow::solve`. It selects one native scalar solver by its exact name and adds the workflow policies.
+The names are `sqp` (the default), `slp`, `augmented-lagrangian`, `mma`, `pattern-search`, `nelder-mead`,
+`differential-evolution`, `particle-swarm`, `genetic-algorithm`, `covariance-matrix-adaptation`, `sampling`, `bayesian`,
+`steepest-descent`, `conjugate-gradient`, `quasi-newton`, `modified-newton`, `limited-memory-bfgs`, and `trust-region`.
+DesignOptPy defaults to its SciPy adapter. That adapter has no native analog, so the native default is SQP, the closest analog of SciPy SLSQP.
+An unknown name raises `ValueError("unknown solver: <name>")`.
+
+The `options` record mirrors the payload of the native `PointSolver` variant. One rule serves every name:
+
+| Names | Options record |
+| --- | --- |
+| `sqp`, `slp`, `augmented-lagrangian`, `mma` | The `optimize_constrained` options of the method: an optional `common` record and the method keys. |
+| `pattern-search` | The `pattern_search_with_constraints` options (`search`, `skip_ruled_out_constraints`). |
+| `nelder-mead` | The `nelder_mead` options. |
+| `differential-evolution`, `particle-swarm`, `genetic-algorithm`, `covariance-matrix-adaptation` | `PopulationSolverOptions`: `{options, feasibility, seed=0}` with the `optimize_population` (or covariance) options and the domain policies. |
+| `sampling` | `SamplingSolverOptions`: `{options, direct, feasibility, points=None, seed=0}`; explicit `points` replace the start rows. |
+| `bayesian` | `BayesianSolverOptions`: `{options, seed=0}` with the `bayesian_optimization` options. `solve` passes no callbacks. |
+| The six gradient names | `GradientSolverOptions`: `{options, evaluation}` with the standalone options (without `evaluation`) and an `EvaluationOptions` merit record. |
+
+A wrapper record with another key raises `ValueError("unknown <name> solver option: <key>")`.
+An options record never carries an evaluation budget, because the workflow owns it.
+
+The workflow keywords have the DesignOptPy names and defaults.
+- `log_evaluations` keeps each objective and constraint call in `objective_log` and `constraint_log`
+  (`ObjectiveLog`, `ConstraintLog`: `inputs`, `values`, `number_of_calls`, `number_of_evaluations`, `truncated`).
+  `log_history_limit` caps the retained calls of each log; the counts stay complete. Logging changes no design and no count.
+  These records are the Python form of the native evaluation loggers. The native logger types wrap a borrowed callback, so they have no standalone Python object.
+- `return_best_feasible` returns the best feasible design among the start, the retained history, and the final design.
+  A replacement has status `best_feasible_selected` and `success=False`. `reuse_history_residuals` assumes a deterministic constraint model.
+- `refinement` names a second solver that starts from the returned design, with `refinement_options`.
+  The result then has `details["kind"] == "sequential"`, `search_result`, `refinement_result`, and `returned_phase`.
+  `refinement_options` without `refinement` raises `ValueError("refinement_options needs a refinement solver")`.
+- `feasible_start` is a `FeasibleStartOptions` record (`{}` uses the defaults). Before each constrained phase, one counted batch
+  checks the start rows. Without a feasible row, the native recovery runs and its record goes to `feasibility_result`.
+  The record is recovery evidence, not a feasibility certificate of `point`.
+- `return_constraint_tolerance` judges every returned-design decision with one finite nonnegative residual tolerance,
+  at most the smallest source tolerance. The solvers keep searching with their own tolerances.
+- `constraint_backoff` tightens the inequalities and the bounds of the solver phase by a finite nonnegative margin `d`
+  (with `refinement`, only the refinement phase). `backoff_tolerance` is the residual tolerance of the tightened problem
+  (default `d / 10`). One counted query of the original constraints decides `feasible`. Tradeoff: the design keeps a safety
+  margin against model error and can cost more than a design on the original boundary.
+
+`SolveResult` copies the native envelope: `point`, `objective_value` (None without an evaluated design), `status`,
+`solver_status`, `success`, `feasible`, `constraint_violation` (None exactly when `feasible` is None), `message`,
+`n_iterations`, `counts`, `initial_point`, `initial_objective_value`, `final_constraints`, `objective_threshold`,
+`elapsed_seconds`, the logs, the phase results, `feasibility_result`, and `details`.
+`details` is `{kind, result}`: `kind` names the native record (`constrained`, `pattern-search`, `unconstrained-pattern-search`,
+`nelder-mead`, `population`, `bayesian`, `gradient`, `limited-memory-bfgs`, `trust-region`, `sequential`, or `custom`),
+and `result` is the record of the matching standalone function. `success` is true only for a converged or threshold stop
+at a verified feasible design. A completed call does not certify a global optimum.
+
+## Mapped quantity workflows
+
+Registration: the same `workflow` module.
+
+```python
+def optimize_quantities_of_interest(mapping: BottomUpMapping, initial_design: ArrayLike, lower: ArrayLike, upper: ArrayLike, objective: QuantityMapper, *, inequality: QuantityMapper | None=None, equality: QuantityMapper | None=None, combined: CombinedQuantityMapper | None=None, fixed_variables: ArrayLike | None=None, solver: SolverName='sqp', options: SolveOptions | None=None, response_retention: ResponseRetention='metrics', maximum_response_records: int | None=None, evaluation_budget: int | None=None, noisy_repeat_evaluations: bool=False, constraint_tolerance: float | None=None, response_cache_size: int=1, evaluation: QuantityEvaluationOptions | None=None) -> MappedOptimizationResult:
+    ...
+
+def optimize_quantities_of_interest_pareto(mapping: BottomUpMapping, initial_design: ArrayLike, lower: ArrayLike, upper: ArrayLike, objective: QuantityMapper, *, inequality: QuantityMapper | None=None, equality: QuantityMapper | None=None, combined: CombinedQuantityMapper | None=None, fixed_variables: ArrayLike | None=None, options: ParetoQuantitySolverOptions | None=None, response_retention: ResponseRetention='metrics', maximum_response_records: int | None=None, evaluation_budget: int | None=None, noisy_repeat_evaluations: bool=False, constraint_tolerance: float | None=None, response_cache_size: int=1) -> MappedParetoResult:
+    ...
+
+def optimize_performance_score(evaluator: DesignEvaluator | NativeEvaluator, initial_design: ArrayLike, lower: ArrayLike, upper: ArrayLike, *, performance_weight: ArrayLike=1.0, physical_feasibility_weight: ArrayLike=1.0, fixed_variables: ArrayLike | None=None, score_good: Literal['geometric-mean', 'worst-case'] | Callable[[FloatArray, FloatArray], ArrayLike] | None=None, score_bad: Literal['euclidean-norm', 'worst-case'] | Callable[[FloatArray, FloatArray], ArrayLike] | None=None, solver: SolverName='sqp', options: SolveOptions | None=None, response_retention: ResponseRetention='metrics', maximum_response_records: int | None=None, evaluation_budget: int | None=None, noisy_repeat_evaluations: bool=False, response_cache_size: int=1, evaluation: EvaluationOptions | None=None) -> MappedOptimizationResult:
+    ...
+```
+
+`mapping(designs) -> MappingResponse` maps full design rows. A mapper receives copies of the `[performance, physical]`
+measure matrices of the usable rows and returns one row per row: `objective` (one finite column or more),
+`inequality` (feasible when `<= 0`), and `equality` (feasible when 0). `combined(performance, physical) -> (inequality, equality)`
+returns both residual groups in one call, so a model that computes both from shared values runs that computation once.
+A vector is one column, a scalar serves a one-row call, and None or zero columns is an absent group.
+`combined` together with a separate constraint mapper raises ValueError before any model call.
+Rows that the model rejects (infinite measures) get the placeholders 1.0 (objective) and +1 (rejection column).
+
+`initial_design` is one full design or zero rows (for population and sampling solvers). `lower` and `upper` cover every
+variable or only the free ones. `fixed_variables` holds one Boolean per variable; True keeps the initial value.
+`response_retention` is `none`, `metrics` (the first and the latest record), or `all`, capped by `maximum_response_records`.
+`noisy_repeat_evaluations=False` reuses responses through a cache of `response_cache_size` requests (a deterministic mapping).
+True qualifies the returned design with one fresh observation, judged with `constraint_tolerance`.
+
+`evaluation` is the merit record of the solver objective. For `optimize_quantities_of_interest` it also takes
+`scalarizer(objective_rows) -> one value per row`, which reduces two or more objective columns (default: the finite row sum).
+One column passes unchanged. `optimize_performance_score` minimizes one score column, so its record has no scalarizer.
+A population or sampling solver whose own `feasibility["evaluation"]` sets a merit term or a scalarizer raises ValueError,
+because the mapped workflow minimizes the merit of its own `evaluation` record only.
+
+`optimize_performance_score` minimizes the deficit score of `evaluator(designs) -> DesignEvaluation` (a `NativeEvaluator` runs natively)
+under the weighted physical-feasibility deficits. `score_good` and `score_bad` are rule names or Python scorers
+`(deficits, weights) -> one score per row`. The final check also requires every raw physical deficit to be `<= 0`;
+otherwise the status is `final_feasibility_failed`.
+
+`optimize_quantities_of_interest_pareto` takes `options={options, feasibility, seed=0}` (`ParetoQuantitySolverOptions`) with
+the `pareto_search_domain` options. It returns the reconstructed archive (`designs`, `objectives`, `rejected`, `final_feasible`)
+with the native Pareto record in `optimization`. Success does not certify a complete Pareto front.
+
+A Bayesian result (`solver="bayesian"`) is qualified by its selected observation. Deterministic mode runs no mapping call
+and leaves `final_evaluation` as None. A failed qualification sets `success=False` and keeps `solver_status`.
+
+## Bayesian optimization
+
+Registration: declare `mod bayesian;` and call `bayesian::register(module)?`.
+
+```python
+@final
+class BayesianSurrogate:
+    def predict(self, points: ArrayLike, *, uncertainty_kind: UncertaintyKind='response') -> BayesianPrediction:
+        ...
+
+def bayesian_optimization(objective: Objective | VectorizedObjective, bounds: DesignBox, *, initial_design: ArrayLike | None=None, options: BayesianOptions | None=None, seed: int=0, vectorized: bool=False, constraints: Callable[[FloatArray], ConstraintResiduals] | Callable[[FloatArray], Sequence[ConstraintResiduals]] | None=None, nonfinite_policy: Literal['error', 'reject']='error', inequality_tolerances: ArrayLike | None=None, equality_tolerances: ArrayLike | None=None, sampling_function: BayesianSampler | None=None, acquisition_function: Literal['expected_improvement', 'probability_of_improvement'] | BayesianAcquisition | None=None, acquisition_optimizer: AcquisitionOptimizer | None=None, exploration_update: ExplorationUpdate | None=None, model_trainer: ModelTrainer | None=None, stop_callback: Callable[[BayesianIteration], bool] | None=None) -> BayesianOptimizationResult:
+    ...
+```
+
+`bayesian_optimization` runs the native `bayesian_optimization_with_callbacks`. It evaluates `initial_design` (zero or more rows,
+at most `initial_evaluations`) plus sampled rows. Each iteration samples `trial_batch_size` starts, minimizes the negative
+acquisition from each start, evaluates the best new candidates, and refits the Gaussian process. It returns the best feasible
+observation, or the observation minimum when none is feasible. `options` holds the `BayesianOptions` keys with the DesignOptPy
+defaults; unknown keys raise `ValueError("unknown bayesian option: <name>")`. The call owns the run ledger; `max_evaluations` caps
+every objective row, constraint row, direct acquisition query, and the fresh final observation.
+Constraint residuals must be finite, so `nonfinite_policy="reject"` raises ValueError. Native seeds do not reproduce NumPy samples.
+
+The keywords carry the six collaborators of the native `BayesianCallbacks`. Each one is optional.
+- `sampling_function(lower, upper, count, seed, phase) -> rows` returns `count` finite rows inside the box. `phase` is
+  `initial` or `trial`, and `seed` is a drawn native integer. Default: uniform box samples.
+- `acquisition_function` is `expected_improvement` (the default), `probability_of_improvement`, or a callable
+  `(points, model, current_best, exploration) -> scores` with one finite nonnegative score per row (larger is preferred).
+  `model` is the object of the current fit: the caller's own `model_trainer` object, or a `BayesianSurrogate`.
+  A custom acquisition reports `acquisition_uncertainty_kind=None`; the built-in ones report `latent`.
+- `acquisition_optimizer(start, bounds, constraint_tolerances)` returns a design vector or an `AcquisitionOptimizerOutput`
+  directly, or is a generator. The generator yields a design vector and receives the negative acquisition, or yields
+  `("constraints", design)` and receives `ConstraintResiduals` (only with constraints). Each direct constraint request reserves
+  one constraint row of the budget; surrogate-constraint mode answers from the models without a row. The final value is the design
+  or an output record (`design` and the optional `negative_acquisition`, `converged`, `termination`, `iterations`,
+  `acquisition_evaluations`; None means not reported). A value that is neither raises `TypeError`. Default: the native SQP search,
+  the native analog of SciPy SLSQP. It does not reproduce SLSQP trajectories.
+- `exploration_update(initial, current, iteration) -> offset` runs from iteration 2. Default: halving.
+- `model_trainer(points, values, options) -> model` fits the newest `max_training_samples` rows; `options` is the effective
+  `BayesianOptions` record. The model is a `BayesianSurrogate` or any object with a callable `predict(points, *, uncertainty_kind)`
+  that returns `mean` and `standard_deviation` (a record or an object). Default: the native Gaussian-process fit.
+- `stop_callback(record) -> bool` receives each completed `BayesianIteration`; True stops the run with status `stopped`.
+
+The native solver lends a model and an acquisition problem to a collaborator only for one call. A Python object cannot hold
+such a borrow without `unsafe` code, so the binding uses two safe forms. A weak registry of the models of the call gives a custom
+acquisition the object of the lent model; the registry compares data addresses of live models only. The acquisition optimizer is
+a request generator, the protocol of the counted derivative providers, so the native solver counts every request as its own.
+
+`BayesianOptimizationResult` keeps every native field: `point`, `objective_value`, `initial_point`, `initial_objective_value`,
+`status`, `solver_status`, `success` (a feasible objective-threshold stop), `useful_completion` (also a finite feasible
+incumbent at the iteration limit), `feasible`, `constraint_violation`, `message`, `n_iterations`, `counts`, `elapsed_seconds`,
+`history`, the observations with their residuals, `constraint_tolerances`, `selected_observation_index`, the models,
+`initial_points`, `objective_threshold`, `constraint_tolerance`, `training_sample_count`, `final_reevaluated`, and
+`initial_rng_state`. Actual residuals decide feasibility; surrogate predictions never certify it. Models are None when
+`retain_surrogates` is false.

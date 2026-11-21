@@ -8,7 +8,7 @@ use designopt_point::PatternSearchOptions;
 use designopt_point::constrained::{
     AugmentedLagrangianOptions, ConstrainedInnerResult, ConstrainedInnerSolver,
     ConstrainedIteration, ConstrainedOptimizationResult, ConstrainedOptions, ConstraintResiduals,
-    FeasibleStartOptions, InnerDifferentialEvolution, MovingAsymptotesOptions,
+    FeasibleStartOptions, FeasibleStartResult, InnerDifferentialEvolution, MovingAsymptotesOptions,
     NonlinearConstraints, PenaltyFunction, PenaltyMode, PenaltyOptions, SequentialOptions,
     SqpCurvaturePolicy, StationarityOptions,
 };
@@ -402,6 +402,102 @@ fn moving_option(
         }
     }
     Ok(())
+}
+
+/// Read the multiplier-method penalty and reuse controls.
+fn augmented_option(
+    options: &mut AugmentedLagrangianOptions,
+    name: &str,
+    value: &Bound<'_, PyAny>,
+) -> PyResult<()> {
+    match name {
+        "reuse_observations" => {
+            options.reuse_observations = super::scalars::checked_extract(value)?
+        }
+        "initial_penalty" => options.initial_penalty = super::scalars::checked_extract(value)?,
+        "maximum_penalty" => options.maximum_penalty = super::scalars::checked_extract(value)?,
+        "penalty_growth" => options.penalty_growth = super::scalars::checked_extract(value)?,
+        "required_progress" => options.required_progress = super::scalars::checked_extract(value)?,
+        _ => {
+            return Err(PyValueError::new_err(format!(
+                "unknown augmented-lagrangian option: {name}"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Return the optional `common` dictionary of a constrained options record.
+fn common_dictionary<'py>(dictionary: &Bound<'py, PyDict>) -> PyResult<Option<Bound<'py, PyDict>>> {
+    Ok(dictionary
+        .get_item("common")?
+        .map(|value| value.cast_into::<PyDict>())
+        .transpose()?)
+}
+
+/// Read the options record of `sqp` or `slp` for `solve`, in the layout of `optimize_constrained`.
+///
+/// Input: None, or a dictionary with an optional `common` dictionary (the shared constrained controls)
+/// and the sequential keys. Output: `SequentialOptions` with the native defaults for omitted keys.
+/// Unknown keys raise ValueError; the native method validates the values before any model call.
+pub(super) fn sequential_options(
+    dictionary: Option<&Bound<'_, PyDict>>,
+) -> PyResult<SequentialOptions> {
+    let mut options = SequentialOptions::default();
+    let Some(dictionary) = dictionary else {
+        return Ok(options);
+    };
+    options.common = common_options(common_dictionary(dictionary)?.as_ref(), options.common)?;
+    for (key, value) in dictionary {
+        let name: String = key.extract()?;
+        if name != "common" {
+            sequential_option(&mut options, &name, &value)?;
+        }
+    }
+    Ok(options)
+}
+
+/// Read the options record of `augmented-lagrangian` for `solve`, in the layout of `optimize_constrained`.
+///
+/// Input: None, or a dictionary with an optional `common` dictionary and the multiplier-method keys
+/// `reuse_observations`, `initial_penalty`, `maximum_penalty`, `penalty_growth`, and `required_progress`.
+/// Output: `AugmentedLagrangianOptions` with the native defaults for omitted keys. Unknown keys raise ValueError.
+pub(super) fn augmented_options(
+    dictionary: Option<&Bound<'_, PyDict>>,
+) -> PyResult<AugmentedLagrangianOptions> {
+    let mut options = AugmentedLagrangianOptions::default();
+    let Some(dictionary) = dictionary else {
+        return Ok(options);
+    };
+    options.common = common_options(common_dictionary(dictionary)?.as_ref(), options.common)?;
+    for (key, value) in dictionary {
+        let name: String = key.extract()?;
+        if name != "common" {
+            augmented_option(&mut options, &name, &value)?;
+        }
+    }
+    Ok(options)
+}
+
+/// Read the options record of `mma` for `solve`, in the layout of `optimize_constrained`.
+///
+/// Input: None, or a dictionary with an optional `common` dictionary and the moving-asymptotes keys.
+/// Output: `MovingAsymptotesOptions` with the native defaults for omitted keys. Unknown keys raise ValueError.
+pub(super) fn moving_options(
+    dictionary: Option<&Bound<'_, PyDict>>,
+) -> PyResult<MovingAsymptotesOptions> {
+    let mut options = MovingAsymptotesOptions::default();
+    let Some(dictionary) = dictionary else {
+        return Ok(options);
+    };
+    options.common = common_options(common_dictionary(dictionary)?.as_ref(), options.common)?;
+    for (key, value) in dictionary {
+        let name: String = key.extract()?;
+        if name != "common" {
+            moving_option(&mut options, &name, &value)?;
+        }
+    }
+    Ok(options)
 }
 
 /// Own a Python elementwise transform. Each physical design passes one residual row.
@@ -1008,20 +1104,8 @@ fn optimize_constrained<'py>(
                 "reuse_observations" if matches!(method, "penalty" | "barrier") => {
                     penalty.reuse_observations = super::scalars::checked_extract(&value)?
                 }
-                "reuse_observations" if method == "augmented-lagrangian" => {
-                    augmented.reuse_observations = super::scalars::checked_extract(&value)?
-                }
-                "initial_penalty" if method == "augmented-lagrangian" => {
-                    augmented.initial_penalty = super::scalars::checked_extract(&value)?
-                }
-                "maximum_penalty" if method == "augmented-lagrangian" => {
-                    augmented.maximum_penalty = super::scalars::checked_extract(&value)?
-                }
-                "penalty_growth" if method == "augmented-lagrangian" => {
-                    augmented.penalty_growth = super::scalars::checked_extract(&value)?
-                }
-                "required_progress" if method == "augmented-lagrangian" => {
-                    augmented.required_progress = super::scalars::checked_extract(&value)?
+                _ if method == "augmented-lagrangian" => {
+                    augmented_option(&mut augmented, &name, &value)?
                 }
                 _ if matches!(method, "slp" | "sqp") => {
                     sequential_option(&mut sequential, &name, &value)?
@@ -1174,45 +1258,7 @@ fn find_feasible_start<'py>(
 ) -> PyResult<Bound<'py, PyDict>> {
     let bounds = extract_point_bounds(bounds)?;
     super::constrained_callbacks::validate_method_callbacks("feasible-start", callbacks)?;
-    let mut settings = FeasibleStartOptions::default();
-    if let Some(dictionary) = options {
-        let inner = PyDict::new(py);
-        for name in ["inner_solver", "inner_options"] {
-            if let Some(value) = dictionary.get_item(name)? {
-                inner.set_item(name, value)?;
-            }
-        }
-        settings.inner_solver = inner_solver(&inner, Some(settings.inner_solver))?
-            .expect("the feasible-start default names a solver");
-        for (key, value) in dictionary {
-            let name: String = key.extract()?;
-            match name.as_str() {
-                "inner_solver" | "inner_options" => {}
-                "random_restarts" => {
-                    settings.random_restarts = super::scalars::checked_extract(&value)?
-                }
-                "random_seed" => settings.random_seed = super::scalars::checked_extract(&value)?,
-                "max_evaluations" => {
-                    settings.max_evaluations = super::scalars::checked_extract(&value)?
-                }
-                "strict_margin" => {
-                    settings.strict_margin = super::scalars::checked_extract(&value)?
-                }
-                // Positive finite weight of the squared equality excess in the recovery objective; default 1.
-                "equality_residual_weight" => {
-                    settings.equality_residual_weight = super::scalars::checked_extract(&value)?
-                }
-                "retain_history" => {
-                    settings.retain_history = super::scalars::checked_extract(&value)?
-                }
-                _ => {
-                    return Err(PyValueError::new_err(format!(
-                        "unknown feasible-start option: {name}"
-                    )));
-                }
-            }
-        }
-    }
+    let settings = feasible_start_options(py, options)?;
     let errors = RefCell::new(None);
     let mut residuals = |point: ArrayView1<'_, f64>| {
         let result = constraints
@@ -1253,7 +1299,68 @@ fn find_feasible_start<'py>(
     if let Some(error) = errors.borrow_mut().take() {
         return Err(error);
     }
-    let result = result.map_err(native_error)?;
+    feasible_start_result_to_python(py, result.map_err(native_error)?)
+}
+
+/// Read feasible-start recovery controls, keeping the native default of each omitted key.
+///
+/// Input: None or a dictionary with `inner_solver`, `inner_options`, `random_restarts`, `random_seed`,
+/// `max_evaluations`, `strict_margin`, `equality_residual_weight` (positive finite weight of the squared
+/// equality excess in the recovery objective; default 1), and `retain_history`. Output: the native
+/// `FeasibleStartOptions`. Unknown keys raise ValueError; the native recovery validates the values.
+pub(super) fn feasible_start_options(
+    py: Python<'_>,
+    options: Option<&Bound<'_, PyDict>>,
+) -> PyResult<FeasibleStartOptions> {
+    let mut settings = FeasibleStartOptions::default();
+    if let Some(dictionary) = options {
+        let inner = PyDict::new(py);
+        for name in ["inner_solver", "inner_options"] {
+            if let Some(value) = dictionary.get_item(name)? {
+                inner.set_item(name, value)?;
+            }
+        }
+        settings.inner_solver = inner_solver(&inner, Some(settings.inner_solver))?
+            .expect("the feasible-start default names a solver");
+        for (key, value) in dictionary {
+            let name: String = key.extract()?;
+            match name.as_str() {
+                "inner_solver" | "inner_options" => {}
+                "random_restarts" => {
+                    settings.random_restarts = super::scalars::checked_extract(&value)?
+                }
+                "random_seed" => settings.random_seed = super::scalars::checked_extract(&value)?,
+                "max_evaluations" => {
+                    settings.max_evaluations = super::scalars::checked_extract(&value)?
+                }
+                "strict_margin" => {
+                    settings.strict_margin = super::scalars::checked_extract(&value)?
+                }
+                "equality_residual_weight" => {
+                    settings.equality_residual_weight = super::scalars::checked_extract(&value)?
+                }
+                "retain_history" => {
+                    settings.retain_history = super::scalars::checked_extract(&value)?
+                }
+                _ => {
+                    return Err(PyValueError::new_err(format!(
+                        "unknown feasible-start option: {name}"
+                    )));
+                }
+            }
+        }
+    }
+    Ok(settings)
+}
+
+/// Copy one feasible-start recovery record: the recovered point, its fresh residuals, the flags, and inner results.
+///
+/// Input: the native record. Output: the `FeasibleStartResult` dictionary. `success` certifies only the
+/// requested start criterion; a failed local recovery does not prove infeasibility.
+pub(super) fn feasible_start_result_to_python(
+    py: Python<'_>,
+    result: FeasibleStartResult,
+) -> PyResult<Bound<'_, PyDict>> {
     let item = PyDict::new(py);
     item.set_item("point", result.point.into_pyarray(py))?;
     item.set_item(

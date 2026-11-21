@@ -23,7 +23,7 @@ use std::rc::Rc;
 /// `constrained::evaluation_options`, whose penalty callables keep a Python exception in `errors`;
 /// `retain_evaluations` keeps one `ObjectiveEvaluation` record per evaluated design. The native entry point
 /// validates the combination (for example a merit term under `feasible-first`) before any draw or callback.
-fn feasibility_options(
+pub(super) fn feasibility_options(
     dictionary: Option<&Bound<'_, PyDict>>,
     errors: &Rc<RefCell<Option<PyErr>>>,
 ) -> PyResult<PopulationFeasibilityOptions> {
@@ -97,6 +97,39 @@ fn feasibility_options(
         }
     }
     Ok(options)
+}
+
+/// Read the direct-sampling control `outside_points` (`reject`, the default, or `sweep`).
+///
+/// Input: None or a dictionary with that key. Output: the native `DirectSamplingOptions`.
+/// Unknown keys and values raise ValueError.
+pub(super) fn direct_options(
+    direct: Option<&Bound<'_, PyDict>>,
+) -> PyResult<DirectSamplingOptions> {
+    let mut extension = DirectSamplingOptions::default();
+    if let Some(dictionary) = direct {
+        for (key, value) in dictionary {
+            match key.extract::<String>()?.as_str() {
+                "outside_points" => {
+                    extension.outside_points = match value.extract::<String>()?.as_str() {
+                        "reject" => SamplingOutsidePolicy::Reject,
+                        "sweep" => SamplingOutsidePolicy::Sweep,
+                        _ => {
+                            return Err(PyValueError::new_err(
+                                "outside_points must be reject or sweep",
+                            ));
+                        }
+                    }
+                }
+                name => {
+                    return Err(PyValueError::new_err(format!(
+                        "unknown direct sampling control: {name}"
+                    )));
+                }
+            }
+        }
+    }
+    Ok(extension)
 }
 
 /// Copy one fully evaluated scalar candidate and its original physical residual evidence.
@@ -287,7 +320,7 @@ fn domain_to_python<'py>(
 }
 
 /// Copy every native scalar-domain result signal and optional observed population.
-fn result_to_python<'py>(
+pub(super) fn result_to_python<'py>(
     py: Python<'py>,
     result: &FeasiblePopulationResult,
     method: &str,
@@ -532,29 +565,7 @@ fn optimize_population_domain<'py>(
     };
     let errors = Rc::new(RefCell::new(None));
     let feasibility = feasibility_options(feasibility, &errors)?;
-    let mut extension = DirectSamplingOptions::default();
-    if let Some(dictionary) = direct {
-        for (key, value) in dictionary {
-            match key.extract::<String>()?.as_str() {
-                "outside_points" => {
-                    extension.outside_points = match value.extract::<String>()?.as_str() {
-                        "reject" => SamplingOutsidePolicy::Reject,
-                        "sweep" => SamplingOutsidePolicy::Sweep,
-                        _ => {
-                            return Err(PyValueError::new_err(
-                                "outside_points must be reject or sweep",
-                            ));
-                        }
-                    }
-                }
-                name => {
-                    return Err(PyValueError::new_err(format!(
-                        "unknown direct sampling control: {name}"
-                    )));
-                }
-            }
-        }
-    }
+    let extension = direct_options(direct)?;
     let (mut differential, mut swarm, mut genetic) = super::population::scalar_options(
         method,
         if matches!(
@@ -1138,7 +1149,18 @@ fn pareto_search_domain<'py>(
     if let Some(error) = errors.borrow_mut().take() {
         return Err(error);
     }
-    let result = result.map_err(native_error)?;
+    pareto_result_to_python(py, &result.map_err(native_error)?, seed)
+}
+
+/// Copy every native Pareto-domain result signal, the archives, and the optional populations and history.
+///
+/// Inputs: the native record and the seed of its run. Output: the `FeasibleParetoResult` dictionary.
+/// Success does not certify a complete Pareto front.
+pub(super) fn pareto_result_to_python<'py>(
+    py: Python<'py>,
+    result: &FeasibleParetoResult,
+    seed: u64,
+) -> PyResult<Bound<'py, PyDict>> {
     let item = PyDict::new(py);
     item.set_item("method", "pareto-search")?;
     item.set_item("seed", seed)?;
