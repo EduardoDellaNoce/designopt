@@ -337,3 +337,97 @@ fn pareto_archive_rejects_one_objective_and_infinite_displayed_bounds() {
     );
     assert!(fitted.is_ok());
 }
+
+/// The visibility switches hide supplied data instead of rejecting it, as in DesignOptPy.
+///
+/// Fixtures: the 3-row history on `[-1, 1]^2` and the 3-by-3 landscape of `x^2 + y^2` with one
+/// inequality residual `x - 0.25`; the archive and population of `pareto_fixture`.
+/// Expect: `show_constraints: false` draws the contour and surface without the boundary and the
+/// infeasible region; `show_contour` and `show_surface` false draw a contour panel of the boundary
+/// alone, without the objective key; `show_population: false` gives `plotted == 4` (the archive
+/// markers of both panels), `skipped == 0`, and no ring.
+/// Regression: a visibility switch that rejects existing data, or hidden data that is drawn or
+/// counted.
+#[test]
+fn visibility_switches_hide_supplied_data() {
+    let designs = array![[0.8, 0.6], [0.4, 0.3], [0.1, 0.0]];
+    let (x, y) = ([-1.0, 0.0, 1.0], [-1.0, 0.0, 1.0]);
+    let field = quadratic(&x, &y);
+    let residual = Array2::from_shape_fn((3, 3), |(_, i)| x[i] - 0.25);
+    let data = PointResultData {
+        history: PointHistoryData {
+            iterations: &[0.0, 1.0, 2.0],
+            designs: designs.view(),
+            objective_values: &[1.0, 0.25, 0.01],
+            lower_bounds: &[-1.0, -1.0],
+            upper_bounds: &[1.0, 1.0],
+            feasible: None,
+        },
+        landscape: Some(LandscapeData {
+            x: &x,
+            y: &y,
+            objective: Some(field.view()),
+            inequality: vec![residual.view()],
+            equality: Vec::new(),
+        }),
+        gradient: None,
+    };
+    let hidden_constraints = PointResultPlotOptions {
+        show_constraints: false,
+        ..PointResultPlotOptions::default()
+    };
+    let result =
+        point_optimization_results_svg(&data, &hidden_constraints, &PlotOptions::default())
+            .unwrap();
+    assert_eq!(
+        result.panels,
+        [
+            ResultPanel::DesignHistory,
+            ResultPanel::ObjectiveHistory,
+            ResultPanel::Contour,
+            ResultPanel::Surface
+        ]
+    );
+    assert!(!result.figure.svg.contains("inequality boundary"));
+    assert!(!result.figure.svg.contains("infeasible region"));
+    parse(&result.figure.svg);
+
+    let constraints_only = PointResultPlotOptions {
+        show_contour: false,
+        show_surface: false,
+        ..PointResultPlotOptions::default()
+    };
+    let result =
+        point_optimization_results_svg(&data, &constraints_only, &PlotOptions::default()).unwrap();
+    assert_eq!(
+        result.panels,
+        [
+            ResultPanel::DesignHistory,
+            ResultPanel::ObjectiveHistory,
+            ResultPanel::Contour
+        ]
+    );
+    assert!(result.figure.svg.contains("inequality boundary"));
+    assert!(!result.figure.svg.contains("at quantiles"));
+    parse(&result.figure.svg);
+
+    let (designs, objectives, population) = pareto_fixture();
+    let plot = pareto_archive_svg(
+        &ParetoArchiveData {
+            pareto_designs: designs.view(),
+            pareto_objectives: objectives.view(),
+            final_population_objectives: Some(population.view()),
+            lower_bounds: &[0.0, 0.0],
+            upper_bounds: &[1.0, 1.0],
+        },
+        &ParetoArchivePlotOptions {
+            show_population: false,
+            ..ParetoArchivePlotOptions::default()
+        },
+        &PlotOptions::default(),
+    )
+    .unwrap();
+    assert_eq!((plot.plotted, plot.skipped), (4, 0));
+    assert!(!plot.svg.contains("final member not in the archive"));
+    parse(&plot.svg);
+}

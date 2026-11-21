@@ -19,8 +19,9 @@
   members that equal no archive row, the archive designs in the same first-objective colors with a color key, and the
   panel heading with the projection, the fitted-axes note, and the magnification of a narrow axis. With
   `use_design_space_as_axis_limits`, an infinite bound of a displayed design coordinate is an input error.
-- Unused inputs are input errors: a landscape matrix that no drawn panel uses, residual matrices with
-  `show_constraints: false`, and a population with `show_population: false`.
+- The `show_*` switches hide supplied data, as in DesignOptPy: `show_contour` and `show_surface` hide the landscape
+  objective, `show_constraints: false` hides the residual matrices, and `show_population: false` hides the population.
+  Hidden data is checked, but it is not drawn or counted.
 - Add `serde_json` (with `float_roundtrip`) as a dev-dependency for the reference vectors in
   `tests/data/reference-vectors`, generated from DesignOptPy and listed in `tests/data/SOURCE-LICENSE.txt`.
 - Result signal: none for the existing figures. The new style constants and the banded color key are crate-private.

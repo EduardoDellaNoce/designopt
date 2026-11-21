@@ -346,6 +346,7 @@ for example with `designopt_point::trajectory` (see the `designopt-point` README
 landscape), `show_contour`, `show_surface`, `show_surface_scatter`, `show_constraints`, `contour_levels`
 (`ContourLevels::Count(10)` by default), `use_design_space_as_axis_limits`, `line_type` (`HistoryLine::Straight` or `Step`),
 `subplot_structure` (`Grid`, `Horizontal`, `Vertical`), `gradient_arrow_scale` (0.25), and the two `make_*` switches.
+The `show_*` switches hide supplied landscape matrices: a hidden matrix is checked, but it is not drawn or counted.
 `PlotOptions` sets the size and the item limit of each panel; its title titles the first panel. Axis limits are input errors,
 because the dashboard sets them itself.
 
@@ -405,6 +406,7 @@ assert_eq!(result.panels.last(), Some(&ResultPanel::Surface));
 `plot_point_multiobjective_optimization_results`. `ParetoArchiveData` holds the archive designs and objectives (at least two
 objective columns), an optional final population, and the bounds. A caller of `designopt_point::population::ParetoResult` stacks
 `final_population.objectives` into a matrix with a NaN row for each `None`; the view skips and counts such rows.
+`show_population: false` hides a supplied population, so it adds no ring and no count.
 The objective panel joins the archive sorted by the first objective (a guide for the eye, not a certified front) and rings each
 final member that equals no archive row. The design panel shows the archive designs in the first two variables, or every
 objective over a single variable. One first-objective color scale links each front point to its design.

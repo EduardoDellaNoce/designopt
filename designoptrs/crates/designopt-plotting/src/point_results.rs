@@ -226,7 +226,7 @@ pub struct PointResultPlotOptions {
     /// Draw the recorded designs at their recorded values on the surface (default false).
     pub show_surface_scatter: bool,
     /// Draw the constraint boundaries and the infeasible region of the landscape residual matrices
-    /// on the contour panel (default true).
+    /// on the contour panel (default true). False hides supplied residual matrices.
     pub show_constraints: bool,
     /// Contour levels; default `Count(10)` at value quantiles.
     pub contour_levels: ContourLevels,
@@ -337,6 +337,9 @@ pub struct PointResultFigure {
 ///
 /// Layout: two columns (`Grid`), one row (`Horizontal`), or one column (`Vertical`).
 ///
+/// Visibility: `show_contour`, `show_surface`, and `show_constraints` hide supplied landscape
+/// matrices. A hidden matrix is checked, but no panel draws or counts it.
+///
 /// Contour panel: the field is drawn cell-wise. Each landscape cell takes the shade of the band
 /// that holds the mean of its four corner values; the bands lie between the field minimum, the
 /// levels, and the field maximum, and band `b` of `B` takes the color `b / max(B - 1, 1)` of the
@@ -382,7 +385,7 @@ pub struct PointResultFigure {
 /// finite, strictly increasing, and at least two per axis; more landscape nodes than
 /// `options.max_points`; matrix shapes other than `[y, x]`; nonfinite landscape values; a
 /// two-variable result with `show_contour` or `show_surface` and no landscape objective; a
-/// landscape, objective matrix, or residual matrices that no drawn panel uses; a gradient arrow
+/// landscape with neither an objective nor a residual matrix; a gradient arrow
 /// without a drawn contour panel, outside the grid box, or with nonfinite values; a negative or
 /// nonfinite `gradient_arrow_scale`; contour levels outside the count and value rules; more than
 /// 64 panels; more history values or surface primitives than `options.max_points`; label texts with
@@ -680,17 +683,8 @@ impl DashboardPlan {
             }
             check_landscape(landscape, options)?;
             let residuals = !landscape.inequality.is_empty() || !landscape.equality.is_empty();
+            // The show_* switches hide supplied matrices, as the DesignOptPy switches hide them.
             constraints_drawn = style.show_constraints && residuals;
-            if residuals && !style.show_constraints {
-                return Err(invalid(
-                    "landscape residual matrices are not drawn: set show_constraints or omit the matrices",
-                ));
-            }
-            if landscape.objective.is_some() && !(style.show_contour || style.show_surface) {
-                return Err(invalid(
-                    "landscape objective values are not drawn: set show_contour or show_surface, or omit the objective",
-                ));
-            }
             if landscape.objective.is_none() && !residuals {
                 return Err(invalid(
                     "the landscape grid holds no objective and no residual matrix",
@@ -1949,8 +1943,8 @@ pub struct ParetoArchivePlotOptions {
     pub design_variable_names: Vec<String>,
     /// Name of each objective column; empty gives `f1`, `f2`, and so on.
     pub objective_value_names: Vec<String>,
-    /// Ring the final population members that are not in the archive (default true). With false,
-    /// `final_population_objectives` must be `None`.
+    /// Ring the final population members that are not in the archive (default true). False hides
+    /// a supplied `final_population_objectives`: it is not drawn or counted.
     pub show_population: bool,
     /// How the front line joins the archive rows (default `Straight`).
     pub line_type: HistoryLine,
@@ -2065,19 +2059,20 @@ fn magnification(designs: ArrayView2<'_, f64>) -> Option<(usize, usize, f64)> {
 ///
 /// Result signals: `plotted` counts the drawn markers (archive markers in both panels, every
 /// objective marker of the one-variable design panel, and the ringed members); the front line is
-/// not counted. `skipped` counts population rows with a nonfinite value.
+/// not counted. `skipped` counts population rows with a nonfinite value. A population hidden by
+/// `show_population: false` adds to neither count.
 ///
 /// Limits: linear axes and straight or step front lines only.
 ///
 /// Errors (`InvalidInput`): set `options.x_limits` or `y_limits`; archive design and objective row
 /// counts that differ; nonfinite archive values; no design column; fewer than two objective columns
 /// ("multiobjective plotting requires at least two objectives"; an empty `ParetoResult` archive has
-/// shape `(0, 0)`); population columns other than the objective count; a population with
-/// `show_population: false`; bounds of another length, with NaN, with `lower > upper`, or with an
+/// shape `(0, 0)`); population columns other than the objective count, also for a hidden
+/// population; bounds of another length, with NaN, with `lower > upper`, or with an
 /// inward infinity; name counts ("objective_value_names must match the objective count",
 /// "design_variable_names must match the design dimension"); an infinite bound of a displayed design
 /// coordinate with `use_design_space_as_axis_limits` ("use_design_space_as_axis_limits needs finite
-/// bounds of the displayed design coordinates"); more archive and population rows than
+/// bounds of the displayed design coordinates"); more archive and shown population rows than
 /// `options.max_points`; label texts with invalid XML characters or above 4096 bytes.
 pub fn pareto_archive_svg(
     data: &ParetoArchiveData<'_>,
@@ -2113,18 +2108,18 @@ pub fn pareto_archive_svg(
     if n == 0 {
         return Err(invalid("pareto_designs needs at least one design column"));
     }
-    if let Some(population) = data.final_population_objectives {
-        if population.ncols() != k {
-            return Err(invalid(
-                "final_population_objectives must have one column per objective",
-            ));
-        }
-        if !style.show_population {
-            return Err(invalid(
-                "final_population_objectives are not drawn: set show_population or omit the population",
-            ));
-        }
+    if data
+        .final_population_objectives
+        .is_some_and(|population| population.ncols() != k)
+    {
+        return Err(invalid(
+            "final_population_objectives must have one column per objective",
+        ));
     }
+    // `show_population: false` hides a supplied population: it is not drawn or counted.
+    let population = data
+        .final_population_objectives
+        .filter(|_| style.show_population);
     check_bounds(data.lower_bounds, data.upper_bounds, n)?;
     let objective_names = variable_names(&style.objective_value_names, k, "f")
         .ok_or_else(|| invalid("objective_value_names must match the objective count"))?;
@@ -2143,7 +2138,7 @@ pub fn pareto_archive_svg(
             "use_design_space_as_axis_limits needs finite bounds of the displayed design coordinates",
         ));
     }
-    let population_rows = data.final_population_objectives.map_or(0, |p| p.nrows());
+    let population_rows = population.map_or(0, |p| p.nrows());
     if designs
         .nrows()
         .checked_add(population_rows)
@@ -2170,15 +2165,13 @@ pub fn pareto_archive_svg(
     } else {
         (4.2, Some(NEUTRAL_COLOR))
     };
-    let (ringed, invalid_rows) = data
-        .final_population_objectives
-        .map_or((Vec::new(), 0), |population| {
-            ringed_rows(population, objectives)
-        });
+    let (ringed, invalid_rows) = population.map_or((Vec::new(), 0), |population| {
+        ringed_rows(population, objectives)
+    });
     let middle_color = ColorMap::Order.color(0.5);
 
     // Objective panel.
-    let ring_points: Vec<[f64; 2]> = data.final_population_objectives.map_or_else(Vec::new, |p| {
+    let ring_points: Vec<[f64; 2]> = population.map_or_else(Vec::new, |p| {
         ringed.iter().map(|&r| [p[[r, 0]], p[[r, 1]]]).collect()
     });
     let mut legend = Vec::new();
