@@ -92,7 +92,8 @@ def nonlinear_constraint_violation(
     holds with zero tolerance. The linear inequality term keeps a large violation large, and the
     squared equality term is smooth at ``h = 0``. The weight sets the exchange rate between the
     two groups, so normalize the residuals of each group before you choose it. ``w = 0`` ignores
-    the equalities; a zero measure then certifies only the inequalities.
+    the equalities, also those whose square overflows; a zero measure then certifies only the
+    inequalities.
 
     Parameters
     ----------
@@ -129,7 +130,9 @@ def _violation_measure(values: ConstraintValues, equality_residual_weight: float
     constraints as hard solver constraints. A satisfied inequality adds zero, and an equality
     adds its squared deviation of either sign. With a positive equality weight, the measure is
     zero exactly at residuals that satisfy every constraint with zero tolerance. A zero weight
-    ignores the equalities, so a zero measure then certifies only the inequalities.
+    ignores the equalities, so a zero measure then certifies only the inequalities. At a zero
+    weight the squares are not formed, so an equality whose square overflows cannot give
+    ``0 * inf = NaN``.
 
     Parameters
     ----------
@@ -144,6 +147,8 @@ def _violation_measure(values: ConstraintValues, equality_residual_weight: float
         Nonnegative violation of each design row; positive infinity after an overflow.
     """
     inequality = np.sum(np.maximum(values.inequality, 0.0), axis=1)
+    if equality_residual_weight == 0.0:
+        return np.asarray(inequality, dtype=np.float64)
     equality = equality_residual_weight * np.sum(values.equality**2, axis=1)
     return np.asarray(inequality + equality, dtype=np.float64)
 
