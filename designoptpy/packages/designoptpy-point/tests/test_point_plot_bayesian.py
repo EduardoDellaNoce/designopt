@@ -14,18 +14,21 @@ from __future__ import annotations
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import cast
+from typing import Literal, cast
 
 import matplotlib.pyplot as plt
 import numpy as np
 import pytest
 from matplotlib.colors import to_hex
+from numpy.typing import ArrayLike
 from PIL import Image
 from point_plot_fixtures import bayesian_stage_result
 
 from designoptpy.core.arrays import FloatArray
 from designoptpy.point.methods.bayesian_optimization import (
+    BayesianIteration,
     BayesianOptions,
+    GaussianProcessPrediction,
     SurrogateModel,
     bayesian_optimization,
     probability_of_improvement,
@@ -37,6 +40,7 @@ from designoptpy.point.plotting import (
     plot_bayesian_progress_1d,
 )
 from designoptpy.point.problem import OptimizationProblem
+from designoptpy.point.results import BayesianOptimizationResult
 
 
 def test_acquisition_uses_an_independent_nonnegative_scale() -> None:
@@ -498,3 +502,101 @@ def test_frame_names_pad_to_the_largest_retained_iteration(tmp_path: Path) -> No
     assert len(plots) == 3
     for plotted in plots:
         assert to_hex(plotted.figure.get_facecolor()) == "#eeeeee"
+
+
+class _ConstantDeviationSurrogate:
+    """Predict mean 0 and one fixed standard deviation at every design row.
+
+    Parameters
+    ----------
+    standard_deviation : float
+        Finite nonnegative standard deviation of every prediction.
+    """
+
+    def __init__(self, standard_deviation: float) -> None:
+        """Store the standard deviation of every prediction.
+
+        Parameters
+        ----------
+        standard_deviation : float
+            Finite nonnegative standard deviation of every prediction.
+
+        Returns
+        -------
+        None
+            The method stores the value on the instance.
+        """
+        self.standard_deviation = standard_deviation
+
+    def predict(
+        self, points: ArrayLike, *, uncertainty_kind: Literal["response", "latent"] = "response"
+    ) -> GaussianProcessPrediction:
+        """Return mean 0 and the stored standard deviation for each query row.
+
+        Parameters
+        ----------
+        points : ArrayLike
+            Real query rows, converted to a two-dimensional array.
+        uncertainty_kind : {'response', 'latent'}
+            Uncertainty label of the prediction, forwarded unchanged.
+
+        Returns
+        -------
+        GaussianProcessPrediction
+            One zero mean and one stored standard deviation per query row.
+        """
+        count = np.atleast_2d(np.asarray(points, dtype=np.float64)).shape[0]
+        return GaussianProcessPrediction(
+            np.zeros(count),
+            np.full(count, self.standard_deviation),
+            uncertainty_kind=uncertainty_kind,
+        )
+
+
+def test_an_overflowing_band_is_an_input_error() -> None:
+    """A band edge that overflows raises ValueError, and a wide finite band is still drawn.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Every model predicts mean 0. With standard deviation 1e308, the edges are
+    ``+/- 1.96e308``: larger than the largest float64 (about 1.8e308), so they overflow to
+    infinities. With standard deviation 1e307, the edges ``+/- 1.96e307`` are finite, and every
+    frame draws the band between them.
+
+    Regression: a frame that silently draws no 95 % band when finite deviations give infinite
+    band edges, or a domain check that also rejects a wide finite band.
+    """
+    results: dict[float, BayesianOptimizationResult] = {}
+    for deviation in (1e308, 1e307):
+        model = _ConstantDeviationSurrogate(deviation)
+        result = bayesian_stage_result()
+        history = tuple(
+            replace(cast(BayesianIteration, record), surrogate=model, previous_surrogate=model)
+            for record in result.history
+        )
+        results[deviation] = replace(
+            result, surrogate=model, initial_surrogate=model, history=history
+        )
+    before = set(plt.get_fignums())
+    with pytest.raises(ValueError, match="95 % band needs finite edges"):
+        plot_bayesian_progress_1d(
+            results[1e308], number_evaluation_points=9, objective_curve="omit"
+        )
+    assert set(plt.get_fignums()) == before
+    plots = plot_bayesian_progress_1d(
+        results[1e307], number_evaluation_points=9, objective_curve="omit"
+    )
+    assert len(plots) == 3
+    for plotted in plots:
+        (band,) = plotted.axes[0].collections
+        heights = np.asarray(band.get_paths()[0].vertices, dtype=np.float64)[:, 1]
+        np.testing.assert_allclose(
+            np.array([heights.min(), heights.max()]), np.array([-1.96e307, 1.96e307])
+        )

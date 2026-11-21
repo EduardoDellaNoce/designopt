@@ -2065,6 +2065,7 @@ Bayesian progress plots:
 
 - `plot_bayesian_progress_1d` draws one frame for the initial data and one for each selected iteration of a one-variable run.
   The upper panel shows the model prediction with its 95 % band (mean plus or minus 1.96 standard deviations); the lower panel shows the acquisition of the previous model, which chose the new design.
+  A band edge that overflows to an infinity (`|mean| + 1.96 * standard_deviation` above about 1.8e308) raises `ValueError`.
 - `objective_curve="evaluate"` (the default) calls the problem objective once with all grid rows. `"omit"` draws no objective curve and calls nothing.
   A finite array of shape `(n, 2)` (design, objective) is drawn as given, also without calls. These evaluations are outside the solver counts.
 - `max_evaluation_points` (default 1000000) caps `number_evaluation_points`; a larger grid raises `ValueError` before any allocation or call.

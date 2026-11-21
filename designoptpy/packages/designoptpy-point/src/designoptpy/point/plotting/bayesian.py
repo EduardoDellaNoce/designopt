@@ -307,6 +307,14 @@ def _bayesian_progress_frame(
     band ``mean +/- 1.96 * standard_deviation``, the central 95-percent interval of a Gaussian
     prediction, as in :func:`plot_bayesian`.
     It rejects a frame whose model does not retain prediction support.
+    It also rejects a frame with an infinite band edge, so no band disappears without an error.
+
+    Domain: the means and deviations are finite, so the band edges are finite when
+    ``|mean| + 1.96 * standard_deviation`` stays below the largest float64 (about 1.8e308).
+    Near that limit, 1.96 times a finite deviation overflows to an infinity. Matplotlib would
+    silently drop such an edge from the band. A finite band can still be too wide to draw:
+    the tick computation of Matplotlib overflows for a vertical axis span near the float64
+    limit. Matplotlib then raises its own ValueError when the figure is drawn.
 
     Parameters
     ----------
@@ -338,9 +346,19 @@ def _bayesian_progress_frame(
     Raises
     ------
     ValueError
-        The result did not retain a model for this frame.
+        The result did not retain a model for this frame, or a band edge
+        ``mean +/- 1.96 * standard_deviation`` overflows to an infinity at a grid point.
     """
     prediction = _saved_model(model).predict(grid)
+    # The overflow is reported by the ValueError below, so NumPy does not warn about it.
+    with np.errstate(over="ignore"):
+        band_lower = prediction.mean - 1.96 * prediction.standard_deviation
+        band_upper = prediction.mean + 1.96 * prediction.standard_deviation
+    if not (np.all(np.isfinite(band_lower)) and np.all(np.isfinite(band_upper))):
+        raise ValueError(
+            "the 95 % band needs finite edges: mean +/- 1.96 standard deviations overflows at a "
+            "grid point; |mean| + 1.96 * standard_deviation must stay below about 1.8e308."
+        )
     # An iteration frame predicts with the model updated by that iteration's evaluation, while
     # its acquisition comes from the model before it.
     mean_label = "surrogate mean (updated)" if with_acquisition else "surrogate mean"
@@ -365,8 +383,8 @@ def _bayesian_progress_frame(
         acquisition_axis.grid(False)
     axis.fill_between(
         grid[:, 0],
-        prediction.mean - 1.96 * prediction.standard_deviation,
-        prediction.mean + 1.96 * prediction.standard_deviation,
+        band_lower,
+        band_upper,
         color=item_color(0),
         alpha=_BAND_ALPHA,
         linewidth=0.0,
@@ -605,8 +623,10 @@ def plot_bayesian_progress_1d(
         ``number_evaluation_points`` is below two or above ``max_evaluation_points``,
         ``max_evaluation_points`` is below one, ``objective_curve`` is invalid, the objective
         or the acquisition returns other than one finite value per grid point (the
-        acquisition also no negative value), or the result lacks the initial design, a model,
-        or the chronology evidence of a frame.
+        acquisition also no negative value), a band edge ``mean +/- 1.96 *
+        standard_deviation`` overflows to an infinity (``|mean| + 1.96 * standard_deviation``
+        above about 1.8e308), or the result lacks the initial design, a model, or the
+        chronology evidence of a frame.
 
     Notes
     -----
@@ -616,7 +636,10 @@ def plot_bayesian_progress_1d(
     acquisition of the previous model, with a dotted line at the new design; the
     initial frame keeps that panel empty with a note, so every frame has the same layout.
     The band is the central 95-percent interval of a Gaussian prediction; it shows the
-    predictive spread of the model, not a calibrated probability.
+    predictive spread of the model, not a calibrated probability. A band with an infinite edge
+    raises ``ValueError`` instead of disappearing from the frame. A finite band whose vertical
+    span nears the float64 limit fails in Matplotlib's tick computation with its own
+    ``ValueError``.
 
     With ``objective_curve="evaluate"``, the function evaluates the objective once on the
     shared grid. The initial figure uses the
