@@ -41,16 +41,19 @@ from designoptpy.point.results import (
 
 from .animation import AnimationController, AnimationOptions, plot_create_gif_video_slider
 from .base import (
+    DEFAULT_MAX_LANDSCAPE_EVALUATIONS,
     DENSE_POINTS,
     LANDMARK_COUNT,
     ORDER_COLORMAP,
     ORDER_EDGE_COLOR,
     HistoryRenderer,
+    LandscapeGrid,
     PlotOptions,
     PlotResult,
     ProgressStyleOptions,
     _add_legend_entry,
     _artist_options,
+    _check_landscape_budget,
     _close_new_figures_on_error,
     _current_ring,
     _design_limits,
@@ -61,6 +64,7 @@ from .base import (
     _finish_owned_figure,
     _history_renderer,
     _iteration_axis,
+    _landscape_settings,
     _legend_above,
     _mark_end_of_run_entries,
     _number,
@@ -73,6 +77,7 @@ from .base import (
     _set_design_axis_limits,
     _set_grid,
     _set_marker_offsets,
+    _unavailable_symbols,
     _variable_names,
 )
 
@@ -108,6 +113,8 @@ def plot_objective_value_progress_nd(
     contour_levels: int | Sequence[float] = 10,
     contour_resolution: int = 100,
     contour_use_design_space_limits: bool = True,
+    max_landscape_evaluations: int | None = DEFAULT_MAX_LANDSCAPE_EVALUATIONS,
+    landscape_batch_size: int | None = None,
     include_legend: bool = True,
     include_arrow: bool = True,
     arrow_scale: float = 0.01,
@@ -139,9 +146,18 @@ def plot_objective_value_progress_nd(
         Positive number of contour levels, placed at evenly spaced quantiles of the sampled
         values, or the level values in increasing order.
     contour_resolution : int
-        Number of grid samples per plotted design dimension, at least two.
+        Number of grid samples per plotted design dimension, at least two. Each shown pair
+        costs ``contour_resolution**2`` callback rows.
     contour_use_design_space_limits : bool
         Whether to evaluate contours over problem bounds instead of history limits.
+    max_landscape_evaluations : int | None
+        Largest number of landscape grid points, summed over the shown pairs
+        (``pairs * contour_resolution**2``), nonnegative, checked before any objective call.
+        Default 1,000,000; None removes the cap.
+    landscape_batch_size : int | None
+        Largest number of grid rows per objective call, positive. Rows are evaluated in
+        consecutive blocks; the values do not depend on the block size. None (the default)
+        evaluates each pair grid in one call.
     include_legend : bool
         Whether to add a legend above the first design panel and above the objective panel.
     include_arrow : bool
@@ -203,11 +219,18 @@ def plot_objective_value_progress_nd(
     trajectory and, for population results, the corresponding retained populations. Frame indices
     select stored states; axes and iteration captions use the saved completed-iteration identifiers.
     Sparse retention therefore does not renumber completed solver work.
+    Unavailable landscape values (``+inf``) are masked and hatched in grey, with the legend entry
+    "objective unavailable"; NaN, ``-inf``, or a landscape without a finite value raises
+    ``ValueError``. Landscapes larger than ``max_landscape_evaluations`` raise ``ValueError``
+    before any objective call.
     """
 
     dimension = result.problem.bounds.dimension
     names = _variable_names(dimension, variable_names)
     renderer = _history_renderer(line_type)
+    landscape = _landscape_settings(
+        contour_resolution, max_landscape_evaluations, landscape_batch_size
+    )
     if not np.isfinite(arrow_scale) or arrow_scale < 0.0:
         raise ValueError("arrow_scale must be finite and nonnegative.")
     styles = style_options or ProgressStyleOptions()
@@ -243,6 +266,9 @@ def plot_objective_value_progress_nd(
         if selected_pairs is None
         else tuple(islice(selected_pairs, pair_count))
     )
+    if show_contour:
+        # Every shown pair evaluates its own grid; their sum is checked before the first call.
+        _check_landscape_budget(landscape, len(pairs))
     path = result.point_history
     objective_history = result.objective_history
     iteration_coordinates = np.asarray([0, *(item.iteration for item in result.history)])
@@ -338,7 +364,7 @@ def plot_objective_value_progress_nd(
                     result,
                     first,
                     second,
-                    resolution=contour_resolution,
+                    landscape=landscape,
                     use_design_space_limits=contour_use_design_space_limits,
                 )
                 _plot_objective_contour(
@@ -438,9 +464,12 @@ def plot_objective_value_progress_nd(
                     )
                 elif triangle:
                     background = "point color: iteration (light early, dark late)"
-                # In the triangle layout one legend above the objective history lists both.
-                if not triangle:
-                    _legend_above(axis, handles, title=background, max_columns=2, heading=False)
+        if include_legend and pairs:
+            # Every background is drawn now, so one entry can name unavailable values of any pair.
+            handles.extend(_unavailable_symbols(axes[: len(pairs)]))
+            # In the triangle layout one legend above the objective history lists both.
+            if not triangle:
+                _legend_above(axes[0], handles, title=background, max_columns=2, heading=False)
         objective_axis = axes[-1]
         _plot_objective_history(
             objective_axis,
@@ -880,6 +909,9 @@ def plot_constraint_optimization_progress(
     contour_levels: int | Sequence[float] = 10,
     contour_resolution: int = 100,
     contour_use_design_space_limits: bool = True,
+    max_landscape_evaluations: int | None = DEFAULT_MAX_LANDSCAPE_EVALUATIONS,
+    landscape_batch_size: int | None = None,
+    landscape_grid: LandscapeGrid | None = None,
     use_design_space_as_axis_limits: bool = True,
     arrow_scale: float = 0.01,
     include_legend: bool = True,
@@ -910,9 +942,24 @@ def plot_constraint_optimization_progress(
         Positive number of contour levels, placed at evenly spaced quantiles of the sampled
         values, or the level values in increasing order.
     contour_resolution : int
-        Number of grid samples per plotted design dimension, at least two.
+        Number of grid samples per plotted design dimension, at least two. The grid costs
+        ``contour_resolution**2`` callback rows. A ``landscape_grid`` replaces it.
     contour_use_design_space_limits : bool
-        Whether to evaluate contours over problem bounds instead of history limits.
+        Whether to evaluate contours over problem bounds instead of history limits. A
+        ``landscape_grid`` replaces it.
+    max_landscape_evaluations : int | None
+        Largest number of landscape grid points, nonnegative, checked before any callback:
+        ``contour_resolution**2``, or the points of ``landscape_grid``. Default 1,000,000;
+        None removes the cap.
+    landscape_batch_size : int | None
+        Largest number of grid rows per objective, merit, or constraint call, positive. Rows
+        are evaluated in consecutive blocks; the values do not depend on the block size. None
+        (the default) evaluates the grid in one call.
+    landscape_grid : LandscapeGrid | None
+        Prepared landscape of coordinates ``(0, 1)`` from :func:`objective_landscape`, drawn
+        instead of evaluating the objective (two variables only). The objective background
+        needs its ``values``; the constraint boundaries are evaluated on its points and
+        ignore the values. None (the default) evaluates the grid.
     use_design_space_as_axis_limits : bool
         Whether to use problem bounds instead of observed data to set axis limits.
     arrow_scale : float
@@ -976,8 +1023,15 @@ def plot_constraint_optimization_progress(
     remains fixed across animation frames and does not connect accepted iterates. With unequal
     spans, component-wise stretching can change the arrow's direction in design units. The
     method name labels the figure; it does not start a solver.
+    Unavailable landscape values (``+inf``) are masked and hatched in grey, with the legend entry
+    "objective unavailable"; NaN, ``-inf``, or a landscape without a finite value raises
+    ``ValueError``. A landscape larger than ``max_landscape_evaluations`` raises ``ValueError``
+    before any callback.
     """
 
+    landscape = _landscape_settings(
+        contour_resolution, max_landscape_evaluations, landscape_batch_size, landscape_grid
+    )
     records = tuple(item for item in result.history if isinstance(item, ConstrainedIteration))
     if not records:
         raise ValueError("result has no constrained-iteration trace.")
@@ -995,6 +1049,11 @@ def plot_constraint_optimization_progress(
         )
     if not np.isfinite(arrow_scale) or arrow_scale < 0.0:
         raise ValueError("arrow_scale must be finite and nonnegative.")
+    if show_contour or show_constraint_boundaries:
+        # The grid size is checked before the first callback, also before the start-constraint
+        # call. Without an objective background and without constraints, the grid calls
+        # nothing and costs nothing.
+        _check_landscape_budget(landscape, int(show_contour or result.problem.has_constraints))
     names = _variable_names(2, design_variable_names)
     path = result.point_history
     flags = _feasibility(result)
@@ -1038,7 +1097,7 @@ def plot_constraint_optimization_progress(
                 result,
                 0,
                 1,
-                resolution=contour_resolution,
+                landscape=landscape,
                 use_design_space_limits=contour_use_design_space_limits,
                 evaluate_objective=show_contour,
                 include_constraints=show_constraint_boundaries and result.problem.has_constraints,
@@ -1156,6 +1215,7 @@ def plot_constraint_optimization_progress(
                 infeasible_points,
                 final,
                 *boundary_symbols,
+                *_unavailable_symbols((spatial_axis,)),
             ]
             if show_reference:
                 legend_handles.append(reference_arrow)
