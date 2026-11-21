@@ -1,0 +1,86 @@
+{
+  "description": "First gradient record of one steepest-descent iteration with the default derivative options and records on. The nominal central stencil uses the relative step h = cbrt(eps) * max(|x_i|, 1) = cbrt(eps) at the start, and the known objective at the start replaces the base row, so the record holds the four rows (-h, 0), (h, 0), (0, -h), and (0, h).",
+  "function": "f(x) = (x0 - 1)**2 + 10*(x1 + 2)**2",
+  "inputs": {
+    "method": "steepest_descent",
+    "starting_point": [
+      0.0,
+      0.0
+    ],
+    "lower_bound": [
+      -10.0,
+      -10.0
+    ],
+    "upper_bound": [
+      10.0,
+      10.0
+    ],
+    "max_iterations": 1,
+    "retain_derivative_records": true
+  },
+  "expected": {
+    "gradient_record": {
+      "values": [
+        [
+          [
+            -2.000000000047108,
+            39.99999999976877
+          ]
+        ]
+      ],
+      "evaluation_points": [
+        [
+          -6.055454452393339e-06,
+          0.0
+        ],
+        [
+          6.055454452393339e-06,
+          0.0
+        ],
+        [
+          0.0,
+          -6.055454452393339e-06
+        ],
+        [
+          0.0,
+          6.055454452393339e-06
+        ]
+      ],
+      "function_values": [
+        [
+          41.000012110945576
+        ],
+        [
+          40.999987889127766
+        ],
+        [
+          40.999757782188595
+        ],
+        [
+          41.000242218544784
+        ]
+      ],
+      "relative_points": [
+        -1.0,
+        0.0,
+        1.0
+      ],
+      "step_sizes": [
+        [
+          6.055454452393339e-06,
+          6.055454452393339e-06
+        ]
+      ],
+      "evaluations": 4
+    }
+  },
+  "tolerances": {
+    "values": {
+      "rtol": 1e-09
+    },
+    "points": {
+      "rtol": 1e-15
+    },
+    "counts": "exact"
+  }
+}

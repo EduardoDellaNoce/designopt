@@ -81,12 +81,14 @@ Use `Scalar(value)` or `PerCoordinate(Array1<f64>)`. Each entry must be positive
 Gradient steps default to `cbrt(EPSILON)`, about `6.055e-6`.
 Hessian steps default to `1e-4`. Typical coordinate scales default to one.
 Coordinate i starts with `h = relative_step[i] * max(abs(x[i]), typical_x[i])`.
+With `use_relative_step_size = false` the solvers use the absolute step `h = step[i]` instead.
 
 Finite differences use nominal central or one-sided three-point formulas.
 Near a face, select the side with more room and shorten h to fit two probes.
 Fixed coordinates contribute zero derivatives.
 Preflight every stencil before sampling the scalar.
-Submit every explicit probe in a derivative sweep through one counted batch.
+Submit every explicit probe in a derivative sweep through one counted batch, or through
+consecutive counted batches of at most `evaluation_batch_size` rows.
 Three probes must be finite, distinct, and close enough to their nominal offsets.
 A distorted stencil returns an error instead of silently using different weights.
 Sum weighted value differences before dividing by h.
@@ -99,9 +101,18 @@ The Jacobian stores responses in rows and variables in columns.
 Without a known center, the standalone gradient and Jacobian evaluate the center only when a one-sided
 stencil weights it, or when no coordinate has a probe. Central probes give the center zero weight.
 The combined gradient/Hessian sweep reuses the Hessian samples.
-Numerical Newton also shares this sweep when both missing derivatives have equal coordinate steps.
+Numerical Newton also shares this sweep when both missing derivatives have equal coordinate steps
+and equal offsets (`gradient_relative_points == hessian_relative_points`).
 The shared sweep runs in two stages. The axial stage gives the gradient and the Hessian diagonal.
 The stationarity test runs next, and only a nonstationary design pays for the mixed stage.
+With equal general offsets, the complete core Hessian plan runs before the stationarity test,
+and its first derivatives give the gradient.
+
+`gradient_relative_points` and `hessian_relative_points` select general integer stencils of
+`designopt_core::StencilDifferentiationPlan`, fitted inside the bounds, with the known objective
+value as the base value. Set `gradient_step` for the stencil; the default suits three points.
+`retain_derivative_records` keeps the finite-difference records of each iteration in
+`gradient_record` and `hessian_record`; the records do not change counts, iterates, or statuses.
 Smoothness limits truncation error. Noise and rounding limit useful small steps.
 
 `gradient_stencil` selects `FirstDerivativeStencil::Central`, the default, or `Forward`.

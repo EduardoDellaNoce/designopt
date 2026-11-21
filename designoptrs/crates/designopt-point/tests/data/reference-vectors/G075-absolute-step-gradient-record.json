@@ -1,0 +1,88 @@
+{
+  "description": "First gradient record of one steepest-descent iteration with the nominal three-point stencil and an absolute step. Both coordinates use the step 1e-4, also x0 at 1000, where a relative step would be 0.1.",
+  "function": "f(x) = 1e-3*(x0 - 990)**2 + (x1 - 1)**2",
+  "inputs": {
+    "method": "steepest_descent",
+    "starting_point": [
+      1000.0,
+      0.5
+    ],
+    "lower_bound": [
+      900.0,
+      -10.0
+    ],
+    "upper_bound": [
+      1100.0,
+      10.0
+    ],
+    "max_iterations": 1,
+    "gradient_step": 0.0001,
+    "use_relative_step_size": false,
+    "retain_derivative_records": true
+  },
+  "expected": {
+    "gradient_record": {
+      "values": [
+        [
+          [
+            0.019999999995023998,
+            -0.9999999999998899
+          ]
+        ]
+      ],
+      "evaluation_points": [
+        [
+          999.9999,
+          0.5
+        ],
+        [
+          1000.0001,
+          0.5
+        ],
+        [
+          1000.0,
+          0.4999
+        ],
+        [
+          1000.0,
+          0.5001
+        ]
+      ],
+      "function_values": [
+        [
+          0.3499980000100005
+        ],
+        [
+          0.3500020000099995
+        ],
+        [
+          0.35010001
+        ],
+        [
+          0.34990001000000004
+        ]
+      ],
+      "relative_points": [
+        -1.0,
+        0.0,
+        1.0
+      ],
+      "step_sizes": [
+        [
+          0.0001,
+          0.0001
+        ]
+      ],
+      "evaluations": 4
+    }
+  },
+  "tolerances": {
+    "values": {
+      "rtol": 1e-09
+    },
+    "points": {
+      "rtol": 1e-15
+    },
+    "counts": "exact"
+  }
+}

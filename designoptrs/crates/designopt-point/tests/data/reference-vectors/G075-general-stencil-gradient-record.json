@@ -1,0 +1,125 @@
+{
+  "description": "First gradient record of one steepest-descent iteration with a five-point general stencil and an absolute step. Coordinate x0 starts at its lower bound, so its stencil shifts to the open side; x1 keeps the central offsets. The known objective at the start replaces the base row of the shifted stencil.",
+  "function": "f(x) = (x0 - 1)**4 + (x1 + 2)**2",
+  "inputs": {
+    "method": "steepest_descent",
+    "starting_point": [
+      0.0,
+      0.0
+    ],
+    "lower_bound": [
+      0.0,
+      -5.0
+    ],
+    "upper_bound": [
+      3.0,
+      5.0
+    ],
+    "max_iterations": 1,
+    "gradient_relative_points": [
+      -2,
+      -1,
+      0,
+      1,
+      2
+    ],
+    "use_relative_step_size": false,
+    "gradient_step": 0.001,
+    "retain_derivative_records": true
+  },
+  "expected": {
+    "gradient_record": {
+      "values": [
+        [
+          [
+            -4.000000000000373,
+            3.999999999999485
+          ]
+        ]
+      ],
+      "evaluation_points": [
+        [
+          0.001,
+          0.0
+        ],
+        [
+          0.002,
+          0.0
+        ],
+        [
+          0.003,
+          0.0
+        ],
+        [
+          0.004,
+          0.0
+        ],
+        [
+          0.0,
+          -0.002
+        ],
+        [
+          0.0,
+          -0.001
+        ],
+        [
+          0.0,
+          0.001
+        ],
+        [
+          0.0,
+          0.002
+        ]
+      ],
+      "function_values": [
+        [
+          4.996005996001
+        ],
+        [
+          4.992023968016
+        ],
+        [
+          4.988053892081
+        ],
+        [
+          4.984095744256
+        ],
+        [
+          4.992004
+        ],
+        [
+          4.996001000000001
+        ],
+        [
+          5.004001
+        ],
+        [
+          5.008003999999999
+        ]
+      ],
+      "relative_points": [
+        -2.0,
+        -1.0,
+        0.0,
+        1.0,
+        2.0
+      ],
+      "step_sizes": [
+        [
+          0.001,
+          0.001
+        ]
+      ],
+      "evaluations": 8
+    }
+  },
+  "tolerances": {
+    "values": {
+      "rtol": 1e-10
+    },
+    "points": {
+      "rtol": 1e-15
+    },
+    "counts": "exact"
+  }
+}

@@ -7,16 +7,18 @@ use std::collections::VecDeque;
 use std::time::Instant;
 
 use crate::PointBounds;
-use designopt_core::{DesignOptError, Result};
+use designopt_core::{DerivativeOrder, DesignOptError, Result, StencilDerivativeResult};
 use nalgebra::{DMatrix, DVector};
-use ndarray::{Array1, Array2, ArrayView1};
+use ndarray::{Array1, Array2, ArrayView1, Axis};
 
 use crate::differentiation::{
-    AxialStage, CoordinateControl, DEFAULT_GRADIENT_STEP, DEFAULT_HESSIAN_STEP,
-    FirstDerivativeStencil, Hessian, HessianControls, HessianDifferences, bfgs_inverse_update,
-    bounded_step_point, calculate_axial_stage, calculate_gradient, calculate_solver_hessian,
-    complete_axial_hessian, is_descent, maximum_step, normalize_direction, project_direction,
-    projected_gradient, stable_norm, validate_domain,
+    AxialStage, CoordinateControl, DEFAULT_GRADIENT_STEP, DEFAULT_HESSIAN_STEP, DerivativeControls,
+    FirstDerivativeStencil, Hessian, HessianControls, HessianDifferences, RecordedDerivative,
+    bfgs_inverse_update, bounded_step_point, calculate_axial_stage, calculate_gradient,
+    calculate_solver_hessian, complete_axial_hessian, general_objective_derivative, is_descent,
+    maximum_step, normalize_direction, project_direction, projected_gradient, stable_norm,
+    validate_domain, validate_evaluation_batch_size, validate_first_derivative_points,
+    validate_hessian_points,
 };
 use crate::evaluation::CountedObjective;
 use crate::line_search::{
@@ -36,20 +38,58 @@ pub struct LocalOptions {
     pub objective_tolerance: f64,
     /// Finite nonnegative stationarity tolerance, scaled by max(1, initial projected norm).
     pub gradient_tolerance: f64,
-    /// Positive finite relative three-point gradient step.
+    /// Positive finite gradient step: relative, or absolute when `use_relative_step_size` is false.
     pub gradient_step: CoordinateControl,
-    /// Positive finite relative three-point Hessian step.
+    /// Positive finite Hessian step: relative, or absolute when `use_relative_step_size` is false.
     pub hessian_step: CoordinateControl,
-    /// Positive scalar/vector coordinate scale used near zero.
+    /// Positive scalar/vector coordinate scale of relative steps, used near zero.
     pub typical_x: CoordinateControl,
     /// Difference formula of the numerical gradient. `Central` is the default.
     ///
     /// `Forward` halves the gradient rows but has O(h) truncation error. Set `gradient_step` to
     /// `DEFAULT_FORWARD_GRADIENT_STEP` with it. The less accurate gradient can change the path,
-    /// the counts, and the status. Modified Newton with equal gradient and Hessian steps and no
-    /// derivative callbacks reads a central gradient from its Hessian samples, so this choice
-    /// does not apply there.
+    /// the counts, and the status. Modified Newton with equal gradient and Hessian steps, equal
+    /// offsets (`gradient_relative_points == hessian_relative_points`), and no derivative
+    /// callbacks reads its gradient from its Hessian samples, so this choice does not apply there.
     pub gradient_stencil: FirstDerivativeStencil,
+    /// General stencil offsets of the numerical gradient, or None (the default) for `gradient_stencil`.
+    ///
+    /// At least two distinct finite integers, such as `[-2, -1, 0, 1, 2]`. The core plan
+    /// `designopt_core::StencilDifferentiationPlan` fits them inside the bounds and replaces the
+    /// base row with the known objective value. Offsets require `FirstDerivativeStencil::Central`.
+    /// Tradeoff: more rows per gradient, and the default step suits the three-point stencil, so set
+    /// `gradient_step` for the stencil (for example `1e-3` with five points).
+    pub gradient_relative_points: Option<Array1<f64>>,
+    /// General stencil offsets of the numerical modified-Newton Hessian, or None (the default).
+    ///
+    /// At least three distinct finite integers. They require
+    /// `HessianDifferences::ObjectiveFourProbe` and no Hessian callback. The other methods ignore
+    /// this field, as they ignore `hessian_step`. Tradeoff: about `n^2` times the rows of one offset
+    /// per Hessian.
+    pub hessian_relative_points: Option<Array1<f64>>,
+    /// Scale the steps by `max(|x_i|, typical_x_i)` (true, the default), or use them as absolute steps.
+    ///
+    /// False uses `h_i = step_i` at every design for every finite-difference derivative of the run,
+    /// nominal or general, also the `GradientDifferences` Hessian. `typical_x` is then unused.
+    /// Tradeoff: an absolute step can round away at large coordinates; the representability check
+    /// then returns a numerical error.
+    pub use_relative_step_size: bool,
+    /// Largest number of rows in one counted objective batch of a derivative sweep.
+    ///
+    /// None (the default) reserves one complete sweep, and an objective that accepts row batches
+    /// receives it in one `evaluate_rows` call. `Some(k)` reserves and evaluates each consecutive chunk
+    /// of at most `k` rows separately; other objectives still receive one row per `evaluate` call.
+    /// `Some(0)` is invalid. Tradeoff: smaller chunks let a run near its row limit spend the rows
+    /// that fit, and raise the batch counts.
+    pub evaluation_batch_size: Option<usize>,
+    /// Keep the finite-difference record of each numerical derivative in the iteration records.
+    ///
+    /// False (the default) keeps `gradient_record` and `hessian_record` None. True fills them for
+    /// every record that a progress callback observes or the history keeps, independent of
+    /// `retain_derivatives` and of history thinning. Tradeoff: a gradient record holds about `2 n`
+    /// rows and a Hessian record about `2 n^2` rows of `n` coordinates per iteration; counts,
+    /// iterates, and statuses do not change.
+    pub retain_derivative_records: bool,
     /// Numerical Hessian formula of modified Newton without a Hessian callback.
     ///
     /// `ObjectiveFourProbe` is the default. `ObjectiveTwoProbe` evaluates about half the objective
@@ -85,6 +125,7 @@ pub struct LocalOptions {
 
 impl Default for LocalOptions {
     /// Return Python local-method numerical defaults with unlimited objective calls and diagnostics.
+    /// Derivatives use nominal stencils, relative steps, one batch per sweep, and no records.
     fn default() -> Self {
         Self {
             max_iterations: 100,
@@ -95,6 +136,11 @@ impl Default for LocalOptions {
             hessian_step: DEFAULT_HESSIAN_STEP.into(),
             typical_x: 1.0.into(),
             gradient_stencil: FirstDerivativeStencil::Central,
+            gradient_relative_points: None,
+            hessian_relative_points: None,
+            use_relative_step_size: true,
+            evaluation_batch_size: None,
+            retain_derivative_records: false,
             hessian_differences: HessianDifferences::ObjectiveFourProbe,
             curvature_tolerance: 1e-12,
             normalize_direction: false,
@@ -110,8 +156,22 @@ impl Default for LocalOptions {
 }
 
 impl LocalOptions {
-    /// Validate finite tolerances, derivative steps, line controls, and positive retention settings.
+    /// Validate finite tolerances, derivative steps and stencils, line controls, and positive retention settings.
+    ///
+    /// Offsets need at least two (gradient) or three (Hessian) distinct finite integers. Gradient
+    /// offsets with `FirstDerivativeStencil::Forward`, Hessian offsets with another formula than
+    /// `ObjectiveFourProbe`, and `evaluation_batch_size == Some(0)` return `InvalidInput`.
     pub fn validate(&self) -> Result<()> {
+        validate_first_derivative_points(
+            self.gradient_relative_points.as_ref(),
+            "gradient_relative_points",
+            self.gradient_stencil,
+        )?;
+        validate_hessian_points(
+            self.hessian_relative_points.as_ref(),
+            self.hessian_differences,
+        )?;
+        validate_evaluation_batch_size(self.evaluation_batch_size)?;
         if !self.objective_tolerance.is_finite()
             || self.objective_tolerance < 0.0
             || !self.gradient_tolerance.is_finite()
@@ -213,6 +273,16 @@ pub struct GradientIteration {
     pub inverse_hessian: Option<Array2<f64>>,
     /// Hessian used by modified Newton, when derivative diagnostics are enabled.
     pub hessian: Option<Array2<f64>>,
+    /// Finite-difference record of the starting gradient, with `retain_derivative_records`.
+    ///
+    /// None without the switch and for an analytic gradient. When modified Newton reads the
+    /// gradient from its Hessian sweep, this is a copy of `hessian_record`.
+    pub gradient_record: Option<StencilDerivativeResult>,
+    /// Finite-difference record of the modified-Newton objective Hessian, with `retain_derivative_records`.
+    ///
+    /// None for the other methods, without the switch, for a Hessian callback, and for
+    /// `HessianDifferences::GradientDifferences`.
+    pub hessian_record: Option<StencilDerivativeResult>,
     /// Secant curvature considered by quasi-Newton after its first step.
     pub curvature: Option<f64>,
     /// Dense secant-update decision, absent when no prior pair exists.
@@ -584,11 +654,13 @@ fn local_solve_counted(
             "hessian_differences GradientDifferences requires a gradient callback".into(),
         ));
     }
-    // With equal steps and no derivative callbacks, the Hessian axial samples also give the
-    // gradient. The axial stage runs before the stationarity test; the mixed stage runs after it.
+    // With equal steps, equal offsets, and no derivative callbacks, the Hessian samples also give
+    // the gradient. Nominal stencils run the axial stage before the stationarity test and the mixed
+    // stage after it. General offsets evaluate the complete core Hessian plan before the test.
     let shared_stencil = method == GradientMethod::ModifiedNewton
         && callbacks.gradient.is_none()
         && hessian_callback.is_none()
+        && options.gradient_relative_points == options.hessian_relative_points
         && options
             .gradient_step
             .expand(initial_point.len(), "gradient_step")?
@@ -620,43 +692,94 @@ fn local_solve_counted(
     };
     let mut message = "Maximum local iterations reached without a stationarity certificate.";
     let diagnostics = options.retain_history || callbacks.progress.is_some();
+    // Records exist only for an observer: a progress callback or the retained history.
+    let keep_records = diagnostics && options.retain_derivative_records;
+    let gradient_controls = DerivativeControls {
+        step: &options.gradient_step,
+        typical_x: &options.typical_x,
+        use_relative_step_size: options.use_relative_step_size,
+        relative_points: options.gradient_relative_points.as_ref(),
+        evaluation_batch_size: options.evaluation_batch_size,
+        retain_record: keep_records,
+    };
+    let hessian_controls = HessianControls {
+        derivative: DerivativeControls {
+            step: &options.hessian_step,
+            relative_points: options.hessian_relative_points.as_ref(),
+            ..gradient_controls
+        },
+        differences: options.hessian_differences,
+    };
     while n_iterations < options.max_iterations || stagnant {
         let Some(current_value) = value else { break };
         let mut hessian: Option<Array2<f64>> = None;
         let mut axial: Option<AxialStage> = None;
-        let gradient = if shared_stencil {
-            let Some(stage) = calculate_axial_stage(
-                calls,
-                &current,
-                current_value,
-                bounds,
-                &options.hessian_step,
-                &options.typical_x,
-            )?
-            else {
-                status = OptimizationStatus::MaxEvaluations;
-                break;
+        // A complete general Hessian of the shared sweep, kept for the Newton direction.
+        let mut shared_hessian: Option<RecordedDerivative<Array2<f64>>> = None;
+        let mut gradient_record = None;
+        let mut hessian_record = None;
+        let gradient =
+            if shared_stencil && let Some(offsets) = hessian_controls.derivative.relative_points {
+                let Some(result) = general_objective_derivative(
+                    calls,
+                    &current,
+                    current_value,
+                    bounds,
+                    &hessian_controls.derivative,
+                    offsets,
+                    DerivativeOrder::Hessian,
+                )?
+                else {
+                    status = OptimizationStatus::MaxEvaluations;
+                    break;
+                };
+                calls.counts.gradient += 1;
+                calls.counts.hessian += 1;
+                let gradient: Array1<f64> = result.jacobian.iter().copied().collect();
+                let matrix = result
+                    .hessian
+                    .as_ref()
+                    .expect("a Hessian plan returns second derivatives")
+                    .index_axis(Axis(0), 0)
+                    .index_axis(Axis(0), 0)
+                    .to_owned();
+                shared_hessian = Some(RecordedDerivative {
+                    value: matrix,
+                    record: keep_records.then_some(result),
+                });
+                gradient
+            } else if shared_stencil {
+                let Some(stage) = calculate_axial_stage(
+                    calls,
+                    &current,
+                    current_value,
+                    bounds,
+                    &hessian_controls.derivative,
+                )?
+                else {
+                    status = OptimizationStatus::MaxEvaluations;
+                    break;
+                };
+                let gradient = stage.gradient.clone();
+                axial = Some(stage);
+                gradient
+            } else {
+                let Some(gradient) = calculate_gradient(
+                    calls,
+                    &current,
+                    current_value,
+                    bounds,
+                    &gradient_controls,
+                    options.gradient_stencil,
+                    &mut callbacks.gradient,
+                )?
+                else {
+                    status = OptimizationStatus::MaxEvaluations;
+                    break;
+                };
+                gradient_record = gradient.record;
+                gradient.value
             };
-            let gradient = stage.gradient.clone();
-            axial = Some(stage);
-            gradient
-        } else {
-            let Some(gradient) = calculate_gradient(
-                calls,
-                &current,
-                current_value,
-                bounds,
-                &options.gradient_step,
-                &options.typical_x,
-                options.gradient_stencil,
-                &mut callbacks.gradient,
-            )?
-            else {
-                status = OptimizationStatus::MaxEvaluations;
-                break;
-            };
-            gradient
-        };
         let (projected, blocked) = projected_gradient(&current, &gradient, bounds);
         let stationarity = projected.iter().fold(0.0_f64, |m, g| m.max(g.abs()));
         norm = Some(stationarity);
@@ -769,33 +892,38 @@ fn local_solve_counted(
                 }
             }
             GradientMethod::ModifiedNewton => {
-                hessian = match axial.take() {
-                    Some(stage) => complete_axial_hessian(
+                let computed = match (axial.take(), shared_hessian.take()) {
+                    (Some(stage), _) => complete_axial_hessian(
                         calls,
                         &current,
                         bounds,
                         stage,
                         options.hessian_differences,
+                        &hessian_controls.derivative,
                     )?,
-                    None => calculate_solver_hessian(
+                    (None, Some(shared)) => Some(shared),
+                    (None, None) => calculate_solver_hessian(
                         calls,
                         &current,
                         current_value,
                         Some(&gradient),
                         bounds,
-                        &HessianControls {
-                            relative_step: &options.hessian_step,
-                            typical_x: &options.typical_x,
-                            differences: options.hessian_differences,
-                        },
+                        &hessian_controls,
                         &mut hessian_callback,
                         &mut callbacks.gradient,
                     )?,
                 };
-                let Some(matrix) = hessian.as_ref() else {
+                let Some(computed) = computed else {
                     status = OptimizationStatus::MaxEvaluations;
                     break;
                 };
+                hessian_record = computed.record;
+                if shared_stencil {
+                    // The gradient came from the same sweep, so it shares its evidence.
+                    gradient_record = hessian_record.clone();
+                }
+                hessian = Some(computed.value);
+                let matrix = hessian.as_ref().expect("Hessian was just stored");
                 let free = (0..current.len())
                     .filter(|&i| !blocked[i] && bounds.lower()[i] < bounds.upper()[i])
                     .collect::<Vec<_>>();
@@ -928,6 +1056,8 @@ fn local_solve_counted(
             } else {
                 None
             },
+            gradient_record,
+            hessian_record,
             curvature,
             update_applied: update,
             hessian_shift: shift,

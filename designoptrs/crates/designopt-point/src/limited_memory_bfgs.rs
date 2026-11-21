@@ -11,9 +11,10 @@ use designopt_core::{DesignOptError, Result};
 use ndarray::{Array1, ArrayView1};
 
 use crate::differentiation::{
-    CoordinateControl, DEFAULT_GRADIENT_STEP, FirstDerivativeStencil, bounded_step_point,
-    calculate_gradient, is_descent, maximum_step, project_direction, projected_gradient_norm,
-    stable_norm, validate_domain,
+    CoordinateControl, DEFAULT_GRADIENT_STEP, DerivativeControls, FirstDerivativeStencil,
+    bounded_step_point, calculate_gradient, is_descent, maximum_step, project_direction,
+    projected_gradient_norm, stable_norm, validate_domain, validate_evaluation_batch_size,
+    validate_first_derivative_points,
 };
 use crate::evaluation::CountedObjective;
 use crate::line_search::{BacktrackingOptions, LineDomain, LineSearchOptions, search_counted};
@@ -103,9 +104,10 @@ pub struct LimitedMemoryBfgsOptions {
     pub max_evaluations: Option<usize>,
     /// Nonnegative projected-gradient tolerance, relative to max(1, initial projected norm).
     pub gradient_tolerance: f64,
-    /// Positive relative step for bounded three-point numerical derivatives.
+    /// Positive step of bounded numerical derivatives: relative, or absolute when
+    /// `use_relative_step_size` is false.
     pub gradient_step: CoordinateControl,
-    /// Positive scalar/vector coordinate magnitude near zero.
+    /// Positive scalar/vector coordinate magnitude of relative steps, used near zero.
     pub typical_x: CoordinateControl,
     /// Difference formula of the numerical gradient. `Central` is the default.
     ///
@@ -113,6 +115,27 @@ pub struct LimitedMemoryBfgsOptions {
     /// Its truncation error is O(h). Set `gradient_step` to `DEFAULT_FORWARD_GRADIENT_STEP` with it.
     /// The less accurate gradient can change the path, the counts, and the status.
     pub gradient_stencil: FirstDerivativeStencil,
+    /// General stencil offsets of the numerical gradient, or None (the default) for `gradient_stencil`.
+    ///
+    /// At least two distinct finite integers; they require `FirstDerivativeStencil::Central`. The
+    /// core plan fits them inside the bounds and replaces the base row with the known objective.
+    /// Tradeoff: more rows per gradient, and the default step suits the three-point stencil.
+    pub gradient_relative_points: Option<Array1<f64>>,
+    /// Scale `gradient_step` by `max(|x_i|, typical_x_i)` (true, the default), or use it as an absolute step.
+    ///
+    /// Tradeoff: an absolute step can round away at large coordinates; the representability
+    /// check then returns a numerical error.
+    pub use_relative_step_size: bool,
+    /// Largest number of rows in one counted objective batch of a gradient sweep.
+    ///
+    /// None (the default) reserves one complete sweep. `Some(k)` reserves and evaluates each
+    /// consecutive chunk of at most `k` rows separately. `Some(0)` is invalid.
+    pub evaluation_batch_size: Option<usize>,
+    /// Keep the finite-difference record of each numerical gradient in `gradient_record`. Default: false.
+    ///
+    /// Tradeoff: a record holds about `2 n` rows of `n` coordinates per iteration; counts,
+    /// iterates, and statuses do not change.
+    pub retain_derivative_records: bool,
     /// Relative curvature guard in `[0, 1)`.
     pub curvature_tolerance: f64,
     /// Armijo fraction in `(0, 1)` for sufficient predicted decrease.
@@ -143,6 +166,7 @@ pub struct LimitedMemoryBfgsOptions {
 
 impl Default for LimitedMemoryBfgsOptions {
     /// Return Python-method defaults, unlimited objective calls, and retained history.
+    /// Derivatives use nominal stencils, relative steps, one batch per sweep, and no records.
     fn default() -> Self {
         Self {
             memory_size: 10,
@@ -152,6 +176,10 @@ impl Default for LimitedMemoryBfgsOptions {
             gradient_step: DEFAULT_GRADIENT_STEP.into(),
             typical_x: 1.0.into(),
             gradient_stencil: FirstDerivativeStencil::Central,
+            gradient_relative_points: None,
+            use_relative_step_size: true,
+            evaluation_batch_size: None,
+            retain_derivative_records: false,
             curvature_tolerance: 1e-10,
             sufficient_decrease_fraction: 1e-4,
             step_contraction_factor: 0.5,
@@ -196,6 +224,12 @@ impl LimitedMemoryBfgsOptions {
         }
         self.gradient_step.validate("gradient_step")?;
         self.typical_x.validate("typical_x")?;
+        validate_first_derivative_points(
+            self.gradient_relative_points.as_ref(),
+            "gradient_relative_points",
+            self.gradient_stencil,
+        )?;
+        validate_evaluation_batch_size(self.evaluation_batch_size)?;
         if !self.curvature_tolerance.is_finite() || !(0.0..1.0).contains(&self.curvature_tolerance)
         {
             return Err(DesignOptError::InvalidInput(
@@ -294,6 +328,16 @@ pub(crate) fn limited_memory_bfgs_counted(
     };
     let diagnostics = options.retain_history || progress.is_some();
 
+    let gradient_controls = DerivativeControls {
+        step: &options.gradient_step,
+        typical_x: &options.typical_x,
+        use_relative_step_size: options.use_relative_step_size,
+        relative_points: options.gradient_relative_points.as_ref(),
+        evaluation_batch_size: options.evaluation_batch_size,
+        retain_record: diagnostics && options.retain_derivative_records,
+    };
+    // The record of the gradient at the start of the next iteration.
+    let mut current_gradient_record = None;
     for iteration in 1..=options.max_iterations {
         let Some(current_value) = value else { break };
         if current_gradient.is_none() {
@@ -302,11 +346,14 @@ pub(crate) fn limited_memory_bfgs_counted(
                 &current,
                 current_value,
                 bounds,
-                &options.gradient_step,
-                &options.typical_x,
+                &gradient_controls,
                 options.gradient_stencil,
                 &mut gradient,
-            )?;
+            )?
+            .map(|computed| {
+                current_gradient_record = computed.record;
+                computed.value
+            });
             if current_gradient.is_none() {
                 status = OptimizationStatus::MaxEvaluations;
                 break;
@@ -402,17 +449,21 @@ pub(crate) fn limited_memory_bfgs_counted(
         let mut curvature = None;
         let mut update_applied = false;
         let mut next_gradient = None;
+        let mut next_gradient_record = None;
         if search.result.converged && !search.no_representable_progress {
             next_gradient = calculate_gradient(
                 calls,
                 &search.point,
                 search.value,
                 bounds,
-                &options.gradient_step,
-                &options.typical_x,
+                &gradient_controls,
                 options.gradient_stencil,
                 &mut gradient,
-            )?;
+            )?
+            .map(|computed| {
+                next_gradient_record = computed.record;
+                computed.value
+            });
             if let Some(new_gradient) = &next_gradient {
                 let step = &search.point - &current;
                 let change = new_gradient - old_gradient;
@@ -458,6 +509,7 @@ pub(crate) fn limited_memory_bfgs_counted(
             point: search.point.clone(),
             objective_value: search.value,
             gradient: old_gradient.clone(),
+            gradient_record: current_gradient_record.take(),
             search_direction: direction,
             step_size: search.result.step_size,
             line_search: search.result,
@@ -499,6 +551,7 @@ pub(crate) fn limited_memory_bfgs_counted(
             break;
         }
         current_gradient = next_gradient;
+        current_gradient_record = next_gradient_record;
         if norm.is_some_and(|measure| !measure.is_finite()) {
             status = OptimizationStatus::NumericalError;
             break;

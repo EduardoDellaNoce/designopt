@@ -1,0 +1,45 @@
+{
+  "description": "Central gradient whose adapter returns values with metadata. A cap of two rows makes two calls, so the result keeps one metadata entry per call, in call order.",
+  "function": "f(x) = x0**2 + 3*x1; adapter metadata {\"call\": \"<call index>\"}",
+  "inputs": {
+    "design_sample": [
+      [
+        2.0,
+        4.0
+      ]
+    ],
+    "relative_points": [
+      -1,
+      0,
+      1
+    ],
+    "step_size": 0.001,
+    "use_relative_step_size": false,
+    "evaluation_batch_size": 2
+  },
+  "expected": {
+    "values": [
+      [
+        [
+          3.9999999999995595,
+          3.0000000000001137
+        ]
+      ]
+    ],
+    "batch_metadata": [
+      {
+        "call": "0"
+      },
+      {
+        "call": "1"
+      }
+    ],
+    "evaluations": 4
+  },
+  "tolerances": {
+    "values": {
+      "atol": 1e-09
+    },
+    "metadata": "exact"
+  }
+}

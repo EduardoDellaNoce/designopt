@@ -1,0 +1,43 @@
+{
+  "description": "Central gradient in two coordinates needs four rows. A row limit of three rejects the call before any function call; a limit of four admits it.",
+  "function": "f(x) = x0 + x1",
+  "inputs": {
+    "design_sample": [
+      [
+        0.0,
+        0.0
+      ]
+    ],
+    "relative_points": [
+      -1,
+      0,
+      1
+    ],
+    "rejected_max_evaluations": 3,
+    "accepted_max_evaluations": 4
+  },
+  "expected": {
+    "rejected": {
+      "requested_rows": 4,
+      "max_evaluations": 3,
+      "calls": 0
+    },
+    "accepted": {
+      "evaluations": 4,
+      "values": [
+        [
+          [
+            1.0,
+            1.0
+          ]
+        ]
+      ]
+    }
+  },
+  "tolerances": {
+    "counts": "exact",
+    "values": {
+      "rtol": 1e-12
+    }
+  }
+}

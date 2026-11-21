@@ -13,6 +13,15 @@ DesignOptPy implementation of the same behavior (package designoptpy-point):
 - G118-population-constraint-selection.json: the initial selection of
   differential evolution under the two constraint selection modes. The tests in
   population_constraint_selection.rs read it.
+- G075-absolute-step-gradient-record.json: the gradient record of one
+  steepest-descent iteration with the nominal stencil and an absolute step.
+  The tests in solver_derivative_controls.rs read it.
+- G075-general-stencil-gradient-record.json: the gradient record of one
+  steepest-descent iteration with a five-point general stencil that shifts at
+  a lower bound. The tests in solver_derivative_controls.rs read it.
+- G081-default-gradient-record.json: the gradient record of one
+  steepest-descent iteration with the default derivative options. The tests in
+  solver_derivative_controls.rs read it.
 
 The tests of this crate compare the native results with these values within the
 tolerance that each test states, so the native and the Python behavior stay in

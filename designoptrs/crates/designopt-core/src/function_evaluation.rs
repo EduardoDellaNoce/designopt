@@ -1,13 +1,47 @@
 //! Numerical callbacks retain one input design per output row under vectorized or per-row calling conventions.
+//!
+//! A callback can also return its output groups together with application metadata in one
+//! [`FunctionEvaluation`], which the finite-difference stencils and the coefficient recovery keep per call.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use ndarray::{ArrayD, ArrayView1, ArrayView2, ArrayViewD, IxDyn};
+use std::collections::BTreeMap;
+
+use ndarray::{Array2, ArrayD, ArrayView1, ArrayView2, ArrayViewD, IxDyn};
 use serde::{Deserialize, Serialize};
 
 use crate::parallel::{WorkerCount, try_map_ordered};
 use crate::{DesignOptError, Result};
+
+/// Own the output groups of one callback call, with optional textual application metadata.
+///
+/// A [`StencilFunction`](crate::StencilFunction) or a
+/// [`StencilEvaluationAdapter`](crate::StencilEvaluationAdapter) returns this record from
+/// `evaluate_with_metadata`. The stencil derivatives then keep `metadata` once per call in
+/// `StencilDerivativeResult::batch_metadata`. The coefficient recovery of `designopt-point` also
+/// takes this record from its callbacks and keeps the metadata per batch.
+#[derive(Clone, Debug)]
+pub struct FunctionEvaluation {
+    /// Output groups, each shaped `(submitted_rows, group_width)`. Zero-width groups are valid.
+    /// Each consumer states its value domain: the stencil derivatives and the coefficient recovery
+    /// require finite values; the final program qualification of `designopt-point` also permits
+    /// signed infinite residuals.
+    pub values: Vec<Array2<f64>>,
+    /// Application-supplied evidence of this call. Numerical code does not interpret these entries.
+    /// An empty map means that the call supplied no metadata.
+    pub metadata: BTreeMap<String, String>,
+}
+
+impl FunctionEvaluation {
+    /// Wrap one output matrix as a single group, with no application metadata.
+    pub fn single(values: Array2<f64>) -> Self {
+        Self {
+            values: vec![values],
+            metadata: BTreeMap::new(),
+        }
+    }
+}
 
 /// Whether a mutable callback receives the complete sample matrix or one design vector at a time.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

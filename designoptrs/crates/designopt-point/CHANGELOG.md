@@ -6,6 +6,42 @@
 
 - Add the module `trajectory` with `PointTrajectory` (iteration numbers, designs, recorded scalars as `Option<f64>`, retained gradients with their origins, and feasibility verdicts), `RetainedGradient`, and the trait `RetainedTrajectory`. `trajectory()` returns the initial design at iteration 0 followed by every retained record, with the record iteration numbers unchanged, so sparse history keeps its gaps. It is implemented for `GradientOptimizationResult`, `OptimizationResult`, `TrustRegionResult`, `LeastSquaresResult`, `NelderMeadResult`, `PatternSearchResult`, and `ConstrainedPatternSearchResult`. It copies values and makes no model call. The figures of `designopt-plotting` read these arrays. Result signal: none.
 
+### Solver derivative controls and finite-difference records (breaking for struct literals)
+
+- Add general derivative stencils to the solver options: `gradient_relative_points` (`LocalOptions`,
+  `LimitedMemoryBfgsOptions`, `TrustRegionOptions`, `ConstrainedOptions`), `hessian_relative_points` (`LocalOptions`,
+  `TrustRegionOptions`, `SequentialOptions`), and `jacobian_relative_points` (`LeastSquaresOptions`, `ConstrainedOptions`),
+  all `Option<Array1<f64>>` with default `None` (the nominal stencils, no change). Offsets run the core
+  `StencilDifferentiationPlan` with the known value at the design as its base value. They require the central stencil
+  and, for Hessians, `HessianDifferences::ObjectiveFourProbe`; `validate()` returns `InvalidInput` otherwise. Tradeoff:
+  more rows per derivative, and the default steps suit the three-point stencils. A constrained general stencil needs
+  all its nodes, so a rejected or nonfinite probe makes that derivative unavailable (`NumericalError` in SLP), without
+  the one-sided fallback of the nominal sweep. An inactive inequality (negative-infinite base value) keeps a zero row
+  only when all its probe values are negative infinity; a finite probe value makes the Jacobian unavailable, as in the
+  nominal sweep.
+- Add `use_relative_step_size` (default `true`, no change) to the same option records. False uses each step as an
+  absolute step at every design, for every finite-difference derivative of the run. Add `typical_x` (default `1.0`, no
+  change) to `LeastSquaresOptions` and `ConstrainedOptions`; their steps stay scalar.
+- Add `evaluation_batch_size: Option<usize>` (default `None`, one counted batch per sweep, no change). `Some(k)` admits
+  and evaluates each consecutive chunk of at most `k` rows separately; a row-batch objective receives each chunk in one
+  call. `Some(0)` returns `InvalidInput` ("evaluation_batch_size must be positive when supplied").
+  Result signal: with `Some(k)`, batch counts rise, and a run near its row limit can spend the rows that fit.
+- Add `retain_derivative_records` (default `false`) and the record fields `GradientIteration::{gradient_record,
+  hessian_record}`, `LimitedMemoryBfgsIteration::gradient_record`, `TrustRegionIteration::{gradient_record,
+  hessian_record}`, `LeastSquaresIteration::jacobian_record`, and `ConstrainedIteration::{gradient_record,
+  constraint_jacobian_record, hessian_record}`, each `Option<StencilDerivativeResult>`. A record keeps the probes,
+  outputs, requested offsets and steps, row count, and conditioning of one finite-difference derivative, with empty call
+  metadata. Constrained records keep the raw probe residuals, so the column of an inactive inequality holds negative
+  infinity. Their conditioning estimate forms no derivative weights, so a far-clipped probe gives an estimate near zero,
+  not an error. Penalty and augmented-Lagrangian methods ignore the switch. Records do not change counts or statuses.
+- Modified Newton reads its gradient from the Hessian sweep only when the gradient and Hessian offsets are also equal;
+  with equal general offsets it evaluates the complete core Hessian plan before the stationarity test. Trust region
+  reads it only without offsets.
+- The constrained final check uses `typical_x`, `use_relative_step_size`, and `evaluation_batch_size` of
+  `ConstrainedOptions` with its nominal central stencil, and reuses the last iteration derivatives only without offsets.
+- `FunctionEvaluation` moved to `designopt-core`; `designopt_point::coefficients::FunctionEvaluation` re-exports it,
+  so existing paths keep working.
+
 ### Constrained solver evidence and retention (breaking)
 
 - Add `ActiveSetOptions::lagrange_tolerance` (default `1e-10`, no change with the default tolerances). It is the multiplier-sign tolerance of the active-set QP: at a stationary working-set point, an active inequality is released when its negative multiplier contribution exceeds this value times the gradient-balance terms of a coordinate. Both release tests use it, the small-step test and the test of a represented endpoint after a shortened blocking step. `optimality_tolerance` keeps the KKT residual and gap checks of the final certificate. Before, the multiplier-sign test used `optimality_tolerance`. `validate` rejects a zero, negative, or nonfinite value with `lagrange_tolerance must be finite and positive`. DesignOptPy has the same option. Result signal: for callers that set a non-default `optimality_tolerance`, the multiplier-sign test now uses `lagrange_tolerance`; set it to the old `optimality_tolerance` value to keep the previous release decisions. A changed release decision can change the working set, the iteration count, the point, and the status.

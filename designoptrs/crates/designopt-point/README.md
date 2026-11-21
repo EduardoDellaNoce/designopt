@@ -98,7 +98,7 @@ An inner merit generation of a penalty method is admitted as a whole. Under a bi
 | Differential evolution, particle swarm, genetic search, CMA-ES, direct sampling | Initialization, each generation, each sampling batch |
 | Pareto search | Initial population, each offspring batch |
 | Domain population methods | The same batches, objective channel and constraint channel |
-| Gradient, Hessian, and Jacobian sweeps | All probes of one stencil |
+| Gradient, Hessian, and Jacobian sweeps | All probes of one stencil, or chunks of at most `evaluation_batch_size` rows |
 | Nelder-Mead | Independent vertices of one step |
 | Pattern search with `complete_poll` | All candidates of one poll that need a callback |
 | Penalty and augmented Lagrangian inner solvers | One merit batch, sent on as one physical batch per channel |
@@ -152,6 +152,10 @@ Invalid evidence remains NaN and cannot pass the stopping test.
 | `step_contraction_factor` | `0.5` | Backtracking multiplier in `(0, 1)`. |
 | `max_line_search_iterations` | `40` | Positive trial cap per search attempt. |
 | `gradient_stencil` | `FirstDerivativeStencil::Central` | `Forward` halves the gradient probes with O(h) error. |
+| `gradient_relative_points` | `None` | Distinct integer offsets of a general gradient stencil; they require `Central`. |
+| `use_relative_step_size` | `true` | False uses `gradient_step` as an absolute step at every design. |
+| `evaluation_batch_size` | `None` | Positive row cap per counted batch of a sweep; `None` sends one sweep per batch. |
+| `retain_derivative_records` | `false` | Keep the finite-difference record of each gradient in `gradient_record`. |
 | `adaptive_initial_step` | `false` | Start a search with an empty memory at `min(1, 1/norm(d))`. |
 | `retain_history` | `true` | Store optional numerical diagnostic records. |
 | `retain_memory` | `true` | Copy the curvature pairs into each record; false leaves `memory` empty. |
@@ -160,11 +164,20 @@ Invalid evidence remains NaN and cannot pass the stopping test.
 
 Smaller memory or trial limits can reduce work but can change the optimization path and solution quality.
 Diagnostics do not change curvature memory, search decisions, or work counts.
+`LocalOptions` and `TrustRegionOptions` have the same derivative fields, plus `hessian_relative_points`.
+`LeastSquaresOptions` has `jacobian_relative_points`, `typical_x`, `use_relative_step_size`,
+`evaluation_batch_size`, and `retain_derivative_records`. `ConstrainedOptions` has `gradient_relative_points`,
+`jacobian_relative_points`, `typical_x`, `use_relative_step_size`, `evaluation_batch_size`, and
+`retain_derivative_records`; `SequentialOptions` adds `hessian_relative_points` for SQP.
 
 ## Numerical differences and supported domain
 
 Numerical steps use `relative_step_i * max(abs(x_i), typical_x_i)`.
+With `use_relative_step_size = false` the solvers use the step itself, `h_i = step_i`, at every design.
+An absolute step can round away at large coordinates; the representability check then reports it.
 `CoordinateControl::{Scalar, PerCoordinate}` supplies positive finite scalar or per-coordinate controls.
+The least-squares and constrained steps stay scalar. A per-coordinate `typical_x` with
+`typical_x_i >= max(abs(lower_i), abs(upper_i))` gives the constant step `step * typical_x_i` inside finite bounds.
 First derivatives default to `EPSILON.cbrt()`; second derivatives default to `1e-4`.
 Bound-aware three-point stencils shift or shrink within the permitted intervals.
 `FirstDerivativeStencil::Forward` is an opt-in two-point form with O(h) truncation error.
@@ -176,6 +189,21 @@ Collapsed nodes or excessive nominal-offset rounding cause a numerical error bef
 Derivative arithmetic divides by steps sequentially; it does not require a normal finite `h*h`.
 Smaller steps reduce truncation error but increase roundoff and model-noise sensitivity.
 
+General stencils: `gradient_relative_points`, `hessian_relative_points`, and `jacobian_relative_points`
+select caller-chosen integer offsets, such as `[-2, -1, 0, 1, 2]`, for that derivative of a solver.
+The solver builds a `designopt_core::StencilDifferentiationPlan` with the step, step mode, `typical_x`,
+the bounds, and the known value at the design as `base_value`, and evaluates the plan rows through its
+counted objective, residual, or constraint channel. The default step suits the three-point stencil,
+so set the step for a general stencil. A plan without free coordinates makes no counted call.
+Modified Newton reads its gradient from the Hessian sweep only with equal steps and equal offsets;
+trust region reads it only without offsets. The constrained final check keeps the nominal central
+stencil and uses the step mode, `typical_x`, and row cap. A general constrained stencil needs all its
+nodes, so a rejected or nonfinite probe makes that derivative unavailable, without a one-sided fallback.
+
+`evaluation_batch_size = None` admits one sweep as one counted batch, and an objective that accepts row
+batches receives it in one call. `Some(k)` admits and evaluates each consecutive chunk of at most `k` rows,
+so a run near its row limit can spend the rows that fit. Other objectives still receive one row per call.
+
 `finite_difference_gradient_and_hessian` shares unique probes between both derivative orders.
 The standalone derivative APIs accept optional `PointBounds`, coordinate controls, and a known center value.
 A known center is reused. Without one, central stencils need no center value, so the standalone
@@ -183,6 +211,17 @@ gradient and Jacobian evaluate it only for a one-sided stencil or a probe-free s
 Analytic callbacks remain useful when a narrow interval cannot resolve three nodes.
 
 ## Results, budgets, and feasibility
+
+With `retain_derivative_records = true`, iteration records keep a `designopt_core::StencilDerivativeResult`
+for each finite-difference derivative of that iteration: `gradient_record` and `hessian_record`
+(`GradientIteration`, `TrustRegionIteration`), `gradient_record` (`LimitedMemoryBfgsIteration`),
+`jacobian_record` (`LeastSquaresIteration`), and `gradient_record`, `constraint_jacobian_record`, and
+`hessian_record` (SLP, SQP, and MMA `ConstrainedIteration`). A record holds the evaluated probes in call
+order, their outputs, the requested offsets and physical steps, the evaluated-row count, and the
+conditioning of the applied stencils. A known center value adds no row. Solver records keep no call
+metadata. A record is None without the switch, for an analytic derivative, for a gradient-difference
+Hessian, and for a rejected trial that reuses the derivatives of its unchanged design. Records do not
+change counts, iterates, or statuses. Penalty and augmented-Lagrangian records keep none.
 
 `OptimizationResult` retains the returned and initial designs, optional observed objectives, counts, timing, and optional history.
 `solver_status` preserves the method's stopping decision when required qualification is unavailable or budget-denied.

@@ -11,12 +11,13 @@ use std::collections::VecDeque;
 use std::time::Instant;
 
 use crate::differentiation::{
-    CoordinateControl, FirstDerivativeStencil, VectorFunction, bounded_step_point, is_descent,
-    jacobian_sweep, maximum_step, project_direction, projected_gradient, stable_norm,
-    validate_domain,
+    CoordinateControl, DerivativeControls, FirstDerivativeStencil, RecordedDerivative,
+    VectorFunction, bounded_step_point, is_descent, jacobian_sweep, maximum_step,
+    project_direction, projected_gradient, stable_norm, validate_domain,
+    validate_evaluation_batch_size, validate_first_derivative_points,
 };
 use crate::{EvaluationBudget, EvaluationLedger, PointBounds};
-use designopt_core::{DesignOptError, Result};
+use designopt_core::{DesignOptError, Result, StencilDerivativeResult};
 use nalgebra::{DMatrix, DVector};
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 
@@ -67,7 +68,10 @@ pub struct LeastSquaresOptions {
     pub gradient_tolerance: f64,
     /// Nonnegative relative displacement threshold. A small nonstationary step reports stagnation.
     pub step_tolerance: f64,
-    /// Positive relative step for bounded three-point differences when no analytic Jacobian is supplied.
+    /// Positive finite step of the numerical Jacobian when no analytic Jacobian is supplied.
+    ///
+    /// The step is relative, `h_i = jacobian_step * max(|x_i|, typical_x_i)`, or absolute,
+    /// `h_i = jacobian_step`, when `use_relative_step_size` is false.
     pub jacobian_step: f64,
     /// Difference formula of the numerical Jacobian. `Central` is the default.
     ///
@@ -76,6 +80,34 @@ pub struct LeastSquaresOptions {
     /// Its truncation error is O(h). Set `jacobian_step` to `DEFAULT_FORWARD_GRADIENT_STEP` with it.
     /// The less accurate Jacobian can change the path, the counts, and the status.
     pub jacobian_stencil: FirstDerivativeStencil,
+    /// General stencil offsets of the numerical Jacobian, or None (the default) for `jacobian_stencil`.
+    ///
+    /// At least two distinct finite integers; they require `FirstDerivativeStencil::Central`. The
+    /// core plan fits them inside the bounds and replaces the base row with the known residuals.
+    /// Tradeoff: more residual rows per Jacobian, and the default step suits the three-point stencil.
+    pub jacobian_relative_points: Option<Array1<f64>>,
+    /// Positive scalar or per-variable typical magnitude of the relative steps. Default: 1.
+    ///
+    /// The step stays scalar. With finite bounds, `use_relative_step_size = true`, and
+    /// `typical_x_i >= max(|lower_i|, |upper_i|)`, the physical step is the constant
+    /// `jacobian_step * typical_x_i` at every design inside the bounds, one step per coordinate.
+    pub typical_x: CoordinateControl,
+    /// Scale `jacobian_step` by `max(|x_i|, typical_x_i)` (true, the default), or use it as an absolute step.
+    ///
+    /// With false, every coordinate uses the one scalar step. Tradeoff: an absolute step can round
+    /// away at large coordinates; the representability check then returns a numerical error.
+    pub use_relative_step_size: bool,
+    /// Largest number of residual rows in one counted batch of a Jacobian sweep.
+    ///
+    /// None (the default) reserves one complete sweep. `Some(k)` reserves and evaluates each
+    /// consecutive chunk of at most `k` rows separately. The residual callback still receives one
+    /// design per call. `Some(0)` is invalid.
+    pub evaluation_batch_size: Option<usize>,
+    /// Keep the finite-difference record of each numerical Jacobian in `jacobian_record`. Default: false.
+    ///
+    /// Tradeoff: a record holds about `2 n` residual rows per Jacobian; counts, iterates, and
+    /// statuses do not change.
+    pub retain_derivative_records: bool,
     /// Relative singular-value threshold in `(0, 1)` for minimum-norm linear residual solves.
     /// `None` uses `max(rows, columns) * EPSILON` of each solved matrix, the usual pseudoinverse rule and
     /// the NumPy `lstsq` rule `rcond=None`. A singular value at or below the threshold times the
@@ -98,6 +130,7 @@ pub struct LeastSquaresOptions {
 
 impl Default for LeastSquaresOptions {
     /// Return 100 attempted steps, 1e-8 stationarity tolerance, and central numerical derivatives.
+    /// Derivatives use nominal stencils, relative steps, one batch per sweep, and no records.
     fn default() -> Self {
         Self {
             max_iterations: 100,
@@ -106,6 +139,11 @@ impl Default for LeastSquaresOptions {
             step_tolerance: 1e-12,
             jacobian_step: f64::EPSILON.cbrt(),
             jacobian_stencil: FirstDerivativeStencil::Central,
+            jacobian_relative_points: None,
+            typical_x: 1.0.into(),
+            use_relative_step_size: true,
+            evaluation_batch_size: None,
+            retain_derivative_records: false,
             rank_tolerance: None,
             retain_history: true,
             retain_derivatives: true,
@@ -129,6 +167,13 @@ impl LeastSquaresOptions {
         if !self.jacobian_step.is_finite() || self.jacobian_step <= 0.0 {
             return invalid("jacobian_step must be finite and positive");
         }
+        self.typical_x.validate("typical_x")?;
+        validate_first_derivative_points(
+            self.jacobian_relative_points.as_ref(),
+            "jacobian_relative_points",
+            self.jacobian_stencil,
+        )?;
+        validate_evaluation_batch_size(self.evaluation_batch_size)?;
         if self
             .rank_tolerance
             .is_some_and(|value| !value.is_finite() || value <= 0.0 || value >= 1.0)
@@ -290,6 +335,11 @@ pub struct LeastSquaresIteration {
     pub residuals: Array1<f64>,
     /// Residual Jacobian at the starting design. `None` when `retain_derivatives` is false.
     pub jacobian: Option<Array2<f64>>,
+    /// Finite-difference record of the Jacobian computed for this attempt, with `retain_derivative_records`.
+    ///
+    /// None without the switch, for an analytic Jacobian, and for an attempt that reuses the
+    /// Jacobian of an unchanged design. Its columns are the residuals.
+    pub jacobian_record: Option<StencilDerivativeResult>,
     /// Objective gradient `J^Tr` at the starting design.
     pub gradient: Array1<f64>,
     /// Free-coordinate residual direction, or the projected-gradient fallback.
@@ -378,9 +428,9 @@ struct Evaluator<'a> {
     counts: EvaluationCounts,
 }
 
-/// Distinguish an interrupted numerical Jacobian from a completed finite matrix.
+/// Distinguish an interrupted numerical Jacobian from a completed finite matrix with its optional record.
 enum Derivative {
-    Ready(Array2<f64>),
+    Ready(Box<RecordedDerivative<Array2<f64>>>),
     Budget,
 }
 
@@ -434,7 +484,7 @@ impl Evaluator<'_> {
         residuals: &Array1<f64>,
         bounds: &PointBounds,
         analytic: &mut Option<&mut dyn Jacobian>,
-        step: f64,
+        controls: &DerivativeControls<'_>,
         stencil: FirstDerivativeStencil,
     ) -> Result<Derivative> {
         self.counts.gradient += 1;
@@ -446,22 +496,24 @@ impl Evaluator<'_> {
                     "Jacobian must be finite with shape residuals by variables".into(),
                 ));
             }
-            return Ok(Derivative::Ready(matrix));
+            return Ok(Derivative::Ready(Box::new(RecordedDerivative {
+                value: matrix,
+                record: None,
+            })));
         }
         let mut function = ResidualProbeBatch { evaluator: self };
         let computed = jacobian_sweep(
             &mut function,
             point.view(),
             Some(bounds),
-            &CoordinateControl::Scalar(step),
-            &CoordinateControl::Scalar(1.0),
+            controls,
             Some(residuals.view()),
             stencil,
         );
         if self.ledger.exhausted() {
             Ok(Derivative::Budget)
         } else {
-            computed.map(Derivative::Ready)
+            computed.map(|computed| Derivative::Ready(Box::new(computed)))
         }
     }
 }
@@ -783,6 +835,17 @@ fn solve(
     let diagnostics = options.retain_history || progress.is_some();
     let mut history = VecDeque::new();
     let mut jacobian_cache: Option<Array2<f64>> = None;
+    let jacobian_step = CoordinateControl::Scalar(options.jacobian_step);
+    let jacobian_controls = DerivativeControls {
+        step: &jacobian_step,
+        typical_x: &options.typical_x,
+        use_relative_step_size: options.use_relative_step_size,
+        relative_points: options.jacobian_relative_points.as_ref(),
+        evaluation_batch_size: options.evaluation_batch_size,
+        retain_record: diagnostics && options.retain_derivative_records,
+    };
+    // The record of a Jacobian computed in this attempt; a reused Jacobian has none.
+    let mut jacobian_record = None;
     let mut factor_cache: Option<JacobianFactor> = None;
     let mut scale: Option<f64> = None;
     let mut stagnant = false;
@@ -797,10 +860,13 @@ fn solve(
                 &residuals,
                 &bounds,
                 &mut analytic,
-                options.jacobian_step,
+                &jacobian_controls,
                 options.jacobian_stencil,
             )? {
-                Derivative::Ready(matrix) => jacobian_cache = Some(matrix),
+                Derivative::Ready(computed) => {
+                    jacobian_cache = Some(computed.value);
+                    jacobian_record = computed.record;
+                }
                 Derivative::Budget => {
                     result.status = OptimizationStatus::MaxEvaluations;
                     result.message =
@@ -1037,6 +1103,7 @@ fn solve(
             objective_value: value,
             residuals: starting_residuals,
             jacobian: options.retain_derivatives.then(|| jacobian.clone()),
+            jacobian_record: jacobian_record.take(),
             gradient,
             search_direction: if matches!(method, Method::LevenbergMarquardt(_)) {
                 proposal_step.clone()

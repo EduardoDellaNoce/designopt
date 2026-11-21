@@ -47,6 +47,8 @@ Separate objective and constraint counts describe actual work; they are not sepa
 Explicit derivative batches admit all objective probes before all constraint probes.
 Native scalar providers each count as one actual callback batch.
 An objective or residual callback that accepts row batches receives each admitted channel batch in one call instead.
+With `ConstrainedOptions::evaluation_batch_size = Some(k)`, the SLP, SQP, and MMA sweeps, the SQP Hessian,
+and the final check admit each channel sweep as consecutive batches of at most `k` rows.
 That covers every derivative stencil, each inner differential-evolution generation, and each complete inner poll.
 The merit boundaries then send complete batches too. An inner generation is admitted as a whole,
 so under a binding budget its row counts can differ from the row-by-row path.
@@ -320,6 +322,13 @@ The result records damping and both curvature measures.
 Numerical or supplied objective/Lagrangian Hessians remain available when BFGS is disabled.
 `common.gradient_step` controls objective differences, `common.jacobian_step` controls residual differences,
 and `hessian_step` controls numerical Hessians. Second differences have another best step than first differences.
+These steps are relative, `step * max(abs(x_i), typical_x_i)`, or absolute with `use_relative_step_size = false`.
+`gradient_relative_points`, `jacobian_relative_points`, and `SequentialOptions::hessian_relative_points` select
+general core stencils for the SLP, SQP, and MMA iterations; they require `DifferenceScheme::Central`.
+A general stencil needs all its nodes, so a rejected or nonfinite probe makes that derivative unavailable.
+The final check keeps the nominal central stencil and reuses the last derivatives only without offsets.
+`retain_derivative_records` keeps `gradient_record`, `constraint_jacobian_record`, and the SQP
+`hessian_record` in the SLP, SQP, and MMA iteration records. Penalty and augmented Lagrangian ignore it.
 
 Each merit row receives `abs(lambda)+max(1,abs(lambda))`.
 Later weights use the larger of that value and its average with the previous weight.

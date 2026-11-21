@@ -1,0 +1,84 @@
+{
+  "description": "Forward-stencil gradient with and without a known base value. The known value replaces the base row, so the call evaluates one row fewer and returns the same derivative. The evaluated rows exclude the design sample.",
+  "function": "f(x) = x0**2 + x1**2 + x2**2 + x0*x1",
+  "inputs": {
+    "design_sample": [
+      [
+        1.0,
+        2.0,
+        3.0
+      ]
+    ],
+    "relative_points": [
+      0,
+      1
+    ],
+    "step_size": 0.001,
+    "use_relative_step_size": false,
+    "base_value": 16.0
+  },
+  "expected": {
+    "with_base_value": {
+      "values": [
+        [
+          [
+            4.000999999998811,
+            5.001000000000033,
+            6.000999999997703
+          ]
+        ]
+      ],
+      "evaluation_points": [
+        [
+          1.001,
+          2.0,
+          3.0
+        ],
+        [
+          1.0,
+          2.001,
+          3.0
+        ],
+        [
+          1.0,
+          2.0,
+          3.001
+        ]
+      ],
+      "function_values": [
+        [
+          16.004001
+        ],
+        [
+          16.005001
+        ],
+        [
+          16.006000999999998
+        ]
+      ],
+      "evaluations": 3
+    },
+    "without_base_value": {
+      "values": [
+        [
+          [
+            4.000999999998811,
+            5.001000000000033,
+            6.000999999997703
+          ]
+        ]
+      ],
+      "evaluations": 4
+    }
+  },
+  "tolerances": {
+    "values": {
+      "rtol": 1e-12,
+      "atol": 1e-14
+    },
+    "points": {
+      "rtol": 1e-15
+    },
+    "counts": "exact"
+  }
+}

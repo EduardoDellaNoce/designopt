@@ -53,7 +53,9 @@ mod function_evaluation;
 pub use classification_membership::{
     ClassificationEvaluationArrays, classification_membership_metrics,
 };
-pub use function_evaluation::{SampleEvaluationMode, evaluate_samples, evaluate_samples_per_row};
+pub use function_evaluation::{
+    FunctionEvaluation, SampleEvaluationMode, evaluate_samples, evaluate_samples_per_row,
+};
 mod derivative_reuse;
 pub use derivative_reuse::gradient_from_function_values;
 mod differentiation;

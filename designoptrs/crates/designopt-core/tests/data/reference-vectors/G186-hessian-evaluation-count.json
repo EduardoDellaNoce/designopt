@@ -1,0 +1,27 @@
+{
+  "description": "Default Hessian in two coordinates without the retained trace. The count of evaluated rows (base 1, axial 4, corners 4) stays available; the trace matrices are empty with known widths.",
+  "function": "f(x) = x0**2 * x1",
+  "inputs": {
+    "design_sample": [
+      [
+        1.0,
+        2.0
+      ]
+    ],
+    "retain_evaluation_trace": false
+  },
+  "expected": {
+    "evaluations": 9,
+    "evaluation_points_shape": [
+      0,
+      2
+    ],
+    "function_values_shape": [
+      0,
+      1
+    ]
+  },
+  "tolerances": {
+    "counts": "exact"
+  }
+}
