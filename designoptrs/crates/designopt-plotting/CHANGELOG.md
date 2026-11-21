@@ -58,6 +58,35 @@
 - Result signal: none. Existing figures keep their output.
 - Add `serde_json` (with `float_roundtrip`) as a development dependency for the reference-vector tests.
 
+### Population stage views and Bayesian progress frames
+
+- Add `population_stage_svg(history, frame, contour, options, plot)` and `population_stage_data`,
+  the stage views of differential evolution, genetic algorithms, and particle swarms (a port of the
+  DesignOptPy `plot_population_progress` stage figures). Records borrow the arrays of a result
+  (`PopulationStageHistory`, `PopulationStageRecord`); `PopulationStageOptions` holds the variable
+  names, bound or observed limits, grid, legends, particle-swarm grid sizes, and `selected_pairs`
+  (`Option<Vec<[usize; 2]>>`, the DesignOptPy name and validation message). The views trace one
+  decision with rings and links, join at most `MAX_CONNECTED_GROUPS` decisions per panel, count
+  survivors in the legend and stacked designs in a note (`STACK_TOLERANCE`), and zoom a converged
+  population in the static view. `frame: Some(k)` gives animation frames of one size, with absent
+  legend entries faded. `population_stage_data` returns the drawn geometry for inspection. Result
+  signal: none; these are new figures.
+- Add `bayesian_frame_svg(frame, options, plot)`, one progress frame of a one-variable Bayesian optimization (the
+  DesignOptPy `plot_bayesian_progress_1d` frame): `BayesianFrame` (grid, mean, standard deviation, objective
+  `BayesianCurve`, earlier and new designs), `BayesianAcquisitionPanel` (name, abbreviation, values, and an optional
+  `AcquisitionZeroTest`), and `BayesianFigureOptions::include_legend` (default true). The upper panel shades the 95 %
+  band `mean ± 1.96 σ`; the lower panel draws the acquisition of the previous model on `[0, 1.05 max]`, or a note when
+  the frame is the initial one or the acquisition is at most `1e-12` times the scale of the zero test.
+  The initial and the iteration frames of one `PlotOptions` have one size. Omitted (nonfinite) curve points and
+  designs do not set the vertical range, and a band edge that overflows to an infinity is an input error.
+  `BayesianFrame::interval_95`, `BayesianAcquisitionPanel::is_numerically_zero`, and `upper_limit` return the drawn
+  decisions. Result signal: none; this is a new figure.
+- Add the internal marker shapes plus and star and an open marker drawing (outline, width, dash) for
+  the stage views. Existing figures are unchanged.
+- Add `serde_json` (with `float_roundtrip`) as a dev-dependency, so the tests read the reference
+  vectors of DesignOptPy in `tests/data/reference-vectors` (source note in
+  `tests/data/SOURCE-LICENSE.txt`).
+
 ### Convex hull figures
 
 - Add `convex_hull_svg(points, facet_indices, options)`, which draws supplied hull facets in one or two

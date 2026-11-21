@@ -34,6 +34,8 @@ pub mod beam_point;
 pub mod continuous_area_stiffness;
 pub mod crash_xray;
 pub mod global_compensation;
+// Stage views of retained differential-evolution, genetic-algorithm, and particle-swarm runs.
+pub mod population_stages;
 pub mod progress_blocks;
 mod run_log;
 // Conversion of SSO results to plot inputs and the component-evolution figures (P20).

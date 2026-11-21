@@ -1,0 +1,332 @@
+//! Convert retained population runs of `designopt-point` into the stage views of
+//! `designopt-plotting`.
+//!
+//! Behavior: [`population_stage_view`] borrows the retained records of a differential-evolution,
+//! genetic-algorithm, or particle-swarm result, evaluates the objective once on a grid for the
+//! contour background of a two-variable problem, and returns a [`PopulationStageView`]. Its
+//! [`PopulationStageView::svg`] draws the static view (`None`) or animation frame `k`
+//! (`Some(k)`, one frame per retained record) without further objective calls:
+//!
+//! ```rust,ignore
+//! let view = population_stage_view(&result, &bounds, Some(&mut objective), &figure_options)?;
+//! out.write_svg("differential_evolution_progress.svg", &view.svg(None, &plot)?)?;
+//! for k in 0..view.frame_count() {
+//!     let frame = view.svg(Some(k), &plot)?; // frame k of `differential_evolution_progress`
+//! }
+//! ```
+//!
+//! Theory: the views draw the saved decisions of the run (donor indices, parent indices, masks,
+//! velocities); they never rerun an operator, so the random draws of the run are shown as they
+//! happened. The converter never reconstructs a missing state: a record without details or a
+//! particle-swarm record without its population is an input error, and a population that the
+//! result did not retain stays `None`. The contour background evaluates the objective outside the
+//! solver: these calls do not change the counts of the result.
+
+// Copyright 2026 Eduardo Rodrigues Della Noce
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+use designopt_core::{DesignBox, DesignOptError, Result};
+use designopt_plotting::{
+    ObjectiveGrid, PlotOptions, PopulationStageHistory, PopulationStageOptions,
+    PopulationStageRecord, SvgPlot, population_stage_data, population_stage_svg,
+};
+use designopt_point::Objective;
+use designopt_point::population::{PopulationDetails, PopulationResult};
+use ndarray::Array2;
+
+/// Return the stage history of a population result: every retained record with algorithm details.
+///
+/// Inputs: a result of `differential_evolution`, `genetic_algorithm`, or `particle_swarm` (or
+/// their `_with_*` variants) and the design box of the run, which the result does not keep. The
+/// record variant gives the stage, as DesignOptPy `stage="auto"`.
+///
+/// Output: a history that borrows the arrays of `result` and `bounds`. Field mapping:
+/// differential-evolution `donors` and `trials` become `donor_vectors` and `trial_vectors`;
+/// genetic `candidates`, `crossed`, `mutated`, and `accepted` become `mutated`,
+/// `crossover_is_offspring`, `mutation_is_mutated`, and `survivor_is_new`; a particle-swarm record
+/// takes its next swarm from `PopulationIteration::population`. The initial and final populations
+/// are borrowed when the result retained them, else `None`.
+///
+/// Errors (`InvalidInput`): no retained record with details ("population stage views need
+/// retained algorithm details; keep PopulationHistoryOptions::algorithm_details"); covariance
+/// matrix adaptation records ("covariance matrix adaptation records have no stage view"); a
+/// particle-swarm record without its population ("particle-swarm stage views need retained
+/// populations; keep PopulationHistoryOptions::populations").
+pub fn population_stage_history<'a>(
+    result: &'a PopulationResult,
+    bounds: &'a DesignBox,
+) -> Result<PopulationStageHistory<'a>> {
+    let mut records = Vec::new();
+    for record in &result.history {
+        let Some(details) = &record.details else {
+            continue;
+        };
+        records.push(match details {
+            PopulationDetails::DifferentialEvolution {
+                starting_population,
+                donor_indices,
+                donors,
+                trials,
+                accepted,
+                ..
+            } => PopulationStageRecord::DifferentialEvolution {
+                iteration: record.iteration,
+                starting_population: starting_population.view(),
+                donor_indices,
+                donor_vectors: donors.view(),
+                trial_vectors: trials.view(),
+                accepted,
+            },
+            PopulationDetails::Genetic {
+                starting_population,
+                parent_indices,
+                offspring,
+                candidates,
+                crossed,
+                mutated,
+                accepted,
+                ..
+            } => PopulationStageRecord::GeneticAlgorithm {
+                iteration: record.iteration,
+                starting_population: starting_population.view(),
+                parent_indices,
+                offspring: offspring.view(),
+                mutated: candidates.view(),
+                crossover_is_offspring: crossed,
+                mutation_is_mutated: mutated,
+                survivor_is_new: accepted,
+            },
+            PopulationDetails::ParticleSwarm {
+                starting_population,
+                velocities,
+                starting_personal_best,
+                starting_global_best,
+                ..
+            } => {
+                let Some(population) = &record.population else {
+                    return Err(DesignOptError::InvalidInput(
+                        "particle-swarm stage views need retained populations; keep PopulationHistoryOptions::populations".into(),
+                    ));
+                };
+                PopulationStageRecord::ParticleSwarm {
+                    iteration: record.iteration,
+                    starting_population: starting_population.view(),
+                    population: population.points.view(),
+                    velocities: velocities.view(),
+                    starting_personal_best_positions: starting_personal_best.view(),
+                    starting_global_best_position: starting_global_best
+                        .as_ref()
+                        .map(|best| best.view()),
+                }
+            }
+            PopulationDetails::CovarianceMatrixAdaptation { .. } => {
+                return Err(DesignOptError::InvalidInput(
+                    "covariance matrix adaptation records have no stage view".into(),
+                ));
+            }
+        });
+    }
+    if records.is_empty() {
+        return Err(DesignOptError::InvalidInput(
+            "population stage views need retained algorithm details; keep PopulationHistoryOptions::algorithm_details".into(),
+        ));
+    }
+    Ok(PopulationStageHistory {
+        lower: bounds.lower().view(),
+        upper: bounds.upper().view(),
+        initial_population: result.initial_population.as_ref().map(|p| p.points.view()),
+        final_population: result.final_population.as_ref().map(|p| p.points.view()),
+        records,
+    })
+}
+
+/// Return evenly spaced nodes from `low` to `high`, both included, as NumPy `linspace`.
+fn linspace(low: f64, high: f64, count: usize) -> Vec<f64> {
+    let step = (high - low) / (count - 1) as f64;
+    (0..count)
+        .map(|k| {
+            if k + 1 == count {
+                high
+            } else {
+                low + k as f64 * step
+            }
+        })
+        .collect()
+}
+
+/// Evaluate the objective on a grid of a two-variable box: the contour background of the stage
+/// views.
+///
+/// Inputs: the objective of the run, its design box with two variables and `lower < upper` in
+/// both, and `contour_resolution` evenly spaced nodes per variable (at least 2), bounds included.
+/// Output: the grid with `values[(row_y, column_x)]`. The objective receives all
+/// `contour_resolution^2` nodes in one `evaluate_rows` call, in the row order of `values` (y
+/// outer, x inner). These calls are outside the solver: they change no count of a result.
+///
+/// Errors: `InvalidInput` for another dimension, a fixed variable, or fewer than two nodes;
+/// `Evaluation` when the objective fails or does not return one finite value per node ("the
+/// contour background needs one finite objective value per grid point").
+pub fn objective_grid(
+    objective: &mut dyn Objective,
+    bounds: &DesignBox,
+    contour_resolution: usize,
+) -> Result<ObjectiveGrid> {
+    if bounds.dimension() != 2 {
+        return Err(DesignOptError::InvalidInput(
+            "the contour background needs a two-variable problem".into(),
+        ));
+    }
+    if contour_resolution < 2 {
+        return Err(DesignOptError::InvalidInput(
+            "contour_resolution must be at least 2".into(),
+        ));
+    }
+    let (lower, upper) = (bounds.lower(), bounds.upper());
+    if lower[0] >= upper[0] || lower[1] >= upper[1] {
+        return Err(DesignOptError::InvalidInput(
+            "the contour background needs lower < upper in both design variables; set show_contour to false".into(),
+        ));
+    }
+    let x = linspace(lower[0], upper[0], contour_resolution);
+    let y = linspace(lower[1], upper[1], contour_resolution);
+    let count = contour_resolution
+        .checked_mul(contour_resolution)
+        .ok_or_else(|| DesignOptError::InvalidInput("contour_resolution is too large".into()))?;
+    let points = Array2::from_shape_fn((count, 2), |(row, column)| {
+        if column == 0 {
+            x[row % contour_resolution]
+        } else {
+            y[row / contour_resolution]
+        }
+    });
+    let values = objective.evaluate_rows(points.view())?;
+    if values.len() != count || values.iter().any(|v| !v.is_finite()) {
+        return Err(DesignOptError::Evaluation(
+            "the contour background needs one finite objective value per grid point".into(),
+        ));
+    }
+    let values = Array2::from_shape_vec((contour_resolution, contour_resolution), values.to_vec())
+        .expect("one value per grid node");
+    Ok(ObjectiveGrid { x, y, values })
+}
+
+/// Choices of a population stage view: the view options and the contour background.
+#[derive(Debug, Clone)]
+pub struct PopulationStageFigureOptions {
+    /// Names, limits, grid, legends, panel grid, and pair selection of the view.
+    pub stage: PopulationStageOptions,
+    /// True draws contour lines of the objective behind the panels of a two-variable problem;
+    /// with more variables nothing is drawn, as in DesignOptPy.
+    pub show_contour: bool,
+    /// Grid nodes per variable of the contour background, at least 2.
+    pub contour_resolution: usize,
+}
+
+impl Default for PopulationStageFigureOptions {
+    /// Return the DesignOptPy defaults: the default view, contours on, 100 nodes per variable.
+    fn default() -> Self {
+        Self {
+            stage: PopulationStageOptions::default(),
+            show_contour: true,
+            contour_resolution: 100,
+        }
+    }
+}
+
+impl PopulationStageFigureOptions {
+    /// Check the view options and `contour_resolution >= 2`; return `InvalidInput` otherwise.
+    pub fn validate(&self) -> Result<()> {
+        self.stage.validate()?;
+        if self.contour_resolution < 2 {
+            return Err(DesignOptError::InvalidInput(
+                "contour_resolution must be at least 2".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// A population stage view ready to draw: the borrowed history, its contour grid, and options.
+#[derive(Debug, Clone)]
+pub struct PopulationStageView<'a> {
+    /// Retained records of the run.
+    pub history: PopulationStageHistory<'a>,
+    /// Contour grid of a two-variable problem, or `None`.
+    pub contour: Option<ObjectiveGrid>,
+    /// View options.
+    pub options: PopulationStageOptions,
+}
+
+impl PopulationStageView<'_> {
+    /// Return the number of animation frames: one per retained record.
+    pub fn frame_count(&self) -> usize {
+        self.history.frame_count()
+    }
+
+    /// Draw the static view (`None`) or animation frame `k` (`Some(k)`) with
+    /// `designopt_plotting::population_stage_svg`; `plot` sets the panel size, title, and marker
+    /// budget. Errors: those of `population_stage_svg`, such as a frame index outside the records.
+    pub fn svg(&self, frame: Option<usize>, plot: &PlotOptions) -> Result<SvgPlot> {
+        population_stage_svg(
+            &self.history,
+            frame,
+            self.contour.as_ref(),
+            &self.options,
+            plot,
+        )
+    }
+}
+
+/// Prepare the stage view of a population run: validate, borrow the records, and evaluate the
+/// contour grid once.
+///
+/// Inputs: the result and the design box of the run; the objective of the run, which is needed
+/// exactly when a contour is drawn (`options.show_contour` and two design variables) and must be
+/// `None` otherwise; and the figure options.
+///
+/// Output: a view whose `svg` draws the static view and every frame without further objective
+/// calls. The objective receives `contour_resolution^2` rows in one `evaluate_rows` call, after
+/// the history and the view options passed their checks. These calls do not change the counts of
+/// the result.
+///
+/// Errors: the errors of [`population_stage_history`], [`objective_grid`], and the view checks
+/// of `population_stage_data` (pairs, grid sizes, names); `InvalidInput` when a contour needs the
+/// objective and none is given ("show_contour needs the objective of a two-variable problem; pass
+/// it or set show_contour to false"), or when an objective is given but no contour is drawn
+/// ("the objective is used only for the contour background of a two-variable problem with
+/// show_contour; pass None").
+pub fn population_stage_view<'a>(
+    result: &'a PopulationResult,
+    bounds: &'a DesignBox,
+    objective: Option<&mut dyn Objective>,
+    options: &PopulationStageFigureOptions,
+) -> Result<PopulationStageView<'a>> {
+    options.validate()?;
+    let history = population_stage_history(result, bounds)?;
+    // Check the records and the view options before any objective call.
+    population_stage_data(&history, None, None, &options.stage)?;
+    let drawn = options.show_contour && bounds.dimension() == 2;
+    let contour = match (drawn, objective) {
+        (true, Some(objective)) => Some(objective_grid(
+            objective,
+            bounds,
+            options.contour_resolution,
+        )?),
+        (true, None) => {
+            return Err(DesignOptError::InvalidInput(
+                "show_contour needs the objective of a two-variable problem; pass it or set show_contour to false".into(),
+            ));
+        }
+        (false, Some(_)) => {
+            return Err(DesignOptError::InvalidInput(
+                "the objective is used only for the contour background of a two-variable problem with show_contour; pass None".into(),
+            ));
+        }
+        (false, None) => None,
+    };
+    Ok(PopulationStageView {
+        history,
+        contour,
+        options: options.stage.clone(),
+    })
+}

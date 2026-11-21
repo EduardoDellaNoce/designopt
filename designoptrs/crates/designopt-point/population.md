@@ -744,6 +744,7 @@ An optional positive history limit keeps only the newest retained records.
 The limit can remove the first record.
 Changing these retention controls does not change numerical decisions or RNG draws.
 Large populations and unrestricted archives can require substantial diagnostic memory.
+`designopt_examples::population_stages` draws the retained details of differential evolution, genetic algorithms, and particle swarms as stage views and animation frames.
 
 ## Benchmark domains and reference values
 

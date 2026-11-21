@@ -32,7 +32,7 @@ DesignOptRs and DesignOptPy, from Paul Tol's colorblind-safe "bright" palette:
 | Name | Color | Meaning |
 | --- | --- | --- |
 | `GOOD_COLOR` | green `#228833` | Good, accepted, or feasible designs, and only those. |
-| `BAD_COLOR` | red `#EE6677` | Bad, rejected, or infeasible designs, and only those. Markers in this color are crosses. |
+| `BAD_COLOR` | red `#EE6677` | Bad, rejected, or infeasible designs, and only those. Markers in this color are crosses. The population stage views keep the role shape instead (an open circle for a discarded member, an open triangle for a discarded candidate), because there the shape tells which design of a decision is shown; the open drawing is the second cue. |
 | `ITEM_COLORS` | blue, cyan, yellow, purple | Series that only need to be told apart (`item_color(i)`). |
 | `NEUTRAL_COLOR` | dark grey `#444444` | References and annotations. |
 | `PHASE_COLOR` | light grey `#BBBBBB` | Shading and undeformed reference geometry. |
@@ -151,6 +151,9 @@ write `index.html`, and open it. `--output DIRECTORY` replaces `RESULTS` as the 
 | `component_evolution_scene` | The same for three coordinates as a `Scene3d` of the grown and trimmed surfaces. |
 | `box_scene` | A three-dimensional box as a `Scene3d`: twelve edges and, with an opacity above zero, six faces. |
 | `projection_svg` | One projection pair (`ProjectionData`): layered markers of physically infeasible, violated, rejected, and valid rows, interval guides, and the solution box, styled by `ProjectionStyle` (see "Projection figures"). |
+| `population_stage_data` | A `PopulationStageHistory` of retained differential-evolution, genetic-algorithm, or particle-swarm records (borrowed arrays), a frame (`None` static, `Some(k)` animation frame), an optional `ObjectiveGrid`, and `PopulationStageOptions`. Returns the inspectable panels: layers, connectors, arrows, highlight rings and names, stack notes, legends, limits, title lines, and the static zoom. |
+| `population_stage_svg` | The same inputs and `PlotOptions` (the size of each panel): draws the stage view of `population_stage_data`. Every frame of one history has the same size. |
+| `bayesian_frame_svg` | A `BayesianFrame` of a one-variable Bayesian run (design grid, surrogate mean and standard deviation, optional objective curve, earlier and new designs, and a `BayesianAcquisitionPanel`), `BayesianFigureOptions`, and `PlotOptions`. Draws the prediction with its 95 % band (mean ± 1.96 standard deviations) above and the acquisition of the previous model below, on one design axis; an acquisition at most `1e-12` times the scale of its `AcquisitionZeroTest` shows a note instead of a curve. `interval_95`, `is_numerically_zero`, and `upper_limit` return the drawn decisions. |
 
 Use `BoxOverlay { lower: [x_low,y_low], upper: [x_high,y_high], color: [r,g,b], label }` for solution rectangles.
 An empty `label` gives no legend entry.
@@ -263,6 +266,42 @@ Each variable has one range from all its finite values, so panels of one matrix 
 Its total repeated sample records must fit `max_points`.
 Cross-validation output panels can similarly combine individual `surrogate_svg` results with `svg_grid`.
 
+## Population stage views
+
+`population_stage_svg(history, frame, contour, options, plot)` replays one retained generation of a
+population optimizer, a port of the stage figures of DesignOptPy (`plot_population_progress` with
+`stage`). The records borrow the arrays of a result: `PopulationStageRecord::DifferentialEvolution`
+(donor indices, donor and trial vectors, acceptance), `GeneticAlgorithm` (parents, offspring,
+mutated designs, and the three masks), and `ParticleSwarm` (next swarm, velocities, personal and
+global best positions). `designopt_examples::population_stages` converts `designopt-point` results.
+
+- Differential evolution and the genetic algorithm draw four panels per coordinate pair, one per
+  stage (donor selection, donor vectors, recombination, survivor selection; or parent selection,
+  crossover, mutation, survivor selection), with one legend above each stage panel of the first
+  pair. The survivor legend counts each decision, such as `target kept: 57`. Particle swarm draws
+  one panel per pair with one legend above all panels.
+- Pairs: without `selected_pairs`, the first `MAX_STAGE_PAIR_ROWS` (3) pairs, or `MAX_SWARM_PANELS`
+  (9) for particle swarm, in lexicographic order; the title names the cap. `selected_pairs` keeps
+  its order and orientation (`[across, up]`, zero-based); one selected pair gives the four stages a
+  two-by-two grid. `number_of_rows` and `number_of_columns` set the particle-swarm grid only.
+- One decision is traced through the panels by near-black rings, links, and ring names: the first
+  accepted target, the first couple that crossed over, or the particle with the largest velocity.
+  At most `MAX_CONNECTED_GROUPS` (12) decisions per panel get connector lines or velocity arrows,
+  evenly spaced by index; the markers show every design.
+- A stack note counts the designs within `STACK_TOLERANCE` (0.5 %) of the bound range of the most
+  crowded point, for example `74 kept, 26 discarded here`, because a converged population draws as
+  one dot.
+- `frame: None` draws the last record as a static view: legend entries without a marker are
+  removed, and each variable whose designs fill at most 15 % of its axis range is zoomed (with grey
+  edge triangles for markers outside the window); panels with one screen scale zoom only when every
+  variable qualifies. `frame: Some(k)` draws an animation frame: the same limits in every frame (the
+  bounds, or the observed populations, without zoom), every legend entry in its slot (faded when
+  absent), and one figure size for all frames, so the frames can be written as a numbered sequence.
+- `plot.width` and `plot.height` are the size of each panel; about 330 by 300 pixels give the
+  proportions of the DesignOptPy figure. The one-column print layout of DesignOptPy
+  (`column="single"`: a four-panel cap, a two-column grid, wrapped texts, and scaled marks) is not
+  ported; set a smaller `plot.width` and `plot.height` for a column figure.
+
 ## Sampled boundaries and spatial scenes
 
 `level_crossings_1d`, `contours_2d`, and `isosurfaces_3d` use supplied coordinate nodes and scalar values.
@@ -356,6 +395,8 @@ The complete generated primitive count must still fit `max_points`.
 Numerical evidence, sampling, and solver-state retention belong to their numerical workflows.
 This crate draws supplied records and surfaces without reconstructing missing solver states.
 It does not emulate Matplotlib figure/artist objects, GUI callbacks, or rendered GIF rotation.
+The population stage views and the Bayesian progress frames draw retained records as static SVG
+views and as animation frames of one size, one per retained record.
 For a rotating view, callers can export native SVG frames with successive camera angles.
 No Python runtime is required. The existing record-index history and projected-truss APIs retain their original behavior.
 

@@ -43,6 +43,12 @@ pub(crate) enum Shape {
     /// projection views use an open upward triangle as a data marker; they draw no gap marks, and
     /// a missing value breaks their lines instead.
     Gap,
+    /// A filled plus sign whose arms are one third as wide as they are long. The population
+    /// stage views mark selected donor members, parents, and personal best positions with it.
+    Plus,
+    /// A filled five-pointed star (inner radius 0.382 of the outer radius). The population stage
+    /// views mark donor vectors, offspring, and the global best position with it.
+    Star,
 }
 
 impl Shape {
@@ -285,6 +291,9 @@ pub(crate) struct Decor {
     /// Upper bound of the color-key height in pixels; a shorter key is centered beside the data
     /// area. For 3D scenes, whose data area is much taller than the drawn structure.
     pub(crate) colorbar_max_height: Option<f64>,
+    /// Draw the light grid lines behind the data at the tick values. False keeps the ticks and
+    /// axis lines only, for views whose caller turns the grid off.
+    pub(crate) grid: bool,
 }
 
 impl Default for Decor {
@@ -308,6 +317,7 @@ impl Default for Decor {
             items: "items",
             reserve_x_label: false,
             colorbar_max_height: None,
+            grid: true,
         }
     }
 }
@@ -714,11 +724,13 @@ impl Canvas {
                     write!(grid, "M{left:.2},{:.2}h{width:.2}", canvas_y(value)).unwrap();
                 }
             }
-            write!(
-                svg,
-                "<path d=\"{grid}\" stroke=\"{GRID}\" stroke-width=\"0.8\" fill=\"none\"/>"
-            )
-            .unwrap();
+            if decor.grid {
+                write!(
+                    svg,
+                    "<path d=\"{grid}\" stroke=\"{GRID}\" stroke-width=\"0.8\" fill=\"none\"/>"
+                )
+                .unwrap();
+            }
             let mut ticks = format!("M{left:.2},{:.2}h{width:.2}", top + height);
             for &value in &x_ticks.values {
                 write!(ticks, "M{:.2},{:.2}v5", canvas_x(value), top + height).unwrap();
@@ -1748,6 +1760,11 @@ pub(crate) fn marker_with_edge(
                 y - h / 3.0
             )
         }
+        Shape::Plus | Shape::Star => write!(
+            svg,
+            "<path d=\"{}\" fill=\"{fill}\"{edge}{alpha}/>",
+            polygon_path(shape, x, y, radius)
+        ),
         Shape::Cross => {
             let arm = radius * 0.95;
             write!(
@@ -1941,6 +1958,139 @@ pub(crate) fn glyph_svg(
         MarkerShape::Plus | MarkerShape::Cross => return,
     };
     write!(svg, "<path d=\"{path}\" fill=\"{fill}\"{edge}{alpha}/>").unwrap();
+}
+
+/// Return the SVG path of a polygon marker of radius-equivalent `radius` centered at `(x, y)`.
+///
+/// Inputs: a polygon shape (square, diamond, downward triangle, plus, or star; a circle, cross,
+/// or gap returns the square) and finite screen coordinates. Output: a closed path whose area
+/// equals that of a circle of `radius`, as for every marker of the crate. The plus has arms of
+/// half-length `1.189 r` and half-width a third of that (area `20/9 L^2`); the star has outer
+/// radius `1.673 r` and inner radius `0.382` of it (area `1.123 R^2`).
+pub(crate) fn polygon_path(shape: Shape, x: f64, y: f64, radius: f64) -> String {
+    let mut path = String::new();
+    let mut corner = |index: usize, px: f64, py: f64| {
+        write!(
+            path,
+            "{}{px:.2},{py:.2}",
+            if index == 0 { "M" } else { "L" }
+        )
+        .unwrap();
+    };
+    match shape {
+        Shape::Diamond => {
+            let half = radius * 1.253;
+            for (i, (dx, dy)) in [(0.0, -half), (half, 0.0), (0.0, half), (-half, 0.0)]
+                .into_iter()
+                .enumerate()
+            {
+                corner(i, x + dx, y + dy);
+            }
+        }
+        Shape::Triangle => {
+            let side = radius * 2.694;
+            let h = side * 0.866;
+            for (i, (dx, dy)) in [
+                (0.0, h * 2.0 / 3.0),
+                (side / 2.0, -h / 3.0),
+                (-side / 2.0, -h / 3.0),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                corner(i, x + dx, y + dy);
+            }
+        }
+        Shape::Plus => {
+            let long = radius * 1.189;
+            let half = long / 3.0;
+            let outline = [
+                (-half, -long),
+                (half, -long),
+                (half, -half),
+                (long, -half),
+                (long, half),
+                (half, half),
+                (half, long),
+                (-half, long),
+                (-half, half),
+                (-long, half),
+                (-long, -half),
+                (-half, -half),
+            ];
+            for (i, (dx, dy)) in outline.into_iter().enumerate() {
+                corner(i, x + dx, y + dy);
+            }
+        }
+        Shape::Star => {
+            let outer = radius * 1.673;
+            for i in 0..10 {
+                let angle = -std::f64::consts::FRAC_PI_2 + i as f64 * std::f64::consts::PI / 5.0;
+                let r = if i % 2 == 0 { outer } else { 0.381_966 * outer };
+                corner(i, x + r * angle.cos(), y + r * angle.sin());
+            }
+        }
+        Shape::Square | Shape::Circle | Shape::Cross | Shape::Gap => {
+            let half = radius * 0.886;
+            for (i, (dx, dy)) in [(-half, -half), (half, -half), (half, half), (-half, half)]
+                .into_iter()
+                .enumerate()
+            {
+                corner(i, x + dx, y + dy);
+            }
+        }
+    }
+    path.push('Z');
+    path
+}
+
+/// Draw one open marker: the outline of `shape` without fill, for open circles of population
+/// members, red open markers of discarded designs, and highlight rings.
+///
+/// Inputs: the shape and radius-equivalent `radius` as for [`marker_svg`], the outline `color`,
+/// the outline `width` in pixels, an optional SVG dash array (`"4 2"`), and an opacity in
+/// `[0, 1]`. A cross or gap shape draws as [`marker_svg`] does, because those shapes are outlines
+/// already. Output: one SVG element appended to `svg`.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Position, size, outline color, width, dash, and opacity are the distinct properties of one open marker."
+)]
+pub(crate) fn open_marker_svg(
+    svg: &mut String,
+    shape: Shape,
+    x: f64,
+    y: f64,
+    radius: f64,
+    color: [u8; 3],
+    width: f64,
+    dash: Option<&str>,
+    opacity: f64,
+) {
+    let stroke = format!(
+        " fill=\"none\" stroke=\"{}\" stroke-width=\"{width:.2}\"{}{}",
+        hex(color),
+        dash.map(|d| format!(" stroke-dasharray=\"{d}\""))
+            .unwrap_or_default(),
+        if opacity < 1.0 {
+            format!(" opacity=\"{opacity:.2}\"")
+        } else {
+            String::new()
+        }
+    );
+    match shape {
+        Shape::Circle => write!(
+            svg,
+            "<circle cx=\"{x:.2}\" cy=\"{y:.2}\" r=\"{radius:.2}\"{stroke}/>"
+        )
+        .unwrap(),
+        Shape::Cross | Shape::Gap => marker_svg(svg, shape, x, y, radius, color, opacity),
+        _ => write!(
+            svg,
+            "<path d=\"{}\" stroke-linejoin=\"miter\"{stroke}/>",
+            polygon_path(shape, x, y, radius)
+        )
+        .unwrap(),
+    }
 }
 
 /// Return the stroke color of a line in `color`: light colors (cyan, yellow, light grey) are

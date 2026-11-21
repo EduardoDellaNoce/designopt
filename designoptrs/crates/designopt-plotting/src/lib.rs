@@ -12,6 +12,8 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+// Progress frames of one-variable Bayesian optimization.
+mod bayesian_progress;
 mod candidate;
 mod chart;
 mod diagnostic;
@@ -23,6 +25,8 @@ mod frame;
 mod geometry;
 pub mod output;
 mod panels;
+// Stage views of differential evolution, genetic algorithms, and particle swarms.
+mod population_stages;
 // Styled projection figure (G022).
 mod projection;
 mod scene;
@@ -39,6 +43,10 @@ mod sso_text;
 pub mod style;
 mod truss_diagnostic;
 
+pub use bayesian_progress::{
+    AcquisitionZeroTest, BayesianAcquisitionPanel, BayesianCurve, BayesianFigureOptions,
+    BayesianFrame, bayesian_frame_svg,
+};
 pub use candidate::{
     CandidateGridPlan, CandidatePlotOptions, CandidateSliceData, candidate_slice,
     candidate_slice_scene, candidate_slice_svg,
@@ -68,6 +76,13 @@ pub use geometry::{
     BoxSceneStyle, box_scene, convex_hull_scene, convex_hull_svg, ellipse_svg, ellipsoid_scene,
 };
 pub use panels::{box_history_svg, scatter_matrix_svg, svg_grid};
+pub use population_stages::{
+    HighlightRing, MAX_CONNECTED_GROUPS, MAX_STAGE_PAIR_ROWS, MAX_SWARM_PANELS, ObjectiveGrid,
+    PopulationStage, PopulationStageData, PopulationStageHistory, PopulationStageOptions,
+    PopulationStageRecord, RingRole, STACK_TOLERANCE, StackNote, StageArrows, StageConnectors,
+    StageHighlight, StageLayer, StageLegendEntry, StagePanel, population_stage_data,
+    population_stage_svg,
+};
 pub use projection::{LineOptions, MarkerOptions, ProjectionData, ProjectionStyle, projection_svg};
 pub use scene::{
     Camera3d, Label3d, Line3d, LinePattern, Point3d, Scene3d, SceneLegendEntry, SceneSymbol,

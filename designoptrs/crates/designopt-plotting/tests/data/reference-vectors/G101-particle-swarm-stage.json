@@ -1,0 +1,411 @@
+{
+ "description": "Particle-swarm stage view, frame 0 of the animation, the one panel of two variables. Generated with Python 3.13.5 from plot_population_progress(stage='particle_swarm', show_contour=False, animate=True, variable_names=('x1', 'x2')) of DesignOptPy; the artist labels map to the legend texts (Individual Best Position -> personal best position, Global Best Position -> global best position, Current Population -> current swarm, Next Population -> next swarm); arrows are quiver offsets plus components. Coordinates compare with absolute tolerance 1e-12; texts exactly.",
+ "lower": [
+  -1.0,
+  -1.0
+ ],
+ "upper": [
+  1.0,
+  1.0
+ ],
+ "initial_population": [
+  [
+   0.6,
+   0.4
+  ],
+  [
+   -0.5,
+   0.3
+  ],
+  [
+   0.2,
+   -0.6
+  ],
+  [
+   0.7,
+   0.8
+  ],
+  [
+   -0.4,
+   -0.2
+  ],
+  [
+   0.0,
+   0.9
+  ]
+ ],
+ "record": {
+  "iteration": 2,
+  "starting_population": [
+   [
+    0.6,
+    0.4
+   ],
+   [
+    -0.5,
+    0.3
+   ],
+   [
+    0.2,
+    -0.6
+   ],
+   [
+    0.7,
+    0.8
+   ],
+   [
+    -0.4,
+    -0.2
+   ],
+   [
+    0.0,
+    0.9
+   ]
+  ],
+  "population": [
+   [
+    0.5,
+    0.45
+   ],
+   [
+    -0.3,
+    0.19999999999999998
+   ],
+   [
+    0.15000000000000002,
+    -0.19999999999999996
+   ],
+   [
+    0.39999999999999997,
+    0.45000000000000007
+   ],
+   [
+    -0.25,
+    -0.1
+   ],
+   [
+    0.0,
+    0.7
+   ]
+  ],
+  "velocities": [
+   [
+    -0.1,
+    0.05
+   ],
+   [
+    0.2,
+    -0.1
+   ],
+   [
+    -0.05,
+    0.4
+   ],
+   [
+    -0.3,
+    -0.35
+   ],
+   [
+    0.15,
+    0.1
+   ],
+   [
+    0.0,
+    -0.2
+   ]
+  ],
+  "starting_personal_best_positions": [
+   [
+    0.5,
+    0.3
+   ],
+   [
+    -0.5,
+    0.3
+   ],
+   [
+    0.1,
+    -0.4
+   ],
+   [
+    0.4,
+    0.5
+   ],
+   [
+    -0.4,
+    -0.2
+   ],
+   [
+    0.0,
+    0.6
+   ]
+  ],
+  "starting_global_best_position": [
+   -0.4,
+   -0.2
+  ]
+ },
+ "expected": {
+  "title": [
+   "Particle swarm, iteration 2, population size 6",
+   "highlighted: particle 4 (largest velocity)"
+  ],
+  "panels": [
+   {
+    "heading": null,
+    "layers": [
+     {
+      "role": "personal best position",
+      "points": [
+       [
+        0.5,
+        0.3
+       ],
+       [
+        -0.5,
+        0.3
+       ],
+       [
+        0.1,
+        -0.4
+       ],
+       [
+        0.4,
+        0.5
+       ],
+       [
+        -0.4,
+        -0.2
+       ],
+       [
+        0.0,
+        0.6
+       ]
+      ]
+     },
+     {
+      "role": "global best position",
+      "points": [
+       [
+        -0.4,
+        -0.2
+       ]
+      ]
+     },
+     {
+      "role": "current swarm",
+      "points": [
+       [
+        0.6,
+        0.4
+       ],
+       [
+        -0.5,
+        0.3
+       ],
+       [
+        0.2,
+        -0.6
+       ],
+       [
+        0.7,
+        0.8
+       ],
+       [
+        -0.4,
+        -0.2
+       ],
+       [
+        0.0,
+        0.9
+       ]
+      ]
+     },
+     {
+      "role": "next swarm",
+      "points": [
+       [
+        0.5,
+        0.45
+       ],
+       [
+        -0.3,
+        0.19999999999999998
+       ],
+       [
+        0.15000000000000002,
+        -0.19999999999999996
+       ],
+       [
+        0.39999999999999997,
+        0.45000000000000007
+       ],
+       [
+        -0.25,
+        -0.1
+       ],
+       [
+        0.0,
+        0.7
+       ]
+      ]
+     }
+    ],
+    "connectors": [],
+    "arrows": [
+     [
+      [
+       0.6,
+       0.4
+      ],
+      [
+       0.5,
+       0.45
+      ]
+     ],
+     [
+      [
+       -0.5,
+       0.3
+      ],
+      [
+       -0.3,
+       0.19999999999999998
+      ]
+     ],
+     [
+      [
+       0.2,
+       -0.6
+      ],
+      [
+       0.15000000000000002,
+       -0.19999999999999996
+      ]
+     ],
+     [
+      [
+       0.7,
+       0.8
+      ],
+      [
+       0.39999999999999997,
+       0.45000000000000007
+      ]
+     ],
+     [
+      [
+       -0.4,
+       -0.2
+      ],
+      [
+       -0.25,
+       -0.1
+      ]
+     ],
+     [
+      [
+       0.0,
+       0.9
+      ],
+      [
+       0.0,
+       0.7
+      ]
+     ]
+    ],
+    "step": [
+     [
+      0.7,
+      0.8
+     ],
+     [
+      0.39999999999999997,
+      0.45000000000000007
+     ]
+    ],
+    "highlight": {
+     "links": [
+      [
+       [
+        0.7,
+        0.8
+       ],
+       [
+        0.4,
+        0.5
+       ]
+      ],
+      [
+       [
+        0.7,
+        0.8
+       ],
+       [
+        -0.4,
+        -0.2
+       ]
+      ]
+     ],
+     "rings": [
+      {
+       "point": [
+        0.7,
+        0.8
+       ],
+       "role": "now",
+       "name": "now"
+      },
+      {
+       "point": [
+        0.39999999999999997,
+        0.45000000000000007
+       ],
+       "role": "next",
+       "name": "next"
+      }
+     ]
+    },
+    "stack_note": null,
+    "legend": [
+     {
+      "text": "current swarm",
+      "present": true
+     },
+     {
+      "text": "next swarm",
+      "present": true
+     },
+     {
+      "text": "personal best position",
+      "present": true
+     },
+     {
+      "text": "global best position",
+      "present": true
+     },
+     {
+      "text": "velocity (displacement)",
+      "present": true
+     },
+     {
+      "text": "highlighted particle now",
+      "present": true
+     },
+     {
+      "text": "highlighted particle next",
+      "present": true
+     },
+     {
+      "text": "its step, now to next",
+      "present": true
+     },
+     {
+      "text": "its pulls to the bests",
+      "present": true
+     }
+    ]
+   }
+  ]
+ }
+}

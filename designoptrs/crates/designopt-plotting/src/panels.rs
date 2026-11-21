@@ -903,7 +903,7 @@ fn histogram_panel(
 
 /// Nest the content of one panel document at `(x, y)` with unique identifiers.
 /// `size` is the drawn size and `view` the panel's own width and height.
-fn nest(
+pub(crate) fn nest(
     svg: &mut String,
     content: &str,
     index: usize,

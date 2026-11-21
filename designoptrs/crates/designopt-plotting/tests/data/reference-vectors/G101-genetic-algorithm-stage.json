@@ -1,0 +1,914 @@
+{
+ "description": "Genetic-algorithm stage view (three couples, couple 2 without crossover, two mutated rows), frame 0 of the animation, first pair row. Generated with Python 3.13.5 from plot_population_progress(stage='genetic_algorithm', show_contour=False, animate=True, variable_names=('x1', 'x2')) of DesignOptPy, read as for G101-differential-evolution-stage.json. Coordinates compare with absolute tolerance 1e-12; texts exactly.",
+ "lower": [
+  -1.0,
+  -1.0
+ ],
+ "upper": [
+  1.0,
+  1.0
+ ],
+ "initial_population": [
+  [
+   0.6,
+   0.4
+  ],
+  [
+   -0.5,
+   0.3
+  ],
+  [
+   0.2,
+   -0.6
+  ],
+  [
+   0.7,
+   0.8
+  ],
+  [
+   -0.4,
+   -0.2
+  ],
+  [
+   0.0,
+   0.9
+  ]
+ ],
+ "record": {
+  "iteration": 3,
+  "starting_population": [
+   [
+    0.6,
+    0.4
+   ],
+   [
+    -0.5,
+    0.3
+   ],
+   [
+    0.2,
+    -0.6
+   ],
+   [
+    0.7,
+    0.8
+   ],
+   [
+    -0.4,
+    -0.2
+   ],
+   [
+    0.0,
+    0.9
+   ]
+  ],
+  "parent_indices": [
+   [
+    0,
+    3
+   ],
+   [
+    1,
+    5
+   ],
+   [
+    2,
+    4
+   ]
+  ],
+  "offspring": [
+   [
+    0.6749999999999999,
+    0.7000000000000001
+   ],
+   [
+    0.625,
+    0.5
+   ],
+   [
+    -0.5,
+    0.3
+   ],
+   [
+    0.0,
+    0.9
+   ],
+   [
+    -0.1,
+    -0.4
+   ],
+   [
+    -0.34,
+    -0.24000000000000002
+   ]
+  ],
+  "mutated": [
+   [
+    0.6749999999999999,
+    0.7000000000000001
+   ],
+   [
+    0.725,
+    0.2
+   ],
+   [
+    -0.5,
+    0.3
+   ],
+   [
+    0.0,
+    0.9
+   ],
+   [
+    -0.30000000000000004,
+    -0.15000000000000002
+   ],
+   [
+    -0.34,
+    -0.24000000000000002
+   ]
+  ],
+  "crossover_is_offspring": [
+   true,
+   true,
+   false,
+   false,
+   true,
+   true
+  ],
+  "mutation_is_mutated": [
+   false,
+   true,
+   false,
+   false,
+   true,
+   false
+  ],
+  "survivor_is_new": [
+   true,
+   false,
+   false,
+   true,
+   true,
+   false
+  ]
+ },
+ "expected": {
+  "title": [
+   "Genetic algorithm, iteration 3, population size 6",
+   "highlighted: couple 1 (members 1 and 4); candidate 1 vs member 1: won, candidate 2 vs member 2: lost"
+  ],
+  "panels": [
+   {
+    "heading": "1. parent selection",
+    "layers": [
+     {
+      "role": "population member",
+      "points": [
+       [
+        0.6,
+        0.4
+       ],
+       [
+        -0.5,
+        0.3
+       ],
+       [
+        0.2,
+        -0.6
+       ],
+       [
+        0.7,
+        0.8
+       ],
+       [
+        -0.4,
+        -0.2
+       ],
+       [
+        0.0,
+        0.9
+       ]
+      ]
+     },
+     {
+      "role": "selected parent",
+      "points": [
+       [
+        0.6,
+        0.4
+       ],
+       [
+        -0.5,
+        0.3
+       ],
+       [
+        0.2,
+        -0.6
+       ],
+       [
+        0.7,
+        0.8
+       ],
+       [
+        -0.4,
+        -0.2
+       ],
+       [
+        0.0,
+        0.9
+       ]
+      ]
+     }
+    ],
+    "connectors": [
+     {
+      "role": "parents of a couple, joined",
+      "dashed": false,
+      "polylines": [
+       [
+        [
+         0.6,
+         0.4
+        ],
+        [
+         0.7,
+         0.8
+        ]
+       ],
+       [
+        [
+         -0.5,
+         0.3
+        ],
+        [
+         0.0,
+         0.9
+        ]
+       ],
+       [
+        [
+         0.2,
+         -0.6
+        ],
+        [
+         -0.4,
+         -0.2
+        ]
+       ]
+      ]
+     }
+    ],
+    "arrows": [],
+    "step": null,
+    "highlight": {
+     "links": [
+      [
+       [
+        0.6,
+        0.4
+       ],
+       [
+        0.7,
+        0.8
+       ]
+      ]
+     ],
+     "rings": [
+      {
+       "point": [
+        0.6,
+        0.4
+       ],
+       "role": "member",
+       "name": "1"
+      },
+      {
+       "point": [
+        0.7,
+        0.8
+       ],
+       "role": "member",
+       "name": "4"
+      }
+     ]
+    },
+    "stack_note": null,
+    "legend": [
+     {
+      "text": "population member",
+      "present": true
+     },
+     {
+      "text": "selected parent",
+      "present": true
+     },
+     {
+      "text": "parents of a couple, joined",
+      "present": true
+     },
+     {
+      "text": "highlighted parents",
+      "present": true
+     },
+     {
+      "text": "highlighted links",
+      "present": true
+     }
+    ]
+   },
+   {
+    "heading": "2. crossover",
+    "layers": [
+     {
+      "role": "population member",
+      "points": [
+       [
+        0.6,
+        0.4
+       ],
+       [
+        -0.5,
+        0.3
+       ],
+       [
+        0.2,
+        -0.6
+       ],
+       [
+        0.7,
+        0.8
+       ],
+       [
+        -0.4,
+        -0.2
+       ],
+       [
+        0.0,
+        0.9
+       ]
+      ]
+     },
+     {
+      "role": "offspring",
+      "points": [
+       [
+        0.6749999999999999,
+        0.7000000000000001
+       ],
+       [
+        0.625,
+        0.5
+       ],
+       [
+        -0.1,
+        -0.4
+       ],
+       [
+        -0.34,
+        -0.24000000000000002
+       ]
+      ]
+     },
+     {
+      "role": "selected parent",
+      "points": [
+       [
+        0.6,
+        0.4
+       ],
+       [
+        -0.5,
+        0.3
+       ],
+       [
+        0.2,
+        -0.6
+       ],
+       [
+        0.7,
+        0.8
+       ],
+       [
+        -0.4,
+        -0.2
+       ],
+       [
+        0.0,
+        0.9
+       ]
+      ]
+     }
+    ],
+    "connectors": [
+     {
+      "role": "parent to child to parent",
+      "dashed": false,
+      "polylines": [
+       [
+        [
+         0.6,
+         0.4
+        ],
+        [
+         0.6749999999999999,
+         0.7000000000000001
+        ],
+        [
+         0.7,
+         0.8
+        ]
+       ],
+       [
+        [
+         0.6,
+         0.4
+        ],
+        [
+         0.625,
+         0.5
+        ],
+        [
+         0.7,
+         0.8
+        ]
+       ],
+       [
+        [
+         0.2,
+         -0.6
+        ],
+        [
+         -0.1,
+         -0.4
+        ],
+        [
+         -0.4,
+         -0.2
+        ]
+       ],
+       [
+        [
+         0.2,
+         -0.6
+        ],
+        [
+         -0.34,
+         -0.24000000000000002
+        ],
+        [
+         -0.4,
+         -0.2
+        ]
+       ]
+      ]
+     },
+     {
+      "role": "couple without crossover",
+      "dashed": true,
+      "polylines": [
+       [
+        [
+         -0.5,
+         0.3
+        ],
+        [
+         0.0,
+         0.9
+        ]
+       ]
+      ]
+     }
+    ],
+    "arrows": [],
+    "step": null,
+    "highlight": {
+     "links": [
+      [
+       [
+        0.6,
+        0.4
+       ],
+       [
+        0.6749999999999999,
+        0.7000000000000001
+       ],
+       [
+        0.7,
+        0.8
+       ]
+      ],
+      [
+       [
+        0.6,
+        0.4
+       ],
+       [
+        0.625,
+        0.5
+       ],
+       [
+        0.7,
+        0.8
+       ]
+      ]
+     ],
+     "rings": [
+      {
+       "point": [
+        0.6749999999999999,
+        0.7000000000000001
+       ],
+       "role": "child",
+       "name": "child 1"
+      },
+      {
+       "point": [
+        0.625,
+        0.5
+       ],
+       "role": "child",
+       "name": "child 2"
+      }
+     ]
+    },
+    "stack_note": null,
+    "legend": [
+     {
+      "text": "population member",
+      "present": true
+     },
+     {
+      "text": "offspring",
+      "present": true
+     },
+     {
+      "text": "selected parent",
+      "present": true
+     },
+     {
+      "text": "parent to child to parent",
+      "present": true
+     },
+     {
+      "text": "couple without crossover",
+      "present": true
+     },
+     {
+      "text": "their children",
+      "present": true
+     }
+    ]
+   },
+   {
+    "heading": "3. mutation",
+    "layers": [
+     {
+      "role": "member replaced by offspring",
+      "points": [
+       [
+        0.6,
+        0.4
+       ],
+       [
+        -0.5,
+        0.3
+       ],
+       [
+        -0.4,
+        -0.2
+       ],
+       [
+        0.0,
+        0.9
+       ]
+      ]
+     },
+     {
+      "role": "member kept as candidate",
+      "points": [
+       [
+        0.2,
+        -0.6
+       ],
+       [
+        0.7,
+        0.8
+       ]
+      ]
+     },
+     {
+      "role": "offspring",
+      "points": [
+       [
+        0.6749999999999999,
+        0.7000000000000001
+       ],
+       [
+        0.625,
+        0.5
+       ],
+       [
+        -0.1,
+        -0.4
+       ],
+       [
+        -0.34,
+        -0.24000000000000002
+       ]
+      ]
+     },
+     {
+      "role": "mutated candidate",
+      "points": [
+       [
+        0.6749999999999999,
+        0.7000000000000001
+       ],
+       [
+        0.725,
+        0.2
+       ],
+       [
+        -0.5,
+        0.3
+       ],
+       [
+        0.0,
+        0.9
+       ],
+       [
+        -0.30000000000000004,
+        -0.15000000000000002
+       ],
+       [
+        -0.34,
+        -0.24000000000000002
+       ]
+      ]
+     }
+    ],
+    "connectors": [
+     {
+      "role": "offspring to its mutated candidate",
+      "dashed": false,
+      "polylines": [
+       [
+        [
+         0.625,
+         0.5
+        ],
+        [
+         0.725,
+         0.2
+        ]
+       ],
+       [
+        [
+         -0.1,
+         -0.4
+        ],
+        [
+         -0.30000000000000004,
+         -0.15000000000000002
+        ]
+       ]
+      ]
+     }
+    ],
+    "arrows": [],
+    "step": null,
+    "highlight": {
+     "links": [
+      [
+       [
+        0.6749999999999999,
+        0.7000000000000001
+       ],
+       [
+        0.6749999999999999,
+        0.7000000000000001
+       ]
+      ],
+      [
+       [
+        0.625,
+        0.5
+       ],
+       [
+        0.725,
+        0.2
+       ]
+      ]
+     ],
+     "rings": [
+      {
+       "point": [
+        0.6749999999999999,
+        0.7000000000000001
+       ],
+       "role": "candidate",
+       "name": "candidate 1"
+      },
+      {
+       "point": [
+        0.725,
+        0.2
+       ],
+       "role": "candidate",
+       "name": "candidate 2"
+      }
+     ]
+    },
+    "stack_note": null,
+    "legend": [
+     {
+      "text": "member replaced by offspring",
+      "present": true
+     },
+     {
+      "text": "member kept as candidate",
+      "present": true
+     },
+     {
+      "text": "offspring",
+      "present": true
+     },
+     {
+      "text": "mutated candidate",
+      "present": true
+     },
+     {
+      "text": "offspring to its mutated candidate",
+      "present": true
+     },
+     {
+      "text": "their candidates",
+      "present": true
+     }
+    ]
+   },
+   {
+    "heading": "4. survivor selection",
+    "layers": [
+     {
+      "role": "member kept",
+      "points": [
+       [
+        -0.5,
+        0.3
+       ],
+       [
+        0.2,
+        -0.6
+       ],
+       [
+        0.0,
+        0.9
+       ]
+      ]
+     },
+     {
+      "role": "candidate discarded",
+      "points": [
+       [
+        0.725,
+        0.2
+       ],
+       [
+        -0.5,
+        0.3
+       ],
+       [
+        -0.34,
+        -0.24000000000000002
+       ]
+      ]
+     },
+     {
+      "role": "member discarded",
+      "points": [
+       [
+        0.6,
+        0.4
+       ],
+       [
+        0.7,
+        0.8
+       ],
+       [
+        -0.4,
+        -0.2
+       ]
+      ]
+     },
+     {
+      "role": "candidate kept",
+      "points": [
+       [
+        0.6749999999999999,
+        0.7000000000000001
+       ],
+       [
+        0.0,
+        0.9
+       ],
+       [
+        -0.30000000000000004,
+        -0.15000000000000002
+       ]
+      ]
+     }
+    ],
+    "connectors": [],
+    "arrows": [],
+    "step": null,
+    "highlight": {
+     "links": [
+      [
+       [
+        0.6749999999999999,
+        0.7000000000000001
+       ],
+       [
+        0.6,
+        0.4
+       ]
+      ],
+      [
+       [
+        0.725,
+        0.2
+       ],
+       [
+        -0.5,
+        0.3
+       ]
+      ]
+     ],
+     "rings": [
+      {
+       "point": [
+        0.6749999999999999,
+        0.7000000000000001
+       ],
+       "role": "candidate",
+       "name": "candidate 1"
+      },
+      {
+       "point": [
+        0.725,
+        0.2
+       ],
+       "role": "candidate",
+       "name": "candidate 2"
+      },
+      {
+       "point": [
+        0.6,
+        0.4
+       ],
+       "role": "member",
+       "name": "member 1"
+      },
+      {
+       "point": [
+        -0.5,
+        0.3
+       ],
+       "role": "member",
+       "name": "member 2"
+      }
+     ]
+    },
+    "stack_note": null,
+    "legend": [
+     {
+      "text": "member kept: 3",
+      "present": true
+     },
+     {
+      "text": "candidate discarded: 3",
+      "present": true
+     },
+     {
+      "text": "member discarded: 3",
+      "present": true
+     },
+     {
+      "text": "candidate kept: 3",
+      "present": true
+     },
+     {
+      "text": "their candidates",
+      "present": true
+     },
+     {
+      "text": "competing members",
+      "present": true
+     }
+    ]
+   }
+  ]
+ }
+}

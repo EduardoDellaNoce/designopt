@@ -493,6 +493,27 @@ progress lines of a product or run print together when it ends, in their usual o
 With the DesignOptPy quadrotor catalogue (`designoptpy/examples/application_examples/data/quadrotor_catalogues`), the native repair qualifies all five stored starts. The solver usually stops with `no_feasible_step` or `stalled`. The independent check, not the solver status, qualifies each seed.
 See [engineering_applications.md](engineering_applications.md) for units, interfaces, and remaining data-dependent qualification.
 
+## Draw population stages and Bayesian progress
+
+The `population_stages` module turns a retained run of `differential_evolution`, `genetic_algorithm`, or
+`particle_swarm` (`designopt-point`) into the stage views of `designopt-plotting`, the port of the DesignOptPy
+`plot_population_progress` stage figures. Keep `PopulationHistoryOptions::algorithm_details` (and `populations` for
+particle swarm) in the run, then call `population_stage_view(&result, &bounds, objective, &options)`:
+
+- `population_stage_history` borrows every retained record with details; the record type gives the stage.
+  Records without details, covariance matrix adaptation records, and particle-swarm records without their
+  population are input errors: the view never reconstructs a missing state.
+- With `show_contour` (default) and two design variables, `objective_grid` evaluates the objective once on a grid of
+  `contour_resolution` (default 100) nodes per variable, in one `evaluate_rows` call. These calls are outside the
+  solver counts. Pass the objective exactly when a contour is drawn, and `None` otherwise.
+- `view.svg(None, &plot)` draws the static view of the last record, zoomed to the designs; `view.svg(Some(k), &plot)`
+  draws frame `k` of `view.frame_count()` frames, one per retained record, all of one size. Save them with
+  `out.write_svg("differential_evolution_progress.svg", ...)` and, for an animation, as numbered frames in the folder
+  `differential_evolution_progress`.
+
+`designopt_plotting::bayesian_frame_svg` draws one frame of a one-variable Bayesian progress view (model mean, 95 %
+band, observations, and the acquisition of the previous model) from a `BayesianFrame` that the caller fills.
+
 ## Read numerical result signals
 
 A **deficit** is a signed requirement residual.
