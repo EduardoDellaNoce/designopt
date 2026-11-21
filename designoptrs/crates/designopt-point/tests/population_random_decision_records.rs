@@ -135,16 +135,13 @@ fn differential_evolution_records_explain_crossover_and_mutation() {
     }
 }
 
+/// Result summary of a seeded run: the point, the objective, and the objective rows.
+type RunSummary = (Option<Vec<f64>>, Option<f64>, usize);
+
 /// Run plain or domain genetic search on the fixture with seed 9, population 7, crossover rate
 /// 0.6, and mutation rate 0.5. `algorithm_details` selects the record details. Output: the result
-/// summary `(point, objective, objective rows)` and the retained details.
-fn genetic_run(
-    domain: bool,
-    algorithm_details: bool,
-) -> (
-    (Option<Vec<f64>>, Option<f64>, usize),
-    Vec<PopulationDetails>,
-) {
+/// summary and the retained details.
+fn genetic_run(domain: bool, algorithm_details: bool) -> (RunSummary, Vec<PopulationDetails>) {
     let bounds = fixture_box();
     let options = GeneticAlgorithmOptions {
         population: population(7, algorithm_details),
