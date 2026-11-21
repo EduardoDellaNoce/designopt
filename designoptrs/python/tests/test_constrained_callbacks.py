@@ -12,7 +12,7 @@ from designoptrs import (
 )
 from designoptrs.contracts import (
     ActiveSetOptions, ConstrainedCallbacks, ConstrainedMethod,
-    ConstrainedOptimizationResult, CustomInnerSelection, CustomLineSearchSelection,
+    ConstrainedOptimizationResult, ConvergenceState, CustomInnerSelection, CustomLineSearchSelection,
     FloatArray, ProgramResult, SimplexOptions,
 )
 
@@ -280,14 +280,17 @@ class NativeConstrainedCallbackBehavior(unittest.TestCase):
             point[:] = 999.0
             return selected
 
-        def convergence(old: float, new: float, residuals: ConstraintResiduals, iteration: int, tolerance: float) -> bool:
+        def convergence(state: ConvergenceState) -> bool:
             """Request termination before first-order stationarity and inspect the separate policy tolerance."""
             nonlocal stops_seen
             stops_seen += 1
-            self.assertGreater(old, new)
+            self.assertGreater(state["starting_objective_value"], state["objective_value"])
+            residuals = state["constraints"]
+            assert residuals is not None
             self.assertLessEqual(residuals.inequality[0], 0.0)
-            self.assertEqual(iteration, 1)
-            self.assertEqual(tolerance, 3e-4)
+            self.assertEqual(state["iteration"], 1)
+            self.assertEqual(state["tolerance"], 3e-4)
+            np.testing.assert_array_equal(state["starting_point"], [0.0])
             return True
 
         result = optimize_constrained("slp", lambda point: float((point[0] - 1.0) ** 2),

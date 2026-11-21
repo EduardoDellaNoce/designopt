@@ -31,9 +31,17 @@ class NativeScalarizationBehavior(unittest.TestCase):
         self.assertIsNone(scalarize(values)["selected_terms"])
 
     def test_target_markers_empty_rows_and_array_ownership_remain_explicit(self) -> None:
-        """NaN omits terms; outward infinity selects zero; empty rows retain shape."""
-        raw, nominal, lower, upper = objective_base_terms([1.0, 2.0], {"upper": [np.inf]})
+        """NaN omits terms; outward infinity selects zero; empty rows retain shape.
+
+        Regression: objective_base_terms returns the former tuple of four matrices instead of the record, or a
+        target mask marks an undefined (NaN) target or misses a defined infinite one.
+        """
+        terms = objective_base_terms([1.0, 2.0], {"upper": [np.inf]})
+        raw, nominal, lower, upper = terms["raw"], terms["nominal"], terms["lower"], terms["upper"]
         np.testing.assert_array_equal(raw, [[1.0], [2.0]])
+        np.testing.assert_array_equal(terms["has_upper"], [True])
+        np.testing.assert_array_equal(terms["has_nominal"], [False])
+        np.testing.assert_array_equal(terms["has_lower"], [False])
         self.assertTrue(np.isnan(nominal).all() and np.isnan(lower).all())
         np.testing.assert_array_equal(upper, np.zeros((2, 1)))
         np.testing.assert_array_equal(scalarize_linear([1.0, 2.0], {"upper": [np.inf]}), [0.0, 0.0])

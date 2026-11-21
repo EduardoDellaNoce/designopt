@@ -135,6 +135,96 @@ impl FamilyContinuousOptimizer for PythonOptimizer<'_, '_> {
     }
 }
 
+/// Parse the final report of a caller outer assignment search.
+///
+/// Input: a dictionary with `assignment_values` (the selected reduced or full labels, nonnegative integers) and
+/// the optional `output` (text or None). Native code decodes and checks the labels. Unknown keys raise ValueError.
+fn metaheuristic_report(value: &Bound<'_, PyAny>) -> PyResult<AssignmentMetaheuristicResult> {
+    let mut report = AssignmentMetaheuristicResult::default();
+    let mut selected = false;
+    for (key, value) in value.cast::<PyDict>()? {
+        match key.extract::<String>()?.as_str() {
+            "assignment_values" => {
+                report.assignment_values = checked_extract(&value)?;
+                selected = true;
+            }
+            "output" => report.output = value.extract()?,
+            name => {
+                return Err(PyValueError::new_err(format!(
+                    "unknown family metaheuristic report field: {name}"
+                )));
+            }
+        }
+    }
+    if !selected {
+        return Err(PyValueError::new_err(
+            "family metaheuristic report requires assignment_values",
+        ));
+    }
+    Ok(report)
+}
+
+/// Run a Python outer assignment search as a generator over integer label vectors.
+///
+/// The callable receives the label bounds `(lower_bounds, upper_bounds)` (lists of `n - 1` integers for `n`
+/// products) and the optional keyword options. It returns a report dictionary at once, or a generator that
+/// yields one label vector at a time and receives the native cost of its assignment through `send`: the
+/// verified finite cost, or `+inf` without a verified design or after a budget or cancellation stop. The
+/// generator returns the report `{"assignment_values": labels, "output": text}`. Native code owns the memo,
+/// the budget, and the decoding of the labels; a native objective error closes the generator and ends the call.
+pub(super) struct PythonMetaheuristic<'py, 'errors> {
+    pub(super) py: Python<'py>,
+    pub(super) callback: Bound<'py, PyAny>,
+    pub(super) errors: &'errors RefCell<Option<PyErr>>,
+    pub(super) callback_options: Option<Bound<'py, PyDict>>,
+}
+
+impl AssignmentMetaheuristic for PythonMetaheuristic<'_, '_> {
+    /// Drive the Python generator: each yielded label vector costs one native objective call.
+    fn search(
+        &mut self,
+        objective: &mut dyn FnMut(&[usize]) -> Result<f64>,
+        lower_bounds: &[usize],
+        upper_bounds: &[usize],
+    ) -> Result<AssignmentMetaheuristicResult> {
+        let py = self.py;
+        let started = self.callback.call(
+            (lower_bounds.to_vec(), upper_bounds.to_vec()),
+            self.callback_options.as_ref(),
+        );
+        let generator = optimizer_step(started, self.errors)?;
+        if generator.is_instance_of::<PyDict>() {
+            return optimizer_step(metaheuristic_report(&generator), self.errors);
+        }
+        let mut next = generator.call_method0("__next__");
+        loop {
+            let query = match next {
+                Ok(query) => query,
+                Err(error) if error.is_instance_of::<PyStopIteration>(py) => {
+                    let report = optimizer_step(error.value(py).getattr("value"), self.errors)?;
+                    return optimizer_step(metaheuristic_report(&report), self.errors);
+                }
+                Err(error) => return callback_failure(self.errors, error),
+            };
+            let labels = match checked_extract::<Vec<usize>>(&query) {
+                Ok(labels) => labels,
+                Err(error) => {
+                    let _ = generator.call_method0("close");
+                    return callback_failure(self.errors, error);
+                }
+            };
+            let cost = match objective(&labels) {
+                Ok(cost) => cost,
+                Err(error) => {
+                    let _ = generator.call_method0("close");
+                    return Err(error);
+                }
+            };
+            next = generator.call_method1("send", (cost,));
+        }
+    }
+}
+
 /// Parse canonical prepared assignments with optional checked bounds and finite starts; native code resolves their dimensions.
 pub(super) fn prepared_assignments(
     values: Option<&Bound<'_, PyAny>>,

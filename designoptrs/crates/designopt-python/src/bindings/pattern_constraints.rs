@@ -103,6 +103,7 @@ fn result_to_python<'py>(
             }),
     )?;
     item.set_item("violation", record.violation)?;
+    item.set_item("constraint_violation", record.constraint_violation)?;
     item.set_item("status", record.status.as_str())?;
     item.set_item("solver_status", record.solver_status.as_str())?;
     item.set_item("success", record.success)?;

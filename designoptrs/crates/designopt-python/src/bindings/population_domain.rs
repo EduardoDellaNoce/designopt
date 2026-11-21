@@ -15,10 +15,17 @@ use pyo3::types::{PyDict, PyList};
 use rand::{RngCore, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 use std::cell::RefCell;
+use std::rc::Rc;
 
 /// Read physical-domain policies, leaving native defaults unchanged when fields are omitted.
+///
+/// `constraint_selection` takes `feasible-first` or `scalar-merit`; `evaluation` takes the merit record of
+/// `constrained::evaluation_options`, whose penalty callables keep a Python exception in `errors`;
+/// `retain_evaluations` keeps one `ObjectiveEvaluation` record per evaluated design. The native entry point
+/// validates the combination (for example a merit term under `feasible-first`) before any draw or callback.
 fn feasibility_options(
     dictionary: Option<&Bound<'_, PyDict>>,
+    errors: &Rc<RefCell<Option<PyErr>>>,
 ) -> PyResult<PopulationFeasibilityOptions> {
     let mut options = PopulationFeasibilityOptions::default();
     if let Some(dictionary) = dictionary {
@@ -64,6 +71,23 @@ fn feasibility_options(
                 "reuse_equal_designs" => {
                     options.reuse_equal_designs = super::scalars::checked_extract(&value)?
                 }
+                "constraint_selection" => {
+                    options.constraint_selection = ConstraintSelection::from_name(
+                        &value.extract::<String>()?,
+                    )
+                    .ok_or_else(|| {
+                        PyValueError::new_err(
+                            "constraint_selection must be feasible-first or scalar-merit",
+                        )
+                    })?
+                }
+                "evaluation" => {
+                    options.evaluation =
+                        super::constrained::evaluation_options(&value, errors.clone())?
+                }
+                "retain_evaluations" => {
+                    options.retain_evaluations = super::scalars::checked_extract(&value)?
+                }
                 _ => {
                     return Err(PyValueError::new_err(format!(
                         "unknown population feasibility option: {name}"
@@ -83,6 +107,7 @@ fn candidate_to_python<'py>(
     let item = PyDict::new(py);
     item.set_item("point", candidate.point.to_owned().into_pyarray(py))?;
     item.set_item("objective_value", candidate.objective_value)?;
+    item.set_item("merit", candidate.merit)?;
     item.set_item("objective_skipped", candidate.objective_skipped)?;
     item.set_item(
         "residuals",
@@ -94,6 +119,10 @@ fn candidate_to_python<'py>(
     item.set_item("physically_feasible", candidate.physically_feasible)?;
     item.set_item("raw_violation", candidate.raw_violation)?;
     item.set_item("violation", candidate.violation)?;
+    item.set_item(
+        "evaluation",
+        super::point_records::optional_evaluation(py, candidate.evaluation.as_ref())?,
+    )?;
     Ok(item)
 }
 
@@ -180,6 +209,18 @@ fn iteration_to_python<'py>(
             .as_ref()
             .map(|value| candidate_to_python(py, value))
             .transpose()?,
+    )?;
+    item.set_item(
+        "best_merit",
+        record
+            .best_merit
+            .as_ref()
+            .map(|value| candidate_to_python(py, value))
+            .transpose()?,
+    )?;
+    item.set_item(
+        "evaluation",
+        super::point_records::optional_evaluation(py, record.evaluation.as_ref())?,
     )?;
     item.set_item("counts", counts_to_python(py, &record.counts)?)?;
     item.set_item("invalid_objectives", record.invalid_objectives)?;
@@ -310,6 +351,23 @@ fn result_to_python<'py>(
             .as_ref()
             .map(|value| candidate_to_python(py, value))
             .transpose()?,
+    )?;
+    item.set_item(
+        "best_merit",
+        result
+            .best_merit
+            .as_ref()
+            .map(|value| candidate_to_python(py, value))
+            .transpose()?,
+    )?;
+    item.set_item("constraint_violation", result.constraint_violation)?;
+    item.set_item(
+        "final_evaluation",
+        super::point_records::optional_evaluation(py, result.final_evaluation.as_ref())?,
+    )?;
+    item.set_item(
+        "initial_rng_state",
+        super::regions::to_python(py, &result.initial_rng_state)?,
     )?;
     item.set_item("counts", counts_to_python(py, &result.counts)?)?;
     item.set_item("invalid_objectives", result.invalid_objectives)?;
@@ -472,7 +530,8 @@ fn optimize_population_domain<'py>(
     } else {
         None
     };
-    let feasibility = feasibility_options(feasibility)?;
+    let errors = Rc::new(RefCell::new(None));
+    let feasibility = feasibility_options(feasibility, &errors)?;
     let mut extension = DirectSamplingOptions::default();
     if let Some(dictionary) = direct {
         for (key, value) in dictionary {
@@ -524,7 +583,6 @@ fn optimize_population_domain<'py>(
         py,
         if method == "sampling" { options } else { None },
     )?;
-    let errors = RefCell::new(None);
     let mut scalar = super::point::PythonObjective {
         py,
         callable: &objective,
@@ -886,6 +944,14 @@ fn pareto_iteration_to_python<'py>(
             .map(|values| pareto_candidates_to_python(py, values))
             .transpose()?,
     )?;
+    item.set_item(
+        "offspring",
+        record
+            .offspring
+            .as_ref()
+            .map(|values| pareto_candidates_to_python(py, values))
+            .transpose()?,
+    )?;
     item.set_item("selection_ranks", &record.selection_ranks)?;
     item.set_item("selection_crowding", &record.selection_crowding)?;
     item.set_item("elapsed_seconds", record.elapsed_seconds)?;
@@ -929,7 +995,8 @@ fn pareto_search_domain<'py>(
     vectorized: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
     let options = super::population_extra::pareto_options(py, options)?;
-    let feasibility = feasibility_options(feasibility)?;
+    let errors = Rc::new(RefCell::new(None));
+    let feasibility = feasibility_options(feasibility, &errors)?;
     if constraints.is_none() && (inequality_tolerances.is_some() || equality_tolerances.is_some()) {
         return Err(PyValueError::new_err(
             "residual tolerances require constraints",
@@ -980,7 +1047,6 @@ fn pareto_search_domain<'py>(
             }
         };
     }
-    let errors = RefCell::new(None);
     let mut vector = super::point::PythonMultiObjective {
         py,
         callable: &objective,
@@ -1094,6 +1160,11 @@ fn pareto_search_domain<'py>(
     item.set_item(
         "feasible",
         result.qualification_available.then_some(result.feasible),
+    )?;
+    item.set_item("constraint_violation", result.constraint_violation)?;
+    item.set_item(
+        "initial_rng_state",
+        super::regions::to_python(py, &result.initial_rng_state)?,
     )?;
     item.set_item(
         "planned_initial_population",

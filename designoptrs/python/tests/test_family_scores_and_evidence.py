@@ -8,10 +8,14 @@ from collections.abc import Callable
 import numpy as np
 from numpy.typing import NDArray
 
+from collections.abc import Generator, Sequence
+from itertools import product
+
 from designoptrs import (
-    CandidateRegion, DesignBox, enumerate_assignment_schemes, find_common_design, optimize_product_family,
+    AssignmentScheme, CandidateRegion, DesignBox, enumerate_assignment_schemes, find_common_design,
+    optimize_product_family,
 )
-from designoptrs.contracts import CommonDesignOptions
+from designoptrs.contracts import CommonDesignOptions, FamilyMetaheuristicReport
 
 FloatArray = NDArray[np.float64]
 
@@ -118,6 +122,60 @@ class FamilyScoresAndEvidence(unittest.TestCase):
         self.assertIsNone(result["selected_assignment"])
         self.assertIsNone(result["metaheuristic_output"])
         self.assertEqual(result["diagnostics"]["pooled_rows"] >= 0, True)
+
+    def test_custom_assignment_search_drives_a_generator_with_native_costs(self) -> None:
+        """A Python generator searches the assignment labels and receives each native cost through send.
+
+        Regression: the custom search does not reach the native outer-search hook, the bounds or the keyword options
+        do not reach the callable, the costs differ from the exhaustive search, the selection or its output text is
+        not reported, or a generator exception loses its identity.
+        """
+        boxes = [DesignBox([0.0], [1.0]), DesignBox([0.5], [1.5]), DesignBox([0.8], [2.0])]
+
+        def cost(design: FloatArray, assignment: AssignmentScheme) -> float:
+            """Return the squared design norm plus one per group."""
+            return float(np.dot(design, design)) + assignment.number_of_groups
+
+        seen: list[tuple[list[int], list[int]]] = []
+        costs: list[float] = []
+
+        def every_label(lower: list[int], upper: list[int], *, label: str) -> Generator[Sequence[int], float, FamilyMetaheuristicReport]:
+            """Yield every reduced label vector inside the bounds and select the cheapest one."""
+            seen.append((lower, upper))
+            best: tuple[float, list[int]] = (float("inf"), [0] * len(lower))
+            for labels in product(*(range(low, high + 1) for low, high in zip(lower, upper))):
+                value = yield list(labels)
+                costs.append(value)
+                if value < best[0]:
+                    best = (value, list(labels))
+            return {"assignment_values": best[1], "output": f"{label}: {len(costs)} proposals"}
+
+        options = {"assignment_search": "custom", "continuous": {"method": "coordinate-poll", "maximum_iterations": 20}}
+        result = optimize_product_family(cost, boxes=boxes, options=options,  # type: ignore[arg-type]
+            metaheuristic=every_label, metaheuristic_options={"label": "grid"})
+        self.assertEqual(seen, [([0, 0], [1, 2])])
+        self.assertEqual(len(costs), 6)
+        self.assertEqual(result["metaheuristic_output"], "grid: 6 proposals")
+        self.assertEqual(result["final_status"], "feasible")
+        exhaustive = optimize_product_family(cost, boxes=boxes,
+            options={"continuous": {"method": "coordinate-poll", "maximum_iterations": 20}})
+        best = exhaustive["best"]
+        selected = result["selected_assignment"]
+        assert best is not None and selected is not None
+        self.assertEqual(selected.groups, best["assignment"].groups)
+        self.assertEqual(min(costs), best["cost"])
+        sentinel = LookupError("outer search failed")
+
+        def failing(lower: list[int], upper: list[int]) -> Generator[Sequence[int], float, FamilyMetaheuristicReport]:
+            """Raise after the first native cost."""
+            yield [0] * len(lower)
+            raise sentinel
+
+        with self.assertRaises(LookupError) as context:
+            optimize_product_family(cost, boxes=boxes, options=options, metaheuristic=failing)  # type: ignore[arg-type]
+        self.assertIs(context.exception, sentinel)
+        with self.assertRaises(ValueError):
+            optimize_product_family(cost, boxes=boxes, options=options)  # type: ignore[arg-type]
 
 
 if __name__ == "__main__":

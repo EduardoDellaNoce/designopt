@@ -183,8 +183,19 @@ class BoxIteration(TypedDict):
     growth_rate_after_rollback: float | None
     geometry_change: float | None
 
+class EvaluationOptions(TypedDict, total=False):
+    """Configure the merit u + Lagrange terms + merit-weight terms + [r > 0] (r*barrier + penalties/r); penalty and barrier callables map one (1, m) residual row to the same shape."""
+    penalty_constant: float
+    inequality_penalty: Callable[[FloatArray], ArrayLike] | None
+    equality_penalty: Callable[[FloatArray], ArrayLike] | None
+    inequality_barrier: Callable[[FloatArray], ArrayLike] | None
+    inequality_lagrange: float | ArrayLike
+    equality_lagrange: float | ArrayLike
+    inequality_merit_weight: float | ArrayLike
+    equality_merit_weight: float | ArrayLike
+
 class LimitedMemoryBfgsOptions(TypedDict, total=False):
-    """Override projected BFGS controls. Objective budgets include numerical probes."""
+    """Override projected BFGS controls. Objective budgets include numerical probes; evaluation applies only with constraints."""
     memory_size: int
     max_iterations: int
     max_evaluations: int | None
@@ -202,6 +213,7 @@ class LimitedMemoryBfgsOptions(TypedDict, total=False):
     use_relative_step_size: bool
     evaluation_batch_size: int | None
     retain_derivative_records: bool
+    evaluation: EvaluationOptions
 
 class EvaluationCounts(TypedDict):
     """Count actual callback rows and invocations separately from derivative work.
@@ -710,7 +722,17 @@ class GradientOptimizationResult(TypedDict):
     constraint_violation: float | None
 
 Hessian: TypeAlias = Callable[[FloatArray], FloatArray]
-ConvergenceCallback: TypeAlias = Callable[[float, float, int], bool]
+class ConvergenceState(TypedDict):
+    """Copy the state of one completed iteration for a custom stop rule; constraints is None for the unconstrained gradient methods."""
+    iteration: int
+    point: FloatArray
+    starting_point: FloatArray
+    objective_value: float
+    starting_objective_value: float
+    tolerance: float
+    constraints: ConstraintResiduals | None
+
+ConvergenceCallback: TypeAlias = Callable[[ConvergenceState], bool]
 ConjugacyCallback: TypeAlias = Callable[[FloatArray, FloatArray], float]
 GradientProgress: TypeAlias = Callable[[GradientIteration], bool]
 
@@ -905,9 +927,13 @@ class DifferentialEvolutionDetails(TypedDict):
     kind: Literal['differential-evolution']
     starting_population: FloatArray
     donor_indices: list[list[int]]
+    base_vectors: FloatArray
+    difference_vectors: FloatArray
     donors: FloatArray
     trials: FloatArray
+    trial_evaluations: list[ObjectiveEvaluation | None] | None
     donor_coordinates: BoolArray
+    recombination_factors: FloatArray
     accepted: list[bool]
     forced_coordinates: list[int | None]
 
@@ -930,7 +956,9 @@ class GeneticDetails(TypedDict):
     offspring: FloatArray
     candidates: FloatArray
     crossed: list[bool]
+    crossover_factors: list[float]
     mutated: list[bool]
+    mutation_factors: list[float]
     accepted: list[bool]
     ages: list[int]
     evaluation_is_reused: list[bool]
@@ -983,6 +1011,7 @@ class PopulationResultFields(TypedDict):
     qualification_available: bool
     counts: EvaluationCounts
     planned_initial_population: FloatArray | None
+    initial_rng_state: ChaChaGeneratorState | None
 
 class PopulationResult(PopulationResultFields):
     """Return a scalar population result with its method and seed provenance."""
@@ -1555,6 +1584,16 @@ class ScalarizationOptions(TypedDict, total=False):
     lower: ArrayLike | None
     upper: ArrayLike | None
 
+class ObjectiveBaseTerms(TypedDict):
+    """Hold the four weighted term matrices and the per-column masks of the defined (not NaN) targets."""
+    raw: FloatArray
+    nominal: FloatArray
+    lower: FloatArray
+    upper: FloatArray
+    has_nominal: BoolArray
+    has_lower: BoolArray
+    has_upper: BoolArray
+
 class ScalarizationResult(TypedDict):
     """Describe checked native fields for ScalarizationResult."""
     values: FloatArray
@@ -1611,7 +1650,7 @@ class LocalBacktrackingOptions(BacktrackingOptions):
     kind: Literal['backtracking_search']
 
 class LocalOptions(TypedDict, total=False):
-    """Control bounded local gradient work, native line policy, and optional diagnostic retention."""
+    """Control bounded local gradient work, native line policy, and optional diagnostic retention; evaluation applies only to optimize_gradient with constraints."""
     max_iterations: int
     max_evaluations: int | None
     objective_tolerance: float
@@ -1633,6 +1672,7 @@ class LocalOptions(TypedDict, total=False):
     use_relative_step_size: bool
     evaluation_batch_size: int | None
     retain_derivative_records: bool
+    evaluation: EvaluationOptions
 
 class CustomLineSearchChoice(TypedDict):
     """Return the minimum native selection fields without claiming optional probe evidence."""
@@ -1834,6 +1874,7 @@ class ParetoIteration(TypedDict):
     pareto_designs: FloatArray | None
     pareto_objectives: FloatArray | None
     population: MultiobjectivePopulation | None
+    offspring: MultiobjectivePopulation | None
     selection_ranks: list[int] | None
     selection_crowding: list[float] | None
     elapsed_seconds: float
@@ -1862,17 +1903,23 @@ class ParetoResult(TypedDict):
     planned_initial_population: FloatArray | None
     final_hypervolume: float | None
     hypervolume_target: HypervolumeTargetRecord | None
+    initial_rng_state: ChaChaGeneratorState | None
 
 ScalarDomainMethod: TypeAlias = Literal['differential-evolution', 'particle-swarm', 'genetic-algorithm', 'covariance-matrix-adaptation', 'sampling']
 DomainPopulationOptions: TypeAlias = DifferentialEvolutionOptions | ParticleSwarmOptions | GeneticAlgorithmOptions | CovarianceMatrixAdaptationOptions | BruteForceOptions
 
+ConstraintSelection: TypeAlias = Literal['feasible-first', 'scalar-merit']
+
 class PopulationFeasibilityOptions(TypedDict, total=False):
-    """Describe checked native fields for PopulationFeasibilityOptions."""
+    """Select domain feasibility policies; scalar-merit ranks the evaluation merit, and feasible-first rejects a merit term."""
     max_constraint_evaluations: int
     integer_projection: Literal['ties-to-even', 'ties-away-from-zero']
     infeasible_spread: Literal['continue-search', 'stop-with-evidence']
     infeasible_objective: Literal['evaluate', 'skip']
     reuse_equal_designs: bool
+    constraint_selection: ConstraintSelection
+    evaluation: EvaluationOptions
+    retain_evaluations: bool
 
 class DirectSamplingOptions(TypedDict, total=False):
     """Describe checked native fields for DirectSamplingOptions."""
@@ -1899,9 +1946,11 @@ class PhysicalCandidateEvidence(TypedDict):
     violation: float
 
 class FeasiblePopulationCandidate(PhysicalCandidateEvidence):
-    """Describe checked native fields for FeasiblePopulationCandidate."""
+    """Describe one evaluated design; merit is the scalar that scalar-merit ranks, and evaluation its optional decomposition."""
     objective_value: float | None
+    merit: float | None
     objective_skipped: bool
+    evaluation: ObjectiveEvaluation | None
 
 class FeasibleParetoCandidate(PhysicalCandidateEvidence):
     """Describe checked native fields for FeasibleParetoCandidate."""
@@ -1957,6 +2006,8 @@ class FeasiblePopulationIteration(TypedDict):
     best_violation: FeasiblePopulationCandidate | None
     best_infeasible: FeasiblePopulationCandidate | None
     best_objective: FeasiblePopulationCandidate | None
+    best_merit: FeasiblePopulationCandidate | None
+    evaluation: ObjectiveEvaluation | None
     counts: EvaluationCounts
     invalid_objectives: int
     population_spread_satisfied: bool
@@ -1993,6 +2044,10 @@ class FeasiblePopulationResult(PopulationDomainEvidence):
     best_violation: FeasiblePopulationCandidate | None
     best_infeasible: FeasiblePopulationCandidate | None
     best_objective: FeasiblePopulationCandidate | None
+    best_merit: FeasiblePopulationCandidate | None
+    constraint_violation: float | None
+    final_evaluation: ObjectiveEvaluation | None
+    initial_rng_state: ChaChaGeneratorState | None
     population_spread_satisfied: bool
     all_physical_feasible: bool
     outside_points: Literal['reject', 'sweep']
@@ -2011,6 +2066,7 @@ class FeasibleParetoIteration(TypedDict):
     hypervolume: float | None
     archive: list[FeasibleParetoCandidate] | None
     population: list[FeasibleParetoCandidate] | None
+    offspring: list[FeasibleParetoCandidate] | None
     selection_ranks: list[int] | None
     selection_crowding: list[float] | None
     elapsed_seconds: float
@@ -2031,6 +2087,8 @@ class FeasibleParetoResult(PopulationDomainEvidence):
     history: list[FeasibleParetoIteration]
     final_hypervolume: float | None
     hypervolume_target: HypervolumeTargetRecord | None
+    constraint_violation: float | None
+    initial_rng_state: ChaChaGeneratorState | None
 
 class ProgramBoundsRecord(TypedDict):
     """Report inclusive program variable bounds; negative and positive infinity mean no bound."""
@@ -2230,7 +2288,7 @@ class LevenbergMarquardtOptions(TypedDict, total=False):
     acceptance_threshold: float
 
 class TrustRegionOptions(TypedDict, total=False):
-    """Describe native TrustRegionOptions controls or retained numerical evidence."""
+    """Describe native TrustRegionOptions controls; evaluation applies only with constraints."""
     max_iterations: int
     max_evaluations: int | None
     gradient_tolerance: float
@@ -2251,6 +2309,7 @@ class TrustRegionOptions(TypedDict, total=False):
     use_relative_step_size: bool
     evaluation_batch_size: int | None
     retain_derivative_records: bool
+    evaluation: EvaluationOptions
 
 class NelderMeadOptions(TypedDict, total=False):
     """Describe native NelderMeadOptions controls or retained numerical evidence."""
@@ -2435,7 +2494,7 @@ class ConstrainedCallbacks(TypedDict, total=False):
     quadratic_solver: Callable[[QuadraticProgram, FloatArray, ActiveSetOptions], ProgramResult] | None
     line_search: CustomLineSearch | None
     move_limits: Callable[[FloatArray, float, PointBounds], PointBounds | DesignBox] | None
-    convergence: Callable[[float, float, ConstraintResiduals, int, float], bool] | None
+    convergence: ConvergenceCallback | None
     convergence_tolerance: float | None
     inner_optimizer: CountedInnerOptimizer | None
     penalty_update: Callable[[float, float, int], float] | None
@@ -2482,6 +2541,7 @@ class ConstrainedPatternSearchResult(TypedDict):
     initial_constraints: ConstraintResiduals | None
     final_constraints: ConstraintResiduals | None
     violation: float | None
+    constraint_violation: float | None
     status: OptimizationStatus
     solver_status: OptimizationStatus
     success: bool
@@ -3149,7 +3209,14 @@ VariantScoreCallback: TypeAlias = Callable[[FloatArray, FloatArray], ArrayLike]
 class GeneticAssignmentSearch(TypedDict):
     """Describe checked native fields for GeneticAssignmentSearch."""
     genetic: AssignmentGeneticOptions
-FamilyAssignmentSearch: TypeAlias = Literal['exhaustive'] | GeneticAssignmentSearch
+FamilyAssignmentSearch: TypeAlias = Literal['exhaustive', 'custom'] | GeneticAssignmentSearch
+
+class FamilyMetaheuristicReport(TypedDict):
+    """Report the labels that a caller outer assignment search selected and its optional text output."""
+    assignment_values: list[int]
+    output: NotRequired[str | None]
+
+FamilyMetaheuristic: TypeAlias = Callable[[list[int], list[int]], FamilyMetaheuristicReport | Generator[Sequence[int], float, FamilyMetaheuristicReport]]
 
 class ContinuousSearchOptions(TypedDict, total=False):
     """Describe checked native fields for ContinuousSearchOptions."""
@@ -3171,6 +3238,7 @@ ConstraintOptionT = TypeVar('ConstraintOptionT')
 FamilyConstraintOptionT = TypeVar('FamilyConstraintOptionT')
 FamilyOptimizerOptionT = TypeVar('FamilyOptimizerOptionT')
 _KeywordOptionT_contra = TypeVar('_KeywordOptionT_contra', contravariant=True)
+MetaheuristicOptionT = TypeVar('MetaheuristicOptionT')
 
 class LinearInequalities(TypedDict):
     """Rows matrix @ x <= rhs: an outer linear description of physical feasibility for the linear-program test."""
@@ -5420,6 +5488,18 @@ class BfgsUpdateRecord(TypedDict):
     curvature: float
     model_curvature: float
 
+BfgsSkipReason: TypeAlias = Literal['no-change', 'curvature', 'nonfinite']
+
+class BfgsInverseUpdateRecord(TypedDict):
+    """Describe one guarded inverse BFGS update; each term is None when not requested or when the update arithmetic did not run."""
+    applied: bool
+    skip_reason: BfgsSkipReason | None
+    curvature: float
+    curvature_threshold: float
+    first_term: FloatArray | None
+    second_term: FloatArray | None
+    third_term: FloatArray | None
+
 class RandomFeatureKernelOptions(TypedDict, total=False):
     """Configure Gaussian random features and epsilon-insensitive regression, with optional data-based defaults."""
     kernel_scale: float
@@ -5842,6 +5922,13 @@ class FamilyCompleteConstraint(Protocol[_KeywordOptionT_contra]):
 
     def __call__(self, point: FloatArray, assignment: AssignmentScheme, /, **options: _KeywordOptionT_contra) -> ArrayLike | tuple[ArrayLike, ArrayLike]:
         """Return raw inequalities, or separate raw inequality and equality residual vectors."""
+        ...
+
+class FamilyMetaheuristicWithOptions(Protocol[_KeywordOptionT_contra]):
+    """Accept the label bounds and caller-typed keyword values of a caller outer assignment search."""
+
+    def __call__(self, lower_bounds: list[int], upper_bounds: list[int], /, **options: _KeywordOptionT_contra) -> FamilyMetaheuristicReport | Generator[Sequence[int], float, FamilyMetaheuristicReport]:
+        """Return the selected labels, or yield label vectors and receive each native assignment cost through send."""
         ...
 
 class FamilyOptimizerWithOptions(Protocol[_KeywordOptionT_contra]):

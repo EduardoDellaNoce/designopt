@@ -12,6 +12,7 @@ use designopt_point::constrained::{
     NonlinearConstraints, PenaltyFunction, PenaltyMode, PenaltyOptions, SequentialOptions,
     SqpCurvaturePolicy, StationarityOptions,
 };
+use designopt_point::merit::EvaluationOptions;
 use ndarray::{Array1, ArrayView1};
 use numpy::{IntoPyArray, PyArray1};
 use pyo3::exceptions::PyValueError;
@@ -439,6 +440,121 @@ fn penalty_function(
             Ok(result.0.row(0).to_owned())
         })
     }))
+}
+
+/// Read the `evaluation` options key: the constraint-merit policy of a gradient method with constraints.
+///
+/// Input: a dictionary with the optional keys `penalty_constant` (finite nonnegative `r`, default 0),
+/// `inequality_penalty`, `equality_penalty`, and `inequality_barrier` (callables that receive one residual
+/// row of shape `(1, m)` and return the same shape; None keeps the native squared penalty and no barrier),
+/// and `inequality_lagrange`, `equality_lagrange`, `inequality_merit_weight`, and `equality_merit_weight`
+/// (one real value for every residual of the group, or one value per residual; default 0).
+/// Output: the native `EvaluationOptions`. Unknown keys raise ValueError; the native entry point validates
+/// the values before any model call. A transform failure keeps its Python exception in `errors`.
+pub(super) fn evaluation_options(
+    value: &Bound<'_, PyAny>,
+    errors: Rc<RefCell<Option<PyErr>>>,
+) -> PyResult<EvaluationOptions> {
+    let mut options = EvaluationOptions::default();
+    let dictionary = value.cast::<PyDict>()?;
+    for (key, value) in dictionary {
+        let name: String = key.extract()?;
+        let transform = |value: &Bound<'_, PyAny>| -> PyResult<Option<PenaltyFunction>> {
+            if value.is_none() {
+                Ok(None)
+            } else {
+                penalty_function(value, errors.clone()).map(Some)
+            }
+        };
+        let vector = |value: &Bound<'_, PyAny>| -> PyResult<Array1<f64>> {
+            Ok(super::scalar_or_vector(Some(value.extract()?), &name)?
+                .expect("a supplied value gives a vector"))
+        };
+        match name.as_str() {
+            "penalty_constant" => {
+                options.penalty_constant = super::scalars::checked_extract(&value)?
+            }
+            "inequality_penalty" => options.inequality_penalty = transform(&value)?,
+            "equality_penalty" => options.equality_penalty = transform(&value)?,
+            "inequality_barrier" => options.inequality_barrier = transform(&value)?,
+            "inequality_lagrange" => options.inequality_lagrange = vector(&value)?,
+            "equality_lagrange" => options.equality_lagrange = vector(&value)?,
+            "inequality_merit_weight" => options.inequality_merit_weight = vector(&value)?,
+            "equality_merit_weight" => options.equality_merit_weight = vector(&value)?,
+            _ => {
+                return Err(PyValueError::new_err(format!(
+                    "unknown evaluation option: {name}"
+                )));
+            }
+        }
+    }
+    Ok(options)
+}
+
+/// The method options without the `evaluation` key, and the `evaluation` value, of a method that accepts constraints.
+type SplitEvaluation<'py> = (Option<Bound<'py, PyDict>>, Option<Bound<'py, PyAny>>);
+
+/// Split the `evaluation` key from the options dictionary of a method that accepts constraints.
+///
+/// Output: a copy of the dictionary without `evaluation` (None when no dictionary was given) and the
+/// `evaluation` value (None when absent or None). The copy then goes to the reader of the method options.
+pub(super) fn split_evaluation<'py>(
+    options: Option<&Bound<'py, PyDict>>,
+) -> PyResult<SplitEvaluation<'py>> {
+    let Some(options) = options else {
+        return Ok((None, None));
+    };
+    let copy = options.copy()?;
+    let evaluation = copy
+        .get_item("evaluation")?
+        .filter(|value| !value.is_none());
+    if copy.contains("evaluation")? {
+        copy.del_item("evaluation")?;
+    }
+    Ok((Some(copy), evaluation))
+}
+
+/// Build the optional constraint source of a gradient method and its merit policy.
+///
+/// Inputs: the residual adapter (None without a constraints callback), the optional tolerance vectors, the
+/// nonfinite policy name (`error` or `reject`), and the optional `evaluation` options value. Output: the native
+/// constraints (None without a callback) and the merit policy (the native default without `evaluation`).
+/// Tolerances or `evaluation` without a constraints callback raise ValueError, because no residual would read them.
+pub(super) fn gradient_constraints<'a>(
+    residuals: Option<&'a mut dyn designopt_point::constrained::ConstraintCallback>,
+    inequality_tolerances: Option<RealArray1>,
+    equality_tolerances: Option<RealArray1>,
+    nonfinite_policy: &str,
+    evaluation: Option<&Bound<'_, PyAny>>,
+    errors: Rc<RefCell<Option<PyErr>>>,
+) -> PyResult<(Option<NonlinearConstraints<'a>>, EvaluationOptions)> {
+    let Some(residuals) = residuals else {
+        if inequality_tolerances.is_some() || equality_tolerances.is_some() {
+            return Err(PyValueError::new_err(
+                "nonlinear tolerances require a constraints callback",
+            ));
+        }
+        if evaluation.is_some() {
+            return Err(PyValueError::new_err(
+                "evaluation requires a constraints callback",
+            ));
+        }
+        return Ok((None, EvaluationOptions::default()));
+    };
+    let evaluation = evaluation
+        .map(|value| evaluation_options(value, errors))
+        .transpose()?
+        .unwrap_or_default();
+    let constraints = apply_nonfinite_policy(
+        NonlinearConstraints::with_optional_tolerances(
+            residuals,
+            inequality_tolerances.map(|array| array.0),
+            equality_tolerances.map(|array| array.0),
+        )
+        .map_err(native_error)?,
+        nonfinite_policy,
+    )?;
+    Ok((Some(constraints), evaluation))
 }
 
 /// Copy selected scalar-search evidence and every retained trial.
@@ -1191,10 +1307,168 @@ fn find_feasible_start<'py>(
     Ok(item)
 }
 
+/// Return the positive inequality violation plus the weighted squared equality violation of one residual record.
+///
+/// Input: one ConstraintResiduals record (inequalities c feasible when c <= 0, equalities h feasible when h = 0)
+/// and a finite nonnegative equality_residual_weight w (default 1). Output: sum(max(c, 0)) + w * sum(h^2).
+/// An inactive -inf inequality and an empty group add zero; a +inf inequality or an infinite equality gives
+/// +inf, an overflow saturates to +inf, and a NaN residual gives NaN. For w > 0 the value is zero exactly when
+/// every residual holds with zero tolerance; w = 0 ignores the equalities. No model call is made.
+#[pyfunction(name = "nonlinear_constraint_violation", signature = (residuals, *, equality_residual_weight=1.0))]
+fn py_nonlinear_constraint_violation(
+    residuals: PyRef<'_, PyConstraintResiduals>,
+    #[pyo3(from_py_with = super::scalars::checked_extract)] equality_residual_weight: f64,
+) -> PyResult<f64> {
+    designopt_point::constrained::nonlinear_constraint_violation(
+        &residuals.inner,
+        equality_residual_weight,
+    )
+    .map_err(native_error)
+}
+
+/// Test first-order stationarity of one constrained design and return the evidence.
+///
+/// The objective receives owned points and returns a finite scalar; optional constraints return
+/// ConstraintResiduals with the optional tolerances and nonfinite_policy of optimize_constrained.
+/// Without constraints the check is the projected-gradient test of the bounds. The check computes the
+/// gradient and Jacobians (analytic gradient and jacobian providers, or central differences with
+/// gradient_step, jacobian_step, use_relative_step_size, typical_x, and the row cap evaluation_batch_size),
+/// finds the active inequalities and bounds, and solves a linear program for the steepest first-order
+/// descent direction in the linearized feasible cone. It is stationary when that program ends optimal and
+/// the measure max(0, -g'd)/radius is at most tolerance*scale. Known objective_value and constraint_values
+/// serve as stencil base values; inequality_multipliers also activate rows with a large multiplier.
+/// Return the StationarityEvidence record. No budget applies. The check is tolerance-limited first-order
+/// evidence at one design; it does not prove a local minimum.
+#[pyfunction(name = "verify_constrained_stationarity", signature = (objective, point, bounds, *, constraints=None, nonfinite_policy="error", inequality_tolerances=None, equality_tolerances=None, options=None, scale=1.0, objective_value=None, constraint_values=None, inequality_multipliers=None, gradient_step=designopt_point::differentiation::DEFAULT_GRADIENT_STEP, jacobian_step=designopt_point::differentiation::DEFAULT_GRADIENT_STEP, use_relative_step_size=true, typical_x=None, evaluation_batch_size=None, gradient=None, jacobian=None), text_signature = "(objective, point, bounds, *, constraints=None, nonfinite_policy='error', inequality_tolerances=None, equality_tolerances=None, options=None, scale=1.0, objective_value=None, constraint_values=None, inequality_multipliers=None, gradient_step=6.055454452393339e-06, jacobian_step=6.055454452393339e-06, use_relative_step_size=True, typical_x=1.0, evaluation_batch_size=None, gradient=None, jacobian=None)")]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Python keywords name each independent input of the native stationarity check."
+)]
+fn py_verify_constrained_stationarity<'py>(
+    py: Python<'py>,
+    objective: Bound<'py, PyAny>,
+    point: RealArray1,
+    bounds: &Bound<'py, PyAny>,
+    constraints: Option<Bound<'py, PyAny>>,
+    nonfinite_policy: &str,
+    inequality_tolerances: Option<RealArray1>,
+    equality_tolerances: Option<RealArray1>,
+    options: Option<&Bound<'py, PyDict>>,
+    #[pyo3(from_py_with = super::scalars::checked_extract)] scale: f64,
+    #[pyo3(from_py_with = super::scalars::checked_extract)] objective_value: Option<f64>,
+    constraint_values: Option<PyRef<'py, PyConstraintResiduals>>,
+    inequality_multipliers: Option<RealArray1>,
+    #[pyo3(from_py_with = super::scalars::checked_extract)] gradient_step: f64,
+    #[pyo3(from_py_with = super::scalars::checked_extract)] jacobian_step: f64,
+    #[pyo3(from_py_with = super::scalars::checked_extract)] use_relative_step_size: bool,
+    typical_x: Option<&Bound<'py, PyAny>>,
+    #[pyo3(from_py_with = super::scalars::checked_extract)] evaluation_batch_size: Option<usize>,
+    gradient: Option<Bound<'py, PyAny>>,
+    jacobian: Option<Bound<'py, PyAny>>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let bounds = extract_point_bounds(bounds)?;
+    let settings = options
+        .map(stationarity_options)
+        .transpose()?
+        .unwrap_or_default();
+    let typical_x = typical_x
+        .map(|value| super::optimization_utilities::coordinate_control(value, "typical_x"))
+        .transpose()?
+        .unwrap_or(designopt_point::differentiation::CoordinateControl::Scalar(
+            1.0,
+        ));
+    let check = designopt_point::constrained::StationarityCheck {
+        scale,
+        objective_value,
+        constraint_values: constraint_values.as_ref().map(|values| &values.inner),
+        inequality_multipliers: inequality_multipliers
+            .as_ref()
+            .map(|values| values.as_array()),
+        gradient_step,
+        jacobian_step,
+        use_relative_step_size,
+        typical_x,
+        evaluation_batch_size,
+    };
+    let errors = RefCell::new(None);
+    let mut scalar = super::point::PythonObjective {
+        py,
+        callable: &objective,
+        errors: &errors,
+        vectorized: false,
+    };
+    let mut residuals = constraints
+        .as_ref()
+        .map(|callable| super::point::PythonConstraints {
+            py,
+            callable,
+            errors: &errors,
+            vectorized: false,
+        });
+    let mut no_residuals = |_: ArrayView1<'_, f64>| {
+        Ok(ConstraintResiduals {
+            inequality: Array1::zeros(0),
+            equality: Array1::zeros(0),
+        })
+    };
+    let mut nonlinear = match residuals.as_mut() {
+        Some(residuals) => apply_nonfinite_policy(
+            NonlinearConstraints::with_optional_tolerances(
+                residuals,
+                inequality_tolerances.map(|array| array.0),
+                equality_tolerances.map(|array| array.0),
+            )
+            .map_err(native_error)?,
+            nonfinite_policy,
+        )?,
+        None => {
+            if inequality_tolerances.is_some() || equality_tolerances.is_some() {
+                return Err(PyValueError::new_err(
+                    "nonlinear tolerances require a constraints callback",
+                ));
+            }
+            NonlinearConstraints::bound_only(&mut no_residuals)
+        }
+    };
+    let providers = PyDict::new(py);
+    if let Some(gradient) = gradient {
+        providers.set_item("gradient", gradient)?;
+    }
+    if let Some(jacobian) = jacobian {
+        providers.set_item("jacobian", jacobian)?;
+    }
+    let result = super::constrained_callbacks::with_callbacks(
+        py,
+        Some(&providers),
+        &bounds,
+        &errors,
+        |callbacks| {
+            designopt_point::constrained::verify_constrained_stationarity_with(
+                &mut scalar,
+                point.as_array(),
+                &bounds,
+                &mut nonlinear,
+                &settings,
+                &check,
+                callbacks,
+            )
+        },
+    );
+    if let Some(error) = errors.borrow_mut().take() {
+        return Err(error);
+    }
+    super::point_records::stationarity_evidence(py, &result.map_err(native_error)?)
+}
+
 /// Register native physical residual records, constrained optimization, and residual-only recovery.
 pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyConstraintResiduals>()?;
     module.add_function(wrap_pyfunction!(optimize_constrained, module)?)?;
     module.add_function(wrap_pyfunction!(find_feasible_start, module)?)?;
+    module.add_function(wrap_pyfunction!(py_nonlinear_constraint_violation, module)?)?;
+    module.add_function(wrap_pyfunction!(
+        py_verify_constrained_stationarity,
+        module
+    )?)?;
     Ok(())
 }

@@ -1003,7 +1003,7 @@ def group_regions(regions: Sequence[CandidateRegion], *, method: Literal['clique
 def validate_component_commonality(regions: Sequence[CandidateRegion], patterns: Sequence[Sequence[bool]] | None=None, *, common_options: CommonDesignOptions[MembershipOptionT, CommonOptimizerOptionT] | None=None, options: GroupingOptions | None=None, seed: int=0, constraint: Callable[[FloatArray], ArrayLike] | FamilyVariantConstraint[ConstraintOptionT] | None=None, constraint_options: dict[str, ConstraintOptionT] | None=None, cancellation: Callable[[], bool] | None=None, finder: CommonDesignFinder | None=None, variant_good: VariantScoreCallback | None=None, variant_bad: VariantScoreCallback | None=None) -> CommonalityValidationResult:
     ...
 
-def optimize_product_family(cost: Callable[[FloatArray, AssignmentScheme], float], *, boxes: Sequence[DesignBox] | None=None, coordinates: Sequence[int] | None=None, regions: Sequence[CandidateRegion] | None=None, assignments: Sequence[AssignmentScheme | Sequence[int]] | None=None, options: FamilyOptimizationOptions[MembershipOptionT, CommonOptimizerOptionT] | None=None, seed: int=0, constraint: Callable[[FloatArray], ArrayLike] | FamilyVariantConstraint[ConstraintOptionT] | None=None, constraint_options: dict[str, ConstraintOptionT] | None=None, family_constraint: Callable[[FloatArray, AssignmentScheme], ArrayLike | tuple[ArrayLike, ArrayLike]] | FamilyCompleteConstraint[FamilyConstraintOptionT] | None=None, family_constraint_options: dict[str, FamilyConstraintOptionT] | None=None, cancellation: Callable[[], bool] | None=None, prepared_assignments: Sequence[PreparedFamilyAssignment] | None=None, optimizer: FamilyOptimizer | FamilyOptimizerWithOptions[FamilyOptimizerOptionT] | None=None, optimizer_options: dict[str, FamilyOptimizerOptionT] | None=None, common_optimizer: FamilyOptimizer | FamilyOptimizerWithOptions[CommonOptimizerOptionT] | None=None, finder: CommonDesignFinder | None=None, variant_good: VariantScoreCallback | None=None, variant_bad: VariantScoreCallback | None=None) -> FamilyOptimizationResult:
+def optimize_product_family(cost: Callable[[FloatArray, AssignmentScheme], float], *, boxes: Sequence[DesignBox] | None=None, coordinates: Sequence[int] | None=None, regions: Sequence[CandidateRegion] | None=None, assignments: Sequence[AssignmentScheme | Sequence[int]] | None=None, options: FamilyOptimizationOptions[MembershipOptionT, CommonOptimizerOptionT] | None=None, seed: int=0, constraint: Callable[[FloatArray], ArrayLike] | FamilyVariantConstraint[ConstraintOptionT] | None=None, constraint_options: dict[str, ConstraintOptionT] | None=None, family_constraint: Callable[[FloatArray, AssignmentScheme], ArrayLike | tuple[ArrayLike, ArrayLike]] | FamilyCompleteConstraint[FamilyConstraintOptionT] | None=None, family_constraint_options: dict[str, FamilyConstraintOptionT] | None=None, cancellation: Callable[[], bool] | None=None, prepared_assignments: Sequence[PreparedFamilyAssignment] | None=None, optimizer: FamilyOptimizer | FamilyOptimizerWithOptions[FamilyOptimizerOptionT] | None=None, optimizer_options: dict[str, FamilyOptimizerOptionT] | None=None, common_optimizer: FamilyOptimizer | FamilyOptimizerWithOptions[CommonOptimizerOptionT] | None=None, finder: CommonDesignFinder | None=None, variant_good: VariantScoreCallback | None=None, variant_bad: VariantScoreCallback | None=None, metaheuristic: FamilyMetaheuristic | FamilyMetaheuristicWithOptions[MetaheuristicOptionT] | None=None, metaheuristic_options: dict[str, MetaheuristicOptionT] | None=None) -> FamilyOptimizationResult:
     ...
 
 def optimize_product_family_runs(cost: Callable[[FloatArray, AssignmentScheme], float], *, seeds: Sequence[int], boxes: Sequence[DesignBox] | None=None, coordinates: Sequence[int] | None=None, regions: Sequence[CandidateRegion] | None=None, options: FamilyOptimizationOptions[MembershipOptionT, CommonOptimizerOptionT] | None=None, constraint: Callable[[FloatArray], ArrayLike] | FamilyVariantConstraint[ConstraintOptionT] | None=None, constraint_options: dict[str, ConstraintOptionT] | None=None, family_constraint: Callable[[FloatArray, AssignmentScheme], ArrayLike | tuple[ArrayLike, ArrayLike]] | FamilyCompleteConstraint[FamilyConstraintOptionT] | None=None, family_constraint_options: dict[str, FamilyConstraintOptionT] | None=None, cancellation: Callable[[], bool] | None=None, prepared_assignments: Sequence[PreparedFamilyAssignment] | None=None, finder: CommonDesignFinder | None=None, variant_good: VariantScoreCallback | None=None, variant_bad: VariantScoreCallback | None=None) -> list[FamilyOptimizationResult]:
@@ -1399,7 +1399,18 @@ SearchOutcome: TypeAlias = Literal['feasible', 'certified-infeasible', 'search-m
 
 SampleRanking: TypeAlias = Literal['worst-case', 'cumulative']
 
-FamilyAssignmentSearch: TypeAlias = Literal['exhaustive'] | GeneticAssignmentSearch
+FamilyAssignmentSearch: TypeAlias = Literal['exhaustive', 'custom'] | GeneticAssignmentSearch
+
+class FamilyMetaheuristicReport(TypedDict):
+    assignment_values: list[int]
+    output: NotRequired[str | None]
+
+FamilyMetaheuristic: TypeAlias = Callable[[list[int], list[int]], FamilyMetaheuristicReport | Generator[Sequence[int], float, FamilyMetaheuristicReport]]
+
+class FamilyMetaheuristicWithOptions(Protocol[_KeywordOptionT_contra]):
+
+    def __call__(self, lower_bounds: list[int], upper_bounds: list[int], /, **options: _KeywordOptionT_contra) -> FamilyMetaheuristicReport | Generator[Sequence[int], float, FamilyMetaheuristicReport]:
+        ...
 
 def enumerate_assignment_schemes(n_variants: int, *, order: Literal['by-groups', 'restricted-growth']='by-groups', evaluation_budget: int | None=None) -> AssignmentEnumeration: ...
 def restricted_assignment_schemes(n_variants: Sequence[int], patterns_by_component: Sequence[Sequence[Sequence[bool]]], *, order: Literal['by-groups', 'restricted-growth']='by-groups', evaluation_budget: int | None=None) -> RestrictedAssignmentEnumeration:
@@ -1481,6 +1492,28 @@ It reports the cheapest verified candidate, not a genetic selection, so the stat
 shows. DesignOptPy reports the outcome of its selected assignment instead, which can be `"certified-infeasible"` where
 DesignOptRs reports `"search-miss"`. The custom search and the empty family follow the DesignOptPy rule.
 `selected_assignment` and `metaheuristic_output` belong to the custom outer search and are `None` for the built-in searches.
+
+Caller outer assignment search. `options["assignment_search"] = "custom"` with the keyword `metaheuristic` lets a
+caller search the assignment labels. For `n` products, the callable receives `lower_bounds` (`n - 1` zeros) and
+`upper_bounds` (`[1, 2, ..., n - 1]`), plus `metaheuristic_options` as keyword arguments. Entry `p - 1` bounds the
+label of product `p`; product 0 has the fixed label 0. The callable returns a `FamilyMetaheuristicReport` at once, or
+a generator. The generator yields one label vector at a time: `n - 1` reduced labels inside the bounds, or `n` full
+labels. Native code relabels the vector by first appearance, so equivalent labelings name one assignment and share
+one memo answer (reduced `[0, 2]` and full `[5, 5, 9]` both give `[0, 0, 1]`), and sends back the verified finite cost
+of the assignment, or `inf` when the assignment has no verified design or after a budget or cancellation stop.
+The generator returns `{"assignment_values": labels, "output": text}`. Native code then requests the selected
+assignment once more and reports it in `selected_assignment` and the text in `metaheuristic_output`; `best` stays the
+cheapest verified candidate of every request, which can differ from the selection. Invalid labels or a model failure
+close the generator, and that first error is the error of the call. The evaluation budget, cancellation, the
+call-local memo, and `retain_candidates` apply to every request. The custom search without `metaheuristic`, or
+`metaheuristic` with another search, raises `ValueError` before model work.
+
+Theory: a canonical assignment (restricted-growth string) gives product `p` a label of at most `p`, so the integer box
+of the bounds holds every canonical assignment. It also holds other labelings of the same partitions; relabeling maps
+each of them to its canonical assignment, so the box loses no partition and the memo solves each partition once. The
+generator protocol keeps the native objective inside native code: Python receives copied labels and costs only.
+DesignOptPy passes the objective itself to its callable; the generator is the DesignOptRs host form of the same
+search.
 
 Variant scores rank designs only; region membership alone decides feasibility. The common and family options take
 `variant_score_policy` (`{"good": "geometric-mean" | "worst-case", "bad": "euclidean-norm" | "worst-case"}`, default

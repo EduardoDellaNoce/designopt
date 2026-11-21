@@ -31,6 +31,97 @@ fn standalone_options(
     super::gradient::line_options(&settings)
 }
 
+/// Optional merit inputs of a standalone line search: constraints, tolerances, nonfinite policy, and policy.
+///
+/// Without `constraints` and `evaluation` the search uses the plain objective. With either one it searches the
+/// merit of the native `ObjectiveEvaluator`: the objective plus the terms of `evaluation` (an `EvaluationOptions`
+/// record; the default has no term) at the residuals of `constraints`, and the result keeps the accepted record.
+struct MeritInputs<'py> {
+    /// Residual callable returning `ConstraintResiduals`, or None.
+    constraints: Option<Bound<'py, PyAny>>,
+    /// Nonfinite residual policy name, `error` or `reject`.
+    nonfinite_policy: String,
+    /// Optional inequality tolerances.
+    inequality_tolerances: Option<RealArray1>,
+    /// Optional equality tolerances.
+    equality_tolerances: Option<RealArray1>,
+    /// Optional `EvaluationOptions` record.
+    evaluation: Option<Bound<'py, PyAny>>,
+}
+
+/// Run one standalone search on the plain objective or on the merit of the native objective evaluator.
+///
+/// `plain` searches a scalar objective; `merit` searches an evaluator. Tolerances without constraints raise
+/// ValueError. Python exceptions of the objective, the residuals, and the policy callables propagate unchanged.
+fn search_objective<'py>(
+    py: Python<'py>,
+    objective: &Bound<'py, PyAny>,
+    merit_inputs: MeritInputs<'py>,
+    plain: impl FnOnce(
+        &mut dyn Objective,
+    ) -> Result<designopt_point::line_search::ScalarLineSearchResult>,
+    merit: impl FnOnce(
+        &mut designopt_point::merit::ObjectiveEvaluator<'_, '_>,
+    ) -> Result<designopt_point::line_search::ScalarLineSearchResult>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let errors = std::rc::Rc::new(RefCell::new(None));
+    let mut scalar = |point: ArrayView1<'_, f64>| match objective
+        .call1((point.to_owned().into_pyarray(py),))
+        .and_then(|value| super::scalars::checked_extract::<f64>(&value))
+    {
+        Ok(value) => Ok(value),
+        Err(error) => callback_failure(&errors, error),
+    };
+    let result = if merit_inputs.constraints.is_none() && merit_inputs.evaluation.is_none() {
+        if merit_inputs.inequality_tolerances.is_some()
+            || merit_inputs.equality_tolerances.is_some()
+        {
+            return Err(PyValueError::new_err(
+                "nonlinear tolerances require a constraints callback",
+            ));
+        }
+        plain(&mut scalar)
+    } else {
+        let evaluation = merit_inputs
+            .evaluation
+            .as_ref()
+            .map(|value| super::constrained::evaluation_options(value, errors.clone()))
+            .transpose()?
+            .unwrap_or_default();
+        let mut residuals =
+            merit_inputs
+                .constraints
+                .as_ref()
+                .map(|callable| super::point::PythonConstraints {
+                    py,
+                    callable,
+                    errors: &errors,
+                    vectorized: false,
+                });
+        let (mut native_constraints, _) = super::constrained::gradient_constraints(
+            residuals.as_mut().map(|residuals| {
+                residuals as &mut dyn designopt_point::constrained::ConstraintCallback
+            }),
+            merit_inputs.inequality_tolerances,
+            merit_inputs.equality_tolerances,
+            &merit_inputs.nonfinite_policy,
+            None,
+            errors.clone(),
+        )?;
+        let mut evaluator = designopt_point::merit::ObjectiveEvaluator::new(
+            &mut scalar,
+            native_constraints.as_mut(),
+            evaluation,
+        )
+        .map_err(native_error)?;
+        merit(&mut evaluator)
+    };
+    if let Some(error) = errors.borrow_mut().take() {
+        return Err(error);
+    }
+    super::gradient::line_to_python(py, &result.map_err(native_error)?)
+}
+
 /// Minimize a finite scalar along a finite nonnegative line using native golden-section search.
 ///
 /// Objective receives an owned float64 vector and returns a finite real scalar.
@@ -41,7 +132,10 @@ fn standalone_options(
 /// optional selected objective, exact evaluation count, and phase/interval history.
 /// Unimodality permits interval reduction. Multimodal objectives can lose better
 /// regions. The final proposal is evaluated and accepted only when its scalar improves the start.
-#[pyfunction(signature = (objective, starting_point, direction, maximum_step, *, options=None, starting_value=None, bounds=None))]
+/// Optional constraints (ConstraintResiduals with the optional tolerances and nonfinite_policy) or an
+/// evaluation record switch the search to the merit of the native objective evaluator; the result then
+/// keeps accepted_evaluation, and a +inf trial merit is a rejected trial.
+#[pyfunction(signature = (objective, starting_point, direction, maximum_step, *, options=None, starting_value=None, bounds=None, constraints=None, nonfinite_policy="error", inequality_tolerances=None, equality_tolerances=None, evaluation=None))]
 #[allow(
     clippy::too_many_arguments,
     reason = "Keep independent Python keyword controls explicit."
@@ -55,6 +149,11 @@ fn golden_section_search<'py>(
     options: Option<&Bound<'py, PyDict>>,
     #[pyo3(from_py_with = super::scalars::checked_extract)] starting_value: Option<f64>,
     bounds: Option<&Bound<'py, PyAny>>,
+    constraints: Option<Bound<'py, PyAny>>,
+    nonfinite_policy: &str,
+    inequality_tolerances: Option<RealArray1>,
+    equality_tolerances: Option<RealArray1>,
+    evaluation: Option<Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let LineSearchOptions::GoldenSection(settings) =
         standalone_options(py, options, "golden-section")?
@@ -62,27 +161,40 @@ fn golden_section_search<'py>(
         unreachable!("selected golden-section policy")
     };
     let bounds = bounds.map(super::extract_point_bounds).transpose()?;
-    let errors = RefCell::new(None);
-    let mut scalar = |point: ArrayView1<'_, f64>| match objective
-        .call1((point.to_owned().into_pyarray(py),))
-        .and_then(|value| super::scalars::checked_extract::<f64>(&value))
-    {
-        Ok(value) => Ok(value),
-        Err(error) => callback_failure(&errors, error),
+    let merit_inputs = MeritInputs {
+        constraints,
+        nonfinite_policy: nonfinite_policy.to_owned(),
+        inequality_tolerances,
+        equality_tolerances,
+        evaluation,
     };
-    let result = line_search::golden_section_search(
-        &mut scalar,
-        starting_point.as_array(),
-        direction.as_array(),
-        maximum_step,
-        bounds.as_ref(),
-        &settings,
-        starting_value,
-    );
-    if let Some(error) = errors.borrow_mut().take() {
-        return Err(error);
-    }
-    super::gradient::line_to_python(py, &result.map_err(native_error)?)
+    search_objective(
+        py,
+        &objective,
+        merit_inputs,
+        |scalar| {
+            line_search::golden_section_search(
+                scalar,
+                starting_point.as_array(),
+                direction.as_array(),
+                maximum_step,
+                bounds.as_ref(),
+                &settings,
+                starting_value,
+            )
+        },
+        |evaluator| {
+            line_search::golden_section_search_with_evaluator(
+                evaluator,
+                starting_point.as_array(),
+                direction.as_array(),
+                maximum_step,
+                bounds.as_ref(),
+                &settings,
+                starting_value,
+            )
+        },
+    )
 }
 
 /// Shorten a finite nonnegative line step until native Armijo sufficient decrease passes.
@@ -92,7 +204,8 @@ fn golden_section_search<'py>(
 /// Return selected and best verified endpoints, actual counts, and optional phase
 /// history. Zero step means no tested step passed the scalar sufficient-decrease inequality.
 /// The decrease test uses the supplied scalar directional derivative and trial multiplier.
-#[pyfunction(signature = (objective, starting_point, direction, maximum_step, *, directional_derivative=None, options=None, starting_value=None, bounds=None))]
+/// Merit inputs follow golden_section_search; a +inf merit at a slope probe raises RuntimeError.
+#[pyfunction(signature = (objective, starting_point, direction, maximum_step, *, directional_derivative=None, options=None, starting_value=None, bounds=None, constraints=None, nonfinite_policy="error", inequality_tolerances=None, equality_tolerances=None, evaluation=None))]
 #[allow(
     clippy::too_many_arguments,
     reason = "Standalone line search exposes independent domain, derivative, and reuse controls."
@@ -107,6 +220,11 @@ fn backtracking_search<'py>(
     options: Option<&Bound<'py, PyDict>>,
     #[pyo3(from_py_with = super::scalars::checked_extract)] starting_value: Option<f64>,
     bounds: Option<&Bound<'py, PyAny>>,
+    constraints: Option<Bound<'py, PyAny>>,
+    nonfinite_policy: &str,
+    inequality_tolerances: Option<RealArray1>,
+    equality_tolerances: Option<RealArray1>,
+    evaluation: Option<Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let LineSearchOptions::Armijo(settings) =
         standalone_options(py, options, "backtracking_search")?
@@ -114,28 +232,42 @@ fn backtracking_search<'py>(
         unreachable!("selected Armijo policy")
     };
     let bounds = bounds.map(super::extract_point_bounds).transpose()?;
-    let errors = RefCell::new(None);
-    let mut scalar = |point: ArrayView1<'_, f64>| match objective
-        .call1((point.to_owned().into_pyarray(py),))
-        .and_then(|value| super::scalars::checked_extract::<f64>(&value))
-    {
-        Ok(value) => Ok(value),
-        Err(error) => callback_failure(&errors, error),
+    let merit_inputs = MeritInputs {
+        constraints,
+        nonfinite_policy: nonfinite_policy.to_owned(),
+        inequality_tolerances,
+        equality_tolerances,
+        evaluation,
     };
-    let result = line_search::backtracking_search(
-        &mut scalar,
-        starting_point.as_array(),
-        direction.as_array(),
-        maximum_step,
-        bounds.as_ref(),
-        directional_derivative,
-        &settings,
-        starting_value,
-    );
-    if let Some(error) = errors.borrow_mut().take() {
-        return Err(error);
-    }
-    super::gradient::line_to_python(py, &result.map_err(native_error)?)
+    search_objective(
+        py,
+        &objective,
+        merit_inputs,
+        |scalar| {
+            line_search::backtracking_search(
+                scalar,
+                starting_point.as_array(),
+                direction.as_array(),
+                maximum_step,
+                bounds.as_ref(),
+                directional_derivative,
+                &settings,
+                starting_value,
+            )
+        },
+        |evaluator| {
+            line_search::backtracking_search_with_evaluator(
+                evaluator,
+                starting_point.as_array(),
+                direction.as_array(),
+                maximum_step,
+                bounds.as_ref(),
+                directional_derivative,
+                &settings,
+                starting_value,
+            )
+        },
+    )
 }
 
 /// Extract a required diagnostic field without replacing missing evidence with a numeric value.

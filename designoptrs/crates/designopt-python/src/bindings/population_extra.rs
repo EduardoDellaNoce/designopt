@@ -474,6 +474,14 @@ fn pareto_iteration_to_python<'py>(
             .map(|value| multi_population_to_python(py, value))
             .transpose()?,
     )?;
+    item.set_item(
+        "offspring",
+        record
+            .offspring
+            .as_ref()
+            .map(|value| multi_population_to_python(py, value))
+            .transpose()?,
+    )?;
     item.set_item("selection_ranks", &record.selection_ranks)?;
     item.set_item("selection_crowding", &record.selection_crowding)?;
     item.set_item("elapsed_seconds", record.elapsed_seconds)?;
@@ -585,6 +593,10 @@ fn py_pareto_search<'py>(
     item.set_item("evaluations", result.evaluations)?;
     item.set_item("invalid_evaluations", result.invalid_evaluations)?;
     item.set_item("elapsed_seconds", result.elapsed_seconds)?;
+    item.set_item(
+        "initial_rng_state",
+        super::regions::to_python(py, &result.initial_rng_state)?,
+    )?;
     item.set_item(
         "initial_population",
         result

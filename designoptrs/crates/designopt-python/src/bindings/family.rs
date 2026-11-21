@@ -2,7 +2,7 @@
 
 use super::components::region_values;
 use super::dynamic_regions::finish_native;
-use super::family_execution::{PythonOptimizer, prepared_assignments};
+use super::family_execution::{PythonMetaheuristic, PythonOptimizer, prepared_assignments};
 use super::regions::to_python;
 use super::scalars::checked_extract;
 use super::{PyDesignBox, RealArray1, RealArray2, callback_failure, native_error};
@@ -389,11 +389,16 @@ fn family_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<FamilyOpti
         for (key, value) in dictionary {
             match key.extract::<String>()?.as_str() {
                 "assignment_search" => {
-                    options.assignment_search = if value
-                        .extract::<String>()
-                        .is_ok_and(|name| name == "exhaustive")
-                    {
-                        FamilyAssignmentSearch::Exhaustive
+                    options.assignment_search = if let Ok(name) = value.extract::<String>() {
+                        match name.as_str() {
+                            "exhaustive" => FamilyAssignmentSearch::Exhaustive,
+                            "custom" => FamilyAssignmentSearch::Custom,
+                            _ => {
+                                return Err(PyValueError::new_err(
+                                    "assignment_search needs exhaustive, custom, or genetic",
+                                ));
+                            }
+                        }
                     } else {
                         let dictionary = value.cast::<PyDict>()?;
                         if dictionary.len() != 1 {
@@ -1406,7 +1411,13 @@ fn candidate_to_python<'py>(
 
 /// Optimize packed family costs with separate group inequalities and whole-family residuals.
 /// High-level defaults use native local constrained solves. Global search remains explicit.
-#[pyfunction(name = "optimize_product_family", signature = (cost, *, boxes=None, coordinates=None, regions=None, assignments=None, options=None, seed=0, constraint=None, constraint_options=None, family_constraint=None, family_constraint_options=None, cancellation=None, prepared_assignments=None, optimizer=None, optimizer_options=None, common_optimizer=None, finder=None, variant_good=None, variant_bad=None))]
+///
+/// With options["assignment_search"] = "custom", metaheuristic is the caller outer assignment search:
+/// metaheuristic(lower_bounds, upper_bounds, **metaheuristic_options) returns a report dictionary or a
+/// generator that yields integer label vectors, receives the native cost of each through send (+inf without a
+/// verified design), and returns {"assignment_values": labels, "output": text}. A metaheuristic without the
+/// custom search, or the custom search without one, raises ValueError before model work.
+#[pyfunction(name = "optimize_product_family", signature = (cost, *, boxes=None, coordinates=None, regions=None, assignments=None, options=None, seed=0, constraint=None, constraint_options=None, family_constraint=None, family_constraint_options=None, cancellation=None, prepared_assignments=None, optimizer=None, optimizer_options=None, common_optimizer=None, finder=None, variant_good=None, variant_bad=None, metaheuristic=None, metaheuristic_options=None))]
 #[allow(
     clippy::too_many_arguments,
     reason = "Keep independent Python keyword controls explicit."
@@ -1432,6 +1443,8 @@ fn py_optimize_family<'py>(
     finder: Option<Bound<'py, PyAny>>,
     variant_good: Option<Bound<'py, PyAny>>,
     variant_bad: Option<Bound<'py, PyAny>>,
+    metaheuristic: Option<Bound<'py, PyAny>>,
+    metaheuristic_options: Option<&Bound<'py, PyDict>>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let mut results = family_search(
         py,
@@ -1456,6 +1469,8 @@ fn py_optimize_family<'py>(
             good: variant_good,
             bad: variant_bad,
         },
+        metaheuristic,
+        metaheuristic_options,
     )?;
     Ok(results.remove(0))
 }
@@ -1515,6 +1530,8 @@ fn py_optimize_family_runs<'py>(
             good: variant_good,
             bad: variant_bad,
         },
+        None,
+        None,
     )?;
     PyList::new(py, results)
 }
@@ -1559,6 +1576,8 @@ fn family_search<'py>(
     common_optimizer: Option<Bound<'py, PyAny>>,
     finder: Option<Bound<'py, PyAny>>,
     variant: VariantCallbacks<'py>,
+    metaheuristic: Option<Bound<'py, PyAny>>,
+    metaheuristic_options: Option<&Bound<'py, PyDict>>,
 ) -> PyResult<Vec<Bound<'py, PyDict>>> {
     if boxes.is_some() == regions.is_some() {
         return Err(PyValueError::new_err(
@@ -1615,6 +1634,12 @@ fn family_search<'py>(
         callback,
         errors: &errors,
         callback_options: optimizer_options.cloned(),
+    });
+    let mut metaheuristic = metaheuristic.map(|callback| PythonMetaheuristic {
+        py,
+        callback,
+        errors: &errors,
+        callback_options: metaheuristic_options.cloned(),
     });
     let mut common_optimizer = common_optimizer
         .or(setting(nested.as_ref(), "score_optimizer")?)
@@ -1749,7 +1774,9 @@ fn family_search<'py>(
                 .as_ref()
                 .map(|_| &mut configured_finder as &mut CommonDesignFinder<'_>),
         },
-        metaheuristic: None,
+        metaheuristic: metaheuristic
+            .as_mut()
+            .map(|value| value as &mut dyn AssignmentMetaheuristic),
     };
     let family_options = family_options(options)?;
     let variant_constraint = constraint

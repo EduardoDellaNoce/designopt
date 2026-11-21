@@ -6,6 +6,25 @@
 
 ## Unreleased
 
+- **Breaking.** Gradient and constrained convergence callbacks receive one `ConvergenceState` dictionary
+  instead of positional scalars; `objective_base_terms` returns a dictionary with the four term matrices and
+  the masks `has_nominal`, `has_lower`, and `has_upper` instead of a tuple.
+- New `bfgs_inverse_update_with_record` and `objective_change_within_tolerance`. `optimize_gradient`,
+  `limited_memory_bfgs`, and `trust_region` take `constraints`, `nonfinite_policy`,
+  `inequality_tolerances`, and `equality_tolerances` and the options key `evaluation`, and then call the
+  native `*_with_constraints` entry points. Unknown `evaluation` keys raise
+  `ValueError("unknown evaluation option: <name>")`.
+- Population bindings read `constraint_selection`, `evaluation`, and `retain_evaluations` and copy the
+  native `merit`, `best_merit`, `evaluation`, `final_evaluation`, `trial_evaluations`,
+  `constraint_violation`, `initial_rng_state`, `offspring`, and the new differential-evolution and genetic
+  detail fields. The detail conversions name every native field. Constrained pattern search copies
+  `constraint_violation`.
+- `optimize_product_family` drives a Python generator as the native `AssignmentMetaheuristic` of
+  `assignment_search="custom"` (`metaheuristic`, `metaheuristic_options`); the native objective stays in
+  native code, and Python receives copied label bounds and costs.
+- New `nonlinear_constraint_violation` and `verify_constrained_stationarity` (with the derivative controls
+  of `StationarityCheck` and the `gradient` and `jacobian` providers). The standalone line searches call the
+  native `*_with_evaluator` entry points when `constraints` or `evaluation` is supplied.
 - **Breaking.** Option and result names follow the native renames, without aliases: stencil and
   differentiation options `relative_step` -> `use_relative_step_size`; sampling options
   `maximum_proposals` -> `maximum_evaluations` and `batch_size` -> `maximum_refill_batch_size`

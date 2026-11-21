@@ -192,7 +192,12 @@ fn optimize_least_squares<'py>(
 /// point, optional projected stationarity, counts, final radius, and history.
 /// Negative curvature truncates the model solve at the trust boundary. Only
 /// verified projected stationarity establishes local first-order convergence.
-#[pyfunction(name = "trust_region", signature = (objective, initial_point, bounds, *, options=None, gradient=None, hessian=None, progress=None))]
+/// Optional constraints returns ConstraintResiduals. The method then minimizes the merit of
+/// options["evaluation"] (the default merit equals the objective) and qualifies the returned design
+/// with the residuals and the optional tolerances; objective_value and the records report the merit,
+/// and max_evaluations caps objective plus constraint rows. Tolerances or evaluation without
+/// constraints raise ValueError.
+#[pyfunction(name = "trust_region", signature = (objective, initial_point, bounds, *, options=None, gradient=None, hessian=None, progress=None, constraints=None, nonfinite_policy="error", inequality_tolerances=None, equality_tolerances=None))]
 #[allow(
     clippy::too_many_arguments,
     reason = "Derivative callbacks and native trust controls are independent public inputs."
@@ -206,10 +211,33 @@ fn py_trust_region<'py>(
     gradient: Option<Bound<'py, PyAny>>,
     hessian: Option<Bound<'py, PyAny>>,
     progress: Option<Bound<'py, PyAny>>,
+    constraints: Option<Bound<'py, PyAny>>,
+    nonfinite_policy: &str,
+    inequality_tolerances: Option<RealArray1>,
+    equality_tolerances: Option<RealArray1>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let bounds = super::extract_point_bounds(bounds)?;
-    let options = trust_options(options)?;
-    let errors = RefCell::new(None);
+    let (options, evaluation) = super::constrained::split_evaluation(options)?;
+    let options = trust_options(options.as_ref())?;
+    let errors = std::rc::Rc::new(RefCell::new(None));
+    let mut residuals = constraints
+        .as_ref()
+        .map(|callable| super::point::PythonConstraints {
+            py,
+            callable,
+            errors: &errors,
+            vectorized: false,
+        });
+    let (mut native_constraints, evaluation) = super::constrained::gradient_constraints(
+        residuals.as_mut().map(|residuals| {
+            residuals as &mut dyn designopt_point::constrained::ConstraintCallback
+        }),
+        inequality_tolerances,
+        equality_tolerances,
+        nonfinite_policy,
+        evaluation.as_ref(),
+        errors.clone(),
+    )?;
     let mut scalar = |point: ArrayView1<'_, f64>| {
         if errors.borrow().is_some() {
             return Err(designopt_core::DesignOptError::Evaluation(
@@ -273,27 +301,43 @@ fn py_trust_region<'py>(
             }
         }
     };
-    let result = trust_region(
-        &mut scalar,
-        initial_point.as_array(),
-        &bounds,
-        &options,
-        if gradient.is_some() {
-            Some(&mut derivative as &mut dyn Gradient)
-        } else {
-            None
-        },
-        if hessian.is_some() {
-            Some(&mut second as &mut dyn Hessian)
-        } else {
-            None
-        },
-        if progress.is_some() {
-            Some(&mut observer)
-        } else {
-            None
-        },
-    );
+    let derivative = if gradient.is_some() {
+        Some(&mut derivative as &mut dyn Gradient)
+    } else {
+        None
+    };
+    let second = if hessian.is_some() {
+        Some(&mut second as &mut dyn Hessian)
+    } else {
+        None
+    };
+    let observer = if progress.is_some() {
+        Some(&mut observer as &mut designopt_point::trust_region::TrustRegionProgressCallback<'_>)
+    } else {
+        None
+    };
+    let result = match native_constraints.as_mut() {
+        Some(native_constraints) => designopt_point::trust_region::trust_region_with_constraints(
+            &mut scalar,
+            initial_point.as_array(),
+            &bounds,
+            native_constraints,
+            &options,
+            &evaluation,
+            derivative,
+            second,
+            observer,
+        ),
+        None => trust_region(
+            &mut scalar,
+            initial_point.as_array(),
+            &bounds,
+            &options,
+            derivative,
+            second,
+            observer,
+        ),
+    };
     if let Some(error) = errors.borrow_mut().take() {
         return Err(error);
     }

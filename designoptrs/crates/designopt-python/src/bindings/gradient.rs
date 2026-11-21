@@ -2,14 +2,17 @@
 
 use super::{RealArray1, RealArray2, callback_failure, counts_to_python, native_error};
 use designopt_core::Result;
+use designopt_point::constrained::ConstraintCallback;
 use designopt_point::gradient_methods::{
-    GradientCallbacks, GradientIteration, GradientMethod, GradientOptimizationResult, LocalOptions,
-    conjugate_gradient, conjugate_gradient_with_line_search, modified_newton,
+    GradientCallbacks, GradientIteration, GradientMethod, GradientMethodHooks,
+    GradientOptimizationResult, LocalOptions, conjugate_gradient,
+    conjugate_gradient_with_line_search, gradient_method_with_constraints, modified_newton,
     modified_newton_with_line_search, quasi_newton, quasi_newton_with_line_search,
     steepest_descent, steepest_descent_with_line_search,
 };
 use designopt_point::line_search::{
-    BacktrackingOptions, GoldenSectionOptions, LineSearchOptions, ScalarLineSearchResult,
+    BacktrackingOptions, GoldenSectionOptions, LineSearch, LineSearchOptions,
+    ScalarLineSearchResult,
 };
 use designopt_point::{
     Gradient, Objective, ObjectiveGradient,
@@ -21,6 +24,7 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
 use std::cell::RefCell;
+use std::rc::Rc;
 
 /// Read a complete native line policy while retaining all omitted native controls.
 pub(super) fn line_options(dictionary: &Bound<'_, PyDict>) -> PyResult<LineSearchOptions> {
@@ -353,8 +357,9 @@ pub(super) fn result_to_python<'py>(
 /// yielding bounded points and receiving actual counted scalar observations.
 /// The generator returns its derivative array. Conjugacy receives owned current
 /// and previous projected gradients. Convergence
-/// receives previous scalar, current scalar, and iteration; True requests a
-/// stationarity check. Progress receives an owned iteration and True requests a
+/// receives one ConvergenceState record (iteration, point, starting_point,
+/// objective_value, starting_objective_value, tolerance, constraints=None); True
+/// requests a stationarity check. Progress receives an owned iteration and True requests a
 /// stop. Original callback exceptions propagate unchanged. Options retain native
 /// defaults, including golden-section line search. Only verified projected
 /// stationarity gives converged; progress without stationarity can give stalled.
@@ -365,7 +370,13 @@ pub(super) fn result_to_python<'py>(
 /// rejects a false converged flag and reuses the last matching accepted observation.
 /// With vectorized=True the objective receives one 2-D array of design rows per call and
 /// returns a 1-D array with one value per row; complete batches then form one call.
-#[pyfunction(signature = (method, objective, initial_point, bounds, *, options=None, gradient=None, hessian=None, convergence=None, progress=None, conjugacy_coefficient=None, line_search=None, vectorized=false))]
+/// Optional constraints returns ConstraintResiduals (a sequence of them per row with vectorized=True).
+/// The method then minimizes the merit of options["evaluation"] (penalty_constant, penalty and barrier
+/// callables, Lagrange multipliers, merit weights; the default merit equals the objective) and qualifies
+/// the returned design with the residuals and the optional tolerances. objective_value and the records
+/// then report the merit; feasible, success, status, and constraint_violation come from the residuals.
+/// max_evaluations caps objective plus constraint rows. Tolerances or evaluation without constraints raise.
+#[pyfunction(signature = (method, objective, initial_point, bounds, *, options=None, gradient=None, hessian=None, convergence=None, progress=None, conjugacy_coefficient=None, line_search=None, vectorized=false, constraints=None, nonfinite_policy="error", inequality_tolerances=None, equality_tolerances=None))]
 #[allow(
     clippy::too_many_arguments,
     reason = "Python keyword callbacks expose each distinct native mathematical control."
@@ -384,6 +395,10 @@ fn optimize_gradient<'py>(
     conjugacy_coefficient: Option<Bound<'py, PyAny>>,
     line_search: Option<Bound<'py, PyAny>>,
     vectorized: bool,
+    constraints: Option<Bound<'py, PyAny>>,
+    nonfinite_policy: &str,
+    inequality_tolerances: Option<RealArray1>,
+    equality_tolerances: Option<RealArray1>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let selected = match method {
         "steepest-descent" => GradientMethod::SteepestDescent,
@@ -406,15 +421,34 @@ fn optimize_gradient<'py>(
             "conjugacy_coefficient requires method=conjugate-gradient",
         ));
     }
-    let settings = local_options(options)?;
+    let (options, evaluation) = super::constrained::split_evaluation(options)?;
+    let settings = local_options(options.as_ref())?;
     let bounds = super::extract_point_bounds(bounds)?;
-    let errors = RefCell::new(None);
+    let errors = Rc::new(RefCell::new(None));
     let mut scalar = super::point::PythonObjective {
         py,
         callable: &objective,
         errors: &errors,
         vectorized,
     };
+    let mut residuals = constraints
+        .as_ref()
+        .map(|callable| super::point::PythonConstraints {
+            py,
+            callable,
+            errors: &errors,
+            vectorized,
+        });
+    let (mut native_constraints, evaluation) = super::constrained::gradient_constraints(
+        residuals
+            .as_mut()
+            .map(|residuals| residuals as &mut dyn ConstraintCallback),
+        inequality_tolerances,
+        equality_tolerances,
+        nonfinite_policy,
+        evaluation.as_ref(),
+        errors.clone(),
+    )?;
     let mut derivative = ObjectiveGradient::new(
         |objective: &mut dyn Objective, point: ArrayView1<'_, f64>| {
             let value = super::constrained_callbacks::derivative_request(
@@ -451,16 +485,15 @@ fn optimize_gradient<'py>(
             }
         },
     );
-    // The host callback keeps its arguments `(previous, next, iteration)` until the binding exposes the state.
+    // The host callback receives one copied `ConvergenceState` record and returns a stop request.
     let mut stop_rule = |state: &designopt_point::ConvergenceState<'_>| {
-        let result = convergence
-            .as_ref()
-            .expect("convergence adapter is used only when supplied")
-            .call1((
-                state.starting_objective_value,
-                state.objective_value,
-                state.iteration,
-            ))
+        let result = super::point_records::convergence_state(py, state)
+            .and_then(|record| {
+                convergence
+                    .as_ref()
+                    .expect("convergence adapter is used only when supplied")
+                    .call1((record,))
+            })
             .and_then(|value| super::scalars::checked_extract::<bool>(&value));
         match result {
             Ok(stop) => stop,
@@ -535,7 +568,35 @@ fn optimize_gradient<'py>(
             &errors,
         )
     };
-    let result = if line_search.is_some() {
+    let result = if let Some(native_constraints) = native_constraints.as_mut() {
+        gradient_method_with_constraints(
+            selected,
+            &mut scalar,
+            initial_point.as_array(),
+            &bounds,
+            native_constraints,
+            &settings,
+            &evaluation,
+            callbacks,
+            GradientMethodHooks {
+                hessian: if hessian.is_some() {
+                    Some(&mut second_derivative as &mut dyn Hessian)
+                } else {
+                    None
+                },
+                conjugacy_coefficient: if conjugacy_coefficient.is_some() {
+                    Some(&mut coefficient)
+                } else {
+                    None
+                },
+                line_search: if line_search.is_some() {
+                    Some(&mut custom_line as &mut dyn LineSearch)
+                } else {
+                    None
+                },
+            },
+        )
+    } else if line_search.is_some() {
         match selected {
             GradientMethod::SteepestDescent => steepest_descent_with_line_search(
                 &mut scalar,

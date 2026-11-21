@@ -41,6 +41,49 @@
 
 ## Unreleased
 
+- **Breaking.** The `convergence` callback of `optimize_gradient` and the `convergence` field of
+  `ConstrainedCallbacks` receive one `ConvergenceState` record (`iteration`, `point`, `starting_point`,
+  `objective_value`, `starting_objective_value`, `tolerance`, `constraints`) instead of the positional
+  arguments `(previous, current, iteration)` and `(previous, current, residuals, iteration, tolerance)`.
+  `ConvergenceCallback` is `Callable[[ConvergenceState], bool]`. Results do not change.
+- **Breaking.** `objective_base_terms` returns an `ObjectiveBaseTerms` record with `raw`, `nominal`,
+  `lower`, `upper`, and the target masks `has_nominal`, `has_lower`, and `has_upper` (before: a tuple of
+  the four matrices). The matrices do not change.
+- New functions `bfgs_inverse_update_with_record(inverse_hessian, step, gradient_change, *,
+  curvature_tolerance=1e-12, include_terms=False)` (the record `BfgsInverseUpdateRecord` with
+  `skip_reason` `"no-change"`, `"curvature"`, or `"nonfinite"`, and the optional update terms) and
+  `objective_change_within_tolerance(previous_value, current_value, *, absolute_tolerance=1e-06,
+  relative_tolerance=0.0)`, the shared objective-change stop rule.
+- `optimize_gradient`, `limited_memory_bfgs`, and `trust_region` accept `constraints`, `nonfinite_policy`,
+  `inequality_tolerances`, and `equality_tolerances`, and their options accept `evaluation` (an
+  `EvaluationOptions` merit record). With constraints they minimize the merit and qualify the returned
+  design with the residuals (`feasible`, `success`, `status`, `constraint_violation`); without constraints,
+  tolerances or `evaluation` raise `ValueError`. Defaults keep the former behavior.
+- Population: `PopulationFeasibilityOptions` accepts `constraint_selection` (`"feasible-first"` default or
+  `"scalar-merit"`), `evaluation`, and `retain_evaluations` (default `False`). Domain candidates report
+  `merit` and `evaluation`; domain records report `best_merit` and `evaluation`; domain results report
+  `best_merit`, `constraint_violation`, `final_evaluation`, and `initial_rng_state`. Plain population and
+  Pareto results report `initial_rng_state`, Pareto records report `offspring`, differential-evolution
+  details report `base_vectors`, `difference_vectors`, `recombination_factors`, and `trial_evaluations`,
+  and genetic details report `crossover_factors` and `mutation_factors`. Constrained pattern search reports
+  `constraint_violation`. Defaults keep the former results.
+- `optimize_product_family` accepts `metaheuristic` and `metaheuristic_options`, and family options accept
+  `assignment_search="custom"`: a caller outer assignment search that yields integer label vectors,
+  receives the native cost of each through `send`, and returns `{"assignment_values", "output"}`
+  (`FamilyMetaheuristic`, `FamilyMetaheuristicReport`). An unknown `assignment_search` text raises
+  `ValueError("assignment_search needs exhaustive, custom, or genetic")`.
+- New `nonlinear_constraint_violation(residuals, *, equality_residual_weight=1.0)` and
+  `verify_constrained_stationarity(objective, point, bounds, *, constraints=None, ...)` with the keywords
+  `options`, `scale`, `objective_value`, `constraint_values`, `inequality_multipliers`, `gradient_step`,
+  `jacobian_step`, `use_relative_step_size`, `typical_x`, `evaluation_batch_size`, `gradient`, and
+  `jacobian`; it returns a `StationarityEvidence` record.
+- `golden_section_search` and `backtracking_search` accept `constraints`, `nonfinite_policy`,
+  `inequality_tolerances`, `equality_tolerances`, and `evaluation`; with either `constraints` or
+  `evaluation` they search the merit of the native objective evaluator and report
+  `accepted_evaluation`. Defaults keep the former behavior.
+- Result signal (native wave 1, reaches Python unchanged): under `"feasible-first"`, a custom population
+  convergence callback stops a run only through the feasibility gate of the default tests; with
+  `convergence_options`, the spread flags and the qualification of a spread stop read that tolerance.
 - **Breaking.** Renamed keys, without aliases: `StencilOptions` and `DifferentiationOptions`
   `relative_step` -> `use_relative_step_size`; `RegionSamplingOptions` `maximum_proposals` ->
   `maximum_evaluations` and `batch_size` -> `maximum_refill_batch_size` (`HitAndRunOptions` keeps

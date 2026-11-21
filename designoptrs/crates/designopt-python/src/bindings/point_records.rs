@@ -14,6 +14,56 @@ use numpy::IntoPyArray;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
+/// Copy a list of optional merit records; a None entry marks a row without a record.
+pub(super) fn optional_evaluations<'py>(
+    py: Python<'py>,
+    records: &[Option<ObjectiveEvaluation>],
+) -> PyResult<Bound<'py, pyo3::types::PyList>> {
+    let items = pyo3::types::PyList::empty(py);
+    for record in records {
+        items.append(optional_evaluation(py, record.as_ref())?)?;
+    }
+    Ok(items)
+}
+
+/// Copy the state of one completed iteration that a custom convergence rule receives.
+///
+/// The record holds `iteration` (one-based), `point` and `starting_point` (owned copies of the accepted design
+/// after and before the iteration), `objective_value` and `starting_objective_value` (the scalars at those
+/// designs), `tolerance` (the absolute objective-change tolerance of the method), and `constraints` (the
+/// `ConstraintResiduals` at `point`, or None for the unconstrained gradient methods). DesignOptPy passes the
+/// same fields in its `ConvergenceState`.
+pub(super) fn convergence_state<'py>(
+    py: Python<'py>,
+    state: &designopt_point::ConvergenceState<'_>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let item = PyDict::new(py);
+    item.set_item("iteration", state.iteration)?;
+    item.set_item("point", state.point.to_owned().into_pyarray(py))?;
+    item.set_item(
+        "starting_point",
+        state.starting_point.to_owned().into_pyarray(py),
+    )?;
+    item.set_item("objective_value", state.objective_value)?;
+    item.set_item("starting_objective_value", state.starting_objective_value)?;
+    item.set_item("tolerance", state.tolerance)?;
+    item.set_item(
+        "constraints",
+        state
+            .constraints
+            .map(|residuals| {
+                Py::new(
+                    py,
+                    PyConstraintResiduals {
+                        inner: residuals.clone(),
+                    },
+                )
+            })
+            .transpose()?,
+    )?;
+    Ok(item)
+}
+
 /// Copy one finite-difference record of a solver derivative, or None when the record was not kept.
 ///
 /// The record holds the probe rows, the raw responses, the steps, and the conditioning evidence. A

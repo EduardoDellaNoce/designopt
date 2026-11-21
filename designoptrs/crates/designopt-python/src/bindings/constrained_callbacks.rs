@@ -344,24 +344,16 @@ pub(super) fn with_callbacks<T>(
             Err(error) => callback_failure(errors, error),
         }
     };
-    // The host callback keeps its arguments `(previous, next, residuals, iteration, tolerance)` until the binding
-    // exposes the state. Constrained methods always pass the endpoint residuals.
+    // The host callback receives one copied `ConvergenceState` record. Constrained methods always pass the
+    // endpoint residuals in its `constraints` field.
     let mut convergence_rule = |state: &ConvergenceState<'_>| {
-        let result = convergence
-            .as_ref()
-            .expect("convergence supplied")
-            .call1((
-                state.starting_objective_value,
-                state.objective_value,
-                PyConstraintResiduals {
-                    inner: state
-                        .constraints
-                        .expect("constrained methods pass endpoint residuals")
-                        .clone(),
-                },
-                state.iteration,
-                state.tolerance,
-            ))
+        let result = super::point_records::convergence_state(py, state)
+            .and_then(|record| {
+                convergence
+                    .as_ref()
+                    .expect("convergence supplied")
+                    .call1((record,))
+            })
             .and_then(|value| super::scalars::checked_extract::<bool>(&value));
         match result {
             Ok(value) => value,

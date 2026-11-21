@@ -5,9 +5,10 @@ import unittest
 import numpy as np
 
 from designoptrs import (
-    DesignBox, PointBounds, damped_bfgs_hessian_update, bfgs_inverse_update, finite_difference_gradient,
-    finite_difference_hessian, finite_difference_jacobian, finite_difference_gradient_and_hessian,
-    fletcher_reeves_coefficient, is_negligible_step, projected_gradient_norm,
+    DesignBox, PointBounds, damped_bfgs_hessian_update, bfgs_inverse_update, bfgs_inverse_update_with_record,
+    finite_difference_gradient, finite_difference_hessian, finite_difference_jacobian,
+    finite_difference_gradient_and_hessian, fletcher_reeves_coefficient, is_negligible_step,
+    objective_change_within_tolerance, projected_gradient_norm,
 )
 from designoptrs.contracts import FloatArray
 
@@ -134,6 +135,53 @@ class NativeOptimizationUtilityBehavior(unittest.TestCase):
         )
         np.testing.assert_allclose(tiny_hessian, [[2.0]], atol=0.02)
         self.assertEqual(projected_gradient_norm([5e-161], [1.0], narrow), 1.0)
+
+    def test_inverse_update_record_names_the_skip_reason_and_rebuilds_the_update(self) -> None:
+        """The record keeps the plain update decision and explains a skip.
+
+        Regression: the record form returns a different matrix or flag than bfgs_inverse_update, a skip reason
+        differs from the shared names ("no-change", "curvature"), or absent terms read as zero matrices.
+        """
+        identity = np.eye(2)
+        step, change = np.array([1.0, 0.5]), np.array([2.0, 0.25])
+        plain, applied = bfgs_inverse_update(identity, step, change)
+        matrix, record = bfgs_inverse_update_with_record(identity, step, change, include_terms=True)
+        np.testing.assert_array_equal(matrix, plain)
+        self.assertTrue(applied)
+        self.assertTrue(record["applied"])
+        self.assertIsNone(record["skip_reason"])
+        self.assertEqual(record["curvature"], float(step @ change))
+        first, second, third = record["first_term"], record["second_term"], record["third_term"]
+        assert first is not None and second is not None and third is not None
+        np.testing.assert_allclose(first + second - third, matrix, rtol=1e-12, atol=1e-12)
+        _, without_terms = bfgs_inverse_update_with_record(identity, step, change)
+        self.assertIsNone(without_terms["first_term"])
+        unchanged, zero = bfgs_inverse_update_with_record(identity, np.zeros(2), change, include_terms=True)
+        np.testing.assert_array_equal(unchanged, identity)
+        self.assertEqual((zero["applied"], zero["skip_reason"]), (False, "no-change"))
+        self.assertIsNone(zero["second_term"])
+        _, negative = bfgs_inverse_update_with_record(identity, step, -change)
+        self.assertEqual(negative["skip_reason"], "curvature")
+        with self.assertRaisesRegex(ValueError, "curvature_tolerance"):
+            bfgs_inverse_update_with_record(identity, step, change, curvature_tolerance=-1.0)
+
+    def test_objective_change_rule_combines_absolute_and_relative_tolerances(self) -> None:
+        """The shared stop rule passes small changes and rejects nonfinite values.
+
+        Regression: the default absolute tolerance differs from 1e-6, the relative branch overflows to a false
+        stop at the float64 limit, a nonfinite value passes, or a negative tolerance is accepted.
+        """
+        self.assertTrue(objective_change_within_tolerance(1.0, 1.0 + 5e-7))
+        self.assertFalse(objective_change_within_tolerance(1.0, 1.0 + 2e-6))
+        self.assertTrue(objective_change_within_tolerance(
+            1000.0, 1001.0, absolute_tolerance=0.0, relative_tolerance=1e-3))
+        largest = float(np.finfo(np.float64).max)
+        self.assertFalse(objective_change_within_tolerance(
+            -largest, largest, absolute_tolerance=0.0, relative_tolerance=1.1))
+        self.assertFalse(objective_change_within_tolerance(np.nan, 1.0))
+        self.assertTrue(objective_change_within_tolerance(0.0, 0.0, absolute_tolerance=0.0))
+        with self.assertRaisesRegex(ValueError, "relative_tolerance must be finite and nonnegative"):
+            objective_change_within_tolerance(1.0, 1.0, relative_tolerance=-1.0)
 
 
 if __name__ == "__main__":
