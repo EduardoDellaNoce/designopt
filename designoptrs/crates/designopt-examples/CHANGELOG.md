@@ -7,10 +7,10 @@
 - Add the module `sso_figures`. `box_run_history`, `box_metrics_history`, `component_run_history`, and
   `component_metrics_history` convert `designopt-sso` results and metrics into the `SsoRunHistory` of
   `designopt_plotting::sso_metric_views` and `sso_comparison_views`, with the normalized candidate-box bounds of the
-  records and the growth target of the run options. Unavailable values stay NaN or `None`. Stage times keep the
-  recorded seconds, so a stage that never ran shows as a zero row, where DesignOptPy leaves it out (documented limit
-  until optional stage times merge). Metrics without a retained history give an empty history of their own run
-  kind, so a comparison accepts it and draws no curve for it.
+  records and the growth target of the run options. Unavailable values stay NaN or `None`. A stage time that the
+  run records as `None` (the stage did not run in that iteration) becomes NaN, so a stage that never ran has no
+  finite value and the timing views leave it out, as DesignOptPy does. Metrics without a retained history give an
+  empty history of their own run kind, so a comparison accepts it and draws no curve for it.
 - Add `component_evolution(result, options)` with `ComponentEvolutionOptions`, `EvolutionLayout`,
   `MissingEvidencePolicy`, `PointColors`, and `ComponentEvolutionFigures`: the region-state evolution figures of
   DesignOptPy `plot_component_evolution` in separate or series layout, with missing-evidence reports, classifier work

@@ -21,12 +21,11 @@
 //! more; sampled purity remains an estimate, and an unavailable value stays NaN or `None`, never
 //! zero.
 //!
-//! Limit of the stage times: the run records every stage as seconds, and a stage that did not
-//! run in an iteration reads as zero seconds. The conversion keeps the recorded values, so a
-//! stage that never ran (such as `shape` of a component run without a shape policy, or
-//! `leanness` without iteration leanness) shows as a zero row "0.00 s (0 %)" and counts as a
-//! minor stage, where DesignOptPy leaves such a stage out. The history marks a stage that did
-//! not run with NaN only when the run records stage times as unavailable values.
+//! Stage times: the run records a stage that did not run in an iteration as `None` and a measured
+//! duration as `Some(seconds)`, also `Some(0.0)`. The history keeps each measured duration and
+//! marks a stage that did not run with NaN. So a stage that never ran (such as `shape` of a
+//! component run without a shape policy, or `leanness` without iteration leanness) has no finite
+//! value, and the timing views leave it out, as DesignOptPy does.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -60,10 +59,11 @@ fn phase(value: OptimizationPhase) -> SsoPhase {
     }
 }
 
-/// Return the recorded seconds of one stage of an iteration.
+/// Return the recorded seconds of one stage of an iteration, or NaN when the stage did not run.
 ///
-/// Interim rule: a stage that did not run reads as zero seconds, as when the run recorded every
-/// stage as `f64` seconds; a zero is not turned into NaN.
+/// Input: the stage times of one iteration record, where `None` means that the stage did not run.
+/// Output: the recorded nonnegative seconds, a recorded zero included, or NaN for `None`, the
+/// unavailable value of `StageTimeSeries::seconds`.
 fn stage_seconds(timings: &IterationTimings, stage: SsoStage) -> f64 {
     let seconds = match stage {
         SsoStage::AdaptGrowthRate => timings.adapt_growth_rate,
@@ -80,7 +80,7 @@ fn stage_seconds(timings: &IterationTimings, stage: SsoStage) -> f64 {
         SsoStage::Measure => timings.measure,
         SsoStage::Convergence => timings.convergence,
     };
-    seconds.unwrap_or(0.0)
+    seconds.unwrap_or(f64::NAN)
 }
 
 /// Return the stage series of the stage table of a run kind from per-iteration timings.

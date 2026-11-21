@@ -13,7 +13,7 @@ use designopt_examples::sso_figures::{
 };
 use designopt_plotting::{
     CandidatePlotOptions, SsoComparisonOptions, SsoComparisonRun, SsoMetricOptions, SsoRunKind,
-    sso_comparison_views, sso_metric_views,
+    SsoStage, sso_comparison_views, sso_metric_views,
 };
 use designopt_regions::{BoundingBoxRegion, GeometryWorkPolicy, Region};
 use designopt_sso::batch::postprocess_components;
@@ -138,6 +138,67 @@ fn component_run_history_feeds_every_component_view() -> Result<()> {
             "CumulativeTimeElapsed",
             "TotalTimeElapsed",
         ]
+    );
+    Ok(())
+}
+
+/// A stage that did not run in an iteration becomes NaN in the history, and a stage that ran keeps
+/// its recorded seconds. So a stage that never ran has no finite value, and the timing views leave
+/// it out, as DesignOptPy does. Fixture: the component run of the test above without a shape
+/// policy (`shape_exploration` and `shape_consolidation` are `None`), so `shape` never runs, and
+/// whose consolidation iterations do not grow.
+///
+/// Regression: the interim rule that read a stage that did not run as zero seconds, so a stage
+/// that never ran was drawn as a "0.00 s (0 %)" minor stage.
+#[test]
+fn stage_times_mark_stages_that_did_not_run_as_unavailable() -> Result<()> {
+    let (domain, seed) = spaces()?;
+    let layout = ComponentLayout::new(vec![vec![0], vec![1]], 2)?;
+    let kinds = vec![ComponentRegionKind::Planar; layout.n_components()];
+    let initial = initialize_component_regions(
+        &seed,
+        &domain,
+        &layout,
+        &kinds,
+        &GeometryWorkPolicy::default(),
+    )?;
+    let options = ComponentSsoOptions {
+        number_samples: 20,
+        maximum_exploration_iterations: Some(3),
+        maximum_consolidation_iterations: Some(2),
+        shape_exploration: None,
+        shape_consolidation: None,
+        ..ComponentSsoOptions::default()
+    };
+    let result = optimize_components_seeded(&mut disk, &initial, &domain, &layout, &options, 5)?;
+    let history = component_run_history(&result)?;
+    let series = |stage: SsoStage| {
+        history
+            .stage_times
+            .iter()
+            .find(|series| series.stage == stage)
+            .map(|series| series.seconds.clone())
+            .expect("the component stage table has the stage")
+    };
+    assert!(result.iterations.iter().all(|r| r.timings.shape.is_none()));
+    assert!(series(SsoStage::Shape).iter().all(|v| v.is_nan()));
+    for (record, (grow, generate)) in result.iterations.iter().zip(
+        series(SsoStage::Grow)
+            .into_iter()
+            .zip(series(SsoStage::Generate)),
+    ) {
+        match record.timings.grow {
+            Some(seconds) => assert_eq!(grow, seconds),
+            None => assert!(grow.is_nan(), "a stage that did not run is unavailable"),
+        }
+        assert_eq!(Some(generate), record.timings.generate);
+    }
+    assert!(
+        result
+            .iterations
+            .iter()
+            .any(|record| record.timings.grow.is_none()),
+        "the fixture has iterations without growth"
     );
     Ok(())
 }
