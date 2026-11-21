@@ -1,0 +1,304 @@
+{
+ "description": "Per-constraint merit decomposition of ObjectiveEvaluator.evaluate and evaluate_batch with the default penalty functions (squared inequality and equality penalties) unless inequality_barrier names logarithmic_barrier. Each case lists one design row per objective row: objective columns, inequality residuals c, and equality residuals h (an empty list for no equalities). Expected arrays hold one row per design; the terms are before scaling by penalty_constant. Tolerance: relative 1e-14, absolute 1e-15.",
+ "cases": [
+  {
+   "name": "case 1",
+   "objectives": [
+    [
+     3.0
+    ]
+   ],
+   "inequality": [
+    [
+     0.5,
+     -1.0
+    ]
+   ],
+   "equality": [
+    [
+     2.0
+    ]
+   ],
+   "options": {
+    "penalty_constant": 0.5,
+    "inequality_lagrange": [
+     0.1,
+     0.2
+    ],
+    "equality_lagrange": [
+     -0.3
+    ],
+    "inequality_merit_weight": [
+     1.0
+    ],
+    "equality_merit_weight": [
+     0.5
+    ],
+    "inequality_barrier": {
+     "state": "unavailable"
+    }
+   },
+   "expected": {
+    "unconstrained_objective": [
+     3.0
+    ],
+    "objective": [
+     12.25
+    ],
+    "inequality_penalty": [
+     0.25
+    ],
+    "equality_penalty": [
+     4.0
+    ],
+    "barrier": [
+     0.0
+    ],
+    "inequality_penalty_terms": [
+     [
+      0.25,
+      0.0
+     ]
+    ],
+    "equality_penalty_terms": [
+     [
+      4.0
+     ]
+    ],
+    "barrier_terms": [
+     [
+      0.0,
+      0.0
+     ]
+    ]
+   }
+  },
+  {
+   "name": "case 3",
+   "objectives": [
+    [
+     1.0
+    ]
+   ],
+   "inequality": [
+    [
+     -0.5,
+     -1.0
+    ]
+   ],
+   "equality": [
+    []
+   ],
+   "options": {
+    "penalty_constant": 2.0,
+    "inequality_lagrange": [
+     0.0
+    ],
+    "equality_lagrange": [
+     0.0
+    ],
+    "inequality_merit_weight": [
+     0.0
+    ],
+    "equality_merit_weight": [
+     0.0
+    ],
+    "inequality_barrier": "logarithmic_barrier"
+   },
+   "expected": {
+    "unconstrained_objective": [
+     1.0
+    ],
+    "objective": [
+     2.386294361119891
+    ],
+    "inequality_penalty": [
+     0.0
+    ],
+    "equality_penalty": [
+     0.0
+    ],
+    "barrier": [
+     0.6931471805599453
+    ],
+    "inequality_penalty_terms": [
+     [
+      0.0,
+      0.0
+     ]
+    ],
+    "equality_penalty_terms": [
+     []
+    ],
+    "barrier_terms": [
+     [
+      0.6931471805599453,
+      -0.0
+     ]
+    ]
+   }
+  },
+  {
+   "name": "case 4",
+   "objectives": [
+    [
+     1.0
+    ]
+   ],
+   "inequality": [
+    [
+     0.5
+    ]
+   ],
+   "equality": [
+    []
+   ],
+   "options": {
+    "penalty_constant": 0.0,
+    "inequality_lagrange": [
+     0.0
+    ],
+    "equality_lagrange": [
+     0.0
+    ],
+    "inequality_merit_weight": [
+     0.0
+    ],
+    "equality_merit_weight": [
+     0.0
+    ],
+    "inequality_barrier": {
+     "state": "unavailable"
+    }
+   },
+   "expected": {
+    "unconstrained_objective": [
+     1.0
+    ],
+    "objective": [
+     1.0
+    ],
+    "inequality_penalty": [
+     0.25
+    ],
+    "equality_penalty": [
+     0.0
+    ],
+    "barrier": [
+     0.0
+    ],
+    "inequality_penalty_terms": [
+     [
+      0.25
+     ]
+    ],
+    "equality_penalty_terms": [
+     []
+    ],
+    "barrier_terms": [
+     [
+      0.0
+     ]
+    ]
+   }
+  },
+  {
+   "name": "two-row batch",
+   "objectives": [
+    [
+     3.0
+    ],
+    [
+     1.0
+    ]
+   ],
+   "inequality": [
+    [
+     0.5,
+     -1.0
+    ],
+    [
+     -0.25,
+     0.75
+    ]
+   ],
+   "equality": [
+    [
+     2.0
+    ],
+    [
+     0.0
+    ]
+   ],
+   "options": {
+    "penalty_constant": 0.5,
+    "inequality_lagrange": [
+     0.1,
+     0.2
+    ],
+    "equality_lagrange": [
+     -0.3
+    ],
+    "inequality_merit_weight": [
+     1.0
+    ],
+    "equality_merit_weight": [
+     0.5
+    ],
+    "inequality_barrier": {
+     "state": "unavailable"
+    }
+   },
+   "expected": {
+    "unconstrained_objective": [
+     3.0,
+     1.0
+    ],
+    "objective": [
+     12.25,
+     3.0
+    ],
+    "inequality_penalty": [
+     0.25,
+     0.5625
+    ],
+    "equality_penalty": [
+     4.0,
+     0.0
+    ],
+    "barrier": [
+     0.0,
+     0.0
+    ],
+    "inequality_penalty_terms": [
+     [
+      0.25,
+      0.0
+     ],
+     [
+      0.0,
+      0.5625
+     ]
+    ],
+    "equality_penalty_terms": [
+     [
+      4.0
+     ],
+     [
+      0.0
+     ]
+    ],
+    "barrier_terms": [
+     [
+      0.0,
+      0.0
+     ],
+     [
+      0.0,
+      0.0
+     ]
+    ]
+   }
+  }
+ ]
+}

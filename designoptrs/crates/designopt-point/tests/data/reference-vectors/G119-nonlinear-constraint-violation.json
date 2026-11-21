@@ -1,0 +1,53 @@
+{
+ "description": "nonlinear_constraint_violation of one residual record: sum(max(c, 0)) + w * sum(h**2). Inputs are the inequality residuals c, the equality residuals h, and the weight w (equality_residual_weight); the output is the violation. Tolerance: relative 1e-15.",
+ "cases": [
+  {
+   "inequality": [
+    0.5,
+    -1.0
+   ],
+   "equality": [
+    2.0
+   ],
+   "equality_residual_weight": 1.0,
+   "violation": 4.5
+  },
+  {
+   "inequality": [
+    0.5,
+    -1.0
+   ],
+   "equality": [
+    2.0
+   ],
+   "equality_residual_weight": 3.0,
+   "violation": 12.5
+  },
+  {
+   "inequality": [
+    0.5,
+    -1.0
+   ],
+   "equality": [
+    2.0
+   ],
+   "equality_residual_weight": 0.0,
+   "violation": 0.5
+  },
+  {
+   "inequality": [],
+   "equality": [],
+   "equality_residual_weight": 1.0,
+   "violation": 0.0
+  },
+  {
+   "inequality": [
+    1e+154,
+    1e+154
+   ],
+   "equality": [],
+   "equality_residual_weight": 1.0,
+   "violation": 2e+154
+  }
+ ]
+}

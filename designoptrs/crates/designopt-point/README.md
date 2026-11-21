@@ -246,6 +246,12 @@ The terms change the minimized scalar. They never certify feasibility.
 
 `evaluate` returns one `ObjectiveEvaluation` record per design with the raw columns, the scalarized objective, the merit,
 the residuals, and the penalty and barrier totals before scaling. It runs the policies also at `r == 0`, so records explain the merit.
+Each record also keeps the per-constraint decomposition: `inequality_penalty_terms`, `equality_penalty_terms`, and
+`barrier_terms` hold one raw policy value per residual, and the totals are their sums. A term is zero where its policy did not
+run, for example every penalty term when the barrier replaces the inequality penalty, so the terms show which constraint
+drives a total. `evaluate_batch` returns the same decomposition as one `ObjectiveEvaluationBatch` with sample-row arrays
+(row `i` describes design `i`); `record(i)` gives the per-design record of a row. A zero-row batch calls no callback and keeps
+the objective and residual widths that earlier calls established.
 `values` and `values_and_constraints` run no policy at `r == 0`. `values_and_constraints` also returns the residuals of the same call.
 Policy values may be `+inf` (a saturated penalty or a barrier at its boundary); NaN and `-inf` are evaluation errors.
 Under `NonfiniteModelPolicy::Reject`, a rejected design has merit `+inf` and an inactive `-inf` inequality adds no term.

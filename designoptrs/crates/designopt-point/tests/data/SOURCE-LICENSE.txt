@@ -6,10 +6,23 @@ DesignOptPy implementation of the same behavior (package designoptpy-point):
 - G077-lagrange-tolerance.json: the release decision of the multiplier-sign
   tolerance of the active-set quadratic program solver. The tests in
   active_set_lagrange_tolerance.rs read it.
+- G113-backed-off-bounds.json: the tightened bounds and the smallest back-off
+  of backed_off_bounds (workflow_wrappers.py) for five cases. The test
+  backed_off_bounds_match_the_reference_vectors in solve_workflow_behavior.rs
+  reads it and compares exactly.
 - G115-objective-merit.json: the merit, the scalarized objective, and the
   penalty and barrier totals of the objective evaluator (ObjectiveEvaluator in
   evaluation.py) for four one-row cases. The tests in
   merit_evaluation_behavior.rs read it.
+- G116-objective-decomposition.json: the per-constraint penalty and barrier
+  terms and the totals of ObjectiveEvaluator.evaluate and
+  ObjectiveEvaluator.evaluate_batch (evaluation.py) for three one-row cases
+  and one two-row batch. The test evaluation_records_keep_per_constraint_terms
+  in merit_evaluation_behavior.rs reads it.
+- G119-nonlinear-constraint-violation.json: the violation measure of
+  nonlinear_constraint_violation (workflow_wrappers.py) for five residual
+  records and weights. The test violation_measure_matches_the_reference_vectors
+  in constraint_violation_measure.rs reads it.
 - G118-population-constraint-selection.json: the initial selection of
   differential evolution under the two constraint selection modes. The tests in
   population_constraint_selection.rs read it.

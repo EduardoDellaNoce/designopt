@@ -1,4 +1,5 @@
-//! Protect the merit formula, its composition as an objective, and the policy-call rule of the evaluator.
+//! Protect the merit formula, its per-constraint decomposition and batch layout, its composition
+//! as an objective, and the policy-call rule of the evaluator.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -16,7 +17,7 @@ use designopt_point::{
     EvaluationOptions, LimitedMemoryBfgsOptions, ObjectiveEvaluator, PointBounds,
     limited_memory_bfgs,
 };
-use ndarray::{Array1, ArrayView1, array};
+use ndarray::{Array1, Array2, ArrayView1, array};
 use serde_json::Value;
 
 /// Read a JSON array of numbers as an owned vector.
@@ -129,6 +130,204 @@ fn merit_values_match_the_reference_vectors() {
             "{name}: record base objectives"
         );
     }
+}
+
+/// Read a JSON matrix (an array of number arrays) as one owned vector per row.
+fn rows(value: &Value) -> Vec<Array1<f64>> {
+    value
+        .as_array()
+        .expect("a JSON array")
+        .iter()
+        .map(numbers)
+        .collect()
+}
+
+/// Compare two vectors entry by entry with the tolerance of `close`.
+fn close_vector(actual: ArrayView1<'_, f64>, expected: &Array1<f64>, name: &str, case: &str) {
+    assert_eq!(actual.len(), expected.len(), "{case}: {name} length");
+    for (&value, &reference) in actual.iter().zip(expected) {
+        close(value, reference, name, case);
+    }
+}
+
+/// Records and batch rows keep one penalty or barrier term per residual, as DesignOptPy does.
+///
+/// Each case of `G116-objective-decomposition.json` gives one or two design rows with their
+/// objective columns and residuals, the policy, and the expected totals and term arrays. Design
+/// row `i` is the point `[i]`, so the callbacks return the rows of the case in order. Both
+/// `evaluate` (per-design records) and `evaluate_batch` (sample-row arrays) must give the
+/// expected values. Regression: only the totals are kept, the terms are scaled by
+/// `penalty_constant`, or a barrier fills the penalty terms. Tolerance: relative `1e-14`,
+/// absolute `1e-15`.
+#[test]
+fn evaluation_records_keep_per_constraint_terms() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/data/reference-vectors/G116-objective-decomposition.json");
+    let text = std::fs::read_to_string(path).unwrap();
+    let document: Value = serde_json::from_str(&text).unwrap();
+    for case in document["cases"].as_array().unwrap() {
+        let name = case["name"].as_str().unwrap();
+        let objectives = rows(&case["objectives"]);
+        let inequality = rows(&case["inequality"]);
+        let equality = rows(&case["equality"]);
+        let settings = &case["options"];
+        let options = EvaluationOptions {
+            penalty_constant: settings["penalty_constant"].as_f64().unwrap(),
+            inequality_lagrange: numbers(&settings["inequality_lagrange"]),
+            equality_lagrange: numbers(&settings["equality_lagrange"]),
+            inequality_merit_weight: numbers(&settings["inequality_merit_weight"]),
+            equality_merit_weight: numbers(&settings["equality_merit_weight"]),
+            // An absent barrier is `{"state": "unavailable"}`, which is not a string.
+            inequality_barrier: settings["inequality_barrier"].as_str().map(|barrier| {
+                assert_eq!(barrier, "logarithmic_barrier");
+                PenaltyFunction::new(logarithmic_barrier)
+            }),
+            ..Default::default()
+        };
+        let table = objectives.clone();
+        let mut objective = move |x: ArrayView1<'_, f64>| -> Result<Array1<f64>> {
+            Ok(table[x[0] as usize].clone())
+        };
+        let (c, h) = (inequality.clone(), equality.clone());
+        let mut residuals = move |x: ArrayView1<'_, f64>| {
+            let row = x[0] as usize;
+            ConstraintResiduals::new(c[row].clone(), h[row].clone())
+        };
+        let mut constraints = NonlinearConstraints::new(
+            &mut residuals,
+            ConstraintTolerances::uniform(inequality[0].len(), equality[0].len(), 1e-6).unwrap(),
+        )
+        .unwrap();
+        let mut evaluator = ObjectiveEvaluator::with_vector_objective(
+            &mut objective,
+            Some(&mut constraints),
+            options,
+        )
+        .unwrap();
+        let points = Array1::from_iter((0..objectives.len()).map(|row| row as f64))
+            .insert_axis(ndarray::Axis(1));
+        let (_, records) = evaluator.evaluate(points.view()).unwrap();
+        let batch = evaluator.evaluate_batch(points.view()).unwrap();
+        let expected = &case["expected"];
+        for (row, record) in records.iter().enumerate() {
+            let label = format!("{name}, row {row}");
+            for (field, value, batch_value) in [
+                (
+                    "unconstrained_objective",
+                    record.unconstrained_objective,
+                    batch.unconstrained_objective[row],
+                ),
+                ("objective", record.objective, batch.objective[row]),
+                (
+                    "inequality_penalty",
+                    record.inequality_penalty,
+                    batch.inequality_penalty[row],
+                ),
+                (
+                    "equality_penalty",
+                    record.equality_penalty,
+                    batch.equality_penalty[row],
+                ),
+                ("barrier", record.barrier, batch.barrier[row]),
+            ] {
+                let reference = expected[field][row].as_f64().unwrap();
+                close(value, reference, field, &label);
+                close(batch_value, reference, field, &label);
+            }
+            for (field, terms, batch_terms) in [
+                (
+                    "inequality_penalty_terms",
+                    &record.inequality_penalty_terms,
+                    &batch.inequality_penalty_terms,
+                ),
+                (
+                    "equality_penalty_terms",
+                    &record.equality_penalty_terms,
+                    &batch.equality_penalty_terms,
+                ),
+                ("barrier_terms", &record.barrier_terms, &batch.barrier_terms),
+            ] {
+                let reference = numbers(&expected[field][row]);
+                close_vector(terms.view(), &reference, field, &label);
+                close_vector(batch_terms.row(row), &reference, field, &label);
+            }
+        }
+    }
+}
+
+/// A batch record holds one sample row per design, and a zero-row batch keeps the known widths.
+///
+/// Two designs of a two-column objective with two inequalities and one equality: `record(i)`
+/// equals the `evaluate` record of row `i` field by field. A zero-row batch calls no callback; its
+/// arrays have zero rows, the point width, the residual widths of the source (known from its
+/// tolerances), and the objective width of the latest call (0 before any call). Regression: the
+/// batch layout mixes rows, a zero-row batch calls the model, or it loses the widths.
+#[test]
+fn evaluation_batch_holds_sample_rows() {
+    let calls = Rc::new(Cell::new(0_usize));
+    let counter = Rc::clone(&calls);
+    let mut objective = move |x: ArrayView1<'_, f64>| -> Result<Array1<f64>> {
+        counter.set(counter.get() + 1);
+        Ok(array![x[0] * x[0], x[1]])
+    };
+    let mut residuals = |x: ArrayView1<'_, f64>| {
+        ConstraintResiduals::new(array![x[0] - 1.0, -x[1]], array![x[0] + x[1] - 1.0])
+    };
+    let mut constraints = NonlinearConstraints::new(
+        &mut residuals,
+        ConstraintTolerances::uniform(2, 1, 1e-6).unwrap(),
+    )
+    .unwrap();
+    let options = EvaluationOptions {
+        penalty_constant: 0.5,
+        inequality_lagrange: array![0.1, 0.2],
+        ..Default::default()
+    };
+    let mut evaluator =
+        ObjectiveEvaluator::with_vector_objective(&mut objective, Some(&mut constraints), options)
+            .unwrap();
+
+    let empty = Array2::<f64>::zeros((0, 2));
+    let before = evaluator.evaluate_batch(empty.view()).unwrap();
+    assert_eq!(calls.get(), 0);
+    assert_eq!(before.points.dim(), (0, 2));
+    assert_eq!(before.base_objectives.dim(), (0, 0));
+    assert_eq!(before.inequality_penalty_terms.dim(), (0, 2));
+    assert_eq!(before.equality_penalty_terms.dim(), (0, 1));
+    assert_eq!(before.barrier_terms.dim(), (0, 2));
+    assert!(before.constraints.is_empty());
+
+    let points = array![[2.0, 0.5], [0.5, -1.0]];
+    let (_, records) = evaluator.evaluate(points.view()).unwrap();
+    let batch = evaluator.evaluate_batch(points.view()).unwrap();
+    assert_eq!(batch.base_objectives.dim(), (2, 2));
+    for (row, record) in records.iter().enumerate() {
+        let copy = batch.record(row).unwrap();
+        assert_eq!(copy.point, record.point);
+        assert_eq!(copy.base_objectives, record.base_objectives);
+        assert_eq!(copy.unconstrained_objective, record.unconstrained_objective);
+        assert_eq!(copy.objective, record.objective);
+        assert_eq!(copy.constraints, record.constraints);
+        assert_eq!(copy.inequality_penalty, record.inequality_penalty);
+        assert_eq!(copy.equality_penalty, record.equality_penalty);
+        assert_eq!(copy.barrier, record.barrier);
+        assert_eq!(
+            copy.inequality_penalty_terms,
+            record.inequality_penalty_terms
+        );
+        assert_eq!(copy.equality_penalty_terms, record.equality_penalty_terms);
+        assert_eq!(copy.barrier_terms, record.barrier_terms);
+    }
+    assert!(matches!(
+        batch.record(2),
+        Err(DesignOptError::InvalidInput(_))
+    ));
+
+    let calls_before = calls.get();
+    let after = evaluator.evaluate_batch(empty.view()).unwrap();
+    assert_eq!(calls.get(), calls_before);
+    assert_eq!(after.base_objectives.dim(), (0, 2));
+    assert_eq!(after.inequality_penalty_terms.dim(), (0, 2));
 }
 
 /// A merit policy composes with scalarization and a penalty, and a solver can minimize it.

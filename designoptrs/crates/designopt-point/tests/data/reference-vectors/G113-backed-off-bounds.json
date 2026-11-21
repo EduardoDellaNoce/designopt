@@ -1,0 +1,117 @@
+{
+ "description": "backed_off_bounds(lower, upper, backoff): a coordinate with two finite bounds lb < ub moves inward by s = share * ub - share * lb with share = min(backoff, 0.5); one finite bound moves by backoff; fixed coordinates and infinite bounds stay. For backoff >= 0.5, or crossing bounds, both become lb / 2 + ub / 2. smallest_backoff is min(backoff, every two-sided s). Compare exactly.",
+ "cases": [
+  {
+   "lower": [
+    0.0,
+    {
+     "state": "nonfinite",
+     "value": "negative_infinity"
+    },
+    1.0,
+    -2.0
+   ],
+   "upper": [
+    10.0,
+    5.0,
+    1.0,
+    {
+     "state": "nonfinite",
+     "value": "positive_infinity"
+    }
+   ],
+   "backoff": 0.1,
+   "tightened_lower": [
+    1.0,
+    {
+     "state": "nonfinite",
+     "value": "negative_infinity"
+    },
+    1.0,
+    -1.9
+   ],
+   "tightened_upper": [
+    9.0,
+    4.9,
+    1.0,
+    {
+     "state": "nonfinite",
+     "value": "positive_infinity"
+    }
+   ],
+   "smallest_backoff": 0.1
+  },
+  {
+   "lower": [
+    0.0,
+    0.0
+   ],
+   "upper": [
+    1.0,
+    0.001
+   ],
+   "backoff": 0.6,
+   "tightened_lower": [
+    0.5,
+    0.0005
+   ],
+   "tightened_upper": [
+    0.5,
+    0.0005
+   ],
+   "smallest_backoff": 0.0005
+  },
+  {
+   "lower": [
+    0.0,
+    0.0
+   ],
+   "upper": [
+    0.01,
+    100.0
+   ],
+   "backoff": 0.002,
+   "tightened_lower": [
+    2e-05,
+    0.2
+   ],
+   "tightened_upper": [
+    0.009980000000000001,
+    99.8
+   ],
+   "smallest_backoff": 2e-05
+  },
+  {
+   "lower": [
+    -1.0
+   ],
+   "upper": [
+    1.0
+   ],
+   "backoff": 0.0,
+   "tightened_lower": [
+    -1.0
+   ],
+   "tightened_upper": [
+    1.0
+   ],
+   "smallest_backoff": 0.0
+  },
+  {
+   "lower": [
+    -1e+308
+   ],
+   "upper": [
+    1e+308
+   ],
+   "backoff": 0.25,
+   "tightened_lower": [
+    -5e+307
+   ],
+   "tightened_upper": [
+    5e+307
+   ],
+   "smallest_backoff": 0.25
+  }
+ ]
+}
