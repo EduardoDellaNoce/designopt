@@ -2375,9 +2375,11 @@ pub(crate) fn marker_with_edge(
 /// Paint of one [`MarkerShape`] glyph: an optional fill, an optional outline, and an opacity.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct GlyphPaint {
-    /// Fill color; `None` draws an open glyph (white inside). Stroke glyphs ignore it.
+    /// Fill color; `None` draws an open glyph (white inside), or nothing without a positive
+    /// outline width. Stroke glyphs ignore it.
     pub(crate) fill: Option<[u8; 3]>,
-    /// Outline color and width in pixels; stroke glyphs (plus, cross) use it as their stroke.
+    /// Outline color and width in pixels; stroke glyphs (plus, cross) use it as their stroke, and
+    /// a zero width draws no stroke glyph.
     pub(crate) edge: Option<([u8; 3], f64)>,
     /// Opacity in `[0, 1]`.
     pub(crate) opacity: f64,
@@ -2392,6 +2394,11 @@ pub(crate) struct GlyphPaint {
 /// `1.100 r`; filled plus and cross arms of half length `1.189 r` and half width `0.396 r`. The dot
 /// is half the circle radius. The plus and cross strokes reach `0.95 r` from the center.
 /// An open glyph (no fill) is white inside with a colored outline.
+///
+/// A glyph without visible paint draws nothing: an open glyph whose outline is absent or has zero
+/// width, and a stroke glyph (plus, cross) of zero width. Matplotlib draws such a mark (no face
+/// color, zero line width) as nothing, also in its legend. The white inside of an open glyph
+/// would otherwise cover the marks below it without a visible shape.
 pub(crate) fn glyph_svg(
     svg: &mut String,
     shape: MarkerShape,
@@ -2410,6 +2417,9 @@ pub(crate) fn glyph_svg(
         let (color, width) = paint
             .edge
             .unwrap_or((paint.fill.unwrap_or(crate::style::NEUTRAL_COLOR), 1.4));
+        if width <= 0.0 {
+            return;
+        }
         let arm = r * 0.95;
         let d = if shape == MarkerShape::Plus {
             format!(
@@ -2439,6 +2449,9 @@ pub(crate) fn glyph_svg(
             hex(color)
         )
         .unwrap();
+        return;
+    }
+    if paint.fill.is_none() && paint.edge.is_none_or(|(_, width)| width <= 0.0) {
         return;
     }
     let fill = paint.fill.map_or_else(|| BACKGROUND.to_string(), hex);

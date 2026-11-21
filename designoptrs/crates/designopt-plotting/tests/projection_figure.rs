@@ -174,6 +174,43 @@ fn marker_and_line_overrides_set_area_edge_width_and_opacity() {
     );
 }
 
+/// An open shape or a stroke shape of zero edge width draws nothing, in the plot and in the legend
+/// key, as Matplotlib draws a mark without face color and line width. The legend text and the
+/// counts stay. Fixture: [`fixture`] with `edge_width` 0 for the open infeasible rings and for
+/// every bad layer (a cross, an open triangle, an open square, and a plus sign).
+///
+/// Regression: a zero-width open mark draws an opaque white shape that covers the marks below it,
+/// or a legend key of at least one pixel shows a mark that the plot does not draw.
+#[test]
+fn zero_width_open_and_stroke_marks_draw_nothing() {
+    use designopt_plotting::MarkerOptions;
+    let zero_width = MarkerOptions {
+        edge_width: Some(0.0),
+        ..MarkerOptions::default()
+    };
+    let style = ProjectionStyle {
+        infeasible_options: zero_width.clone(),
+        bad_options: zero_width,
+        ..two_colors()
+    };
+    let plot = draw(&fixture(), &style).unwrap();
+    assert_eq!((plot.plotted, plot.skipped), (6, 0));
+    for label in [
+        "physically infeasible (2)",
+        "violates requirement 1 (1)",
+        "violates requirement 2 (1)",
+        "violates requirement 3 (1)",
+        "model rejected (1)",
+        "valid design (1)",
+    ] {
+        assert!(plot.svg.contains(label), "no {label}");
+    }
+    for color in [darker_color(BAD_COLOR, 0.75), BAD_COLOR, PURPLE] {
+        assert!(!plot.svg.contains(&hex(color)), "a mark in {}", hex(color));
+    }
+    assert!(plot.svg.contains(&hex(GOOD_COLOR)), "the valid dot stays");
+}
+
 /// An empty requirement palette is an input error.
 ///
 /// Regression: a violated row drawn without a color.

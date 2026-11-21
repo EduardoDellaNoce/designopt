@@ -1166,7 +1166,9 @@ its count of rows, then the guides and the box. `ProjectionStyle` sets `axes_lab
 label }`) and `interval_options`, `box_options` (`LineOptions { color, width, dash, opacity }`). The marker records
 use the Matplotlib units of the layer defaults: `area` is the scatter size `s` in square points and replaces the
 density-scaled area, and `edge_width` is the outline width in points (a filled shape then draws an outline in its
-own color). The figure draws 100 pixels per inch, so one point is 100/72 pixels. `LineOptions::width` is in pixels.
+own color). An open shape or a stroke shape (plus, cross) with an `edge_width` of zero draws nothing, in the plot and
+in the legend key, as Matplotlib draws a mark without face color and line width; the legend text and the counts stay.
+The figure draws 100 pixels per inch, so one point is 100/72 pixels. `LineOptions::width` is in pixels.
 `opacity` lies in `[0, 1]` and also fades the legend key. `designopt_xray::projection_style` and
 `XRaySession::projection_svg_with_style` draw X-Ray projections with the colors, texts, and display options of the
 configuration.

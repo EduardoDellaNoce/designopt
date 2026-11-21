@@ -606,7 +606,8 @@ const PIXELS_PER_POINT: f64 = 100.0 / 72.0;
 /// - `facecolors` with a color draws a filled mark of that color. `edgecolors` can then be `none`
 ///   (no outline, also with `linewidths`) or the same color. `facecolors` `none` draws an open
 ///   mark, in the color of `edgecolors` when that key has one. With `edgecolors` `none` too, the
-///   class draws no visible mark (opacity zero).
+///   class draws no visible mark (opacity zero). An open mark or a `+` or `x` mark with
+///   `linewidths` zero draws nothing, in the plot and in the legend key, as in Matplotlib.
 /// - `plot_options_intervals` and `plot_options_box` style the interval guides and the solution
 ///   box: `color`, `linewidth` (points, converted to pixels), `linestyle` (solid, or the
 ///   Matplotlib dash patterns of `--`, `-.`, and `:`, in multiples of the width), and `alpha`. A

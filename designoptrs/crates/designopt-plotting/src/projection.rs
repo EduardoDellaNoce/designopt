@@ -43,7 +43,9 @@ pub struct MarkerOptions {
     /// Outline width in points, the Matplotlib scatter `linewidths`, finite and nonnegative. It
     /// replaces the layer width without the 0.6 pixel minimum of the default outline. A filled
     /// shape then draws an outline of this width in its own color, as Matplotlib draws the edge
-    /// color `"face"`; zero draws no outline.
+    /// color `"face"`; zero draws no outline. An open shape or a stroke shape (plus, cross) of
+    /// zero width draws nothing, in the plot and in the legend key, as Matplotlib draws a mark
+    /// without face color and line width. The legend text and the row counts stay.
     pub edge_width: Option<f64>,
     /// Opacity of the marks and of their legend key, the Matplotlib `alpha`, in `[0, 1]`.
     pub opacity: Option<f64>,
@@ -421,11 +423,15 @@ pub fn projection_svg(
             }
         };
         if !layer.rows.is_empty() {
+            // The key outline is at least one pixel wide, so a thin outline stays visible. A zero
+            // width stays zero: a mark that draws nothing has an empty key, and the text stays.
             legend.push(Key::Glyph {
                 text: format!("{} ({})", layer.label, points.len()),
                 shape: layer.shape,
                 paint: GlyphPaint {
-                    edge: paint.edge.map(|(color, width)| (color, width.max(1.0))),
+                    edge: paint.edge.map(|(color, width)| {
+                        (color, if width > 0.0 { width.max(1.0) } else { 0.0 })
+                    }),
                     ..paint
                 },
             });

@@ -721,7 +721,8 @@ draws 100 pixels per inch, so a width of `w` points draws `w * 100/72` pixels.
   points; `alpha` sets the opacity of the marks.
 - `facecolors` with a color draws a filled mark of that color; `edgecolors` can then be `none` (no outline, also
   with `linewidths`) or the same color. `facecolors` `none` draws an open mark, in the color of `edgecolors` when
-  that key has one; with `edgecolors` `none` too, the class draws no visible mark.
+  that key has one; with `edgecolors` `none` too, the class draws no visible mark. An open mark or a `+` or `x`
+  mark with `linewidths` zero draws nothing, in the plot and in the legend key, as in Matplotlib.
 - `plot_options_intervals` and `plot_options_box` style the interval guides and the solution box: `color`,
   `linewidth` in points, `linestyle` (solid, or the Matplotlib dash patterns of `--`, `-.`, and `:`), and `alpha`. A
   `linestyle` of `none` or a zero `linewidth` hides those lines.
