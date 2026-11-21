@@ -127,6 +127,53 @@ fn interval_guides_follow_plot_intervals() {
     assert!(!without.svg.contains("stroke=\"#888888\""));
 }
 
+/// A marker area, an edge width, and an opacity replace the layer defaults, and a line opacity
+/// fades the guides. Fixture: [`fixture`] with infeasible rings of area 144 square points (radius
+/// 8.33 pixels), edge width 2.16 points (3 pixels), and opacity 0.35; valid circles with an edge
+/// width of 1.8 points (2.5 pixels); guides at opacity 0.4.
+///
+/// Regression: the figure ignores these overrides, or a filled mark draws no outline for an
+/// explicit edge width.
+#[test]
+fn marker_and_line_overrides_set_area_edge_width_and_opacity() {
+    use designopt_plotting::style::MarkerShape;
+    use designopt_plotting::{LineOptions, MarkerOptions};
+    let style = ProjectionStyle {
+        infeasible_options: MarkerOptions {
+            area: Some(144.0),
+            edge_width: Some(2.16),
+            opacity: Some(0.35),
+            ..MarkerOptions::default()
+        },
+        valid_options: MarkerOptions {
+            shape: Some(MarkerShape::Circle),
+            edge_width: Some(1.8),
+            ..MarkerOptions::default()
+        },
+        interval_options: LineOptions {
+            opacity: Some(0.4),
+            ..LineOptions::default()
+        },
+        ..two_colors()
+    };
+    let plot = draw(&fixture(), &style).unwrap();
+    let ring = format!(
+        "r=\"8.33\" fill=\"#ffffff\" stroke=\"{}\" stroke-width=\"3.00\" opacity=\"0.35\"",
+        hex(darker_color(BAD_COLOR, 0.75))
+    );
+    assert_eq!(plot.svg.matches(&ring).count(), 2, "two infeasible rows");
+    let dot = format!(
+        "fill=\"{0}\" stroke=\"{0}\" stroke-width=\"2.50\"/>",
+        hex(GOOD_COLOR)
+    );
+    assert!(plot.svg.contains(&dot), "outlined valid circle");
+    assert_eq!(
+        plot.svg.matches("stroke-opacity=\"0.40\"").count(),
+        5,
+        "four guides and one key"
+    );
+}
+
 /// An empty requirement palette is an input error.
 ///
 /// Regression: a violated row drawn without a color.

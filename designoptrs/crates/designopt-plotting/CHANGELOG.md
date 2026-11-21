@@ -50,6 +50,10 @@
   `LineOptions`: the layered projection figure of DesignOptPy `plot_projection` with requirement palettes and labels,
   rejected color, marker and line overrides, interval guides, and the solution box. The legend counts the rows of
   each layer.
+- `MarkerOptions` has `area` (the scatter size `s` in square points; it replaces the density-scaled layer area),
+  `edge_width` (the outline width in points, without the 0.6 pixel minimum of the default; a filled shape then draws
+  an outline in its own color), and `opacity`. `LineOptions` has `opacity`. Each opacity lies in `[0, 1]` and also
+  fades the legend key. Unset fields keep the current output; invalid values are input errors.
 - Number text of the SSO views: three significant digits, and values from 999.5 to below 10 000 as whole numbers
   (`1230`, `1000`), never in e notation.
 - Documentation: the open-triangle mark of a missing value holds for the generic history and curve figures; the SSO,

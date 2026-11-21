@@ -34,8 +34,19 @@ pub struct MarkerOptions {
     pub shape: Option<MarkerShape>,
     /// `Some(false)` draws an open shape (white inside), `Some(true)` a filled one.
     pub filled: Option<bool>,
-    /// Area factor relative to the layer default, finite and positive.
+    /// Area factor relative to the layer area (the default area or `area`), finite and positive.
     pub size: Option<f64>,
+    /// Marker area in square points, the Matplotlib scatter size `s`, finite and positive. It
+    /// replaces the density-scaled default area of the layer, so it does not shrink above 400
+    /// rows. A mark of area `s` has the area of a circle of diameter `sqrt(s)` points.
+    pub area: Option<f64>,
+    /// Outline width in points, the Matplotlib scatter `linewidths`, finite and nonnegative. It
+    /// replaces the layer width without the 0.6 pixel minimum of the default outline. A filled
+    /// shape then draws an outline of this width in its own color, as Matplotlib draws the edge
+    /// color `"face"`; zero draws no outline.
+    pub edge_width: Option<f64>,
+    /// Opacity of the marks and of their legend key, the Matplotlib `alpha`, in `[0, 1]`.
+    pub opacity: Option<f64>,
     /// Legend label of the layer.
     pub label: Option<String>,
 }
@@ -49,6 +60,8 @@ pub struct LineOptions {
     pub width: Option<f64>,
     /// Dash and gap lengths in multiples of the width; `Some(vec![])` is solid.
     pub dash: Option<Vec<f64>>,
+    /// Opacity of the lines and of their legend key, the Matplotlib `alpha`, in `[0, 1]`.
+    pub opacity: Option<f64>,
 }
 
 /// Appearance of a projection figure. The field names equal the DesignOptPy `plot_projection`
@@ -142,7 +155,8 @@ const REQUIREMENT_SHAPES: [MarkerShape; 5] = [
 /// Pixels per typographic point at 100 pixels per inch.
 const PIXELS_PER_POINT: f64 = 100.0 / 72.0;
 
-/// One drawn layer: rows, label, shape, color, open flag, radius, and edge width.
+/// One drawn layer: rows, label, shape, color, open flag, radius, default edge width, the caller
+/// edge width (both in pixels), and opacity.
 struct Layer {
     rows: Vec<usize>,
     label: String,
@@ -151,6 +165,8 @@ struct Layer {
     open: bool,
     radius: f64,
     width: f64,
+    edge_width: Option<f64>,
+    opacity: f64,
 }
 
 /// Return the radius in pixels of a marker of area `s` square points (the Matplotlib scatter size).
@@ -173,7 +189,8 @@ fn radius_of(area: f64) -> f64 {
 /// Errors (`InvalidInput`): per-row slices whose lengths differ from `points.nrows()`, points
 /// without two columns, nonfinite or reversed design or box bounds, more rows than `max_points`,
 /// `requirement_colors must contain at least one color`, a label that fails the label check, a
-/// marker size that is not finite and positive, a line width that is not finite and positive, and
+/// marker size or area that is not finite and positive, a marker edge width that is not finite and
+/// nonnegative, an opacity outside `[0, 1]`, a line width that is not finite and positive, and
 /// dash entries that are not finite and nonnegative with a positive sum; the
 /// `PlotOptions::validate` errors; and an `options.x_scale` or `options.y_scale` that is not
 /// linear ("this plot draws linear axes only: set x_scale and y_scale to linear").
@@ -235,10 +252,25 @@ pub fn projection_svg(
         if marker.size.is_some_and(|s| !(s.is_finite() && s > 0.0)) {
             return Err(invalid("marker size must be finite and positive"));
         }
+        if marker.area.is_some_and(|s| !(s.is_finite() && s > 0.0)) {
+            return Err(invalid("marker area must be finite and positive"));
+        }
+        if marker
+            .edge_width
+            .is_some_and(|w| !(w.is_finite() && w >= 0.0))
+        {
+            return Err(invalid("marker edge width must be finite and nonnegative"));
+        }
+        if marker.opacity.is_some_and(|a| !(0.0..=1.0).contains(&a)) {
+            return Err(invalid("marker opacity must lie in [0, 1]"));
+        }
     }
     for line in [&style.interval_options, &style.box_options] {
         if line.width.is_some_and(|w| !(w.is_finite() && w > 0.0)) {
             return Err(invalid("line width must be finite and positive"));
+        }
+        if line.opacity.is_some_and(|a| !(0.0..=1.0).contains(&a)) {
+            return Err(invalid("line opacity must lie in [0, 1]"));
         }
         if let Some(dash) = &line.dash
             && !dash.is_empty()
@@ -263,8 +295,10 @@ pub fn projection_svg(
             shape: options.shape.unwrap_or(shape),
             color: options.color.unwrap_or(color),
             open: options.filled.map_or(open, |filled| !filled),
-            radius: radius_of(area * options.size.unwrap_or(1.0)),
+            radius: radius_of(options.area.unwrap_or(area) * options.size.unwrap_or(1.0)),
             width: width * PIXELS_PER_POINT,
+            edge_width: options.edge_width.map(|w| w * PIXELS_PER_POINT),
+            opacity: options.opacity.unwrap_or(1.0),
         }
     };
     let select =
@@ -365,18 +399,25 @@ pub fn projection_svg(
             .filter(|&&r| finite[r])
             .map(|&r| [data.points[[r, 0]], data.points[[r, 1]]])
             .collect();
-        // Strokes (cross, plus) and open shapes draw their outline in the layer color.
+        // Strokes (cross, plus) and open shapes draw their outline in the layer color. A filled
+        // shape draws an outline only with a caller edge width, in its own color.
         let paint = if layer.shape.is_stroke() || layer.open {
             GlyphPaint {
                 fill: None,
-                edge: Some((layer.color, layer.width.max(0.6))),
-                opacity: 1.0,
+                edge: Some((
+                    layer.color,
+                    layer.edge_width.unwrap_or(layer.width.max(0.6)),
+                )),
+                opacity: layer.opacity,
             }
         } else {
             GlyphPaint {
                 fill: Some(layer.color),
-                edge: None,
-                opacity: 1.0,
+                edge: layer
+                    .edge_width
+                    .filter(|width| *width > 0.0)
+                    .map(|width| (layer.color, width)),
+                opacity: layer.opacity,
             }
         };
         if !layer.rows.is_empty() {
@@ -401,7 +442,8 @@ pub fn projection_svg(
         let width = line.width.unwrap_or(1.2);
         let dash = line.dash.clone().unwrap_or_else(|| vec![3.7, 1.6]);
         let stroke = Stroke::solid(line.color.unwrap_or(GUIDE_COLOR), width)
-            .dashed(&dash.iter().map(|v| v * width).collect::<Vec<_>>());
+            .dashed(&dash.iter().map(|v| v * width).collect::<Vec<_>>())
+            .faded(line.opacity.unwrap_or(1.0));
         for x in [data.box_lower[0], data.box_upper[0]] {
             panel.marks.push(Mark::VLine {
                 x,
@@ -456,7 +498,9 @@ pub fn projection_svg(
                 },
             });
         }
-        let stroke = Stroke::solid(color, width).dashed(&dash);
+        let stroke = Stroke::solid(color, width)
+            .dashed(&dash)
+            .faded(line.opacity.unwrap_or(1.0));
         panel.marks.push(Mark::Polygon {
             points: corners,
             fill: Fill {

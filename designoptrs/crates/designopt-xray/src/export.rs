@@ -152,8 +152,9 @@ impl XRaySession {
     /// Render one current projection with a caller style, as the DesignOptPy X-Ray app draws it.
     ///
     /// Inputs: `projection_index`, a retained panel; `style`, the appearance of the projection
-    /// figure (see [`designopt_plotting::ProjectionStyle`]; [`projection_style`] gives the colors
-    /// and texts of the configuration); `options`, the title, size, axis limits, and row limit.
+    /// figure (see [`designopt_plotting::ProjectionStyle`]; [`projection_style`] gives the colors,
+    /// texts, and display options of the configuration); `options`, the title, size, axis limits,
+    /// and row limit.
     /// When `style.axes_labels` is `None`, the axes take the labels of the pair's variables, as
     /// [`XRaySession::projection_svg`] does. Without explicit limits, the axes span the
     /// design-space bounds of the pair.
@@ -579,6 +580,10 @@ fn portable_optimization(result: &OptimizationResult) -> OptimizationResult {
     }
 }
 
+/// Pixels per typographic point in the projection figure, which draws 100 pixels per inch, as
+/// `designopt_plotting::projection_svg` converts the point sizes of its own layers.
+const PIXELS_PER_POINT: f64 = 100.0 / 72.0;
+
 /// Return the projection style of a configuration, as the DesignOptPy X-Ray app passes its
 /// classes and display options to `plot_projection`.
 ///
@@ -589,28 +594,73 @@ fn portable_optimization(result: &OptimizationResult) -> OptimizationResult {
 /// requirement class instead: the color `BAD_COLOR` and the label "Bad design".
 /// [`XRaySession::projection_svg_with_style`] then draws every violated row in that class.
 ///
-/// The display options `config.display` replace the layer defaults, key by key:
+/// The display options `config.display` replace the layer defaults, key by key. Sizes use the
+/// Matplotlib point (1/72 inch), as in the window. The figure draws 100 pixels per inch, so a
+/// width of `w` points draws `w * 100/72` pixels.
 ///
 /// - `plot_options_valid`, `plot_options_bad`, and `plot_options_physically_infeasible` style the
 ///   valid layer, the requirement and model-rejected layers, and the physically infeasible layer.
-///   `marker` sets the shape. `facecolors` with a color draws a filled mark of that color.
-///   `facecolors` `none` draws an open mark, in the color of `edgecolors` when that key has one.
+///   `marker` sets the shape. `s` sets the marker area in square points (`MarkerOptions::area`);
+///   this area does not shrink with the row count. `linewidths` sets the outline width in points
+///   (`MarkerOptions::edge_width`). `alpha` sets the opacity of the marks.
+/// - `facecolors` with a color draws a filled mark of that color. `edgecolors` can then be `none`
+///   (no outline, also with `linewidths`) or the same color. `facecolors` `none` draws an open
+///   mark, in the color of `edgecolors` when that key has one. With `edgecolors` `none` too, the
+///   class draws no visible mark (opacity zero).
 /// - `plot_options_intervals` and `plot_options_box` style the interval guides and the solution
-///   box: `color`, `linewidth`, and `linestyle` (solid, or the Matplotlib dash patterns of `--`,
-///   `-.`, and `:`, in multiples of the width). A `linestyle` of `none` or a `linewidth` of zero
-///   hides those lines.
+///   box: `color`, `linewidth` (points, converted to pixels), `linestyle` (solid, or the
+///   Matplotlib dash patterns of `--`, `-.`, and `:`, in multiples of the width), and `alpha`. A
+///   `linestyle` of `none` or a `linewidth` of zero hides those lines.
 ///
 /// A key that is `None` keeps its layer default, so the default display options give the style
 /// of the classes alone. `axes_labels` stays `None`, because the labels depend on the pair.
 ///
-/// Limits: the SVG figure has no control for the marker area `s`, the edge width `linewidths`,
-/// the opacity `alpha` of marks and lines, an `edgecolors` color without `facecolors` `none` (an
-/// SVG mark has one color), the text keys `axis_labels_options` and `legend_options`, and the
-/// keys of the current box and the selection patches. These keys style the native window only.
+/// Theory: the figure draws each mark in one color, filled or as an outline. It has fixed text
+/// sizes and colors, and it has no interactive elements of the window. A key that the figure
+/// cannot draw is an error, not a silent omission. A styled export therefore never differs from
+/// the requested style without a signal.
 ///
-/// Input: a configuration with valid display options (see `XRayDisplayOptions::validate`).
-/// Output: the style; no error.
-pub fn projection_style(config: &XRayConfig) -> ProjectionStyle {
+/// Input: a configuration. Output: the style.
+///
+/// Errors (`InvalidInput`): the errors of `XRayDisplayOptions::validate`; an `edgecolors` without
+/// `facecolors`, or an `edgecolors` color that differs from the `facecolors` color (the figure
+/// draws each mark in one color); and a set window-only option: `axis_labels_options` and
+/// `legend_options` (text style), `draggable_lines_color` and `draggable_line_options` (the
+/// current box), or `patch_relative_width`, `patch_alpha`, and `patch_options` (the selection
+/// patches). Reset such an option to its default to draw a styled projection of the
+/// configuration.
+pub fn projection_style(config: &XRayConfig) -> Result<ProjectionStyle> {
+    let display = &config.display;
+    display.validate()?;
+    let window_only = [
+        (
+            "axis_labels_options",
+            display.axis_labels_options != Default::default(),
+        ),
+        (
+            "legend_options",
+            display.legend_options != Default::default(),
+        ),
+        (
+            "draggable_lines_color",
+            display.draggable_lines_color.is_some(),
+        ),
+        (
+            "draggable_line_options",
+            display.draggable_line_options != Default::default(),
+        ),
+        (
+            "patch_relative_width",
+            display.patch_relative_width.is_some(),
+        ),
+        ("patch_alpha", display.patch_alpha.is_some()),
+        ("patch_options", display.patch_options != Default::default()),
+    ];
+    if let Some((name, _)) = window_only.iter().find(|(_, set)| *set) {
+        return Err(XRayError::InvalidInput(format!(
+            "display option {name} styles the native window only; reset it to draw a styled projection"
+        )));
+    }
     let mut style = ProjectionStyle::default();
     if config.marker_criterion.is_none() {
         // One common class, as the DesignOptPy app draws `marker_colors_criterion = None`.
@@ -628,37 +678,64 @@ pub fn projection_style(config: &XRayConfig) -> ProjectionStyle {
             .map(|q| q.violation_text.clone())
             .collect();
     }
-    let display = &config.display;
-    style.valid_options = marker_options(&display.plot_options_valid);
-    style.bad_options = marker_options(&display.plot_options_bad);
-    style.infeasible_options = marker_options(&display.plot_options_physically_infeasible);
+    style.valid_options = marker_options("plot_options_valid", &display.plot_options_valid)?;
+    style.bad_options = marker_options("plot_options_bad", &display.plot_options_bad)?;
+    style.infeasible_options = marker_options(
+        "plot_options_physically_infeasible",
+        &display.plot_options_physically_infeasible,
+    )?;
     (style.interval_options, style.plot_intervals) = line_options(&display.plot_options_intervals);
     (style.box_options, style.plot_solution_box) = line_options(&display.plot_options_box);
-    style
+    Ok(style)
 }
 
 /// Return the marker overrides of the projection figure for the portable scatter keys of one
-/// sample class (see [`projection_style`] for the rules). Keys without a figure control are left
-/// out. Input: the keys. Output: the overrides; all `None` for the default keys.
-fn marker_options(keys: &MarkerStyleOptions) -> MarkerOptions {
+/// sample class (see [`projection_style`] for the rules).
+///
+/// Input: `name`, the option name for error messages; `keys`, validated keys (a size is finite
+/// and positive, a width finite and nonnegative, an opacity in `[0, 1]`). Output: the overrides,
+/// all `None` for the default keys. Errors (`InvalidInput`): an `edgecolors` without
+/// `facecolors`, or an `edgecolors` color that differs from the `facecolors` color.
+fn marker_options(name: &str, keys: &MarkerStyleOptions) -> Result<MarkerOptions> {
     let mut options = MarkerOptions {
         shape: keys.marker.map(marker_shape),
+        area: keys.s,
+        edge_width: keys.linewidths,
+        opacity: keys.alpha,
         ..MarkerOptions::default()
     };
-    match keys.facecolors {
-        Some(PaintColor::Rgb(color)) => {
-            options.color = Some(color);
-            options.filled = Some(true);
+    match (keys.facecolors, keys.edgecolors) {
+        (None, None) => {}
+        (None, Some(_)) => {
+            return Err(XRayError::InvalidInput(format!(
+                "{name} key 'edgecolors' needs 'facecolors' in the projection figure, which draws each mark in one color"
+            )));
         }
-        Some(PaintColor::None) => {
-            options.filled = Some(false);
-            if let Some(PaintColor::Rgb(color)) = keys.edgecolors {
-                options.color = Some(color);
+        (Some(PaintColor::Rgb(face)), edge) => {
+            options.color = Some(face);
+            options.filled = Some(true);
+            match edge {
+                None => {}
+                Some(PaintColor::None) => options.edge_width = Some(0.0),
+                Some(PaintColor::Rgb(color)) if color == face => {}
+                Some(PaintColor::Rgb(_)) => {
+                    return Err(XRayError::InvalidInput(format!(
+                        "{name} key 'edgecolors' differs from 'facecolors', but the projection figure draws each mark in one color"
+                    )));
+                }
             }
         }
-        None => {}
+        (Some(PaintColor::None), edge) => {
+            options.filled = Some(false);
+            match edge {
+                None => {}
+                Some(PaintColor::Rgb(color)) => options.color = Some(color),
+                // No fill and no edge: Matplotlib draws nothing visible.
+                Some(PaintColor::None) => options.opacity = Some(0.0),
+            }
+        }
     }
-    options
+    Ok(options)
 }
 
 /// Return the figure glyph of a Matplotlib marker code. Every portable code has a glyph of the
@@ -679,7 +756,8 @@ fn marker_shape(code: MarkerCode) -> MarkerShape {
 
 /// Return the line overrides of the projection figure for portable line keys, and whether the
 /// lines show (see [`projection_style`] for the rules). Input: validated keys (a width is finite
-/// and nonnegative). Output: the overrides, all `None` for the default keys, and `false` for a
+/// and nonnegative, an opacity in `[0, 1]`). Output: the overrides, all `None` for the default
+/// keys, with a positive width in points converted to pixels (`100/72`), and `false` for a
 /// `linestyle` of `none` or a zero `linewidth`.
 fn line_options(keys: &LineStyleOptions) -> (LineOptions, bool) {
     // The Matplotlib dash patterns (`lines.dashed_pattern` and its peers), in multiples of the width.
@@ -693,8 +771,12 @@ fn line_options(keys: &LineStyleOptions) -> (LineOptions, bool) {
     let hidden = keys.linestyle == Some(LineStyleCode::None) || keys.linewidth == Some(0.0);
     let options = LineOptions {
         color: keys.color,
-        width: keys.linewidth.filter(|width| *width > 0.0),
+        width: keys
+            .linewidth
+            .filter(|width| *width > 0.0)
+            .map(|points| points * PIXELS_PER_POINT),
         dash,
+        opacity: keys.alpha,
     };
     (options, !hidden)
 }
