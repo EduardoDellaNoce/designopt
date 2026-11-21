@@ -9,6 +9,7 @@ noninteractive backend, read the written files back, and close every figure they
 
 from __future__ import annotations
 
+import gc
 import re
 import subprocess
 from collections.abc import Iterator
@@ -24,6 +25,7 @@ from matplotlib.artist import Artist
 from matplotlib.backend_bases import RendererBase
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.figure import Figure
+from matplotlib.text import Text
 from numpy.testing import assert_allclose
 from PIL import Image, ImageSequence
 
@@ -253,6 +255,35 @@ def test_legend_without_valid_artists_is_not_created(figure: Figure) -> None:
     assert legend_valid(figure.subplots(), [None], ["unused"]) is None
 
 
+def test_legend_valid_without_valid_entries_removes_the_old_legend(figure: Figure) -> None:
+    """Check that a legend request without valid entries removes the old legend.
+
+    Parameters
+    ----------
+    figure : Figure
+        Noninteractive figure fixture whose artists are cleared after the test.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    The first call builds a legend for the line. After the line is removed, no entry is
+    valid, so the axes must have no legend: the old legend draws its keys with its own
+    artists and would still show the removed line.
+
+    Regression: A stale legend that keeps keys for removed artists.
+    """
+    axes = figure.subplots()
+    line = axes.plot([0, 1], [0, 1])[0]
+    assert legend_valid(axes, [line], ["sample"]) is not None
+    line.remove()
+    assert legend_valid(axes, [line], ["sample"]) is None
+    assert axes.get_legend() is None
+
+
 def test_figure_text_formatting_applies_title_size_and_interpreter(figure: Figure) -> None:
     """Check figure text formatting applies title size and interpreter.
 
@@ -288,6 +319,42 @@ def test_figure_text_formatting_applies_title_size_and_interpreter(figure: Figur
     )
     assert_allclose(axes.title.get_fontsize(), 11, rtol=1e-12)
     assert not axes.title.get_parse_math()
+
+
+def test_latex_interpreter_switches_on_tex_typesetting(figure: Figure) -> None:
+    """Check that ``"latex"`` switches on TeX typesetting and the default switches it off.
+
+    Parameters
+    ----------
+    figure : Figure
+        Noninteractive figure fixture whose artists are cleared after the test.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    ``"latex"`` sets the TeX switch of every existing text object. The default ``"tex"`` sets
+    it off again and keeps Matplotlib math text on. The test never draws the figure, so it
+    needs no LaTeX installation, and it changes no ``rcParams``.
+
+    Regression: ``"latex"`` and ``"tex"`` giving the same result (a value without effect), or a
+    default that needs an external LaTeX installation.
+    """
+    axes = figure.subplots()
+    axes.set_title("$x^2$")
+    axes.set_xlabel("length")
+    axes.plot([0, 1], [0, 1], label="sample")
+    axes.legend()
+    figure.suptitle("summary")
+    format_figure_text(figure, interpreter="latex")
+    texts = figure.findobj(match=Text)
+    assert texts
+    assert all(text.get_usetex() for text in texts)
+    format_figure_text(figure)
+    assert all(not text.get_usetex() and text.get_parse_math() for text in texts)
 
 
 def test_figure_text_formatting_changes_only_the_selected_figure(figure: Figure) -> None:
@@ -407,6 +474,88 @@ def test_figure_size_in_centimeters_converts_to_inches(figure: Figure) -> None:
     """
     assert set_figure_size(figure, [10, 5], units="centimeters") is figure
     assert_allclose(figure.get_size_inches(), np.array([10, 5]) / 2.54)
+
+
+def test_figure_size_in_points_converts_at_72_points_per_inch(figure: Figure) -> None:
+    """Check that a figure size in points converts at 72 points per inch.
+
+    Parameters
+    ----------
+    figure : Figure
+        Noninteractive figure fixture whose artists are cleared after the test.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    A point is 1/72 inch, so 144 by 72 points is 2 by 1 inches. The same case is in the
+    reference vector ``G197-figure-size-units.json`` (288 by 216 points at 100 DPI).
+
+    Regression: Points rejected or converted with the pixel or centimeter factor.
+    """
+    assert set_figure_size(figure, [144, 72], units="pt") is figure
+    assert_allclose(figure.get_size_inches(), [2.0, 1.0], rtol=1e-12)
+
+
+def test_figure_size_none_keeps_the_current_size(figure: Figure) -> None:
+    """Check that ``size=None`` keeps the current figure size.
+
+    Parameters
+    ----------
+    figure : Figure
+        Noninteractive figure fixture whose artists are cleared after the test.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    The Agg canvas has no window, so a position alone changes nothing that the test can see.
+    Both calls must return the same figure and keep its 3 by 2 inch size.
+
+    Regression: A required size forced callers to restate the size to keep it or to move the
+    window only.
+    """
+    figure.set_size_inches(3, 2)
+    assert set_figure_size(figure) is figure
+    assert set_figure_size(figure, None, units="cm", position=[1, 1]) is figure
+    assert_allclose(figure.get_size_inches(), [3.0, 2.0], rtol=1e-12)
+
+
+@pytest.mark.parametrize("units", ["normalized", "characters", "furlongs"])
+def test_screen_relative_figure_units_are_rejected(figure: Figure, units: str) -> None:
+    """Check that screen-relative and unknown figure-size units raise without a change.
+
+    Parameters
+    ----------
+    figure : Figure
+        Noninteractive figure fixture whose artists are cleared after the test.
+    units : str
+        Unsupported unit: relative to the screen, relative to the system font, or unknown.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    The units are checked before any change, also when no size is given, so the 3 by 2 inch
+    size stays.
+
+    Regression: A misspelled or screen-relative unit passing silently.
+    """
+    figure.set_size_inches(3, 2)
+    with pytest.raises(ValueError, match="units"):
+        set_figure_size(figure, [1, 1], units=units)
+    with pytest.raises(ValueError, match="units"):
+        set_figure_size(figure, units=units)
+    assert_allclose(figure.get_size_inches(), [3.0, 2.0], rtol=1e-12)
 
 
 def test_print_export_creates_each_requested_format(figure: Figure, tmp_path: Path) -> None:
@@ -771,7 +920,7 @@ def test_rotation_gif_encodes_timing_and_restores_view(tmp_path: Path) -> None:
         duration=1,
         frames_per_second=2,
         save_video=False,
-        gif_options={"loop": 0, "optimize": False},
+        gif_options={"loop": 0},
     )
     assert isinstance(output, Path)
     assert output.is_file()
@@ -785,6 +934,117 @@ def test_rotation_gif_encodes_timing_and_restores_view(tmp_path: Path) -> None:
             frames.append(np.asarray(frame.convert("RGB")).copy())
         assert not np.array_equal(frames[0], frames[1])
     assert_allclose((axes.elev, axes.azim), original, rtol=1e-12, atol=1e-12)
+
+
+def test_rotation_gif_writes_every_view_even_when_views_repeat(
+    figure: Figure, tmp_path: Path
+) -> None:
+    """Check that the rotation GIF keeps one frame per view when all views are identical.
+
+    Parameters
+    ----------
+    figure : Figure
+        Noninteractive figure fixture whose artists are cleared after the test.
+    tmp_path : Path
+        Pytest-owned temporary directory for generated output.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    A 3-D axes without artists and with its axis drawing switched off looks the same from
+    every azimuth. One second at four frames per second asks for four frames of 250 ms each.
+    A writer that merges identical frames would store one frame of 1000 ms.
+
+    Regression: Identical views merged into fewer frames, so the frame count and timing no
+    longer match the request.
+    """
+    figure.set_size_inches(1, 1)
+    axes = figure.add_subplot(projection="3d")
+    axes.set_axis_off()
+    output = save_gif_video_3d_azimuth_rotation(
+        figure, tmp_path / "blank", duration=1, frames_per_second=4, save_video=False
+    )
+    assert isinstance(output, Path)
+    with Image.open(output) as animation:
+        assert animation.n_frames == 4
+        delays = [frame.info["duration"] for frame in ImageSequence.Iterator(animation)]
+    assert delays == [250, 250, 250, 250]
+
+
+def test_rotation_gif_keeps_a_bounded_number_of_captured_frames(tmp_path: Path) -> None:
+    """Check that the rotation GIF writer holds a bounded number of captured images.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest-owned temporary directory for generated output.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    The canvas counts the live Pillow images before it draws each frame. The count just
+    before the export is the baseline, so images that other code holds do not matter. A
+    streamed writer holds at most the previous frame while it draws the next one. The former
+    writer kept every earlier frame, so its count rose by 11 over 12 frames.
+
+    Regression: The GIF writer keeping all captured frames in memory, which forced a
+    frame-count ceiling.
+    """
+
+    counts: list[int] = []
+
+    def live_image_count() -> int:
+        """Count the Pillow images that the garbage collector tracks.
+
+        No input arguments.
+
+        Returns
+        -------
+        int
+            Number of live ``PIL.Image.Image`` objects.
+        """
+        return sum(isinstance(item, Image.Image) for item in gc.get_objects())
+
+    class CountingCanvas(FigureCanvasAgg):
+        """Render through Agg and record the live image count before each draw."""
+
+        def draw(self) -> None:
+            """Record the live image count, then draw the figure.
+
+            No input arguments.
+
+            Returns
+            -------
+            None
+                No value.
+            """
+            counts.append(live_image_count())
+            super().draw()
+
+    figure = Figure(figsize=(1, 1))
+    CountingCanvas(figure)
+    axes = figure.add_subplot(projection="3d")
+    axes.plot([0, 1], [0, 1], [0, 1])
+    try:
+        baseline = live_image_count()
+        output = save_gif_video_3d_azimuth_rotation(
+            figure, tmp_path / "bounded", duration=1, frames_per_second=12, save_video=False
+        )
+        assert isinstance(output, Path)
+        with Image.open(output) as animation:
+            assert animation.n_frames == 12
+    finally:
+        figure.clear()
+    assert len(counts) == 12
+    assert max(counts) - baseline <= 3
 
 
 def test_rotation_export_restores_rolled_camera_projection(figure: Figure, tmp_path: Path) -> None:
@@ -928,16 +1188,23 @@ def test_rotation_failure_preserves_output_and_restores_view(tmp_path: Path) -> 
         ({"save_gif": False, "save_video": False}, "at least one"),
         ({"duration": 0.1, "frames_per_second": 1}, "rounded frame count"),
         ({"gif_options": ("Quality",)}, "name/value"),
+        ({"gif_options": {"optimize": True}, "save_video": False}, "unsupported gif_options"),
+        ({"gif_options": {"duration": 1e6}, "save_video": False}, "GIF delay"),
+        (
+            {"camera_position": [1, 1, 1], "initial_azimuth": 10.0, "save_video": False},
+            "camera_position",
+        ),
     ],
 )
 def test_rotation_export_rejects_invalid_options(
-    options: dict[str, bool | float | tuple[str, ...]], token: str
+    options: dict[str, bool | float | tuple[str, ...] | dict[str, bool | float] | list[int]],
+    token: str,
 ) -> None:
     """Check rotation export rejects invalid options.
 
     Parameters
     ----------
-    options : dict[str, bool | float | tuple[str, ...]]
+    options : dict
         Parameterized option mapping or control value for the stated validation case.
     token : str
         Expected regular-expression fragment in the parameter's error message.
@@ -949,10 +1216,14 @@ def test_rotation_export_rejects_invalid_options(
 
     Notes
     -----
-    Cases disable both formats, round the frame count to zero, or provide an incomplete name/value
-    option sequence.
+    Cases disable both formats, round the frame count to zero, provide an incomplete name/value
+    option sequence, pass a GIF option of a whole-animation writer, ask for a delay above the
+    655350 ms limit of a GIF frame, or combine ``camera_position`` with an angle that would have
+    no effect. The GIF and camera cases pass ``save_video=False``, so they do not depend on an
+    FFmpeg installation.
 
-    Regression: Invalid animation controls must fail rather than produce empty or disabled exports.
+    Regression: Invalid animation controls must fail rather than produce empty or disabled
+    exports, and an option without effect must not pass silently.
     """
     figure = plt.figure()
     axes = figure.add_subplot(111, projection="3d")

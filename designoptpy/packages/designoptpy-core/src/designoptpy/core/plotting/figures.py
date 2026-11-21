@@ -10,10 +10,11 @@ values restore views after animation or export.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from math import atan2, degrees, hypot
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from types import MappingProxyType
+from typing import TYPE_CHECKING, Any, Final, cast
 
 import numpy as np
 from matplotlib import rcParams
@@ -25,6 +26,7 @@ from matplotlib.legend import Legend
 from matplotlib.text import Text
 from mpl_toolkits.mplot3d.axes3d import Axes3D
 
+from designoptpy.core.arrays import FloatArray
 from designoptpy.core.io.outputs import staged_output_files
 from designoptpy.core.plotting.style import figure_style
 
@@ -138,7 +140,7 @@ def activate_graphics_object(graphics_object: Artist | Axes | Figure) -> Artist 
 def format_figure_text(
     figure: Figure,
     *,
-    interpreter: str = "latex",
+    interpreter: str = "tex",
     text_font_size: float = 12.0,
     axes_font_size: float = 12.0,
     label_font_size: float = 13.5,
@@ -146,7 +148,7 @@ def format_figure_text(
     legend_font_size: float = 11.04,
     use_minimum_font_size: bool = True,
 ) -> Figure:
-    """Apply text sizes and math parsing to text objects within one figure.
+    """Apply text sizes and the text markup rule to text objects within one figure.
 
     The changes affect that figure alone and can preserve larger existing text sizes.
 
@@ -154,8 +156,14 @@ def format_figure_text(
     ----------
     figure : matplotlib.figure.Figure
         Figure whose existing text objects are modified.
-    interpreter : {"latex", "tex", "none"}, default="latex"
-        Enable or disable Matplotlib math parsing for text.
+    interpreter : {"tex", "latex", "none"}, default="tex"
+        How the markup of each text is processed, in any letter case:
+
+        - ``"tex"``: Matplotlib math text draws text between ``$`` signs; other characters
+          are literal.
+        - ``"latex"``: an external LaTeX installation typesets the whole text (Matplotlib
+          ``usetex``).
+        - ``"none"``: every character is literal; ``$`` signs are shown.
     text_font_size : float, default=12.0
         Positive size in points applied to general text objects.
     axes_font_size : float, default=12.0
@@ -178,6 +186,10 @@ def format_figure_text(
     ------
     ValueError
         If a font size is not positive and finite, or interpreter is unsupported.
+    RuntimeError
+        Raised later by Matplotlib, not by this function: after ``interpreter="latex"``,
+        drawing or saving the figure raises it when a LaTeX program is missing or rejects a
+        string.
 
     Notes
     -----
@@ -187,11 +199,40 @@ def format_figure_text(
     Left and right axes titles, legend titles, and figure or subfigure titles
     (``suptitle``) are other text objects, so they get ``text_font_size``.
     With use_minimum_font_size=True, take the larger of the stored and requested sizes.
-    The latex and tex settings enable Matplotlib's math parsing; none disables it.
 
     The default sizes are those of :func:`designoptpy.core.plotting.style.figure_style` with its
     default base size of 12 points: axis labels and titles are 1.125 times and legends 0.92
     times the base size. The function keeps the font family of each text object.
+
+    Each interpreter sets two switches of every existing text object: the TeX switch
+    (``Text.set_usetex``) and the math switch (``Text.set_parse_math``). ``"tex"`` sets
+    ``usetex`` off and math on, ``"latex"`` sets both on, and ``"none"`` sets both off. The
+    function sets the TeX switch explicitly, so ``"tex"`` and ``"none"`` also switch off TeX
+    typesetting that the Matplotlib setting ``text.usetex`` or an earlier ``"latex"`` call
+    switched on for these objects. It changes no global Matplotlib setting (``rcParams``) and
+    no other figure. Text created after the call keeps its own settings, except that a tick
+    label that Matplotlib creates later for a new tick position copies the TeX switch of an
+    existing tick label.
+
+    ``"latex"`` needs the ``latex`` program. Raster output (PNG, JPEG, TIFF, and the frames of
+    a GIF or a video) also needs ``dvipng`` 1.6 or later, and PostScript and EPS output also
+    need ``dvips`` and Ghostscript 9 or later. The function does not check for them, because
+    the programs needed depend on the later output format. Matplotlib runs LaTeX when it draws
+    the figure and raises ``RuntimeError`` with the name of a missing program or with the
+    LaTeX log of a rejected string. With ``"latex"``, every text must be valid LaTeX: outside
+    math mode the characters ``#``, ``$``, ``%``, ``&``, ``_``, ``^``, ``{``, ``}``, ``~``, and
+    ``\\`` have their LaTeX meaning, so a label such as ``x_1`` must be written ``$x_1$`` or
+    ``x\\_1``.
+
+    Matplotlib math text is a parser and layout engine inside Matplotlib for a subset of TeX
+    math. It needs no external program and draws glyphs from fonts that Matplotlib ships; with
+    the Computer Modern font of :func:`designoptpy.core.plotting.style.figure_style`, default
+    figures already have the LaTeX look. Matplotlib ``usetex`` writes each text into a small
+    LaTeX document and runs the external ``latex`` program, which produces a
+    device-independent (DVI) file. Matplotlib reads that file for vector output, or converts it
+    to a raster image with ``dvipng``. So ``"latex"`` supports full LaTeX, inside and outside
+    ``$`` signs, at the cost of an external installation and a slower first draw. Matplotlib
+    caches the results in its ``tex.cache`` folder.
     """
 
     sizes = np.asarray(
@@ -204,7 +245,7 @@ def format_figure_text(
         raise ValueError("interpreter must be 'latex', 'tex', or 'none'")
 
     def apply(text: Text, size: float) -> None:
-        """Apply the selected text-category size and math-parsing preference.
+        """Apply the selected text-category size and the switches of the interpreter.
 
         Parameters
         ----------
@@ -221,6 +262,7 @@ def format_figure_text(
             minimum-size policy from the enclosing formatting call.
         """
         text.set_fontsize(max(float(text.get_fontsize()), size) if use_minimum_font_size else size)
+        text.set_usetex(normalized_interpreter == "latex")
         text.set_parse_math(normalized_interpreter != "none")
 
     # Each text gets exactly one category size. Applying the general size first would let a
@@ -270,18 +312,28 @@ def legend_valid(
     Returns
     -------
     matplotlib.legend.Legend or None
-        Created legend, or ``None`` if no valid pair remains.
+        Created legend, or ``None`` when no valid pair remains; the axes then has no legend.
 
     Raises
     ------
     ValueError
-        If handles and labels have different lengths.
+        If handles and labels have different lengths. The axes is then unchanged.
 
     Notes
     -----
     The function omits detached artists, ``None`` artists, and empty labels. A detached artist
-    no longer belongs to a figure. It passes ``legend_options`` to
-    :meth:`matplotlib.axes.Axes.legend`.
+    no longer belongs to a figure. With at least one valid pair, it passes ``legend_options``
+    to :meth:`matplotlib.axes.Axes.legend`, which replaces an existing legend of the axes.
+    With no valid pair, it removes an existing legend of the axes and creates none, so
+    ``legend_options`` are not used.
+
+    After every successful call, the legend of ``axes`` lists exactly the valid pairs, or the
+    axes has no legend. Only the legend of ``axes`` changes; figure legends
+    (``figure.legend``) and the legends of other axes stay. A legend key claims that a drawn
+    object with that label exists. Matplotlib draws legend keys with its own handle artists,
+    which it creates from the original artists when it builds the legend. Removing an original
+    artist therefore does not remove its key, and an old legend would keep keys for objects
+    that no longer exist.
     """
 
     if len(handles) != len(labels):
@@ -292,118 +344,176 @@ def legend_valid(
         if handle is not None and handle.figure is not None and label
     ]
     if not pairs:
+        stale_legend = axes.get_legend()
+        if stale_legend is not None:
+            stale_legend.remove()
         return None
     options = cast(dict[str, Any], legend_options)
     return axes.legend([pair[0] for pair in pairs], [pair[1] for pair in pairs], **options)
 
 
+# Physical length units of a figure size or a window position: each accepted spelling (in
+# lowercase) maps to the number of units in one inch. 1 in = 2.54 cm = 25.4 mm = 72 pt.
+# Pixels have no fixed physical length. Their count per inch is the figure resolution
+# (``figure.dpi``), so they are handled separately.
+_LENGTH_UNITS_PER_INCH: Final[Mapping[str, float]] = MappingProxyType(
+    {
+        **dict.fromkeys(("inch", "inches", "in"), 1.0),
+        **dict.fromkeys(("centimeter", "centimeters", "centimetre", "centimetres", "cm"), 2.54),
+        **dict.fromkeys(("millimeter", "millimeters", "millimetre", "millimetres", "mm"), 25.4),
+        **dict.fromkeys(("point", "points", "pt"), 72.0),
+    }
+)
+_PIXEL_UNIT_NAMES: Final[frozenset[str]] = frozenset({"pixel", "pixels", "px"})
+# Units that are relative to the screen or to the system font, with the reason for rejection.
+_SCREEN_RELATIVE_UNITS: Final[Mapping[str, str]] = MappingProxyType(
+    {"normalized": "the screen", "characters": "the system font"}
+)
+_SUPPORTED_LENGTH_UNITS_TEXT: Final = "use inches, centimeters, millimeters, points, or pixels"
+
+
+def _units_per_inch(figure: Figure, units: str) -> float:
+    """Return how many of the requested length units make one inch on this figure.
+
+    Parameters
+    ----------
+    figure : matplotlib.figure.Figure
+        Figure whose resolution (``figure.dpi``, pixels per inch) defines a pixel.
+    units : str
+        One accepted spelling of inches, centimeters, millimeters, points, or pixels, in any
+        letter case.
+
+    Returns
+    -------
+    float
+        Positive units per inch: 1 for inches, 2.54 for centimeters, 25.4 for millimeters,
+        72 for points, and ``figure.dpi`` for pixels.
+
+    Raises
+    ------
+    ValueError
+        If ``units`` is screen-relative (``"normalized"``, ``"characters"``) or unknown. Every
+        message contains the word "units".
+    """
+    unit = units.casefold()
+    if unit in _PIXEL_UNIT_NAMES:
+        return float(figure.dpi)
+    if unit in _LENGTH_UNITS_PER_INCH:
+        return _LENGTH_UNITS_PER_INCH[unit]
+    if unit in _SCREEN_RELATIVE_UNITS:
+        raise ValueError(
+            f"figure-size units {unit!r} are relative to {_SCREEN_RELATIVE_UNITS[unit]} "
+            f"and are not supported; {_SUPPORTED_LENGTH_UNITS_TEXT}"
+        )
+    raise ValueError(f"unsupported figure-size units {units!r}; {_SUPPORTED_LENGTH_UNITS_TEXT}")
+
+
 def set_figure_size(
     figure: Figure,
-    size: Sequence[float],
+    size: Sequence[float] | None = None,
     *,
     units: str = "inches",
     position: Sequence[float] | None = None,
 ) -> Figure:
     """Set a figure's physical size and, when supported, its window position.
 
-    Pixel sizes use the figure's dots-per-inch (DPI) setting to convert to physical dimensions.
+    ``size=None`` keeps the current size, and ``position=None`` keeps the window where it is.
+    With both ``None``, the function changes nothing and returns the figure. The function
+    checks ``units``, ``size``, and ``position`` before it changes anything, so an invalid
+    call leaves the figure unchanged.
 
     Parameters
     ----------
     figure : matplotlib.figure.Figure
         Figure to resize.
-    size : sequence of float
-        Two positive finite values: width and height.
+    size : sequence of float, optional
+        Two positive finite values: width and height in ``units``. ``None`` keeps the
+        current size.
     units : str, default="inches"
-        Inches, centimetres, millimetres, or pixels. Accepted spellings include ``"in"``,
-        ``"cm"``, ``"mm"``, ``"px"``, and the full singular and plural names, in any letter
-        case.
+        Length unit of ``size`` and ``position``, in any letter case:
+
+        - inches: ``"inch"``, ``"inches"``, ``"in"``;
+        - centimeters: ``"centimeter(s)"``, ``"centimetre(s)"``, ``"cm"`` (2.54 per inch);
+        - millimeters: ``"millimeter(s)"``, ``"millimetre(s)"``, ``"mm"`` (25.4 per inch);
+        - points: ``"point"``, ``"points"``, ``"pt"`` (72 per inch);
+        - pixels: ``"pixel"``, ``"pixels"``, ``"px"`` (``figure.dpi`` per inch).
+
+        The function checks the units also when ``size`` and ``position`` are ``None``.
     position : sequence of float, optional
-        Two finite x/y coordinates of the window in the same units. The window belongs to
-        the graphical user interface (GUI) of the Matplotlib display implementation.
+        Two finite coordinates in ``units``: the top-left corner of the figure window,
+        measured from the top-left corner of the screen. The window belongs to the graphical
+        user interface (GUI) of the Matplotlib display backend. ``None`` keeps the window
+        where it is.
 
     Returns
     -------
     matplotlib.figure.Figure
-        The same modified figure.
+        The same figure, so the caller can pass it to another operation.
 
     Raises
     ------
     ValueError
-        If size or position has an invalid shape or finite range, or units is unsupported.
+        If ``units`` is unsupported or screen-relative (the message names the unit and the
+        reason), if ``size`` does not hold two positive finite values, or if ``position`` does
+        not hold two finite values.
 
     Notes
     -----
-    The position is applied only when the selected Matplotlib display implementation supports
-    window movement. A noninteractive canvas keeps its size change and ignores the position.
+    Physical units convert to inches with 1 in = 2.54 cm = 25.4 mm = 72 pt. A pixel is a
+    device pixel of the figure: ``inches = pixels / figure.dpi``. A point (1/72 inch) is the
+    unit of Matplotlib text sizes, so a size in points relates the figure to its text.
+
+    The position is applied only when the display backend has a movable window (the Qt
+    ``move`` method or the Tk ``wm_geometry`` method). A noninteractive canvas, such as the
+    canvas of a saved figure, keeps the size change and ignores the position.
+
+    Screen-relative units (``"normalized"``, a fraction of the screen, and ``"characters"``,
+    a multiple of the system font size) are not supported. A saved figure has no screen, and
+    Matplotlib exposes no portable screen or system-font metrics.
     """
 
-    values = np.asarray(size, dtype=float).reshape(-1)
-    if values.size != 2 or np.any(~np.isfinite(values)) or np.any(values <= 0):
-        raise ValueError("size must contain two positive finite values")
-    unit = units.casefold()
-    if unit in {"inch", "inches", "in"}:
-        inches = values
-    elif unit in {"centimeter", "centimeters", "centimetre", "centimetres", "cm"}:
-        inches = values / 2.54
-    elif unit in {"millimeter", "millimeters", "millimetre", "millimetres", "mm"}:
-        inches = values / 25.4
-    elif unit in {"pixel", "pixels", "px"}:
-        inches = values / figure.dpi
-    else:
-        raise ValueError("unsupported figure-size units")
-    figure.set_size_inches(float(inches[0]), float(inches[1]), forward=True)
+    units_per_inch = _units_per_inch(figure, units)
+    inches: FloatArray | None = None
+    if size is not None:
+        values = np.asarray(size, dtype=float).reshape(-1)
+        if values.size != 2 or np.any(~np.isfinite(values)) or np.any(values <= 0):
+            raise ValueError("size must contain two positive finite values")
+        inches = values / units_per_inch
+    pixels: FloatArray | None = None
     if position is not None:
-        _set_figure_position(figure, position, units)
+        location = np.asarray(position, dtype=float).reshape(-1)
+        if location.size != 2 or np.any(~np.isfinite(location)):
+            raise ValueError("position must contain two finite values")
+        pixels = location * (float(figure.dpi) / units_per_inch)
+    if inches is not None:
+        figure.set_size_inches(float(inches[0]), float(inches[1]), forward=True)
+    if pixels is not None:
+        _move_figure_window(figure, pixels)
     return figure
 
 
-def _set_figure_position(
-    figure: Figure,
-    position: Sequence[float],
-    units: str,
-) -> None:
+def _move_figure_window(figure: Figure, pixels: FloatArray) -> None:
     """Move the graphical user interface (GUI) window when the display backend supports it.
 
     Parameters
     ----------
     figure : matplotlib.figure.Figure
         Figure whose canvas manager may expose a GUI window.
-    position : sequence of float
-        Two finite window coordinates in the requested units.
-    units : str
-        Inches, centimetres, millimetres, or pixels.
+    pixels : numpy.ndarray
+        Two finite screen coordinates in pixels: the top-left window corner, measured from
+        the top-left screen corner. Each coordinate is rounded to a whole pixel.
 
     Returns
     -------
     None
         Move a supported GUI window in place. A noninteractive canvas remains unchanged.
 
-    Raises
-    ------
-    ValueError
-        If coordinates or units are invalid.
-
     Notes
     -----
-    Convert physical lengths using the figure's dots per inch (DPI), then use the available
-    window movement method. Noninteractive canvases have no movable window and remain unchanged.
+    The Qt ``move`` method and the Tk ``wm_geometry`` method both place the top-left window
+    corner. Noninteractive canvases have no movable window and remain unchanged.
     """
 
-    location = np.asarray(position, dtype=float).reshape(-1)
-    if location.size != 2 or np.any(~np.isfinite(location)):
-        raise ValueError("position must contain two finite values")
-    unit = units.casefold()
-    if unit in {"inch", "inches", "in"}:
-        pixels = location * figure.dpi
-    elif unit in {"centimeter", "centimeters", "centimetre", "centimetres", "cm"}:
-        pixels = location / 2.54 * figure.dpi
-    elif unit in {"millimeter", "millimeters", "millimetre", "millimetres", "mm"}:
-        pixels = location / 25.4 * figure.dpi
-    elif unit in {"pixel", "pixels", "px"}:
-        pixels = location
-    else:
-        raise ValueError("unsupported figure-position units")
     window = getattr(figure.canvas.manager, "window", None)
     if window is not None:
         if hasattr(window, "move"):
@@ -517,11 +627,15 @@ def save_print_figure(
     filename : path_like
         Base destination filename; each requested format replaces its suffix.
     units : str, default="centimeters"
-        Physical unit used when applying ``size`` or ``position``.
+        Length unit of ``size`` and ``position``: inches, centimeters, millimeters, points
+        (72 per inch), or pixels (``figure.dpi`` per inch), with the spellings of
+        :func:`set_figure_size`. It is used only when ``size`` or ``position`` is given.
     size : sequence of float, optional
-        Two positive physical figure dimensions.
+        Two positive figure dimensions in ``units``. ``None`` keeps the current size.
     position : sequence of float, optional
-        Two-value physical graphical user interface (GUI)-window origin.
+        Two coordinates in ``units`` of the top-left corner of the graphical user interface
+        (GUI) window, measured from the top-left screen corner. ``None`` keeps the window
+        where it is.
     color : color-like, default="white"
         Figure background color applied before export.
     paper_type : str, default="A4"
@@ -650,10 +764,8 @@ def save_print_figure(
         render_plans.append((output, save_options))
     created = tuple(output for output, _ in render_plans)
     try:
-        if size is not None:
+        if size is not None or position is not None:
             set_figure_size(figure, size, units=units, position=position)
-        elif position is not None:
-            _set_figure_position(figure, position, units)
         figure.set_facecolor(cast(Any, color))
         if figure_options:
             figure.set(**cast(dict[str, Any], dict(figure_options)))
@@ -733,7 +845,6 @@ def save_gif_video_3d_azimuth_rotation(
     camera_position: Sequence[float] | None = None,
     duration: float = 5.0,
     frames_per_second: float = 30.0,
-    maximum_frame_count: int = 10_000,
     elevation: float | None = None,
     save_gif: bool = True,
     gif_options: Mapping[str, object] | Sequence[object] | None = None,
@@ -743,35 +854,54 @@ def save_gif_video_3d_azimuth_rotation(
 ) -> Path | tuple[Path, ...]:
     """Save one full azimuth rotation of a 3-D axes as an animated image, a video, or both.
 
-    The animated image uses the Graphics Interchange Format (GIF). The function captures
-    successive camera views within the frame limit and restores the caller's view after
-    success or failure.
+    The function turns the camera once around the vertical axis at a constant elevation and
+    saves the views as an animated Graphics Interchange Format (GIF) file, a video, or both.
+    Azimuth is the viewing angle around the vertical axis. Elevation is the viewing angle
+    above the horizontal plane. The caller's view is restored after success or failure.
 
     Parameters
     ----------
     figure : matplotlib.figure.Figure
         Figure containing a 3-D axes.
     filename : path_like
-        Base output filename.
+        Base output filename. ``.gif`` and the video suffix replace its suffix. Missing
+        parent folders are created.
     axes : Axes3D, optional
-        Rotated axes; the first 3-D axes in ``figure`` is used when omitted.
-    initial_azimuth, elevation : float, optional
-        Starting camera angles in degrees.
+        Rotated axes; the first 3-D axes in ``figure`` is used when omitted. It must belong
+        to ``figure``.
+    initial_azimuth : float, optional
+        Finite azimuth of the first frame in degrees. ``None`` uses the current azimuth.
     camera_position : sequence of float, optional
-        Nonzero Cartesian camera vector overriding both angles.
-    duration, frames_per_second : float
-        Positive animation duration and frame rate.
-    maximum_frame_count : int, default=10000
-        Memory limit applied after rounding ``duration * frames_per_second``. GIF export
-        stores every captured frame in memory before Pillow writes the animation.
-    save_gif, save_video : bool
+        Three finite camera coordinates that are not all zero. Its direction sets both
+        angles: the azimuth ``atan2(y, x)`` and the elevation ``atan2(z, hypot(x, y))``, in
+        degrees. It cannot be combined with ``initial_azimuth`` or ``elevation``.
+    duration : float, default=5.0
+        Positive, finite animation length in seconds.
+    frames_per_second : float, default=30.0
+        Positive, finite frame rate.
+    elevation : float, optional
+        Finite constant elevation in degrees. ``None`` uses the current elevation.
+    save_gif, save_video : bool, default=True
         Select at least one output type.
-    gif_options, video_writer_options : mapping or name/value sequence
-        Pillow GIF writer keywords and FFmpeg writer controls. The names are exact.
+    gif_options : mapping or name/value sequence, optional
+        GIF settings, used when ``save_gif`` is true. The accepted keys are:
+
+        - ``"loop"``: integer from 0 to 65535, default 0. It is the count of the looping
+          extension; 0 repeats forever, and viewers usually play the animation ``loop + 1``
+          times.
+        - ``"duration"``: frame delay in milliseconds, finite, positive, and at most 655350
+          (65535 hundredths of a second). Default ``round(1000 / frames_per_second)``.
+        - ``"comment"``: text or bytes, written once in the file header. An empty comment
+          writes no comment block.
+
+        Any other key raises ``ValueError``.
     video_writer_profile : str, default="Motion JPEG 2000"
         Compatibility profile determining extension and default codec. Motion JPEG 2000
         retains the ``.mj2`` suffix and uses an explicit QuickTime movie (MOV) container
         with the ``mjp2`` format brand. Explicit extra_args can override these encoder options.
+    video_writer_options : mapping or name/value sequence, optional
+        FFmpeg writer controls, used when ``save_video`` is true: ``codec``, ``bitrate``
+        (integer, default -1), ``metadata``, ``extra_args``, and ``dpi``. The names are exact.
 
     Returns
     -------
@@ -783,7 +913,8 @@ def save_gif_video_3d_azimuth_rotation(
     TypeError
         If output switches or writer options have unsupported types.
     ValueError
-        If timing, axes, camera, writer settings, or destinations are invalid.
+        If timing, axes, camera, writer settings, or destinations are invalid, or if
+        ``camera_position`` is combined with ``initial_azimuth`` or ``elevation``.
     RuntimeError
         If video was requested but FFmpeg is unavailable.
 
@@ -794,14 +925,24 @@ def save_gif_video_3d_azimuth_rotation(
     preserve prior output bytes and remove newly created outputs, using
     :func:`designoptpy.core.io.outputs.staged_output_files`.
 
-    The frame count is ``round(duration * frames_per_second)``. Frame ``k`` uses azimuth
+    The frame count is ``round(duration * frames_per_second)``. Python ``round`` rounds half to
+    even, so ``0.25 * 10 = 2.5`` gives 2 frames. Frame ``k`` uses azimuth
     ``start + 360 * k / frame_count`` degrees. The last frame therefore stops one step before
     the start view, and a looping animation does not repeat a frame. The view keeps the
-    original roll and vertical axis.
+    original roll and vertical axis. The 3-D view is orthographic, so only the direction of
+    ``camera_position`` matters, and that direction replaces both angles. An angle given
+    together with it would have no effect, so the combination is an input error.
 
-    The GIF options are the keywords of the Pillow GIF writer. ``loop`` is the number of
-    repeats, and its default 0 loops forever. ``duration`` is the frame delay in milliseconds;
-    its default is ``round(1000 / frames_per_second)``. Other options pass to Pillow unchanged.
+    The GIF writer writes each frame before it captures the next one. Memory therefore does
+    not grow with the frame count, and the frame count has no limit; a long animation takes a
+    long capture time and makes a large file. Every frame is stored whole, with its own
+    palette of at most 256 colors. Identical consecutive views stay separate frames, so the
+    file always holds ``frame_count`` frames with the requested delay. The file stores the
+    delay in whole hundredths of a second, truncated: 33 ms becomes 30 ms, and a delay under
+    10 ms becomes 0, which viewers replace with their own default.
+
+    Tradeoff: the GIF file is larger than a file that stores each frame as a cropped
+    difference to the previous frame, because each frame is stored whole with its own palette.
     """
 
     if not save_gif and not save_video:
@@ -813,21 +954,20 @@ def save_gif_video_3d_azimuth_rotation(
         or not np.isfinite(frames_per_second)
         or duration <= 0
         or frames_per_second <= 0
-        or isinstance(maximum_frame_count, bool)
-        or not isinstance(maximum_frame_count, int)
-        or maximum_frame_count < 1
     ):
-        raise ValueError("duration, frame rate, and maximum frame count must be positive")
+        raise ValueError("duration and frame rate must be positive and finite")
     requested_frames = duration * frames_per_second
     if not np.isfinite(requested_frames):
         raise ValueError("frame count must be finite")
     frame_count = round(requested_frames)
-    if not 1 <= frame_count <= maximum_frame_count:
-        raise ValueError("rounded frame count must be between one and maximum_frame_count")
+    if frame_count < 1:
+        raise ValueError("rounded frame count must be at least one")
     for value, name in ((initial_azimuth, "initial_azimuth"), (elevation, "elevation")):
         if value is not None and not np.isfinite(value):
             raise ValueError(f"{name} must be finite or None")
-    pillow_options = _option_mapping(gif_options, "gif_options")
+    if camera_position is not None and (initial_azimuth is not None or elevation is not None):
+        raise ValueError("camera_position cannot be combined with initial_azimuth or elevation")
+    gif_settings = _option_mapping(gif_options, "gif_options")
     video_options = _option_mapping(video_writer_options, "video_writer_options")
     selected = axes
     if selected is None:
@@ -883,16 +1023,7 @@ def save_gif_video_3d_azimuth_rotation(
     if save_video and not writers.is_available("ffmpeg"):
         raise RuntimeError("video export requires an FFmpeg executable available to Matplotlib")
     if save_gif:
-        loop_value = pillow_options.pop("loop", 0)
-        if isinstance(loop_value, bool) or not isinstance(loop_value, (int, np.integer)):
-            raise TypeError("GIF loop count must be an integer")
-        if loop_value < 0:
-            raise ValueError("GIF loop count must be nonnegative")
-        delay = pillow_options.pop("duration", round(1000 / frames_per_second))
-        if not isinstance(delay, (int, float, np.integer, np.floating)):
-            raise TypeError("GIF frame delay must be numeric")
-        if not np.isfinite(delay) or delay <= 0:
-            raise ValueError("GIF delay must be positive and finite")
+        gif_loop, gif_delay, gif_comment = _gif_settings(gif_settings, frames_per_second)
     if save_video:
         profiles = {
             "mpeg-4": (".mp4", "h264"),
@@ -933,25 +1064,46 @@ def save_gif_video_3d_azimuth_rotation(
         )
         if enabled
     )
-    frames: list[Image.Image] = []
+
+    def capture(frame: int) -> Image.Image:
+        """Draw the view of one animation frame and return it as an indexed image.
+
+        Parameters
+        ----------
+        frame : int
+            Zero-based frame index, passed to ``update``.
+
+        Returns
+        -------
+        PIL.Image.Image
+            New palette ("P" mode) image of the drawn canvas with an adaptive palette of at
+            most 256 colors. The caller closes it.
+
+        Notes
+        -----
+        An indexed image stores, for each pixel, a number into a color table (a palette)
+        instead of three color channels. GIF frames must be indexed images. The temporary
+        red, green, blue, and alpha (RGBA) copy of the canvas is closed before the function
+        returns, so only the indexed frame stays alive.
+        """
+        from PIL import Image
+
+        update(frame)
+        figure.canvas.draw()
+        canvas = cast(Any, figure.canvas)
+        with Image.fromarray(np.asarray(canvas.buffer_rgba()).copy()) as rgba:
+            return rgba.convert("P", palette=Image.Palette.ADAPTIVE)
+
     try:
         with staged_output_files(created) as staged:
             if save_gif:
-                from PIL import Image
-
-                for frame in range(frame_count):
-                    update(frame)
-                    figure.canvas.draw()
-                    canvas = cast(Any, figure.canvas)
-                    with Image.fromarray(np.asarray(canvas.buffer_rgba()).copy()) as image:
-                        frames.append(image.convert("P", palette=Image.Palette.ADAPTIVE))
-                frames[0].save(
+                _write_gif_frames(
                     staged[0],
-                    save_all=True,
-                    append_images=frames[1:],
-                    duration=delay,
-                    loop=int(cast(Any, loop_value)),
-                    **cast(dict[str, Any], pillow_options),
+                    frame_count,
+                    capture,
+                    loop=gif_loop,
+                    delay=gif_delay,
+                    comment=gif_comment,
                 )
             if save_video:
                 writer = FFMpegWriter(
@@ -964,12 +1116,164 @@ def save_gif_video_3d_azimuth_rotation(
                 animation = FuncAnimation(figure, update, frames=frame_count, blit=False)
                 animation.save(staged[-1], writer=writer, dpi=dpi)
     finally:
-        for frame_image in frames:
-            frame_image.close()
         selected.view_init(
             original_elevation, original_azimuth, roll=original_roll, vertical_axis=vertical_axis
         )
     return created[0] if len(created) == 1 else created
+
+
+# The looping extension stores its count in 16 bits, and a frame stores its delay in 16 bits
+# of hundredths of a second (65535 hundredths = 655350 milliseconds).
+_GIF_OPTION_NAMES: Final[frozenset[str]] = frozenset({"loop", "duration", "comment"})
+_GIF_MAXIMUM_LOOP_COUNT: Final = 65_535
+_GIF_MAXIMUM_DELAY_MILLISECONDS: Final = 655_350
+
+
+def _gif_settings(
+    options: Mapping[str, object], frames_per_second: float
+) -> tuple[int, float, str | bytes | None]:
+    """Check the GIF options of a rotation export and resolve their defaults.
+
+    Parameters
+    ----------
+    options : mapping
+        GIF options by name. The accepted names are ``"loop"``, ``"duration"``, and
+        ``"comment"``.
+    frames_per_second : float
+        Positive, finite frame rate; it gives the default delay
+        ``round(1000 / frames_per_second)`` milliseconds.
+
+    Returns
+    -------
+    loop : int
+        Count of the looping extension from 0 to 65535; default 0, which repeats forever.
+    delay : float
+        Resolved frame delay in milliseconds, in (0, 655350].
+    comment : str, bytes, or None
+        Comment for the file header, or ``None`` when none is given.
+
+    Raises
+    ------
+    ValueError
+        If an option name is not accepted, the loop count is outside [0, 65535], or the
+        resolved delay is not finite, positive, and at most 655350 milliseconds. The
+        delay check also applies to the default delay of a slow frame rate.
+    TypeError
+        If the loop count is not an integer, the delay is not a number, or the comment is
+        neither text nor bytes. A Boolean is neither an integer nor a number here.
+
+    Notes
+    -----
+    The writer streams the frames, so options of a whole-animation writer, such as palette
+    optimization or frame disposal, would have no effect. They are rejected instead of
+    ignored.
+    """
+    unsupported = set(options) - _GIF_OPTION_NAMES
+    if unsupported:
+        raise ValueError(f"unsupported gif_options: {sorted(unsupported)}")
+    loop = options.get("loop", 0)
+    if isinstance(loop, bool) or not isinstance(loop, (int, np.integer)):
+        raise TypeError("GIF loop count must be an integer")
+    if not 0 <= loop <= _GIF_MAXIMUM_LOOP_COUNT:
+        raise ValueError(f"GIF loop count must be between 0 and {_GIF_MAXIMUM_LOOP_COUNT}")
+    delay = options.get("duration", round(1000 / frames_per_second))
+    if isinstance(delay, bool) or not isinstance(delay, (int, float, np.integer, np.floating)):
+        raise TypeError("GIF frame delay must be numeric")
+    if not np.isfinite(delay) or not 0 < delay <= _GIF_MAXIMUM_DELAY_MILLISECONDS:
+        raise ValueError(
+            "GIF delay must be positive, finite, and at most "
+            f"{_GIF_MAXIMUM_DELAY_MILLISECONDS} milliseconds"
+        )
+    comment = options.get("comment")
+    if comment is not None and not isinstance(comment, (str, bytes)):
+        raise TypeError("GIF comment must be text or bytes")
+    return int(loop), float(delay), comment
+
+
+def _write_gif_frames(
+    destination: Path,
+    frame_count: int,
+    capture: Callable[[int], Image.Image],
+    *,
+    loop: int,
+    delay: float,
+    comment: str | bytes | None,
+) -> None:
+    """Write an animated GIF file one frame at a time.
+
+    The function asks ``capture`` for frame ``k`` only after it has written and closed frame
+    ``k - 1``, so at most one captured frame is alive at any time.
+
+    Parameters
+    ----------
+    destination : pathlib.Path
+        File to create or replace.
+    frame_count : int
+        Positive number of frames.
+    capture : callable
+        ``capture(k)`` returns frame ``k`` (zero-based) as a new palette ("P" mode) image
+        with its own palette of at most 256 colors. Every frame has the size of the first
+        frame. The function closes each frame after it writes it.
+    loop : int
+        Count of the looping extension, from 0 to 65535; 0 repeats forever.
+    delay : float
+        Positive delay of every frame in milliseconds. The file stores
+        ``int(delay / 10)`` hundredths of a second.
+    comment : str, bytes, or None
+        Comment written once in the header. ``None`` or an empty comment writes none.
+
+    Returns
+    -------
+    None
+        The function writes ``destination``.
+
+    Raises
+    ------
+    ValueError
+        If a captured frame is not a palette image.
+
+    Notes
+    -----
+    A GIF file is a sequence of blocks. The header holds the logical screen size and a global
+    color table, here the palette of the first frame. The looping extension follows: the
+    "NETSCAPE2.0" application extension, whose count 0 means repeat forever. An optional
+    comment extension comes next. Each frame then adds three blocks: a graphic control
+    extension with its delay in hundredths of a second, an image descriptor with a local
+    color table (the frame's own palette), and the palette indices of its pixels, compressed
+    with the Lempel-Ziv-Welch (LZW) method. A one-byte trailer ``;`` ends the file. Each frame
+    is one complete group of blocks, so a writer can append frames one at a time. This is
+    called streaming.
+
+    Pillow's module-level GIF helpers ``getheader`` and ``getdata`` build the blocks. The
+    function never passes ``optimize`` to them: an optimized palette is remapped, and it
+    would then no longer match the frame data. Before it writes a frame, the function stores
+    the frame's palette as plain red, green, and blue (RGB) values, the format of a GIF color
+    table.
+    """
+    from PIL import GifImagePlugin
+
+    header_info: dict[str, object] = {"loop": loop}
+    if comment is not None:
+        header_info["comment"] = comment
+    with destination.open("wb") as stream:
+        for index in range(frame_count):
+            with capture(index) as frame:
+                # A GIF color table holds three bytes per color. An adaptive palette of an RGBA
+                # image has four, and Pillow 10.1 copies those bytes into the table unchanged,
+                # which corrupts every later frame. A plain RGB palette is written correctly by
+                # every supported Pillow version. GIF has no partial transparency to keep.
+                rgb_palette = frame.getpalette("RGB")
+                if frame.mode != "P" or rgb_palette is None:
+                    raise ValueError("GIF frames must be palette images")
+                frame.putpalette(rgb_palette)
+                if index == 0:
+                    header, _ = GifImagePlugin.getheader(frame, info=header_info)
+                    stream.write(b"".join(header))
+                blocks = GifImagePlugin.getdata(
+                    frame, (0, 0), duration=delay, include_color_table=True
+                )
+                stream.write(b"".join(blocks))
+        stream.write(b";")
 
 
 def _option_mapping(

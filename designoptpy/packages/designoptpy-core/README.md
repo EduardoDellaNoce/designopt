@@ -836,12 +836,15 @@ A context manager controls setup and cleanup for a Python `with` block.
   Layout aliases restore the saved engine and its settings.
   It does not store a graphical window position, so supported window movement can remain.
 - Rotation export restores the original camera view.
-  Its GIF writer stores all frames before writing, so `maximum_frame_count` bounds memory use.
+  Its GIF writer writes each frame before it captures the next one, so memory does not grow with the frame count.
 - The `savefig_options` of Matplotlib override basic export defaults, including dots per inch (DPI).
 - The export functions write portable formats and change no global graphics defaults.
 - `save_print_figure` offers the controls that Matplotlib implements: format, DPI, bounding box, and EPS paper type and orientation.
   Matplotlib has no control for the renderer, the EPS language level, an EPS preview, the EPS color space, or black-and-white EPS output.
-- `save_gif_video_3d_azimuth_rotation` takes `gif_options` with the exact Pillow GIF keywords, such as `loop` and `duration` in milliseconds.
+- `set_figure_size` takes inches, centimeters, millimeters, points, or pixels. `size=None` keeps the size.
+  Units relative to the screen are not supported.
+- `save_gif_video_3d_azimuth_rotation` takes `gif_options` with three keys: `loop` (an integer from 0 to 65535; 0 loops forever),
+  `duration` (the frame delay in milliseconds, at most 655350), and `comment` (text or bytes). Other keys raise `ValueError`.
 
 ### Run archives
 
@@ -865,6 +868,11 @@ Importing `designoptpy.core.plotting` loads none of its submodules.
 Each public name loads its defining submodule on first access; this is a lazy import.
 Color conversion and level-set extraction therefore do not import the Matplotlib figure, animation, and three-dimensional axes modules.
 A color name, a resampled color map, and every figure function load Matplotlib or SciPy when they first need it.
+
+`format_figure_text` sets the text sizes and the text markup of one figure.
+`interpreter="tex"` (default) draws text between `$` signs with Matplotlib math text.
+`"latex"` typesets all text with an external LaTeX installation (Matplotlib `usetex`; raster output also needs `dvipng`).
+`"none"` shows every character literally.
 
 `designoptpy.core.plotting.marching_tetrahedra(first, second, third, scores, level)` returns the triangles of a level set of a three-dimensional grid score, and `crosses_level(scores, level)` tests whether the grid scores reach the level.
 Marching tetrahedra splits each grid cube into six tetrahedra and interpolates linearly along the edges that cross the level.

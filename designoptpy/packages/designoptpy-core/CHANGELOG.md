@@ -16,15 +16,26 @@ This distribution is the shared foundation of the DesignOptPy family. Import it 
 - **Breaking:** `ConsoleLogging.warn` and `ConsoleLogging.error` no longer accept a colon-delimited diagnostic identifier
   before the message, and `ConsoleLoggingError` no longer has the attribute that held that identifier. The first argument is always
   the format string, so a message such as `"time: %s"` is never read as an identifier.
-- **Breaking:** `save_gif_video_3d_azimuth_rotation` takes `gif_options` instead of its former GIF option argument. The names are the exact
-  Pillow GIF keywords: `loop` (an integer; 0 loops forever) and `duration` (milliseconds). The aliases `LoopCount` and
+- **Breaking:** `save_gif_video_3d_azimuth_rotation` takes `gif_options` instead of its former GIF option argument. It accepts
+  the keys `loop` (an integer from 0 to 65535; 0 loops forever), `duration` (milliseconds), and `comment`. The aliases `LoopCount` and
   `DelayTime`, the letter-case folding, and the infinite loop count are removed.
+- **Breaking:** `save_gif_video_3d_azimuth_rotation` writes each GIF frame as soon as it is captured. `maximum_frame_count`
+  is removed: the frame count has no limit, and memory use does not grow with it. `gif_options` accepts only `loop`,
+  `duration`, and `comment`; other Pillow keywords such as `optimize` raise `ValueError`, because a streamed writer cannot apply
+  them. `camera_position` together with `initial_azimuth` or `elevation` raises `ValueError`, because the angles had no effect.
+  Every requested frame is stored: before, identical consecutive views were merged into one frame with the summed delay.
+  A `loop` above 65535 or a resolved delay above 655350 milliseconds (the 16-bit limits of the GIF format) raises `ValueError`
+  before any frame is captured; before, Pillow raised `struct.error` while it wrote the file.
+  Tradeoff: GIF files are larger, because each frame is stored whole with its own palette instead of as a cropped difference
+  to the previous frame.
 - **Breaking:** number tokens of the spreadsheet literal grammar use only ASCII digits and ASCII letter case, as in DesignOptRs.
   A token with other Unicode digits, such as `١٠٠`, is now text. Before, it was the number 100.
   The words `true`, `false`, `inf`, `infinity`, and `nan` also match in ASCII letter case only. Before, `inf` spelled with the
   dotless i (U+0131) raised `ValueError`, and `false` spelled with the long s (U+017F) gave `False`. Both are now text.
 - **Breaking:** `color_palette_tum_lpl` and its institutional TUM/LPL color table are removed from `designoptpy.core.plotting`.
   Use `color_palette_ibm`, `color_palette_okabe_ito`, `color_palette_tol`, or explicit colors. No alias keeps the old name.
+- **Breaking:** `color_palette_ibm` and `color_palette_okabe_ito` raise `ValueError` for a Boolean index, as `color_palette_tol`
+  already does. Before, `True` selected the second color and `False` the first.
 - New module `designoptpy.core.plotting.style`: `figure_style()` (Computer Modern via mathtext, Tol item-color cycle,
   constrained layout, 6.4 x 4.8 in), the color roles `GOOD_COLOR`, `BAD_COLOR`, `ITEM_COLORS`, `NEUTRAL_COLOR`,
   `PHASE_COLOR`, `TOL_BRIGHT`, and the helpers `item_color`, `darker_color`, `is_light_color`.
@@ -74,6 +85,16 @@ This distribution is the shared foundation of the DesignOptPy family. Import it 
   tick labels, axis labels, titles, and legend texts get only their category size. Before, the general text size was
   applied first, so under `use_minimum_font_size=True` a larger general size won over the category size.
   On three-dimensional axes, `style_axes` also sets the z-label size and only switches the 3-D grid on or off.
+- **Breaking:** `format_figure_text` gives each interpreter its own behavior. `interpreter="latex"` typesets all text of the
+  figure with an external LaTeX installation (Matplotlib `usetex`); before, it behaved as `"tex"`. The default becomes `"tex"`
+  (Matplotlib math text), so default figures look the same. Each interpreter now sets the TeX switch of every existing text
+  object, so `"tex"` and `"none"` also switch off TeX typesetting that `text.usetex` or an earlier call switched on.
+- Visible change: `legend_valid` removes the existing legend of the axes when no valid entry remains, and still returns `None`.
+  Before, the old legend stayed and could show keys for artists that no longer exist.
+- `set_figure_size` accepts `size=None`, which keeps the current size, and points (`"pt"`, `"points"`; 72 per inch), also
+  through `save_print_figure` and its `position`. Before, `size` was required and points raised `ValueError`. The units
+  `"normalized"` and `"characters"` still raise, now with a message that names the reason. `set_figure_size` checks the units,
+  the size, and the position before it changes anything; before, an invalid `position` raised after the size had changed.
 - `colormap_cmocean` hides the `MatplotlibDeprecationWarning` "Passing 'N' to ListedColormap is deprecated" that cmocean
   emits while it is imported under Matplotlib 3.11. Only that warning of that module is hidden.
 - The spreadsheet literal grammar is now described on its own terms as the DesignOptPy spreadsheet literal grammar.
