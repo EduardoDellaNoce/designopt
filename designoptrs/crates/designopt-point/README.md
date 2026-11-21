@@ -340,6 +340,9 @@ Rounded pole or move-bound collisions return `NoRepresentableProgress` at the la
 
 Penalty and barrier inner solves default to differential evolution, as in DesignOptPy. A population search tolerates the nonsmooth merit of these methods.
 It needs finite bounds, and an infinite bound is an input error. Its seeded `ChaCha8` stream repeats a run exactly.
+Equalities receive `sum(P_e(h))/factor` in both modes. `PenaltyOptions::equality_penalty_function` supplies `P_e`; `None` keeps `h^2`.
+`penalty_barrier` adds no Lagrange multiplier terms and no merit weights to its subproblems.
+This omission is deliberate: the augmented Lagrangian method covers multiplier terms.
 Augmented-Lagrangian inner solves default to quasi-Newton with 300 iterations and objective tolerance `1e-12`, as in DesignOptPy. The augmented Lagrangian merit stays smooth, so a gradient method suits it.
 Quasi-Newton accepts infinite bounds. `ConstrainedOptions::inner_solver` is `None` for the default of each method.
 Projected limited-memory BFGS and pattern search are explicit alternatives with their own controls.

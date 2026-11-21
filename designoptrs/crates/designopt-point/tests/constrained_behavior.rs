@@ -3,16 +3,17 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use designopt_core::Result;
+use designopt_core::{DesignOptError, Result};
 use designopt_point::OptimizationStatus;
 use designopt_point::PointBounds;
 use designopt_point::constrained::{
     AugmentedLagrangianOptions, ConstrainedInnerSolver, ConstrainedOptions, ConstraintResiduals,
     ConstraintTolerances, FeasibleStartOptions, InnerDifferentialEvolution,
-    MovingAsymptotesOptions, NonlinearConstraints, PenaltyMode, PenaltyOptions, SequentialOptions,
-    augmented_lagrangian, feasible_start, method_of_moving_asymptotes, penalty_barrier,
-    sequential_linear_programming, sequential_quadratic_programming,
+    MovingAsymptotesOptions, NonlinearConstraints, PenaltyFunction, PenaltyMode, PenaltyOptions,
+    SequentialOptions, augmented_lagrangian, feasible_start, method_of_moving_asymptotes,
+    penalty_barrier, sequential_linear_programming, sequential_quadratic_programming,
 };
+use designopt_point::gradient_methods::LocalOptions;
 use ndarray::{ArrayView1, array};
 
 /// Enforce an equality and active inequality while retaining the original objective scalar.
@@ -571,5 +572,76 @@ fn omitted_tolerance_counts_every_residual_call() -> Result<()> {
         None,
     );
     assert!(error.is_err());
+    Ok(())
+}
+
+/// A custom equality penalty replaces `h^2` in the subproblem and in its recorded multiplier.
+///
+/// Fixture: minimize `(x - 2)^2` subject to `h(x) = x - 1 = 0` on `[-5, 5]` from `x = 0`, factor `0.5`,
+/// one outer iteration, and the quasi-Newton inner solver. With `P_e(h) = h^4` the subproblem
+/// `(x - 2)^2 + 2 (x - 1)^4` has its minimum at `x = 1.5`, and the multiplier is
+/// `P_e'(0.5) / 0.5 = 4 * 0.5^3 / 0.5 = 1`. The default `h^2` gives `x = 4/3` and `2 * (1/3) / 0.5 = 4/3`.
+/// Both modes build the same subproblem, because the problem has no inequality. Tolerances: the point
+/// within `1e-4`, the multiplier within relative `1e-4`. A function that returns `-1` is an input error.
+///
+/// Regression: the equality penalty or its multiplier stays fixed to the squared formula, or one mode
+/// ignores the supplied function.
+#[test]
+fn custom_equality_penalty_changes_the_subproblem_and_its_multiplier() -> Result<()> {
+    let bounds = PointBounds::new(array![-5.0], array![5.0])?;
+    let run = |mode: PenaltyMode, equality: Option<PenaltyFunction>| -> Result<_> {
+        let mut objective = |x: ArrayView1<'_, f64>| Ok((x[0] - 2.0).powi(2));
+        let mut residuals =
+            |x: ArrayView1<'_, f64>| ConstraintResiduals::new(array![], array![x[0] - 1.0]);
+        let mut constraints =
+            NonlinearConstraints::new(&mut residuals, ConstraintTolerances::uniform(0, 1, 1e-6)?)?;
+        let options = PenaltyOptions {
+            mode,
+            initial_penalty_factor: 0.5,
+            equality_penalty_function: equality,
+            common: ConstrainedOptions {
+                max_iterations: 1,
+                inner_solver: Some(ConstrainedInnerSolver::QuasiNewton(LocalOptions::default())),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        penalty_barrier(
+            &mut objective,
+            array![0.0].view(),
+            &bounds,
+            &mut constraints,
+            &options,
+            None,
+        )
+    };
+    for mode in [PenaltyMode::Exterior, PenaltyMode::Barrier] {
+        let quartic = PenaltyFunction::new(|h| Ok(h.mapv(|v| v.powi(4))));
+        let custom = run(mode, Some(quartic))?;
+        let record = &custom.history[0];
+        assert!(
+            (record.point[0] - 1.5).abs() <= 1e-4,
+            "{mode:?}: {record:?}"
+        );
+        assert!(
+            (record.equality_multipliers[0] - 1.0).abs() <= 1e-4,
+            "{mode:?}: {record:?}"
+        );
+        let default = run(mode, None)?;
+        let record = &default.history[0];
+        assert!(
+            (record.point[0] - 4.0 / 3.0).abs() <= 1e-4,
+            "{mode:?}: {record:?}"
+        );
+        assert!(
+            (record.equality_multipliers[0] - 4.0 / 3.0).abs() <= 1e-4 * 4.0 / 3.0,
+            "{mode:?}: {record:?}"
+        );
+        let negative = PenaltyFunction::new(|h| Ok(h.mapv(|_| -1.0)));
+        assert!(matches!(
+            run(mode, Some(negative)),
+            Err(DesignOptError::InvalidInput(_))
+        ));
+    }
     Ok(())
 }

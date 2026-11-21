@@ -1255,10 +1255,11 @@ impl ConstrainedOptions {
 /// `PenaltyOptions` holds the formula of each mode as a `PenaltyFunction`, so a barrier needs one mode.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PenaltyMode {
-    /// Add `(sum(P(c)) + sum(h^2)) / factor`. The default `P` is the squared excess `max(c,0)^2`.
+    /// Add `(sum(P(c)) + sum(P_e(h))) / factor`. The default `P` is the squared excess `max(c,0)^2`.
+    /// The default equality penalty `P_e` is `h^2`.
     Exterior,
-    /// Add `factor * sum(B(c)) + sum(h^2)/factor`. The default `B` is the natural-log barrier
-    /// `-log(-c)`. `B` is positive infinity at `c >= 0`.
+    /// Add `factor * sum(B(c)) + sum(P_e(h))/factor`. The default `B` is the natural-log barrier
+    /// `-log(-c)`. `B` is positive infinity at `c >= 0`. The default `P_e` is `h^2`.
     Barrier,
 }
 
@@ -1326,6 +1327,17 @@ pub struct PenaltyOptions {
     /// Inequality barrier of `PenaltyMode::Barrier`. None uses the natural-log barrier `-log(-c)`.
     /// `PenaltyFunction::inverse_barrier` is the other provided barrier.
     pub barrier_function: Option<PenaltyFunction>,
+    /// Equality penalty `P_e` of both modes. None keeps the direct squared formula `h^2`.
+    ///
+    /// The function receives the equality residual vector and returns one nonnegative value or
+    /// positive infinity per residual. A negative, NaN, or negative-infinite value, or another
+    /// length, is an `InvalidInput` error. The subproblem adds `sum(P_e(h)) / factor`. The recorded
+    /// equality multipliers and the merit gradient use `P_e'(h) / factor`, estimated with the
+    /// central difference `(P_e(h + t) - P_e(h - t)) / (2 t)`, `t = 1e-6 * max(|h|, 1)`. The two
+    /// difference calls pass the whole shifted residual vector, so each residual keeps its position.
+    /// They call only this function, never the physical model. Captured closure state supplies extra
+    /// settings. DesignOptPy has the same option name; its default is `squared_equality_penalty`.
+    pub equality_penalty_function: Option<PenaltyFunction>,
     /// Common budgets, first-order tolerances, inner optimizer, and history controls.
     pub common: ConstrainedOptions,
     /// Exterior penalty or strict inequality barrier.
@@ -1362,6 +1374,7 @@ impl Default for PenaltyOptions {
             duality_gap_tolerance: 1e-6,
             penalty_function: None,
             barrier_function: None,
+            equality_penalty_function: None,
             mode: PenaltyMode::Exterior,
             initial_penalty_factor: 1.0,
             factor_reduction: 0.5,
@@ -1863,6 +1876,8 @@ enum Merit<'a> {
         factor: f64,
         mode: PenaltyMode,
         transform: Option<&'a PenaltyFunction>,
+        /// Custom equality penalty `P_e`. None keeps the direct `h^2` formula.
+        equality_transform: Option<&'a PenaltyFunction>,
     },
     Augmented {
         penalty: f64,
@@ -1986,6 +2001,7 @@ impl Merit<'_> {
                 factor,
                 mode,
                 transform,
+                equality_transform,
             } => {
                 let terms = inequality_transform(&residuals.inequality, *mode, *transform)?;
                 merit += if *mode == PenaltyMode::Exterior {
@@ -1993,8 +2009,16 @@ impl Merit<'_> {
                 } else {
                     factor * terms.sum()
                 };
-                for &h in &residuals.equality {
-                    merit += h * h / factor;
+                match equality_transform {
+                    None => {
+                        for &h in &residuals.equality {
+                            merit += h * h / factor;
+                        }
+                    }
+                    Some(callback) if !residuals.equality.is_empty() => {
+                        merit += callback.values(&residuals.equality, false)?.sum() / factor;
+                    }
+                    Some(_) => {}
                 }
             }
             Self::Augmented {
@@ -2095,6 +2119,26 @@ fn inequality_transform_derivative(
         derivative[i] = (values[0] - values[1]) / denominator;
     }
     Ok(derivative)
+}
+
+/// Estimate the derivative `P_e'(h)` of a custom equality penalty without physical-model calls.
+///
+/// Input: finite equality residuals and the custom penalty. Output: one central difference
+/// `(P_e(h + t) - P_e(h - t)) / (2 t)` per residual, `t = 1e-6 * max(|h|, 1)`, the step of the exterior
+/// custom inequality path. Each call passes the whole shifted vector, so a penalty that weights
+/// residual positions keeps them. Errors: the `PenaltyFunction::values` checks of the two calls.
+/// An empty residual vector gives an empty derivative without a call.
+fn equality_transform_derivative(
+    residuals: &Array1<f64>,
+    custom: &PenaltyFunction,
+) -> Result<Array1<f64>> {
+    if residuals.is_empty() {
+        return Ok(Array1::zeros(0));
+    }
+    let steps = residuals.mapv(|h| 1e-6 * h.abs().max(1.0));
+    let near = custom.values(&(residuals + &steps), false)?;
+    let far = custom.values(&(residuals - &steps), false)?;
+    Ok((&near - &far) / (2.0 * &steps))
 }
 
 /// Map a raw merit into a finite ranking view. Clipping never supplies optimality evidence.
@@ -2386,6 +2430,7 @@ fn merit_gradient(
             factor,
             mode,
             transform,
+            equality_transform,
         } => {
             lambda =
                 inequality_transform_derivative(&value.residuals.inequality, *mode, *transform)?;
@@ -2394,8 +2439,16 @@ fn merit_gradient(
             } else {
                 *factor
             };
-            for (i, &h) in value.residuals.equality.iter().enumerate() {
-                mu[i] = 2.0 * h / factor;
+            match equality_transform {
+                None => {
+                    for (i, &h) in value.residuals.equality.iter().enumerate() {
+                        mu[i] = 2.0 * h / factor;
+                    }
+                }
+                Some(callback) => {
+                    mu = equality_transform_derivative(&value.residuals.equality, callback)?
+                        / *factor;
+                }
             }
         }
         Merit::Augmented {
@@ -3089,8 +3142,12 @@ fn finish(
 /// # Algorithm and limits
 ///
 /// Solve each transformed objective with the selected native inner solver, then reduce its penalty divisor.
-/// Exterior multipliers are `P'(c)/factor` and `2*h/factor`.
-/// Barrier multipliers are `factor*B'(c)`; equality multipliers remain `2*h/factor`.
+/// Exterior multipliers are `P'(c)/factor` and `P_e'(h)/factor`.
+/// Barrier multipliers are `factor*B'(c)`; equality multipliers remain `P_e'(h)/factor`.
+/// The default equality penalty is `P_e(h) = h^2`, so the default multiplier is `2*h/factor`.
+/// `PenaltyOptions::equality_penalty_function` supplies another `P_e` for both modes.
+/// `penalty_barrier` adds no Lagrange multiplier terms and no merit weights to its subproblems.
+/// This omission is deliberate: the augmented Lagrangian method covers multiplier terms.
 /// Verify physical feasibility and final feasible-direction stationarity before success.
 /// Barrier continuation also requires its duality gap to pass.
 /// Finite inner clipping is a search view, never a physical acceptance or convergence test.
@@ -3185,6 +3242,7 @@ pub fn penalty_barrier_with_callbacks(
                 factor,
                 mode: options.mode,
                 transform,
+                equality_transform: options.equality_penalty_function.as_ref(),
             };
             let Some((inner, known)) = inner_solve(
                 &mut calls,
@@ -3219,7 +3277,12 @@ pub fn penalty_barrier_with_callbacks(
                 transform,
             )?;
             lambda *= if barrier { factor } else { 1.0 / factor };
-            mu = &value.residuals.equality * (2.0 / factor);
+            mu = match options.equality_penalty_function.as_ref() {
+                None => &value.residuals.equality * (2.0 / factor),
+                Some(callback) => {
+                    equality_transform_derivative(&value.residuals.equality, callback)? / factor
+                }
+            };
             let gap = if barrier {
                 Some(if value.residuals.inequality.iter().any(|&c| c >= 0.0) {
                     f64::INFINITY

@@ -161,17 +161,25 @@ These checks establish tolerance-limited first-order evidence. They do not prove
 
 ## Penalty and barrier continuation
 
-Exterior mode minimizes `f + [sum(P(c))+sum(h^2)]/factor`.
+Exterior mode minimizes `f + [sum(P(c))+sum(P_e(h))]/factor`.
 The default elementwise penalty is `P(c)=max(c,0)^2`.
 `PenaltyFunction` can supply another elementwise transformation.
 It must return one nonnegative value per residual. Positive infinity can reject a residual.
 
-Barrier mode minimizes `f + factor*sum(B(c)) + sum(h^2)/factor`.
+Barrier mode minimizes `f + factor*sum(B(c)) + sum(P_e(h))/factor`.
 `PenaltyMode::Barrier` is the one barrier mode, and `barrier_function` selects `B`, as in DesignOptPy.
 The default logarithmic barrier is `B(c)=-log(-c)` for `c<0`.
 `PenaltyFunction::inverse_barrier` is the other provided barrier, `B(c)=-1/c` on the same domain.
 Both are positive infinity at `c>=0`. A custom barrier may return negative finite values.
 The direct squared and logarithmic formulas retain efficient native paths.
+
+The equality penalty `P_e` is `h^2` by default in both modes, and the equality multipliers are `2*h/factor`.
+`PenaltyOptions::equality_penalty_function` supplies another `P_e`, as DesignOptPy `equality_penalty_function` does.
+It must return one nonnegative value or positive infinity per residual; another value is an input error.
+Its multipliers are `P_e'(h)/factor`, from the central difference with step `1e-6*max(abs(h),1)`.
+The duality gap and the barrier multipliers use only inequalities, so `P_e` does not enter them.
+`penalty_barrier` adds no Lagrange multiplier terms and no merit weights to its subproblems.
+This omission is deliberate: the augmented Lagrangian method covers multiplier terms.
 
 A gradient-based inner solver needs a start strictly inside the barrier domain, because a clipped merit has no slope.
 Without such a start, `QuasiNewton` and `LimitedMemoryBfgs` return `NoFeasibleStep` before any solve.
