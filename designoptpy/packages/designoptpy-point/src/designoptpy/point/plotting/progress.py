@@ -1049,6 +1049,11 @@ def plot_constraint_optimization_progress(
         )
     if not np.isfinite(arrow_scale) or arrow_scale < 0.0:
         raise ValueError("arrow_scale must be finite and nonnegative.")
+    if show_contour or show_constraint_boundaries:
+        # The grid size is checked before the first callback, also before the start-constraint
+        # call. Without an objective background and without constraints, the grid calls
+        # nothing and costs nothing.
+        _check_landscape_budget(landscape, int(show_contour or result.problem.has_constraints))
     names = _variable_names(2, design_variable_names)
     path = result.point_history
     flags = _feasibility(result)
@@ -1087,9 +1092,6 @@ def plot_constraint_optimization_progress(
         axes = tuple(np.asarray(axes_array, dtype=object).reshape(-1))
         spatial_axis, history_axis, violation_axis = axes
         if show_contour or show_constraint_boundaries:
-            # The grid size is checked before the first callback. Without an objective
-            # background and without constraints, the grid calls nothing and costs nothing.
-            _check_landscape_budget(landscape, int(show_contour or result.problem.has_constraints))
             # The boundaries use the constraint values that the merit batch of the grid observes.
             x_grid, y_grid, objective_grid, grid_constraints = _objective_grid(
                 result,

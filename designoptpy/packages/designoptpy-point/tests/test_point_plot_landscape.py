@@ -17,18 +17,20 @@ from typing import NoReturn
 import numpy as np
 import pytest
 from matplotlib.contour import QuadContourSet
-from point_plot_fixtures import gradient_trace_result
+from point_plot_fixtures import constrained_trace_result, gradient_trace_result
 
 from designoptpy.core.arrays import FloatArray
 from designoptpy.point.plotting import (
+    LandscapeGrid,
     PlotResult,
     objective_landscape,
+    plot_constraint_optimization_progress,
     plot_objective_value_progress_nd,
     plot_point_gradient_progress,
     plot_point_optimization_contour_2d,
     plot_point_optimization_results,
 )
-from designoptpy.point.problem import Bounds
+from designoptpy.point.problem import Bounds, NonlinearConstraints
 from designoptpy.point.results import OptimizationResult
 
 
@@ -53,9 +55,10 @@ def _with_objective(
 
 
 def test_landscape_cap_rejects_the_grid_before_any_objective_call() -> None:
-    """A landscape larger than the cap raises before the first objective call.
+    """A landscape larger than the cap raises before the first objective or constraint call.
 
-    Regression: grid work that starts before its size is checked.
+    Regression: grid work, or the start-constraint call of the constrained progress view, that
+    starts before the grid size is checked.
 
     No explicit inputs.
 
@@ -67,8 +70,10 @@ def test_landscape_cap_rejects_the_grid_before_any_objective_call() -> None:
     Notes
     -----
     The dashboard needs ``11**2 = 121`` grid points and the three-variable progress view
-    ``3 * 6**2 = 108`` (three pairs), both above the cap of 100. The counter of calls stays at
-    zero.
+    ``3 * 6**2 = 108`` (three pairs), both above the cap of 100. The constrained progress view
+    needs ``3**2 = 9`` grid points, above the cap of 0. Its first record is iteration 1, so it
+    would otherwise evaluate the constraints at the start design once. The counter of calls
+    stays at zero.
     """
 
     calls: list[int] = []
@@ -89,6 +94,22 @@ def test_landscape_cap_rejects_the_grid_before_any_objective_call() -> None:
         calls.append(points.shape[0])
         return np.sum(points**2, axis=1)
 
+    def counting_constraint(points: FloatArray) -> FloatArray:
+        """Count one constraint call and return the residual ``x0 + x1 - 0.75`` of each row.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Sample-major design rows.
+
+        Returns
+        -------
+        FloatArray
+            One residual column, shape (rows, 1).
+        """
+        calls.append(points.shape[0])
+        return points[:, [0]] + points[:, [1]] - 0.75
+
     with pytest.raises(ValueError, match="needs 121 grid points"):
         plot_point_optimization_results(
             _with_objective(gradient_trace_result(2), counting),
@@ -100,6 +121,18 @@ def test_landscape_cap_rejects_the_grid_before_any_objective_call() -> None:
             _with_objective(gradient_trace_result(3), counting),
             contour_resolution=6,
             max_landscape_evaluations=100,
+        )
+    constrained = constrained_trace_result()
+    counted_problem = replace(
+        constrained.problem,
+        objective=counting,
+        constraints=NonlinearConstraints(inequality=counting_constraint),
+    )
+    with pytest.raises(ValueError, match="needs 9 grid points"):
+        plot_constraint_optimization_progress(
+            replace(constrained, problem=counted_problem),
+            contour_resolution=3,
+            max_landscape_evaluations=0,
         )
     assert calls == []
 
@@ -297,3 +330,47 @@ def test_positive_infinity_is_masked_and_nan_or_negative_infinity_is_rejected(
     legend = axis.get_legend()
     assert legend is not None
     assert [text.get_text() for text in legend.get_texts()] == ["objective unavailable"]
+
+
+def test_landscape_field_and_lines_leave_out_every_hatched_cell() -> None:
+    """The objective field and its lines draw nothing inside a cell with an unavailable corner.
+
+    Regression: field bands or contour lines in the finite triangle of a hatched cell, so the
+    hatch of unavailable values overlaps drawn values.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    The prepared grid has the single cell ``[0, 1]^2`` with values ``[[0, 1], [2, +inf]]``, so
+    the hatch covers the whole cell. Corner masking would still fill the lower-left triangle
+    (corners 0, 1, and 2) and draw the level lines through it. The point ``(0.25, 0.25)`` lies
+    in that triangle.
+    """
+
+    grid = LandscapeGrid(
+        first=0,
+        second=1,
+        x=np.array([0.0, 1.0]),
+        y=np.array([0.0, 1.0]),
+        values=np.array([[0.0, 1.0], [2.0, np.inf]]),
+    )
+    plotted = plot_point_optimization_contour_2d(
+        None, Bounds([0.0, 0.0], [1.0, 1.0]), landscape_grid=grid
+    )
+    axis = plotted.axes[0]
+    contours = [item for item in axis.collections if isinstance(item, QuadContourSet)]
+    assert any(item.filled for item in contours) and any(not item.filled for item in contours)
+    for contour in contours:
+        for path in contour.get_paths():
+            if contour.filled:
+                assert not path.contains_point((0.25, 0.25))
+            else:
+                assert path.vertices.size == 0
+    hatches = [item for item in axis.collections if item.get_gid() == "objective-unavailable"]
+    assert len(hatches) == 1 and len(hatches[0].get_paths()) == 1

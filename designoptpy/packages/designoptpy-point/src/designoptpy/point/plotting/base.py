@@ -1767,7 +1767,9 @@ def _plot_objective_contour(
 
     Unavailable values (``+inf``) are masked: the levels, the band limits, and the colorbar use
     the finite values only, and the field and the lines leave out every grid cell with an
-    unavailable corner (the contour generator skips a cell with a masked corner). A light grey
+    unavailable corner. Both use whole-cell masking (``corner_mask=False``). The default corner
+    masking of the contour generator would still draw the triangle of a cell opposite a single
+    masked corner, under the hatch. A light grey
     cross hatch (identifier :data:`LANDSCAPE_UNAVAILABLE_GID`, label
     ``"objective unavailable"``) covers exactly these cells, so no blank gap remains between
     the field and the hatch. White is the low end of the field, so an unmasked blank area would
@@ -1836,11 +1838,14 @@ def _plot_objective_contour(
             norm=band_norm,
             zorder=0.1,
             alpha=0.5 if light else None,
+            corner_mask=False,
         )
     defaults: dict[str, object] = {
         "linewidths": 0.35 if light else 0.5,
         "zorder": 0.2,
         "alpha": 0.6 if light else 1.0,
+        # Whole-cell masking, as in the field, so no line enters a hatched cell.
+        "corner_mask": False,
     }
     if "cmap" not in overrides:
         defaults["colors"] = FIELD_LINE_COLOR
