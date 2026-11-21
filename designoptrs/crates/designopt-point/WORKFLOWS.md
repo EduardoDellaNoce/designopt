@@ -2,8 +2,8 @@
 
 The `workflow` module gives every native scalar solver of `designopt-point` one entry point,
 `workflow::solve`, and one result envelope, `SolveResult`. It adds optional policies around a
-solver: evaluation logs, best-feasible selection, a second refinement solver, and feasible-start
-recovery. The mapped
+solver: evaluation logs, best-feasible selection, a second refinement solver, feasible-start
+recovery, one returned-design tolerance, and a constraint back-off. The mapped
 workflows optimize quantities of interest of a bottom-up mapping through the same entry point.
 The names of options, fields, and solvers are those of DesignOptPy `solve` and its mapped workflows.
 
@@ -169,6 +169,25 @@ a phase result reports its own rows and the rows of its policy checks.
   than the search, and a converged status can only become `Infeasible`. Example: for `x >= 0.5`, a
   search design `0.5` and a refinement design `0.4999995` both pass at the tolerance `1e-6`, and
   the cheaper refinement wins; `Some(0.0)` judges both phases with one rule, and the search wins.
+- `constraint_backoff` (default `0.0`) and `backoff_tolerance` (default `None`) tighten the problem
+  of the solver phase, or of the refinement phase only when `refinement` is set. The bounds come
+  from `workflow::backed_off_bounds` (a two-sided coordinate moves inward by `min(d, 1/2)` times its
+  width, a one-sided bound by `d`; fixed coordinates and infinite bounds stay), the start rows are
+  clipped into them, every nonlinear inequality becomes `c(x) + d <= 0`, and every residual of the
+  tightened problem has the tolerance `backoff_tolerance`, or `s_min / 10` with the smallest
+  back-off `s_min`. A design that meets the tightened problem within that tolerance meets each
+  original requirement with the margin `s - t >= 0.9 s`; the tradeoff is a design that can cost more.
+  The shift sits above the loggers and below the counters of a custom solver, so the logs and the
+  counts hold the original residuals, and a nested `solve` with its own back-off adds to the outer
+  one: `(c + d1) + d2 <= 0`. A `feasible_start` recovery of the phase and its best-feasible
+  selection run on the tightened problem. The records of the phase describe the tightened problem,
+  so one counted query of the original constraints decides `feasible` of its design, at any budget,
+  with the source tolerances or `return_constraint_tolerance`; a denied query gives
+  `MaxEvaluations`. The phase keeps its own status, so `Infeasible` from the solver means that the
+  run did not meet the tightened constraints. Input errors before any callback: a negative or
+  nonfinite back-off or tolerance, `backoff_tolerance` without a positive back-off, and integer
+  coordinates. Native problems have no linear constraint source, so only the nonlinear inequalities
+  and the bounds move.
 
 A solver's stopping test certifies the design where it stopped, so a returned earlier design never
 reports convergence.
@@ -193,7 +212,11 @@ latest objective call and the latest constraint call had equal design rows, each
 residuals become one verified observation. When the observations of the returned design disagree,
 or none exists, one counted constraint query decides; at an unlimited budget this query always
 decides. `feasible` and `success` describe this final check, a converged design that fails it
-becomes `Infeasible`, and a denied query gives `MaxEvaluations`.
+becomes `Infeasible`, and a denied query gives `MaxEvaluations`. With `constraint_backoff`, a
+returned refinement phase has judged its design with one counted query of the original
+constraints; under a finite budget that verdict and its `constraint_violation` come first and are
+the witness of the returned design, so the tightened phase costs one query and a budget that
+admitted it is not exhausted by a second query of the same design.
 
 The observations match the returned design by its coordinates only, so they cannot tell which
 observation the returned phase accepted. For a deterministic model they all agree, so the check
@@ -237,7 +260,10 @@ fn main() -> Result<()> {
 
 `ObjectiveLogger` and `ConstraintLogger` wrap one callback each. A call counts before the callback
 runs, so a failed call stays in `number_of_calls` and `number_of_evaluations` (design rows); only a
-successful call enters the history. A single-design call is logged as a one-row matrix. The loggers
+successful call enters the history. A standalone `ConstraintLogger` records the raw callback
+output; the constraint source validates it afterwards, so a record that the source rejects (other
+widths, NaN, or `+inf` under the default policy) can stay in the history of a standalone logger. In
+a `solve` run that rejection ends the solve with an error and returns no log. A single-design call is logged as a one-row matrix. The loggers
 forward the row-batch choice of their callback. `ObjectiveLog::samples` and `objectives`, and
 `ConstraintLog::samples`, `inequality`, and `equality`, stack the retained calls. A native
 `ConstraintCallback` always returns both residual groups, so a `ConstraintLog` needs no separate

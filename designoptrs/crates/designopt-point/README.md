@@ -384,8 +384,10 @@ One evaluation budget covers every phase and every policy check of a solve.
 `workflow::WorkflowOptions` adds evaluation logs (`log_evaluations`, `log_history_limit`), best-feasible selection
 (`return_best_feasible`, `reuse_history_residuals`), a second refinement solver (`refinement`, with `returned_phase`),
 feasible-start recovery before each phase (`feasible_start`, with `feasibility_result`; finite bounds and no integer
-coordinates), and one returned-design tolerance for every final, phase, and best-feasible verdict
-(`return_constraint_tolerance`, at most the smallest source tolerance).
+coordinates), one returned-design tolerance for every final, phase, and best-feasible verdict
+(`return_constraint_tolerance`, at most the smallest source tolerance), and a constraint back-off
+(`constraint_backoff`, `backoff_tolerance`, and `workflow::backed_off_bounds`) that solves a tightened problem and
+checks its design against the original constraints.
 A returned earlier design reports `BestFeasibleSelected` and never claims convergence.
 
 The mapped workflows `workflow::optimize_quantities_of_interest`, `workflow::optimize_quantities_of_interest_pareto`,

@@ -296,6 +296,9 @@ pub struct NonlinearConstraints<'a> {
     pub tolerances: ConstraintTolerances,
     /// True until the first residual evaluation sizes an omitted tolerance.
     rows_pending: bool,
+    /// Tolerance of every row that the first evaluation sizes: `DEFAULT_CONSTRAINT_TOLERANCE`,
+    /// or the back-off tolerance of a tightened workflow source.
+    pending_tolerance: f64,
     /// True for `bound_only`: a solver checks the empty widths once, then calls no more.
     bound_only: bool,
     /// Meaning of a raw nonfinite objective or residual at the solver callback boundary.
@@ -314,6 +317,8 @@ pub(crate) struct ConstraintSettings {
     tolerances: ConstraintTolerances,
     /// True until the first residual evaluation sizes an omitted tolerance.
     rows_pending: bool,
+    /// Tolerance of the rows that the first evaluation sizes.
+    pending_tolerance: f64,
     /// True for an empty bound-only channel.
     bound_only: bool,
     /// Meaning of a raw nonfinite objective or residual.
@@ -332,9 +337,41 @@ impl ConstraintSettings {
             callback,
             tolerances: self.tolerances.clone(),
             rows_pending: self.rows_pending,
+            pending_tolerance: self.pending_tolerance,
             bound_only: self.bound_only,
             nonfinite_policy: self.nonfinite_policy,
         }
+    }
+
+    /// Return the settings of a tightened source: every row gets the one tolerance `tolerance`.
+    ///
+    /// Known rows get uniform `tolerance`; pending rows get it when the first evaluation sizes
+    /// them. The pending sizing, the bound-only flag, and the nonfinite policy stay. A workflow
+    /// binds these settings to a back-off shift of the callback (`workflow::WorkflowOptions`,
+    /// field `constraint_backoff`) and never copies them back to the problem source.
+    /// Error: `InvalidInput` for a negative or nonfinite tolerance.
+    pub(crate) fn tightened(&self, tolerance: f64) -> Result<ConstraintSettings> {
+        if !tolerance.is_finite() || tolerance < 0.0 {
+            return Err(DesignOptError::InvalidInput(
+                "constraint tolerances must be finite and nonnegative".into(),
+            ));
+        }
+        let tolerances = if self.rows_pending {
+            self.tolerances.clone()
+        } else {
+            ConstraintTolerances::uniform(
+                self.tolerances.inequality.len(),
+                self.tolerances.equality.len(),
+                tolerance,
+            )?
+        };
+        Ok(ConstraintSettings {
+            tolerances,
+            rows_pending: self.rows_pending,
+            pending_tolerance: tolerance,
+            bound_only: self.bound_only,
+            nonfinite_policy: self.nonfinite_policy,
+        })
     }
 }
 
@@ -607,6 +644,7 @@ impl<'a> NonlinearConstraints<'a> {
             callback,
             tolerances,
             rows_pending: false,
+            pending_tolerance: DEFAULT_CONSTRAINT_TOLERANCE,
             bound_only: false,
             nonfinite_policy: NonfiniteModelPolicy::Error,
         })
@@ -643,6 +681,7 @@ impl<'a> NonlinearConstraints<'a> {
                     equality: Array1::zeros(0),
                 },
                 rows_pending: true,
+                pending_tolerance: DEFAULT_CONSTRAINT_TOLERANCE,
                 bound_only: false,
                 nonfinite_policy: NonfiniteModelPolicy::Error,
             });
@@ -683,6 +722,7 @@ impl<'a> NonlinearConstraints<'a> {
                 equality: Array1::zeros(0),
             },
             rows_pending: false,
+            pending_tolerance: DEFAULT_CONSTRAINT_TOLERANCE,
             bound_only: true,
             nonfinite_policy: NonfiniteModelPolicy::Error,
         }
@@ -697,6 +737,7 @@ impl<'a> NonlinearConstraints<'a> {
         ConstraintSettings {
             tolerances: self.tolerances.clone(),
             rows_pending: self.rows_pending,
+            pending_tolerance: self.pending_tolerance,
             bound_only: self.bound_only,
             nonfinite_policy: self.nonfinite_policy,
         }
@@ -802,7 +843,7 @@ impl<'a> NonlinearConstraints<'a> {
             self.tolerances = ConstraintTolerances::uniform(
                 residuals.inequality.len(),
                 residuals.equality.len(),
-                DEFAULT_CONSTRAINT_TOLERANCE,
+                self.pending_tolerance,
             )?;
             self.rows_pending = false;
         }

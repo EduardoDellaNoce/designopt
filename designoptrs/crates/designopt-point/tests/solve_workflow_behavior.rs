@@ -4,6 +4,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use std::cell::Cell;
+use std::path::Path;
 
 use designopt_core::{DesignOptError, Result};
 use designopt_point::constrained::{
@@ -16,10 +17,11 @@ use designopt_point::population::{
 };
 use designopt_point::workflow::{
     PointProblem, PointSolver, PopulationSolver, ReturnedPhase, SamplingSolver, SolveResult,
-    SolverDetails, SolverSelection, WorkflowOptions, solve,
+    SolverDetails, SolverSelection, WorkflowOptions, backed_off_bounds, solve,
 };
 use designopt_point::{EvaluationBudget, OptimizationStatus, PointBounds};
-use ndarray::{Array2, ArrayView1, array};
+use ndarray::{Array1, Array2, ArrayView1, array};
+use serde_json::Value;
 
 /// Minimize `(x - 0.2)^2` on `[0, 1]` with a search solver and a refinement solver.
 fn two_phase(search: &PointSolver, refinement: PointSolver) -> SolveResult {
@@ -687,4 +689,241 @@ fn return_constraint_tolerance_selects_the_phase_with_one_rule() {
     assert_eq!(strict.returned_phase, Some(ReturnedPhase::Search));
     assert_eq!(strict.point, array![0.5]);
     assert_eq!(strict.feasible, Some(true));
+}
+
+/// Decode one JSON entry of a reference vector: a number or a tagged infinity.
+fn reference_number(value: &Value) -> f64 {
+    if let Some(number) = value.as_f64() {
+        return number;
+    }
+    assert_eq!(value["state"], "nonfinite", "unexpected entry {value}");
+    match value["value"].as_str().unwrap() {
+        "negative_infinity" => f64::NEG_INFINITY,
+        "positive_infinity" => f64::INFINITY,
+        other => panic!("unexpected nonfinite value {other}"),
+    }
+}
+
+/// Decode one JSON array of a reference vector.
+fn reference_vector(value: &Value) -> Array1<f64> {
+    value
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(reference_number)
+        .collect()
+}
+
+/// The tightened bounds and the smallest back-off reproduce DesignOptPy bit for bit.
+///
+/// The cases of `G113-backed-off-bounds.json` cover two-sided, one-sided, fixed, and infinite
+/// coordinates, a collapse to the midpoint, a narrow width, a zero back-off, and the product form
+/// near the largest finite values. Comparison: exact equality (same operation order).
+/// Regression: a wrong width scale, a missed one-sided bound, or a crossing interval.
+#[test]
+fn backed_off_bounds_match_the_reference_vectors() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/data/reference-vectors/G113-backed-off-bounds.json");
+    let document: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    for case in document["cases"].as_array().unwrap() {
+        let lower = reference_vector(&case["lower"]);
+        let upper = reference_vector(&case["upper"]);
+        let backoff = case["backoff"].as_f64().unwrap();
+        let (tightened_lower, tightened_upper, smallest) =
+            backed_off_bounds(lower.view(), upper.view(), backoff).unwrap();
+        assert_eq!(tightened_lower, reference_vector(&case["tightened_lower"]));
+        assert_eq!(tightened_upper, reference_vector(&case["tightened_upper"]));
+        assert_eq!(smallest, case["smallest_backoff"].as_f64().unwrap());
+    }
+    assert_eq!(
+        backed_off_bounds(array![0.0].view(), array![1.0].view(), -0.1).unwrap_err(),
+        DesignOptError::InvalidInput("constraint_backoff must be finite and nonnegative".into())
+    );
+}
+
+/// A back-off returns a design strictly inside the original constraint.
+///
+/// SQP minimizes `x` subject to `0.5 - x <= 0` on `[0, 2]` from `1.5` with `constraint_backoff =
+/// 1e-3`: the tightened problem has `x >= 0.501`, bounds `[0.002, 1.998]`, and tolerance `1e-4`.
+/// The design lies in `[0.5009, 0.5011]`, and an exact returned-design check
+/// (`return_constraint_tolerance = 0`) accepts it. Regression: the back-off is ignored, or the
+/// final check uses the tightened constraints.
+#[test]
+fn constraint_backoff_returns_a_design_inside_the_original_constraints() {
+    let mut objective = |x: ArrayView1<'_, f64>| -> Result<f64> { Ok(x[0]) };
+    let mut residuals =
+        |x: ArrayView1<'_, f64>| ConstraintResiduals::new(array![0.5 - x[0]], array![]);
+    let mut constraints = NonlinearConstraints::new(
+        &mut residuals,
+        ConstraintTolerances::uniform(1, 0, 1e-6).unwrap(),
+    )
+    .unwrap();
+    let bounds = PointBounds::new(array![0.0], array![2.0]).unwrap();
+    let mut problem = PointProblem::new(&mut objective, bounds, array![1.5].view());
+    problem.constraints = Some(&mut constraints);
+    let workflow = WorkflowOptions {
+        constraint_backoff: 1e-3,
+        return_constraint_tolerance: Some(0.0),
+        ..Default::default()
+    };
+    let solver = PointSolver::default();
+    let result = solve(&mut problem, SolverSelection::Native(&solver), &workflow).unwrap();
+    assert!(
+        (0.5009..=0.5011).contains(&result.point[0]),
+        "point {}",
+        result.point[0]
+    );
+    assert_eq!(result.feasible, Some(true));
+    assert_eq!(result.constraint_violation, Some(0.0));
+}
+
+/// Invalid back-off requests fail before any callback.
+///
+/// A negative back-off, a back-off tolerance without a back-off, and a back-off with integer
+/// coordinates each return the documented `InvalidInput` with zero callback calls.
+/// Regression: an invalid request runs the model or is silently ignored.
+#[test]
+fn constraint_backoff_rejects_invalid_requests() {
+    let cases = [
+        (
+            -1.0,
+            None,
+            Vec::new(),
+            "constraint_backoff must be finite and nonnegative",
+        ),
+        (
+            0.0,
+            Some(1e-4),
+            Vec::new(),
+            "backoff_tolerance requires constraint_backoff > 0",
+        ),
+        (
+            0.1,
+            None,
+            vec![0],
+            "constraint_backoff requires a problem without integer_variables",
+        ),
+    ];
+    for (backoff, tolerance, integers, message) in cases {
+        let calls = Cell::new(0_usize);
+        let mut objective = |x: ArrayView1<'_, f64>| -> Result<f64> {
+            calls.set(calls.get() + 1);
+            Ok(x[0])
+        };
+        let bounds = PointBounds::new(array![0.0], array![2.0]).unwrap();
+        let mut problem = PointProblem::new(&mut objective, bounds, array![1.0].view());
+        problem.integer_variables = integers;
+        let workflow = WorkflowOptions {
+            constraint_backoff: backoff,
+            backoff_tolerance: tolerance,
+            ..Default::default()
+        };
+        let solver = sampling(array![[1.0]]);
+        let error = solve(&mut problem, SolverSelection::Native(&solver), &workflow).unwrap_err();
+        drop(problem);
+        assert_eq!(error, DesignOptError::InvalidInput(message.into()));
+        assert_eq!(calls.get(), 0);
+    }
+}
+
+/// The original-constraint check of a returned tightened refinement is the witness of the design.
+///
+/// Minimize `x` subject to `0.5 - x <= 0` on `[0, 2]` with a budget of 5 rows and
+/// `constraint_backoff = 1e-3`. The search samples `x = 1`; the tightened refinement samples
+/// `x = 0.6`. The stateful constraint returns `-0.5` (call 1, search), `+1` (call 2, tightened
+/// phase), and `-0.1` (call 3, the original-constraint check of the tightened phase). The
+/// refinement is returned and its check decides: `feasible == Some(true)` with 2 objective and 3
+/// constraint rows. Regression: the observations at `0.6` disagree (calls 2 and 3), so without the
+/// rule the final check requests a fourth constraint row, the budget denies it, and the result
+/// reports `MaxEvaluations` with `feasible == None`.
+#[test]
+fn tightened_refinement_check_is_the_witness_of_the_returned_design() {
+    let calls = Cell::new(0_usize);
+    let mut objective = |x: ArrayView1<'_, f64>| -> Result<f64> { Ok(x[0]) };
+    let mut residuals = |_: ArrayView1<'_, f64>| {
+        calls.set(calls.get() + 1);
+        let value = [-0.5, 1.0, -0.1]
+            .get(calls.get() - 1)
+            .copied()
+            .unwrap_or(1.0);
+        ConstraintResiduals::new(array![value], array![])
+    };
+    let mut constraints = NonlinearConstraints::new(
+        &mut residuals,
+        ConstraintTolerances::uniform(1, 0, 1e-6).unwrap(),
+    )
+    .unwrap();
+    let bounds = PointBounds::new(array![0.0], array![2.0]).unwrap();
+    let mut problem = PointProblem::new(&mut objective, bounds, array![1.0].view());
+    problem.constraints = Some(&mut constraints);
+    problem.evaluation_budget = EvaluationBudget { total: Some(5) };
+    let workflow = WorkflowOptions {
+        refinement: Some(sampling(array![[0.6]])),
+        constraint_backoff: 1e-3,
+        ..Default::default()
+    };
+    let search = sampling(array![[1.0]]);
+    let result = solve(&mut problem, SolverSelection::Native(&search), &workflow).unwrap();
+    drop(problem);
+    assert_eq!(result.returned_phase, Some(ReturnedPhase::Refinement));
+    assert_eq!(result.feasible, Some(true));
+    assert_ne!(result.status, OptimizationStatus::MaxEvaluations);
+    assert_eq!((result.counts.objective, result.counts.constraints), (2, 3));
+    assert_eq!(calls.get(), 3);
+}
+
+/// Nested back-offs add up, and each log keeps the residuals below its own shift.
+///
+/// Minimize `x` subject to `0.5 - x <= 0` on `[0, 2]` from `1.5` with the outer
+/// `constraint_backoff = 0.1`. A custom solver runs `solve` with sampling of `x = 0.8`, its own
+/// `constraint_backoff = 0.02`, and `log_evaluations`, and returns that result. The nested
+/// tightened residual is `(c + 0.1) + 0.02 = -0.18`, its log holds the outer view `c + 0.1 = -0.2`,
+/// and the outer check reads the original residual `-0.3` (tolerance `1e-15`). Regression: a nested
+/// back-off replaces the outer one, or a log holds shifted residuals of its own solve.
+#[test]
+fn nested_back_offs_add_up() {
+    let mut objective = |x: ArrayView1<'_, f64>| -> Result<f64> { Ok(x[0]) };
+    let mut residuals =
+        |x: ArrayView1<'_, f64>| ConstraintResiduals::new(array![0.5 - x[0]], array![]);
+    let mut constraints = NonlinearConstraints::new(
+        &mut residuals,
+        ConstraintTolerances::uniform(1, 0, 1e-2).unwrap(),
+    )
+    .unwrap();
+    let bounds = PointBounds::new(array![0.0], array![2.0]).unwrap();
+    let mut problem = PointProblem::new(&mut objective, bounds, array![1.5].view());
+    problem.constraints = Some(&mut constraints);
+    let mut nested = |inner: &mut PointProblem<'_, '_>| -> Result<SolveResult> {
+        let workflow = WorkflowOptions {
+            constraint_backoff: 0.02,
+            log_evaluations: true,
+            ..Default::default()
+        };
+        solve(
+            inner,
+            SolverSelection::Native(&sampling(array![[0.8]])),
+            &workflow,
+        )
+    };
+    let workflow = WorkflowOptions {
+        constraint_backoff: 0.1,
+        ..Default::default()
+    };
+    let result = solve(
+        &mut problem,
+        SolverSelection::Custom(&mut nested),
+        &workflow,
+    )
+    .unwrap();
+    drop(problem);
+    let tightened = result.final_constraints.as_ref().unwrap().inequality[0];
+    assert!(
+        (tightened + 0.18).abs() <= 1e-15,
+        "tightened residual {tightened}"
+    );
+    let log = result.constraint_log.as_ref().unwrap();
+    let logged = log.values[0][0].inequality[0];
+    assert!((logged + 0.2).abs() <= 1e-15, "logged residual {logged}");
+    assert_eq!(result.feasible, Some(true));
+    assert!((result.constraint_violation.unwrap()).abs() <= 1e-15);
 }
