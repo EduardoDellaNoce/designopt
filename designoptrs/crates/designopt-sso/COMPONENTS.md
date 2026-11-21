@@ -367,7 +367,7 @@ L-infinity distance is the largest absolute coordinate difference.
 Hausdorff distance is the largest nearest-set distance in either direction.
 Each source vertex requires a native linear program against the target's complete half-space system.
 The program minimizes a distance bound with one target coordinate per dimension and one distance variable.
-Complete solver optimality is required under feasibility/optimality tolerance 1e-9.
+Complete solver optimality is required under the feasibility/optimality tolerance `geometry_work.linear_program_tolerance` (default `1e-9`).
 Planar comparisons preserve exact rational defining equations through boundary reconstruction.
 If binary64 coefficient conversion changes a plane, a complete finite-vertex certificate checks its geometric effect.
 Every paired coordinate must stay within `1e-9 / 16`; failed pairing or changed emptiness leaves comparison unavailable.

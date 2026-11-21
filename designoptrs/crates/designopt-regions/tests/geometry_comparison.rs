@@ -284,3 +284,101 @@ fn unavailable_convex_arithmetic_never_becomes_unchanged_geometry() {
         assert_eq!(evidence.status, Some(GeometryStatus::ArithmeticUnavailable));
     }
 }
+
+/// Read one reference vector of this crate.
+///
+/// Input: the file name in `tests/data/reference-vectors`. Output: the parsed JSON value.
+fn reference_vector(name: &str) -> serde_json::Value {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/data/reference-vectors")
+        .join(name);
+    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+}
+
+/// Convert a JSON array of numbers to an owned vector.
+fn floats(value: &serde_json::Value) -> Array1<f64> {
+    value
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item.as_f64().unwrap())
+        .collect()
+}
+
+/// The solver tolerance of the convex comparisons is also their containment allowance, and its domain is checked.
+///
+/// The vector `G034-subset-tolerance.json` comes from DesignOptPy: the container is the planar triangle `x + y <= 1`
+/// on the unit square, and the proposed box `[0, 0.5 + 5e-7] x [0, 0.5]` has the corner `(0.5000005, 0.5)` at
+/// infinity-norm distance `2.5e-7` from it. The default tolerance `1e-9` refuses containment; `1e-6` accepts it.
+/// The Booleans compare exactly. A convex comparison under `1e-6` reports that tolerance as its evidence. The
+/// tolerances `1e-11`, `0.01`, NaN, and infinity are input errors.
+///
+/// Regression: the allowance must follow the configured tolerance, and the default must not move.
+#[test]
+fn linear_program_tolerance_sets_the_containment_allowance() {
+    let vector = reference_vector("G034-subset-tolerance.json");
+    let domain = DesignBox::new(
+        floats(&vector["bounds"]["lower"]),
+        floats(&vector["bounds"]["upper"]),
+    )
+    .unwrap();
+    let container = &vector["container"];
+    let cuts = container["cuts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|cut| {
+            PlanarCut::new(
+                floats(&cut["anchor"]),
+                floats(&cut["inward_normal"]),
+                floats(&cut["normalization"]),
+            )
+            .unwrap()
+        })
+        .collect();
+    let envelope = DesignBox::new(
+        floats(&container["envelope"]["lower"]),
+        floats(&container["envelope"]["upper"]),
+    )
+    .unwrap();
+    let container = Region::Planar(PlanarRegion::from_box(domain.clone(), envelope, cuts).unwrap());
+    let proposed_box = DesignBox::new(
+        floats(&vector["proposed_box"]["lower"]),
+        floats(&vector["proposed_box"]["upper"]),
+    )
+    .unwrap();
+    let proposed = Region::BoundingBox(BoundingBoxRegion::from_box(domain, proposed_box).unwrap());
+    assert_eq!(GeometryWorkPolicy::default().linear_program_tolerance, 1e-9);
+    for case in vector["cases"].as_array().unwrap() {
+        let tolerance = case["linear_program_tolerance"].as_f64().unwrap();
+        let policy = GeometryWorkPolicy {
+            linear_program_tolerance: tolerance,
+            ..Default::default()
+        };
+        assert_eq!(
+            geometry_is_subset(&proposed, &container, &policy).unwrap(),
+            case["is_subset"].as_bool().unwrap(),
+            "tolerance {tolerance}"
+        );
+        let evidence = geometry_change_evidence(&proposed, &container, &policy).unwrap();
+        assert_eq!(evidence.metric, GeometryMetric::ConvexHausdorff);
+        assert_eq!(evidence.numerical_tolerance, Some(tolerance));
+    }
+    let invalid = vector["invalid_tolerances"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|value| value.as_f64().unwrap())
+        .chain([f64::NAN, f64::INFINITY]);
+    for tolerance in invalid {
+        let policy = GeometryWorkPolicy {
+            linear_program_tolerance: tolerance,
+            ..Default::default()
+        };
+        assert!(matches!(
+            geometry_is_subset(&proposed, &container, &policy),
+            Err(RegionError::InvalidInput(message))
+                if message == "linear_program_tolerance must lie in [1e-10, 1e-3]"
+        ));
+    }
+}

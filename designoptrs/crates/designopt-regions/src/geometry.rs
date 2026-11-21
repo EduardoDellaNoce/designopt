@@ -24,10 +24,11 @@ use num_rational::BigRational;
 use num_traits::{Signed, ToPrimitive};
 use serde::Serialize;
 
-const LP_TOLERANCE: f64 = 1e-9;
-
-// Reserve a small part of the solver tolerance for verified model conversion error.
-const MODEL_ERROR_TOLERANCE: f64 = LP_TOLERANCE / 16.0;
+// Fixed allowance of verified exact-to-float model conversion error, `6.25e-11` normalized units: a sixteenth of
+// the default solver tolerance. It bounds the conversion error, not the solver error, so it does not follow
+// `GeometryWorkPolicy::linear_program_tolerance`: a larger solver tolerance must not loosen the conversion check.
+// Below the default tolerance the allowance is a larger part of it, and near `1e-10` it is comparable to it.
+const MODEL_ERROR_TOLERANCE: f64 = 1e-9 / 16.0;
 
 /// Return box descriptions without corner enumeration for boxes, pending hulls, and uncut planar regions.
 fn box_description(region: &Region) -> Option<&DesignBox> {
@@ -218,8 +219,8 @@ fn directed_vertex_distance(
             .maximum_linear_program_iterations
             .unwrap_or_else(|| linear_program_iteration_limit(2 * dimension + 1, variables)),
         pivot_rule: PivotRule::Bland,
-        feasibility_tolerance: LP_TOLERANCE,
-        optimality_tolerance: LP_TOLERANCE,
+        feasibility_tolerance: policy.linear_program_tolerance,
+        optimality_tolerance: policy.linear_program_tolerance,
         retain_history: false,
     };
     let mut largest = 0.0_f64;
@@ -369,7 +370,8 @@ pub struct GeometryComparisonEvidence {
     /// With `PlanarVertexMethod::Incremental`, a planar region adds its vertex classifications, tested
     /// vertex pairs, and conditioning checks instead of its row choices.
     pub geometry_cells: usize,
-    /// Numerical feasibility and optimality tolerance of convex distance solves.
+    /// Numerical feasibility and optimality tolerance of convex distance solves, the
+    /// `GeometryWorkPolicy::linear_program_tolerance` of a native comparison. None for other metrics.
     /// These solver settings do not establish exact equality or nominal containment.
     pub numerical_tolerance: Option<f64>,
     /// False for provider comparisons. Numeric native counters then describe no native work, not provider cost.
@@ -390,7 +392,8 @@ struct ComparisonWork {
 }
 
 /// Compare matching-domain geometry. Return a complete scalar or a typed geometry error.
-/// Boxes use normalized endpoints. Convex sets use symmetric L-infinity Hausdorff distance under 1e-9 solver tolerances.
+/// Boxes use normalized endpoints. Convex sets use symmetric L-infinity Hausdorff distance under the solver
+/// tolerances `policy.linear_program_tolerance` (default 1e-9).
 /// Corner sets compare rounded exposed-face arrays. Empty convex comparisons use the documented finite source convention.
 /// Mixed corner/convex comparisons are invalid. Limits never select a cheaper proof.
 /// Decimal rounding defines comparison resolution. Exact model-conversion guards precede the rounded comparison.
@@ -489,7 +492,7 @@ pub fn geometry_change_evidence(
         linear_program_iterations: work.pivots,
         geometry_cells: work.cells,
         numerical_tolerance: matches!(metric, GeometryMetric::ConvexHausdorff)
-            .then_some(LP_TOLERANCE),
+            .then_some(policy.linear_program_tolerance),
         native_work_applicable: true,
         provider_metric: None,
         provider_work: None,
@@ -497,7 +500,9 @@ pub fn geometry_change_evidence(
 }
 
 /// Check complete convex or same-kind corner containment in matching domains.
-/// Box descriptions compare rounded normalized endpoints. Other convex descriptions allow 1e-9 solver feasibility tolerance.
+/// Box descriptions compare rounded normalized endpoints. Other convex descriptions solve their distance programs
+/// under `policy.linear_program_tolerance` (default 1e-9) and accept a proposed vertex whose distance to the
+/// container is at most that tolerance.
 /// Exact model-conversion guards still reject arithmetic that cannot represent the nominal equations reliably.
 /// Corner containment checks every partition piece exactly. Decimal precision controls canonical boundary descriptions.
 /// Different domains return false. Empty convex proposals are contained; nonempty proposals are not contained in empty sets.
@@ -561,7 +566,7 @@ pub fn geometry_is_subset(
             let interior = proven_interior(container, &second, target_radius.as_ref());
             Ok(
                 directed_vertex_distance(&source, &target, interior.as_ref(), policy, &mut work)?
-                    <= LP_TOLERANCE,
+                    <= policy.linear_program_tolerance,
             )
         }
     }

@@ -556,11 +556,18 @@ Its nonnegative target-vertex weights sum to one, with one extra distance variab
 Rational reconstruction preserves a resolved separation after a tolerant solve.
 The larger directed maximum gives the symmetric distance.
 Distance to a convex set is convex, so its maximum over a source polytope occurs at a vertex.
-Complete optimality evidence remains required under `1e-9` solver tolerances.
+Complete optimality evidence remains required under the solver tolerances `GeometryWorkPolicy::linear_program_tolerance`
+(default `1e-9`, a real in `[1e-10, 1e-3]` in normalized domain units). It sets the feasibility and optimality tolerances of
+every convex-distance program and `GeometryComparisonEvidence::numerical_tolerance`.
 Both internal geometry distance LP constructions explicitly select Bland pivots.
 The public `SimplexOptions` default remains Dantzig. Geometry does not inherit that default.
 Bland resolves these degenerate models with the same certificate checks and work limits; pivot counts can differ.
-Convex containment accepts directed rounded-description distance within `1e-9`.
+Convex containment accepts directed rounded-description distance within `linear_program_tolerance`.
+The allowance follows the tolerance because it absorbs solver error: a solve at tolerance `t` can report a boundary vertex
+at a distance of order `t`. Above `1e-3` a containment claim would admit vertices a thousandth of a domain width outside.
+The tolerance does not change box-to-box or corner comparisons, the planar redundancy proofs, or the fixed `1e-9 / 16`
+allowance of the exact model-conversion check, which bounds conversion error, not solver error.
+`is_in_convex_hull_linear_programming` keeps its own `LinearProgrammingMembershipOptions::tolerance`.
 Empty convex proposals are contained; the finite empty-set distance convention returns zero for two empty sets and one for one empty set.
 
 Positive explicit hull/planar membership tolerance changes the accepted set beyond nominal vertices.
@@ -590,6 +597,8 @@ DesignOptPy `describe_geometry` returns the same fields, with the status `"compl
 ## Work and failure signals
 
 `GeometryWorkPolicy` defaults to 100,000 live hull facets, 100,000 exact geometry cells, and one million planar boundary combinations.
+Its `linear_program_tolerance` (default `1e-9`) is the solver tolerance and containment allowance of the convex comparisons
+(see "Geometry comparisons"); `validate` rejects values outside `[1e-10, 1e-3]`.
 `maximum_facets` has no DesignOptPy counterpart. It exists because allocation is the real hazard of a high-dimensional hull.
 `maximum_linear_programs` defaults to `None` and counts the complete requested convex comparison.
 A source vertex that is also an exact target vertex has distance zero and solves no program, so `linear_programs`
