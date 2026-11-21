@@ -733,7 +733,12 @@ fn class_colors(colors: &PointColors, count: usize) -> Result<Vec<[u8; 3]>> {
 /// One and two coordinates draw [`component_evolution_svg`] panels (separate 780 x 490 or 660 x
 /// 660 pixels; series panels 760 x 310 or 305 x 275 in a grid of `columns`, one column for one
 /// coordinate). Three coordinates draw [`component_evolution_scene`] (800 x 440 with a legend or
-/// slices, else 500 x 440), and a separate figure adds three slice panels (300 pixels high): panel
+/// slices, else 500 x 440; series panels 380 x 350) with each axis normalized separately, so the
+/// design-space box is a cube. A scene draws no region at the start (a surface has no
+/// outline-only form), so that region is not classified for three coordinates. In a series, the
+/// panel that carries the legend grows by 21 pixels per legend row, so its plot keeps the size of
+/// the other panels; a 3D series legend writes the component and the acceptability rule on three
+/// lines. A separate figure adds three slice panels (300 pixels high): panel
 /// `p` fixes local coordinate `2 - p` at the center of the box around the trimmed region
 /// (its membership box, else its bounds; the grown region without a trimmed one), draws the grown
 /// and trimmed slices, and the samples within ±0.05 of the design range of that coordinate, with
@@ -875,9 +880,12 @@ pub fn component_evolution(
             let record = &result.iterations[i];
             let mut regions = Vec::new();
             // Each region state is drawn when its own retained regions exist, so the partial
-            // policy keeps every available state when another state lacks its regions.
+            // policy keeps every available state when another state lacks its regions. A 3D
+            // scene draws no region at the start (a surface has no outline-only form), so that
+            // state is not classified for three coordinates.
             let start = i
                 .checked_sub(1)
+                .filter(|_| d < 3)
                 .and_then(|p| result.iterations[p].regions_after.as_ref());
             if let Some(start) = start {
                 let initial_slice = match &previous {
@@ -1013,18 +1021,38 @@ pub fn component_evolution(
                         .position(|a| a == c)
                         .unwrap_or(0)
                 });
+                // A 3D legend writes each title line as one legend entry, and a narrow panel
+                // holds no long entry: the title names the component, then the acceptability
+                // rule broken after its first colon, as DesignOptPy breaks it.
+                let series_title = if d == 3 {
+                    format!(
+                        "component {}\n{}",
+                        j + 1,
+                        title_rule.replacen(": ", ":\n", 1)
+                    )
+                } else {
+                    format!("component {}; {title_rule}", j + 1)
+                };
+                // Legend rows of the panel that carries the legend: about one per key, plus the
+                // title; a 3D legend has one row per entry (the title lines, the region keys,
+                // the classes, and two drawing notes).
+                let legend_rows = if d == 3 {
+                    series_title.lines().count() + states.len() + classes.len() + 2
+                } else {
+                    states.len() + classes.len() + 3
+                };
                 let mut plots = Vec::new();
                 for (index, (_, panel)) in panels.iter().enumerate() {
                     let legend = EvolutionLegend {
                         show: options.plot_legend && index == 0,
-                        title: format!("component {}; {title_rule}", j + 1),
+                        title: series_title.clone(),
                         states: Some(states.clone()),
                         classes: Some(classes.clone()),
                     };
-                    // The panel that carries the legend grows by about one legend row per key,
-                    // so its data area keeps the size of the other panels.
+                    // The panel that carries the legend grows by 21 pixels (one legend row) per
+                    // legend row, so its data area keeps the size of the other panels.
                     let extra = if legend.show {
-                        21 * (states.len() + classes.len() + 3) as u32
+                        21 * legend_rows as u32
                     } else {
                         0
                     };
@@ -1036,13 +1064,10 @@ pub fn component_evolution(
                             &size(305, 275 + extra).with_min(),
                         )?,
                         _ => {
-                            // The scene renderer writes the panel title as the plot title.
+                            // The scene carries the panel title, which the renderer writes as
+                            // the plot title.
                             let scene = component_evolution_scene(panel, &legend)?;
-                            let options = PlotOptions {
-                                title: panel.title.clone(),
-                                ..size(380, 350)
-                            };
-                            scene3d_svg(&scene, &camera(&labels), &options)?
+                            scene3d_svg(&scene, &camera(&labels), &size(380, 350 + extra))?
                         }
                     });
                 }
@@ -1086,9 +1111,12 @@ impl MinimumSize for PlotOptions {
     }
 }
 
-/// Return the camera of a three-coordinate component with its axis labels.
+/// Return the camera of a three-coordinate component with its axis labels. Each axis is
+/// normalized separately, so the design-space box is a cube also for unequal coordinate ranges,
+/// as a two-coordinate panel is square; the ticks keep the design-variable units.
 fn camera(labels: &[String]) -> Camera3d {
     Camera3d {
+        normalize_axes: true,
         axis_labels: [labels[0].clone(), labels[1].clone(), labels[2].clone()],
         ..Camera3d::default()
     }
@@ -1112,16 +1140,13 @@ fn draw_separate(
             component_evolution_svg(panel, legend, &size(660, height))
         }
         _ => {
+            // The scene carries the panel title, which the renderer writes as the plot title.
             let scene = component_evolution_scene(panel, legend)?;
             let wide = options.plot_legend || options.slice_panels;
-            // The scene renderer writes the panel title as the plot title.
             let view = scene3d_svg(
                 &scene,
                 &camera(&panel.axis_labels),
-                &PlotOptions {
-                    title: panel.title.clone(),
-                    ..size(if wide { 800 } else { 500 }, 440)
-                },
+                &size(if wide { 800 } else { 500 }, 440),
             )?;
             if !options.slice_panels {
                 return Ok(view);

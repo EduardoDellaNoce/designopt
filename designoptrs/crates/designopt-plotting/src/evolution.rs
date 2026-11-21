@@ -231,7 +231,7 @@ pub struct EvolutionRegion {
 /// One evolution panel: one component in one iteration.
 #[derive(Clone, Debug)]
 pub struct EvolutionPanel {
-    /// Title above the panel; empty draws none.
+    /// Title above the panel (for three coordinates, the scene title); empty draws none.
     pub title: String,
     /// One axis label per displayed coordinate, one to three.
     pub axis_labels: Vec<String>,
@@ -258,7 +258,8 @@ pub struct EvolutionPanel {
 pub struct EvolutionLegend {
     /// Draw the legend.
     pub show: bool,
-    /// Legend title, such as the acceptability rule and, in a series, the component.
+    /// Legend title, such as the acceptability rule and, in a series, the component. A line break
+    /// starts a new line.
     pub title: String,
     /// States to name; `None` names the states drawn in this panel and merges the keys of equal
     /// drawings (a single figure). `Some` names these states (a series).
@@ -790,12 +791,13 @@ fn one_coordinate_panel(panel: &EvolutionPanel, finite: &[bool]) -> Panel {
 /// Output: a scene with the grown (or before-trim) and trimmed surfaces as triangles in the fill
 /// color and opacity of their style (the region at the start is not drawn), the finite samples as
 /// points in their colors, `axis_limits` equal to the panel limits (so the box axes span the
-/// design-space range of each coordinate), and legend entries for the drawn states and classes.
-/// The plot title is not part of the scene: pass the panel title as `PlotOptions::title` to
-/// [`crate::scene3d_svg`]. The legend title
-/// is the first legend entry, and a first iteration adds the entry "no region before the first
-/// iteration" ("region at the start not shown" otherwise) and "a sample drawn over a surface can
-/// lie outside it". Render it with [`crate::scene3d_svg`].
+/// design-space range of each coordinate), `title` equal to the panel title, and legend entries
+/// for the drawn states and classes. The legend title comes first, one legend entry per line, so
+/// a title with line breaks fits a narrow figure. A first iteration adds the entry "no region
+/// before the first iteration" ("region at the start not shown" otherwise) and "a sample drawn
+/// over a surface can lie outside it". Render it with [`crate::scene3d_svg`], which writes the
+/// panel title as the plot title. For a cube, as the two-coordinate panels have a square data
+/// area, render it with `Camera3d::normalize_axes`: each axis then spans the same length.
 ///
 /// Errors (`InvalidInput`): one or two coordinates (`use component_evolution_svg for one or two
 /// coordinates`) and the panel validation of [`component_evolution_svg`].
@@ -810,9 +812,11 @@ pub fn component_evolution_scene(
         ));
     }
     crate::diagnostic::label_check(&legend.title)?;
-    // The box axes span the design-space ranges, so every iteration keeps one frame.
+    // The box axes span the design-space ranges, so every iteration keeps one frame. The panel
+    // title is the title of the scene.
     let mut scene = Scene3d {
         axis_limits: Some([panel.limits[0], panel.limits[1], panel.limits[2]]),
+        title: panel.title.clone(),
         ..Scene3d::default()
     };
     for region in &panel.regions {
@@ -845,8 +849,9 @@ pub fn component_evolution_scene(
             color: crate::style::NEUTRAL_COLOR,
             symbol: SceneSymbol::DottedLine,
         };
-        if !legend.title.is_empty() {
-            scene.legend.push(note(&legend.title));
+        // A scene legend entry is one line of text, so each line of the title is an entry.
+        for line in legend.title.lines().filter(|line| !line.is_empty()) {
+            scene.legend.push(note(line));
         }
         for (text, style) in region_keys(panel, legend, false) {
             scene.legend.push(SceneLegendEntry {

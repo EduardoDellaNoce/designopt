@@ -262,15 +262,11 @@ fn partial_evolution_draws_each_available_region_state() -> Result<()> {
     Ok(())
 }
 
-/// Three-coordinate evolution figures carry the requested titles: the separate figure names the
-/// component, iteration, and phase, and each series panel names its iteration and phase. Fixture:
-/// a component run on the ball `x . x <= 0.5` in `[-1, 1]^3` with layout `[[0, 1, 2]]`, 1 + 1
-/// iterations, grid step 0.1.
-///
-/// Regression: the scene renders dropped the title that `plot_title` asks for.
-#[test]
-fn three_coordinate_evolution_writes_the_titles() -> Result<()> {
-    let domain = DesignBox::new(array![-1.0, -1.0, -1.0], array![1.0, 1.0, 1.0])?;
+/// Run a seeded component SSO on the ball `x . x <= 0.5` (the [`disk`] deficit of three
+/// coordinates) in `[-1, 1]^2 x [-z, z]` with layout `[[0, 1, 2]]`, start box `[-0.1, 0.1]^3`,
+/// 1 + 1 iterations, 20 samples, and every retention switch on.
+fn ball_run(z: f64) -> Result<ComponentOptimizationResult> {
+    let domain = DesignBox::new(array![-1.0, -1.0, -z], array![1.0, 1.0, z])?;
     let seed = DesignBox::new(array![-0.1, -0.1, -0.1], array![0.1, 0.1, 0.1])?;
     let layout = ComponentLayout::new(vec![vec![0, 1, 2]], 3)?;
     let initial = initialize_component_regions(
@@ -289,14 +285,70 @@ fn three_coordinate_evolution_writes_the_titles() -> Result<()> {
         retain_evaluations: true,
         ..ComponentSsoOptions::default()
     };
-    let result = optimize_components_seeded(&mut disk, &initial, &domain, &layout, &options, 5)?;
-    let grid = |layout: EvolutionLayout| ComponentEvolutionOptions {
+    optimize_components_seeded(&mut disk, &initial, &domain, &layout, &options, 5)
+}
+
+/// Evolution options with grid step 0.1, for the three-coordinate tests.
+fn grid(layout: EvolutionLayout) -> ComponentEvolutionOptions {
+    ComponentEvolutionOptions {
         grid: CandidatePlotOptions {
             step_size: Some(0.1),
             ..CandidatePlotOptions::default()
         },
         ..coarse(layout)
-    };
+    }
+}
+
+/// Return the twelve screen edges `[x0, y0, x1, y1]` of each 3D box frame of an SVG figure, in
+/// drawing order. A frame is the path of twelve segments, 0.8 pixels wide, that the scene renderer
+/// draws under the data. Its first three edges leave the low corner along the first, second, and
+/// third coordinate.
+fn box_frames(svg: &str) -> Vec<Vec<[f64; 4]>> {
+    svg.split("<path d=\"")
+        .skip(1)
+        .filter_map(|rest| {
+            let (d, attributes) = rest.split_once('"')?;
+            let attributes = attributes.split("/>").next()?;
+            if !attributes.contains("stroke-width=\"0.8\" fill=\"none\"")
+                || d.matches('M').count() != 12
+            {
+                return None;
+            }
+            let edges = d.split('M').skip(1).map(|segment| {
+                let numbers: Vec<f64> = segment
+                    .split(['L', ','])
+                    .map(|value| value.parse().unwrap())
+                    .collect();
+                [numbers[0], numbers[1], numbers[2], numbers[3]]
+            });
+            Some(edges.collect())
+        })
+        .collect()
+}
+
+/// Return the rows `(r0, r1)` of the 2 x 3 matrix whose columns are the screen vectors of the
+/// three box edges at the low corner of a frame. Theory: an orthographic view of a cube of edge
+/// `s` maps its edges by `s P`, where the two rows of `P` are orthonormal, so `r0` and `r1` are
+/// orthogonal and of equal length `s`. A box with unequal edges breaks this in general.
+fn edge_rows(frame: &[[f64; 4]]) -> ([f64; 3], [f64; 3]) {
+    let vector = |e: &[f64; 4]| (e[2] - e[0], e[3] - e[1]);
+    let (a, b, c) = (vector(&frame[0]), vector(&frame[1]), vector(&frame[2]));
+    ([a.0, b.0, c.0], [a.1, b.1, c.1])
+}
+
+/// Return the dot product of two rows.
+fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a.iter().zip(b).map(|(x, y)| x * y).sum()
+}
+
+/// Three-coordinate evolution figures carry the requested titles: the separate figure names the
+/// component, iteration, and phase, and each series panel names its iteration and phase. Fixture:
+/// [`ball_run`] in `[-1, 1]^3`, grid step 0.1.
+///
+/// Regression: the scene renders dropped the title that `plot_title` asks for.
+#[test]
+fn three_coordinate_evolution_writes_the_titles() -> Result<()> {
+    let result = ball_run(1.0)?;
     let separate = component_evolution(&result, &grid(EvolutionLayout::Separate))?;
     assert!(
         separate.plots[0]
@@ -308,6 +360,100 @@ fn three_coordinate_evolution_writes_the_titles() -> Result<()> {
     let svg = &series.plots[0].plot.svg;
     assert!(svg.contains("iteration k = 1, exploration"));
     assert!(svg.contains("iteration k = 2, consolidation"));
+    Ok(())
+}
+
+/// A three-coordinate evolution figure draws the design-space box as a cube also when the
+/// coordinate ranges differ, as a two-coordinate panel is square. Fixture: [`ball_run`] in
+/// `[-1, 1]^2 x [-3, 3]`, iteration 0, no legend, no slices; the cube test of [`edge_rows`] with a
+/// relative tolerance of 1 % (the SVG writes two decimals).
+///
+/// Regression: the box kept the physical lengths, so the third axis was three times as long.
+#[test]
+fn three_coordinate_evolution_draws_a_cube() -> Result<()> {
+    let result = ball_run(3.0)?;
+    let figures = component_evolution(
+        &result,
+        &ComponentEvolutionOptions {
+            iteration_indices: Some(vec![0]),
+            plot_legend: false,
+            slice_panels: false,
+            ..grid(EvolutionLayout::Separate)
+        },
+    )?;
+    let frames = box_frames(&figures.plots[0].plot.svg);
+    assert_eq!(frames.len(), 1);
+    let (r0, r1) = edge_rows(&frames[0]);
+    let scale = dot(r0, r0);
+    assert!(
+        (dot(r1, r1) - scale).abs() <= 0.01 * scale && dot(r0, r1).abs() <= 0.01 * scale,
+        "the box is not a cube: rows {r0:?} and {r1:?}"
+    );
+    Ok(())
+}
+
+/// A three-coordinate figure classifies only the region states that its scene draws. The scene
+/// draws no region at the start, so reusing the trimmed grid as that region saves no work: the
+/// classifier rows are equal with and without `reuse_trimmed_grid`, as in DesignOptPy. Fixture:
+/// [`ball_run`] in `[-1, 1]^3`, iterations `[0, 1]`, no slices.
+///
+/// Regression: the region at the start of iteration 1 was classified without reuse although no
+/// figure drew it, so `query_count` exceeded the drawn work.
+#[test]
+fn three_coordinate_evolution_classifies_only_drawn_states() -> Result<()> {
+    let result = ball_run(1.0)?;
+    let count = |reuse: bool| -> Result<usize> {
+        let figures = component_evolution(
+            &result,
+            &ComponentEvolutionOptions {
+                iteration_indices: Some(vec![0, 1]),
+                reuse_trimmed_grid: reuse,
+                slice_panels: false,
+                ..grid(EvolutionLayout::Separate)
+            },
+        )?;
+        Ok(figures.query_count)
+    };
+    let reused = count(true)?;
+    assert!(reused > 0);
+    assert_eq!(reused, count(false)?);
+    Ok(())
+}
+
+/// In a three-coordinate series, the panel that carries the legend writes every legend line in
+/// full and keeps a box as large as that of the other panel. Fixture: [`ball_run`] in
+/// `[-1, 1]^3`, iterations 0 and 1 in one series row; the box size is `sqrt(|r0|^2 + |r1|^2)` of
+/// [`edge_rows`].
+///
+/// Regression: a 380 x 350 legend panel cut the one-line legend title at both sides and left a
+/// box of about a third of the size of the other panel.
+#[test]
+fn three_coordinate_series_legend_fits_its_panel() -> Result<()> {
+    let result = ball_run(1.0)?;
+    let series = component_evolution(&result, &grid(EvolutionLayout::Series))?;
+    let svg = &series.plots[0].plot.svg;
+    for line in [
+        "component 1",
+        "acceptable (the label that drives trimming):",
+        "meets every performance requirement",
+    ] {
+        assert!(
+            svg.contains(&format!(">{line}</text>")),
+            "no legend line {line}"
+        );
+    }
+    let frames = box_frames(svg);
+    assert_eq!(frames.len(), 2);
+    let size = |frame: &[[f64; 4]]| {
+        let (r0, r1) = edge_rows(frame);
+        (dot(r0, r0) + dot(r1, r1)).sqrt()
+    };
+    assert!(
+        size(&frames[0]) >= 0.99 * size(&frames[1]),
+        "legend panel box {} < other box {}",
+        size(&frames[0]),
+        size(&frames[1])
+    );
     Ok(())
 }
 

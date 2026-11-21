@@ -300,7 +300,9 @@ and they do not count in `plotted`.
 `Scene3d::legend` holds optional `SceneLegendEntry { label, color, symbol }` entries; `isosurface_scene` names its levels there.
 `Scene3d::axis_limits` holds an optional finite, ordered `[low, high]` range per coordinate, such as the design-space
 ranges; the box then covers these ranges and the data, so figures of one design space share one frame. `None` fits
-the box to the data.
+the box to the data. `Scene3d::title` is an optional title of the scene, such as an evolution panel title;
+`scene3d_svg` writes it as the plot title. A figure has one title line, so a scene title together with a nonempty
+`PlotOptions::title` is an input error.
 Rendering uses parallel viewing rays, called orthographic projection.
 Mean-depth sorting approximates occlusion. Intersecting triangles can render with imperfect occlusion.
 Missing primitives are omitted and counted once. Combined primitive count, including labels, must fit `max_points`.
@@ -485,8 +487,11 @@ iteration. `RegionStyle::initial()`, `grown()`, and `trimmed()` give the referen
 outline; blue at opacity 0.2 with a blue edge; blue at opacity 0.32 with a darker edge. Two coordinates draw the
 fills and their outlines in a square data area over the design-space limits; one coordinate draws one row per state
 and per sample group, each named with its count; three coordinates draw the grown and trimmed surfaces and the
-samples in a box that spans the design-space limits (`Scene3d::axis_limits`). The scene holds no title: pass the
-panel title as `PlotOptions::title` to `scene3d_svg`. The renderers draw supplied geometry and classes only. The
+samples in a box that spans the design-space limits (`Scene3d::axis_limits`). The scene carries the panel title
+(`Scene3d::title`), and `scene3d_svg` writes it as the plot title. The scene legend writes each line of the legend
+title as one entry, so a title with line breaks fits a narrow panel. Render the scene with
+`Camera3d::normalize_axes` for a cube, as the two-coordinate panels are square; the adapter does so. The
+renderers draw supplied geometry and classes only. The
 adapter `designopt_examples::sso_figures::component_evolution` classifies the retained regions, sorts the samples
 (`evolution_sample_classes`), and composes separate figures or a series; a series holds at most 64 iterations
 (select them with `iteration_indices`). Under its partial missing-evidence policy, each region state is drawn when

@@ -15,7 +15,12 @@
   `MissingEvidencePolicy`, `PointColors`, and `ComponentEvolutionFigures`: the region-state evolution figures of
   DesignOptPy `plot_component_evolution` in separate or series layout, with missing-evidence reports, classifier work
   counts, and the reuse of the trimmed grid of the previous iteration. Under the partial policy, each region state is
-  drawn when its own regions are retained. Three-coordinate figures write the panel title of `plot_title`.
+  drawn when its own regions are retained. Three-coordinate figures write the panel title of `plot_title` and draw
+  the design-space box as a cube (each axis normalized separately), also for unequal coordinate ranges. They do not
+  classify the region at the start, which a surface cannot show, so `query_count` counts the drawn regions only, as in
+  DesignOptPy. In a three-coordinate series, the panel that carries the legend grows by one legend row per entry, so
+  its box keeps the size of the other boxes, and writes the component and the acceptability rule on three lines, so
+  the legend title is not cut off.
   `evolution_sample_classes` holds the sample-class rule. The library prints nothing.
 - Add `serde_json` (with `float_roundtrip`) as a development dependency for the reference-vector test.
 

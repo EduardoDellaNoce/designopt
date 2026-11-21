@@ -191,6 +191,31 @@ fn three_coordinate_scene_spans_the_design_space() {
     assert!(wide.contains(">100<"), "the box axes lack the tick 100");
 }
 
+/// The scene of three coordinates carries the panel title, and the scene renderer writes it as the
+/// plot title. A plot title in the options as well is an input error, because a figure has one
+/// title line. Fixture: [`panel`] with three coordinates.
+///
+/// Regression: the scene function validated the panel title, but no output showed it.
+#[test]
+fn three_coordinate_scene_writes_the_panel_title() {
+    let scene = component_evolution_scene(&panel(3), &legend()).unwrap();
+    let plot = scene3d_svg(&scene, &Camera3d::default(), &PlotOptions::default()).unwrap();
+    assert!(
+        plot.svg
+            .contains(">component 1, iteration k = 2, exploration</text>"),
+        "the scene lacks the panel title"
+    );
+    let both = PlotOptions {
+        title: "figure".into(),
+        ..PlotOptions::default()
+    };
+    let error = scene3d_svg(&scene, &Camera3d::default(), &both).unwrap_err();
+    assert!(
+        matches!(&error, DesignOptError::InvalidInput(message) if message.ends_with("not both")),
+        "{error}"
+    );
+}
+
 /// A one-coordinate panel draws one row per state and per sample group, each named on the
 /// vertical axis. Fixture: [`panel`] with one coordinate.
 ///

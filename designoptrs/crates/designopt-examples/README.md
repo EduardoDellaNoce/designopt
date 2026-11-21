@@ -206,7 +206,9 @@ metrics. The per-iteration views need `retain_history` (box) or `retain_iteratio
 also needs `save_candidate_box_before_trim` and `save_candidate_box_after_trim`. `component_evolution` draws the
 initial, grown, and trimmed regions of chosen components and iterations with the evaluated samples; it needs
 `retain_regions`, `retain_samples`, and `retain_evaluations`, and reports missing evidence in its result (the partial
-policy draws each region state whose regions are retained). The
+policy draws each region state whose regions are retained). Three coordinates draw a cube (each axis normalized
+separately, with design-space ticks) without the region at the start, which a surface cannot show as an outline, so
+that region is not classified for them. The
 functions write nothing: a lesson saves each `NamedPlot` with `out.write_svg(&format!("{}.svg", view.name),
 &view.plot)`, which also creates the subfolders of names such as `Component0/Iteration1`.
 

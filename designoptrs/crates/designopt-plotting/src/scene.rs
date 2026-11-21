@@ -124,6 +124,10 @@ pub struct Scene3d {
     /// and every finite primitive, so figures of one design space share one frame while their
     /// geometry changes. `None` fits the box to the finite primitives.
     pub axis_limits: Option<[[f64; 2]; 3]>,
+    /// Optional title of the scene, such as the panel title of an evolution figure; empty draws
+    /// none. [`scene3d_svg`] writes it as the plot title, so `PlotOptions::title` must then be
+    /// empty.
+    pub title: String,
 }
 
 /// The symbol of one scene legend entry.
@@ -282,7 +286,9 @@ pub fn isosurface_scene(data: &IsosurfaceData, opacity: f64) -> Result<Scene3d> 
 /// Points in [`crate::style::BAD_COLOR`] are drawn as crosses. Labels sit on white chips and are
 /// drawn last; a label that would overlap an earlier one is left out, and a note at the lower
 /// right counts these. `scene.legend` entries appear above the scene, at most 64; a surface key
-/// takes the mean opacity of the triangles in its color.
+/// takes the mean opacity of the triangles in its color. The plot title is
+/// [`Scene3d::title`] or `options.title`; a figure has one title line, so setting both is an
+/// input error.
 /// Painter sorting uses the mean depth of a triangle and the midpoint of a segment; a marker at a
 /// segment end sorts just after the nearest segment it joins, so a node lies on its members. Dashed
 /// segments are references: they come first, and those behind the center of the data box are
@@ -306,6 +312,23 @@ pub(crate) fn render_scene(
     extra_note: &str,
     count_note: Option<String>,
 ) -> Result<SvgPlot> {
+    // The scene title is the plot title. A figure has one title line, so only one of the two
+    // titles may be set.
+    if !scene.title.is_empty() && !options.title.is_empty() {
+        return Err(invalid(
+            "set the plot title in Scene3d::title or in PlotOptions::title, not both",
+        ));
+    }
+    let titled;
+    let options = if scene.title.is_empty() {
+        options
+    } else {
+        titled = PlotOptions {
+            title: scene.title.clone(),
+            ..options.clone()
+        };
+        &titled
+    };
     options.validate()?;
     if !camera.azimuth.is_finite() || !camera.elevation.is_finite() || camera.elevation.abs() > 90.0
     {

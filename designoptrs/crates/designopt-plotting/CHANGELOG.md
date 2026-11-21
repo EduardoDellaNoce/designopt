@@ -30,10 +30,14 @@
   and iteration (`EvolutionPanel`, `EvolutionRegion`, `RegionState`, `RegionStyle`, `EvolutionSampleClass`,
   `EvolutionLegend`). They draw supplied slices and classes only. Two coordinates draw a square data area over the
   panel limits; the scene of three coordinates sets `axis_limits` to the panel limits, so its box spans the
-  design-space ranges.
+  design-space ranges, and `title` to the panel title. The scene legend writes each line of the legend title as one
+  entry, so a title with line breaks fits a narrow panel.
 - Interface change: `Scene3d` gains `axis_limits: Option<[[f64; 2]; 3]>`, a finite, ordered range per coordinate
   that the box axes of `scene3d_svg` cover together with the data. `None` (the default) keeps the current output;
   other limits are an input error ("scene axis limits must be finite and ordered").
+- Interface change: `Scene3d` gains `title: String`, which `scene3d_svg` writes as the plot title. Empty (the default)
+  keeps the current output. A scene title together with a nonempty `PlotOptions::title` is an input error ("set the
+  plot title in Scene3d::title or in PlotOptions::title, not both"), because a figure has one title line.
 - Add `box_scene(lower, upper, dimensions, style)` and `BoxSceneStyle`, the twelve edges and, with an opacity above
   zero, the six faces of a three-dimensional box, as DesignOptPy `plot_box` draws them.
 - Add `projection_svg(data, style, options)` with `ProjectionData`, `ProjectionStyle`, `MarkerOptions`, and
