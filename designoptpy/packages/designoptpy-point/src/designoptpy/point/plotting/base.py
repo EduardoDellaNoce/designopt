@@ -102,7 +102,9 @@ class ProgressStyleOptions(ImmutableArrayRecord):
     ----------
     contour : Mapping[str, object] | None
         Dictionary-like setting names and values. Styling for the objective contour lines
-        drawn on the design-space axes.
+        drawn on the design-space axes. A ``corner_mask`` other than False raises
+        ``ValueError`` when the lines are drawn, because the background masks whole grid
+        cells around unavailable values.
     surface : Mapping[str, object] | None
         Dictionary-like setting names and values. Styling for the objective surface in
         three-dimensional plots.
@@ -1745,7 +1747,8 @@ def _plot_objective_contour(
         increasing level values.
     options : Mapping[str, object] | None
         Caller contour-line options, which replace the defaults. A ``cmap`` option replaces
-        the default single line color, and a ``levels`` option replaces ``levels``.
+        the default single line color, and a ``levels`` option replaces ``levels``. A
+        ``corner_mask`` option must be absent or False (see Notes).
     light : bool
         True draws the field at half opacity and the lines thinner and fainter, for panels
         whose many small markers must stand out (population and stage panels).
@@ -1756,6 +1759,12 @@ def _plot_objective_contour(
         Filled bands behind the data, or None for a constant field.
     lines : QuadContourSet
         Contour lines at the resolved levels.
+
+    Raises
+    ------
+    ValueError
+        ``options`` sets ``corner_mask`` to a value other than False. The check does not
+        depend on the values, so one option mapping is valid for every landscape.
 
     Notes
     -----
@@ -1769,13 +1778,21 @@ def _plot_objective_contour(
     the finite values only, and the field and the lines leave out every grid cell with an
     unavailable corner. Both use whole-cell masking (``corner_mask=False``). The default corner
     masking of the contour generator would still draw the triangle of a cell opposite a single
-    masked corner, under the hatch. A light grey
-    cross hatch (identifier :data:`LANDSCAPE_UNAVAILABLE_GID`, label
+    masked corner, under the hatch. A caller ``corner_mask`` other than False would restore
+    that corner masking for the lines, so it raises ``ValueError`` instead of being ignored.
+    The option has no other effect, because the values have no other masked points. A light
+    grey cross hatch (identifier :data:`LANDSCAPE_UNAVAILABLE_GID`, label
     ``"objective unavailable"``) covers exactly these cells, so no blank gap remains between
     the field and the hatch. White is the low end of the field, so an unmasked blank area would
     read as low values. :func:`_unavailable_symbols` gives the legend symbol of the hatch.
     """
     overrides = {} if options is None else dict(options)
+    if overrides.get("corner_mask", False) is not False:
+        raise ValueError(
+            "contour options must leave corner_mask unset or False: the objective background "
+            "masks whole grid cells, so that no contour line enters the hatch of unavailable "
+            "values."
+        )
     # Caller levels in the contour options replace the requested levels.
     requested = cast(int | Sequence[float], overrides.pop("levels", levels))
     resolved = _contour_levels(values, requested)

@@ -2101,6 +2101,7 @@ Merit contours:
   The plots mask it: levels, field, and colorbar use the finite values, the field leaves out every grid cell with an unavailable corner, and a grey cross hatch with the legend entry "objective unavailable" covers these cells (the dashboard surface has holes there).
   White is the low end of the field, so a blank area would read as low values.
   NaN, negative infinity, and a landscape without a finite value raise `ValueError`.
+  Contour line options cannot restore corner masking, which would draw lines inside these cells: a `corner_mask` other than `False` raises `ValueError`.
 
 Counted callbacks and the rebuild:
 

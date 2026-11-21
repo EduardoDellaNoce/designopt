@@ -336,7 +336,8 @@ def test_landscape_field_and_lines_leave_out_every_hatched_cell() -> None:
     """The objective field and its lines draw nothing inside a cell with an unavailable corner.
 
     Regression: field bands or contour lines in the finite triangle of a hatched cell, so the
-    hatch of unavailable values overlaps drawn values.
+    hatch of unavailable values overlaps drawn values. This includes lines that a caller
+    ``corner_mask=True`` contour option restores.
 
     No explicit inputs.
 
@@ -350,7 +351,8 @@ def test_landscape_field_and_lines_leave_out_every_hatched_cell() -> None:
     The prepared grid has the single cell ``[0, 1]^2`` with values ``[[0, 1], [2, +inf]]``, so
     the hatch covers the whole cell. Corner masking would still fill the lower-left triangle
     (corners 0, 1, and 2) and draw the level lines through it. The point ``(0.25, 0.25)`` lies
-    in that triangle.
+    in that triangle. A caller ``corner_mask=True`` raises ``ValueError``; an explicit
+    ``corner_mask=False`` gives the default drawing.
     """
 
     grid = LandscapeGrid(
@@ -360,17 +362,24 @@ def test_landscape_field_and_lines_leave_out_every_hatched_cell() -> None:
         y=np.array([0.0, 1.0]),
         values=np.array([[0.0, 1.0], [2.0, np.inf]]),
     )
-    plotted = plot_point_optimization_contour_2d(
-        None, Bounds([0.0, 0.0], [1.0, 1.0]), landscape_grid=grid
-    )
-    axis = plotted.axes[0]
-    contours = [item for item in axis.collections if isinstance(item, QuadContourSet)]
-    assert any(item.filled for item in contours) and any(not item.filled for item in contours)
-    for contour in contours:
-        for path in contour.get_paths():
-            if contour.filled:
-                assert not path.contains_point((0.25, 0.25))
-            else:
-                assert path.vertices.size == 0
-    hatches = [item for item in axis.collections if item.get_gid() == "objective-unavailable"]
-    assert len(hatches) == 1 and len(hatches[0].get_paths()) == 1
+    bounds = Bounds([0.0, 0.0], [1.0, 1.0])
+    with pytest.raises(ValueError, match="corner_mask unset or False"):
+        plot_point_optimization_contour_2d(
+            None, bounds, landscape_grid=grid, contour_options={"corner_mask": True}
+        )
+    for options in (None, {"corner_mask": False}):
+        plotted = plot_point_optimization_contour_2d(
+            None, bounds, landscape_grid=grid, contour_options=options
+        )
+        axis = plotted.axes[0]
+        contours = [item for item in axis.collections if isinstance(item, QuadContourSet)]
+        assert any(item.filled for item in contours)
+        assert any(not item.filled for item in contours)
+        for contour in contours:
+            for path in contour.get_paths():
+                if contour.filled:
+                    assert not path.contains_point((0.25, 0.25))
+                else:
+                    assert path.vertices.size == 0
+        hatches = [item for item in axis.collections if item.get_gid() == "objective-unavailable"]
+        assert len(hatches) == 1 and len(hatches[0].get_paths()) == 1

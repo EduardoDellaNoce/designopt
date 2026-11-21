@@ -745,7 +745,8 @@ def plot_point_optimization_contour_2d(
         Labels for the plotted design coordinates; default ``$x_{1}$`` and ``$x_{2}$``.
     contour_options : Mapping[str, Any] | None
         Dictionary-like named options forwarded to :meth:`matplotlib.axes.Axes.contour` for the
-        contour lines.
+        contour lines. ``corner_mask`` must be absent or False, because the field and the lines
+        leave out whole grid cells around unavailable values.
     axis_font_size : float
         Positive font size for the two coordinate labels.
     show_colorbar : bool
@@ -788,8 +789,8 @@ def plot_point_optimization_contour_2d(
         ``objective`` is None without ``landscape_grid``, an option is outside its domain, the
         grid needs more points than ``max_landscape_evaluations``, ``landscape_grid``
         describes other coordinates than ``(0, 1)`` or has no values, the objective returns
-        another number of values than grid points, or a value is NaN or ``-inf`` or no value
-        is finite.
+        another number of values than grid points, a value is NaN or ``-inf`` or no value
+        is finite, or ``contour_options`` sets ``corner_mask`` to a value other than False.
     """
 
     from designoptpy.point.problem import Bounds
