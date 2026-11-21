@@ -8,16 +8,27 @@ use crate::{
 use designopt_point::programming::*;
 use ndarray::{Array1, Array2};
 
-option_record!(SimplexOptions, "simplex" { pivot_rule, max_iterations, feasibility_tolerance, optimality_tolerance, retain_history });
+option_record!(SimplexOptions, "simplex" { pivot_rule, max_iterations, feasibility_tolerance, optimality_tolerance, retain_history,
+    retain_tableau, history_limit });
 option_record!(ActiveSetOptions, "active-set" { max_iterations, feasibility_max_iterations,
-    feasibility_tolerance, optimality_tolerance, rank_tolerance, tangent_basis, retain_history });
+    feasibility_tolerance, optimality_tolerance, rank_tolerance, tangent_basis, retain_history,
+    lagrange_tolerance });
 named_enum!(TangentBasis { "gram-schmidt" => GramSchmidt, "householder" => Householder });
+value_record!(InfeasibilityCandidate {
+    separation,
+    inequality_multipliers,
+    equality_multipliers,
+    contradiction,
+    stationarity_residual
+});
 value_record!(SimplexOptions {
     max_iterations,
     pivot_rule,
     feasibility_tolerance,
     optimality_tolerance,
-    retain_history
+    retain_history,
+    retain_tableau,
+    history_limit
 });
 value_record!(ActiveSetOptions {
     max_iterations,
@@ -26,6 +37,7 @@ value_record!(ActiveSetOptions {
     optimality_tolerance,
     rank_tolerance,
     tangent_basis,
+    lagrange_tolerance,
     retain_history
 });
 value_record!(LinearConstraints {
@@ -57,7 +69,8 @@ value_record!(ProgramIteration {
     objective_value,
     active_inequalities,
     basis,
-    step_size
+    step_size,
+    tableau
 });
 impl FromValue for ProgramIteration {
     /// Read the listed keys of a host pivot record exactly as `read_record!` does.
@@ -196,6 +209,7 @@ impl ToValue for ProgramResult {
             evidence,
             unbounded_ray,
             infeasibility_certificate,
+            infeasibility_candidates,
             minimum_scaled_eigenvalue,
             elapsed_seconds,
             history

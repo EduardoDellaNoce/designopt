@@ -283,4 +283,103 @@ pub(super) fn register(registry: &mut Registry) {
             )?))
         },
     );
+    add_op(
+        registry,
+        "compute_affine_rank",
+        "Return the affine rank of finite point rows: the dimension of the smallest affine subspace that holds every point, in [0, n_columns], or None when the singular values overflow and the rank is unavailable. Zero rows give 0. Zero columns or a nonfinite entry fail.",
+        const { &[req("points", ParamKind::RealArray)] },
+        |a, _| {
+            Ok(maybe(
+                designopt_core::compute_affine_rank(v2(a.required("points")?)?)?,
+                |rank| Value::UInt(rank as u64),
+            ))
+        },
+    );
+    add_op(
+        registry,
+        "convert_index_base",
+        "Translate zero-based positions between a full list and the subset that the nonempty Boolean vector is_in_subset selects. index_query holds positions (an index array) or a Boolean mask over the source list; a vector is one query and each matrix column is one query. direction is subset-to-full or full-to-subset. Return {positions, mask}: positions keep a position query's shape (a Boolean query gives the largest true count of one column as rows), with None for a full position outside the subset and for padding; mask is the Boolean destination mask.",
+        const {
+            &[
+                req("is_in_subset", ParamKind::BoolArray),
+                req("index_query", ParamKind::Any),
+                req("direction", ParamKind::Text),
+            ]
+        },
+        |a, _| index_base_conversion(a),
+    );
+}
+
+/// Run `convert_index_base` and copy its result with unavailable positions as None.
+///
+/// Inputs: the Boolean subset vector, an index or Boolean query of rank one (one query) or two
+/// (one query per column), and the exact direction name. Output: the record {positions, mask}.
+/// A rank-one query returns a flat position list and a mask vector; a rank-two query returns one
+/// list per row and a mask matrix. Errors: an unknown direction, a query of another kind or rank,
+/// and every native input error.
+fn index_base_conversion(a: &Args) -> BridgeResult<Value> {
+    let is_in_subset = b1(a.required("is_in_subset")?)?;
+    let name = a.text("direction")?;
+    let direction = designopt_core::IndexBaseDirection::from_name(name).ok_or_else(|| {
+        BridgeError::invalid("direction must be subset-to-full or full-to-subset")
+    })?;
+    let (shape, vector) = match a.required("index_query")? {
+        Value::IndexArray { shape, .. } | Value::BoolArray { shape, .. } => {
+            (shape.clone(), shape.len() == 1)
+        }
+        _ => {
+            return Err(BridgeError::type_error(
+                "index_query must be an index array or a Boolean array",
+            ));
+        }
+    };
+    if !matches!(shape.len(), 1 | 2) {
+        return Err(BridgeError::invalid("index_query must have one or two axes"));
+    }
+    let columns = if vector { (shape[0], 1) } else { (shape[0], shape[1]) };
+    let conversion = match a.required("index_query")? {
+        Value::IndexArray { data, .. } => {
+            let positions = data
+                .iter()
+                .map(|v| usize::try_from(*v).map_err(|_| BridgeError::invalid("index exceeds usize")))
+                .collect::<BridgeResult<Vec<_>>>()?;
+            let positions = Array2::from_shape_vec(columns, positions)
+                .map_err(|error| BridgeError::invalid(error.to_string()))?;
+            designopt_core::convert_index_base(
+                is_in_subset.view(),
+                designopt_core::IndexQuery::Positions(positions.view()),
+                direction,
+            )?
+        }
+        Value::BoolArray { data, .. } => {
+            let mask = Array2::from_shape_vec(columns, data.clone())
+                .map_err(|error| BridgeError::invalid(error.to_string()))?;
+            designopt_core::convert_index_base(
+                is_in_subset.view(),
+                designopt_core::IndexQuery::Mask(mask.view()),
+                direction,
+            )?
+        }
+        _ => unreachable!("checked query kind"),
+    };
+    let position = |entry: &Option<usize>| maybe(*entry, |p| Value::UInt(p as u64));
+    let (positions, mask) = if vector {
+        (
+            Value::List(conversion.positions.column(0).iter().map(position).collect()),
+            boolean(&conversion.mask.column(0)),
+        )
+    } else {
+        (
+            Value::List(
+                conversion
+                    .positions
+                    .rows()
+                    .into_iter()
+                    .map(|row| Value::List(row.iter().map(position).collect()))
+                    .collect(),
+            ),
+            boolean(&conversion.mask),
+        )
+    };
+    Ok(record([("positions", positions), ("mask", mask)]))
 }

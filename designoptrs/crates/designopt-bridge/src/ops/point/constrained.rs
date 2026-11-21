@@ -1,13 +1,15 @@
 //! Native constrained methods with original-model qualification and retained observations.
+use super::merit::transform;
 use super::support::*;
 use crate::{
     Args, BridgeError, BridgeResult, CallContext, Class, Getter, ObjectCell, ObjectRef, Operation,
     Param, ParamKind as K, Registry, Value,
 };
 use designopt_point::PatternSearchOptions;
+use designopt_point::differentiation::CoordinateControl;
 use designopt_point::constrained::*;
 use designopt_point::gradient_methods::LocalOptions;
-use ndarray::{Array1, Array2, ArrayView1};
+use ndarray::{Array1, ArrayView1};
 use std::rc::Rc;
 value_record!(CustomInnerResult {
     point,
@@ -34,6 +36,11 @@ value_record!(ConstrainedIteration {
     program_result,
     approximation_result,
     moving_asymptotes,
+    augmented_lagrangian,
+    linearization,
+    gradient_record,
+    constraint_jacobian_record,
+    hessian_record,
     counts,
     elapsed_seconds
 });
@@ -53,6 +60,7 @@ value_record!(ConstrainedOptimizationResult {
     status,
     success,
     feasible,
+    constraint_violation,
     final_checked,
     converged,
     message,
@@ -61,6 +69,7 @@ value_record!(ConstrainedOptimizationResult {
     rejected_evaluations,
     finite_view_clips,
     stationarity,
+    stationarity_evidence,
     complementarity,
     inequality_multipliers,
     equality_multipliers,
@@ -72,6 +81,7 @@ value_record!(FeasibleStartResult {
     constraints,
     success,
     feasible,
+    constraint_violation,
     final_checked,
     status,
     solver_status,
@@ -96,7 +106,34 @@ value_record!(SqpDiagnostics {
     curvature_shift,
     bfgs_update,
     inequality_weights,
-    equality_weights
+    equality_weights,
+    curvature_matrix
+});
+value_record!(AugmentedLagrangianDiagnostics {
+    starting_point,
+    starting_inequality_multipliers,
+    starting_equality_multipliers,
+    progress_measure
+});
+value_record!(ConstraintLinearization {
+    point,
+    objective_gradient,
+    inequality_jacobian,
+    equality_jacobian
+});
+value_record!(StationarityEvidence {
+    stationary,
+    measure,
+    threshold,
+    direction,
+    directional_derivative,
+    linearization,
+    active_inequalities,
+    active_lower_bounds,
+    active_upper_bounds,
+    linear_program,
+    gradient_evaluations,
+    jacobian_evaluations
 });
 value_record!(MovingAsymptotesDiagnostics {
     free_coordinates,
@@ -128,12 +165,48 @@ read_record!(CustomInnerResult {
     n_iterations,
     message
 });
-option_record!(StationarityOptions, "stationarity" { verify, tolerance, active_set_tolerance, radius, simplex_options });
+impl FromValue for StationarityOptions {
+    /// Read the stationarity controls `verify`, `tolerance`, `active_set_tolerance`, `radius`, and `simplex_options`.
+    ///
+    /// A supplied `simplex_options` record starts from the stationarity default, which keeps no pivot records:
+    /// `retain_history` stays false unless the record sets it. The other simplex keys start from their defaults.
+    fn read(value: &Value) -> BridgeResult<Self> {
+        let mut options = Self::default();
+        for (name, value) in Args::options(
+            value,
+            "stationarity",
+            &[
+                "verify",
+                "tolerance",
+                "active_set_tolerance",
+                "radius",
+                "simplex_options",
+            ],
+        )? {
+            match name.as_str() {
+                "verify" => options.verify = bool::read(value)?,
+                "tolerance" => options.tolerance = FromValue::read(value)?,
+                "active_set_tolerance" => options.active_set_tolerance = FromValue::read(value)?,
+                "radius" => options.radius = f64::read(value)?,
+                "simplex_options" => {
+                    let mut simplex = designopt_point::programming::SimplexOptions::read(value)?;
+                    if value.field("retain_history")?.is_none() {
+                        simplex.retain_history = false;
+                    }
+                    options.simplex_options = simplex;
+                }
+                _ => unreachable!("validated stationarity control"),
+            }
+        }
+        Ok(options)
+    }
+}
 option_record!(AugmentedLagrangianOptions, "augmented-lagrangian" { common, initial_penalty, maximum_penalty, penalty_growth, required_progress, reuse_observations });
 option_record!(SequentialOptions, "sequential" { common, hessian_step, move_limit, relative_move_limit,
     move_limit_update, minimum_move_limit, initial_penalty_weight, optimality_tolerance,
     simplex_options, use_bfgs, curvature_policy, minimum_subproblem_curvature, normalize_direction,
-    initial_inequality_multipliers, initial_equality_multipliers, quadratic_program_options, line_search_options });
+    initial_inequality_multipliers, initial_equality_multipliers, quadratic_program_options, line_search_options,
+    hessian_relative_points });
 option_record!(MovingAsymptotesOptions, "mma" { common, initial_asymptote_fraction,
     asymptote_update, asymptote_relaxation_exponent, move_limit_fraction, asymptote_distance_bounds,
     raa0, artificial_linear_cost, artificial_quadratic_cost, subproblem_tolerance, subproblem_max_iterations });
@@ -430,6 +503,15 @@ fn common(value: &Value, mut options: ConstrainedOptions) -> BridgeResult<Constr
             "retain_history",
             "history_stride",
             "history_limit",
+            "objective_relative_tolerance",
+            "gradient_relative_points",
+            "jacobian_relative_points",
+            "typical_x",
+            "use_relative_step_size",
+            "evaluation_batch_size",
+            "retain_derivative_records",
+            "retain_derivatives",
+            "retain_inner_results",
         ],
     )? {
         match name.as_str() {
@@ -437,6 +519,25 @@ fn common(value: &Value, mut options: ConstrainedOptions) -> BridgeResult<Constr
             "max_iterations" => options.max_iterations = usize::read(value)?,
             "max_evaluations" => options.max_evaluations = Option::<usize>::read(value)?,
             "objective_tolerance" => options.objective_tolerance = f64::read(value)?,
+            "objective_relative_tolerance" => {
+                options.objective_relative_tolerance = f64::read(value)?
+            }
+            "gradient_relative_points" => {
+                options.gradient_relative_points = Option::<Array1<f64>>::read(value)?
+            }
+            "jacobian_relative_points" => {
+                options.jacobian_relative_points = Option::<Array1<f64>>::read(value)?
+            }
+            "typical_x" => options.typical_x = CoordinateControl::read(value)?,
+            "use_relative_step_size" => options.use_relative_step_size = bool::read(value)?,
+            "evaluation_batch_size" => {
+                options.evaluation_batch_size = Option::<usize>::read(value)?
+            }
+            "retain_derivative_records" => {
+                options.retain_derivative_records = bool::read(value)?
+            }
+            "retain_derivatives" => options.retain_derivatives = bool::read(value)?,
+            "retain_inner_results" => options.retain_inner_results = bool::read(value)?,
             "stationarity" => options.stationarity = StationarityOptions::read(value)?,
             "gradient_step" => options.gradient_step = f64::read(value)?,
             "jacobian_step" => options.jacobian_step = f64::read(value)?,
@@ -449,23 +550,6 @@ fn common(value: &Value, mut options: ConstrainedOptions) -> BridgeResult<Constr
         }
     }
     Ok(options)
-}
-
-/// Own a host transform over one residual row. Native code validates its elementwise domain.
-fn transform(value: &Value, callbacks: &Rc<Callbacks>) -> BridgeResult<PenaltyFunction> {
-    let callback = value.as_callback()?.clone();
-    let callbacks = Rc::clone(callbacks);
-    Ok(PenaltyFunction::new(move |residuals| {
-        let row = Array2::from_shape_vec((1, residuals.len()), residuals.to_vec())
-            .map_err(|error| designopt_core::DesignOptError::InvalidInput(error.to_string()))?;
-        let result = callbacks.call::<Array2<f64>>(&callback, vec![row.value()], None)?;
-        if result.dim() != row.dim() {
-            return Err(designopt_core::DesignOptError::Evaluation(
-                "Constraint transform must retain the residual row shape".into(),
-            ));
-        }
-        Ok(result.row(0).to_owned())
-    }))
 }
 
 /// Validate physical residual families and own them as one combined callback result.
@@ -550,6 +634,10 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
                 }
                 "barrier_function" if method != "penalty" => {
                     penalty.barrier_function = Some(transform(value, &callbacks)?)
+                }
+                // Both methods transform the equality residual row; None keeps the squared default.
+                "equality_penalty_function" => {
+                    penalty.equality_penalty_function = Some(transform(value, &callbacks)?)
                 }
                 _ => {
                     return Err(BridgeError::invalid(format!(
@@ -661,6 +749,7 @@ fn feasible(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
                 "max_evaluations",
                 "strict_margin",
                 "retain_history",
+                "equality_residual_weight",
             ],
         )? {
             match name.as_str() {
@@ -670,6 +759,9 @@ fn feasible(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
                 "max_evaluations" => settings.max_evaluations = Option::<usize>::read(value)?,
                 "strict_margin" => settings.strict_margin = f64::read(value)?,
                 "retain_history" => settings.retain_history = bool::read(value)?,
+                "equality_residual_weight" => {
+                    settings.equality_residual_weight = f64::read(value)?
+                }
                 _ => unreachable!("validated feasible control"),
             }
         }
@@ -691,8 +783,98 @@ fn feasible(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
     Ok(callbacks.finish(result)?.value())
 }
 
+/// Check first-order constrained stationarity at one design with the native linear-program test.
+///
+/// Inputs: the host objective and constraints, one finite design inside the bounds, the optional
+/// `StationarityOptions` record, the check controls (`scale`, known `objective_value` and
+/// `constraint_values`, `inequality_multipliers`, the steps, the step mode, `typical_x`, and the row
+/// cap `evaluation_batch_size`), and optional analytic `gradient` and `jacobian` callbacks. Output: the
+/// native `StationarityEvidence` record. Native validation runs before any callback.
+fn stationarity(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
+    if let Some(value) = args.optional("callbacks") {
+        Args::options(value, "stationarity callback", &["gradient", "jacobian"])?;
+    }
+    let domain = bounds(args.required("bounds")?)?;
+    let point = Array1::read(args.required("point")?)?;
+    let settings = options::<StationarityOptions>(args)?;
+    let constraint_values = optional::<ConstraintResiduals>(args, "constraint_values")?;
+    let multipliers = optional::<Array1<f64>>(args, "inequality_multipliers")?;
+    let check = StationarityCheck {
+        scale: optional::<f64>(args, "scale")?.unwrap_or(1.0),
+        objective_value: optional::<f64>(args, "objective_value")?,
+        constraint_values: constraint_values.as_ref(),
+        inequality_multipliers: multipliers.as_ref().map(|values| values.view()),
+        gradient_step: optional::<f64>(args, "gradient_step")?
+            .unwrap_or(designopt_point::differentiation::DEFAULT_GRADIENT_STEP),
+        jacobian_step: optional::<f64>(args, "jacobian_step")?
+            .unwrap_or(designopt_point::differentiation::DEFAULT_GRADIENT_STEP),
+        use_relative_step_size: optional::<bool>(args, "use_relative_step_size")?.unwrap_or(true),
+        typical_x: optional::<CoordinateControl>(args, "typical_x")?.unwrap_or(1.0.into()),
+        evaluation_batch_size: optional::<usize>(args, "evaluation_batch_size")?,
+    };
+    let callbacks = Callbacks::new(context);
+    let rows = vectorized(args)?;
+    let mut scalar = HostObjective {
+        callbacks: &callbacks,
+        callback: args.callback("objective")?,
+        vectorized: rows,
+    };
+    let mut residual = HostConstraints {
+        callbacks: &callbacks,
+        callback: args.callback("constraints")?,
+        vectorized: rows,
+    };
+    let mut nonlinear = nonlinear_constraints(args, &mut residual)?;
+    let result = super::constrained_callbacks::with_callbacks(
+        args.optional("callbacks"),
+        &domain,
+        &callbacks,
+        |hooks| {
+            verify_constrained_stationarity_with(
+                &mut scalar,
+                point.view(),
+                &domain,
+                &mut nonlinear,
+                &settings,
+                &check,
+                hooks,
+            )
+        },
+    );
+    Ok(callbacks.finish(result)?.value())
+}
+
 /// Register physical residuals, constrained optimization, and residual-only feasible-start recovery.
 pub(super) fn register(registry: &mut Registry) {
+    add(
+        registry,
+        "verify_constrained_stationarity",
+        const {
+            &[
+                p("objective", K::Callback),
+                p("constraints", K::Callback),
+                p("point", K::RealArray),
+                p("bounds", K::Object),
+                k("options", K::Any, "None"),
+                k("scale", K::Real, "1.0"),
+                k("objective_value", K::Any, "None"),
+                k("constraint_values", K::Any, "None"),
+                k("inequality_multipliers", K::Any, "None"),
+                k("gradient_step", K::Real, "6.055454452393339e-6"),
+                k("jacobian_step", K::Real, "6.055454452393339e-6"),
+                k("use_relative_step_size", K::Bool, "True"),
+                k("typical_x", K::Any, "1.0"),
+                k("evaluation_batch_size", K::Any, "None"),
+                k("callbacks", K::Any, "None"),
+                k("nonfinite_policy", K::Text, "error"),
+                k("inequality_tolerances", K::Any, "None"),
+                k("equality_tolerances", K::Any, "None"),
+                k("vectorized", K::Bool, "False"),
+            ]
+        },
+        "Check tolerance-limited first-order KKT stationarity at one finite box-feasible design with the native feasible-direction linear program. The threshold is tolerance * scale (positive finite scale). objective_value and constraint_values are known base values (None evaluates them once); inequality_multipliers (finite, nonnegative, one per inequality) also mark active rows. gradient_step and jacobian_step are positive finite steps: relative h = step * max(|x|, typical_x) when use_relative_step_size is true, else absolute. evaluation_batch_size (None: one call per sweep; else positive) caps the rows of one call. callbacks.gradient and callbacks.jacobian are optional analytic derivatives with the point.objective and point.constraints probes. Return the StationarityEvidence record: stationary, measure (None when unavailable), threshold, direction, directional_derivative, linearization, the active masks, linear_program, and the derivative counts. Evidence is local first-order only; it does not prove a minimum.",
+        stationarity,
+    );
     registry.register_class(Class { name: "ConstraintResiduals", doc: "Physical signed inequalities and equalities. NaN is invalid; native signed-infinity rules remain. Constraints callbacks may also return [inequality, equality] or a record with these keys.",
         constructor: Some(Operation { name: "ConstraintResiduals", family: "point", doc: "Own optional rank-one residual families; omission means an empty family.",
             params: &[Param { name: "inequality", kind: K::Any, required: false, keyword_only: false, default_doc: Some("None") },
@@ -719,7 +901,7 @@ pub(super) fn register(registry: &mut Registry) {
                 k("vectorized", K::Bool, "False"),
             ]
         },
-        "Select native penalty, barrier, augmented Lagrangian, SLP, SQP, or moving asymptotes. Preserve original physical callbacks, shared budgets, separate inner merit counts, solver_status, feasible=None, retained witnesses, and diagnostics. Scalar derivative/inner scopes expose point.objective; Jacobian scopes expose point.constraints. With vectorized=True the objective and constraints receive one matrix of design rows per call; the objective returns one value per row and the constraints return one residual reply per row. Derivative stencils and inner generations then form one call per channel.",
+        "Select native penalty, barrier, augmented Lagrangian, SLP, SQP, or moving asymptotes. Preserve original physical callbacks, shared budgets, separate inner merit counts, solver_status, feasible=None, retained witnesses, and diagnostics. Scalar derivative/inner scopes expose point.objective; Jacobian scopes expose point.constraints. With vectorized=True the objective and constraints receive one matrix of design rows per call; the objective returns one value per row and the constraints return one residual reply per row. Derivative stencils and inner generations then form one call per channel. callbacks.convergence receives one state record {iteration, point, starting_point, objective_value, starting_objective_value, tolerance, constraints} and returns a Boolean stop request. The common options accept objective_relative_tolerance, gradient_relative_points, jacobian_relative_points, typical_x, use_relative_step_size, evaluation_batch_size, retain_derivative_records, retain_derivatives, and retain_inner_results; penalty and barrier accept equality_penalty_function (a host transform of the equality residual row). Results report constraint_violation and stationarity_evidence; iterations report augmented_lagrangian, linearization, and the optional derivative records.",
         solve,
     );
     add(
@@ -737,7 +919,7 @@ pub(super) fn register(registry: &mut Registry) {
                 k("callbacks", K::Any, "None"),
             ]
         },
-        "Seek a feasible native start with residual-only work and optional counted custom inner optimization. Failed local recovery does not prove infeasibility.",
+        "Seek a feasible native start with residual-only work and optional counted custom inner optimization. Failed local recovery does not prove infeasibility. The result reports constraint_violation.",
         feasible,
     );
 }

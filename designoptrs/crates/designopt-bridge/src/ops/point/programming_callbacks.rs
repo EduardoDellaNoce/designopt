@@ -10,7 +10,8 @@ use designopt_point::programming::*;
 use ndarray::{Array1, Array2, Array3, ArrayView2};
 use std::collections::BTreeMap;
 
-option_record!(CoefficientProbeOptions, "coefficient probe" { bounds, center, scale, batch_size, retain_probes });
+option_record!(CoefficientProbeOptions, "coefficient probe" { bounds, center, scale, batch_size, retain_probes,
+    max_evaluations });
 option_record!(CallbackProgramOptions, "callback-program" { probes, validate_model, validation_tolerance });
 value_record!(CoefficientEvaluationCounts { rows, batches });
 value_record!(CoefficientEvaluation {
@@ -18,7 +19,9 @@ value_record!(CoefficientEvaluation {
     values,
     batch_metadata
 });
+value_record!(ProgramBounds { lower, upper });
 value_record!(CoefficientRecoveryEvidence {
+    bounds,
     center,
     scale,
     free_coordinates,

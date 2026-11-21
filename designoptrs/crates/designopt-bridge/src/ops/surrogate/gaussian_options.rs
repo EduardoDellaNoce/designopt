@@ -1,7 +1,7 @@
 //! Gaussian-process options. Defaults and search budgets come from the native type.
 use super::*;
 /// Parse a maintained native covariance family name. Unknown names are errors.
-fn kernel(value: &Value) -> BridgeResult<designopt_surrogate::GaussianKernel> {
+pub(super) fn kernel(value: &Value) -> BridgeResult<designopt_surrogate::GaussianKernel> {
     use designopt_surrogate::GaussianKernel as K;
     match checked_extract::<String>(value)?.as_str() {
         "squared_exponential" => Ok(K::SquaredExponential),
@@ -14,7 +14,7 @@ fn kernel(value: &Value) -> BridgeResult<designopt_surrogate::GaussianKernel> {
 }
 
 /// Parse a maintained native trend family. Quadratic contains pure squares and no cross products.
-fn basis(value: &Value) -> BridgeResult<designopt_surrogate::GaussianBasis> {
+pub(super) fn basis(value: &Value) -> BridgeResult<designopt_surrogate::GaussianBasis> {
     use designopt_surrogate::GaussianBasis as B;
     match checked_extract::<String>(value)?.as_str() {
         "zero" => Ok(B::Zero),
@@ -134,6 +134,11 @@ pub(super) fn construct_model(dictionary: Option<&Value>) -> BridgeResult<Native
             match name.as_str() {
                 "kernel" => options.kernel = kernel(value)?,
                 "basis" => options.basis = basis(value)?,
+                // A list with a host callback is installed by the Surrogate constructor instead.
+                "kernel_candidates" | "basis_candidates"
+                    if value
+                        .as_list()
+                        .is_ok_and(|entries| entries.iter().any(|e| matches!(e, Value::Callback(_)))) => {}
                 "kernel_candidates" => {
                     options.kernel_candidates = if matches!(value, Value::None) {
                         None

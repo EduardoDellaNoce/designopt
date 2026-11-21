@@ -264,8 +264,8 @@ fn hit(value: Option<&Value>) -> BridgeResult<HitAndRunOptions> {
             }
             "line_search_first_search" => o.line_search_first_search = ray(v.as_text()?, key)?,
             "thinning_distance_metric" => {
-                o.thinning_distance_metric =
-                    DistanceMetricSource::Supplied(super::distance::metric(Some(v))?)
+                // A record with source = pooled estimates the statistics from the chain states.
+                o.thinning_distance_metric = super::core_regions::source(v)?
             }
             _ => unreachable!("checked keys"),
         }

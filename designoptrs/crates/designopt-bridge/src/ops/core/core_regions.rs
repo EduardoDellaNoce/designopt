@@ -7,7 +7,10 @@ use designopt_core::{
 };
 
 /// Parse supplied metric parameters or explicitly pooled statistical geometry. Unused arrays stay uninterpreted.
-fn source(value: &Value) -> BridgeResult<DistanceMetricSource> {
+///
+/// Input: a metric record with an optional source (supplied, the default, or pooled). A supplied record
+/// holds metric and its parameters; a pooled record holds only metric (seuclidean or mahalanobis).
+pub(super) fn source(value: &Value) -> BridgeResult<DistanceMetricSource> {
     let mut parameters: Vec<_> = value
         .as_record()?
         .iter()
@@ -107,6 +110,61 @@ fn distance(value: Option<&Value>) -> BridgeResult<RegionDistanceOptions> {
     Ok(o)
 }
 
+/// Host block distance function: one host call per distance block.
+///
+/// The callback receives `[first, second]`, two finite sample matrices of equal width, and returns
+/// the `(first rows, second rows)` matrix of finite nonnegative distances. A host failure is latched
+/// and reaches native code as an evaluation error; the native selector checks the returned matrix.
+struct HostDistance<'a> {
+    callback: &'a CallbackRef,
+    context: &'a CallContext,
+}
+impl designopt_core::DistanceFunction for HostDistance<'_> {
+    /// Ask the host for one block of distances.
+    fn distances(
+        &mut self,
+        first: ArrayView2<'_, f64>,
+        second: ArrayView2<'_, f64>,
+    ) -> designopt_core::Result<Array2<f64>> {
+        invoke(
+            self.callback,
+            vec![real(&first), real(&second)],
+            self.context,
+            |v| a2(&v),
+        )
+    }
+}
+
+/// Return the host distance function of a region-distance record, if its `metric` is a callback.
+///
+/// Input: the optional record `{metric}`. Output: the callback, or None for a metric record or no
+/// record. Unknown keys fail with the `region distance` message.
+fn metric_callback(value: Option<&Value>) -> BridgeResult<Option<&CallbackRef>> {
+    for (_, v) in options(value, "region distance", &["metric"])? {
+        if let Value::Callback(callback) = v {
+            return Ok(Some(callback));
+        }
+    }
+    Ok(None)
+}
+
+/// Return the host distance function inside point-distance options, if any.
+///
+/// Input: the optional record `{normalize_dimensions, distance}`. Output: the callback of
+/// `distance.metric`, or None. The other keys are read by `point`.
+fn point_callback(value: Option<&Value>) -> BridgeResult<Option<&CallbackRef>> {
+    for (key, v) in options(
+        value,
+        "point distance",
+        &["normalize_dimensions", "distance"],
+    )? {
+        if key == "distance" {
+            return metric_callback(Some(v));
+        }
+    }
+    Ok(None)
+}
+
 /// Validate only region-distance schema before native boundary preflight.
 fn boundary_distance_schema(value: Option<&Value>) -> BridgeResult<()> {
     for (_, v) in options(value, "region distance", &["metric"])? {
@@ -125,6 +183,8 @@ fn point(value: Option<&Value>) -> BridgeResult<PointDistanceOptions> {
     )? {
         match key.as_str() {
             "normalize_dimensions" => o.normalize_dimensions = v.as_bool()?,
+            // A host distance function replaces the metric record; `point_callback` returns it.
+            "distance" if metric_callback(Some(v))?.is_some() => {}
             "distance" => o.distance = distance(Some(v))?,
             _ => unreachable!("checked keys"),
         }
@@ -207,7 +267,7 @@ pub(super) fn register(registry: &mut Registry) {
     add_op(
         registry,
         "closest_points_with_different_labels",
-        "Select native nearest opposite-label rows. Validate schema before native preflight; single-class inputs skip statistical conversion and all distance work.",
+        "Select native nearest opposite-label rows. Validate schema before native preflight; single-class inputs skip statistical conversion and all distance work. distance.metric may be a host callback [first, second] -> finite nonnegative distance matrix instead of a metric record; effective_metrics is then empty.",
         const {
             &[
                 req("samples", ParamKind::RealArray),
@@ -216,13 +276,29 @@ pub(super) fn register(registry: &mut Registry) {
                 kw("maximum_pairwise_distances", ParamKind::Any, "1000000"),
             ]
         },
-        |a, _| {
-            boundary_distance_schema(a.optional("distance"))?;
+        |a, c| {
             let cap = match a.get("maximum_pairwise_distances") {
                 None => Some(1_000_000),
                 Some(Value::None) => None,
                 Some(v) => Some(v.as_usize()?),
             };
+            if let Some(callback) = metric_callback(a.optional("distance"))? {
+                let x = a2(a.required("samples")?)?;
+                let labels = b1(a.required("labels")?)?;
+                let mut host = HostDistance {
+                    callback,
+                    context: c,
+                };
+                return boundary_result(
+                    &designopt_core::closest_points_with_different_labels_with(
+                        x.view(),
+                        labels.view(),
+                        &mut host,
+                        cap,
+                    )?,
+                );
+            }
+            boundary_distance_schema(a.optional("distance"))?;
             let x = a2(a.required("samples")?)?;
             let labels = b1(a.required("labels")?)?;
             let required = designopt_core::validate_boundary_inputs(x.view(), labels.view(), cap)?;
@@ -242,7 +318,7 @@ pub(super) fn register(registry: &mut Registry) {
     add_op(
         registry,
         "boundary_samples",
-        "Combine native opposite-label masks using explicit metrics. Empty metric lists do no distance work; single-class inputs retain schema validation without statistical conversion.",
+        "Combine native opposite-label masks using explicit metrics. Empty metric lists do no distance work; single-class inputs retain schema validation without statistical conversion. An entry of metrics may be a host callback [first, second] -> finite nonnegative distance matrix; its mask joins the union, and effective_metrics lists only the metric records.",
         const {
             &[
                 req("samples", ParamKind::RealArray),
@@ -250,16 +326,16 @@ pub(super) fn register(registry: &mut Registry) {
                 kw("options", ParamKind::Any, "None"),
             ]
         },
-        |a, _| {
+        |a, c| {
             let mut o = BoundarySelectionOptions::default();
-            let mut sources = None;
+            let mut metrics: Option<&[Value]> = None;
             for (key, v) in options(
                 a.optional("options"),
                 "boundary selection",
                 &["metrics", "maximum_pairwise_distances"],
             )? {
                 match key.as_str() {
-                    "metrics" => sources = Some(v.as_list()?),
+                    "metrics" => metrics = Some(v.as_list()?),
                     "maximum_pairwise_distances" => {
                         o.maximum_pairwise_distances = if matches!(v, Value::None) {
                             None
@@ -270,12 +346,27 @@ pub(super) fn register(registry: &mut Registry) {
                     _ => unreachable!("checked keys"),
                 }
             }
-            if let Some(sources) = sources {
+            // Host distance functions join the union after the metric records.
+            let callbacks: Vec<&CallbackRef> = metrics
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|entry| match entry {
+                    Value::Callback(callback) => Some(callback),
+                    _ => None,
+                })
+                .collect();
+            let sources: Option<Vec<&Value>> = metrics.map(|entries| {
+                entries
+                    .iter()
+                    .filter(|entry| !matches!(entry, Value::Callback(_)))
+                    .collect()
+            });
+            if let Some(sources) = &sources {
                 for s in sources {
                     boundary_schema(s)?;
                 }
             }
-            let cap = if sources.is_some_and(<[Value]>::is_empty) {
+            let cap = if metrics.is_some_and(<[Value]>::is_empty) {
                 None
             } else {
                 o.maximum_pairwise_distances
@@ -283,23 +374,45 @@ pub(super) fn register(registry: &mut Registry) {
             let x = a2(a.required("samples")?)?;
             let labels = b1(a.required("labels")?)?;
             if designopt_core::validate_boundary_inputs(x.view(), labels.view(), cap)? {
-                if let Some(sources) = sources {
-                    o.metrics = sources.iter().map(source).collect::<BridgeResult<_>>()?;
+                if let Some(sources) = &sources {
+                    o.metrics = sources
+                        .iter()
+                        .map(|s| source(s))
+                        .collect::<BridgeResult<_>>()?;
                 }
             } else {
                 o.metrics.clear();
             }
-            boundary_result(&designopt_core::boundary_samples(
+            if callbacks.is_empty() {
+                return boundary_result(&designopt_core::boundary_samples(
+                    x.view(),
+                    labels.view(),
+                    &o,
+                )?);
+            }
+            let mut hosts: Vec<HostDistance<'_>> = callbacks
+                .into_iter()
+                .map(|callback| HostDistance {
+                    callback,
+                    context: c,
+                })
+                .collect();
+            let mut distances: Vec<&mut dyn designopt_core::DistanceFunction> = hosts
+                .iter_mut()
+                .map(|host| host as &mut dyn designopt_core::DistanceFunction)
+                .collect();
+            boundary_result(&designopt_core::boundary_samples_with(
                 x.view(),
                 labels.view(),
                 &o,
+                &mut distances,
             )?)
         },
     );
     add_op(
         registry,
         "select_max_distance",
-        "Select distinct farthest-first native query indices. Preserve normalization, chosen distances, effective geometry, and actual comparison counts.",
+        "Select distinct farthest-first native query indices. Preserve normalization, chosen distances, effective geometry, and actual comparison counts. options.distance.metric may be a host callback [first, second] -> finite nonnegative distance matrix; effective_metric is then None.",
         const {
             &[
                 req("reference", ParamKind::RealArray),
@@ -308,13 +421,27 @@ pub(super) fn register(registry: &mut Registry) {
                 kw("options", ParamKind::Any, "None"),
             ]
         },
-        |a, _| {
-            let r = designopt_core::select_max_distance(
-                v2(a.required("reference")?)?,
-                v2(a.required("query")?)?,
-                a.optional("count").map(Value::as_usize).transpose()?,
-                &point(a.optional("options"))?,
-            )?;
+        |a, c| {
+            let settings = point(a.optional("options"))?;
+            let count = a.optional("count").map(Value::as_usize).transpose()?;
+            let r = match point_callback(a.optional("options"))? {
+                Some(callback) => designopt_core::select_max_distance_with(
+                    v2(a.required("reference")?)?,
+                    v2(a.required("query")?)?,
+                    count,
+                    settings.normalize_dimensions,
+                    &mut HostDistance {
+                        callback,
+                        context: c,
+                    },
+                )?,
+                None => designopt_core::select_max_distance(
+                    v2(a.required("reference")?)?,
+                    v2(a.required("query")?)?,
+                    count,
+                    &settings,
+                )?,
+            };
             let mut v = evidence(&r)?;
             point_geometry(
                 &mut v,
@@ -327,7 +454,7 @@ pub(super) fn register(registry: &mut Registry) {
     add_op(
         registry,
         "sort_min_distance",
-        "Test native nearest-neighbor paths. Signed initial_starts is clipped to at least one. Preserve route work and effective geometry.",
+        "Test native nearest-neighbor paths. Signed initial_starts is clipped to at least one. Preserve route work and effective geometry. options.distance.metric may be a host callback [first, second] -> finite nonnegative distance matrix; effective_metric is then None.",
         const {
             &[
                 req("query", ParamKind::RealArray),
@@ -335,17 +462,27 @@ pub(super) fn register(registry: &mut Registry) {
                 kw("options", ParamKind::Any, "None"),
             ]
         },
-        |a, _| {
+        |a, c| {
             let starts = a
                 .optional("initial_starts")
                 .map(Value::as_int)
                 .transpose()?
                 .map(|v| v.max(1) as usize);
-            let r = designopt_core::sort_min_distance(
-                v2(a.required("query")?)?,
-                starts,
-                &point(a.optional("options"))?,
-            )?;
+            let settings = point(a.optional("options"))?;
+            let r = match point_callback(a.optional("options"))? {
+                Some(callback) => designopt_core::sort_min_distance_with(
+                    v2(a.required("query")?)?,
+                    starts,
+                    settings.normalize_dimensions,
+                    &mut HostDistance {
+                        callback,
+                        context: c,
+                    },
+                )?,
+                None => {
+                    designopt_core::sort_min_distance(v2(a.required("query")?)?, starts, &settings)?
+                }
+            };
             let mut v = evidence(&r)?;
             point_geometry(
                 &mut v,

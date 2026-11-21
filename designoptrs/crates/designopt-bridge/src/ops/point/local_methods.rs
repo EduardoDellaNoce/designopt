@@ -15,6 +15,8 @@ value_record!(TrustRegionIteration {
     objective_value,
     gradient,
     hessian,
+    gradient_record,
+    hessian_record,
     trial_point,
     trial_objective_value,
     search_direction,
@@ -40,6 +42,7 @@ value_record!(TrustRegionResult {
     solver_status,
     success,
     feasible,
+    constraint_violation,
     message,
     n_iterations,
     counts,
@@ -60,6 +63,7 @@ value_record!(LeastSquaresIteration {
     objective_value,
     residuals,
     jacobian,
+    jacobian_record,
     gradient,
     search_direction,
     step_size,
@@ -90,17 +94,20 @@ value_record!(LeastSquaresResult {
     counts,
     gradient_norm,
     jacobian_rank,
+    final_damping,
     elapsed_seconds,
     history
 });
 value_record!(NelderMeadTrial {
     point,
-    objective_value
+    objective_value,
+    evaluation
 });
 value_record!(NelderMeadIteration {
     iteration,
     point,
     objective_value,
+    evaluation,
     starting_simplex,
     simplex,
     simplex_objectives,
@@ -121,6 +128,7 @@ value_record!(NelderMeadResult {
     solver_status,
     success,
     feasible,
+    constraint_violation,
     message,
     n_iterations,
     counts,
@@ -129,6 +137,9 @@ value_record!(NelderMeadResult {
     objective_spread,
     simplex,
     simplex_objectives,
+    initial_simplex,
+    initial_simplex_objectives,
+    initial_simplex_evaluations,
     elapsed_seconds,
     history
 });
@@ -136,17 +147,20 @@ value_name!(CgStopReason, NelderMeadOperation);
 
 option_record!(LeastSquaresOptions, "LeastSquaresOptions" { max_iterations, max_evaluations,
     gradient_tolerance, step_tolerance, jacobian_step, rank_tolerance, retain_history, retain_derivatives,
-    history_stride, history_limit });
+    history_stride, history_limit,
+    jacobian_relative_points, typical_x, use_relative_step_size, evaluation_batch_size, retain_derivative_records });
 option_record!(GaussNewtonOptions, "gauss-newton" { common, max_backtracks, sufficient_decrease_fraction, step_contraction_factor });
 option_record!(LevenbergMarquardtOptions, "levenberg-marquardt" { common, initial_damping,
     minimum_damping, maximum_damping, damping_increase, damping_decrease, acceptance_threshold });
 option_record!(TrustRegionOptions, "TrustRegionOptions" { max_iterations, max_evaluations,
     gradient_tolerance, gradient_step, hessian_step, typical_x, initial_radius, maximum_radius,
     minimum_radius, acceptance_threshold, cg_tolerance, retain_history, retain_derivatives,
-    history_stride, history_limit });
+    history_stride, history_limit,
+    gradient_relative_points, hessian_relative_points, use_relative_step_size, evaluation_batch_size, retain_derivative_records });
 option_record!(NelderMeadOptions, "NelderMeadOptions" { max_iterations, max_evaluations,
     initial_step, point_tolerance, objective_tolerance, reflection, expansion, contraction,
-    shrink, retain_history, retain_simplex, retain_trials, history_stride, history_limit });
+    shrink, retain_history, retain_simplex, retain_trials, history_stride, history_limit,
+    retain_evaluations });
 
 /// Minimize half the squared residual norm with native Gauss-Newton or Levenberg-Marquardt.
 /// Optional Jacobians are residual-by-variable matrices. Return stationarity, counts, and history.
@@ -215,7 +229,13 @@ fn least(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
 fn trust(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
     let domain = bounds(args.required("bounds")?)?;
     let initial = Array1::read(args.required("initial_point")?)?;
-    let settings = options::<TrustRegionOptions>(args)?;
+    let (record, evaluation) = super::merit::split_evaluation(args.optional("options"))?;
+    super::merit::require_constraints(args, evaluation.as_ref())?;
+    let settings = record
+        .as_ref()
+        .map(TrustRegionOptions::read)
+        .transpose()?
+        .unwrap_or_default();
     let objective = args.callback("objective")?;
     let gradient = args
         .optional("gradient")
@@ -229,9 +249,23 @@ fn trust(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
         .optional("progress")
         .map(Value::as_callback)
         .transpose()?;
-    let callbacks = Callbacks::new(context);
+    let callbacks = std::rc::Rc::new(Callbacks::new(context));
+    let policy = super::merit::evaluation_options(evaluation.as_ref(), &callbacks)?;
     let mut scalar =
         |point: ArrayView1<'_, f64>| callbacks.call(objective, vec![point.value()], None);
+    let mut residual = args
+        .optional("constraints")
+        .map(Value::as_callback)
+        .transpose()?
+        .map(|callback| HostConstraints {
+            callbacks: &callbacks,
+            callback,
+            vectorized: false,
+        });
+    let mut nonlinear = residual
+        .as_mut()
+        .map(|residual| super::constrained::nonlinear_constraints(args, residual))
+        .transpose()?;
     let mut derivative = ObjectiveGradient::new(
         |objective: &mut dyn Objective, point: ArrayView1<'_, f64>| {
             super::support::derivative::<Array1<f64>>(
@@ -257,17 +291,33 @@ fn trust(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
     let mut observer = |record: &TrustRegionIteration| {
         callbacks.observe(progress.expect("supplied progress"), record.value())
     };
-    Ok(callbacks
-        .finish(trust_region(
+    let gradient_hook = gradient.map(|_| &mut derivative as &mut dyn Gradient);
+    let hessian_hook = hessian.map(|_| &mut second as &mut dyn Hessian);
+    let progress_hook = progress.map(|_| &mut observer as &mut TrustRegionProgressCallback<'_>);
+    // With constraints, the native method minimizes the merit of the evaluation policy and qualifies the design.
+    let result = match nonlinear.as_mut() {
+        Some(nonlinear) => trust_region_with_constraints(
+            &mut scalar,
+            initial.view(),
+            &domain,
+            nonlinear,
+            &settings,
+            &policy,
+            gradient_hook,
+            hessian_hook,
+            progress_hook,
+        ),
+        None => trust_region(
             &mut scalar,
             initial.view(),
             &domain,
             &settings,
-            gradient.map(|_| &mut derivative as &mut dyn Gradient),
-            hessian.map(|_| &mut second as &mut dyn Hessian),
-            progress.map(|_| &mut observer as &mut TrustRegionProgressCallback<'_>),
-        ))?
-        .value())
+            gradient_hook,
+            hessian_hook,
+            progress_hook,
+        ),
+    };
+    Ok(callbacks.finish(result)?.value())
 }
 
 /// Minimize a scalar with native bounded Nelder-Mead updates and optional physical constraints.
@@ -347,9 +397,13 @@ pub(super) fn register(registry: &mut Registry) {
                 k("gradient", K::Any, "None"),
                 k("hessian", K::Any, "None"),
                 k("progress", K::Any, "None"),
+                k("constraints", K::Any, "None"),
+                k("inequality_tolerances", K::Any, "None"),
+                k("equality_tolerances", K::Any, "None"),
+                k("nonfinite_policy", K::Text, "error"),
             ]
         },
-        "Native truncated-CG trust-region optimization. Derivative scopes expose point.objective(vector)->real. Return actual counts, final radius, stationarity, and history.",
+        "Native truncated-CG trust-region optimization. Derivative scopes expose point.objective(vector)->real. Return actual counts, final radius, stationarity, and history. Options include gradient_relative_points, hessian_relative_points, use_relative_step_size, evaluation_batch_size, and retain_derivative_records; iterations report gradient_record and hessian_record, and the result reports constraint_violation. With a constraints callback (ConstraintResiduals replies, physical tolerances, and nonfinite_policy as in optimize_constrained), the method minimizes the merit of options.evaluation (an EvaluationOptions record; default: the raw objective) and qualifies the returned design with the residuals. options.evaluation and tolerances without constraints fail.",
         trust,
     );
     add(

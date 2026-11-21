@@ -55,6 +55,7 @@ value_record!(ParetoIteration {
     pareto_designs,
     pareto_objectives,
     population,
+    offspring,
     selection_ranks,
     selection_crowding,
     elapsed_seconds
@@ -87,7 +88,9 @@ value_record!(FeasiblePopulationCandidate {
     domain_feasible,
     physically_feasible,
     raw_violation,
-    violation
+    violation,
+    merit,
+    evaluation
 });
 value_record!(FeasiblePopulationIteration {
     iteration,
@@ -95,11 +98,13 @@ value_record!(FeasiblePopulationIteration {
     best_violation,
     best_infeasible,
     best_objective,
+    best_merit,
     counts,
     invalid_objectives,
     population_spread_satisfied,
     all_physical_feasible,
     population,
+    evaluation,
     details,
     elapsed_seconds
 });
@@ -150,6 +155,7 @@ value_record!(FeasibleParetoIteration {
     hypervolume,
     archive,
     population,
+    offspring,
     selection_ranks,
     selection_crowding,
     elapsed_seconds

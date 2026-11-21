@@ -21,6 +21,9 @@ value_record!(ScalarLineSearchResult {
     best_point,
     converged,
     budget_exhausted,
+    accepted_trial,
+    last_rejected_trial,
+    accepted_evaluation,
     n_evaluations,
     history
 });

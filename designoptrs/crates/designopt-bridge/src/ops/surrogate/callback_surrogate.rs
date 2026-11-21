@@ -220,6 +220,10 @@ impl TrainableModel for NativeModelState {
     ) -> designopt_core::Result<()> {
         self.model_mut().fit_weighted(x, y, w)
     }
+    /// Forward the weight capability of the wrapped native or callback model.
+    fn supports_sample_weights(&self) -> bool {
+        self.model().supports_sample_weights()
+    }
     /// Forward the intact quadratic matrix. The native model owns capability and mathematical validation.
     fn fit_generalized(
         &mut self,
@@ -389,6 +393,13 @@ impl TrainableModel for CallbackModel {
         self.fitted = Some(host_result(&latch, result)?);
         self.data = Some(data);
         Ok(())
+    }
+    /// Report true: the host `fit` callback receives the filtered observation weights and must apply them.
+    ///
+    /// The host contract of a weighted fit is that `fit(samples, measures, weights)` uses `weights` (one
+    /// nonnegative value per accepted row, or None). A host that ignores them fits an unweighted model.
+    fn supports_sample_weights(&self) -> bool {
+        true
     }
     /// Dispatch native-prepared generalized weights through an explicit host provider.
     /// The provider validates positive semidefiniteness and applies r^T W r directly.

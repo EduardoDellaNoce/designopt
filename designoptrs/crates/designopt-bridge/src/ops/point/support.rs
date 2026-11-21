@@ -406,6 +406,16 @@ macro_rules! value_name {
     )*};
 }
 
+impl ToValue for designopt_core::StencilDerivativeResult {
+    /// Copy a finite-difference record through the native serde fields, as the core stencil operations do.
+    ///
+    /// The record holds the derivative values, the stencil diagnostics, the evaluation count, and the
+    /// optional trace. NaN, signed infinity, and absent values keep their bits and None.
+    fn value(&self) -> Value {
+        crate::ops::evidence::to_value(self).expect("stencil records hold only real, Boolean, and index arrays")
+    }
+}
+
 impl ToValue for EvaluationCounts {
     /// Convert between an owned typed boundary value and its exact native field domain.
     fn value(&self) -> Value {
@@ -437,6 +447,40 @@ value_record!(designopt_point::LineSearchResult {
 value_record!(designopt_point::CurvaturePair {
     step,
     gradient_change
+});
+impl ToValue for designopt_point::ConvergenceState<'_> {
+    /// Copy the state that a host convergence callback receives after one completed iteration.
+    ///
+    /// The record holds `iteration` (one-based), both designs (`starting_point`, `point`), both original
+    /// objective values, the method `tolerance`, and `constraints` (the physical residuals at `point`, or None
+    /// for an unconstrained gradient method).
+    fn value(&self) -> Value {
+        Value::Record(vec![
+            ("iteration".into(), self.iteration.value()),
+            ("point".into(), self.point.value()),
+            ("starting_point".into(), self.starting_point.value()),
+            ("objective_value".into(), self.objective_value.value()),
+            (
+                "starting_objective_value".into(),
+                self.starting_objective_value.value(),
+            ),
+            ("tolerance".into(), self.tolerance.value()),
+            ("constraints".into(), self.constraints.value()),
+        ])
+    }
+}
+value_record!(designopt_point::merit::ObjectiveEvaluation {
+    point,
+    base_objectives,
+    unconstrained_objective,
+    objective,
+    constraints,
+    inequality_penalty,
+    equality_penalty,
+    barrier,
+    inequality_penalty_terms,
+    equality_penalty_terms,
+    barrier_terms
 });
 
 /// Read one named field. Missing required evidence is an input error.

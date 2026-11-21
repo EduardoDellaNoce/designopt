@@ -18,8 +18,18 @@ named_enum!(InfeasibleSpreadPolicy { "continue-search" => ContinueSearch, "stop-
 named_enum!(SamplingOutsidePolicy { "reject" => Reject, "sweep" => Sweep });
 named_enum!(InfeasibleObjectiveEvaluation { "evaluate" => Evaluate, "skip" => Skip });
 option_record!(PopulationFeasibilityOptions, "population feasibility" { max_constraint_evaluations,
-    integer_projection, infeasible_spread, infeasible_objective, reuse_equal_designs });
+    integer_projection, infeasible_spread, infeasible_objective, reuse_equal_designs,
+    constraint_selection, retain_evaluations });
 option_record!(DirectSamplingOptions, "direct sampling control" { outside_points });
+
+impl FromValue for ConstraintSelection {
+    /// Read the exact name `feasible-first` (the default) or `scalar-merit`.
+    fn read(value: &Value) -> BridgeResult<Self> {
+        ConstraintSelection::from_name(value.as_text()?).ok_or_else(|| {
+            BridgeError::invalid("constraint_selection must be feasible-first or scalar-merit")
+        })
+    }
+}
 
 impl ToValue for ParetoViolationTies {
     /// Convert between an owned typed boundary value and its exact native field domain.

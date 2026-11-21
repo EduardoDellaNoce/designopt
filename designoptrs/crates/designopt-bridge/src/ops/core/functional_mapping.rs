@@ -136,6 +136,7 @@ fn setup(value: Option<&Value>) -> BridgeResult<ContinuousMappingOptions> {
         "continuous mapping setup",
         &[
             "number_of_free_interpolation_nodes",
+            "free_interpolation_nodes",
             "fixed_point_locations",
             "fixed_point_values",
             "component_indices",
@@ -146,6 +147,14 @@ fn setup(value: Option<&Value>) -> BridgeResult<ContinuousMappingOptions> {
         match key.as_str() {
             "number_of_free_interpolation_nodes" => {
                 o.number_of_free_interpolation_nodes = indices(v)?
+            }
+            // None keeps the grid of the node counts; else one strictly increasing vector per variable.
+            "free_interpolation_nodes" => {
+                o.free_interpolation_nodes = if matches!(v, Value::None) {
+                    None
+                } else {
+                    Some(v.as_list()?.iter().map(a1).collect::<BridgeResult<_>>()?)
+                }
             }
             "fixed_point_locations" => {
                 o.fixed_point_locations = if matches!(v, Value::None) {
@@ -449,7 +458,7 @@ pub(super) fn register(registry: &mut Registry) {
     add_op(
         registry,
         "ContinuousVariableMapping.from_design_spaces",
-        "Expand location/value bounds, initial values, and component groups over native free nodes. Return mapping and copied expanded data. Preserve fixed-node replacement and absent support matrices.",
+        "Expand location/value bounds, initial values, and component groups over native free nodes. Return mapping and copied expanded data. Preserve fixed-node replacement and absent support matrices. The option free_interpolation_nodes (None: the node-count grid) gives one strictly increasing node vector per functional variable inside its base bounds; a node count other than one together with it fails.",
         const {
             &[
                 req("base_variable_bounds", ParamKind::RealArray),

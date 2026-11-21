@@ -12,6 +12,7 @@ mod gradient;
 mod limited_memory_bfgs;
 mod line_search;
 mod local_methods;
+mod merit;
 mod pattern;
 mod pattern_constraints;
 mod point_bounds;
