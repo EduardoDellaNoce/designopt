@@ -10,7 +10,10 @@ import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
 from designoptrs import CallbackSurrogate, DesignBox, Prediction, Surrogate, cross_validate, select_model, train_active
-from designoptrs.contracts import GaussianProcessFitDiagnostics, GaussianProcessOptions
+from designoptrs.contracts import (
+    GaussianBuiltinCovarianceProvenance, GaussianBuiltinTrendProvenance, GaussianCallbackComponentProvenance,
+    GaussianCallbackOptimizerProvenance, GaussianProcessFitDiagnostics, GaussianProcessOptions,
+)
 
 FloatArray = NDArray[np.float64]
 
@@ -19,7 +22,11 @@ class CustomGaussianWorkflows(unittest.TestCase):
     """Keep callback priors and Python exception identity through native fitting and prediction."""
 
     def test_covariance_optimizer_generator_copies_controls_and_keeps_actual_work_separate(self) -> None:
-        """Native likelihood queries remain synchronous, with copied controls and absent reported work preserved."""
+        """Native likelihood queries remain synchronous, with copied controls and absent reported work preserved.
+
+        Regression (typed record): `GaussianCallbackOptimizerProvenance` names another key than the
+        runtime key `native-callback`.
+        """
         from designoptrs import with_gaussian_covariance_optimizer
         from designoptrs.contracts import (
             GaussianCovarianceGradientEvaluation, GaussianCovarianceGradientQuery,
@@ -71,6 +78,7 @@ class CustomGaussianWorkflows(unittest.TestCase):
         provenance = model.provenance
         assert provenance is not None
         self.assertEqual(provenance["configured"]["covariance_optimizer"], {"native-callback": {"name": "fixture"}})
+        self.assertEqual(GaussianCallbackOptimizerProvenance.__required_keys__, frozenset({"native-callback"}))
         restored = with_gaussian_covariance_optimizer(model)
         np.testing.assert_allclose(restored.predict([[0.5]]).mean, before)
 
@@ -382,7 +390,8 @@ class CustomGaussianWorkflows(unittest.TestCase):
 
         A callable affine trend joins the basis axis under the name python_trend_1 (its list position), and the
         family search scores it beside the built-in zero basis. A fixed trend together with a callable basis list
-        raises ValueError. Regression: callable entries are rejected as unknown names, or they get another name.
+        raises ValueError. Regression: callable entries are rejected as unknown names, or they get another name,
+        or the typed provenance records name other keys than the runtime kebab-case keys.
         """
         calls: list[int] = []
 
@@ -403,6 +412,11 @@ class CustomGaussianWorkflows(unittest.TestCase):
         bases: list[object] = [score["basis"] for score in output["model_selection_scores"]]
         self.assertIn({"builtin-trend": "zero"}, bases)
         self.assertIn({"native-callback": {"name": "python_trend_1"}}, bases)
+        kernels: list[object] = [score["kernel"] for score in output["model_selection_scores"]]
+        self.assertIn({"builtin-covariance": "squared_exponential"}, kernels)
+        typed_keys = (GaussianBuiltinCovarianceProvenance.__required_keys__ | GaussianBuiltinTrendProvenance.__required_keys__
+                      | GaussianCallbackComponentProvenance.__required_keys__)
+        self.assertEqual(typed_keys, frozenset({"builtin-covariance", "builtin-trend", "native-callback"}))
         with self.assertRaisesRegex(ValueError, "supply one"):
             Surrogate("gaussian-process", options={"basis_candidates": [affine]}, trend=affine)
 

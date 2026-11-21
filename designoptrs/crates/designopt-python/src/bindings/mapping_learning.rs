@@ -5,7 +5,7 @@ use super::bayesian_learning::{require_callable, with_workflow_callbacks, workfl
 use super::callback_surrogate::{BindingModel, ModelTemplate};
 use super::learning_workflow::{
     PlainStrategy, callback_result, iteration_with_state, preset_selector, require_none,
-    strategy_options, workflow_with_state,
+    strategy_options, training_weight_limits, training_weights, workflow_with_state,
 };
 use super::mapping::PyMappingResponse;
 use super::scalars::checked_extract;
@@ -15,10 +15,10 @@ use designopt_core::Result;
 use designopt_surrogate::{
     ExplorationCandidateStrategy, ExplorationMode, LearningEvaluation, LearningResponseChoice,
     LearningWorkflowStrategy, MappingLearningCallbacks, MappingLearningEvaluationRecord,
-    MappingLearningEvent, MappingLearningInitialization, MappingLearningResult,
-    ScheduledTopDownStrategy,
+    MappingLearningEvent, MappingLearningInitialization, MappingLearningResult, ResponseLimits,
+    ScheduledTopDownStrategy, TrainingWeightFitter,
 };
-use ndarray::{ArrayD, ArrayView2};
+use ndarray::{Array1, ArrayD, ArrayView2};
 use numpy::{IntoPyArray, PyArray2};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -67,6 +67,22 @@ fn scoped_callbacks<'short, 'long: 'short>(
                 ) -> Result<()>
         }),
     }
+}
+
+/// Remove the training weight function from a copy of the `callbacks` dictionary of one mapping call.
+///
+/// Input: the copy, which then holds only the shared lifecycle callbacks. Output: the weight function, or
+/// None when the key is missing or None. Error: TypeError for a weight function that is not callable.
+fn take_training_weights(callbacks: &Bound<'_, PyDict>) -> PyResult<Option<Py<PyAny>>> {
+    let Some(function) = callbacks.get_item("training_weight_function")? else {
+        return Ok(None);
+    };
+    callbacks.del_item("training_weight_function")?;
+    if function.is_none() {
+        return Ok(None);
+    }
+    require_callable(&function, "training_weight_function")?;
+    Ok(Some(function.unbind()))
 }
 
 /// Own optional sample-major physical channels and opaque Python metadata; unavailable and present-empty groups stay distinct.
@@ -313,6 +329,9 @@ pub(super) fn mapping_result<'py, M, A>(
 /// Learn selected responses without NaN while native orchestration retains complete optional physical channels and opaque metadata.
 /// Physical channels and selected responses may contain signed infinity. The model filters rejected regression rows.
 /// Missing historical channels remain unavailable in complete aggregates; metadata retains identity and numerical arrays are copied.
+/// `callbacks["training_weight_function"](measures, lower_limits, upper_limits)` (scheduled top-down with `limits`)
+/// returns one observation weight per fit row of the selected responses before every fit, as in
+/// `train_learning_workflow`; it needs a model with weight support and excludes `fitter`.
 #[pyfunction]
 #[pyo3(signature=(model, evaluate, bounds, *, response="performance", selector=None, initialization="sample", initial_designs=None, initial_evaluation=None, initial_region=None, strategy="uncertainty", limits=None, options=None, strategy_options=None, callbacks=None, limit_selector=None, exploration_selector=None, trace=None, seed=0))]
 #[allow(
@@ -361,7 +380,14 @@ fn train_mapping_workflow<'py>(
         options,
     )?;
     let settings = self::strategy_options(strategy, strategy_options)?;
-    let callbacks = workflow_callbacks(callbacks)?;
+    // The weights join the shared lifecycle callbacks only here; the copy keeps the caller's dictionary unchanged.
+    let shared = callbacks.map(|dictionary| dictionary.copy()).transpose()?;
+    let weight_function = shared
+        .as_ref()
+        .map(take_training_weights)
+        .transpose()?
+        .flatten();
+    let callbacks = workflow_callbacks(shared.as_ref())?;
     if initialization != "sample" && callbacks.initial_sampler.is_some() {
         return Err(PyValueError::new_err(
             "initial_sampler requires initialization=sample",
@@ -377,6 +403,12 @@ fn train_mapping_workflow<'py>(
             "limit_selector and exploration_selector require strategy=scheduled_top_down",
         ));
     }
+    // Training weights need the response limits of the run and own the fitter slot.
+    let weight_limits = training_weight_limits(
+        weight_function.is_some(),
+        callbacks.fitter.is_some(),
+        limits,
+    )?;
     let initial = self::initialization(
         initialization,
         model.inner.clone(),
@@ -386,6 +418,15 @@ fn train_mapping_workflow<'py>(
     )?;
     let errors = model.errors.clone();
     errors.borrow_mut().take();
+    let mut weights =
+        |measures: ArrayView2<'_, f64>, limits: &ResponseLimits| -> Result<Array1<f64>> {
+            let callback = weight_function
+                .as_ref()
+                .expect("the weight function is installed only when supplied");
+            callback_result(&errors, training_weights(callback, measures, limits))
+        };
+    let mut weighted_fitter =
+        weight_limits.map(|limits| TrainingWeightFitter::new(limits, &mut weights));
     let mut limit_adapter = limit_selector.map(|selector| selector.adapter(errors.clone()));
     let mut exploration_adapter =
         exploration_selector.map(|selector| selector.adapter(errors.clone()));
@@ -478,8 +519,12 @@ fn train_mapping_workflow<'py>(
         errors.clone(),
         &state_result,
         |callbacks| {
+            let mut learning = scoped_callbacks(callbacks);
+            if let Some(weighted) = weighted_fitter.as_mut() {
+                learning.fitter = Some(weighted);
+            }
             let callbacks = MappingLearningCallbacks {
-                learning: scoped_callbacks(callbacks),
+                learning,
                 trace_sink: if trace.is_some() {
                     Some(&mut enriched_trace)
                 } else {

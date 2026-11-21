@@ -32,6 +32,21 @@ class CoreUtilitiesAndModelControls(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "direction must be"):
             convert_index_base(mask, [0], "forward")  # type: ignore[arg-type]
 
+    def test_empty_position_queries_keep_their_column_count(self) -> None:
+        """An empty query converts to empty positions with the query's column count and an all-False mask.
+
+        Regression: the binding infers the column count from the empty row list, so an empty vector panics and
+        a `(0, 3)` query returns `(0, 0)` positions and a mask without columns.
+        """
+        mask = [True, False]
+        vector = convert_index_base(mask, [], "subset-to-full")
+        self.assertEqual(vector["positions"].shape, (0,))
+        self.assertEqual(vector["mask"].tolist(), [False, False])
+        matrix = convert_index_base(mask, np.zeros((0, 3), dtype=int), "subset-to-full")
+        self.assertEqual(matrix["positions"].shape, (0, 3))
+        self.assertEqual(matrix["mask"].shape, (2, 3))
+        self.assertFalse(matrix["mask"].any())
+
     def test_neural_validation_keys_reach_the_training(self) -> None:
         """A held-out share records validation rows and losses; zero keeps the former diagnostics empty.
 

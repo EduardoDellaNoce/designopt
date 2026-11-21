@@ -1,6 +1,7 @@
 """Protect counted constrained providers, native solver hooks, and reciprocal approximation evidence."""
 
 from collections.abc import Callable, Generator
+from typing import cast
 import unittest
 
 import numpy as np
@@ -11,9 +12,9 @@ from designoptrs import (
     solve_linear_program, solve_quadratic_program,
 )
 from designoptrs.contracts import (
-    ActiveSetOptions, ConstrainedCallbacks, ConstrainedMethod,
+    ActiveSetOptions, ConstrainedCallbacks, ConstrainedMethod, ConstrainedOptions,
     ConstrainedOptimizationResult, ConvergenceState, CustomInnerSelection, CustomLineSearchSelection,
-    FloatArray, ProgramResult, SimplexOptions,
+    FloatArray, InfeasibilityCandidate, ProgramResult, SimplexOptions,
 )
 
 
@@ -152,6 +153,64 @@ class NativeConstrainedCallbackBehavior(unittest.TestCase):
             np.testing.assert_allclose(result["point"], [0.5], atol=2e-6)
         self.assertGreater(linear_calls, 0)
         self.assertGreater(quadratic_calls, 0)
+
+    def test_custom_program_replies_keep_tableaus_and_infeasibility_candidates(self) -> None:
+        """A custom linear solver reply keeps its retained tableaus and its tested Phase-I candidates.
+
+        The solver forwards the native simplex result with retained tableaus and adds one candidate record.
+        Every retained SLP program result then holds the same tableaus and the candidate.
+        Regression: the reply reader replaces a supplied tableau with None and the candidates with an empty list.
+        """
+        candidate: InfeasibilityCandidate = {
+            "separation": 0.5, "inequality_multipliers": np.array([1.0]), "equality_multipliers": np.empty(0),
+            "contradiction": None, "stationarity_residual": None}
+        replies: list[ProgramResult] = []
+
+        def linear(program: LinearProgram, options: SimplexOptions) -> ProgramResult:
+            """Solve with retained tableaus and attach the fixture candidate."""
+            reply = solve_linear_program(program, options={**options, "retain_history": True, "retain_tableau": True})
+            reply["infeasibility_candidates"] = [candidate]
+            replies.append(reply)
+            return reply
+
+        result = optimize_constrained("slp", lambda point: float((point[0] - 1.0) ** 2),
+            lambda point: ConstraintResiduals([point[0] - 0.5]), [0.0], DesignBox([-2.0], [2.0]),
+            inequality_tolerances=[1e-6], callbacks={"linear_solver": linear})
+        programs = [record["program_result"] for record in result["history"] if record["program_result"] is not None]
+        self.assertTrue(programs)
+        for program in programs:
+            tableaus = [record["tableau"] for record in program["history"]]
+            self.assertTrue(tableaus)
+            self.assertTrue(all(tableau is not None for tableau in tableaus))
+            kept = program["infeasibility_candidates"]
+            self.assertEqual(len(kept), 1)
+            self.assertEqual(kept[0]["separation"], 0.5)
+            np.testing.assert_array_equal(kept[0]["inequality_multipliers"], [1.0])
+        first_tableau = replies[0]["history"][0]["tableau"]
+        assert first_tableau is not None
+        kept_tableau = programs[0]["history"][0]["tableau"]
+        assert kept_tableau is not None
+        np.testing.assert_array_equal(kept_tableau, first_tableau)
+
+    def test_none_keeps_the_native_penalty_and_barrier_formulas(self) -> None:
+        """An explicit None for a penalty or barrier transform gives the run of the omitted key.
+
+        Regression: None is passed to the transform reader, which raises "Constraint transform must be callable".
+        """
+        cases: tuple[tuple[ConstrainedMethod, str], ...] = (
+            ("penalty", "penalty_function"), ("penalty", "equality_penalty_function"),
+            ("barrier", "barrier_function"), ("barrier", "equality_penalty_function"))
+        for method, key in cases:
+            with self.subTest(method=method, key=key):
+                common: ConstrainedOptions = {"common": {"inner_solver": "limited-memory-bfgs", "max_iterations": 5}}
+                explicit = cast(ConstrainedOptions, {**common, key: None})
+                runs = [optimize_constrained(method, lambda point: float((point[0] - 1.0) ** 2),
+                    lambda point: ConstraintResiduals([point[0] - 0.5], [point[1]]), [0.0, 0.1],
+                    DesignBox([-2.0, -2.0], [2.0, 2.0]), inequality_tolerances=[1e-6], equality_tolerances=[1e-6],
+                    options=options) for options in (common, explicit)]
+                np.testing.assert_array_equal(runs[1]["point"], runs[0]["point"])
+                self.assertEqual(runs[1]["n_iterations"], runs[0]["n_iterations"])
+                self.assertEqual(runs[1]["status"], runs[0]["status"])
 
     def test_custom_inner_work_limit_and_generator_exceptions_remain_truthful(self) -> None:
         """Recovery qualifies observed feasibility while retaining inner work limits and original generator failures."""

@@ -177,6 +177,31 @@ class FamilyScoresAndEvidence(unittest.TestCase):
         with self.assertRaises(ValueError):
             optimize_product_family(cost, boxes=boxes, options=options)  # type: ignore[arg-type]
 
+    def test_supplied_metaheuristic_selects_the_custom_search(self) -> None:
+        """A metaheuristic without an assignment_search key runs the custom search; another explicit search is an error.
+
+        Regression: the binding keeps the exhaustive default and rejects the call, or it silently ignores a
+        metaheuristic beside an explicit built-in search.
+        """
+        boxes = [DesignBox([0.0], [1.0]), DesignBox([0.5], [1.5])]
+
+        def cost(design: FloatArray, assignment: AssignmentScheme) -> float:
+            """Return the squared design norm plus one per group."""
+            return float(np.dot(design, design)) + assignment.number_of_groups
+
+        def first_label(lower: list[int], upper: list[int]) -> Generator[Sequence[int], float, FamilyMetaheuristicReport]:
+            """Request the shared-group assignment once and select it."""
+            yield list(lower)
+            return {"assignment_values": list(lower), "output": "first"}
+
+        result = optimize_product_family(cost, boxes=boxes, metaheuristic=first_label,
+                                         options={"continuous": {"method": "coordinate-poll", "maximum_iterations": 20}})
+        self.assertEqual(result["metaheuristic_output"], "first")
+        self.assertIsNotNone(result["selected_assignment"])
+        with self.assertRaisesRegex(ValueError, "metaheuristic needs assignment_search custom"):
+            optimize_product_family(cost, boxes=boxes, metaheuristic=first_label,
+                                    options={"assignment_search": "exhaustive"})
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -8,8 +8,12 @@ import numpy as np
 from numpy.typing import NDArray
 
 from designoptrs import (
-    CandidateRegion, ComponentLayout, DesignBox, DesignEvaluation, box_sso_defaults, optimize_box,
-    sample_all_feasible, sample_individual_feasible, sample_region, trim_box,
+    CandidateRegion, ComponentLayout, DesignBox, DesignEvaluation, box_sso_defaults, initialize_component_regions,
+    optimize_box, optimize_components, sample_all_feasible, sample_individual_feasible, sample_region, trim_box,
+    trim_components,
+)
+from designoptrs.contracts import (
+    BoxSsoOptions, ComponentIterationRecord, ComponentOptimizationResult, ComponentSsoOptions, ComponentTrimResult,
 )
 
 FloatArray = NDArray[np.float64]
@@ -62,6 +66,95 @@ class SsoRunRecords(unittest.TestCase):
         self.assertEqual(defaults["minimum_growth_exponent"], 1.0)
         self.assertEqual(defaults["leanness_order"], "score-ascending")
         self.assertFalse(defaults["save_evaluation_metadata"])
+
+    def test_evaluator_snapshot_runs_once_before_the_first_batch(self) -> None:
+        """The snapshot callable sees the evaluator before any batch, and its object becomes the result key.
+
+        The evaluator counts its calls, and the snapshot returns that count in a new dictionary. Box and component
+        runs then report the dictionary itself with a count of zero; without the keyword the key is None, and an
+        exception of the callable propagates unchanged.
+        Regression: the `evaluator_snapshot` keyword is missing, the snapshot runs after a batch, or its object is
+        copied or lost.
+        """
+        domain = DesignBox([-1.0], [1.0])
+        calls: list[int] = []
+
+        def evaluator(samples: FloatArray) -> DesignEvaluation:
+            """Accept the rows inside [-0.4, 0.4] and count the call."""
+            calls.append(len(samples))
+            return DesignEvaluation(np.abs(samples) - 0.4)
+
+        snapshots: list[dict[str, int]] = []
+
+        def snapshot(source: object) -> dict[str, int]:
+            """Record the evaluator call count when the run takes its snapshot."""
+            self.assertIs(source, evaluator)
+            snapshots.append({"calls": len(calls)})
+            return snapshots[-1]
+
+        options: BoxSsoOptions = {"number_samples": 10, "maximum_exploration_iterations": 1,
+                                  "maximum_consolidation_iterations": 1}
+        component_options: ComponentSsoOptions = {"number_samples": 10, "maximum_exploration_iterations": 1,
+                                                  "maximum_consolidation_iterations": 1}
+        box = optimize_box(evaluator, domain, domain, seed=3, options=options, evaluator_snapshot=snapshot)
+        self.assertIs(box["evaluator_snapshot"], snapshots[0])
+        self.assertEqual(snapshots[0], {"calls": 0})
+        self.assertGreater(len(calls), 0)
+        layout = ComponentLayout([[0]], 1)
+        regions = initialize_component_regions(domain, domain, layout)
+        calls.clear()
+        component = optimize_components(evaluator, regions, domain, layout, seed=3, options=component_options,
+                                        evaluator_snapshot=snapshot)
+        self.assertEqual(len(snapshots), 2)
+        self.assertIs(component["evaluator_snapshot"], snapshots[1])
+        self.assertEqual(snapshots[1], {"calls": 0})
+        self.assertIsNone(optimize_box(evaluator, domain, domain, seed=3, options=options)["evaluator_snapshot"])
+        failure = LookupError("snapshot failed")
+
+        def failing(source: object) -> object:
+            """Raise the original snapshot failure."""
+            raise failure
+
+        with self.assertRaises(LookupError) as raised:
+            optimize_box(evaluator, domain, domain, seed=3, options=options, evaluator_snapshot=failing)
+        self.assertIs(raised.exception, failure)
+
+    def test_component_records_report_removed_exclusions_and_their_typed_keys(self) -> None:
+        """Component trim and iteration records report `all_requested_exclusions_removed`, and the typed records name it.
+
+        A trim that removes the one rejected row reports True. An iteration with a trim reports a Boolean.
+        The typed records declare the signal and the evaluator metadata keys that the runtime returns.
+        Regression: the converters forget the native method-based signal, or `ComponentIterationRecord` and
+        `ComponentOptimizationResult` omit `evaluation_metadata` and `evaluator_snapshot`.
+        """
+        domain = DesignBox([0.0], [1.0])
+        layout = ComponentLayout([[0]], 1)
+        regions = initialize_component_regions(domain, domain, layout)
+        samples = np.array([[0.4], [0.5], [0.9]])
+        trim = trim_components(regions, layout, samples, [True, True, False], [True, True, False], [0.0, 0.0, 1.0])
+        self.assertEqual(trim["residual_exclusion_indices"], [])
+        self.assertIs(trim["all_requested_exclusions_removed"], True)
+
+        def evaluator(rows: FloatArray) -> DesignEvaluation:
+            """Accept the rows inside [0.3, 0.7]."""
+            return DesignEvaluation(np.abs(rows - 0.5) - 0.2)
+
+        result = optimize_components(evaluator, regions, domain, layout, seed=4, options={
+            "number_samples": 10, "maximum_exploration_iterations": 1, "maximum_consolidation_iterations": 1})
+        record = result["iterations"][0]
+        self.assertIsNotNone(record["residual_exclusion_indices"])
+        self.assertIsInstance(record["all_requested_exclusions_removed"], bool)
+        typed = {
+            "ComponentTrimResult": (ComponentTrimResult, trim, {"all_requested_exclusions_removed"}),
+            "ComponentIterationRecord": (ComponentIterationRecord, record,
+                                         {"all_requested_exclusions_removed", "evaluation_metadata"}),
+            "ComponentOptimizationResult": (ComponentOptimizationResult, result, {"evaluator_snapshot"}),
+        }
+        for name, (contract, runtime, keys) in typed.items():
+            with self.subTest(record=name):
+                declared = contract.__required_keys__ | contract.__optional_keys__
+                self.assertLessEqual(keys, declared)
+                self.assertLessEqual(keys, set(runtime))
 
     def test_box_trimming_starts_from_the_sample_bounding_box_without_a_candidate(self) -> None:
         """Without a candidate box, trimming starts from the strict bounding box of the rows.

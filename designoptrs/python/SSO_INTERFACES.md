@@ -54,8 +54,8 @@ def estimate_region_measure(region: CandidateRegion, *, options: MeasureOptions 
 def component_sso_defaults() -> ComponentSsoOptions: ...
 def component_phase_iterations(*, options: ComponentSsoOptions | None = None) -> tuple[int, int]: ...
 def initialize_component_regions(initial: DesignBox, domain: DesignBox, layout: ComponentLayout, kinds: Sequence[str] | None = None, *, geometry_work: GeometryWorkPolicy | None = None) -> list[CandidateRegion]: ...
-def optimize_components(evaluator: Callable[[FloatArray], DesignEvaluation], initial_regions: Sequence[CandidateRegion], domain: DesignBox, layout: ComponentLayout, *, options: ComponentSsoOptions | None = None, seed: int = 0, progress: Callable[[ComponentIterationRecord], bool] | None = None, trimmer: ComponentWholeTrimmer | None = None, cut_ranker: ComponentCutRanker | None = None, component_ranker: ComponentCutRanker | None = None, pass_ranker: ComponentPassRanker | None = None, ordering: Callable[[FloatArray], Sequence[Sequence[int]]] | None = None) -> ComponentOptimizationResult: ...
-def optimize_components_from_box(evaluator: Callable[[FloatArray], DesignEvaluation], initial: DesignBox, domain: DesignBox, layout: ComponentLayout, *, kinds: Sequence[Literal["bounding-box", "convex-hull", "planar", "corner-removal"]] | None = None, options: ComponentSsoOptions | None = None, seed: int = 0) -> ComponentOptimizationResult: ...
+def optimize_components(evaluator: Callable[[FloatArray], DesignEvaluation], initial_regions: Sequence[CandidateRegion], domain: DesignBox, layout: ComponentLayout, *, options: ComponentSsoOptions | None = None, seed: int = 0, progress: Callable[[ComponentIterationRecord], bool] | None = None, trimmer: ComponentWholeTrimmer | None = None, cut_ranker: ComponentCutRanker | None = None, component_ranker: ComponentCutRanker | None = None, pass_ranker: ComponentPassRanker | None = None, ordering: Callable[[FloatArray], Sequence[Sequence[int]]] | None = None, evaluator_snapshot: Callable[[Callable[[FloatArray], DesignEvaluation]], object] | None = None) -> ComponentOptimizationResult: ...
+def optimize_components_from_box(evaluator: Callable[[FloatArray], DesignEvaluation], initial: DesignBox, domain: DesignBox, layout: ComponentLayout, *, kinds: Sequence[Literal["bounding-box", "convex-hull", "planar", "corner-removal"]] | None = None, options: ComponentSsoOptions | None = None, seed: int = 0, evaluator_snapshot: Callable[[Callable[[FloatArray], DesignEvaluation]], object] | None = None) -> ComponentOptimizationResult: ...
 def trim_components(regions: Sequence[CandidateRegion], layout: ComponentLayout, samples: ArrayLike, acceptable: ArrayLike, useful: ArrayLike, scores: ArrayLike, *, options: ComponentTrimmingOptions | None = None, seed: int = 0) -> ComponentTrimResult: ...
 def sample_individual_feasible(regions: Sequence[CandidateRegion], layout: ComponentLayout, count: int, *, options: RegionSamplingOptions | None = None, seed: int = 0, sample_design_space: bool = False, maximum_evaluations_per_component: int | None = None, require_complete_component_partition: bool = True, sampler: Callable[[DesignBox, int, int], ArrayLike] | None = None) -> RegionSamplingResult: ...
 def sample_all_feasible(regions: Sequence[CandidateRegion], layout: ComponentLayout, count: int, *, options: RegionSamplingOptions | None = None, sample_design_space: bool = False, seed: int = 0, sampler: Callable[[DesignBox, int, int], ArrayLike] | None = None) -> RegionSamplingResult: ...
@@ -314,6 +314,7 @@ class ComponentTrimResult(TypedDict):
     retained_viable: int
     residual_exclusions: int
     residual_exclusion_indices: list[int]
+    all_requested_exclusions_removed: bool
     stopped_at_pass_cap: bool | None
     passes_completed: int
     candidates_evaluated: int
@@ -451,12 +452,14 @@ class ComponentIterationRecord(TypedDict):
     regions_after: list[CandidateRegion] | None
     samples: FloatArray | None
     evaluation: DesignEvaluation | None
+    evaluation_metadata: object | None
     labels: DesignLabels | None
     trimming: ComponentTrimResult | None
     trimming_status: Literal["complete", "work-limit", "geometry-unavailable", "completion-unavailable"] | None
     trimming_search_complete: bool | None
     residual_exclusions: int | None
     residual_exclusion_indices: list[int] | None
+    all_requested_exclusions_removed: bool | None
     trimming_passes: int
     trimming_candidates: int
     trimming_shortcut_trials: int
@@ -510,7 +513,14 @@ loops. `initial_rng_state` is the ChaCha8 key, stream, and word position of the 
 `effective_options` are the settings that the run executed, with the allocated phase limits.
 `DesignEvaluation(..., metadata=obj)` attaches one object to a batch. With `save_evaluation_metadata` (or
 `save_evaluation`), each iteration record returns that object, shared and not copied, in `evaluation_metadata`.
-`evaluator_snapshot` is `None` for a Python callable evaluator, which supplies no snapshot.
+`evaluator_snapshot=f` of `optimize_box`, `optimize_components`, and `optimize_components_from_box` calls
+`f(evaluator)` once, after the input checks and before the first batch, also when no batch runs. The result key
+`evaluator_snapshot` is the returned object itself, not a copy; without `f` it is `None`. An exception of `f`
+propagates unchanged and stops the run. Theory: the snapshot records evaluator state (for example a call count or
+model parameters) as it was when the run started, so a later change of the evaluator does not change the record.
+Trim results and component iteration records report `all_requested_exclusions_removed`: True when
+`residual_exclusion_indices` is empty, False when a requested exclusion remains inside the selected geometry, and
+`None` in an iteration record whose trimming did not run.
 `sample_all_feasible` draws complete designs that every component region accepts at once: joint uniform draws in the
 product, at the cost of the product of the component acceptance rates. Each proposed design counts one membership test
 per component, and a work limit returns no partial rows. `ComponentLayout(..., require_complete=False)` accepts a
@@ -542,7 +552,7 @@ class NativeEvaluator:
 def compensation_defaults() -> CompensationOptions: ...
 
 # Existing positional arguments and keywords retain their current meaning.
-def optimize_box(evaluator: Callable[[FloatArray], DesignEvaluation] | NativeEvaluator, initial: DesignBox, domain: DesignBox, *, options: BoxSsoOptions | None = None, seed: int = 0, progress: Callable[[BoxIteration], bool] | None = None, measure: Callable[[DesignBox, float], float] | None = None, sampler: Callable[[DesignBox, int, int], ArrayLike] | None = None, trimmer: Callable[[FloatArray, BooleanArray, list[list[int]], DesignBox, TrimOptions], TrimResult] | None = None, growth_adaptation: Callable[[float, float, int, float], float] | None = None, geometry_change: Callable[[DesignBox, DesignBox], float] | None = None, scorers: PerformanceScorerCallbacks | None = None, ordering: Callable[[FloatArray], Sequence[Sequence[int]]] | None = None, leanness_ordering: Callable[[FloatArray], Sequence[Sequence[int]]] | None = None) -> BoxOptimizationResult: ...
+def optimize_box(evaluator: Callable[[FloatArray], DesignEvaluation] | NativeEvaluator, initial: DesignBox, domain: DesignBox, *, options: BoxSsoOptions | None = None, seed: int = 0, progress: Callable[[BoxIteration], bool] | None = None, measure: Callable[[DesignBox, float], float] | None = None, sampler: Callable[[DesignBox, int, int], ArrayLike] | None = None, trimmer: Callable[[FloatArray, BooleanArray, list[list[int]], DesignBox, TrimOptions], TrimResult] | None = None, growth_adaptation: Callable[[float, float, int, float], float] | None = None, geometry_change: Callable[[DesignBox, DesignBox], float] | None = None, scorers: PerformanceScorerCallbacks | None = None, ordering: Callable[[FloatArray], Sequence[Sequence[int]]] | None = None, leanness_ordering: Callable[[FloatArray], Sequence[Sequence[int]]] | None = None, evaluator_snapshot: Callable[[Callable[[FloatArray], DesignEvaluation] | NativeEvaluator], object] | None = None) -> BoxOptimizationResult: ...
 
 class BoxOptimizationResult(TypedDict):
     initial_design: DesignBox
@@ -1496,8 +1506,9 @@ shows. DesignOptPy reports the outcome of its selected assignment instead, which
 DesignOptRs reports `"search-miss"`. The custom search and the empty family follow the DesignOptPy rule.
 `selected_assignment` and `metaheuristic_output` belong to the custom outer search and are `None` for the built-in searches.
 
-Caller outer assignment search. `options["assignment_search"] = "custom"` with the keyword `metaheuristic` lets a
-caller search the assignment labels. For `n` products, the callable receives `lower_bounds` (`n - 1` zeros) and
+Caller outer assignment search. The keyword `metaheuristic` lets a caller search the assignment labels. Supplying it
+selects `options["assignment_search"] = "custom"` when the options omit `assignment_search`, as in DesignOptPy.
+For `n` products, the callable receives `lower_bounds` (`n - 1` zeros) and
 `upper_bounds` (`[1, 2, ..., n - 1]`), plus `metaheuristic_options` as keyword arguments. Entry `p - 1` bounds the
 label of product `p`; product 0 has the fixed label 0. The callable returns a `FamilyMetaheuristicReport` at once, or
 a generator. The generator yields one label vector at a time: `n - 1` reduced labels inside the bounds, or `n` full
@@ -1509,7 +1520,7 @@ assignment once more and reports it in `selected_assignment` and the text in `me
 cheapest verified candidate of every request, which can differ from the selection. Invalid labels or a model failure
 close the generator, and that first error is the error of the call. The evaluation budget, cancellation, the
 call-local memo, and `retain_candidates` apply to every request. The custom search without `metaheuristic`, or
-`metaheuristic` with another search, raises `ValueError` before model work.
+`metaheuristic` with another explicit search, raises `ValueError` before model work.
 
 Theory: a canonical assignment (restricted-growth string) gives product `p` a label of at most `p`, so the integer box
 of the bounds holds every canonical assignment. It also holds other labelings of the same partitions; relabeling maps

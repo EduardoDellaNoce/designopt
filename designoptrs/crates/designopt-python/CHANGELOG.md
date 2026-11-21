@@ -141,6 +141,23 @@
   `deficit_weight`, `bounds=None`, `LearningEvaluation` replies, and the hooks `sampler`, `score_good`,
   and `score_bad`; the result copies the new native keys and the batch records their new fields.
 
+### Wave-1 exposure review fixes
+
+- `PythonEvaluator` implements `DesignEvaluator::snapshot` through the new `evaluator_snapshot` keyword of
+  `optimize_box`, `optimize_components`, and `optimize_components_from_box`; the returned Python object is
+  the run-record metadata, kept by identity.
+- The component trim and iteration converters add `all_requested_exclusions_removed` from the native
+  methods of `ComponentTrimResult` and `ComponentIterationRecord`, which `serde` does not serialize.
+- `train_mapping_workflow` installs `TrainingWeightFitter` for `callbacks["training_weight_function"]`. The
+  limits rule and the call protocol are shared with `train_learning_workflow`.
+- `optimize_product_family` selects `FamilyAssignmentSearch::Custom` for a supplied metaheuristic when the
+  options omit `assignment_search`, and checks the combination with the bridge texts.
+- `convert_index_base` builds the query matrix with the NumPy shape, so an empty query keeps its columns
+  (before: an empty vector panicked).
+- `penalty_function`, `barrier_function`, and `equality_penalty_function` map None to the native default.
+- The custom program-solver readers keep a supplied `ProgramIteration::tableau` and
+  `ProgramResult::infeasibility_candidates`; both keys stay optional.
+
 ### Performance work from the audit of 2026-11-11
 
 These changes implement findings of the read-only performance audit of DesignOptRs. Entries marked "result signal" change a counter, a record, a status, or a seeded result; all other entries keep every output bit-identical.

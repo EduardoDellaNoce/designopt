@@ -697,6 +697,17 @@ fn required<'py>(dictionary: &Bound<'py, PyDict>, name: &str) -> PyResult<Bound<
         .ok_or_else(|| PyValueError::new_err(format!("native callback result requires {name}")))
 }
 
+/// Read an evidence key that older callback replies can omit: a missing key or None gives None.
+///
+/// The optional evidence of newer native records (a simplex `tableau`, `infeasibility_candidates`) uses
+/// this reader, so a custom solver reply keeps the evidence that it supplies and stays valid without it.
+fn omissible<'py>(
+    dictionary: &Bound<'py, PyDict>,
+    name: &str,
+) -> PyResult<Option<Bound<'py, PyAny>>> {
+    Ok(dictionary.get_item(name)?.filter(|value| !value.is_none()))
+}
+
 /// Preserve None as unavailable or parse one fully supplied native evidence value.
 fn optional<T>(
     value: &Bound<'_, PyAny>,
@@ -790,8 +801,31 @@ fn program_iteration_from_python(value: &Bound<'_, PyAny>) -> PyResult<ProgramIt
         )?)?,
         basis: super::scalars::checked_extract(&required(dictionary, "basis")?)?,
         step_size: super::scalars::checked_extract(&required(dictionary, "step_size")?)?,
-        // A host record carries no native tableau.
-        tableau: None,
+        // A supplied tableau (for example from `solve_linear_program` with `retain_tableau`) is kept.
+        tableau: omissible(dictionary, "tableau")?
+            .map(|value| Ok::<_, PyErr>(value.extract::<RealArray2>()?.0))
+            .transpose()?,
+    })
+}
+
+/// Parse one tested Phase-I dual candidate; `contradiction` and `stationarity_residual` may be None.
+fn infeasibility_candidate_from_python(
+    value: &Bound<'_, PyAny>,
+) -> PyResult<InfeasibilityCandidate> {
+    let dictionary = value.cast::<PyDict>()?;
+    Ok(InfeasibilityCandidate {
+        separation: super::scalars::checked_extract(&required(dictionary, "separation")?)?,
+        inequality_multipliers: required(dictionary, "inequality_multipliers")?
+            .extract::<RealArray1>()?
+            .0,
+        equality_multipliers: required(dictionary, "equality_multipliers")?
+            .extract::<RealArray1>()?
+            .0,
+        contradiction: super::scalars::checked_extract(&required(dictionary, "contradiction")?)?,
+        stationarity_residual: super::scalars::checked_extract(&required(
+            dictionary,
+            "stationarity_residual",
+        )?)?,
     })
 }
 
@@ -866,8 +900,11 @@ fn program_result_from_python(value: &Bound<'_, PyAny>) -> PyResult<ProgramResul
             &required(dictionary, "infeasibility_certificate")?,
             infeasibility_certificate_from_python,
         )?,
-        // A host result carries no native Phase-I candidates.
-        infeasibility_candidates: Vec::new(),
+        // Supplied Phase-I candidates are kept; a reply without the key has none.
+        infeasibility_candidates: omissible(dictionary, "infeasibility_candidates")?
+            .map(|value| sequence(&value, infeasibility_candidate_from_python))
+            .transpose()?
+            .unwrap_or_default(),
         minimum_scaled_eigenvalue: super::scalars::checked_extract(&required(
             dictionary,
             "minimum_scaled_eigenvalue",

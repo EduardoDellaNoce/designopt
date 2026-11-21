@@ -25,7 +25,8 @@ The coordinates are not scaled; scale coordinates with different units first.
 selects. A query holds integer positions or a Boolean mask over the source list, one query per column.
 `"subset-to-full"` reads subset positions, and `"full-to-subset"` reads full positions; a full position outside the
 subset gives NaN. `mask` marks the available destination positions. A one-dimensional query gives one-dimensional
-outputs, as in DesignOptPy.
+outputs, as in DesignOptPy. An empty position query keeps its column count: a `(0, p)` query gives `(0, p)`
+positions and an all-False mask with `p` columns, and an empty vector gives empty vectors.
 
 ## Custom finite-difference plans
 

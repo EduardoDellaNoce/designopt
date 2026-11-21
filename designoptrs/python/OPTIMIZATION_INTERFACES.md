@@ -442,6 +442,15 @@ class ConstrainedCommonOptions(TypedDict, total=False):
     history_limit: int | None
     objective_tolerance: float
     stationarity: StationarityOptions
+    objective_relative_tolerance: float
+    gradient_relative_points: ArrayLike | None
+    jacobian_relative_points: ArrayLike | None
+    typical_x: CoordinateControl
+    use_relative_step_size: bool
+    evaluation_batch_size: int | None
+    retain_derivative_records: bool
+    retain_derivatives: bool
+    retain_inner_results: bool
 
 class ConstrainedOptions(TypedDict, total=False):
     common: ConstrainedCommonOptions
@@ -452,19 +461,10 @@ class ConstrainedOptions(TypedDict, total=False):
     penalty_growth: float
     required_progress: float
     duality_gap_tolerance: float
-    penalty_function: Callable[[FloatArray], ArrayLike]
-    barrier_function: Callable[[FloatArray], ArrayLike]
+    penalty_function: Callable[[FloatArray], ArrayLike] | None
+    barrier_function: Callable[[FloatArray], ArrayLike] | None
     reuse_observations: bool
-    objective_relative_tolerance: float
-    gradient_relative_points: ArrayLike | None
-    jacobian_relative_points: ArrayLike | None
-    typical_x: CoordinateControl
-    use_relative_step_size: bool
-    evaluation_batch_size: int | None
-    retain_derivative_records: bool
-    retain_derivatives: bool
-    retain_inner_results: bool
-    equality_penalty_function: Callable[[FloatArray], ArrayLike]
+    equality_penalty_function: Callable[[FloatArray], ArrayLike] | None
 
 class AugmentedLagrangianOptions(TypedDict, total=False):
     common: ConstrainedCommonOptions
@@ -1675,6 +1675,12 @@ record `accepted_evaluation` (an `ObjectiveEvaluation`) when a solver evaluates 
 objectives and evaluations. Constrained records report `linearization`, `augmented_lagrangian` (the subproblem start,
 the fixed multipliers, and the progress measure), and the SQP `curvature_matrix`; the result reports
 `stationarity_evidence`. Penalty and barrier methods take `equality_penalty_function` for the equality term.
+`None` for `penalty_function`, `barrier_function`, or `equality_penalty_function` keeps the native formula of that
+term, the same as an omitted key. In `optimize_constrained`, the derivative controls above, `retain_derivatives`,
+and `retain_inner_results` are keys of the `common` record (`ConstrainedCommonOptions`).
+A custom `linear_solver` or `quadratic_solver` reply may include the iteration `tableau` and the
+`infeasibility_candidates` of its program result; the retained program results keep them. A reply without them
+stays valid and has none.
 `SimplexOptions` take `retain_tableau` and `history_limit`, iteration records then hold `tableau`, and program results
 list the tested `infeasibility_candidates`. `ActiveSetOptions` take `lagrange_tolerance`. Coefficient probes take
 `max_evaluations`, a cap on the callback rows that is checked before the first probe, and the recovery evidence reports

@@ -9,9 +9,9 @@ from numpy.typing import NDArray
 
 from designoptrs import (
     ConstraintResiduals, DesignBox, LinearProgram, brute_force_sampling, find_feasible_start, nelder_mead,
-    optimize_gradient, optimize_least_squares, optimize_population, solve_linear_program,
+    optimize_constrained, optimize_gradient, optimize_least_squares, optimize_population, solve_linear_program,
 )
-from designoptrs.contracts import LocalOptions
+from designoptrs.contracts import ConstrainedCommonOptions, ConstrainedOptions, LocalOptions
 
 FloatArray = NDArray[np.float64]
 
@@ -49,6 +49,32 @@ class PointDerivativeControls(unittest.TestCase):
         self.assertEqual(result["constraint_violation"], 0.0)
         self.assertGreater(result["counts"]["objective_batches"], default["counts"]["objective_batches"])
         np.testing.assert_allclose(result["point"], default["point"], atol=1e-3)
+
+    def test_constrained_derivative_controls_are_common_record_keys(self) -> None:
+        """The constrained derivative and retention controls belong to the `common` record, where the runtime reads them.
+
+        Regression: the typed records declare these keys at the top level of `ConstrainedOptions`, where
+        `optimize_constrained` rejects them as unknown method options.
+        """
+        common: ConstrainedCommonOptions = {
+            "objective_relative_tolerance": 1e-9, "gradient_relative_points": [-1.0, 0.0, 1.0],
+            "jacobian_relative_points": [-1.0, 0.0, 1.0], "typical_x": 1.0, "use_relative_step_size": True,
+            "evaluation_batch_size": 2, "retain_derivative_records": True, "retain_derivatives": True,
+            "retain_inner_results": True,
+        }
+        self.assertLessEqual(set(common), ConstrainedCommonOptions.__optional_keys__)
+        self.assertFalse(set(common) & ConstrainedOptions.__optional_keys__)
+
+        def run(options: ConstrainedOptions) -> bool:
+            """Run SQP on a one-constraint fixture and return its success flag."""
+            result = optimize_constrained("sqp", lambda x: float((x[0] - 1.0) ** 2),
+                lambda x: ConstraintResiduals([x[0] - 0.5]), [0.0], DesignBox([-2.0], [2.0]),
+                inequality_tolerances=[1e-6], options=options)
+            return result["success"]
+
+        self.assertTrue(run({"common": common}))
+        with self.assertRaisesRegex(ValueError, "retain_inner_results"):
+            run({"retain_inner_results": True})  # type: ignore[typeddict-unknown-key]
 
     def test_solver_results_report_the_new_evidence_keys(self) -> None:
         """Least squares, Nelder-Mead, and the simplex report their new evidence keys.

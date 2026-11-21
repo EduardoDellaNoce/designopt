@@ -329,7 +329,9 @@ fn py_compute_affine_rank(points: RealArray2) -> PyResult<Option<usize>> {
 /// Boolean mask over the source list, one query per column (a one-dimensional query is one column). `direction`
 /// is `"subset-to-full"` or `"full-to-subset"`. Output: `positions`, float positions with NaN where a position is
 /// unavailable (a full position outside the subset, or padding of a shorter Boolean column), and `mask`, the
-/// destination mask. A one-dimensional query gives one-dimensional outputs. Invalid inputs raise ValueError.
+/// destination mask. A one-dimensional query gives one-dimensional outputs. An empty position query keeps
+/// its column count: a `(0, p)` query gives `(0, p)` positions and an all-False mask with `p` columns, one row
+/// per destination position. Invalid inputs raise ValueError.
 #[pyfunction(name = "convert_index_base")]
 fn py_convert_index_base<'py>(
     py: Python<'py>,
@@ -349,23 +351,30 @@ fn py_convert_index_base<'py>(
     } else {
         query
     };
+    // The NumPy shape fixes the column count, also for a query without rows.
+    let shape: Vec<usize> = query.getattr("shape")?.extract()?;
+    let &[rows, columns] = shape.as_slice() else {
+        return Err(PyValueError::new_err(
+            "index_query must be a one- or two-dimensional array",
+        ));
+    };
     let is_boolean = query
         .getattr("dtype")?
         .getattr("kind")?
         .extract::<String>()?
         == "b";
     let conversion = if is_boolean {
-        let rows: Vec<Vec<bool>> = query.call_method0("tolist")?.extract()?;
-        let matrix = rows_to_matrix(rows)?;
+        let values: Vec<Vec<bool>> = query.call_method0("tolist")?.extract()?;
+        let matrix = rows_to_matrix(values, (rows, columns))?;
         designopt_core::convert_index_base(
             ndarray::ArrayView1::from(&mask),
             designopt_core::IndexQuery::Mask(matrix.view()),
             direction,
         )
     } else {
-        let rows: Vec<Vec<usize>> =
+        let values: Vec<Vec<usize>> =
             super::scalars::checked_extract(&query.call_method0("tolist")?)?;
-        let matrix = rows_to_matrix(rows)?;
+        let matrix = rows_to_matrix(values, (rows, columns))?;
         designopt_core::convert_index_base(
             ndarray::ArrayView1::from(&mask),
             designopt_core::IndexQuery::Positions(matrix.view()),
@@ -390,12 +399,16 @@ fn py_convert_index_base<'py>(
     Ok(output)
 }
 
-/// Copy rectangular nested rows into a matrix; ragged rows raise ValueError.
-fn rows_to_matrix<T: Clone>(rows: Vec<Vec<T>>) -> PyResult<ndarray::Array2<T>> {
-    let columns = rows.first().map_or(0, Vec::len);
-    let count = rows.len();
+/// Copy nested rows into a matrix of the given `(rows, columns)` shape.
+///
+/// The shape comes from the NumPy array, so a query without rows keeps its column count. Rows that do
+/// not fill the shape raise ValueError.
+fn rows_to_matrix<T: Clone>(
+    rows: Vec<Vec<T>>,
+    shape: (usize, usize),
+) -> PyResult<ndarray::Array2<T>> {
     let values: Vec<T> = rows.into_iter().flatten().collect();
-    ndarray::Array2::from_shape_vec((count, columns), values)
+    ndarray::Array2::from_shape_vec(shape, values)
         .map_err(|_| PyValueError::new_err("index_query must be a rectangular array"))
 }
 

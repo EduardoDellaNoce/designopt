@@ -538,6 +538,21 @@ fn penalty_function(
     }))
 }
 
+/// Read an optional penalty or barrier transform: None keeps the native formula of that option.
+///
+/// Input: None or a callable of the `penalty_function` form. Output: None, or the native transform.
+/// Error: ValueError for a value that is neither None nor callable.
+fn optional_penalty_function(
+    value: &Bound<'_, PyAny>,
+    errors: &Rc<RefCell<Option<PyErr>>>,
+) -> PyResult<Option<PenaltyFunction>> {
+    if value.is_none() {
+        Ok(None)
+    } else {
+        penalty_function(value, errors.clone()).map(Some)
+    }
+}
+
 /// Read the `evaluation` options key: the constraint-merit policy of a gradient method with constraints.
 ///
 /// Input: a dictionary with the optional keys `penalty_constant` (finite nonnegative `r`, default 0),
@@ -1084,16 +1099,16 @@ fn optimize_constrained<'py>(
                 "duality_gap_tolerance" if matches!(method, "penalty" | "barrier") => {
                     penalty.duality_gap_tolerance = super::scalars::checked_extract(&value)?
                 }
+                // None keeps the native formula of each transform.
                 "penalty_function" if method == "penalty" => {
-                    penalty.penalty_function = Some(penalty_function(&value, errors.clone())?)
+                    penalty.penalty_function = optional_penalty_function(&value, &errors)?
                 }
                 "barrier_function" if method == "barrier" => {
-                    penalty.barrier_function = Some(penalty_function(&value, errors.clone())?)
+                    penalty.barrier_function = optional_penalty_function(&value, &errors)?
                 }
                 // The equality term of both methods; None keeps the squared residual.
                 "equality_penalty_function" if matches!(method, "penalty" | "barrier") => {
-                    penalty.equality_penalty_function =
-                        Some(penalty_function(&value, errors.clone())?)
+                    penalty.equality_penalty_function = optional_penalty_function(&value, &errors)?
                 }
                 "initial_penalty_factor" if matches!(method, "penalty" | "barrier") => {
                     penalty.initial_penalty_factor = super::scalars::checked_extract(&value)?

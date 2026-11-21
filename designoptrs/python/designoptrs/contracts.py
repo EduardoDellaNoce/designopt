@@ -751,20 +751,6 @@ class ConstrainedCommonOptions(TypedDict, total=False):
     history_limit: int | None
     objective_tolerance: float
     stationarity: StationarityOptions
-
-class ConstrainedOptions(TypedDict, total=False):
-    """Override common controls and parameters for the explicitly selected transformation."""
-    common: ConstrainedCommonOptions
-    initial_penalty_factor: float
-    factor_reduction: float
-    initial_penalty: float
-    maximum_penalty: float
-    penalty_growth: float
-    required_progress: float
-    duality_gap_tolerance: float
-    penalty_function: Callable[[FloatArray], ArrayLike]
-    barrier_function: Callable[[FloatArray], ArrayLike]
-    reuse_observations: bool
     objective_relative_tolerance: float
     gradient_relative_points: ArrayLike | None
     jacobian_relative_points: ArrayLike | None
@@ -774,7 +760,24 @@ class ConstrainedOptions(TypedDict, total=False):
     retain_derivative_records: bool
     retain_derivatives: bool
     retain_inner_results: bool
-    equality_penalty_function: Callable[[FloatArray], ArrayLike]
+
+class ConstrainedOptions(TypedDict, total=False):
+    """Override common controls and parameters for the explicitly selected transformation.
+
+    None for penalty_function, barrier_function, or equality_penalty_function keeps the native formula.
+    """
+    common: ConstrainedCommonOptions
+    initial_penalty_factor: float
+    factor_reduction: float
+    initial_penalty: float
+    maximum_penalty: float
+    penalty_growth: float
+    required_progress: float
+    duality_gap_tolerance: float
+    penalty_function: Callable[[FloatArray], ArrayLike] | None
+    barrier_function: Callable[[FloatArray], ArrayLike] | None
+    reuse_observations: bool
+    equality_penalty_function: Callable[[FloatArray], ArrayLike] | None
 
 class MovingAsymptotesDiagnostics(TypedDict):
     free_coordinates: list[int]
@@ -3063,6 +3066,7 @@ class ComponentTrimResult(TypedDict):
     retained_viable: int
     residual_exclusions: int
     residual_exclusion_indices: list[int]
+    all_requested_exclusions_removed: bool
     stopped_at_pass_cap: bool | None
     passes_completed: int
     candidates_evaluated: int
@@ -3124,6 +3128,9 @@ class ComponentIterationRecord(TypedDict):
 
     Trimming timings remain available to progress when iteration and trimming history are disabled.
     They remain None when trimming did not run or an opaque trimmer supplied no internal timings.
+    all_requested_exclusions_removed is True when no requested exclusion remains after the trim, and None
+    when trimming did not run. evaluation_metadata is the metadata of the batch evaluation when
+    save_evaluation_metadata (or retain_evaluations) is True, else None; a Python metadata object keeps its identity.
     """
     trimming_timings: TrimmingTimings | None
     trimming_strategy_work: ComponentStrategyWork | None
@@ -3160,12 +3167,14 @@ class ComponentIterationRecord(TypedDict):
     regions_after: list[CandidateRegion] | None
     samples: FloatArray | None
     evaluation: DesignEvaluation | None
+    evaluation_metadata: object | None
     labels: DesignLabels | None
     trimming: ComponentTrimResult | None
     trimming_status: Literal['complete', 'work-limit', 'geometry-unavailable', 'completion-unavailable'] | None
     trimming_search_complete: bool | None
     residual_exclusions: int | None
     residual_exclusion_indices: list[int] | None
+    all_requested_exclusions_removed: bool | None
     trimming_passes: int
     trimming_candidates: int
     trimming_shortcut_trials: int
@@ -3208,6 +3217,7 @@ class ComponentOptimizationResult(TypedDict):
     has_useful_retained_evidence: bool
     provider_geometry_work: list[DynamicWorkEvidence | None]
     effective_options: ComponentSsoOptions
+    evaluator_snapshot: object | None
     operation_summary: SsoOperationSummary
     finalization_timings: FinalizationTimings
     initial_rng_state: ChaChaGeneratorState | None
@@ -4456,6 +4466,7 @@ class MappingLearningCallbacks(TypedDict, total=False):
     """Shared model lifecycle callbacks; enriched traces and scheduled updaters have separate named arguments."""
     initial_sampler: Callable[[FloatArray, int], ArrayLike] | None
     fitter: Callable[[Surrogate | CallbackSurrogate, FloatArray, FloatArray, LearningFitStage], None] | None
+    training_weight_function: TrainingWeightFunction | None
     parameter_snapshotter: Callable[[Surrogate | CallbackSurrogate], ArrayLike] | None
     model_snapshotter: Callable[[Surrogate | CallbackSurrogate], Surrogate | CallbackSurrogate] | None
     trace_sink: Callable[[LearningWorkflowIteration], None] | None
@@ -4611,9 +4622,9 @@ class GaussianCovarianceOptimizerDiagnostics(TypedDict):
     actual_gradient_calls: int
     validated_candidates: int
 
-class GaussianCallbackOptimizerProvenance(TypedDict):
-    """Native serde callback identity without serializing provider code or captured state."""
-    NativeCallback: GaussianNativeCallbackName
+# Native callback identity of a covariance optimizer, without its code or captured state. The native
+# serializer names the variant in kebab case, so the key is 'native-callback'.
+GaussianCallbackOptimizerProvenance = TypedDict('GaussianCallbackOptimizerProvenance', {'native-callback': 'GaussianNativeCallbackName'})
 GaussianCovarianceOptimizerProvenance: TypeAlias = Literal['fixed', 'native-bfgs'] | GaussianCallbackOptimizerProvenance
 class GaussianCovarianceGradientQuery(TypedDict, total=False):
     """Request a likelihood value and optional analytic gradient at log parameters."""
@@ -4824,17 +4835,12 @@ class StepwiseFitDiagnostics(TypedDict):
 class GaussianNativeCallbackName(TypedDict):
     """Describe checked native fields for GaussianNativeCallbackName."""
     name: str
-class GaussianBuiltinCovarianceProvenance(TypedDict):
-    """Identify a built-in covariance family in native serialized evidence."""
-    BuiltinCovariance: Literal['squared-exponential', 'exponential', 'matern32', 'matern52', 'rational-quadratic']
-
-class GaussianBuiltinTrendProvenance(TypedDict):
-    """Identify a built-in trend family in native serialized evidence."""
-    BuiltinTrend: Literal['zero', 'constant', 'linear', 'quadratic']
-
-class GaussianCallbackComponentProvenance(TypedDict):
-    """Identify caller intent for a covariance or trend callback without serializing its code."""
-    NativeCallback: GaussianNativeCallbackName
+# Component provenance records. The native serializer names the variants in kebab case, so each key
+# holds hyphens: a built-in covariance family, a built-in trend family, or the name of a covariance or
+# trend callback (caller intent, without its code).
+GaussianBuiltinCovarianceProvenance = TypedDict('GaussianBuiltinCovarianceProvenance', {'builtin-covariance': GaussianKernel})
+GaussianBuiltinTrendProvenance = TypedDict('GaussianBuiltinTrendProvenance', {'builtin-trend': Literal['zero', 'constant', 'linear', 'quadratic']})
+GaussianCallbackComponentProvenance = TypedDict('GaussianCallbackComponentProvenance', {'native-callback': GaussianNativeCallbackName})
 
 GaussianComponentProvenance: TypeAlias = GaussianBuiltinCovarianceProvenance | GaussianBuiltinTrendProvenance | GaussianCallbackComponentProvenance
 

@@ -705,6 +705,7 @@ class MappingLearningResult(TypedDict, Generic[MetadataT]):
 class MappingLearningCallbacks(TypedDict, total=False):
     initial_sampler: Callable[[FloatArray, int], ArrayLike] | None
     fitter: Callable[[Surrogate | CallbackSurrogate, FloatArray, FloatArray, LearningFitStage], None] | None
+    training_weight_function: TrainingWeightFunction | None
     parameter_snapshotter: Callable[[Surrogate | CallbackSurrogate], ArrayLike] | None
     model_snapshotter: Callable[[Surrogate | CallbackSurrogate], Surrogate | CallbackSurrogate] | None
     trace_sink: Callable[[LearningWorkflowIteration], None] | None
@@ -968,8 +969,7 @@ class GaussianCovarianceOptimizerDiagnostics(TypedDict):
     actual_gradient_calls: int
     validated_candidates: int
 
-class GaussianCallbackOptimizerProvenance(TypedDict):
-    NativeCallback: GaussianNativeCallbackName
+GaussianCallbackOptimizerProvenance = TypedDict('GaussianCallbackOptimizerProvenance', {'native-callback': 'GaussianNativeCallbackName'})
 
 GaussianCovarianceOptimizerProvenance: TypeAlias = Literal['fixed', 'native-bfgs'] | GaussianCallbackOptimizerProvenance
 
@@ -1252,6 +1252,9 @@ class StepwiseFitDiagnostics(TypedDict):
 class GaussianNativeCallbackName(TypedDict):
     name: str
 
+GaussianBuiltinCovarianceProvenance = TypedDict('GaussianBuiltinCovarianceProvenance', {'builtin-covariance': Literal['squared_exponential', 'exponential', 'matern32', 'matern52', 'rational_quadratic']})
+GaussianBuiltinTrendProvenance = TypedDict('GaussianBuiltinTrendProvenance', {'builtin-trend': Literal['zero', 'constant', 'linear', 'quadratic']})
+GaussianCallbackComponentProvenance = TypedDict('GaussianCallbackComponentProvenance', {'native-callback': GaussianNativeCallbackName})
 GaussianComponentProvenance: TypeAlias = GaussianBuiltinCovarianceProvenance | GaussianBuiltinTrendProvenance | GaussianCallbackComponentProvenance
 
 class GaussianProcessProvenance(TypedDict):
@@ -2268,8 +2271,9 @@ matching default models are `Surrogate("gaussian-process")` and `Surrogate("neur
 predictive deviation, so it needs a model that predicts one; a neural network predicts only a mean, so its pool samplers
 read only predicted means. A preset is a starting choice. It does not certify the accuracy of the trained model.
 
-Training weights. `callbacks={"training_weight_function": w}` of `train_learning_workflow` (scheduled top-down, with
-`limits`) recomputes the observation weights before every fit: `w(measures, lower_limits, upper_limits)` returns one
+Training weights. `callbacks={"training_weight_function": w}` of `train_learning_workflow` and
+`train_mapping_workflow` (scheduled top-down, with `limits`) recomputes the observation weights before every fit:
+`w(measures, lower_limits, upper_limits)` returns one
 weight per fit row. Initial and replacement fits pass their rows; an append stage refits all retained rows followed by the
 new batch. The weight of a row with a nonfinite response (a rejected design) becomes zero. The model must support sample
 weights: a native family reports its capability, and a Python callback model always does, because its `fit` receives the

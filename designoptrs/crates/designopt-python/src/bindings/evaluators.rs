@@ -15,7 +15,7 @@ use designopt_sso::LabelScorers;
 use designopt_sso::evaluation::*;
 use ndarray::{Array1, ArrayView1, ArrayView2, Axis};
 use numpy::IntoPyArray;
-use pyo3::exceptions::{PyRuntimeError, PyValueError};
+use pyo3::exceptions::{PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
 use std::{cell::RefCell, rc::Rc};
@@ -132,12 +132,16 @@ impl PyPredictionRange {
 /// failure to a Python exception. The native form skips the Python round trip and the copies. After each
 /// batch it moves the evaluator's own stored exception into `errors`, and it converts a native error with
 /// `native_error`, as `__call__` does. So the results, the errors, and their order stay the same.
+///
+/// An optional `evaluator_snapshot` callable supplies the run-record snapshot (`DesignEvaluator::snapshot`).
 pub(super) struct PythonEvaluator<'a, 'py> {
     py: Python<'py>,
     callback: Bound<'py, PyAny>,
     /// The native graph of `callback`, when `callback` is a `NativeEvaluator`.
     native: Option<SharedEvaluator>,
     errors: &'a RefCell<Option<PyErr>>,
+    /// The host `evaluator_snapshot(evaluator)` callable, or None for no snapshot.
+    snapshot: Option<Bound<'py, PyAny>>,
 }
 
 impl<'a, 'py> PythonEvaluator<'a, 'py> {
@@ -160,11 +164,46 @@ impl<'a, 'py> PythonEvaluator<'a, 'py> {
             callback,
             native,
             errors,
+            snapshot: None,
         })
+    }
+
+    /// Attach the optional host `evaluator_snapshot` callable of a run.
+    ///
+    /// Input: None (no snapshot) or a callable that receives the evaluator argument of the run.
+    /// Output: this adapter with the snapshot. Error: `TypeError` for a value that is not callable.
+    pub(super) fn with_snapshot(mut self, snapshot: Option<Bound<'py, PyAny>>) -> PyResult<Self> {
+        if let Some(callback) = &snapshot
+            && !callback.is_callable()
+        {
+            return Err(PyTypeError::new_err(
+                "evaluator_snapshot must be callable or None",
+            ));
+        }
+        self.snapshot = snapshot;
+        Ok(self)
     }
 }
 
 impl DesignEvaluator for PythonEvaluator<'_, '_> {
+    /// Call `evaluator_snapshot(evaluator)` once and keep the returned object, or return None without it.
+    ///
+    /// The run calls this once before its first batch. The returned Python object is the run-record
+    /// value itself, shared and not copied, so `evaluator_snapshot` of the result is that same object;
+    /// a returned None reads as None. A raised exception goes into `errors` and stops the run.
+    fn snapshot(&self) -> Result<Option<designopt_core::EvaluationMetadata>> {
+        let Some(callback) = &self.snapshot else {
+            return Ok(None);
+        };
+        match callback.call1((self.callback.clone(),)) {
+            Ok(value) if value.is_none() => Ok(None),
+            Ok(value) => Ok(Some(designopt_core::EvaluationMetadata::new(
+                super::PythonMetadata(value.unbind()),
+            ))),
+            Err(error) => callback_failure(self.errors, error),
+        }
+    }
+
     /// Return the checked deficit record of the finite input rows, preserving original callback failures.
     fn evaluate(&mut self, samples: ArrayView2<'_, f64>) -> Result<DesignEvaluation> {
         if let Some(native) = self.native.as_mut() {

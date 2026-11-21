@@ -845,6 +845,54 @@ class SurrogateLearningWorkflows(unittest.TestCase):
                                     limits=limits, callbacks={"training_weight_function": weights,
                                                               "fitter": lambda model, samples, measures, stage: None})
 
+    def test_mapping_training_weights_reach_every_fit_and_need_a_weighted_model(self) -> None:
+        """Protect the training_weight_function callback of the scheduled top-down mapping workflow.
+
+        The function receives the selected responses of each fit and the response limits, as in
+        `train_learning_workflow`. A model without weight support raises ValueError before any evaluation, and a
+        custom fitter conflicts with the function.
+        Regression: `train_mapping_workflow` rejects the callback as an unknown lifecycle callback, or the
+        weights never reach the fit.
+        """
+        from designoptrs import LearningEvaluation, train_mapping_workflow
+
+        received: list[tuple[tuple[int, ...], FloatArray, FloatArray]] = []
+
+        def weights(measures: FloatArray, lower: FloatArray, upper: FloatArray) -> FloatArray:
+            """Record the call and return unit weights."""
+            received.append((measures.shape, lower.copy(), upper.copy()))
+            return np.ones(len(measures))
+
+        evaluated: list[int] = []
+
+        def evaluate(rows: FloatArray) -> LearningEvaluation[str]:
+            """Return the exact response without physical channels and count the evaluated rows."""
+            evaluated.append(len(rows))
+            return LearningEvaluation(rows.copy(), np.empty((len(rows), 0)), "batch")
+
+        limits = ResponseLimits([0.2], [0.8])
+        result = train_mapping_workflow(
+            Surrogate(), evaluate, DesignBox([0.0], [1.0]), initialization="designs",
+            initial_designs=[[0.0], [0.5], [1.0]], strategy="scheduled_top_down", limits=limits,
+            options={"run": {"iterations": 1}}, strategy_options={"model_type": "point-prediction", "candidate_count": 8},
+            callbacks={"training_weight_function": weights}, seed=1)
+        self.assertEqual(len(received), result["learning"]["model_fits"])
+        shape, lower, upper = received[0]
+        self.assertEqual(shape, (3, 1))
+        np.testing.assert_array_equal(lower, [0.2])
+        np.testing.assert_array_equal(upper, [0.8])
+        evaluated.clear()
+        with self.assertRaisesRegex(ValueError, "sample weights"):
+            train_mapping_workflow(Surrogate("gaussian-process"), evaluate, DesignBox([0.0], [1.0]),
+                                   initialization="designs", initial_designs=[[0.0], [1.0]],
+                                   strategy="scheduled_top_down", limits=limits,
+                                   callbacks={"training_weight_function": weights})
+        self.assertEqual(evaluated, [])
+        with self.assertRaisesRegex(ValueError, "supply one"):
+            train_mapping_workflow(Surrogate(), evaluate, DesignBox([0.0], [1.0]), strategy="scheduled_top_down",
+                                   limits=limits, callbacks={"training_weight_function": weights,
+                                                             "fitter": lambda model, samples, measures, stage: None})
+
     def test_native_regional_samplers_keep_copied_proposals_and_separate_membership(self) -> None:
         """Literal proposals identify boundary ranking and explicit two-ray regional evidence without Python numerical search."""
         model = Surrogate()

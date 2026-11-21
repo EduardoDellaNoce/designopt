@@ -216,6 +216,42 @@
   and `initial_rng_state`; batch records add `iteration`, `performance`, `physical_feasibility`, and
   `predicted_deficit`. Defaults keep the former results.
 
+### Wave-1 exposure review fixes
+
+- `optimize_box`, `optimize_components`, and `optimize_components_from_box` accept
+  `evaluator_snapshot(evaluator)`. It runs once after the input checks and before the first batch, and the
+  result key `evaluator_snapshot` is the returned object itself (before: always None). An exception of the
+  callable propagates unchanged; a value that is not callable raises `TypeError`.
+- Result signal: component trim results (also inside `ComponentStrategyOutcome`) and component iteration
+  records report `all_requested_exclusions_removed` (before: missing). It is True when
+  `residual_exclusion_indices` is empty, False when a requested exclusion remains, and None in an iteration
+  record without a trim. `ComponentIterationRecord` now declares `evaluation_metadata` and
+  `ComponentOptimizationResult` declares `evaluator_snapshot`, the keys that the runtime already returned.
+- `train_mapping_workflow` accepts `callbacks["training_weight_function"]` with the rules of
+  `train_learning_workflow`: scheduled top-down with `limits`, a model with weight support, and no `fitter`
+  (before: `ValueError("unknown lifecycle callback: training_weight_function")`).
+- `optimize_product_family(metaheuristic=...)` selects `assignment_search="custom"` when the options omit
+  `assignment_search` (before: `ValueError`). A metaheuristic with another explicit search raises
+  `ValueError("metaheuristic needs assignment_search custom")`, and the custom search without a metaheuristic
+  raises `ValueError("assignment_search custom needs a metaheuristic")`. These are the bridge texts.
+- `convert_index_base` keeps the column count of an empty position query: a `(0, p)` query gives `(0, p)`
+  positions and a mask with `p` columns, and an empty vector gives empty vectors (before: a `(0, 0)` result
+  or a `PanicException`).
+- `penalty_function`, `barrier_function`, and `equality_penalty_function` accept None, which keeps the native
+  formula of that term, as an omitted key does (before: `ValueError`).
+- A custom `linear_solver` or `quadratic_solver` reply keeps a supplied iteration `tableau` and its
+  `infeasibility_candidates` in the retained program results (before: both were dropped). Replies without them
+  stay valid.
+- Typing only: `ConstrainedCommonOptions` declares `objective_relative_tolerance`, `gradient_relative_points`,
+  `jacobian_relative_points`, `typical_x`, `use_relative_step_size`, `evaluation_batch_size`,
+  `retain_derivative_records`, `retain_derivatives`, and `retain_inner_results`, which `ConstrainedOptions`
+  declared at its top level, where the runtime rejects them. The Gaussian provenance records
+  `GaussianBuiltinCovarianceProvenance`, `GaussianBuiltinTrendProvenance`, `GaussianCallbackComponentProvenance`,
+  and `GaussianCallbackOptimizerProvenance` declare the runtime keys `builtin-covariance`, `builtin-trend`, and
+  `native-callback` (before: `BuiltinCovariance`, `BuiltinTrend`, and `NativeCallback`), and the covariance
+  value is a `GaussianKernel` name such as `squared_exponential` (before: `squared-exponential`). Runtime values
+  do not change.
+
 ### Constrained solver evidence and retention
 
 - `contracts.py` types `MovingAsymptotesDiagnostics` `positive_coefficients` and `negative_coefficients` as

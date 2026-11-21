@@ -241,6 +241,54 @@ pub(super) fn callback_result<T>(
     }
 }
 
+/// Return the response limits of a training weight function, or None without one.
+///
+/// Inputs: whether the weight function and a custom `fitter` are supplied, and the `limits` of the call.
+/// Output: a copy of the limits, which every weight call receives. Errors: ValueError when `fitter` is also
+/// supplied (both set the observation weights of every fit) or when `limits` is None.
+pub(super) fn training_weight_limits(
+    weight_function: bool,
+    fitter: bool,
+    limits: Option<&PyResponseLimits>,
+) -> PyResult<Option<ResponseLimits>> {
+    if !weight_function {
+        return Ok(None);
+    }
+    if fitter {
+        return Err(PyValueError::new_err(
+            "training_weight_function and fitter both set observation weights; supply one",
+        ));
+    }
+    Ok(Some(
+        limits
+            .ok_or_else(|| PyValueError::new_err("training_weight_function requires limits"))?
+            .inner
+            .clone(),
+    ))
+}
+
+/// Call the Python weight rule `training_weight_function(measures, lower_limits, upper_limits)` once.
+///
+/// Inputs: the callable, the responses of the fit rows (one row per fit row), and the response limits.
+/// Output: the returned real weights, copied; `TrainingWeightFitter` checks that there is one per fit row.
+pub(super) fn training_weights(
+    callback: &Py<PyAny>,
+    measures: ArrayView2<'_, f64>,
+    limits: &ResponseLimits,
+) -> PyResult<Array1<f64>> {
+    Python::attach(|py| {
+        let value = callback.call1(
+            py,
+            (
+                measures.to_owned().into_pyarray(py),
+                limits.lower.to_owned().into_pyarray(py),
+                limits.upper.to_owned().into_pyarray(py),
+            ),
+        )?;
+        Ok(value.extract::<super::RealArray1>(py)?.0)
+    })
+}
+
 /// Copy actual immutable-request prediction counts, independently of physical evaluation and fitting counts.
 pub(super) fn prediction_work<'py>(
     py: Python<'py>,
@@ -677,20 +725,11 @@ fn train_learning_workflow<'py>(
         ));
     }
     // Training weights need the response limits of the run and own the fitter slot.
-    let weight_limits: Option<ResponseLimits> = match &callbacks.training_weight_function {
-        None => None,
-        Some(_) if callbacks.fitter.is_some() => {
-            return Err(PyValueError::new_err(
-                "training_weight_function and fitter both set observation weights; supply one",
-            ));
-        }
-        Some(_) => Some(
-            limits
-                .ok_or_else(|| PyValueError::new_err("training_weight_function requires limits"))?
-                .inner
-                .clone(),
-        ),
-    };
+    let weight_limits = training_weight_limits(
+        callbacks.training_weight_function.is_some(),
+        callbacks.fitter.is_some(),
+        limits,
+    )?;
     let initial = self::initialization(
         initialization,
         &model.inner,
@@ -807,24 +846,11 @@ fn train_learning_workflow<'py>(
     // Python weight rule: (measures, lower_limits, upper_limits) -> one weight per fit row.
     let mut weights =
         |measures: ArrayView2<'_, f64>, limits: &ResponseLimits| -> Result<Array1<f64>> {
-            callback_result(
-                &errors,
-                Python::attach(|py| {
-                    let callback = callbacks
-                        .training_weight_function
-                        .as_ref()
-                        .expect("the weight function is installed only when supplied");
-                    let value = callback.call1(
-                        py,
-                        (
-                            measures.to_owned().into_pyarray(py),
-                            limits.lower.to_owned().into_pyarray(py),
-                            limits.upper.to_owned().into_pyarray(py),
-                        ),
-                    )?;
-                    Ok(value.extract::<super::RealArray1>(py)?.0)
-                }),
-            )
+            let callback = callbacks
+                .training_weight_function
+                .as_ref()
+                .expect("the weight function is installed only when supplied");
+            callback_result(&errors, training_weights(callback, measures, limits))
         };
     let mut weighted_fitter =
         weight_limits.map(|limits| TrainingWeightFitter::new(limits, &mut weights));

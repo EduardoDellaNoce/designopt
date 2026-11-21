@@ -1412,11 +1412,12 @@ fn candidate_to_python<'py>(
 /// Optimize packed family costs with separate group inequalities and whole-family residuals.
 /// High-level defaults use native local constrained solves. Global search remains explicit.
 ///
-/// With options["assignment_search"] = "custom", metaheuristic is the caller outer assignment search:
+/// metaheuristic is the caller outer assignment search, and supplying it selects
+/// options["assignment_search"] = "custom" when the options omit assignment_search:
 /// metaheuristic(lower_bounds, upper_bounds, **metaheuristic_options) returns a report dictionary or a
 /// generator that yields integer label vectors, receives the native cost of each through send (+inf without a
-/// verified design), and returns {"assignment_values": labels, "output": text}. A metaheuristic without the
-/// custom search, or the custom search without one, raises ValueError before model work.
+/// verified design), and returns {"assignment_values": labels, "output": text}. A metaheuristic with another
+/// explicit search, or the custom search without one, raises ValueError before model work.
 #[pyfunction(name = "optimize_product_family", signature = (cost, *, boxes=None, coordinates=None, regions=None, assignments=None, options=None, seed=0, constraint=None, constraint_options=None, family_constraint=None, family_constraint_options=None, cancellation=None, prepared_assignments=None, optimizer=None, optimizer_options=None, common_optimizer=None, finder=None, variant_good=None, variant_bad=None, metaheuristic=None, metaheuristic_options=None))]
 #[allow(
     clippy::too_many_arguments,
@@ -1778,7 +1779,31 @@ fn family_search<'py>(
             .as_mut()
             .map(|value| value as &mut dyn AssignmentMetaheuristic),
     };
-    let family_options = family_options(options)?;
+    let mut family_options = family_options(options)?;
+    // A metaheuristic selects the custom search, as in DesignOptPy. Another explicit search would leave
+    // it unused, and the custom search has no proposals without one.
+    let explicit_search = match options {
+        Some(dictionary) => dictionary.contains("assignment_search")?,
+        None => false,
+    };
+    let custom = matches!(
+        family_options.assignment_search,
+        FamilyAssignmentSearch::Custom
+    );
+    match (execution.metaheuristic.is_some(), explicit_search, custom) {
+        (true, false, _) => family_options.assignment_search = FamilyAssignmentSearch::Custom,
+        (true, true, false) => {
+            return Err(PyValueError::new_err(
+                "metaheuristic needs assignment_search custom",
+            ));
+        }
+        (false, _, true) => {
+            return Err(PyValueError::new_err(
+                "assignment_search custom needs a metaheuristic",
+            ));
+        }
+        _ => {}
+    }
     let variant_constraint = constraint
         .as_ref()
         .map(|_| &mut physical as &mut VariantConstraint<'_>);

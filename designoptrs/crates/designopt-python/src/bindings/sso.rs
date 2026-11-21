@@ -752,7 +752,10 @@ impl BoxTrimmer for PythonTrimmer<'_, '_> {
 /// Retain that optional exploration observation with save_geometry_change; no disabled diagnostic is fabricated.
 /// The scorers dictionary takes only performance_good and performance_bad. A box run keeps no physical
 /// score, so any other key raises ValueError.
-#[pyfunction(name = "optimize_box", signature = (evaluator, initial, domain, *, options=None, seed=0, progress=None, measure=None, sampler=None, trimmer=None, growth_adaptation=None, geometry_change=None, scorers=None, ordering=None, leanness_ordering=None))]
+/// evaluator_snapshot (default None) is called once as evaluator_snapshot(evaluator), after the input
+/// checks and before the first batch, also when no batch runs. The returned object (or None) is the
+/// result key evaluator_snapshot, by identity; an exception of the call propagates unchanged.
+#[pyfunction(name = "optimize_box", signature = (evaluator, initial, domain, *, options=None, seed=0, progress=None, measure=None, sampler=None, trimmer=None, growth_adaptation=None, geometry_change=None, scorers=None, ordering=None, leanness_ordering=None, evaluator_snapshot=None))]
 #[allow(
     clippy::too_many_arguments,
     reason = "Python keyword controls expose distinct model, geometry, and callback inputs."
@@ -773,11 +776,13 @@ fn py_optimize_box<'py>(
     scorers: Option<&Bound<'py, PyDict>>,
     ordering: Option<Bound<'py, PyAny>>,
     leanness_ordering: Option<Bound<'py, PyAny>>,
+    evaluator_snapshot: Option<Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let options = sso_options(options)?;
     let errors = Rc::new(RefCell::new(None));
     // A NativeEvaluator runs natively; any other callable is called through Python.
-    let mut evaluator = PythonEvaluator::new(py, evaluator, &errors)?;
+    let mut evaluator =
+        PythonEvaluator::new(py, evaluator, &errors)?.with_snapshot(evaluator_snapshot)?;
     let mut rng = ChaCha8Rng::seed_from_u64(seed);
     let mut progress_callback = |record: &BoxIterationRecord| {
         let observed = iteration_to_python(py, record)

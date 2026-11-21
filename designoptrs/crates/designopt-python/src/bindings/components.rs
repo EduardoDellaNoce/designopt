@@ -492,6 +492,8 @@ pub(super) fn sso_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<Co
 /// Each converter below serializes the native record once. The fields that receive a typed
 /// Python wrapper are None placeholders in that serialization (`to_python_except`), so their
 /// keys keep the native field order and their evidence is converted only once.
+/// `all_requested_exclusions_removed` is a native method, not a field, so the trim and iteration
+/// converters add it explicitly: True when `residual_exclusion_indices` is empty.
 pub(super) fn trim_to_python<'py>(
     py: Python<'py>,
     result: &ComponentTrimResult,
@@ -502,6 +504,10 @@ pub(super) fn trim_to_python<'py>(
     record.set_item(
         "candidate_regions",
         regions_to_python(py, &result.candidate_regions)?,
+    )?;
+    record.set_item(
+        "all_requested_exclusions_removed",
+        result.all_requested_exclusions_removed(),
     )?;
     Ok(record)
 }
@@ -522,6 +528,8 @@ fn lean_to_python<'py>(
 }
 
 /// Copy unconditional iteration counts and timings, with None for disabled optional evidence.
+///
+/// `all_requested_exclusions_removed` is True or False after a trim and None when trimming did not run.
 fn iteration_to_python<'py>(
     py: Python<'py>,
     result: &ComponentIterationRecord,
@@ -564,6 +572,10 @@ fn iteration_to_python<'py>(
     record.set_item(
         "evaluation_metadata",
         super::metadata_to_python(py, result.evaluation_metadata.as_ref())?,
+    )?;
+    record.set_item(
+        "all_requested_exclusions_removed",
+        result.all_requested_exclusions_removed(),
     )?;
     record.set_item(
         "trimming",
@@ -707,7 +719,10 @@ fn py_initialize<'py>(
 /// Native code validates containment and membership, and retains unknown completion separately.
 /// Return native counts, termination, geometry status, selected regions, and optional diagnostics.
 /// Finite sampled purity does not certify feasibility between evaluated designs.
-#[pyfunction(name = "optimize_components", signature = (evaluator, initial_regions, domain, layout, *, options=None, seed=0, progress=None, trimmer=None, cut_ranker=None, component_ranker=None, pass_ranker=None, ordering=None, leanness_ordering=None, geometry_change=None))]
+/// evaluator_snapshot (default None) is called once as evaluator_snapshot(evaluator) before the first
+/// batch, also when no batch runs; the returned object (or None) is the result key evaluator_snapshot,
+/// by identity, and an exception of the call propagates unchanged.
+#[pyfunction(name = "optimize_components", signature = (evaluator, initial_regions, domain, layout, *, options=None, seed=0, progress=None, trimmer=None, cut_ranker=None, component_ranker=None, pass_ranker=None, ordering=None, leanness_ordering=None, geometry_change=None, evaluator_snapshot=None))]
 #[allow(
     clippy::too_many_arguments,
     reason = "Python keywords expose distinct model, geometry, and callback controls."
@@ -728,6 +743,7 @@ fn py_optimize_components<'py>(
     ordering: Option<Bound<'py, PyAny>>,
     leanness_ordering: Option<Bound<'py, PyAny>>,
     geometry_change: Option<Bound<'py, PyAny>>,
+    evaluator_snapshot: Option<Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let start = ComponentStart::Regions(region_values(initial_regions)?);
     run_components(
@@ -747,6 +763,7 @@ fn py_optimize_components<'py>(
             ordering,
             leanness_ordering,
             geometry_change,
+            evaluator_snapshot,
         },
     )
 }
@@ -754,7 +771,7 @@ fn py_optimize_components<'py>(
 /// Run `optimize_components` from a numeric seed box and one region kind per component.
 /// The seed defines no earlier solution space, so the first accepted batch makes no geometry comparison and cannot converge.
 /// Kinds contains one native geometry name per component. None selects bounding-box for each component.
-#[pyfunction(name = "optimize_components_from_box", signature = (evaluator, initial, domain, layout, *, kinds=None, options=None, seed=0, progress=None, trimmer=None, cut_ranker=None, component_ranker=None, pass_ranker=None, ordering=None, leanness_ordering=None, geometry_change=None))]
+#[pyfunction(name = "optimize_components_from_box", signature = (evaluator, initial, domain, layout, *, kinds=None, options=None, seed=0, progress=None, trimmer=None, cut_ranker=None, component_ranker=None, pass_ranker=None, ordering=None, leanness_ordering=None, geometry_change=None, evaluator_snapshot=None))]
 #[allow(
     clippy::too_many_arguments,
     reason = "Python keywords expose distinct model, geometry, and callback controls."
@@ -776,6 +793,7 @@ fn py_optimize_components_from_box<'py>(
     ordering: Option<Bound<'py, PyAny>>,
     leanness_ordering: Option<Bound<'py, PyAny>>,
     geometry_change: Option<Bound<'py, PyAny>>,
+    evaluator_snapshot: Option<Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let start = ComponentStart::SeedBox {
         initial: initial.inner.clone(),
@@ -798,6 +816,7 @@ fn py_optimize_components_from_box<'py>(
             ordering,
             leanness_ordering,
             geometry_change,
+            evaluator_snapshot,
         },
     )
 }
@@ -821,6 +840,8 @@ struct ComponentHooks<'py> {
     ordering: Option<Bound<'py, PyAny>>,
     leanness_ordering: Option<Bound<'py, PyAny>>,
     geometry_change: Option<Bound<'py, PyAny>>,
+    /// Called once as `evaluator_snapshot(evaluator)` before the first batch; see `PythonEvaluator::snapshot`.
+    evaluator_snapshot: Option<Bound<'py, PyAny>>,
 }
 
 /// Run native growth, sampling, evaluation, and qualified component strategies from one start.
@@ -847,12 +868,14 @@ fn run_components<'py>(
         ordering,
         leanness_ordering,
         geometry_change,
+        evaluator_snapshot,
     } = hooks;
     let options = sso_options(options)?;
     let errors = RefCell::new(None);
     let returned_regions = RefCell::new(Vec::new());
     // A NativeEvaluator runs natively; any other callable is called through Python.
-    let mut evaluator = PythonEvaluator::new(py, evaluator, &errors)?;
+    let mut evaluator =
+        PythonEvaluator::new(py, evaluator, &errors)?.with_snapshot(evaluator_snapshot)?;
     let mut rng = ChaCha8Rng::seed_from_u64(seed);
     let mut observed = |record: &ComponentIterationRecord| {
         let result = iteration_to_python(py, record)
