@@ -130,6 +130,17 @@ The record has `skipped`, `damping`, `curvature`, and `model_curvature`.
 If `s^T y < 0.2 s^T B s`, Powell damping mixes y with B*s to retain positive model curvature.
 Zero steps or nonpositive model curvature leave B unchanged.
 Nonfinite update arithmetic returns a numerical error.
+
+`differentiation::bfgs_inverse_update_with_record(H,s,y,curvature_tolerance,include_terms)` returns the inverse
+update of `bfgs_inverse_update`, bit for bit, with a `BfgsInverseUpdateRecord`.
+The record has `applied`, `skip_reason`, `curvature` (`s^T y`), and `curvature_threshold` (`curvature_tolerance*|s|*|y|`).
+`BfgsSkipReason` is checked in this order: `NoChange` (`s` or `y` is zero), `Nonfinite` (`s^T y` overflows),
+`Curvature` (`s^T y` not above the threshold or `f64::MIN_POSITIVE`), and `Nonfinite` (update arithmetic overflows).
+Its names are `no-change`, `curvature`, and `nonfinite`, as in DesignOptPy.
+With `include_terms`, the record keeps `first_term = H`, `second_term = c*u*s^T`, and `third_term = u*p^T + p*u^T`,
+with `u = s/(s^T y)`, `p = H*y`, and `c = 1 + y^T p/(s^T y)`. The update is `first - third + second`, then symmetrized.
+The terms are `None` when not requested or when a skip came before the update arithmetic.
+They cost three `n x n` matrices. Quasi-Newton keeps calling `bfgs_inverse_update`.
 `is_negligible_step` compares each displacement with ten spacings of that coordinate's reference scale.
 It returns the decision, Euclidean norm, and a tolerance vector.
 
