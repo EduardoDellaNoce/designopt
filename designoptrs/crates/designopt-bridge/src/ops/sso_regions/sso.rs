@@ -146,6 +146,13 @@ pub(super) fn sso_options(dictionary: Option<&Value>) -> BridgeResult<BoxSsoOpti
                     options.trimming_order = TrimmingOrderMode::from_name(choice)
                         .ok_or_else(|| invalid_choice("trimming_order", choice))?;
                 }
+                "leanness_order" => {
+                    let choice = value.as_text()?;
+                    options.leanness_order = TrimmingOrderMode::from_name(choice)
+                        .ok_or_else(|| invalid_choice("leanness_order", choice))?;
+                }
+                "minimum_growth_exponent" => options.minimum_growth_exponent = read(value)?,
+                "save_evaluation_metadata" => options.save_evaluation_metadata = read(value)?,
                 "trimming" => options.trimming = trim_options(Some(value))?,
                 "apply_leanness" => {
                     let choice = value.as_text()?;
@@ -515,11 +522,16 @@ fn optimize(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
 fn trim(args: &Args, _context: &mut CallContext) -> BridgeResult<Value> {
     let samples = matrix(args.required("samples")?)?;
     let viable: Array1<bool> = read(args.required("viable")?)?;
+    // Without a candidate, trimming starts from the bounding box of all sample rows.
+    let candidate = match args.optional("candidate") {
+        Some(value) => design_box(value)?,
+        None => designopt_sso::trimming_bounding_box(samples.view())?,
+    };
     trim_value(&trim_box(
         samples.view(),
         viable.view(),
         &read::<Vec<Vec<usize>>>(args.required("orders")?)?,
-        &design_box(args.required("candidate")?)?,
+        &candidate,
         &trim_options(args.optional("options"))?,
     )?)
 }
@@ -542,12 +554,12 @@ pub(super) fn register(registry: &mut Registry) {
             Operation {
                 name: "trim_box",
                 family: "sso_regions",
-                doc: "Greedily trim finite sample rows. Return candidate geometry, native measure, actual passes, completeness, and residual exclusions.",
+                doc: "Greedily trim finite sample rows. Return candidate geometry, native measure, actual passes, completeness, and residual exclusions. Without a candidate (None), trimming starts from the bounding box of all sample rows.",
                 params: &[
                     p("samples", RealArray),
                     p("viable", BoolArray),
                     p("orders", List),
-                    p("candidate", Object),
+                    o("candidate", Optional(&Object), "None"),
                     k("options", Optional(&Record), "None"),
                 ],
                 run: trim,

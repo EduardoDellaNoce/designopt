@@ -194,8 +194,12 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
     let crossover = operator(operators, "crossover")?;
     let mutation = operator(operators, "mutation")?;
     let domain = design_box(args.required("bounds")?)?;
-    let feasibility =
-        optional::<PopulationFeasibilityOptions>(args, "feasibility")?.unwrap_or_default();
+    let (record, evaluation) = super::merit::split_evaluation(args.optional("feasibility"))?;
+    let mut feasibility = record
+        .as_ref()
+        .map(PopulationFeasibilityOptions::read)
+        .transpose()?
+        .unwrap_or_default();
     let extension = optional::<DirectSamplingOptions>(args, "direct")?.unwrap_or_default();
     let scalar_method = matches!(
         method,
@@ -225,7 +229,9 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
     } else {
         BruteForceOptions::default()
     };
-    let callbacks = Callbacks::new(context);
+    let callbacks = std::rc::Rc::new(Callbacks::new(context));
+    // The merit policy holds host callbacks, so it is read once the callback owner exists.
+    feasibility.evaluation = super::merit::evaluation_options(evaluation.as_ref(), &callbacks)?;
     let rows = vectorized(args)?;
     let mut scalar = HostObjective {
         callbacks: &callbacks,
@@ -417,8 +423,12 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
 /// Run native physical-domain Pareto search and retain independent observed/archive verification evidence.
 fn pareto(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
     let settings = options::<ParetoSearchOptions>(args)?;
-    let feasibility =
-        optional::<PopulationFeasibilityOptions>(args, "feasibility")?.unwrap_or_default();
+    let (record, evaluation) = super::merit::split_evaluation(args.optional("feasibility"))?;
+    let mut feasibility = record
+        .as_ref()
+        .map(PopulationFeasibilityOptions::read)
+        .transpose()?
+        .unwrap_or_default();
     let ties = optional::<ParetoViolationTies>(args, "violation_ties")?.unwrap_or_default();
     let bounds = design_box(args.required("bounds")?)?;
     let initial = optional::<Array2<f64>>(args, "initial")?;
@@ -439,7 +449,8 @@ fn pareto(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
         .optional("sampling")
         .map(Value::as_callback)
         .transpose()?;
-    let callbacks = Callbacks::new(context);
+    let callbacks = std::rc::Rc::new(Callbacks::new(context));
+    feasibility.evaluation = super::merit::evaluation_options(evaluation.as_ref(), &callbacks)?;
     let rows = vectorized(args)?;
     let mut vector = HostMultiObjective {
         callbacks: &callbacks,
@@ -535,7 +546,7 @@ pub(super) fn register(registry: &mut Registry) {
                 k("vectorized", K::Bool, "False"),
             ]
         },
-        "Run native scalar population methods with physical constraints and integer projection. Preserve objective-before-combined-constraint order, actual budgets, retained witnesses, unavailable qualification, and all histories. Custom convergence receives (state, options_record); custom samplers and operators receive native child seeds. With vectorized=True the objective and constraints receive one matrix of design rows per batch; the objective returns one value per row and the constraints return one residual reply per row.",
+        "Run native scalar population methods with physical constraints and integer projection. Preserve objective-before-combined-constraint order, actual budgets, retained witnesses, unavailable qualification, and all histories. Custom convergence receives (state, options_record); custom samplers and operators receive native child seeds. With vectorized=True the objective and constraints receive one matrix of design rows per batch; the objective returns one value per row and the constraints return one residual reply per row. feasibility accepts constraint_selection (feasible-first, the default, or scalar-merit), evaluation (an EvaluationOptions merit record), and retain_evaluations. Candidates report merit and evaluation, iterations report best_merit and evaluation, and results report constraint_violation, best_merit, final_evaluation, and initial_rng_state.",
         solve,
     );
     add(
@@ -560,7 +571,7 @@ pub(super) fn register(registry: &mut Registry) {
                 k("vectorized", K::Bool, "False"),
             ]
         },
-        "Run native constrained Pareto search. Return selected archive, observed archive, verification completeness/rejections, exact counts, physical-domain evidence, and retained selection diagnostics. No global-optimality certificate. With vectorized=True the objective and constraints receive one matrix of design rows per batch; the objective returns one objective row per design and the constraints return one residual reply per row.",
+        "Run native constrained Pareto search. Return selected archive, observed archive, verification completeness/rejections, exact counts, physical-domain evidence, and retained selection diagnostics. No global-optimality certificate. With vectorized=True the objective and constraints receive one matrix of design rows per batch; the objective returns one objective row per design and the constraints return one residual reply per row. feasibility accepts constraint_selection, evaluation, and retain_evaluations. Iterations report offspring, and results report constraint_violation and initial_rng_state.",
         pareto,
     );
 }

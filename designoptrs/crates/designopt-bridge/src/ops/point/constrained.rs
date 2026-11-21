@@ -844,8 +844,54 @@ fn stationarity(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
     Ok(callbacks.finish(result)?.value())
 }
 
+/// Return the scalar violation measure `sum(max(c, 0)) + w * sum(h^2)` of one residual record.
+fn violation_measure(args: &Args, _: &mut CallContext) -> BridgeResult<Value> {
+    let residuals = ConstraintResiduals::read(args.required("residuals")?)?;
+    let weight = optional::<f64>(args, "equality_residual_weight")?.unwrap_or(1.0);
+    Ok(nonlinear_constraint_violation(&residuals, weight)?.value())
+}
+
+/// Return the tightened bounds of a constraint back-off as `[lower, upper, smallest_backoff]`.
+fn backoff_bounds(args: &Args, _: &mut CallContext) -> BridgeResult<Value> {
+    let (lower, upper, smallest) = designopt_point::workflow::backed_off_bounds(
+        Array1::read(args.required("lower")?)?.view(),
+        Array1::read(args.required("upper")?)?.view(),
+        f64::read(args.required("backoff")?)?,
+    )?;
+    Ok(Value::List(vec![
+        lower.value(),
+        upper.value(),
+        smallest.value(),
+    ]))
+}
+
 /// Register physical residuals, constrained optimization, and residual-only feasible-start recovery.
 pub(super) fn register(registry: &mut Registry) {
+    add(
+        registry,
+        "nonlinear_constraint_violation",
+        const {
+            &[
+                p("residuals", K::Any),
+                k("equality_residual_weight", K::Real, "1.0"),
+            ]
+        },
+        "Return sum(max(c, 0)) + w * sum(h^2) of one residual record (a ConstraintResiduals object, [inequality, equality], or a record with these keys) without a model call. w is finite and nonnegative; w = 0 ignores the finite equalities. A +inf inequality or an infinite equality gives +inf, overflow saturates to +inf, and NaN gives NaN.",
+        violation_measure,
+    );
+    add(
+        registry,
+        "backed_off_bounds",
+        const {
+            &[
+                p("lower", K::RealArray),
+                p("upper", K::RealArray),
+                p("backoff", K::Real),
+            ]
+        },
+        "Return [lower, upper, smallest_backoff] of the bounds tightened by the finite nonnegative back-off d: lb + s <= x <= ub - s with s = min(d, 1/2) * (ub - lb) for two finite bounds, lb + d or ub - d for one finite bound, and unchanged fixed or unbounded coordinates. Crossing bounds become the midpoint. The bounds follow the PointBounds rules.",
+        backoff_bounds,
+    );
     add(
         registry,
         "verify_constrained_stationarity",

@@ -416,6 +416,16 @@ impl ToValue for designopt_core::StencilDerivativeResult {
     }
 }
 
+impl ToValue for rand_chacha::ChaCha8Rng {
+    /// Copy a generator state in its serde form `{seed, stream, word_pos}`, the form of the SSO results.
+    ///
+    /// `seed` is the 32-byte key, `stream` the stream number, and `word_pos` the position in 32-bit words.
+    /// Passing a generator built from these values to the same run with the same inputs repeats it.
+    fn value(&self) -> Value {
+        crate::ops::evidence::to_value(self).expect("a ChaCha word position below 2^64 fits the bridge integer")
+    }
+}
+
 impl ToValue for EvaluationCounts {
     /// Convert between an owned typed boundary value and its exact native field domain.
     fn value(&self) -> Value {

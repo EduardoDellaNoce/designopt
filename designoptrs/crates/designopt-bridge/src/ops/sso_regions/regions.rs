@@ -26,6 +26,7 @@ pub(super) fn geometry_options(dictionary: Option<&Value>) -> BridgeResult<Geome
                 "maximum_linear_program_iterations" => {
                     options.maximum_linear_program_iterations = read(value)?
                 }
+                "linear_program_tolerance" => options.linear_program_tolerance = read(value)?,
                 name => {
                     return Err(BridgeError::invalid(format!(
                         "unknown geometry option: {name}"
@@ -44,9 +45,9 @@ pub(super) fn sampling_options(dictionary: Option<&Value>) -> BridgeResult<Regio
     if let Some(dictionary) = dictionary {
         for (key, value) in dictionary.as_record()? {
             match key.as_str() {
-                "maximum_proposals" => options.maximum_proposals = read(value)?,
+                "maximum_evaluations" => options.maximum_proposals = read(value)?,
                 "maximum_batches" => options.maximum_batches = read(value)?,
-                "batch_size" => options.batch_size = read(value)?,
+                "maximum_refill_batch_size" => options.batch_size = read(value)?,
                 "adaptive_batch_size" => options.adaptive_batch_size = read(value)?,
                 "maximum_padding" => options.maximum_padding = read(value)?,
                 "retain_history" => options.retain_history = read(value)?,
@@ -74,6 +75,7 @@ pub(super) fn measure_options(dictionary: Option<&Value>) -> BridgeResult<Measur
                 "refresh" => options.refresh = read(value)?,
                 "prefer_exact" => options.prefer_exact = read(value)?,
                 "maximum_membership_rows" => options.maximum_membership_rows = read(value)?,
+                "evaluation_batch_size" => options.evaluation_batch_size = read(value)?,
                 name => {
                     return Err(BridgeError::invalid(format!(
                         "unknown measure option: {name}"
@@ -86,7 +88,7 @@ pub(super) fn measure_options(dictionary: Option<&Value>) -> BridgeResult<Measur
 }
 
 /// Read scoring_options inputs with strict typed values and unchanged native defaults.
-fn scoring_options(
+pub(super) fn scoring_options(
     dictionary: Option<&Value>,
     enabled: bool,
 ) -> BridgeResult<RegionScoringOptions> {
@@ -183,6 +185,11 @@ fn planar_options(dictionary: Option<&Value>) -> BridgeResult<PlanarRegionOption
                         designopt_regions::PlanarRedundancyRule::parse(value.as_text()?)
                             .map_err(region_error)?
                 }
+                "witness_source" => {
+                    options.witness_source =
+                        designopt_regions::PlanarWitnessSource::parse(value.as_text()?)
+                            .map_err(region_error)?
+                }
                 "growth_direction_type" => {
                     options.growth_direction = match value.as_text()? {
                         "plane-direction" => PlanarGrowthDirection::PlaneDirection,
@@ -272,6 +279,7 @@ fn hull_options(dictionary: Option<&Value>) -> BridgeResult<HullRegionOptions> {
                 "classification_tolerance" => options.classification_tolerance = read(value)?,
                 "fast_trial_membership" => options.fast_trial_membership = read(value)?,
                 "keep_defining_rows_only" => options.keep_defining_rows_only = read(value)?,
+                "sampling_box_slack" => options.sampling_box_slack = read(value)?,
                 "compute_variant_score" => options.scoring.enabled = read(value)?,
                 "variant_score_policy" => {
                     options.scoring = scoring_options(Some(value), options.scoring.enabled)?
@@ -294,6 +302,7 @@ fn box_options(dictionary: Option<&Value>) -> BridgeResult<BoxRegionOptions> {
         for (key, value) in dictionary.as_record()? {
             match key.as_str() {
                 "keep_defining_rows_only" => options.keep_defining_rows_only = read(value)?,
+                "sampling_box_slack" => options.sampling_box_slack = read(value)?,
                 name => {
                     return Err(BridgeError::invalid(format!("unknown box option: {name}")));
                 }
@@ -836,6 +845,40 @@ fn trimming_candidates(args: &Args, _context: &mut CallContext) -> BridgeResult<
     to_value(&result)
 }
 
+/// Describe the native geometry of a region with the work limits of `geometry`.
+///
+/// Output: the record {kind, bounds, boundary, complete, status}; `status` is None when the description is
+/// complete. A dynamic region has no native description and fails.
+fn describe(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
+    let policy = geometry_options(args.optional("geometry"))?;
+    with_region(args.object("region")?, context, |region| {
+        to_value(&describe_geometry(region, &policy).map_err(region_error)?)
+    })
+}
+/// Return the slice-hull evidence of a planar region at the optional fixed coordinates.
+fn convex_hull_evidence(
+    object: &ObjectRef,
+    args: &Args,
+    context: &mut CallContext,
+) -> BridgeResult<Value> {
+    let defaults = PlanarHullOptions::default();
+    let options = PlanarHullOptions {
+        tolerance: default(args, "tolerance", defaults.tolerance)?,
+        fixed_variables: args
+            .optional("fixed_variables")
+            .map(vector)
+            .transpose()?,
+        maximum_candidates: default(args, "maximum_candidates", defaults.maximum_candidates)?,
+    };
+    with_region(object, context, |region| match region {
+        Region::Planar(planar) => {
+            to_value(&planar.convex_hull_evidence(&options).map_err(region_error)?)
+        }
+        _ => Err(BridgeError::invalid(
+            "convex_hull_evidence requires planar geometry",
+        )),
+    })
+}
 /// Publish real native factories, geometry methods, and sampling operations without a default region constructor.
 pub(super) fn register(registry: &mut Registry) {
     use ParamKind::*;
@@ -941,6 +984,13 @@ pub(super) fn register(registry: &mut Registry) {
                 run: estimate,
             },
             Operation {
+                name: "describe_geometry",
+                family: "sso_regions",
+                doc: "Describe native region geometry: kind (box, convex, or corner), bounds, boundary rows, complete, and status (None when complete; else work-limit, arithmetic-unavailable, membership-tolerance, or hull-consistency). geometry holds the work limits. An incomplete description is not a failure; dynamic regions fail.",
+                params: &[p("region", Object), k("geometry", Optional(&Record), "None")],
+                run: describe,
+            },
+            Operation {
                 name: "region_trimming_candidates",
                 family: "sso_regions",
                 doc: "Generate native planar or corner proposals and actual removal masks.",
@@ -972,6 +1022,7 @@ pub(super) fn register(registry: &mut Registry) {
             Method { name: "is_subset", doc: "Check complete native containment under explicit work limits.", params: &[p("container", Object), k("geometry_work", Optional(&Record), "None")], run: is_subset },
             Method { name: "facet_deficits", doc: "Return fitted hull deficits with optional query tolerance.", params: &[p("samples", RealArray), k("tolerance", Optional(&Real), "None")], run: facet_deficits },
             Method { name: "generated", doc: "Replace cut geometry and evidence using native envelope rules.", params: &[p("samples", RealArray), p("cuts", List), k("candidate", Optional(&Object), "None")], run: generated },
+            Method { name: "convex_hull_evidence", doc: "Planar regions only: return the hull evidence of the slice at fixed_variables (None: the full region): vertices, simplices, measure, complete, and status (complete, undefined, work-limit, or arithmetic-unavailable). tolerance (default 1e-9) and maximum_candidates (default 1000000) bound the work.", params: &[k("tolerance", Real, "1e-9"), k("fixed_variables", Optional(&RealArray), "None"), k("maximum_candidates", Optional(&UInt), "1000000")], run: convex_hull_evidence },
             Method { name: "updated", doc: "Add native cuts and evidence; trial skips detailed redundancy proofs.", params: &[p("samples", RealArray), p("cuts", List), k("trial", Bool, "false"), k("geometry_work", Optional(&Record), "None")], run: updated },
         ],
         getters: &[

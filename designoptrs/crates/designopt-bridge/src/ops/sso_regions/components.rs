@@ -159,6 +159,13 @@ pub(super) fn trimming_options(
                         BridgeError::invalid(format!("invalid order: {}", choice))
                     })?;
                 }
+                "leanness_order" => {
+                    let choice = value.as_text()?;
+                    options.leanness_order = TrimmingOrderMode::from_name(choice).ok_or_else(|| {
+                        BridgeError::invalid(format!("invalid leanness_order: {}", choice))
+                    })?;
+                }
+                "defer_leanness_updates" => options.defer_leanness_updates = read(value)?,
                 "maximum_passes" => options.maximum_passes = read(value)?,
                 "planar" => options.planar = planar_options(Some(value))?,
                 "corner" => options.corner = corner_options(Some(value))?,
@@ -226,7 +233,9 @@ pub(super) fn sso_options(dictionary: Option<&Value>) -> BridgeResult<ComponentS
                 }
                 "minimum_growth_factor" => options.minimum_growth_factor = read(value)?,
                 "maximum_growth_factor" => options.maximum_growth_factor = read(value)?,
-                "growth_adaptation" => {
+"minimum_growth_exponent" => options.minimum_growth_exponent = read(value)?,
+                "save_evaluation_metadata" => options.save_evaluation_metadata = read(value)?,
+                                "growth_adaptation" => {
                     let choice = value.as_text()?;
                     options.growth_adaptation =
                         GrowthAdaptation::from_name(choice).ok_or_else(|| {
@@ -483,11 +492,21 @@ pub(super) fn result_value(result: &ComponentOptimizationResult) -> BridgeResult
     Ok(value)
 }
 /// Validate a nonempty complete disjoint coordinate partition and retain local coordinate order.
+///
+/// With `require_complete` false (default true), the components may leave design variables uncovered; such a
+/// partial layout serves the individual sampler only.
 fn layout_new(args: &Args, _context: &mut CallContext) -> BridgeResult<Value> {
-    Ok(layout_value(&ComponentLayout::new(
-        read(args.required("indices")?)?,
-        args.usize("dimension")?,
-    )?))
+    let indices = read(args.required("indices")?)?;
+    let dimension = args.usize("dimension")?;
+    Ok(layout_value(&if default(args, "require_complete", true)? {
+        ComponentLayout::new(indices, dimension)?
+    } else {
+        ComponentLayout::new_partial(indices, dimension)?
+    }))
+}
+/// Return whether the layout must cover every design variable.
+fn layout_require_complete(object: &ObjectRef, _context: &mut CallContext) -> BridgeResult<Value> {
+    object.with::<ComponentLayout, _>(|value| to_value(&value.require_complete()))
 }
 /// Return copied ordered full-design coordinate lists.
 fn layout_indices(object: &ObjectRef, _context: &mut CallContext) -> BridgeResult<Value> {
@@ -599,12 +618,43 @@ fn trim(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
 fn sample(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
     let regions = prepared_regions(args.required("regions")?, context)?;
     let layout = layout(args.required("layout")?)?;
-    to_value(&sample_individual_feasible(
+    let individual = IndividualSamplingOptions {
+        sample_design_space: default(args, "sample_design_space", false)?,
+        maximum_evaluations_per_component: default(
+            args,
+            "maximum_evaluations_per_component",
+            None,
+        )?,
+        require_complete_component_partition: default(
+            args,
+            "require_complete_component_partition",
+            true,
+        )?,
+    };
+    to_value(&sample_individual_feasible_with(
         &regions,
         &layout,
         args.usize("count")?,
         &mut ChaCha8Rng::seed_from_u64(default(args, "seed", 0u64)?),
         &sampling_options(args.optional("options"))?,
+        &individual,
+        None,
+    )?)
+}
+/// Draw full designs from the product of the component proposals and keep rows that every region accepts.
+fn sample_joint(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
+    let regions = prepared_regions(args.required("regions")?, context)?;
+    let layout = layout(args.required("layout")?)?;
+    to_value(&sample_all_feasible_with(
+        &regions,
+        &layout,
+        args.usize("count")?,
+        &mut ChaCha8Rng::seed_from_u64(default(args, "seed", 0u64)?),
+        &sampling_options(args.optional("options"))?,
+        &JointSamplingOptions {
+            sample_design_space: default(args, "sample_design_space", false)?,
+        },
+        None,
     )?)
 }
 /// Assemble auxiliary boundary-evidence rows through native simple or advanced complement sampling.
@@ -858,8 +908,8 @@ pub(super) fn register(registry: &mut Registry) {
             constructor: Some(Operation {
                 name: "ComponentLayout",
                 family: "sso_regions",
-                doc: "Validate nonempty components covering each coordinate exactly once.",
-                params: &[p("indices", List), p("dimension", UInt)],
+                doc: "Validate nonempty disjoint components. With require_complete (default true) they must cover each coordinate exactly once; false permits uncovered coordinates for the individual sampler.",
+                params: &[p("indices", List), p("dimension", UInt), k("require_complete", Bool, "true")],
                 run: layout_new,
             }),
             methods: &[Method {
@@ -873,6 +923,11 @@ pub(super) fn register(registry: &mut Registry) {
                     name: "indices",
                     doc: "Independent ordered coordinate lists.",
                     get: layout_indices,
+                },
+                Getter {
+                    name: "require_complete",
+                    doc: "Whether the layout must cover every design variable.",
+                    get: layout_require_complete,
                 },
                 Getter {
                     name: "dimension",
@@ -935,15 +990,32 @@ pub(super) fn register(registry: &mut Registry) {
             Operation {
                 name: "sample_individual_feasible",
                 family: "sso_regions",
-                doc: "Draw region-feasible full designs and preserve partial output plus actual local work.",
+                doc: "Draw region-feasible full designs and preserve partial output plus actual local work. options are the region sampling options (maximum_evaluations, maximum_batches, maximum_refill_batch_size, adaptive_batch_size, maximum_padding, retain_history). sample_design_space (default false) proposes from the declared domain instead of the region envelopes; maximum_evaluations_per_component (None: no cap) caps the membership rows of one component; require_complete_component_partition (default true) rejects a partial layout.",
                 params: &[
                     p("regions", List),
                     p("layout", Object),
                     p("count", UInt),
                     k("options", Optional(&Record), "None"),
                     k("seed", UInt, "0"),
+                    k("sample_design_space", Bool, "false"),
+                    k("maximum_evaluations_per_component", Optional(&UInt), "None"),
+                    k("require_complete_component_partition", Bool, "true"),
                 ],
                 run: sample,
+            },
+            Operation {
+                name: "sample_all_feasible",
+                family: "sso_regions",
+                doc: "Draw full designs from the product of the component proposals and keep the rows that every region accepts, with complete-design rejection and refills of at most maximum_refill_batch_size rows. One unit of work is one component membership test. Needs a complete layout. sample_design_space (default false) proposes from the declared domain. A partial sample reports its termination.",
+                params: &[
+                    p("regions", List),
+                    p("layout", Object),
+                    p("count", UInt),
+                    k("options", Optional(&Record), "None"),
+                    k("seed", UInt, "0"),
+                    k("sample_design_space", Bool, "false"),
+                ],
+                run: sample_joint,
             },
             Operation {
                 name: "sample_component_shapes",

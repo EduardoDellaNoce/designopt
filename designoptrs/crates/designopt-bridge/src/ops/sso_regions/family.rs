@@ -93,19 +93,23 @@ fn common_options(dictionary: Option<&Value>) -> BridgeResult<CommonDesignOption
                 | "score_optimizer_options" => {}
                 "check_existing_samples" => options.check_existing_samples = read(value)?,
                 "use_variant_score" => options.use_variant_score = read(value)?,
+                "variant_score_policy" => {
+                    options.variant_score_policy = super::sso::scoring_from_value(value)?
+                }
+                "variant_score_weights" => options.variant_score_weights = scalar_vector(value)?,
                 "feasibility_tolerance" => options.feasibility_tolerance = read(value)?,
                 "search" => options.search = continuous_options(Some(value))?,
                 "check_with_linear_program" => options.check_with_linear_program = read(value)?,
-                "physical_linear_rows" => {
+                "physical_linear_inequalities" => {
                     options.physical_linear_rows = if matches!(value, Value::None) {
                         None
                     } else {
                         Some(designopt_sso::family::LinearInequalities {
                             matrix: read(setting(Some(value), "matrix")?.ok_or_else(|| {
-                                BridgeError::invalid("physical_linear_rows needs matrix")
+                                BridgeError::invalid("physical_linear_inequalities needs matrix")
                             })?)?,
                             rhs: vector(setting(Some(value), "rhs")?.ok_or_else(|| {
-                                BridgeError::invalid("physical_linear_rows needs rhs")
+                                BridgeError::invalid("physical_linear_inequalities needs rhs")
                             })?)?,
                         })
                     }
@@ -223,6 +227,10 @@ fn family_options(dictionary: Option<&Value>) -> BridgeResult<FamilyOptimization
                 "common_design" => options.common_design = common_options(Some(value))?,
                 "feasibility_tolerance" => options.feasibility_tolerance = read(value)?,
                 "use_variant_score" => options.use_variant_score = read(value)?,
+                "variant_score_policy" => {
+                    options.variant_score_policy = super::sso::scoring_from_value(value)?
+                }
+                "variant_score_weights" => options.variant_score_weights = scalar_vector(value)?,
                 "retain_candidates" => options.retain_candidates = read(value)?,
                 "reuse_evaluated_costs" => options.reuse_evaluated_costs = read(value)?,
                 "assignment_streams" => options.assignment_streams = assignment_streams(value)?,
@@ -856,6 +864,33 @@ fn common_workflow(
             "sampler applies only to random grouping",
         ));
     }
+    // Host variant scorers: [deficits, weights] -> one finite score per row.
+    let variant_good_callback = args.optional("variant_good");
+    let variant_bad_callback = args.optional("variant_bad");
+    let mut variant_good = |deficits: ArrayView2<'_, f64>, weights: ArrayView1<'_, f64>| {
+        callback_result(
+            callback_value(
+                variant_good_callback.expect("supplied variant_good callback"),
+                vec![array_value(&deficits), array_value(&weights)],
+                None,
+                &latch,
+            )
+            .and_then(|value| vector(&value)),
+            &latch,
+        )
+    };
+    let mut variant_bad = |deficits: ArrayView2<'_, f64>, weights: ArrayView1<'_, f64>| {
+        callback_result(
+            callback_value(
+                variant_bad_callback.expect("supplied variant_bad callback"),
+                vec![array_value(&deficits), array_value(&weights)],
+                None,
+                &latch,
+            )
+            .and_then(|value| vector(&value)),
+            &latch,
+        )
+    };
     let common = CommonDesignExecution {
         constraint: constraint.map(|_| &mut physical_callback as &mut VariantConstraint<'_>),
         score: score_callback.map(|_| &mut score as &mut CommonScore<'_>),
@@ -864,7 +899,12 @@ fn common_workflow(
         optimizer: optimizer
             .as_mut()
             .map(|value| value as &mut dyn FamilyContinuousOptimizer),
-        variant_scorers: Default::default(),
+        variant_scorers: designopt_sso::family::VariantScorers {
+            variant_good: variant_good_callback
+                .map(|_| &mut variant_good as &mut dyn designopt_core::DeficitScore),
+            variant_bad: variant_bad_callback
+                .map(|_| &mut variant_bad as &mut dyn designopt_core::DeficitScore),
+        },
     };
     match workflow {
         CommonWorkflow::Find => {
@@ -1172,6 +1212,33 @@ fn family_search(
             &latch,
         )
     };
+    // Host variant scorers: [deficits, weights] -> one finite score per row.
+    let variant_good_callback = args.optional("variant_good");
+    let variant_bad_callback = args.optional("variant_bad");
+    let mut variant_good = |deficits: ArrayView2<'_, f64>, weights: ArrayView1<'_, f64>| {
+        callback_result(
+            callback_value(
+                variant_good_callback.expect("supplied variant_good callback"),
+                vec![array_value(&deficits), array_value(&weights)],
+                None,
+                &latch,
+            )
+            .and_then(|value| vector(&value)),
+            &latch,
+        )
+    };
+    let mut variant_bad = |deficits: ArrayView2<'_, f64>, weights: ArrayView1<'_, f64>| {
+        callback_result(
+            callback_value(
+                variant_bad_callback.expect("supplied variant_bad callback"),
+                vec![array_value(&deficits), array_value(&weights)],
+                None,
+                &latch,
+            )
+            .and_then(|value| vector(&value)),
+            &latch,
+        )
+    };
     let mut execution = FamilyExecution {
         prepared_assignments: prepared_assignments(args.optional("prepared_assignments"))?,
         optimizer: optimizer
@@ -1188,7 +1255,12 @@ fn family_search(
                 optimizer: common_optimizer
                     .as_mut()
                     .map(|value| value as &mut dyn FamilyContinuousOptimizer),
-                variant_scorers: Default::default(),
+                variant_scorers: designopt_sso::family::VariantScorers {
+                    variant_good: variant_good_callback
+                        .map(|_| &mut variant_good as &mut dyn designopt_core::DeficitScore),
+                    variant_bad: variant_bad_callback
+                        .map(|_| &mut variant_bad as &mut dyn designopt_core::DeficitScore),
+                },
             },
             finder: finder_callback.map(|_| &mut configured_finder as &mut CommonDesignFinder<'_>),
         },
@@ -1369,6 +1441,8 @@ pub(super) fn register(registry: &mut Registry) {
                     k("constraint", Optional(&Callback), "None"),
                     k("constraint_options", Optional(&Record), "None"),
                     k("cancellation", Optional(&Callback), "None"),
+                    k("variant_good", Optional(&Callback), "None"),
+                    k("variant_bad", Optional(&Callback), "None"),
                     k("optimizer", Optional(&Callback), "None"),
                 ],
                 run: find_common,
@@ -1386,6 +1460,8 @@ pub(super) fn register(registry: &mut Registry) {
                     k("constraint", Optional(&Callback), "None"),
                     k("constraint_options", Optional(&Record), "None"),
                     k("cancellation", Optional(&Callback), "None"),
+                    k("variant_good", Optional(&Callback), "None"),
+                    k("variant_bad", Optional(&Callback), "None"),
                     k("finder", Optional(&Callback), "None"),
                     k("sampler", Optional(&Callback), "None"),
                 ],
@@ -1404,6 +1480,8 @@ pub(super) fn register(registry: &mut Registry) {
                     k("constraint", Optional(&Callback), "None"),
                     k("constraint_options", Optional(&Record), "None"),
                     k("cancellation", Optional(&Callback), "None"),
+                    k("variant_good", Optional(&Callback), "None"),
+                    k("variant_bad", Optional(&Callback), "None"),
                     k("finder", Optional(&Callback), "None"),
                 ],
                 run: commonality,
@@ -1425,6 +1503,8 @@ pub(super) fn register(registry: &mut Registry) {
                     k("family_constraint", Optional(&Callback), "None"),
                     k("family_constraint_options", Optional(&Record), "None"),
                     k("cancellation", Optional(&Callback), "None"),
+                    k("variant_good", Optional(&Callback), "None"),
+                    k("variant_bad", Optional(&Callback), "None"),
                     k("prepared_assignments", Optional(&List), "None"),
                     k("optimizer", Optional(&Callback), "None"),
                     k("optimizer_options", Optional(&Record), "None"),
@@ -1449,6 +1529,8 @@ pub(super) fn register(registry: &mut Registry) {
                     k("family_constraint", Optional(&Callback), "None"),
                     k("family_constraint_options", Optional(&Record), "None"),
                     k("cancellation", Optional(&Callback), "None"),
+                    k("variant_good", Optional(&Callback), "None"),
+                    k("variant_bad", Optional(&Callback), "None"),
                     k("prepared_assignments", Optional(&List), "None"),
                     k("finder", Optional(&Callback), "None"),
                 ],

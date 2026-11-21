@@ -18,7 +18,8 @@ option_alias_record!(CovarianceMatrixAdaptationOptions, "covariance-adaptation" 
 option_alias_record!(BruteForceOptions, "brute-force" {
     "max_evaluations" => max_evaluations, "batch_size" => batch_size, "objective_threshold" => objective_threshold,
     "initial_designs" => initial_designs, "history" => history, "sampling" => sampling, "invalid_objective" => invalid_objective,
-    "retain_populations" => retain_populations, "evaluation_budget" => evaluation_ledger });
+    "retain_populations" => retain_populations, "evaluation_budget" => evaluation_ledger,
+    "lazy_sampling" => lazy_sampling });
 option_alias_record!(ParetoSearchOptions, "Pareto" {
     "population_size" => population_size, "offspring_size" => offspring_size, "max_iterations" => max_iterations,
     "max_evaluations" => max_evaluations, "crossover_rate" => crossover_rate, "mutation_rate" => mutation_rate,
@@ -237,7 +238,7 @@ pub(super) fn register(registry: &mut Registry) {
                 k("vectorized", K::Bool, "False"),
             ]
         },
-        "Run native direct sampling with square-root batch defaults, optional threshold, and explicit exhaustion status. With vectorized=True the objective receives one matrix of design rows per batch and returns one value per row.",
+        "Run native direct sampling with square-root batch defaults, optional threshold, and explicit exhaustion status. With vectorized=True the objective receives one matrix of design rows per batch and returns one value per row. options.lazy_sampling (default false) draws the sample rows in batches as the run needs them instead of all at once.",
         brute,
     );
     add(
@@ -254,7 +255,7 @@ pub(super) fn register(registry: &mut Registry) {
                 k("vectorized", K::Bool, "False"),
             ]
         },
-        "Run native nondominated population search for vector minimization. Return observed archive, qualification availability, counts, and optional rank/crowding diagnostics. No global-optimality claim. With vectorized=True the objective receives one matrix of design rows per generation and returns one objective row per design.",
+        "Run native nondominated population search for vector minimization. Return observed archive, qualification availability, counts, and optional rank/crowding diagnostics. No global-optimality claim. With vectorized=True the objective receives one matrix of design rows per generation and returns one objective row per design. Iterations report offspring, and results report initial_rng_state.",
         pareto,
     );
     add(

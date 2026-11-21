@@ -11,6 +11,7 @@ mod error_details;
 mod evaluators;
 mod family;
 mod family_execution;
+mod point_hull;
 mod regions;
 mod shared;
 mod sso;
@@ -20,6 +21,7 @@ use crate::Registry;
 /// Register implemented native operations and classes. No unsupported handler enters this inventory.
 pub(crate) fn register(registry: &mut Registry) {
     regions::register(registry);
+    point_hull::register(registry);
     dynamic_regions::register(registry);
     sso::register(registry);
     components::register(registry);
