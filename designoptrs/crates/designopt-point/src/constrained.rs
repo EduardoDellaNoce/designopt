@@ -302,6 +302,9 @@ pub struct NonlinearConstraints<'a> {
     /// Meaning of a raw nonfinite objective or residual at the solver callback boundary.
     /// The default is an error. `with_rejection` selects explicit rejection.
     pub nonfinite_policy: NonfiniteModelPolicy,
+    /// True after `nonfinite_policy` refused a value with an evaluation error. The public stationarity check
+    /// reads it to tell a refused derivative probe from an error that a callback returned.
+    refused_nonfinite: bool,
 }
 
 /// Store physical residual derivatives, with one row per residual and one column per design coordinate.
@@ -580,6 +583,7 @@ impl<'a> NonlinearConstraints<'a> {
             rows_pending: false,
             bound_only: false,
             nonfinite_policy: NonfiniteModelPolicy::Error,
+            refused_nonfinite: false,
         })
     }
 
@@ -616,6 +620,7 @@ impl<'a> NonlinearConstraints<'a> {
                 rows_pending: true,
                 bound_only: false,
                 nonfinite_policy: NonfiniteModelPolicy::Error,
+                refused_nonfinite: false,
             });
         }
         Self::new(
@@ -656,6 +661,7 @@ impl<'a> NonlinearConstraints<'a> {
             rows_pending: false,
             bound_only: true,
             nonfinite_policy: NonfiniteModelPolicy::Error,
+            refused_nonfinite: false,
         }
     }
 
@@ -729,6 +735,7 @@ impl<'a> NonlinearConstraints<'a> {
     }
 
     /// Size an omitted tolerance from the first record, then check its widths and nonfinite values.
+    /// A nonfinite value that `nonfinite_policy` refuses sets `refused_nonfinite`.
     fn checked_residuals(&mut self, residuals: ConstraintResiduals) -> Result<ConstraintResiduals> {
         if self.rows_pending {
             if residuals.inequality.is_empty() && residuals.equality.is_empty() {
@@ -751,6 +758,7 @@ impl<'a> NonlinearConstraints<'a> {
                 .chain(&residuals.equality)
                 .any(|value| !value.is_finite())
         {
+            self.refused_nonfinite = true;
             return Err(DesignOptError::Evaluation(
                 "constraint residuals must be finite; select NonfiniteModelPolicy::Reject for rejection".into(),
             ));
@@ -761,11 +769,12 @@ impl<'a> NonlinearConstraints<'a> {
     /// Validate one raw objective value against the policy of this constrained problem.
     ///
     /// The input is the value and the output is the same value. Positive infinity passes only under
-    /// `Reject`. NaN and negative infinity are always errors.
-    pub(crate) fn checked_objective(&self, value: f64) -> Result<f64> {
+    /// `Reject`. NaN and negative infinity are always errors. A refused value sets `refused_nonfinite`.
+    pub(crate) fn checked_objective(&mut self, value: f64) -> Result<f64> {
         let rejection =
             value == f64::INFINITY && self.nonfinite_policy == NonfiniteModelPolicy::Reject;
         if !value.is_finite() && !rejection {
+            self.refused_nonfinite = true;
             return Err(DesignOptError::Evaluation(
                 "constrained objective must be finite; select NonfiniteModelPolicy::Reject for rejection of positive infinity".into(),
             ));
@@ -2722,8 +2731,11 @@ fn nonnegative(name: &str, value: f64) -> Result<()> {
 /// `constraint_values must match the residual counts of the constraints`, and
 /// `inequality_multipliers must be finite, nonnegative, and one per inequality residual`. With an omitted
 /// tolerance and no `constraint_values`, the multiplier count is checked after the one residual evaluation.
-/// `Evaluation` for a failing callback or a derivative of the wrong form. `Numerical` when a derivative is
-/// unavailable, because a probe or the base observation was rejected or not finite.
+/// `Evaluation` for a failing callback, a derivative of the wrong form, or a nonfinite value at the design itself
+/// that `constraints.nonfinite_policy` refuses (the default `NonfiniteModelPolicy::Error` refuses every one).
+/// `Numerical` when a derivative is unavailable: the design is rejected, the policy refuses a nonfinite probe
+/// value, or the probes of a coordinate give no finite difference quotient. Under `NonfiniteModelPolicy::Reject`,
+/// a rejected probe on one side leaves the one-sided difference of the other side.
 ///
 /// # Algorithm and limits
 ///
@@ -2781,6 +2793,7 @@ pub fn verify_constrained_stationarity(
 /// Inputs, output, and errors follow [`verify_constrained_stationarity`]. The function uses only
 /// `callbacks.gradient` and `callbacks.jacobian`; an analytic provider replaces the numerical derivative and still
 /// counts as one evaluation in the evidence. A provider can probe the objective and residual callbacks.
+/// Without residual rows the Jacobians are empty, and the function does not call `callbacks.jacobian`.
 pub fn verify_constrained_stationarity_with(
     objective: &mut dyn Objective,
     point: ArrayView1<'_, f64>,
@@ -2875,7 +2888,10 @@ pub fn verify_constrained_stationarity_with(
         residuals,
     };
     let multipliers = check.inequality_multipliers.map(|lambda| lambda.to_owned());
-    stationarity_evidence(
+    // The policy check refuses a nonfinite probe value with an evaluation error. A refused probe, like a
+    // rejected one, leaves the derivative unavailable, so it becomes `Numerical`. A callback error stays.
+    calls.constraints.refused_nonfinite = false;
+    let evidence = stationarity_evidence(
         &mut calls,
         &value,
         bounds,
@@ -2888,13 +2904,21 @@ pub fn verify_constrained_stationarity_with(
         multipliers.as_ref(),
         None,
         check.scale,
-    )?
-    .ok_or_else(|| {
+    );
+    let unavailable = || {
         DesignOptError::Numerical(
             "stationarity derivatives are unavailable: the design or a derivative probe was rejected or not finite"
                 .into(),
         )
-    })
+    };
+    match evidence {
+        Ok(Some(evidence)) => Ok(evidence),
+        Ok(None) => Err(unavailable()),
+        Err(DesignOptError::Evaluation(_)) if calls.constraints.refused_nonfinite => {
+            Err(unavailable())
+        }
+        Err(error) => Err(error),
+    }
 }
 
 /// Run the final feasible-direction check of a solver at its final observation `value`.
@@ -3056,7 +3080,8 @@ fn fixed_design_evidence(
 /// Steps: the threshold is `tolerance * scale`. A coordinate is fixed when its bounds are equal, and active at its
 /// lower bound when it is fixed or `x - lower <= active_set_tolerance * w`, with `w` the finite positive bound width
 /// or one; the same holds at the upper bound. With every coordinate fixed, the fixed-design evidence returns at once.
-/// Otherwise the core takes the known derivatives or computes one central-difference or analytic sweep. Inequality
+/// Otherwise the core takes the known derivatives or computes one central-difference or analytic sweep. Without
+/// residual rows that sweep does not call the Jacobian provider, so `jacobian_evaluations` is zero. Inequality
 /// `i` is active when its finite residual is at least `-active_set_tolerance`, or when `lambda[i] * max_j |J[i, j]|`
 /// exceeds the threshold. Then it solves
 ///
@@ -3108,13 +3133,17 @@ fn stationarity_evidence(
         active_lower[j] = fixed || value.point[j] - lower <= activity * width;
         active_upper[j] = fixed || upper - value.point[j] <= activity * width;
     }
+    let residual_rows = value.residuals.inequality.len() + value.residuals.equality.len();
     // The full sweep also probes inactive rows. A rejected or nonfinite probe there makes the
     // derivative evidence unavailable, which the check reports instead of a stationarity verdict.
     let swept;
     let derivatives = match known {
         Some(derivatives) => derivatives,
         None => {
-            let Some(derivatives) = model_derivatives(
+            // Without residual rows the Jacobians are empty, so the sweep does not call the Jacobian provider,
+            // as in DesignOptPy. The evidence then truthfully reports no Jacobian evaluation.
+            let provider = callbacks.jacobian.take_if(|_| residual_rows == 0);
+            let sweep = model_derivatives(
                 calls,
                 value,
                 bounds,
@@ -3122,15 +3151,17 @@ fn stationarity_evidence(
                 controls.jacobian_step,
                 DifferenceScheme::Central,
                 callbacks,
-            )?
-            else {
+            );
+            if provider.is_some() {
+                callbacks.jacobian = provider;
+            }
+            let Some(derivatives) = sweep? else {
                 return Ok(None);
             };
             swept = derivatives;
             &swept
         }
     };
-    let residual_rows = value.residuals.inequality.len() + value.residuals.equality.len();
     let gradient_evaluations = usize::from(known.is_none());
     let jacobian_evaluations = usize::from(known.is_none() && residual_rows > 0);
     let active_inequalities = Array1::from_iter(value.residuals.inequality.iter().enumerate().map(

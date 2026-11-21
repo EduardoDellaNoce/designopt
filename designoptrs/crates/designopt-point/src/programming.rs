@@ -456,8 +456,11 @@ pub struct InfeasibilityCertificate {
 /// The solver lists the candidates in build order: the plain basis dual, then the dual with a small coefficient margin.
 /// The multipliers are the ones that the verifier tested: the short-grid form (see `programming.md`, "Native two-phase
 /// simplex") for the plain candidate, the unrounded form for the margin candidate. So `contradiction` and
-/// `stationarity_residual` can be recomputed from the listed multipliers alone. The short-grid form is a positive
-/// multiple of the unrounded multipliers, so its contradiction is in those rescaled units.
+/// `stationarity_residual` can be recomputed from the listed multipliers alone. The short-grid form divides the
+/// unrounded multipliers by one positive scalar (the smallest significant magnitude), rounds each ratio to a multiple
+/// of `2^-20`, and sets each entry of magnitude at most `2^-30` of the largest one to zero. It is therefore close to
+/// a positive multiple of the unrounded multipliers, but in general not exactly one, and its contradiction is in
+/// those rescaled units.
 /// DesignOptPy `InfeasibilityCandidate` has the same fields.
 #[derive(Clone, Debug)]
 pub struct InfeasibilityCandidate {

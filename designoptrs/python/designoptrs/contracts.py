@@ -697,8 +697,8 @@ class MovingAsymptotesDiagnostics(TypedDict):
     upper_poles: FloatArray
     move_lower: FloatArray
     move_upper: FloatArray
-    positive_coefficients: FloatArray
-    negative_coefficients: FloatArray
+    positive_coefficients: FloatArray | None
+    negative_coefficients: FloatArray | None
     constant: FloatArray
 
 class ConstrainedLimitedMemoryResult(PointOptimizationResult):

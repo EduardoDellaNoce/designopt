@@ -373,7 +373,10 @@ positive artificial sum. Listing rule, as in DesignOptPy:
 - A candidate whose basis solve fails, or whose dual has a nonfinite weight, is not listed, and the loop stops.
 - A listed candidate holds the multipliers that the verifier tested: the short-grid form for the plain candidate,
   the unrounded form for the margin candidate. So its verdict can be recomputed from the listed multipliers alone.
-  The short-grid form is a positive multiple of the unrounded multipliers, so its contradiction is in those units.
+  The short-grid form divides the unrounded multipliers by one positive scalar (the smallest significant magnitude),
+  rounds each ratio to a multiple of `2^-20`, and sets each entry of magnitude at most `2^-30` of the largest one to
+  zero. It is therefore close to a positive multiple of the unrounded multipliers, but in general not exactly one,
+  and its contradiction is in those rescaled units.
 - A listed candidate whose separation `rhs' y` is not above `optimality_tolerance` has no verdict
   (`contradiction` and `stationarity_residual` are `None`), and the loop stops.
 - The loop stops after the first verified candidate. `infeasibility_certificate` then equals that last candidate.

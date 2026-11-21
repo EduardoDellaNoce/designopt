@@ -211,8 +211,11 @@ it uses no other field.
 
 The numerical derivatives always use central differences, whatever the difference scheme of a solver.
 A problem without residual rows uses `NonlinearConstraints::bound_only`, and the check is the projected-gradient test.
+Its Jacobians are empty, so the check does not call a `jacobian` provider, in the solvers and in the public function.
 `options.verify` is ignored, and no evaluation budget applies. Invalid inputs return `InvalidInput` before any
-callback. An unavailable derivative (a rejected or nonfinite probe or base observation) returns `Numerical`.
+callback. An unavailable derivative returns `Numerical`: a rejected design, a nonfinite probe value that the
+`nonfinite_policy` of the constraints refuses, or probes without a finite difference quotient.
+A callback error, a derivative of the wrong form, and a refused nonfinite value at the design itself return `Evaluation`.
 DesignOptPy `verify_constrained_stationarity` implements the same check; its `derivative_policy` holds the steps.
 
 ## Penalty and barrier continuation

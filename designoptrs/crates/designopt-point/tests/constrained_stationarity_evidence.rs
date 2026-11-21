@@ -308,6 +308,100 @@ fn stationarity_check_rejects_invalid_inputs_before_any_callback() -> Result<()>
     Ok(())
 }
 
+/// A check without residual rows does not call the Jacobian provider, and its evidence reports no Jacobian evaluation.
+///
+/// The bound-only problem `min x^2` on `[-1, 1]` is checked at `x = 0` with analytic gradient and Jacobian providers.
+/// The Jacobian provider counts its calls. The check is stationary with one gradient evaluation, zero Jacobian
+/// evaluations, and zero Jacobian provider calls, as in DesignOptPy.
+///
+/// Regression: the check calls the Jacobian provider without residual rows while its evidence reports no Jacobian
+/// evaluation.
+#[test]
+fn bound_only_stationarity_check_calls_no_jacobian_provider() -> Result<()> {
+    let bounds = PointBounds::new(array![-1.0], array![1.0])?;
+    let mut objective = |x: ArrayView1<'_, f64>| Ok(x[0] * x[0]);
+    let mut gradient = |x: ArrayView1<'_, f64>| Ok(array![2.0 * x[0]]);
+    let mut jacobian_calls = 0;
+    let mut jacobian = |x: ArrayView1<'_, f64>| {
+        jacobian_calls += 1;
+        Ok(ConstraintJacobians {
+            inequality: ndarray::Array2::zeros((0, x.len())),
+            equality: ndarray::Array2::zeros((0, x.len())),
+        })
+    };
+    let mut callback = |_: ArrayView1<'_, f64>| ConstraintResiduals::new(array![], array![]);
+    let mut constraints = NonlinearConstraints::bound_only(&mut callback);
+    let evidence = verify_constrained_stationarity_with(
+        &mut objective,
+        array![0.0].view(),
+        &bounds,
+        &mut constraints,
+        &StationarityOptions::default(),
+        &StationarityCheck::default(),
+        &mut ConstrainedCallbacks {
+            gradient: Some(&mut gradient),
+            jacobian: Some(&mut jacobian),
+            ..Default::default()
+        },
+    )?;
+    assert!(evidence.stationary, "{evidence:#?}");
+    assert_eq!(
+        (evidence.gradient_evaluations, evidence.jacobian_evaluations),
+        (1, 0)
+    );
+    assert_eq!(jacobian_calls, 0);
+    Ok(())
+}
+
+/// The public check reports a refused nonfinite probe value as `Numerical` and keeps a callback error as `Evaluation`.
+///
+/// The bound-only problem on `[-1, 1]` is checked at `x = 0` with the known objective value 0, so the objective runs
+/// only at the derivative probes, under the default `NonfiniteModelPolicy::Error`. An objective that returns positive
+/// infinity there gives `Numerical`, because the derivative is unavailable. An objective that returns an evaluation
+/// error there gives that error unchanged.
+///
+/// Regression: a refused nonfinite probe returns `Evaluation`, as a failed model would, or a callback error is
+/// reported as an unavailable derivative.
+#[test]
+fn stationarity_check_reports_a_refused_nonfinite_probe_as_numerical() -> Result<()> {
+    let bounds = PointBounds::new(array![-1.0], array![1.0])?;
+    let check = StationarityCheck {
+        objective_value: Some(0.0),
+        ..Default::default()
+    };
+    for nonfinite in [true, false] {
+        let mut objective = |_: ArrayView1<'_, f64>| -> Result<f64> {
+            if nonfinite {
+                Ok(f64::INFINITY)
+            } else {
+                Err(DesignOptError::Evaluation("model failed".into()))
+            }
+        };
+        let mut callback = |_: ArrayView1<'_, f64>| ConstraintResiduals::new(array![], array![]);
+        let mut constraints = NonlinearConstraints::bound_only(&mut callback);
+        let result = verify_constrained_stationarity(
+            &mut objective,
+            array![0.0].view(),
+            &bounds,
+            &mut constraints,
+            &StationarityOptions::default(),
+            &check,
+        );
+        if nonfinite {
+            assert!(
+                matches!(result, Err(DesignOptError::Numerical(_))),
+                "{result:?}"
+            );
+        } else {
+            assert!(
+                matches!(&result, Err(DesignOptError::Evaluation(message)) if message == "model failed"),
+                "{result:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
 /// A constrained result keeps the evidence of the final check, and that evidence agrees with the status.
 ///
 /// SLP solves `min (x1 - 1)^2 + (x2 - 1)^2` subject to `x1 + x2 - 1 <= 0` on `[-2, 2]^2` from `[0, 0]`. With the
