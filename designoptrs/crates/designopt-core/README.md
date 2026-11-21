@@ -357,7 +357,7 @@ An empty map is a call without metadata. `FunctionEvaluation` is the same record
 `StencilStepSize::Default` infers Jacobian steps from the leading error moment and uses `1e-4` for Hessians.
 `Automatic` also infers Hessian steps. `Fixed` accepts a positive scalar or one positive step per coordinate.
 Relative steps scale by `max(abs(x), typical_x)`. The default `typical_x` is one.
-Set `relative_step=false` for absolute steps. Optional lower and upper bounds can be supplied independently.
+Set `use_relative_step_size=false` for absolute steps. Optional lower and upper bounds can be supplied independently.
 Relative steps remain representable at large coordinates, but larger physical steps can increase truncation error.
 Use `typical_x` and absolute steps when local curvature does not scale with coordinate magnitude.
 Bounds permit outward infinity. Equal finite bounds fix a coordinate and produce zero derivatives without probes.

@@ -15,6 +15,9 @@
 
 ## Unreleased
 
+- **Breaking.** `StencilDifferentiationOptions::relative_step` and `DifferentiationOptions::relative_step` are now
+  `use_relative_step_size`, the DesignOptPy name. The meaning and the default (`true`) do not change. No alias keeps the old name.
+
 ### Evaluation controls and call metadata of general stencil derivatives
 
 - Add `StencilDifferentiationOptions::max_evaluations` (default `None`, no cap), a hard cap on the rows of one evaluation.

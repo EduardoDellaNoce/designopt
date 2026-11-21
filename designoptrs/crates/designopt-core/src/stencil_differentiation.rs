@@ -45,7 +45,7 @@ pub struct StencilDifferentiationOptions {
     /// Base-step selection. Hessians retain the default base step 1e-4.
     pub step_size: StencilStepSize,
     /// Scale h by max(abs(x), typical_x). Defaults to true.
-    pub relative_step: bool,
+    pub use_relative_step_size: bool,
     /// Positive finite scalar or coordinate-width scales. None means one in every coordinate.
     pub typical_x: Option<Array1<f64>>,
     /// Scalar or coordinate-width lower bounds. None means negative infinity. NaN is invalid.
@@ -86,7 +86,7 @@ impl Default for StencilDifferentiationOptions {
         Self {
             relative_points: array![-1.0, 0.0, 1.0],
             step_size: StencilStepSize::Default,
-            relative_step: true,
+            use_relative_step_size: true,
             typical_x: None,
             lower_bound: None,
             upper_bound: None,
@@ -1220,7 +1220,7 @@ fn physical_steps(
     let mut steps = Array2::zeros(samples.raw_dim());
     for ((sample, coordinate), step) in steps.indexed_iter_mut() {
         *step = base[coordinate]
-            * if options.relative_step {
+            * if options.use_relative_step_size {
                 samples[(sample, coordinate)].abs().max(typical[coordinate])
             } else {
                 1.0
