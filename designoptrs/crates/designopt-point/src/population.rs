@@ -5559,6 +5559,12 @@ pub struct ParetoIteration {
     pub pareto_objectives: Option<Array2<f64>>,
     /// Optional evaluated survivor rows and vector observations.
     pub population: Option<MultiobjectivePopulation>,
+    /// Optional children made and evaluated in this generation, in generation order: the clipped
+    /// designs and their raw objective vectors (None marks an invalid vector under Reject).
+    /// Present when `history.populations` is true, as DesignOptPy `offspring` and
+    /// `offspring_objectives` are. Each retained record adds `offspring_size` rows of memory;
+    /// `history.populations = false` drops them together with the survivor snapshots.
+    pub offspring: Option<MultiobjectivePopulation>,
     /// Optional nondominance ranks used for survivor selection, aligned with the survivor rows.
     /// Ranks describe combined parents and offspring. Present when history.algorithm_details is true.
     pub selection_ranks: Option<Vec<usize>>,
@@ -5818,6 +5824,10 @@ pub fn pareto_search(
                 hypervolume = target_hypervolume(&rows, target, &options.hypervolume_options)?;
                 archive_rows = Some(rows);
             }
+            // The children move into the combined population below; copy them only for a record.
+            let offspring_record = ((options.history.retain || progress.is_some())
+                && options.history.populations)
+                .then(|| children.clone());
             let mut combined = Array2::zeros((combined_count, d));
             combined
                 .slice_axis_mut(Axis(0), Slice::from(..options.population_size))
@@ -5868,6 +5878,7 @@ pub fn pareto_search(
                     pareto_designs: designs,
                     pareto_objectives: objectives,
                     population: snapshots.then(|| state.clone()),
+                    offspring: offspring_record,
                     selection_ranks: options
                         .history
                         .algorithm_details
@@ -6507,6 +6518,12 @@ pub struct FeasibleParetoIteration {
     pub archive: Option<Vec<FeasibleParetoCandidate>>,
     /// Optional fully evaluated survivor population.
     pub population: Option<Vec<FeasibleParetoCandidate>>,
+    /// Optional children made and evaluated in this generation, in generation order: the
+    /// clipped and projected designs with their raw objective vectors and residual evidence.
+    /// Present when `history.populations` is true, as DesignOptPy `offspring` and
+    /// `offspring_objectives` are. Each retained record adds `offspring_size` candidates of
+    /// memory; `history.populations = false` drops them together with the survivor snapshots.
+    pub offspring: Option<Vec<FeasibleParetoCandidate>>,
     /// Optional combined-population front/violation ranks, aligned with survivors.
     pub selection_ranks: Option<Vec<usize>>,
     /// Optional combined-front crowding distances, aligned with survivors.
@@ -6811,6 +6828,10 @@ pub fn pareto_search_with_callbacks(
                         &options.hypervolume_options,
                     )?;
                 }
+                // The children move into the combined population; copy them only for a record.
+                let offspring_record = ((options.history.retain || progress.is_some())
+                    && options.history.populations)
+                    .then(|| offspring.clone());
                 state.extend(offspring);
                 let (ranks, crowding) = physical_pareto_ranking(
                     &state,
@@ -6853,6 +6874,7 @@ pub fn pareto_search_with_callbacks(
                         hypervolume,
                         archive: options.history.populations.then(|| archive.clone()),
                         population: options.history.populations.then(|| state.clone()),
+                        offspring: offspring_record,
                         selection_ranks: selected_ranks,
                         selection_crowding: selected_crowding,
                         elapsed_seconds: run.started.elapsed().as_secs_f64(),

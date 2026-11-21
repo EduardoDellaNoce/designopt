@@ -330,6 +330,10 @@ The default stall window is ten generations.
 Changing an objective's units changes the dominance margin and stall threshold.
 Use coherent objective scales when selecting this shared tolerance.
 Optional records retain the archive, survivor population, work, front change, and stall count.
+With `history.populations`, each record also keeps `offspring`: the children made and evaluated in its generation,
+in generation order, with their raw objective vectors, as DesignOptPy does. The domain form keeps them as candidates with residual evidence.
+`front_change` and `stall_iterations` are the values of the stall test of that generation.
+Each retained record then adds `offspring_size` rows of memory; `history.populations = false` drops them with the survivor snapshots.
 Selection diagnostics retain the combined-population ranks and crowding distances used for each surviving row.
 Signed zeros compare equally when ordering objective values, consistent with weak dominance.
 
@@ -753,8 +757,9 @@ Every result includes evaluation counts, completed-iteration count, invalid coun
 Population and history retention are optional.
 `retain_populations` controls initial/final population storage in the result.
 `history.retain` controls iteration records.
-`history.populations` controls population snapshots inside those records.
-`history.algorithm_details` controls scalar algorithm-specific evidence and Pareto survivor-selection ranks and crowding.
+`history.populations` controls population snapshots inside those records, the Pareto `offspring` included.
+`history.algorithm_details` controls scalar algorithm-specific evidence (the differential-evolution and genetic
+decision draws and mutation vectors included) and Pareto survivor-selection ranks and crowding.
 Progress callbacks observe every completed generation or batch, even when history retention is disabled.
 Return `true` from a progress callback to request `Stopped`.
 The selected diagnostic fields also apply to callback records.
