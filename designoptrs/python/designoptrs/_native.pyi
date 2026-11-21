@@ -3022,8 +3022,8 @@ def validate_uncertainty_threshold(model: Surrogate | CallbackSurrogate, samples
     """Use checked native inputs and return copied evidence for validate_uncertainty_threshold."""
     ...
 
-def find_uncertainty_score(model: Surrogate | CallbackSurrogate, evaluate: ResponseEvaluator, bounds: DesignBox, *, conversion: DeficitConversionOptions | None=None, scoring: DeficitScoringOptions | None=None, options: UncertaintyScoreSearchOptions | None=None, seed: int=0) -> UncertaintyScoreSearchResult:
-    """Use checked native inputs and return copied evidence for find_uncertainty_score."""
+def find_uncertainty_score(model: Surrogate | CallbackSurrogate, evaluate: ResponseEvaluator | Callable[[FloatArray], LearningEvaluation[MetadataT]], bounds: DesignBox | None, *, conversion: DeficitConversionOptions | None=None, scoring: DeficitScoringOptions | None=None, options: UncertaintyScoreSearchOptions | None=None, seed: int=0, sampler: UncertaintyCandidateSampler | None=None, score_good: VariantScoreCallback | None=None, score_bad: VariantScoreCallback | None=None) -> UncertaintyScoreSearchResult:
+    """Check evenly spaced ranks of a candidate pool sorted by absolute predicted score, with optional sampler and scorers."""
     ...
 
 def sample_limit_line_search(model: Surrogate | CallbackSurrogate, bounds: DesignBox, output: int, ray_count: int | None=None, *, lower: float | None=None, upper: float | None=None, evaluation_ledger: ArrayLike | None=None, allow_repeated_evaluations: bool=False, requested_count: int=1, options: LineSearchSamplingOptions | None=None, seed: int=0, start_selector: RayStartSelector | None=None, direction_sampler: RayDirectionSampler | None=None) -> LineSearchSamplingResult:
@@ -3326,6 +3326,7 @@ def restricted_assignment_schemes(n_variants: Sequence[int], patterns_by_compone
     ...
 
 # Region geometry descriptions and point hulls of the wave-1 binding exposure (part 2b).
+from .contracts import UncertaintyCandidateSampler
 from .contracts import ConvexHullFacets, FacetMembershipOptions, FacetReferences, GeometryDescription, InwardHullFacets, LinearProgrammingMembership, LinearProgrammingMembershipOptions, MultiFidelityEvaluationMetadata, PlanarHullEvidence, StartBatchRowMetadata
 
 def describe_geometry(region: CandidateRegion, *, geometry: GeometryWorkPolicy | None=None) -> GeometryDescription:

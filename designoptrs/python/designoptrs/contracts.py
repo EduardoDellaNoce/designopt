@@ -529,8 +529,8 @@ class GaussianProcessOptions(TypedDict, total=False):
     """Configure independent output fits, family selection, and profiled covariance optimization."""
     kernel: GaussianKernel
     basis: GaussianBasis
-    kernel_candidates: Sequence[GaussianKernel] | None
-    basis_candidates: Sequence[GaussianBasis] | None
+    kernel_candidates: Sequence[GaussianKernel | GaussianCovariance] | None
+    basis_candidates: Sequence[GaussianBasis | GaussianTrend] | None
     length_scales: ArrayLike | None
     signal_standard_deviation: float | None
     noise_standard_deviation: float | None
@@ -1098,6 +1098,7 @@ class SvmClassifierOptions(TypedDict, total=False):
     hyperparameter_trials: int | None
     search_seed: int
     workers: int
+    search_validation: SvmSearchValidation
 
 class LogisticClassifierOptions(TypedDict, total=False):
     """Control native damped-Newton logistic fitting and optional objective history."""
@@ -4002,6 +4003,7 @@ class LearningWorkflowStrategyOptions(TypedDict, total=False):
     individual_limit_cadence: Literal['disabled', 'combined-only'] | int
     exploration_cadence: int | None
     exploration_factor: float
+    model_type: TopDownModelType
 
 class LearningFitStage(TypedDict):
     """Native fit operation and one-based active iteration; initialization iteration is None."""
@@ -4073,6 +4075,7 @@ class LearningWorkflowCallbacks(TypedDict, total=False):
     """Synchronous owned-array collaborators; snapshot providers must return independent state."""
     initial_sampler: Callable[[FloatArray, int], ArrayLike] | None
     fitter: Callable[[Surrogate | CallbackSurrogate, FloatArray, FloatArray, LearningFitStage], None] | None
+    training_weight_function: TrainingWeightFunction | None
     parameter_snapshotter: Callable[[Surrogate | CallbackSurrogate], ArrayLike] | None
     model_snapshotter: Callable[[Surrogate | CallbackSurrogate], Surrogate | CallbackSurrogate] | None
     trace_sink: Callable[[LearningWorkflowIteration], None] | None
@@ -4438,8 +4441,8 @@ class NeuralNetworkOptions(TypedDict, total=False):
     validation_patience: int
 
 class NonlinearOptions(TypedDict, total=False):
-    """Describe checked native fields for NonlinearOptions."""
-    initial_parameters: list[float]
+    """Describe checked native fields for NonlinearOptions; nested start lists give one start per output."""
+    initial_parameters: Sequence[float] | Sequence[Sequence[float]]
     parameter_bounds: tuple[list[float], list[float]] | None
     maximum_iterations: int
     gradient_tolerance: float
@@ -4880,15 +4883,21 @@ class UncertaintyThresholdResult(TypedDict):
 class UncertaintyScoreSearchOptions(TypedDict, total=False):
     """Describe checked native fields for UncertaintyScoreSearchOptions."""
     candidate_count: int
-    evaluation_budget: int
+    evaluation_budget: int | None
     evaluation_batch_size: int
     retain_history: bool
+    measure_choice: Literal['performance', 'physical-feasibility']
+    deficit_weight: ArrayLike | None
 
 class UncertaintyValidationIteration(TypedDict):
-    """Describe checked native fields for UncertaintyValidationIteration."""
+    """Describe one physical validation batch; the unselected measure group is None when not returned."""
+    iteration: int
     checked_indices: list[int]
     evaluated_samples: FloatArray
     evaluated_measures: FloatArray
+    performance: FloatArray | None
+    physical_feasibility: FloatArray | None
+    predicted_deficit: FloatArray
     predicted_score: FloatArray
     evaluated_score: FloatArray
     predicted_label: BoolArray
@@ -4910,6 +4919,17 @@ class UncertaintyScoreSearchResult(TypedDict):
     history: list[UncertaintyValidationIteration] | None
     frozen_conversion_policy: FrozenConversionPolicy
     sampling_box: DesignBox
+    nearest_error_score: float | None
+    checked_indices: list[int]
+    score_strata: FloatArray
+    scoring_policy: DeficitScoringOptions
+    deficit_weight: FloatArray | None
+    custom_score_good: bool
+    custom_score_bad: bool
+    candidate_count: int
+    evaluation_budget: int | None
+    evaluation_batch_size: int
+    initial_rng_state: ChaChaGeneratorState | None
 
 RayStartSelector: TypeAlias = Callable[[int, int], Sequence[int]]
 RayDirectionSampler: TypeAlias = Callable[[int, int], ArrayLike]
@@ -6024,3 +6044,26 @@ class MultiFidelityEvaluationMetadata(TypedDict):
     high_fidelity_evaluation_metadata: object | None
 
 StartBatchRowMetadata: TypeAlias = Callable[[object, int], object | None]
+
+TopDownModelType: TypeAlias = Literal['gaussian', 'point-prediction']
+TrainingWeightFunction: TypeAlias = Callable[[FloatArray, FloatArray, FloatArray], ArrayLike]
+UncertaintyCandidateSampler: TypeAlias = 'Callable[[DesignBox, int, int], ArrayLike]'
+
+class SvmKFoldValidation(TypedDict, total=False):
+    """Stratified k-fold search validation with at most fold_count folds (default 5, dealt once)."""
+    method: Literal['k-fold']
+    fold_count: int
+    repartition: bool
+
+class SvmHoldoutValidation(TypedDict):
+    """Stratified holdout search validation: the fraction in (0, 1) of each label validates."""
+    method: Literal['holdout']
+    fraction: float
+    repartition: NotRequired[bool]
+
+class SvmPartitionValidation(TypedDict):
+    """Caller partition of the search validation: one zero-based fold per training row."""
+    method: Literal['partition']
+    folds: Sequence[int]
+
+SvmSearchValidation: TypeAlias = SvmKFoldValidation | SvmHoldoutValidation | SvmPartitionValidation

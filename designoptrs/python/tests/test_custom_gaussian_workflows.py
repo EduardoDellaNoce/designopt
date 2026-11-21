@@ -10,7 +10,7 @@ import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
 from designoptrs import CallbackSurrogate, DesignBox, Prediction, Surrogate, cross_validate, select_model, train_active
-from designoptrs.contracts import GaussianProcessOptions
+from designoptrs.contracts import GaussianProcessFitDiagnostics, GaussianProcessOptions
 
 FloatArray = NDArray[np.float64]
 
@@ -376,6 +376,61 @@ class CustomGaussianWorkflows(unittest.TestCase):
         self.assertEqual(learning["model_fits"], 2)
         self.assertEqual(learning["evaluated_rows"], 1)
         self.assertIsInstance(learning["model"], CallbackSurrogate)
+
+    def test_callable_candidates_join_the_family_search_by_position_name(self) -> None:
+        """Protect callable entries of kernel_candidates and basis_candidates.
+
+        A callable affine trend joins the basis axis under the name python_trend_1 (its list position), and the
+        family search scores it beside the built-in zero basis. A fixed trend together with a callable basis list
+        raises ValueError. Regression: callable entries are rejected as unknown names, or they get another name.
+        """
+        calls: list[int] = []
+
+        def affine(samples: FloatArray) -> FloatArray:
+            """Return intercept and coordinate basis columns and count the call."""
+            calls.append(len(samples))
+            return np.column_stack((np.ones(samples.shape[0]), samples[:, 0]))
+
+        model = Surrogate("gaussian-process", options={"kernel_candidates": ["squared_exponential"],
+                          "basis_candidates": ["zero", affine], "optimize_hyperparameters": False,
+                          "standardize": False, "fit_failure_action": "error"})
+        samples = np.linspace(0.0, 4.0, 9)[:, None]
+        model.fit(samples, 1.0 + 2.0 * samples)
+        self.assertTrue(calls)
+        diagnostics = cast(GaussianProcessFitDiagnostics, model.diagnostics)
+        output = diagnostics["outputs"][0]
+        # The native serializer names the provenance variants in kebab case.
+        bases: list[object] = [score["basis"] for score in output["model_selection_scores"]]
+        self.assertIn({"builtin-trend": "zero"}, bases)
+        self.assertIn({"native-callback": {"name": "python_trend_1"}}, bases)
+        with self.assertRaisesRegex(ValueError, "supply one"):
+            Surrogate("gaussian-process", options={"basis_candidates": [affine]}, trend=affine)
+
+    def test_per_output_starts_fit_each_output_from_its_own_vector(self) -> None:
+        """Protect the nested list form of the nonlinear initial_parameters option.
+
+        One start per output lets the outputs use parameter vectors of different lengths: a constant for the
+        first output and an affine response for the second. A start count other than the output count raises
+        ValueError at the fit. Regression: the nested list is rejected or flattened into one shared start.
+        """
+
+        def response(parameters: FloatArray, samples: FloatArray) -> FloatArray:
+            """Return a constant for one parameter and an affine response for two parameters."""
+            value = np.full(samples.shape[0], parameters[0])
+            if len(parameters) > 1:
+                value = value + parameters[1] * samples[:, 0]
+            return value
+
+        samples = [[0.0], [1.0], [2.0]]
+        measures = [[3.0, 1.0], [3.0, 3.0], [3.0, 5.0]]
+        model = Surrogate("nonlinear", options={"initial_parameters": [[0.0], [0.0, 0.0]],
+                          "fit_failure_action": "error"}, response=response)
+        model.fit(samples, measures)
+        np.testing.assert_allclose(model.predict([[3.0]]).mean, [[3.0, 7.0]], atol=1e-6)
+        mismatched = Surrogate("nonlinear", options={"initial_parameters": [[0.0], [0.0], [0.0]],
+                               "fit_failure_action": "error"}, response=response)
+        with self.assertRaises(ValueError):
+            mismatched.fit(samples, measures)
 
 
 if __name__ == "__main__":

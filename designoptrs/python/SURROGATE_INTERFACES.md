@@ -1762,14 +1762,20 @@ class UncertaintyThresholdResult(TypedDict):
 
 class UncertaintyScoreSearchOptions(TypedDict, total=False):
     candidate_count: int
-    evaluation_budget: int
+    evaluation_budget: int | None
     evaluation_batch_size: int
     retain_history: bool
+    measure_choice: Literal['performance', 'physical-feasibility']
+    deficit_weight: ArrayLike | None
 
 class UncertaintyValidationIteration(TypedDict):
+    iteration: int
     checked_indices: list[int]
     evaluated_samples: FloatArray
     evaluated_measures: FloatArray
+    performance: FloatArray | None
+    physical_feasibility: FloatArray | None
+    predicted_deficit: FloatArray
     predicted_score: FloatArray
     evaluated_score: FloatArray
     predicted_label: BoolArray
@@ -1790,13 +1796,46 @@ class UncertaintyScoreSearchResult(TypedDict):
     history: list[UncertaintyValidationIteration] | None
     frozen_conversion_policy: FrozenConversionPolicy
     sampling_box: DesignBox
+    nearest_error_score: float | None
+    checked_indices: list[int]
+    score_strata: FloatArray
+    scoring_policy: DeficitScoringOptions
+    deficit_weight: FloatArray | None
+    custom_score_good: bool
+    custom_score_bad: bool
+    candidate_count: int
+    evaluation_budget: int | None
+    evaluation_batch_size: int
+    initial_rng_state: ChaChaGeneratorState | None
 
 def validate_uncertainty_threshold(model: Surrogate | CallbackSurrogate, samples: ArrayLike, observed: ArrayLike, *, conversion: DeficitConversionOptions | None=None, scoring: DeficitScoringOptions | None=None) -> UncertaintyThresholdResult:
     ...
 
-def find_uncertainty_score(model: Surrogate | CallbackSurrogate, evaluate: ResponseEvaluator, bounds: DesignBox, *, conversion: DeficitConversionOptions | None=None, scoring: DeficitScoringOptions | None=None, options: UncertaintyScoreSearchOptions | None=None, seed: int=0) -> UncertaintyScoreSearchResult:
+def find_uncertainty_score(model: Surrogate | CallbackSurrogate, evaluate: ResponseEvaluator | Callable[[FloatArray], LearningEvaluation[MetadataT]], bounds: DesignBox | None, *, conversion: DeficitConversionOptions | None=None, scoring: DeficitScoringOptions | None=None, options: UncertaintyScoreSearchOptions | None=None, seed: int=0, sampler: UncertaintyCandidateSampler | None=None, score_good: VariantScoreCallback | None=None, score_bad: VariantScoreCallback | None=None) -> UncertaintyScoreSearchResult:
     ...
 ```
+
+The uncertainty-score search sorts the candidate pool by increasing absolute predicted score and checks the one-based
+ranks `round(linspace(1, n, m))`, with `m = min(n, evaluation_budget)` (all `n` without a budget); `checked_indices`
+holds them zero-based. `threshold` and `nearest_error_score` are the largest and smallest absolute predicted scores of
+an observed error. Each row of `score_strata` is the score range `[smallest, largest]` of the rank range that one check
+represents: the ranks nearer to that check than to its neighbors, with a tie to the lower check. The strata partition the
+pool, so they say which scores a check stands for; their unchecked candidates stay unverified.
+Theory: evenly spaced ranks cover small and large absolute scores symmetrically, without an assumption that the error
+changes monotonically with the score. The threshold is an empirical symmetric score band, not a calibrated probability.
+
+`measure_choice` (default `"performance"`) selects the measure group that the search compares with the predictions;
+the model must predict that group. `evaluate` returns either that group as a matrix or a `LearningEvaluation` with both
+groups (the mapping form); the history then keeps both groups under `performance` and `physical_feasibility`, and the
+metadata of the reply stays in Python. `deficit_weight` (None for equal weights, one positive value, or one per
+requirement) changes the scores and the sort order, never the labels. `bounds=None` samples the relaxed bounding box of
+the training designs labeled good (all training designs when none is good), so the result describes interpolation risk;
+an explicit region beyond the training designs probes extrapolation risk. `sampler(bounds, count, seed)` replaces the
+uniform candidate draws; the search checks the shape, finiteness, and containment of its rows before any prediction.
+`score_good` and `score_bad` `(deficits, weights) -> scores` replace the built-in scores of satisfying and violating rows
+(`custom_score_good` and `custom_score_bad` record that). Replay: `initial_rng_state` copies the generator after input
+validation; the same seed, inputs, options, and deterministic callbacks repeat the search. Native seeds do not reproduce
+NumPy samples, so a DesignOptPy run with the same seed draws other candidates.
 
 ## Native regional pool and two-ray sampling
 
@@ -2157,3 +2196,93 @@ The shared radial-basis kernel sums squared coordinate differences directly when
 Subnormal or huge differences keep the stable `hypot` distance.
 Gaussian prediction conditions each query row alone with one forward substitution, so a row gets the same bits alone or in a batch.
 These routes permit validated floating-point rounding differences. They preserve model options, objectives, and explicit error signals.
+
+## Gaussian candidate callbacks, per-output starts, top-down presets, training weights, and SVM search validation
+
+```python
+class GaussianProcessOptions(TypedDict, total=False):
+    kernel_candidates: Sequence[GaussianKernel | GaussianCovariance] | None
+    basis_candidates: Sequence[GaussianBasis | GaussianTrend] | None
+    ...
+
+class NonlinearOptions(TypedDict, total=False):
+    initial_parameters: Sequence[float] | Sequence[Sequence[float]]
+    ...
+
+TopDownModelType: TypeAlias = Literal['gaussian', 'point-prediction']
+TrainingWeightFunction: TypeAlias = Callable[[FloatArray, FloatArray, FloatArray], ArrayLike]
+
+class LearningWorkflowStrategyOptions(TypedDict, total=False):
+    model_type: TopDownModelType
+    ...
+
+class LearningWorkflowCallbacks(TypedDict, total=False):
+    training_weight_function: TrainingWeightFunction | None
+    ...
+
+class SvmKFoldValidation(TypedDict, total=False):
+    method: Literal['k-fold']
+    fold_count: int
+    repartition: bool
+
+class SvmHoldoutValidation(TypedDict):
+    method: Literal['holdout']
+    fraction: float
+    repartition: NotRequired[bool]
+
+class SvmPartitionValidation(TypedDict):
+    method: Literal['partition']
+    folds: Sequence[int]
+
+SvmSearchValidation: TypeAlias = SvmKFoldValidation | SvmHoldoutValidation | SvmPartitionValidation
+
+class SvmClassifierOptions(TypedDict, total=False):
+    search_validation: SvmSearchValidation
+    ...
+```
+
+Gaussian candidate callbacks. `kernel_candidates` and `basis_candidates` of the gaussian-process options may mix
+built-in names with Python callables of the `covariance` and `trend` forms. Callable entry `k` gets the name
+`python_covariance_<k>` or `python_trend_<k>` (its list position), which the family scores, the diagnostics, and the
+provenance report. Each output scores every kernel and basis pair by its held-out loss and keeps the first pair with the
+lowest loss, also a callable one; the fit, the prediction, and the diagnostics of each output then use its winner.
+A callable candidate keeps the family search on the calling thread, and recovery after a numerical failure uses the
+built-in fallback kernel and basis. A fixed `covariance` or `trend` together with a callable list of its axis raises
+`ValueError`, because each replaces the other.
+
+Per-output starts. `initial_parameters` of the nonlinear options accepts a list of start vectors, one per output in
+output order. Each output column is fitted alone with the same response formula; a formula with several local minima can
+need a different start for each output, so that each output starts in the basin of its own solution. The vector count
+must equal the output count of each fit. A flat list stays one start for every output, and an empty list keeps the
+automatic start.
+
+Top-down presets. `strategy_options={"model_type": "gaussian"}` or `"point-prediction"` (scheduled top-down only)
+installs the matching default regional selector on each selector slot without a supplied `limit_selector` or
+`exploration_selector`, in `train_learning_workflow` and `train_mapping_workflow`. `"gaussian"` uses multistart optimal
+acquisition (10 starts; exploration factor 0.5 for limits, pure uncertainty for exploration); `"point-prediction"` uses a
+random regional pool with maximin selection, whose size is `candidate_count` (None: the dimension rule of
+`default_candidate_count`). An installed preset owns its sampler settings, so `exploration_factor` and
+`retain_candidates` do not apply to its slot. The schedule does not change. The caller still supplies the model: the
+matching default models are `Surrogate("gaussian-process")` and `Surrogate("neural-network", options={"connections":
+"cascade-forward", "l2_regularization": 0.0, "maximum_iterations": 500})`. Theory: optimal acquisition weights the
+predictive deviation, so it needs a model that predicts one; a neural network predicts only a mean, so its pool samplers
+read only predicted means. A preset is a starting choice. It does not certify the accuracy of the trained model.
+
+Training weights. `callbacks={"training_weight_function": w}` of `train_learning_workflow` (scheduled top-down, with
+`limits`) recomputes the observation weights before every fit: `w(measures, lower_limits, upper_limits)` returns one
+weight per fit row. Initial and replacement fits pass their rows; an append stage refits all retained rows followed by the
+new batch. The weight of a row with a nonfinite response (a rejected design) becomes zero. The model must support sample
+weights: a native family reports its capability, and a Python callback model always does, because its `fit` receives the
+filtered weights as `weights` and must apply them. An unweighted model raises `ValueError` before any physical evaluation.
+`w` and `fitter` both set observation weights, so supplying both raises `ValueError`. Theory: a good or bad label depends
+only on where the predicted response crosses a limit; weights that are large near a limit make the rows near the limit
+dominate the fit (a local weighted least-squares fit). Limits: weights cannot repair a model that is too simple near the
+limits, and a narrow weight profile leaves fewer effective rows, which can make the fit rank deficient.
+
+SVM search validation. `search_validation` of the SVM classifier options chooses how the hyperparameter search scores
+each trial: `{"method": "k-fold", "fold_count": 5, "repartition": False}` (the default; stratified folds),
+`{"method": "holdout", "fraction": f}` (stratified holdout, the cheapest: at most `trials + 1` fits, but each score rests
+on fewer rows), or `{"method": "partition", "folds": [...]}` (one zero-based fold per training row; no random draw).
+`repartition=True` draws a new partition for every trial, which averages out partition luck but needs about twice as many
+trials for a reliable choice. Keys of another method raise `ValueError`. A supplied partition fits one training set, so the
+native SVM active-learning trainer rejects it before any evaluation.

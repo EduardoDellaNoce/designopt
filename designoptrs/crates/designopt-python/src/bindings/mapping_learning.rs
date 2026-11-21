@@ -4,8 +4,8 @@ use super::acquisition::PyResponseLimits;
 use super::bayesian_learning::{require_callable, with_workflow_callbacks, workflow_callbacks};
 use super::callback_surrogate::{BindingModel, ModelTemplate};
 use super::learning_workflow::{
-    PlainStrategy, callback_result, iteration_with_state, require_none, strategy_options,
-    workflow_with_state,
+    PlainStrategy, callback_result, iteration_with_state, preset_selector, require_none,
+    strategy_options, workflow_with_state,
 };
 use super::mapping::PyMappingResponse;
 use super::scalars::checked_extract;
@@ -389,6 +389,9 @@ fn train_mapping_workflow<'py>(
     let mut limit_adapter = limit_selector.map(|selector| selector.adapter(errors.clone()));
     let mut exploration_adapter =
         exploration_selector.map(|selector| selector.adapter(errors.clone()));
+    // A top-down model type installs its preset selector on each slot without a supplied selector.
+    let mut limit_preset = preset_selector(&settings, limit_adapter.is_some());
+    let mut exploration_preset = preset_selector(&settings, exploration_adapter.is_some());
     let mut selected: Box<dyn LearningWorkflowStrategy<RoundState = State> + '_> =
         if strategy == "scheduled_top_down" {
             let limits = limits
@@ -401,8 +404,12 @@ fn train_mapping_workflow<'py>(
             scheduler.exploration_factor = settings.exploration_factor;
             if let Some(selector) = limit_adapter.as_mut() {
                 scheduler.limit_selector = Some(selector);
+            } else if let Some(selector) = limit_preset.as_mut() {
+                scheduler.limit_selector = Some(selector);
             }
             if let Some(selector) = exploration_adapter.as_mut() {
+                scheduler.exploration_selector = Some(selector);
+            } else if let Some(selector) = exploration_preset.as_mut() {
                 scheduler.exploration_selector = Some(selector);
             }
             Box::new(scheduler)

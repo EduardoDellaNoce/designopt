@@ -172,6 +172,29 @@
 - `sample_individual_feasible` and `sample_all_feasible` accept `sampler(bounds, count, seed)`, a custom
   base sampler of the proposals (default None keeps the uniform proposals). Rows outside the proposal box
   raise `ValueError`.
+- `GaussianProcessOptions.kernel_candidates` and `basis_candidates` accept Python callables of the
+  `covariance` and `trend` forms beside built-in names; entry `k` is named `python_covariance_<k>` or
+  `python_trend_<k>` in scores and provenance. A fixed `covariance` or `trend` with a callable list of its
+  axis raises `ValueError`.
+- `NonlinearOptions.initial_parameters` accepts a list of start vectors, one per output. A flat list keeps
+  one shared start.
+- `SvmClassifierOptions.search_validation` selects the hyperparameter-search validation:
+  `SvmKFoldValidation` (default 5 folds, dealt once), `SvmHoldoutValidation` (cheaper; fewer rows per
+  score), or `SvmPartitionValidation` (caller folds). Keys of another method raise `ValueError`.
+- `LearningWorkflowStrategyOptions.model_type` (`"gaussian"` or `"point-prediction"`, scheduled top-down
+  only) installs the matching default regional selector on each slot without a supplied selector. Without
+  the key the selection does not change.
+- `LearningWorkflowCallbacks.training_weight_function(measures, lower_limits, upper_limits)` recomputes the
+  observation weights before every fit of `train_learning_workflow` (scheduled top-down, with `limits`).
+  A model without weight support raises `ValueError` before any evaluation; a custom `fitter` with it
+  raises `ValueError`. Python callback models report weight support.
+- `find_uncertainty_score` accepts `bounds=None` (the relaxed box of the training designs labeled good),
+  a `LearningEvaluation` reply of `evaluate`, `sampler`, `score_good`, and `score_bad`, and the options
+  `measure_choice` (default `"performance"`), `deficit_weight`, and `evaluation_budget=None`. The result adds
+  `nearest_error_score`, `checked_indices`, `score_strata`, `scoring_policy`, `deficit_weight`,
+  `custom_score_good`, `custom_score_bad`, `candidate_count`, `evaluation_budget`, `evaluation_batch_size`,
+  and `initial_rng_state`; batch records add `iteration`, `performance`, `physical_feasibility`, and
+  `predicted_deficit`. Defaults keep the former results.
 
 ### Constrained solver evidence and retention
 

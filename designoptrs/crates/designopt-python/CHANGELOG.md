@@ -114,6 +114,17 @@
   `evaluation_metadata` (before: None). `NativeEvaluator.compensation` takes `start_batch_row_metadata`.
 - `sample_individual_feasible` and `sample_all_feasible` take a custom base sampler `sampler`
   (`(bounds, count, seed) -> rows`, the box SSO sampler form).
+- Surrogates: Gaussian `kernel_candidates` and `basis_candidates` accept Python callables
+  (`GaussianKernelCandidate::callback` and `GaussianBasisCandidate::callback`, named
+  `python_covariance_<k>` and `python_trend_<k>`); nonlinear `initial_parameters` accepts one start per
+  output (`NonlinearInitialParameters::PerOutput`); SVM classifier options accept `search_validation`
+  (`SvmSearchValidation`); the native and the binding models forward `supports_sample_weights`.
+- Learning: scheduled top-down strategy options accept `model_type` (`TopDownModelType`, installs
+  `TopDownSelector` presets in `train_learning_workflow` and `train_mapping_workflow`);
+  `train_learning_workflow` accepts the callback `training_weight_function` (`TrainingWeightFitter`).
+- `find_uncertainty_score` calls the native `find_uncertainty_score_with`: options `measure_choice` and
+  `deficit_weight`, `bounds=None`, `LearningEvaluation` replies, and the hooks `sampler`, `score_good`,
+  and `score_bad`; the result copies the new native keys and the batch records their new fields.
 
 ### Performance work from the audit of 2026-11-11
 

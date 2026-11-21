@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Generator
 import unittest
-from typing import cast
+from typing import Literal, cast
 
 import numpy as np
 from numpy.typing import NDArray
@@ -18,6 +18,7 @@ from designoptrs import (
 )
 from designoptrs.contracts import (
     EffectiveAcquisitionOptimizerOptions, SamplingOptimizationQuery, SamplingOptimizationReport,
+    UncertaintyScoreSearchOptions,
 )
 
 FloatArray = NDArray[np.float64]
@@ -688,6 +689,161 @@ class SurrogateLearningWorkflows(unittest.TestCase):
         self.assertEqual(sum(label is None for label in search["evaluated_label"]), 3)
         self.assertEqual(int(np.isnan(search["evaluated_score"]).sum()), 3)
         self.assertIsNone(search["history"])
+
+    def test_uncertainty_search_reports_strata_settings_and_accepts_hooks(self) -> None:
+        """Protect the new options, result keys, and hooks of find_uncertainty_score.
+
+        Two checks of five candidates take the ranks 0 and 4, and two strata partition the pool. The record echoes the
+        requested settings and the generator state, and each batch record has its iteration and measure groups.
+        A sampler, a good-row scorer, a deficit weight, the mapping form of evaluate, the physical measure choice,
+        and the training-derived region reach the native search. Regression: a key is lost, a hook is ignored, or
+        the selected measure group is wrong.
+        """
+        from designoptrs import LearningEvaluation
+
+        model = Surrogate()
+        model.fit([[0.0], [0.25], [0.5], [1.0]], [[0.0], [0.25], [0.5], [1.0]])
+
+        def evaluate(samples: FloatArray) -> FloatArray:
+            """Return the exact scalar response."""
+            return samples.copy()
+
+        options: UncertaintyScoreSearchOptions = {"candidate_count": 5, "evaluation_budget": 2,
+                                                  "evaluation_batch_size": 1}
+        search = find_uncertainty_score(model, evaluate, DesignBox([0.0], [1.0]), conversion={"upper_limit": 0.75},
+                                        options=options, seed=2)
+        self.assertEqual(search["checked_indices"], [0, 4])
+        self.assertEqual(search["score_strata"].shape, (2, 2))
+        self.assertIsNone(search["nearest_error_score"])
+        self.assertEqual((search["candidate_count"], search["evaluation_budget"], search["evaluation_batch_size"]),
+                         (5, 2, 1))
+        self.assertFalse(search["custom_score_good"])
+        self.assertIsNone(search["deficit_weight"])
+        self.assertIsNotNone(search["initial_rng_state"])
+        history = search["history"]
+        assert history is not None
+        self.assertEqual([record["iteration"] for record in history], [1, 2])
+        self.assertIsNone(history[0]["physical_feasibility"])
+        performance = history[0]["performance"]
+        assert performance is not None
+        self.assertEqual(performance.shape, (1, 1))
+        self.assertEqual(history[0]["predicted_deficit"].shape, (1, 1))
+        draws: list[int] = []
+
+        def sampler(bounds: DesignBox, count: int, seed: int) -> FloatArray:
+            """Return evenly spaced candidates inside the sampling box."""
+            draws.append(count)
+            return bounds.lower + (bounds.upper - bounds.lower) * np.linspace(0.0, 1.0, count)[:, None]
+
+        def good(deficits: FloatArray, weights: FloatArray) -> FloatArray:
+            """Score every satisfying row with the same negative value."""
+            return -np.ones(len(deficits))
+
+        def mapping(samples: FloatArray) -> LearningEvaluation[None]:
+            """Return the exact response as the performance group of a mapping evaluation."""
+            return LearningEvaluation(samples.copy(), None)
+
+        hooked = find_uncertainty_score(model, mapping, None, conversion={"upper_limit": 0.75},
+                                        options={**options, "deficit_weight": 2.0}, sampler=sampler, score_good=good)
+        self.assertEqual(draws, [5])
+        self.assertTrue(hooked["custom_score_good"])
+        np.testing.assert_array_equal(hooked["deficit_weight"], [2.0])
+        # The relaxed face of the good training designs reaches the nearest excluded design, x = 1.
+        np.testing.assert_array_equal(hooked["sampling_box"].upper, [1.0])
+        physical = find_uncertainty_score(model, evaluate, DesignBox([0.0], [1.0]), conversion={"upper_limit": 0.75},
+                                          options={**options, "measure_choice": "physical-feasibility"}, seed=2)
+        physical_history = physical["history"]
+        assert physical_history is not None
+        self.assertIsNone(physical_history[0]["performance"])
+        self.assertIsNotNone(physical_history[0]["physical_feasibility"])
+        with self.assertRaisesRegex(ValueError, "measure_choice"):
+            find_uncertainty_score(model, evaluate, None, options={"measure_choice": cast(Literal["performance"], "solution")})
+
+    def test_top_down_model_type_installs_the_matching_preset_selectors(self) -> None:
+        """Protect the model_type strategy option of scheduled top-down learning.
+
+        "point-prediction" installs random regional pools and "gaussian" installs optimal acquisition on both
+        selector slots. The option applies to scheduled top-down learning only. Regression: the option is ignored,
+        so the built-in selection runs, or it is accepted silently by another strategy.
+        """
+        from designoptrs import train_learning_workflow
+
+        model = Surrogate("gaussian-process", options={"basis": "zero", "standardize": False,
+                                                       "optimize_hyperparameters": False, "kernel_candidates": None, "basis_candidates": None})
+        model.fit([[-1.0], [0.0], [1.0]], [[-1.0], [0.0], [1.0]])
+
+        def evaluate(rows: FloatArray) -> FloatArray:
+            """Return the exact physical fixture response."""
+            return rows.copy()
+
+        for model_type, kind in (("point-prediction", "regional-pool"), ("gaussian", "optimal")):
+            with self.subTest(model_type=model_type):
+                result = train_learning_workflow(model, evaluate, DesignBox([-1.0], [1.0]),
+                                                  initialization="model", strategy="scheduled_top_down",
+                                                  limits=ResponseLimits([-0.2], [0.2]),
+                                                  options={"run": {"iterations": 1}, "retain_empty_rounds": True},
+                                                  strategy_options={"individual_limit_cadence": "combined-only", "exploration_cadence": 1,
+                                                                    "candidate_count": 8, "model_type": cast(Literal["gaussian"], model_type)},
+                                                  seed=4)
+                history = result["history"]
+                assert history is not None
+                kinds = {selection["evidence"]["kind"] for selection in history[0]["selections"] if selection["evidence"]}
+                self.assertEqual(kinds, {kind})
+        with self.assertRaisesRegex(ValueError, "does not apply"):
+            train_learning_workflow(model, evaluate, DesignBox([-1.0], [1.0]), initialization="model",
+                                    strategy_options={"model_type": "gaussian"})
+        with self.assertRaisesRegex(ValueError, "model_type"):
+            train_learning_workflow(model, evaluate, DesignBox([-1.0], [1.0]), initialization="model",
+                                    strategy="scheduled_top_down", limits=ResponseLimits([-0.2], [0.2]),
+                                    strategy_options={"model_type": cast(Literal["gaussian"], "kriging")})
+
+    def test_training_weights_reach_every_fit_and_need_a_weighted_model(self) -> None:
+        """Protect the training_weight_function callback of scheduled top-down learning.
+
+        The function receives the fit responses and the response limits and returns one weight per row. A model
+        without weight support raises ValueError before any evaluation, and a custom fitter conflicts with it.
+        Regression: the weights never reach the fit, a weightless model spends evaluations, or the model weight
+        capability is not forwarded through the binding model.
+        """
+        from designoptrs import train_learning_workflow
+
+        received: list[tuple[tuple[int, ...], FloatArray, FloatArray]] = []
+
+        def weights(measures: FloatArray, lower: FloatArray, upper: FloatArray) -> FloatArray:
+            """Record the call and return unit weights."""
+            received.append((measures.shape, lower.copy(), upper.copy()))
+            return np.ones(len(measures))
+
+        evaluated: list[int] = []
+
+        def evaluate(rows: FloatArray) -> FloatArray:
+            """Return the exact response and count the evaluated rows."""
+            evaluated.append(len(rows))
+            return rows.copy()
+
+        limits = ResponseLimits([0.2], [0.8])
+        # A linear model predicts means only, so the point-prediction preset (random pools) serves its requests.
+        train_learning_workflow(Surrogate(), evaluate, DesignBox([0.0], [1.0]), initialization="designs",
+                                initial_designs=[[0.0], [0.5], [1.0]], strategy="scheduled_top_down", limits=limits,
+                                options={"run": {"iterations": 1}},
+                                strategy_options={"model_type": "point-prediction", "candidate_count": 8},
+                                callbacks={"training_weight_function": weights}, seed=1)
+        self.assertTrue(received)
+        shape, lower, upper = received[0]
+        self.assertEqual(shape, (3, 1))
+        np.testing.assert_array_equal(lower, [0.2])
+        np.testing.assert_array_equal(upper, [0.8])
+        evaluated.clear()
+        with self.assertRaisesRegex(ValueError, "sample weights"):
+            train_learning_workflow(Surrogate("gaussian-process"), evaluate, DesignBox([0.0], [1.0]),
+                                    initialization="designs", initial_designs=[[0.0], [1.0]],
+                                    strategy="scheduled_top_down", limits=limits,
+                                    callbacks={"training_weight_function": weights})
+        self.assertEqual(evaluated, [])
+        with self.assertRaisesRegex(ValueError, "supply one"):
+            train_learning_workflow(Surrogate(), evaluate, DesignBox([0.0], [1.0]), strategy="scheduled_top_down",
+                                    limits=limits, callbacks={"training_weight_function": weights,
+                                                              "fitter": lambda model, samples, measures, stage: None})
 
     def test_native_regional_samplers_keep_copied_proposals_and_separate_membership(self) -> None:
         """Literal proposals identify boundary ranking and explicit two-ray regional evidence without Python numerical search."""

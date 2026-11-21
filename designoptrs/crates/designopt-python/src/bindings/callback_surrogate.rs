@@ -114,6 +114,13 @@ impl TrainableModel for CallbackSurrogateModel {
         self.fit_weighted(samples, measures, None)
     }
 
+    /// Report true: the Python `fit` receives the filtered row weights as `weights` and must apply them.
+    ///
+    /// A Python model that ignores `weights` fits an unweighted model; the binding cannot detect that.
+    fn supports_sample_weights(&self) -> bool {
+        true
+    }
+
     /// Filter paired rows natively, then supply copied designs, responses, and optional row weights to a fresh Python model.
     fn fit_weighted(
         &mut self,
@@ -506,6 +513,10 @@ impl TrainableModel for BindingModel {
         weights: Option<ArrayView1<'_, f64>>,
     ) -> Result<()> {
         self.model_mut().fit_weighted(samples, measures, weights)
+    }
+    /// Forward the weight capability of the selected native or callback model.
+    fn supports_sample_weights(&self) -> bool {
+        self.model().supports_sample_weights()
     }
     /// Preserve native or explicitly supplied predictor-count evidence.
     fn n_predictors(&self) -> Option<usize> {
