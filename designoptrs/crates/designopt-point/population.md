@@ -586,6 +586,20 @@ Optional populations and histories use the existing retention controls.
 Differential records retain donors after clipping and integer projection, plus final projected trials.
 Their acceptance masks describe the selection of `constraint_selection`.
 
+`PopulationFeasibilityOptions::retain_evaluations` (default false, as DesignOptPy `retain_evaluations`) keeps the
+decomposition record (`ObjectiveEvaluation` of the `merit` module) of each evaluated design in differential evolution,
+particle swarm, the genetic algorithm, and CMA-ES. A record holds the design, the objective, the merit, the residuals,
+and the penalty and barrier sums of `evaluation`, computed also at `penalty_constant == 0`; its `objective` equals the merit.
+The records sit on the candidates (`FeasiblePopulationCandidate::evaluation`, so on every population, initial, and incumbent row),
+on each generation record (`FeasiblePopulationIteration::evaluation`, the record of the incumbent), on the result
+(`final_evaluation`, the record of the returned point), and on the domain differential-evolution details (`trial_evaluations`).
+Each entry is the record of the observation behind the aligned value. A differential-evolution trial equal to its target takes
+the target's record, and a design that the exact-design store serves takes the stored record.
+A skipped objective and an invoked nonfinite objective under `Reject` have no record.
+The records change no callback count, draw, design, or status. Tradeoff: policy work and memory grow with the evaluated rows,
+and a policy error now stops the run also at `penalty_constant == 0`.
+Direct sampling and Pareto search keep no records, as in DesignOptPy, so they reject the switch.
+
 ### Swarm, genetic search, and covariance adaptation
 
 `particle_swarm_with_domain` compares personal and global memories by physical feasibility first by default.
@@ -775,6 +789,8 @@ Population and history retention are optional.
 `history.populations` controls population snapshots inside those records, the Pareto `offspring` included.
 `history.algorithm_details` controls scalar algorithm-specific evidence (the differential-evolution and genetic
 decision draws and mutation vectors included) and Pareto survivor-selection ranks and crowding.
+`PopulationFeasibilityOptions::retain_evaluations` adds the decomposition records of the domain population methods
+(see "Original-model result evidence").
 Progress callbacks observe every completed generation or batch, even when history retention is disabled.
 Return `true` from a progress callback to request `Stopped`.
 The selected diagnostic fields also apply to callback records.

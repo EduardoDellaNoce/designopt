@@ -25,7 +25,7 @@ use crate::constrained::{ConstraintResiduals, ConstraintTolerances, NonlinearCon
 use crate::evaluation::{call_objective_rows, objective_channel};
 use crate::hypervolume::pareto_hypervolume_with_options;
 pub use crate::hypervolume::{HypervolumeOptions, HypervolumeTarget};
-use crate::merit::{EvaluationOptions, merit_record};
+use crate::merit::{EvaluationOptions, ObjectiveEvaluation, merit_record};
 use crate::{EvaluationCounts, Objective, OptimizationStatus};
 
 /// Decide how a scalar or vector callback's nonfinite observations affect the search.
@@ -245,6 +245,12 @@ pub enum PopulationDetails {
         donors: Array2<f64>,
         /// Crossover output, including unchanged targets. Domain entry points project integer coordinates.
         trials: Array2<f64>,
+        /// Decomposition record of each row of `trials`, in the domain entry points when
+        /// `PopulationFeasibilityOptions::retain_evaluations` is true; `None` in the plain route
+        /// and when not retained. A trial equal to its target was not evaluated, so its entry is
+        /// the target's record, the observation behind its value. A `None` entry marks a skipped
+        /// objective or an invoked nonfinite objective under `InvalidObjectivePolicy::Reject`.
+        trial_evaluations: Option<Vec<Option<ObjectiveEvaluation>>>,
         /// Per-coordinate crossover decisions, including choices equal to target coordinates.
         donor_coordinates: Array2<bool>,
         /// Uniform draws in `[0, 1)` that crossover compared with `crossover_probability`, one row
@@ -567,6 +573,7 @@ pub fn differential_evolution(
                     difference_vectors,
                     donors,
                     trials,
+                    trial_evaluations: None,
                     donor_coordinates: mask,
                     recombination_factors: factors,
                     forced_coordinates,
@@ -2465,8 +2472,9 @@ pub struct PopulationFeasibilityOptions {
     /// Default: false.
     ///
     /// The solver keeps every evaluated candidate in a map keyed by the exact coordinates of its
-    /// projected design. A later equal design reuses the stored candidate, without a callback or a
-    /// reserved budget row, and the result counts it in `reused_evaluations`. On integer and coarse
+    /// projected design. A later equal design reuses the stored candidate (with its `evaluation`
+    /// record), without a callback or a reserved budget row, and the result counts it in
+    /// `reused_evaluations`. On integer and coarse
     /// mixed domains, a contracting population projects many trials onto evaluated lattice points.
     /// Initialization, differential evolution, the genetic algorithm, and direct sampling reserve
     /// only the designs that need a call. Particle swarm, CMA-ES, and Pareto search reserve their
@@ -2475,6 +2483,25 @@ pub struct PopulationFeasibilityOptions {
     /// differ. The reuse assumes deterministic models: a noisy or stateful callback gets fewer fresh
     /// observations. The map grows with the number of distinct evaluated designs.
     pub reuse_equal_designs: bool,
+    /// Whether the records keep the objective decomposition (`ObjectiveEvaluation`) of the
+    /// evaluated designs. Default: false.
+    ///
+    /// True runs the penalty and barrier policies of `evaluation` for every evaluated row, also
+    /// with `penalty_constant == 0`, and keeps one record per row: `evaluation` of each
+    /// `FeasiblePopulationCandidate` (so of every population row, initial row, and incumbent),
+    /// `evaluation` of each `FeasiblePopulationIteration`, `final_evaluation` of the result, and
+    /// `trial_evaluations` of the domain differential-evolution details. Each entry is the record
+    /// of the observation behind the aligned value: a differential-evolution trial equal to its
+    /// target takes its target's record, and a design served by the exact-design store takes the
+    /// stored record. A `None` entry marks an objective that `InfeasibleObjectiveEvaluation::Skip`
+    /// skipped, or an invoked nonfinite objective under `InvalidObjectivePolicy::Reject`.
+    /// It changes no callback row count, no random draw, no design, and no status.
+    /// Tradeoff: policy work and memory grow with the evaluated rows, and a policy error (for
+    /// example a penalty that returns NaN) now stops the run also with `penalty_constant == 0`.
+    /// Direct sampling and Pareto search keep no decomposition records, as in DesignOptPy, so they
+    /// reject true before any draw or callback. DesignOptPy has the same option
+    /// (`PopulationOptions.retain_evaluations`).
+    pub retain_evaluations: bool,
 }
 
 impl Default for PopulationFeasibilityOptions {
@@ -2487,6 +2514,7 @@ impl Default for PopulationFeasibilityOptions {
             evaluation: EvaluationOptions::default(),
             infeasible_objective: InfeasibleObjectiveEvaluation::Evaluate,
             reuse_equal_designs: false,
+            retain_evaluations: false,
         }
     }
 }
@@ -2523,6 +2551,16 @@ pub struct FeasiblePopulationCandidate {
     pub raw_violation: f64,
     /// Largest tolerance-adjusted excess. Infinity records an explicitly rejecting residual.
     pub violation: f64,
+    /// Decomposition of `merit` (`ObjectiveEvaluation` of the `merit` module) when
+    /// `PopulationFeasibilityOptions::retain_evaluations` is true: the design, `[objective_value]`
+    /// as the base objective, the merit as `objective`, the residuals (`None` without a residual
+    /// callback), and the penalty and barrier sums of `evaluation`, computed also at
+    /// `penalty_constant == 0`. `record.objective` equals `merit`. `None` when the option is
+    /// false, for a skipped objective, and for an invoked nonfinite objective under
+    /// `InvalidObjectivePolicy::Reject`, whose merit is `None`. A candidate that the exact-design
+    /// store serves keeps its stored record. DesignOptPy keeps these records in
+    /// `population_evaluations` and `initial_population_evaluations`.
+    pub evaluation: Option<ObjectiveEvaluation>,
 }
 
 /// Exact stopping evidence for an additive constrained/integer population solve.
@@ -2675,6 +2713,11 @@ pub struct FeasiblePopulationIteration {
     /// merit replaces it (a finite merit before positive infinity, any merit before None). It is the
     /// incumbent under `ConstraintSelection::ScalarMerit`.
     pub best_merit: Option<FeasiblePopulationCandidate>,
+    /// Decomposition record of the incumbent of the selection mode after this generation, the
+    /// design that the result would return now (`PopulationConvergenceState::optimum`). `None`
+    /// unless `PopulationFeasibilityOptions::retain_evaluations` is true, and `None` when that
+    /// incumbent has no record (see `FeasiblePopulationCandidate::evaluation`).
+    pub evaluation: Option<ObjectiveEvaluation>,
     /// Actual original callback invocations. All derivative and subproblem fields remain zero.
     pub counts: EvaluationCounts,
     /// Invoked nonfinite objective observations accepted under Reject.
@@ -2742,6 +2785,12 @@ pub struct FeasiblePopulationResult {
     /// replaces it (a finite merit before positive infinity, any merit before None), so it exists
     /// after any observation. It selects `point` under `ScalarMerit` and is diagnostic otherwise.
     pub best_merit: Option<FeasiblePopulationCandidate>,
+    /// Decomposition record of the observation that `point` returns. `None` unless
+    /// `PopulationFeasibilityOptions::retain_evaluations` is true, without an observation (a
+    /// denied initial population), and when that observation has no record (see
+    /// `FeasiblePopulationCandidate::evaluation`). A mapped workflow keeps its own response record
+    /// in `MappedOptimizationResult::final_evaluation`, a field of another type.
+    pub final_evaluation: Option<ObjectiveEvaluation>,
     /// Invoked original objective and residual callbacks, charged separately.
     pub counts: EvaluationCounts,
     /// Number of nonfinite objective observations under Reject.
@@ -2945,7 +2994,19 @@ pub fn differential_evolution_with_callbacks(
                 let observed =
                     run.evaluate_rows(problem, &domain, trials.select(Axis(0), &changed).view())?;
                 let mut accepted = vec![false; n];
+                // An unchanged trial is its target, so it starts with the target's record.
+                let mut trial_evaluations = (feasibility.retain_evaluations
+                    && options.population.history.algorithm_details)
+                    .then(|| {
+                        state
+                            .iter()
+                            .map(|target| target.evaluation.clone())
+                            .collect::<Vec<_>>()
+                    });
                 for (&row, trial) in changed.iter().zip(observed) {
+                    if let Some(records) = trial_evaluations.as_mut() {
+                        records[row] = trial.evaluation.clone();
+                    }
                     if candidate_better(&trial, &state[row], feasibility.constraint_selection) {
                         state[row] = trial;
                         accepted[row] = true;
@@ -2960,6 +3021,7 @@ pub fn differential_evolution_with_callbacks(
                         difference_vectors,
                         donors,
                         trials,
+                        trial_evaluations,
                         donor_coordinates,
                         recombination_factors: factors,
                         forced_coordinates,
@@ -3679,8 +3741,10 @@ impl<'options> PhysicalPopulationRun<'options> {
     /// objective value, positive infinity when a residual rejects the design, and None without an
     /// objective value. With a term, `merit_record` computes it from `[objective_value]` and the
     /// residuals (`None` without a residual callback); a `+inf` objective or a rejecting residual
-    /// gives `+inf` there too. The formula runs only for a term, so a run without a term copies
-    /// nothing and stays bit-identical. A policy error of `merit_record` is an `Evaluation` error.
+    /// gives `+inf` there too. Under `retain_evaluations`, the same call keeps its record, with the
+    /// policies run also at `penalty_constant == 0`, as the candidate's `evaluation`. The formula
+    /// runs only for a term or a record, so a default run copies nothing and stays bit-identical.
+    /// A policy error of `merit_record` is an `Evaluation` error.
     fn record_candidate(
         &mut self,
         point: Array1<f64>,
@@ -3710,21 +3774,22 @@ impl<'options> PhysicalPopulationRun<'options> {
                     .then_some(scalar)
             }
         };
-        let merit = match objective_value {
-            Some(value) if self.merit_terms => Some(
-                merit_record(
+        let retain = self.feasibility.retain_evaluations;
+        let (merit, evaluation) = match objective_value {
+            Some(value) if self.merit_terms || retain => {
+                let record = merit_record(
                     point.view(),
                     Array1::from_elem(1, value).view(),
                     has_constraints.then_some(&residuals),
                     &self.feasibility.evaluation,
-                    false,
-                )?
-                .objective,
-            ),
+                    retain,
+                )?;
+                (Some(record.objective), retain.then_some(record))
+            }
             // A rejecting residual has infinite violation. Its merit is positive infinity, so a
             // finite objective cannot carry a rejected design to the top of a scalar-merit ranking.
-            _ if violation == f64::INFINITY => objective_value.map(|_| f64::INFINITY),
-            _ => objective_value,
+            _ if violation == f64::INFINITY => (objective_value.map(|_| f64::INFINITY), None),
+            _ => (objective_value, None),
         };
         let candidate = FeasiblePopulationCandidate {
             point,
@@ -3736,6 +3801,7 @@ impl<'options> PhysicalPopulationRun<'options> {
             raw_violation: residuals.violation(),
             residuals,
             violation,
+            evaluation,
         };
         if let Some((observations, key)) = self.observations.as_mut().zip(key) {
             observations.insert(key, candidate.clone());
@@ -3825,6 +3891,7 @@ impl<'options> PhysicalPopulationRun<'options> {
             best_infeasible: self.best_infeasible.clone(),
             best_objective: self.best_objective.clone(),
             best_merit: self.best_merit.clone(),
+            evaluation: physical_incumbent(self).and_then(|x| x.evaluation.clone()),
             counts: self.ledger.counts(),
             invalid_objectives: self.invalid,
             population_spread_satisfied: spread,
@@ -3867,6 +3934,7 @@ impl<'options> PhysicalPopulationRun<'options> {
                 .and_then(|rows| (rows.nrows() > 0).then(|| rows.row(0).to_owned()))
         });
         let objective_value = selected.and_then(|x| x.objective_value);
+        let final_evaluation = selected.and_then(|x| x.evaluation.clone());
         let feasible = selected.is_some_and(|x| x.physically_feasible);
         let (spread, physical) =
             physical_population_checks(&state, self.options.population_tolerance, selection);
@@ -3910,6 +3978,7 @@ impl<'options> PhysicalPopulationRun<'options> {
             best_infeasible: self.best_infeasible,
             best_objective: self.best_objective,
             best_merit: self.best_merit,
+            final_evaluation,
             counts: self.ledger.counts(),
             invalid_objectives: self.invalid,
             reused_evaluations: self.reused,
@@ -4216,7 +4285,8 @@ fn convergence_gate(
 ///
 /// 1. `feasibility.evaluation.validate()`, with the messages of the merit policy.
 /// 2. Direct sampling and Pareto search rank feasible first only. They reject `ScalarMerit`, and
-///    then any merit term or a scalarizer of `evaluation`, which they would not read.
+///    then any merit term or a scalarizer of `evaluation`, which they would not read, and then
+///    `retain_evaluations`, because they keep no decomposition records.
 /// 3. The population methods reject a scalarizer, because the domain objective is already
 ///    scalar; then `FeasibleFirst` with a merit term, which feasible-first ranking would not
 ///    read; then `ScalarMerit` with `InfeasibleObjectiveEvaluation::Skip`, because scalar-merit
@@ -4252,6 +4322,11 @@ pub(crate) fn validate_feasibility_options(
                 "direct sampling and Pareto search do not read {}; remove these terms",
                 names.join(", ")
             ));
+        }
+        if feasibility.retain_evaluations {
+            return input_error(
+                "retain_evaluations is supported by differential evolution, particle swarm, the genetic algorithm, and CMA-ES",
+            );
         }
         return Ok(());
     }

@@ -577,7 +577,8 @@ impl Default for WorkflowOptions {
 /// population solver always rejects, with its messages:
 /// an invalid `PopulationFeasibilityOptions::evaluation` policy,
 /// `ConstraintSelection::ScalarMerit` for sampling, a merit term or a scalarizer of
-/// `evaluation` for sampling, a scalarizer for DE, PSO, GA, and CMA-ES, a merit term under
+/// `evaluation` for sampling, `retain_evaluations` for sampling, a scalarizer for DE, PSO, GA,
+/// and CMA-ES, a merit term under
 /// `FeasibleFirst` for DE, PSO, GA, and CMA-ES, `ScalarMerit` together with
 /// `InfeasibleObjectiveEvaluation::Skip` for DE, PSO, GA, and CMA-ES,
 /// `GeneticAlgorithmOptions::reuse_equal_designs`, `InfeasibleObjectiveEvaluation::Skip` for GA

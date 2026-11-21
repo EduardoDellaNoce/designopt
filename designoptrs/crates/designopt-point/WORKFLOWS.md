@@ -46,7 +46,8 @@ optimization and the gradient methods have no variant yet. A penalty/barrier met
 - the option values that the domain form of a population solver always rejects, with its messages:
   an invalid `PopulationFeasibilityOptions::evaluation` merit policy;
   `ConstraintSelection::ScalarMerit` for sampling (direct sampling ranks feasible first only), and
-  for sampling also a merit term or a scalarizer of `evaluation`; a scalarizer for DE, PSO, GA,
+  for sampling also a merit term or a scalarizer of `evaluation` and `retain_evaluations` (direct
+  sampling keeps no decomposition records); a scalarizer for DE, PSO, GA,
   and CMA-ES (their domain objective is already scalar); a merit term under `FeasibleFirst` for DE,
   PSO, GA, and CMA-ES (feasible-first ranking would not read it);
   `ScalarMerit` together with `InfeasibleObjectiveEvaluation::Skip` for DE, PSO, GA, and CMA-ES
