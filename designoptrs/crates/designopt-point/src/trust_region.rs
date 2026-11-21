@@ -10,6 +10,7 @@ use crate::PointBounds;
 use designopt_core::{DesignOptError, Result};
 use ndarray::{Array1, Array2, ArrayView1};
 
+use crate::constrained::{CoreOutcome, NonlinearConstraints, minimize_merit};
 use crate::differentiation::{
     AxialStage, CoordinateControl, DEFAULT_GRADIENT_STEP, DEFAULT_HESSIAN_STEP,
     FirstDerivativeStencil, Hessian, HessianControls, HessianDifferences, bounded_step_point,
@@ -17,7 +18,7 @@ use crate::differentiation::{
     maximum_step, projected_gradient_norm, stable_norm, validate_domain,
 };
 use crate::evaluation::CountedObjective;
-use crate::{EvaluationCounts, Gradient, Objective, OptimizationStatus};
+use crate::{EvaluationCounts, EvaluationOptions, Gradient, Objective, OptimizationStatus};
 
 /// Configure interval-bounded trust-region models, derivative work, and optional diagnostics.
 #[derive(Clone, Debug)]
@@ -218,9 +219,15 @@ pub struct TrustRegionResult {
     pub status: OptimizationStatus,
     /// Solver termination before later final qualification.
     pub solver_status: OptimizationStatus,
-    /// True only after stable projected stationarity and box feasibility were verified.
+    /// True only after stable projected stationarity and feasibility were verified.
+    ///
+    /// `trust_region` verifies the box only. `trust_region_with_constraints` also requires the
+    /// residuals of its constraints to meet their tolerances at the returned design.
     pub success: bool,
-    /// Inclusive box feasibility of the retained design. General constraints are not checked.
+    /// Feasibility of the retained design, or `None` without evidence.
+    ///
+    /// `trust_region` reports inclusive box feasibility and checks no general constraint.
+    /// `trust_region_with_constraints` reports the box and the residual tolerances.
     pub feasible: Option<bool>,
     /// Human-readable termination evidence.
     pub message: String,
@@ -232,6 +239,13 @@ pub struct TrustRegionResult {
     pub projected_gradient_norm: Option<f64>,
     /// Radius after the last model-agreement test.
     pub final_radius: f64,
+    /// Largest raw constraint excess (tolerance zero) of the evidence that decided `feasible`, in
+    /// residual units, or `None` when `feasible` is `None`.
+    ///
+    /// `trust_region` returns designs inside the box and checks no constraint, so it reports
+    /// `Some(0.0)` whenever `feasible` is `Some(true)`. `trust_region_with_constraints` reports the
+    /// violation of the residuals that decided feasibility. DesignOptPy has the same field.
+    pub constraint_violation: Option<f64>,
     /// Total wall-clock seconds, including user callbacks.
     pub elapsed_seconds: f64,
     /// Optional selected trial/model records.
@@ -261,6 +275,104 @@ pub fn trust_region(
     initial_point: ArrayView1<'_, f64>,
     bounds: &PointBounds,
     options: &TrustRegionOptions,
+    gradient_callback: Option<&mut dyn Gradient>,
+    hessian_callback: Option<&mut dyn Hessian>,
+    progress: Option<&mut TrustRegionProgressCallback<'_>>,
+) -> Result<TrustRegionResult> {
+    let mut calls = CountedObjective::new(objective, options.max_evaluations);
+    trust_region_counted(
+        &mut calls,
+        initial_point,
+        bounds,
+        options,
+        gradient_callback,
+        hessian_callback,
+        progress,
+    )
+}
+
+/// Minimize the constraint merit of a bounded scalar with truncated-Newton trust-region trials.
+///
+/// # Inputs and outputs
+///
+/// Inputs follow `trust_region`, plus `constraints` (residuals and tolerances) and `evaluation`, the
+/// scalarization and constraint-merit policy of the minimized merit, applied to the residuals of
+/// `constraints`. The default policy has no terms, so the merit equals the objective; the residuals
+/// are still evaluated and qualify the returned design. A supplied gradient or Hessian must be that of
+/// the merit. The result follows `trust_region`: `objective_value`, the records, and
+/// `initial_objective_value` report the merit; `feasible`, `success`, `status`, and
+/// `constraint_violation` come from the final qualification; `counts` reports the physical objective
+/// and constraint rows and batches.
+///
+/// Errors (`InvalidInput`, before any model call): an invalid policy, invalid tolerances or no
+/// residual, and the input errors of `trust_region`. A `+inf` merit at a finite-difference probe is
+/// an `Evaluation` error.
+///
+/// # Algorithm and limits
+///
+/// The algorithm is that of `trust_region` on the merit. `options.max_evaluations` caps objective
+/// plus constraint rows. A `+inf` trial merit is a rejected trial: its actual reduction is far below
+/// the prediction, so the radius contracts. Its record holds the placeholder `1e110`. The final
+/// qualification follows `gradient_method_with_constraints`. A merit minimum outside the constraints
+/// reports `Infeasible`, without success. DesignOptPy passes the policy as
+/// `TrustRegionOptions.evaluation`.
+#[allow(clippy::too_many_arguments)]
+pub fn trust_region_with_constraints(
+    objective: &mut dyn Objective,
+    initial_point: ArrayView1<'_, f64>,
+    bounds: &PointBounds,
+    constraints: &mut NonlinearConstraints<'_>,
+    options: &TrustRegionOptions,
+    evaluation: &EvaluationOptions,
+    gradient_callback: Option<&mut dyn Gradient>,
+    hessian_callback: Option<&mut dyn Hessian>,
+    progress: Option<&mut TrustRegionProgressCallback<'_>>,
+) -> Result<TrustRegionResult> {
+    let (mut result, qualified) = minimize_merit(
+        objective,
+        bounds,
+        constraints,
+        options.max_evaluations,
+        evaluation,
+        |calls| {
+            trust_region_counted(
+                calls,
+                initial_point,
+                bounds,
+                options,
+                gradient_callback,
+                hessian_callback,
+                progress,
+            )
+        },
+        |result| CoreOutcome {
+            point: result.point.clone(),
+            evaluated: result.objective_value.is_some(),
+            status: result.status,
+            success: result.success,
+        },
+    )?;
+    result.status = qualified.status;
+    result.solver_status = qualified.solver_status;
+    result.success = qualified.success;
+    result.feasible = qualified.feasible;
+    result.constraint_violation = qualified.constraint_violation;
+    qualified.physical_counts(&mut result.counts);
+    if let Some(message) = qualified.message {
+        result.message = message.into();
+    }
+    Ok(result)
+}
+
+/// Run `trust_region` on an existing physical or transformed counting boundary.
+///
+/// Inputs and output follow `trust_region`. The caller owns the row limit, so
+/// `options.max_evaluations` is unused here.
+fn trust_region_counted(
+    calls: &mut CountedObjective<'_>,
+    initial_point: ArrayView1<'_, f64>,
+    bounds: &PointBounds,
+    options: &TrustRegionOptions,
     mut gradient_callback: Option<&mut dyn Gradient>,
     mut hessian_callback: Option<&mut dyn Hessian>,
     mut progress: Option<&mut TrustRegionProgressCallback<'_>>,
@@ -269,7 +381,6 @@ pub fn trust_region(
     options.validate()?;
     validate_domain(initial_point, Some(bounds))?;
     let mut current = initial_point.to_owned();
-    let mut calls = CountedObjective::new(objective, options.max_evaluations);
     calls.counts.analytic_gradient = gradient_callback.as_ref().map(|_| 0);
     calls.counts.analytic_hessian = hessian_callback.as_ref().map(|_| 0);
     if options.hessian_differences == HessianDifferences::GradientDifferences
@@ -319,7 +430,7 @@ pub fn trust_region(
         let Some(current_value) = value else { break };
         if gradient.is_none() {
             gradient = trust_gradient(
-                &mut calls,
+                calls,
                 &current,
                 current_value,
                 bounds,
@@ -344,14 +455,14 @@ pub fn trust_region(
         if hessian.is_none() {
             hessian = match axial.take() {
                 Some(stage) => complete_axial_hessian(
-                    &mut calls,
+                    calls,
                     &current,
                     bounds,
                     stage,
                     options.hessian_differences,
                 )?,
                 None => calculate_solver_hessian(
-                    &mut calls,
+                    calls,
                     &current,
                     current_value,
                     Some(g),
@@ -505,7 +616,7 @@ pub fn trust_region(
 
         if accepted {
             gradient = trust_gradient(
-                &mut calls,
+                calls,
                 &current,
                 next_value,
                 bounds,
@@ -555,6 +666,7 @@ pub fn trust_region(
         counts: calls.counts,
         projected_gradient_norm: norm,
         final_radius: radius,
+        constraint_violation: feasible.filter(|&inside| inside).map(|_| 0.0),
         elapsed_seconds: start.elapsed().as_secs_f64(),
         history: Vec::from(history),
     })

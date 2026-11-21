@@ -142,6 +142,23 @@ fn candidates(result: &SolveResult, custom: bool, reuse: bool) -> Vec<Candidate>
                     }
                 }
             }
+            // The gradient records hold the merit of each design and no residuals, so the
+            // selection evaluates their candidates in the counted batch.
+            SolverDetails::Gradient(record) => {
+                for item in &record.history {
+                    push(&item.point, Some(item.objective_value), None);
+                }
+            }
+            SolverDetails::LimitedMemoryBfgs(record) => {
+                for item in &record.history {
+                    push(&item.point, Some(item.objective_value), None);
+                }
+            }
+            SolverDetails::TrustRegion(record) => {
+                for item in &record.history {
+                    push(&item.point, Some(item.objective_value), None);
+                }
+            }
             SolverDetails::Sequential | SolverDetails::Custom => {}
         }
     }

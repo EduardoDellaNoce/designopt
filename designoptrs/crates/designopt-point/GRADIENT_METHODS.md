@@ -29,6 +29,26 @@ A true return requests a final stationarity check. It does not certify convergen
 The progress callback observes a completed search and can request `Stopped`.
 This callback runs before the next endpoint derivative check, independently of history retention.
 
+The plain entry points check the box only. `gradient_method_with_constraints` adds nonlinear constraints:
+
+```rust,ignore
+gradient_method_with_constraints(method, objective, initial_view, bounds, constraints,
+    &options, &evaluation, callbacks, hooks)
+```
+
+`constraints` is `&mut NonlinearConstraints`, and `evaluation` is the `EvaluationOptions` merit policy
+(DesignOptPy `LocalOptions.evaluation`). The method minimizes the merit; see the README section "Merit evaluation".
+`GradientMethodHooks` holds the modified-Newton Hessian, the conjugacy coefficient, and a custom line search.
+A hook that does not belong to `method` is an input error. Supplied derivatives describe the merit.
+`limited_memory_bfgs_with_constraints` and `trust_region::trust_region_with_constraints` are the family entry points.
+Every merit row costs one objective row and one constraint row; `max_evaluations` caps their sum.
+A `+inf` trial merit (a barrier outside its interior) is a rejected trial, stored as `1e110`.
+A `+inf` merit at a finite-difference probe is an `Evaluation` error.
+The final qualification reads the residuals of the returned design: a fresh query without a cap,
+or the agreeing residuals observed with its merit rows under a cap. A merit minimum at an infeasible
+design reports `Infeasible`. `constraint_violation` is the largest raw excess of that evidence;
+the plain entry points report `Some(0.0)` for a design in the box.
+
 ## Defining direction calculations
 
 Steepest descent starts with `d = -g`.

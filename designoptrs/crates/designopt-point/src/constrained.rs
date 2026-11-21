@@ -519,6 +519,8 @@ pub enum ConstrainedHessianModel {
     Objective,
 }
 
+mod local_merit; // Merit runs and final qualification of the local gradient methods.
+pub(crate) use local_merit::{CoreOutcome, minimize_merit};
 mod mma_subproblem;
 pub use mma_subproblem::{
     MmaSubproblem, MmaSubproblemContext, MmaSubproblemOptions, MmaSubproblemResult,

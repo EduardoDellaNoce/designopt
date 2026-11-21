@@ -174,6 +174,8 @@ enum ScalarSource<'a> {
         row_batches: bool,
         /// True when the closure may return `+inf` merits, which the boundary applies by call kind.
         infinite_merits: bool,
+        /// True when `counts` reports the rows and batches of the shared physical ledger.
+        physical_counts: bool,
     },
 }
 
@@ -227,6 +229,7 @@ impl<'a> CountedObjective<'a> {
                 batches: 0,
                 row_batches,
                 infinite_merits: false,
+                physical_counts: false,
             },
             limit: own_merit_limit,
             counts: EvaluationCounts::default(),
@@ -255,6 +258,23 @@ impl<'a> CountedObjective<'a> {
         } = &mut self.source
         {
             *infinite_merits = true;
+        }
+        self
+    }
+
+    /// Let a transformed boundary report the rows and batches of its shared physical ledger.
+    ///
+    /// By default a transformed boundary counts its own merit rows and reports zero constraint work,
+    /// because an enclosing method reports the physical rows. A top-level merit run whose records
+    /// must show the physical work selects this report instead: `counts` then holds the objective
+    /// and constraint rows and batches of the ledger, which the closure admits. The own merit limit
+    /// keeps its meaning. A physical source ignores this choice.
+    pub(crate) fn with_physical_counts(mut self) -> Self {
+        if let ScalarSource::Transformed {
+            physical_counts, ..
+        } = &mut self.source
+        {
+            *physical_counts = true;
         }
         self
     }
@@ -290,10 +310,21 @@ impl<'a> CountedObjective<'a> {
 
     /// Synchronize the selected boundary's rows and batches without changing local algorithm counters.
     /// Gradient, Hessian, subproblem, and optional analytic attempt counts remain unchanged.
-    /// Physical sources report shared work. Transformed sources report their own rows/batches and zero constraint work.
+    /// Physical sources report shared work. Transformed sources report their own rows/batches and zero constraint work,
+    /// or the shared work after `with_physical_counts`.
     pub(crate) fn refresh_counts(&mut self) -> EvaluationCounts {
         match &self.source {
             ScalarSource::Physical(_) => {
+                let shared = self.ledger.counts();
+                self.counts.objective = shared.objective;
+                self.counts.constraints = shared.constraints;
+                self.counts.objective_batches = shared.objective_batches;
+                self.counts.constraint_batches = shared.constraint_batches;
+            }
+            ScalarSource::Transformed {
+                physical_counts: true,
+                ..
+            } => {
                 let shared = self.ledger.counts();
                 self.counts.objective = shared.objective;
                 self.counts.constraints = shared.constraints;

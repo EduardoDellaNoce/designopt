@@ -31,6 +31,11 @@ use crate::constrained::{
     method_of_moving_asymptotes_with_callbacks, sequential_linear_programming_with_callbacks,
     sequential_quadratic_programming_with_callbacks,
 };
+use crate::gradient_methods::{
+    GradientCallbacks, GradientMethod, GradientMethodHooks, GradientOptimizationResult,
+    LocalOptions, conjugate_gradient, gradient_method_with_constraints, modified_newton,
+    quasi_newton, steepest_descent,
+};
 use crate::nelder_mead::{NelderMeadOptions, NelderMeadResult, nelder_mead};
 use crate::population::{
     BruteForceOptions, CovarianceMatrixAdaptationOptions, DifferentialEvolutionOptions,
@@ -41,10 +46,14 @@ use crate::population::{
     differential_evolution_with_domain, genetic_algorithm_with_domain, particle_swarm_with_domain,
     validate_constraint_selection,
 };
+use crate::trust_region::{
+    TrustRegionOptions, TrustRegionResult, trust_region, trust_region_with_constraints,
+};
 use crate::{
-    ConstrainedPatternSearchOptions, ConstrainedPatternSearchResult, EvaluationCounts, Objective,
-    OptimizationStatus, PatternSearchResult, PointBounds, pattern_search,
-    pattern_search_with_constraints,
+    ConstrainedPatternSearchOptions, ConstrainedPatternSearchResult, EvaluationCounts,
+    EvaluationOptions, LimitedMemoryBfgsOptions, Objective, OptimizationResult, OptimizationStatus,
+    PatternSearchResult, PointBounds, limited_memory_bfgs, limited_memory_bfgs_with_constraints,
+    pattern_search, pattern_search_with_constraints,
 };
 
 /// A bounded scalar problem for `solve`: objective, optional residuals, bounds, starts, and budget.
@@ -145,6 +154,20 @@ impl ParetoSolver {
     }
 }
 
+/// Options of a gradient-method phase of `solve`: the method options and the merit policy.
+///
+/// With problem constraints, the phase runs the `_with_constraints` entry point of the method with
+/// `evaluation`. Without constraints, every constraint term is zero, so the merit equals the
+/// objective, and the phase runs the plain entry point, as DesignOptPy does. Custom derivatives,
+/// hooks, and line searches stay reachable through `SolverSelection::Custom`.
+#[derive(Clone, Debug, Default)]
+pub struct GradientSolver<O> {
+    /// Native options of the method. `max_evaluations` caps objective plus constraint rows.
+    pub options: O,
+    /// Merit policy applied to the residuals of the problem constraints (DesignOptPy `LocalOptions.evaluation`).
+    pub evaluation: EvaluationOptions,
+}
+
 /// Select one native scalar solver with its options.
 ///
 /// Every variant is a scalar solver, so every variant can also refine (`WorkflowOptions::refinement`).
@@ -175,6 +198,18 @@ pub enum PointSolver {
     CovarianceMatrixAdaptation(PopulationSolver<CovarianceMatrixAdaptationOptions>),
     /// Direct sampling, `"sampling"`.
     Sampling(SamplingSolver),
+    /// Projected steepest descent, `"steepest-descent"`, on the merit of its policy.
+    SteepestDescent(GradientSolver<LocalOptions>),
+    /// Nonlinear conjugate gradient, `"conjugate-gradient"`, with the Fletcher-Reeves coefficient.
+    ConjugateGradient(GradientSolver<LocalOptions>),
+    /// Dense inverse BFGS quasi-Newton, `"quasi-newton"`.
+    QuasiNewton(GradientSolver<LocalOptions>),
+    /// Modified Newton with numerical Hessians, `"modified-newton"`.
+    ModifiedNewton(GradientSolver<LocalOptions>),
+    /// Projected limited-memory BFGS, `"limited-memory-bfgs"`.
+    LimitedMemoryBfgs(GradientSolver<LimitedMemoryBfgsOptions>),
+    /// Truncated-Newton trust region, `"trust-region"`.
+    TrustRegion(GradientSolver<TrustRegionOptions>),
 }
 
 impl Default for PointSolver {
@@ -199,12 +234,19 @@ impl PointSolver {
             Self::GeneticAlgorithm(_) => "genetic-algorithm",
             Self::CovarianceMatrixAdaptation(_) => "covariance-matrix-adaptation",
             Self::Sampling(_) => "sampling",
+            Self::SteepestDescent(_) => "steepest-descent",
+            Self::ConjugateGradient(_) => "conjugate-gradient",
+            Self::QuasiNewton(_) => "quasi-newton",
+            Self::ModifiedNewton(_) => "modified-newton",
+            Self::LimitedMemoryBfgs(_) => "limited-memory-bfgs",
+            Self::TrustRegion(_) => "trust-region",
         }
     }
 
     /// Return the solver of an exact name with default options and seed 0, or `None`.
     ///
-    /// Names follow `as_str`, without case folding or aliases.
+    /// Names follow `as_str`, without case folding or aliases. A gradient method gets the default
+    /// policy, which adds no constraint term.
     pub fn from_name(name: &str) -> Option<Self> {
         Some(match name {
             "sqp" => Self::Sqp(SequentialOptions::default()),
@@ -222,6 +264,12 @@ impl PointSolver {
                 Self::CovarianceMatrixAdaptation(PopulationSolver::default())
             }
             "sampling" => Self::Sampling(SamplingSolver::default()),
+            "steepest-descent" => Self::SteepestDescent(GradientSolver::default()),
+            "conjugate-gradient" => Self::ConjugateGradient(GradientSolver::default()),
+            "quasi-newton" => Self::QuasiNewton(GradientSolver::default()),
+            "modified-newton" => Self::ModifiedNewton(GradientSolver::default()),
+            "limited-memory-bfgs" => Self::LimitedMemoryBfgs(GradientSolver::default()),
+            "trust-region" => Self::TrustRegion(GradientSolver::default()),
             _ => return None,
         })
     }
@@ -261,7 +309,15 @@ impl PointSolver {
         }
         let needs_finite_bounds = !matches!(
             self,
-            Self::Sqp(_) | Self::Slp(_) | Self::AugmentedLagrangian(_)
+            Self::Sqp(_)
+                | Self::Slp(_)
+                | Self::AugmentedLagrangian(_)
+                | Self::SteepestDescent(_)
+                | Self::ConjugateGradient(_)
+                | Self::QuasiNewton(_)
+                | Self::ModifiedNewton(_)
+                | Self::LimitedMemoryBfgs(_)
+                | Self::TrustRegion(_)
         );
         let bounds = &problem.bounds;
         if needs_finite_bounds
@@ -352,6 +408,21 @@ impl PointSolver {
                 }
                 Ok(())
             }
+            Self::SteepestDescent(solver)
+            | Self::ConjugateGradient(solver)
+            | Self::QuasiNewton(solver)
+            | Self::ModifiedNewton(solver) => {
+                solver.options.validate()?;
+                solver.evaluation.validate()
+            }
+            Self::LimitedMemoryBfgs(solver) => {
+                solver.options.validate()?;
+                solver.evaluation.validate()
+            }
+            Self::TrustRegion(solver) => {
+                solver.options.validate()?;
+                solver.evaluation.validate()
+            }
         }
     }
 }
@@ -428,6 +499,12 @@ pub enum SolverDetails {
     NelderMead(Box<NelderMeadResult>),
     /// DE, PSO, GA, CMA-ES, or direct sampling. Its `counts` are those of its own phase ledger.
     Population(Box<FeasiblePopulationResult>),
+    /// Steepest descent, conjugate gradient, quasi-Newton, or modified Newton.
+    Gradient(Box<GradientOptimizationResult>),
+    /// Projected limited-memory BFGS.
+    LimitedMemoryBfgs(Box<OptimizationResult>),
+    /// Truncated-Newton trust region.
+    TrustRegion(Box<TrustRegionResult>),
     /// A two-phase solve; the phases are in `search_result` and `refinement_result`.
     Sequential,
     /// A caller's solver without a native record.
@@ -1169,9 +1246,186 @@ fn run_native(
                 },
             )?
         }
+        PointSolver::SteepestDescent(solver) => {
+            run_gradient(problem, GradientMethod::SteepestDescent, solver, remaining)?
+        }
+        PointSolver::ConjugateGradient(solver) => run_gradient(
+            problem,
+            GradientMethod::ConjugateGradient,
+            solver,
+            remaining,
+        )?,
+        PointSolver::QuasiNewton(solver) => {
+            run_gradient(problem, GradientMethod::QuasiNewton, solver, remaining)?
+        }
+        PointSolver::ModifiedNewton(solver) => {
+            run_gradient(problem, GradientMethod::ModifiedNewton, solver, remaining)?
+        }
+        PointSolver::LimitedMemoryBfgs(solver) => {
+            let mut options = solver.options.clone();
+            options.max_evaluations = capped(options.max_evaluations, remaining);
+            let start = problem.initial_design.row(0).to_owned();
+            let result = match problem.constraints.as_deref_mut() {
+                Some(constraints) => limited_memory_bfgs_with_constraints(
+                    &mut *problem.objective,
+                    start.view(),
+                    &problem.bounds,
+                    constraints,
+                    &options,
+                    &solver.evaluation,
+                    None,
+                    None,
+                )?,
+                None => limited_memory_bfgs(
+                    &mut *problem.objective,
+                    start.view(),
+                    &problem.bounds,
+                    &options,
+                    None,
+                    None,
+                )?,
+            };
+            let mut envelope = local_envelope(
+                &result.point,
+                result.objective_value,
+                result.status,
+                result.solver_status,
+                result.success,
+                result.feasible,
+                &result.message,
+                result.n_iterations,
+                result.counts,
+            );
+            envelope.initial_point = result.initial_point.clone();
+            envelope.initial_objective_value = result.initial_objective_value;
+            envelope.details = SolverDetails::LimitedMemoryBfgs(Box::new(result));
+            envelope
+        }
+        PointSolver::TrustRegion(solver) => {
+            let mut options = solver.options.clone();
+            options.max_evaluations = capped(options.max_evaluations, remaining);
+            let start = problem.initial_design.row(0).to_owned();
+            let result = match problem.constraints.as_deref_mut() {
+                Some(constraints) => trust_region_with_constraints(
+                    &mut *problem.objective,
+                    start.view(),
+                    &problem.bounds,
+                    constraints,
+                    &options,
+                    &solver.evaluation,
+                    None,
+                    None,
+                    None,
+                )?,
+                None => trust_region(
+                    &mut *problem.objective,
+                    start.view(),
+                    &problem.bounds,
+                    &options,
+                    None,
+                    None,
+                    None,
+                )?,
+            };
+            let mut envelope = local_envelope(
+                &result.point,
+                result.objective_value,
+                result.status,
+                result.solver_status,
+                result.success,
+                result.feasible,
+                &result.message,
+                result.n_iterations,
+                result.counts,
+            );
+            envelope.initial_point = result.initial_point.clone();
+            envelope.initial_objective_value = result.initial_objective_value;
+            envelope.details = SolverDetails::TrustRegion(Box::new(result));
+            envelope
+        }
     };
     ledger.charge(&result.counts);
     Ok(result)
+}
+
+/// Run one of the four line-search gradient methods from start row 0 and copy its record.
+///
+/// With problem constraints, the phase minimizes the merit of `solver.evaluation` through
+/// `gradient_method_with_constraints`, with default callbacks and hooks. Without constraints the
+/// merit equals the objective, so the plain method runs. The phase row cap is the smaller of
+/// `options.max_evaluations` and the remaining rows. The record keeps no residual witness, so
+/// `final_constraints` is `None`.
+fn run_gradient(
+    problem: &mut PointProblem<'_, '_>,
+    method: GradientMethod,
+    solver: &GradientSolver<LocalOptions>,
+    remaining: Option<usize>,
+) -> Result<SolveResult> {
+    let mut options = solver.options.clone();
+    options.max_evaluations = capped(options.max_evaluations, remaining);
+    let start = problem.initial_design.row(0).to_owned();
+    let objective = &mut *problem.objective;
+    let bounds = &problem.bounds;
+    let result = match problem.constraints.as_deref_mut() {
+        Some(constraints) => gradient_method_with_constraints(
+            method,
+            objective,
+            start.view(),
+            bounds,
+            constraints,
+            &options,
+            &solver.evaluation,
+            GradientCallbacks::default(),
+            GradientMethodHooks::default(),
+        )?,
+        None => match method {
+            GradientMethod::SteepestDescent => steepest_descent(
+                objective,
+                start.view(),
+                bounds,
+                &options,
+                GradientCallbacks::default(),
+            )?,
+            GradientMethod::ConjugateGradient => conjugate_gradient(
+                objective,
+                start.view(),
+                bounds,
+                &options,
+                GradientCallbacks::default(),
+                None,
+            )?,
+            GradientMethod::QuasiNewton => quasi_newton(
+                objective,
+                start.view(),
+                bounds,
+                &options,
+                GradientCallbacks::default(),
+            )?,
+            GradientMethod::ModifiedNewton => modified_newton(
+                objective,
+                start.view(),
+                bounds,
+                &options,
+                GradientCallbacks::default(),
+                None,
+            )?,
+        },
+    };
+    let mut envelope = local_envelope(
+        &result.point,
+        result.objective_value,
+        result.status,
+        result.solver_status,
+        result.success,
+        result.feasible,
+        &result.message,
+        result.n_iterations,
+        result.counts,
+    );
+    envelope.initial_point = result.initial_point.clone();
+    envelope.initial_objective_value = result.initial_objective_value;
+    envelope.details = SolverDetails::Gradient(Box::new(result));
+    Ok(envelope)
 }
 
 /// Return a ledger for one population phase that admits the remaining rows of the solve.

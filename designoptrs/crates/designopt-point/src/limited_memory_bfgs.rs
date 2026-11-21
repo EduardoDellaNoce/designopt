@@ -10,6 +10,7 @@ use crate::PointBounds;
 use designopt_core::{DesignOptError, Result};
 use ndarray::{Array1, ArrayView1};
 
+use crate::constrained::{CoreOutcome, NonlinearConstraints, minimize_merit};
 use crate::differentiation::{
     CoordinateControl, DEFAULT_GRADIENT_STEP, FirstDerivativeStencil, bounded_step_point,
     calculate_gradient, is_descent, maximum_step, project_direction, projected_gradient_norm,
@@ -18,8 +19,8 @@ use crate::differentiation::{
 use crate::evaluation::CountedObjective;
 use crate::line_search::{BacktrackingOptions, LineDomain, LineSearchOptions, search_counted};
 use crate::{
-    CurvaturePair, LimitedMemoryBfgsIteration, LineSearchResult, Objective, OptimizationResult,
-    OptimizationStatus, ProgressCallback,
+    CurvaturePair, EvaluationOptions, LimitedMemoryBfgsIteration, LineSearchResult, Objective,
+    OptimizationResult, OptimizationStatus, ProgressCallback,
 };
 
 /// Differentiate the complete objective scalar at one design vector.
@@ -260,6 +261,70 @@ pub fn limited_memory_bfgs(
         gradient,
         progress,
     )
+}
+
+/// Minimize the constraint merit of a bounded scalar with projected limited-memory BFGS.
+///
+/// # Inputs and outputs
+///
+/// Inputs follow `limited_memory_bfgs`, plus `constraints` (residuals and tolerances) and
+/// `evaluation`, the scalarization and constraint-merit policy of the minimized merit, applied to the
+/// residuals of `constraints`. The default policy has no terms, so the merit equals the objective;
+/// the residuals are still evaluated and qualify the returned design. A supplied `gradient` must be
+/// the merit gradient. The result follows `limited_memory_bfgs`: `objective_value`, the records, and
+/// `initial_objective_value` report the merit; `feasible`, `success`, `status`, and
+/// `constraint_violation` come from the final qualification; `counts` reports the physical objective
+/// and constraint rows and batches.
+///
+/// Errors (`InvalidInput`, before any model call): an invalid policy, invalid tolerances or no
+/// residual, and the input errors of `limited_memory_bfgs`. A `+inf` merit at a finite-difference
+/// probe is an `Evaluation` error.
+///
+/// # Algorithm and limits
+///
+/// The algorithm is that of `limited_memory_bfgs` on the merit. `options.max_evaluations` caps
+/// objective plus constraint rows. A `+inf` Armijo trial merit is a rejected trial; its record holds
+/// the placeholder `1e110`. The final qualification follows `gradient_method_with_constraints`: a
+/// fresh constraint query without a cap, the agreeing observed residuals of the returned design under
+/// a cap. A merit minimum outside the constraints reports `Infeasible`, without success.
+/// DesignOptPy passes the policy as `LimitedMemoryBFGSOptions.evaluation`.
+#[allow(clippy::too_many_arguments)]
+pub fn limited_memory_bfgs_with_constraints(
+    objective: &mut dyn Objective,
+    initial_point: ArrayView1<'_, f64>,
+    bounds: &PointBounds,
+    constraints: &mut NonlinearConstraints<'_>,
+    options: &LimitedMemoryBfgsOptions,
+    evaluation: &EvaluationOptions,
+    gradient: Option<&mut dyn Gradient>,
+    progress: Option<&mut ProgressCallback<'_>>,
+) -> Result<OptimizationResult> {
+    let (mut result, qualified) = minimize_merit(
+        objective,
+        bounds,
+        constraints,
+        options.max_evaluations,
+        evaluation,
+        |calls| {
+            limited_memory_bfgs_counted(calls, initial_point, bounds, options, gradient, progress)
+        },
+        |result| CoreOutcome {
+            point: result.point.clone(),
+            evaluated: result.objective_value.is_some(),
+            status: result.status,
+            success: result.success,
+        },
+    )?;
+    result.status = qualified.status;
+    result.solver_status = qualified.solver_status;
+    result.success = qualified.success;
+    result.feasible = qualified.feasible;
+    result.constraint_violation = qualified.constraint_violation;
+    qualified.physical_counts(&mut result.counts);
+    if let Some(message) = qualified.message {
+        result.message = message.into();
+    }
+    Ok(result)
 }
 
 /// Solve with an existing physical or transformed scalar counting boundary.
@@ -523,6 +588,7 @@ pub(crate) fn limited_memory_bfgs_counted(
         n_iterations,
         counts: calls.counts,
         projected_gradient_norm: norm,
+        constraint_violation: feasible.filter(|&inside| inside).map(|_| 0.0),
         elapsed_seconds: start.elapsed().as_secs_f64(),
         history: Vec::from(history),
     })
