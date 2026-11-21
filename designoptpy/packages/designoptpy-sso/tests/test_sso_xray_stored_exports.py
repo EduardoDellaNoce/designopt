@@ -364,3 +364,109 @@ def test_results_workbook_refuses_existing_stale_and_empty_sessions(tmp_path: Pa
     with pytest.raises(RuntimeError, match="evaluated projections"):
         XRaySession(session.domain).export_results_workbook(tmp_path / "empty.xlsx")
     assert sorted(item.name for item in tmp_path.iterdir()) == ["existing.xlsx"]
+
+
+def _named_variable_session(name: str, unit: str = "") -> XRaySession:
+    """Return a computed stored session whose first variable has the given name and unit.
+
+    Parameters
+    ----------
+    name : str
+        Name of the first design variable. The second variable is ``y``.
+    unit : str, default=""
+        Unit of the first design variable.
+
+    Returns
+    -------
+    XRaySession
+        Session with one current stored panel of the pair ``(0, 1)`` and two shown rows.
+    """
+    data = XRaySampleData(
+        np.array([[0.2, 0.2], [0.4, 0.4]]),
+        np.array([[0.5], [2.0]]),
+        variable_names=(name, "y"),
+        quantity_names=("q",),
+    )
+    domain = XRayDomain(
+        variables=(
+            DesignVariable(name, 0.0, 1.0, 0.0, 1.0, unit=unit),
+            DesignVariable("y", 0.0, 1.0, 0.0, 1.0),
+        ),
+        quantities_of_interest=(QuantityOfInterest("q", upper=1.0),),
+        desired_pairs=((0, 1),),
+        sample_data=data,
+    )
+    session = XRaySession(domain)
+    session.evaluate_projections()
+    return session
+
+
+def test_results_workbook_keeps_names_that_equal_error_values_as_text(tmp_path: Path) -> None:
+    """A name or unit that equals an Excel error value is a text cell, not an error cell.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory that owns the workbook.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The first variable is ``#N/A`` with the unit ``#DIV/0!``. Its name is the design heading
+    ``D1``, the axis name ``B2`` of each row, and the ``column`` and ``source`` cells of
+    ``Columns``; its unit is the ``unit`` cell. OpenPyXL reads back the type code of each
+    cell: ``s`` is text and ``e`` is an error value.
+
+    Regression: the writer lets OpenPyXL infer the type of a name, so ``#N/A`` becomes an
+    error cell and the name is lost.
+    """
+    session = _named_variable_session("#N/A", unit="#DIV/0!")
+    path = session.export_results_workbook(tmp_path / "results.xlsx")
+    workbook = load_workbook(path)
+    try:
+        results = workbook["Results"]
+        columns = workbook["Columns"]
+        cells = (results["D1"], results["B2"], results["B3"], columns["A5"], columns["C5"])
+        assert [(cell.value, cell.data_type) for cell in cells] == [("#N/A", "s")] * 5
+        assert (columns["E5"].value, columns["E5"].data_type) == ("#DIV/0!", "s")
+    finally:
+        workbook.close()
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["v" * 32_768, "=" + "v" * 32_766],
+    ids=["too-long", "too-long-with-apostrophe"],
+)
+def test_results_workbook_rejects_names_longer_than_a_text_cell(tmp_path: Path, name: str) -> None:
+    """A name longer than 32,767 characters in its cell raises before anything is written.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory that owns the destination.
+    name : str
+        Name of the first variable: 32,768 characters, or 32,767 characters that the
+        apostrophe rule extends to 32,768 in the cell.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    An XLSX text cell holds at most 32,767 characters, and OpenPyXL cuts a longer text
+    without an error. The check applies to the text after the apostrophe rule.
+
+    Regression: the export silently truncates a long name, so two distinct names can become
+    one heading.
+    """
+    session = _named_variable_session(name)
+    with pytest.raises(ValueError, match="at most 32,767 characters in a text cell"):
+        session.export_results_workbook(tmp_path / "results.xlsx")
+    assert list(tmp_path.iterdir()) == []

@@ -2195,8 +2195,10 @@ class XRaySession:
         A finite number is a numeric cell, a nonfinite number the text ``inf``, ``-inf``, or
         ``nan``, and an unavailable value a blank cell. A name or unit that starts with a
         spreadsheet formula character, after leading spaces, gets an apostrophe, as in the
-        CSV table. The workbook is written to a temporary file and then renamed, so a failure
-        leaves no partial workbook. No row or byte limit rejects the export.
+        CSV table. Every name and unit is a text cell, also a name such as ``#N/A`` that
+        equals an Excel error value. The workbook is written to a temporary file and then
+        renamed, so a failure leaves no partial workbook. No row or byte limit rejects the
+        export.
 
         Parameters
         ----------
@@ -2222,7 +2224,8 @@ class XRaySession:
         ValueError
             If the projections are stale, the table is wider than 16,384 columns (the Excel
             grid), or a name or unit holds a control character other than tab, line feed, or
-            carriage return, which an XLSX text cell cannot store.
+            carriage return, which an XLSX text cell cannot store, or has more than 32,767
+            characters after the apostrophe rule, the length limit of an XLSX text cell.
 
         Notes
         -----

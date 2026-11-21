@@ -365,6 +365,8 @@
   Excel workbook: sheet `Results` with the leading columns `projection`, `x_variable`, and `y_variable` and then the
   columns of the CSV table, continuation sheets `Results 2`, ... after 1,048,575 data rows, and a last sheet `Columns`
   with the kind, source name, index, and unit of every column. Nonfinite numbers are the texts `inf`, `-inf`, and `nan`.
+  Names and units are explicit text cells, also a name such as `#N/A`. A name or unit with more than 32,767 characters
+  after the apostrophe rule raises `ValueError` before anything is written, because an XLSX text cell cannot hold it.
   It has the freshness, destination, and staging rules of `export_results_table`, and it needs the `io` extra. Before,
   sessions exported their rows as CSV only. Tradeoff: writing takes about 20 times as long as the CSV table (about
   0.2 ms per row with OpenPyXL).

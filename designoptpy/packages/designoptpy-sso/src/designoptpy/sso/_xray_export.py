@@ -57,6 +57,8 @@ _SPREADSHEET_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r", "\n")
 _WORKSHEET_DATA_ROWS = 1_048_575
 # Columns of the Excel grid.
 _WORKSHEET_COLUMNS = 16_384
+# Characters of one XLSX text cell. OpenPyXL silently cuts a longer text to this length.
+_TEXT_CELL_CHARACTERS = 32_767
 # Control characters that an XLSX text cell cannot store: C0 controls except tab, line feed,
 # and carriage return.
 _XLSX_CONTROL_CHARACTERS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
@@ -750,16 +752,19 @@ def _export_results_workbook(
         If the destination exists.
     ValueError
         If the projections are stale, the table is wider than 16,384 columns, or a name or
-        unit holds a control character.
+        unit holds a control character or has more than 32,767 characters in its cell.
 
     Notes
     -----
     The checks run before anything is written. The rows stream from the retained arrays
     into a write-only OpenPyXL workbook, which is saved to a temporary sibling file and then
-    renamed to the destination, so a failure publishes no partial workbook.
+    renamed to the destination, so a failure publishes no partial workbook. Every name and
+    unit is an explicit text cell: OpenPyXL infers the cell type of a plain string and would
+    write a name such as ``#N/A`` as an error value.
     """
     try:
         from openpyxl import Workbook
+        from openpyxl.cell import WriteOnlyCell
     except ImportError as error:
         raise ImportError(
             "Excel results workbooks require the optional dependency: "
@@ -793,6 +798,39 @@ def _export_results_workbook(
             raise ValueError(f"the results workbook cannot store control characters; rename {text}")
     header_row = [_spreadsheet_safe_text(item) for item in headers]
     axis_names = [_spreadsheet_safe_text(name) for name in variable_names]
+    sources = [_spreadsheet_safe_text(column.source) for column in columns]
+    units = [_spreadsheet_safe_text(column.unit) if column.unit else None for column in columns]
+    for text in (*header_row, *axis_names, *sources, *(unit for unit in units if unit)):
+        if len(text) > _TEXT_CELL_CHARACTERS:
+            raise ValueError(
+                "the results workbook holds at most 32,767 characters in a text cell; "
+                f"rename '{text[:40]}...', which has {len(text):,} characters"
+            )
+
+    def text_cell(sheet: object, text: str) -> object:
+        """Return a new write-only cell that holds ``text`` as text.
+
+        Parameters
+        ----------
+        sheet : object
+            Write-only OpenPyXL worksheet that receives the cell.
+        text : str
+            Name or unit after the apostrophe rule.
+
+        Returns
+        -------
+        object
+            OpenPyXL cell of type ``s`` (text), never a formula or an error value.
+
+        Notes
+        -----
+        OpenPyXL writes an appended cell and then reuses it for the next value of the row,
+        so each row needs new cells.
+        """
+        cell = WriteOnlyCell(sheet, value=text)
+        cell.data_type = "s"
+        return cell
+
     path = Path(filename)
     _require_new_destination(path)
     staged = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp.xlsx")
@@ -800,29 +838,35 @@ def _export_results_workbook(
     try:
         sheets = 1
         sheet = workbook.create_sheet("Results")
-        sheet.append(header_row)
+        sheet.append([text_cell(sheet, item) for item in header_row])
         written = 0
         for panel_index, block in _iter_csv_blocks(session):
             first, second = session.projections[panel_index].dimensions
-            prefix: list[object] = [panel_index, axis_names[first], axis_names[second]]
             for row in block:
                 if written == _WORKSHEET_DATA_ROWS:
                     sheets += 1
                     sheet = workbook.create_sheet(f"Results {sheets}")
-                    sheet.append(header_row)
+                    sheet.append([text_cell(sheet, item) for item in header_row])
                     written = 0
-                sheet.append([*prefix, *(_workbook_cell(value) for value in row)])
+                sheet.append(
+                    [
+                        panel_index,
+                        text_cell(sheet, axis_names[first]),
+                        text_cell(sheet, axis_names[second]),
+                        *(_workbook_cell(value) for value in row),
+                    ]
+                )
                 written += 1
         description = workbook.create_sheet("Columns")
         description.append(["column", "kind", "source", "index", "unit"])
-        for header, column in zip(header_row, columns, strict=True):
+        for header, column, source, unit in zip(header_row, columns, sources, units, strict=True):
             description.append(
                 [
-                    header,
+                    text_cell(description, header),
                     column.kind,
-                    _spreadsheet_safe_text(column.source),
+                    text_cell(description, source),
                     column.index,
-                    None if not column.unit else _spreadsheet_safe_text(column.unit),
+                    None if unit is None else text_cell(description, unit),
                 ]
             )
         workbook.save(staged)

@@ -1955,7 +1955,9 @@ After 1,048,575 data rows, the rows continue on `Results 2`, `Results 3`, and so
 The last sheet `Columns` describes every `Results` column: `column` (the written heading), `kind` (`projection`, `axis`, `design`, `measure`, `deficit`, or `label`), `source` (the name before the suffix), `index` (the zero-based variable or quantity index), and `unit`.
 A finite number is a numeric cell. An infinity or NaN is the text `inf`, `-inf`, or `nan`, because an XLSX numeric cell cannot hold it; an unavailable value is a blank cell.
 Names and units get the apostrophe rule of the CSV table, which OpenPyXL also needs: it would write a text that starts with `=` as a formula.
+Every name and unit is an explicit text cell, so a name such as `#N/A` that equals an Excel error value stays text.
 A name or unit with a control character other than tab, line feed, or carriage return fails before anything is written, and so does a table wider than 16,384 columns.
+So does a name or unit with more than 32,767 characters after the apostrophe rule, the length limit of an XLSX text cell; OpenPyXL would cut it silently.
 Writing takes about 0.2 ms per row with OpenPyXL, about 20 times the CSV table. The X-Ray window keeps writing `results.csv`.
 
 ### Resource limits and trust
