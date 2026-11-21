@@ -196,13 +196,18 @@ An exactly constant design column gets its actual value as center and unit scale
 Without search, the kernel coefficient is `1/d`, including constant coordinates in `d`.
 
 The default searches 50 independent log-uniform pairs of box constraint and kernel scale in `[1e-3,1e3]`.
-Shuffle each class, concatenate the classes, then deal rows continuously into `min(5,n)` folds.
+The default validation shuffles each class, concatenates the classes, then deals rows continuously into `min(5,n)` folds.
+`SvmClassifierOptions::search_validation` changes the partition: `KFold` deals `min(fold_count,n)` folds the same way,
+`Holdout` validates `min(max(floor(fraction*n_k+0.5),1),n_k-1)` shuffled rows of each label, and `Partition` takes
+the caller's fold of each row. `repartition: true` draws a new partition for every trial.
 Fit each fold's preprocessing on its training rows only.
-Pool all weighted validation predictions and average the two class recalls.
+Pool the weighted validation predictions of every validated row and average the two class recalls.
 The first pair with the best score wins and is refitted on all rows.
 One minority row skips search because every training fold cannot keep both classes.
 Set `hyperparameter_trials=None` for a fixed fit. This cheaper choice can classify worse.
-The default costs `min(5,n)*50+1` estimator fits when search applies.
+A search costs at most `F*trials+1` estimator fits for `F` folds of one partition (one for holdout).
+The default costs at most `min(5,n)*50+1` estimator fits when search applies; the early stops can fit fewer.
+`train_svm_active` accepts k-fold and holdout validation only, because a supplied partition fits one row count.
 Learning `model_fits` counts the trainer once; SVM diagnostics report internal estimator fits separately.
 
 Each fit restarts its own seeded native ChaCha8 search stream.
@@ -242,6 +247,8 @@ The stage times are wall-clock seconds, measured with `std::time::Instant`:
   It does not cover the model snapshots and the copies of the training rows.
 - The evaluation stage covers the evaluator call and its output check.
 - The fitting stage covers the model creation and fit, or the append update.
+  The initial fit of `train_learning_workflow` after an evaluation creates and checks its model before the evaluation
+  (see "Training weights"), so its fitting stage covers the fit only.
   The labeling of classifier responses, the ledger updates, and the record construction lie in no stage.
 - A skipped stage reports 0. An empty round therefore reports evaluation 0 and fitting 0.
 
@@ -253,6 +260,100 @@ Without a backend, a record costs a level comparison. DesignOptPy writes the sam
 `designoptpy.surrogate.top_down`, `designoptpy.surrogate.active_learning`, and `designoptpy.surrogate.classification`.
 The records change no result, count, or random draw, and no options struct has a logging field.
 The result records and the trace sinks stay the interface for programs.
+
+## Training weights
+
+`TrainingWeightFitter` recomputes the observation weights of every training row at every fit.
+DesignOptPy offers the same rule as the `training_weight_function` keyword of `train_top_down`.
+Install the fitter in the fitter slot of `train_learning_workflow`, with the response limits of the strategy.
+Before each fit, the fitter calls `TrainingWeightFunction::weights(measures, limits)`:
+
+- `measures` holds the selected responses of the fit rows, in fit order.
+  The initial fit passes the evaluated initial rows in evaluation order.
+  An append stage passes the retained training rows of the model in their stored order, then the rows of this round.
+  A fresh-fit stage passes the rows that the runner fits.
+- `limits` holds the response limits. A missing lower limit is negative infinity, and a missing upper limit is positive infinity.
+- The function returns one weight per fit row. Another count is an input error.
+  A row with a nonfinite response (a rejected design) gets the weight zero, because the fit leaves that row out.
+  The model checks the other weights.
+
+Every append stage is a complete refit through `fit_weighted`, so an update rule of the model, such as a warm start, does not apply.
+A resumed model keeps its fit until the first update, so no weight call happens before it.
+
+The model must support weights: `TrainableModel::supports_sample_weights` returns true.
+The fitter's `validate_model` checks this before any physical evaluation.
+The runner creates a new model after the novelty filter and before the initial evaluation, and checks it there.
+It checks a resumed model before any other work.
+`LinearSurrogate`, `PolynomialSurrogate`, `KernelRidgeSurrogate`, `NeuralNetworkSurrogate`, `NonlinearSurrogate`,
+`RadialBasisSurrogate`, `RandomFeatureKernelSurrogate`, `RegressionFactorySurrogate`, `StepwiseLinearSurrogate`,
+`SupportVectorSurrogate`, `RegressionTreeSurrogate`, `EnsembleTreeSurrogate`, and `ClassifierWorkflowModel` support weights.
+`GaussianProcessSurrogate` does not.
+So the `gaussian` preset model of `TopDownModelType` fails the check, and the `point-prediction` preset model fits with the weights.
+DesignOptPy rejects weights for both default models, because its cascade-forward network takes no `sample_weight`.
+A point-prediction preset run with training weights therefore works only in DesignOptRs.
+
+Theory: a good or bad label depends only on where the predicted response crosses a limit.
+An ordinary least-squares fit gives every row the same weight.
+When the model cannot follow the response everywhere, rows far from the limits can move the predicted crossing away from the true one.
+Weights that are large near a limit make the rows near the limit dominate the fit.
+This is weighted least squares, here a local fit near the limits.
+The weights use evaluated responses, not predictions, so they do not depend on the current model.
+Weights cannot repair a model that is too simple near the limits.
+A narrow weight profile leaves fewer effective rows, which can make the fit rank deficient.
+
+The following example uses a band weight. With one response, a row at the distance `band` from its nearest limit
+gets the weight `exp(-1)`. A missing limit gives an infinite distance, so the other limit decides.
+`f64::min` ignores the NaN that `inf - inf` gives for a rejected design; the fitter sets that weight to zero anyway.
+
+```rust
+use designopt_core::DesignBox;
+use designopt_surrogate::*;
+use ndarray::{array, Array1, ArrayView2};
+use rand::SeedableRng;
+use rand_chacha::ChaCha8Rng;
+# fn main() -> Result<()> {
+let limits = ResponseLimits::broadcast(0.2, 0.6, 1)?;
+let band = 0.3;
+let mut band_weight = |measures: ArrayView2<'_, f64>, limits: &ResponseLimits| -> Result<Array1<f64>> {
+    Ok(Array1::from_shape_fn(measures.nrows(), |row| {
+        let squared: f64 = (0..measures.ncols())
+            .map(|j| {
+                let m = measures[[row, j]];
+                (m - limits.lower[j]).abs().min((m - limits.upper[j]).abs()).powi(2)
+            })
+            .sum();
+        (-squared / (band * band)).exp()
+    }))
+};
+let mut fitter = TrainingWeightFitter::new(limits.clone(), &mut band_weight);
+let mut limit_selector = TopDownSelector::regional_pool(Some(64));
+let mut strategy = ScheduledTopDownStrategy::new(limits);
+strategy.limit_selector = Some(&mut limit_selector);
+let options = LearningWorkflowOptions {
+    run: LearningRunOptions { iterations: 2, ..Default::default() },
+    snapshot: LearningSnapshotPolicy { mode: LearningSnapshotMode::MetricsOnly, ..Default::default() },
+    ..LearningWorkflowOptions::top_down()
+};
+let mut callbacks = LearningWorkflowCallbacks {
+    fitter: Some(&mut fitter),
+    ..LearningWorkflowCallbacks::<PolynomialSurrogate>::default()
+};
+let result = train_learning_workflow(
+    || Ok(PolynomialSurrogate::new(PolynomialOptions { degree: 2, ..Default::default() })),
+    |x: ArrayView2<'_, f64>| Ok(x.mapv(|v| v * v * v)),
+    &DesignBox::new(array![0.0], array![1.0])?,
+    LearningWorkflowInitialization::Designs(array![[0.0], [0.25], [0.5], [0.75], [1.0]]),
+    &mut strategy,
+    &options,
+    &mut callbacks,
+    &mut ChaCha8Rng::seed_from_u64(1),
+)?;
+// The final fit stores one weight per retained row.
+let model = result.model.as_ref().unwrap();
+let weights = model.training_data().unwrap().sample_weights.as_ref().unwrap();
+assert_eq!(weights.len(), result.measures.nrows());
+# Ok(()) }
+```
 
 ## Snapshot and stopping decisions
 

@@ -10,9 +10,9 @@
 
 use crate::learning::append_rows;
 use crate::{
-    LearningFitOperation, LearningFitStage, LearningWorkflowCallbacks,
-    LearningWorkflowInitialization, LearningWorkflowIteration, LearningWorkflowOptions,
-    LearningWorkflowResult, LearningWorkflowStrategy, SurrogateModel, train_learning_workflow,
+    LearningModelFitter, LearningWorkflowCallbacks, LearningWorkflowInitialization,
+    LearningWorkflowIteration, LearningWorkflowOptions, LearningWorkflowResult,
+    LearningWorkflowStrategy, SurrogateModel, train_learning_workflow,
 };
 use designopt_core::{DesignBox, DesignOptError, MappingResponse, Result};
 use ndarray::{Array2, ArrayView2};
@@ -266,18 +266,6 @@ where
             crate::uniform_design_box_sampler(bounds, count, rng)
         }
     };
-    let mut fitter_proxy = |model: &mut M,
-                            samples: ArrayView2<'_, f64>,
-                            measures: ArrayView2<'_, f64>,
-                            stage: LearningFitStage| {
-        if let Some(fitter) = &mut fitter {
-            fitter.fit(model, samples, measures, stage)
-        } else if stage.operation == LearningFitOperation::Append {
-            model.update(samples, measures)
-        } else {
-            model.fit(samples, measures)
-        }
-    };
     let parameter_requested = parameter_snapshotter.is_some();
     let model_requested = model_snapshotter.is_some();
     let mut parameter_proxy = |model: &M| {
@@ -325,7 +313,11 @@ where
     };
     let mut collaborators = LearningWorkflowCallbacks {
         initial_sampler: Some(&mut sampler_proxy),
-        fitter: Some(&mut fitter_proxy),
+        // A reborrow, not a closure proxy, so the runner also reaches the fitter's `validate_model`.
+        // Without a fitter, the runner's default dispatch updates or fits the model.
+        fitter: fitter
+            .as_mut()
+            .map(|value| &mut **value as &mut dyn LearningModelFitter<M>),
         parameter_snapshotter: if parameter_requested {
             Some(&mut parameter_proxy)
         } else {

@@ -129,6 +129,10 @@ impl TrainableModel for RegressionTreeSurrogate {
         self.data = Some(data);
         Ok(())
     }
+    /// Return true: `fit_weighted` applies supplied observation weights.
+    fn supports_sample_weights(&self) -> bool {
+        true
+    }
 }
 
 impl SurrogateModel for RegressionTreeSurrogate {
@@ -314,6 +318,10 @@ impl TrainableModel for EnsembleTreeSurrogate {
         self.forests = forests;
         self.data = Some(data);
         Ok(())
+    }
+    /// Return true: `fit_weighted` applies supplied observation weights.
+    fn supports_sample_weights(&self) -> bool {
+        true
     }
 }
 

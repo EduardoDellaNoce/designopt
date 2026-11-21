@@ -212,6 +212,10 @@ impl TrainableModel for TopDownModel {
     ) -> Result<()> {
         self.variant_mut().fit_weighted(samples, measures, weights)
     }
+    /// Forward the weight capability of the variant: false for the Gaussian process, true for the network.
+    fn supports_sample_weights(&self) -> bool {
+        self.variant().supports_sample_weights()
+    }
     /// Forward a fit with a quadratic residual weight matrix, and the variant's unsupported-operation error.
     fn fit_generalized(
         &mut self,

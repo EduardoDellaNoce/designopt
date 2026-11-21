@@ -518,6 +518,20 @@ An installed selector owns its sampler settings. The strategy fields `candidate_
 The native optimizers and random generators differ from SciPy and NumPy, so seeded runs propose other designs than DesignOptPy.
 A preset is a starting choice. It does not certify the accuracy of the trained model.
 
+`TrainingWeightFitter` recomputes the observation weights of every row at every fit (training weights).
+It is the native form of the DesignOptPy `training_weight_function` of `train_top_down`.
+Install it in the fitter slot of `train_learning_workflow` with the limits of the `ScheduledTopDownStrategy`.
+Before each fit, it calls its `TrainingWeightFunction` with the selected responses of the fit rows and the limits.
+The initial fit passes the evaluated rows in evaluation order. An append stage refits the retained rows, then the new batch.
+A row with a nonfinite response (a rejected design) gets the weight zero; the model checks the other weights.
+The runner creates each new model before its evaluation and calls `validate_model`, so a model whose
+`supports_sample_weights` is false fails before any expensive evaluation. A resumed model is checked before any work.
+With this fitter, the `gaussian` preset model fails that check, and the `point-prediction` preset model fits with the weights.
+DesignOptPy rejects weights for both default models, so a point-prediction preset run with weights works only in DesignOptRs.
+Large weights near a limit make the rows near the limit dominate the fit, a local weighted least-squares fit.
+Weights cannot repair a model that is too simple near the limits, and a narrow weight profile can make the fit rank deficient.
+The basic `train_top_down` has no fitter slot and fits without weights. `LEARNING_WORKFLOWS.md` has an example.
+
 ## Classification and scope
 
 `ClassificationPredicate` retains the selected response group and normalized limit arrays.
@@ -543,7 +557,18 @@ Two-class defaults include balanced class priors and 50 hyperparameter trials wi
 Fixed `C` or gamma requires `hyperparameter_trials=None`; defaults are `C=1` and `gamma=1/dimensions`.
 Minority classes with fewer than two rows bypass search. Each represented class needs positive total weight.
 Each search fold owns its preprocessing. Diagnostics retain selected settings, pooled score, folds, and actual estimator fits.
-The 50-trial search performs `min(5, rows)*50+1` internal fits when search is applicable.
+`SvmClassifierOptions::search_validation` selects the validation partition of the search, with the DesignOptPy rules.
+The default `KFold { fold_count: 5, repartition: false }` deals `min(5, rows)` stratified folds once for all trials.
+`KFold` with another `fold_count` deals `min(fold_count, rows)` folds the same way.
+`Holdout { fraction, .. }` validates `min(max(floor(fraction * n_k + 0.5), 1), n_k - 1)` shuffled rows of each label `k`
+with `n_k` rows and trains each trial on the others; only these rows score.
+`Partition { folds }` takes the zero-based fold of each row and draws nothing. A search checks it before any fit.
+`repartition: true` draws a new partition for every trial. The selection is then more robust to the luck of one
+partition, but each score is noisier, so a reliable choice needs more trials.
+A search performs at most `F*trials+1` internal fits, where `F` is the fold count of one partition (one for holdout).
+The default 50-trial search performs at most `min(5, rows)*50+1`; the early stops can fit fewer.
+Before any fit, the training part of every fold and the validated rows must give both labels positive weight.
+`train_svm_active` rejects a supplied partition before any evaluation, because each update changes the row count.
 `SvmClassifierOptions::workers` (default one) runs several trials at the same time. The selected pair, the score,
 and the counts do not depend on the worker count. Running trials cannot use each other's scores to skip folds,
 so a parallel search can fit more folds than `estimator_fits` reports.

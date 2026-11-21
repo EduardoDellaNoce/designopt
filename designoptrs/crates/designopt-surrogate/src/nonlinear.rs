@@ -382,6 +382,10 @@ impl TrainableModel for NonlinearSurrogate {
         self.elapsed_seconds = Some(started.elapsed().as_secs_f64());
         Ok(())
     }
+    /// Return true: `fit_weighted` applies supplied observation weights.
+    fn supports_sample_weights(&self) -> bool {
+        true
+    }
 }
 
 impl SurrogateModel for NonlinearSurrogate {

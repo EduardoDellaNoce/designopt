@@ -148,6 +148,10 @@ impl<M: TrainableClassifier> TrainableModel for ClassifierWorkflowModel<M> {
         self.data = Some(data);
         Ok(())
     }
+    /// Return true: `fit_weighted` applies supplied observation weights.
+    fn supports_sample_weights(&self) -> bool {
+        true
+    }
 }
 
 impl<M: TrainableClassifier> SurrogateModel for ClassifierWorkflowModel<M> {

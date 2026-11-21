@@ -9,13 +9,13 @@
 use crate::learning::{
     append_rows, validate_designs, validate_initial_evaluations, validate_learning_options,
 };
-use crate::protocol::validate_query;
+use crate::protocol::{appended_raw_rows, validate_query};
 use crate::{
     BoxSamplingFunction, CandidateRequest, CandidateSelection, CandidateStrategy,
     LearningRunOptions, LearningStopReason, LineSearchSamplingDiagnostics,
     LineSearchSamplingResult, OptimalSamplingDiagnostics, OptimalSamplingResult, Prediction,
-    PredictionModel, RegionalSamplingDiagnostics, RegionalSamplingResult, SurrogateModel,
-    TrainableModel, TrainingData, novel_rows, uniform_design_box_sampler,
+    PredictionModel, RegionalSamplingDiagnostics, RegionalSamplingResult, ResponseLimits,
+    SurrogateModel, TrainableModel, TrainingData, novel_rows, uniform_design_box_sampler,
 };
 use designopt_core::{DesignBox, DesignOptError, Result, format_general};
 use ndarray::{Array1, Array2, ArrayView2, Axis};
@@ -157,6 +157,16 @@ pub trait LearningModelFitter<M> {
         measures: ArrayView2<'_, f64>,
         stage: LearningFitStage,
     ) -> Result<()>;
+
+    /// Check, before any physical evaluation, that this fitter can fit `model`. The default accepts every model.
+    ///
+    /// Input: a new model from the workflow factory, or the fitted model of `LearningWorkflowInitialization::Model`.
+    /// Output: `Ok(())`, or the error that stops the run. `train_learning_workflow` calls it before the initial
+    /// evaluation (a resumed model: before any other work of the run) and before each `FreshFit` replacement fit.
+    /// So a fitter that cannot use the model fails before it spends an expensive evaluation.
+    fn validate_model(&mut self, _model: &M) -> Result<()> {
+        Ok(())
+    }
 }
 
 impl<M, F> LearningModelFitter<M> for F
@@ -172,6 +182,129 @@ where
         stage: LearningFitStage,
     ) -> Result<()> {
         self(model, x, y, stage)
+    }
+}
+
+/// Weight of each training row of one fit, from the selected responses and the response limits.
+///
+/// Inputs of `weights`: `measures`, the selected responses of the fit rows in fit order (one row per fit row and
+/// one column per response; signed infinity marks a rejected design), and `limits`, the response limits of the run
+/// (a missing lower limit is negative infinity, a missing upper limit is positive infinity).
+/// Output: one weight per fit row, or an error that stops the run. [`TrainingWeightFitter`] sets the weight of a
+/// rejected row to zero, and the model checks the other values. Closures with the matching signature implement it.
+pub trait TrainingWeightFunction {
+    /// Return one observation weight per row of `measures`.
+    fn weights(
+        &mut self,
+        measures: ArrayView2<'_, f64>,
+        limits: &ResponseLimits,
+    ) -> Result<Array1<f64>>;
+}
+
+impl<F> TrainingWeightFunction for F
+where
+    F: FnMut(ArrayView2<'_, f64>, &ResponseLimits) -> Result<Array1<f64>>,
+{
+    /// Forward the fit responses and the limits to the mutable closure.
+    fn weights(
+        &mut self,
+        measures: ArrayView2<'_, f64>,
+        limits: &ResponseLimits,
+    ) -> Result<Array1<f64>> {
+        self(measures, limits)
+    }
+}
+
+/// Learning fitter that recomputes the observation weights of every row at every fit.
+///
+/// Behavior: before each fit, the fitter calls `function.weights(measures, &limits)` with the selected responses of
+/// the fit rows. It then fits the model with `fit_weighted` and these weights:
+/// - `Initial` and `Replace` stages fit the rows that the workflow passes, in their order. A new run passes the
+///   evaluated initial rows in evaluation order.
+/// - `Append` stages refit all rows: the model's retained training rows in their stored order, followed by the new
+///   batch as evaluated. A new batch without a finite row is an error, as for an append update.
+/// - The weight of each row with a nonfinite response (a rejected design) becomes zero. The model leaves that row
+///   out, so its weight has no effect, and a weight function need not handle infinity (`inf - inf` is NaN).
+/// - `validate_model` rejects a model whose [`TrainableModel::supports_sample_weights`] is false. The workflow calls
+///   it before any physical evaluation.
+///
+/// An append stage is a complete refit through `fit_weighted`, so a model's own update rule (for example a search
+/// interval or a warm start) does not apply. A resumed model keeps its fit until the first update, so no weight call
+/// happens before it. Pass the limits that the strategy uses; for top-down learning, these are
+/// `ScheduledTopDownStrategy::limits`.
+/// The fitter slot of [`LearningWorkflowCallbacks`] holds one collaborator, so training weights and another custom
+/// fitter cannot both be set.
+///
+/// Theory: a good or bad label depends only on where the predicted response crosses a limit. An ordinary
+/// least-squares fit gives every row the same weight. When the model cannot follow the response everywhere, rows
+/// far from the limits can then move the predicted limit crossing away from the true one. Weights that are large
+/// near a limit make the rows near the limit dominate the fit. This is weighted least squares, here a local fit near
+/// the limits. The fitter computes the weights again at every fit, because each update adds rows. The weights use
+/// evaluated responses, not predictions, so they do not depend on the current model.
+/// Limits: weights cannot repair a model that is too simple near the limits. A narrow weight profile leaves fewer
+/// effective rows, which can make the fit rank deficient.
+///
+/// DesignOptPy offers the same rule as the `training_weight_function` keyword of `train_top_down`.
+pub struct TrainingWeightFitter<'a> {
+    /// Response limits passed to every weight call. Each fit validates them against the response width.
+    pub limits: ResponseLimits,
+    /// Caller weight rule, called once before every fit.
+    pub function: &'a mut dyn TrainingWeightFunction,
+}
+
+impl<'a> TrainingWeightFitter<'a> {
+    /// Combine the response limits and the weight rule of one learning run.
+    pub fn new(limits: ResponseLimits, function: &'a mut dyn TrainingWeightFunction) -> Self {
+        Self { limits, function }
+    }
+}
+
+impl<M: SurrogateModel> LearningModelFitter<M> for TrainingWeightFitter<'_> {
+    /// Fit the rows of the stage with recomputed weights, in the row order of [`TrainingWeightFitter`].
+    ///
+    /// Inputs: the model, the paired rows that the workflow passes, and the stage. Output: `Ok(())` after the
+    /// weighted fit. Errors: an append batch without a finite row or with another width, limits that do not match
+    /// the response width, a weight function error, `InvalidInput` for a weight count other than the row count, and
+    /// the weight validation of the model. A failed fit keeps the last fit of the model.
+    fn fit(
+        &mut self,
+        model: &mut M,
+        samples: ArrayView2<'_, f64>,
+        measures: ArrayView2<'_, f64>,
+        stage: LearningFitStage,
+    ) -> Result<()> {
+        let appended;
+        let (rows, values) = match stage.operation {
+            LearningFitOperation::Append => {
+                appended = appended_raw_rows(model.training_data(), samples, measures)?;
+                (appended.0.view(), appended.1.view())
+            }
+            LearningFitOperation::Initial | LearningFitOperation::Replace => (samples, measures),
+        };
+        self.limits.validate(values.ncols())?;
+        let mut weights = self.function.weights(values, &self.limits)?;
+        if weights.len() != values.nrows() {
+            return Err(DesignOptError::InvalidInput(
+                "training weights must hold one weight per fit row".into(),
+            ));
+        }
+        for (weight, row) in weights.iter_mut().zip(values.rows()) {
+            if !row.iter().all(|value| value.is_finite()) {
+                *weight = 0.0;
+            }
+        }
+        model.fit_weighted(rows, values, Some(weights.view()))
+    }
+
+    /// Reject a model that cannot fit with supplied weights, before any physical evaluation.
+    fn validate_model(&mut self, model: &M) -> Result<()> {
+        if model.supports_sample_weights() {
+            Ok(())
+        } else {
+            Err(DesignOptError::InvalidInput(
+                "training weights require a model that supports sample weights".into(),
+            ))
+        }
     }
 }
 
@@ -373,6 +506,9 @@ pub struct LearningWorkflowResult<M, P, A> {
 /// Designs are finite sample-major rows. Selected responses may contain signed infinity, but never NaN.
 /// The evaluator returns a stable positive response width. Every new physical design must be inside the current inclusive box.
 /// Initialization draws once and removes repeated coordinates. A fitted model spends no initialization work.
+/// A new run calls `factory` once after the novelty filter and before the initial evaluation, so a factory error
+/// costs no evaluation. A custom fitter checks each new model with `LearningModelFitter::validate_model` before its
+/// evaluation and fit, and a resumed model before any other work; [`TrainingWeightFitter`] uses this check.
 /// The request model returns latent uncertainty from `predict`, when the original model supports it.
 /// Snapshots occur before physical evaluation and fitting. The caller's snapshot providers must create independent owned state.
 /// Return scientific work counts and optional records. Callback errors propagate; external state and physical work cannot be rolled back.
@@ -443,6 +579,8 @@ where
     // Initialization retains raw evaluation coordinates independently of the model's accepted rows.
     match initialization {
         LearningWorkflowInitialization::Model(model) => {
+            // A resumed model keeps its fit. The fitter checks it before any other work of the run.
+            validate_fitter_model(&model, callbacks)?;
             let data = model
                 .training_data()
                 .ok_or_else(crate::protocol::unfitted)?;
@@ -460,6 +598,7 @@ where
             validate_observations(samples.view(), measures.view(), bounds.dimension(), None)?;
             let fitting_started = Instant::now();
             let mut model = factory()?;
+            validate_fitter_model(&model, callbacks)?;
             fit_workflow(
                 &mut model,
                 samples.view(),
@@ -531,12 +670,15 @@ where
                     "initialization requires at least one distinct design".into(),
                 ));
             }
+            // Create and check the model before the expensive evaluation, so a factory error or a model that the
+            // fitter cannot use costs no evaluation.
+            let mut model = factory()?;
+            validate_fitter_model(&model, callbacks)?;
             let evaluation_started = Instant::now();
             let measures = evaluate(initial.view())?;
             validate_observations(initial.view(), measures.view(), bounds.dimension(), None)?;
             let evaluation_seconds = evaluation_started.elapsed().as_secs_f64();
             let fitting_started = Instant::now();
-            let mut model = factory()?;
             fit_workflow(
                 &mut model,
                 initial.view(),
@@ -711,6 +853,7 @@ where
                     if let Some(previous) = result.model.as_ref() {
                         model.carry_selection_from(previous);
                     }
+                    validate_fitter_model(&model, callbacks)?;
                     fit_workflow(
                         &mut model,
                         result.design_samples.view(),
@@ -921,6 +1064,17 @@ fn validate_initial_region(region: &DesignBox, bounds: &DesignBox) -> Result<()>
         ));
     }
     Ok(())
+}
+
+/// Let the custom fitter check a new or resumed model before physical work. Without a fitter, every model passes.
+fn validate_fitter_model<M, P, A>(
+    model: &M,
+    callbacks: &mut LearningWorkflowCallbacks<'_, M, P, A>,
+) -> Result<()> {
+    match &mut callbacks.fitter {
+        Some(fitter) => fitter.validate_model(model),
+        None => Ok(()),
+    }
 }
 
 /// Dispatch the explicit fit stage. Custom fitter errors propagate without pretending the operation succeeded.
