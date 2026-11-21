@@ -138,7 +138,10 @@ impl ObjectiveProgressOptions {
 /// orientation (their count available; a pair may repeat); a `panel_budget` keeps the first
 /// `panel_budget - 1` of them, because the objective history takes one panel. Call it before
 /// computing contour slices, so only shown pairs are evaluated. The function stores the shown
-/// pairs only, so its memory grows with the budget, not with the square of `dimension`.
+/// pairs only: with a `panel_budget`, its memory grows with the budget, not with the square of
+/// `dimension`; without a budget or a selection, it stores all `dimension (dimension - 1) / 2`
+/// pairs. This function has no panel bound; [`objective_progress_svg`] checks its bound of 63
+/// pairs before it stores a pair.
 ///
 /// Errors: "panel_budget must be a positive integer" for a zero budget, "selected_pairs must
 /// contain distinct valid zero-based coordinate pairs" for a pair with equal coordinates or a
@@ -149,6 +152,29 @@ pub fn objective_progress_pairs(
     selected_pairs: Option<&[[usize; 2]]>,
     panel_budget: Option<usize>,
 ) -> Result<(Vec<[usize; 2]>, usize)> {
+    let (shown, available) = pair_counts(dimension, selected_pairs, panel_budget)?;
+    let pairs = match selected_pairs {
+        Some(pairs) => pairs[..shown].to_vec(),
+        None => (0..dimension)
+            .flat_map(|a| (a + 1..dimension).map(move |b| [a, b]))
+            .take(shown)
+            .collect(),
+    };
+    Ok((pairs, available))
+}
+
+/// Return the shown and the available pair counts of [`objective_progress_pairs`] without
+/// storing a pair, after the same input checks and with the same errors.
+///
+/// The counts come from the dimension and the options alone, so they cost no time or memory that
+/// grows with the number of pairs. Applying the budget to the count before any pair is stored lets
+/// a small figure of a large design store its shown pairs only, and lets the view reject a figure
+/// with too many pairs before it stores them.
+fn pair_counts(
+    dimension: usize,
+    selected_pairs: Option<&[[usize; 2]]>,
+    panel_budget: Option<usize>,
+) -> Result<(usize, usize)> {
     if panel_budget == Some(0) {
         return Err(invalid("panel_budget must be a positive integer"));
     }
@@ -161,21 +187,12 @@ pub fn objective_progress_pairs(
             "selected_pairs must contain distinct valid zero-based coordinate pairs",
         ));
     }
-    // Count the pairs first and apply the budget before any pair is stored, so a small figure of a
-    // large design costs memory for its shown pairs only, not for all n (n - 1) / 2 pairs.
     let available = match selected_pairs {
         Some(pairs) => pairs.len(),
         None => unordered_pair_count(dimension)?,
     };
     let shown = panel_budget.map_or(available, |budget| available.min(budget - 1));
-    let pairs = match selected_pairs {
-        Some(pairs) => pairs[..shown].to_vec(),
-        None => (0..dimension)
-            .flat_map(|a| (a + 1..dimension).map(move |b| [a, b]))
-            .take(shown)
-            .collect(),
-    };
-    Ok((pairs, available))
+    Ok((shown, available))
 }
 
 /// Return `dimension (dimension - 1) / 2`, the number of unordered coordinate pairs, or an input
@@ -343,7 +360,12 @@ const ORDER_EDGE: [u8; 3] = [0x33, 0x33, 0x33];
 /// most 63 fit one figure: set panel_budget or selected_pairs"); a contour of a pair that is not
 /// shown, or two contours of one pair; a names list of the wrong length; an `arrow_scale` that is
 /// not finite and nonnegative; a frame outside the path rows; more records than
-/// `plot.max_points`; and the errors of `plot.validate()`.
+/// `plot.max_points`; and the errors of `plot.validate()`. The pair errors and the bound of 63
+/// pairs depend only on the dimension and the options. They are checked before the bounds, the
+/// coordinates, and the populations are read and before any pair is stored, so they take
+/// precedence over those data errors, and the rejection of a figure with too many pairs costs no
+/// time or memory that grows with the dimension, with or without `panel_budget` and
+/// `selected_pairs`.
 ///
 /// Theory: a pair panel is a projection: designs that coincide in a pair can differ in other
 /// coordinates, and a contour slice holds the other coordinates at the initial design, so it is not
@@ -368,6 +390,15 @@ pub fn objective_progress_svg(
             "objective progress needs one iteration and one objective per path row",
         ));
     }
+    // The panel bound needs only the pair counts. Check it before the data scans and before any
+    // pair is stored, so a figure with too many pairs costs no work that grows with the dimension.
+    let (shown, available) =
+        pair_counts(n, options.selected_pairs.as_deref(), options.panel_budget)?;
+    if shown > 63 {
+        return Err(invalid(&format!(
+            "objective progress shows {shown} pairs; at most 63 fit one figure: set panel_budget or selected_pairs"
+        )));
+    }
     if data.lower.len() != n
         || data.upper.len() != n
         || data
@@ -390,14 +421,9 @@ pub fn objective_progress_svg(
             "populations need one population of the path width per path row",
         ));
     }
-    let (pairs, available) =
+    // At most 63 pairs are stored here; the call repeats the cheap checks of `pair_counts`.
+    let (pairs, _) =
         objective_progress_pairs(n, options.selected_pairs.as_deref(), options.panel_budget)?;
-    if pairs.len() > 63 {
-        return Err(invalid(&format!(
-            "objective progress shows {} pairs; at most 63 fit one figure: set panel_budget or selected_pairs",
-            pairs.len()
-        )));
-    }
     for (index, contour) in data.contours.iter().enumerate() {
         if !pairs.contains(&contour.pair) {
             return Err(invalid(

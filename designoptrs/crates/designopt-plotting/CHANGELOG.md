@@ -40,7 +40,8 @@
   path, iteration colors, populations, and a step arrow, beside the objective history drawn with `line_type`
   (`HistoryLine::Straight` or `Step`). DesignOptPy counterpart: `plot_objective_value_progress_nd`.
   `objective_progress_pairs` stores only the pairs that `panel_budget` keeps, so its memory does not grow with the
-  square of the dimension.
+  square of the dimension. `objective_progress_svg` checks its bound of 63 pairs from the pair counts, before it
+  reads the data or stores a pair, so a figure with too many pairs is rejected without that cost.
 - Add `design_limits(lower, upper, history, use_design_space_limits)`, the finite display limits of one design
   coordinate with the DesignOptPy rule for infinite bounds and constant histories. Limits that would leave the
   floating-point range (equal bounds at `f64::MAX`, for example) give an input error.

@@ -616,6 +616,52 @@ fn objective_progress_pairs_store_only_the_shown_pairs() {
     ));
 }
 
+/// A figure with more than 63 pairs is rejected from the pair counts alone, before the view reads
+/// the data or stores a pair: without options, with a large `panel_budget`, with `selected_pairs`,
+/// and with both. The design has 2^32 coordinates in zero-stride (broadcast) views, so it costs no
+/// memory, while its 9,223,372,034,707,292,160 pairs could never be stored. Its bounds are
+/// inverted on purpose: a view that read them before the bound check would report them instead.
+///
+/// Regression: the view stores every shown pair before it checks the bound of 63 pairs, so the
+/// rejection of a large design without a small `panel_budget` costs memory that grows with the
+/// square of the dimension (1,999,000 stored pairs for 2000 variables).
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn objective_progress_rejects_too_many_pairs_before_reading_or_storing_them() {
+    let dimension = 1_usize << 32;
+    let start = Array2::from_elem((1, 1), 0.5);
+    let (lower, upper) = (Array1::from_elem(1, 1.0), Array1::from_elem(1, -1.0));
+    let data = ObjectiveProgressData {
+        path: start.broadcast((1, dimension)).unwrap(),
+        iterations: &[0],
+        objective: &[1.0],
+        lower: lower.broadcast(dimension).unwrap(),
+        upper: upper.broadcast(dimension).unwrap(),
+        populations: None,
+        contours: &[],
+    };
+    let selected: Vec<[usize; 2]> = (1..=64).map(|b| [0, b]).collect();
+    let all_pairs = "shows 9223372034707292160 pairs; at most 63 fit one figure";
+    for (selected_pairs, panel_budget, expected) in [
+        (None, None, all_pairs),
+        (None, Some(usize::MAX), all_pairs),
+        (Some(selected.clone()), None, "shows 64 pairs"),
+        (Some(selected), Some(66), "shows 64 pairs"),
+    ] {
+        let options = ObjectiveProgressOptions {
+            selected_pairs,
+            panel_budget,
+            ..ObjectiveProgressOptions::default()
+        };
+        match objective_progress_svg(&data, None, &options, &PlotOptions::default()) {
+            Err(DesignOptError::InvalidInput(message)) => {
+                assert!(message.contains(expected), "{message}")
+            }
+            other => panic!("expected the panel-bound error, got {other:?}"),
+        }
+    }
+}
+
 /// Limits that would leave the floating-point range give an input error, never infinite limits.
 ///
 /// Regression: equal finite bounds at `f64::MAX` widened to an infinite upper limit inside `Ok`.
