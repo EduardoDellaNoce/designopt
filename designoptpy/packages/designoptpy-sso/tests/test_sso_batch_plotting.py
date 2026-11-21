@@ -23,7 +23,13 @@ from matplotlib.text import Text
 from numpy.typing import ArrayLike
 
 from designoptpy.core.arrays import FloatArray, IntArray
-from designoptpy.sso import BatchCase, BoxRunMetrics, ComponentRunMetrics, OptimizationPhase
+from designoptpy.sso import (
+    BatchCase,
+    BoxRunMetrics,
+    BoxSsoOptions,
+    ComponentRunMetrics,
+    OptimizationPhase,
+)
 from designoptpy.sso.batch_plotting import (
     plot_batch_box_metrics,
     plot_batch_component_metrics,
@@ -260,7 +266,7 @@ def test_heterogeneous_options_select_all_and_individual_numeric_sensitivity() -
     figures = plot_batch_box_metrics(
         cases,
         (BoxRunMetrics(**_sampled_metrics()),) * len(cases),
-        include_run_views=False,
+        plot_families=("comparison", "sensitivity"),
     )
     lines = [line for figure in figures for axes in figure.axes for line in axes.lines]
     assert any(
@@ -290,15 +296,15 @@ def test_cross_run_views_alone_open_no_pyplot_figure() -> None:
     Notes
     -----
     Each single-run view set adds about ten pyplot figures, so a large batch shown without
-    saving would fill the pyplot figure list. ``include_run_views=False`` must still return
-    the cross-run figures, and pyplot must register none of them.
+    saving would fill the pyplot figure list. ``plot_families=("comparison", "sensitivity")``
+    must still return the cross-run figures, and pyplot must register none of them.
 
     Regression: Prevent the cross-run-only mode from opening pyplot figures or returning
     nothing.
     """
     cases, box, _ = _metric_fixture()
     before = set(plt.get_fignums())
-    figures = plot_batch_box_metrics(cases, (box, box), include_run_views=False)
+    figures = plot_batch_box_metrics(cases, (box, box), plot_families=("comparison", "sensitivity"))
     assert figures
     assert set(plt.get_fignums()) == before
 
@@ -324,7 +330,9 @@ def test_batch_without_a_single_reference_still_plots() -> None:
     without = (BatchCase("a", "", {}), BatchCase("b", "", {}))
     two = (BatchCase("a", "a", {}), BatchCase("b", "b", {}))
     for cases in (without, two):
-        figures = plot_batch_box_metrics(cases, (box, box), include_run_views=False)
+        figures = plot_batch_box_metrics(
+            cases, (box, box), plot_families=("comparison", "sensitivity")
+        )
         _assert_plot_series(figures, [4, 9], [1.0, 1.5])
 
 
@@ -555,10 +563,14 @@ def test_clipped_growth_rate_is_marked_in_the_sensitivity_view() -> None:
         BatchCase("base", "base", {"growth_rate": 0.1}),
         BatchCase("high", "base", {"growth_rate": 0.3}),
     )
-    figures = plot_batch_box_metrics(cases, (box, clipped), include_run_views=False)
+    figures = plot_batch_box_metrics(
+        cases, (box, clipped), plot_families=("comparison", "sensitivity")
+    )
     assert any("clipped rate 0.2" in _caption_text(figure) for figure in figures)
     honest = replace(box, growth_rate=np.array([0.3, 0.05]))
-    figures = plot_batch_box_metrics(cases, (box, honest), include_run_views=False)
+    figures = plot_batch_box_metrics(
+        cases, (box, honest), plot_families=("comparison", "sensitivity")
+    )
     assert not any("clipped" in _caption_text(figure) for figure in figures)
 
 
@@ -767,7 +779,9 @@ def test_views_without_information_are_not_drawn(tmp_path: Path) -> None:
         BatchCase("base", "", {"gain": 1}),
         BatchCase("mixed", "base", {"gain": 2, "other": 7}),
     )
-    plot_batch_box_metrics(cases, (box, box), save_folder=tmp_path, include_run_views=False)
+    plot_batch_box_metrics(
+        cases, (box, box), save_folder=tmp_path, plot_families=("comparison", "sensitivity")
+    )
     saved = {path.relative_to(tmp_path).as_posix() for path in tmp_path.rglob("*.png")}
     assert "PerformanceComparisonFinal.png" in saved
     assert "PerformanceComparison-Cost.png" not in saved
@@ -844,7 +858,7 @@ def test_one_column_comparison_views_print_at_column_width() -> None:
     large = plot_batch_box_metrics(
         many,
         (BoxRunMetrics(**_sampled_metrics()),) * len(many),
-        include_run_views=False,
+        plot_families=("comparison", "sensitivity"),
         column="single",
     )
     sizes = [
@@ -860,3 +874,240 @@ def test_one_column_comparison_views_print_at_column_width() -> None:
             (component,),
             column="half",  # type: ignore[arg-type]
         )
+
+
+def _saved_names(folder: Path) -> set[str]:
+    """Return the saved PNG files below a folder as relative POSIX paths.
+
+    Parameters
+    ----------
+    folder : Path
+        Export root of one batch plot call.
+
+    Returns
+    -------
+    set[str]
+        Relative paths such as ``"PerformanceComparisonFinal.png"``.
+    """
+    return {path.relative_to(folder).as_posix() for path in folder.rglob("*.png")}
+
+
+def test_plot_families_select_the_drawn_views(tmp_path: Path) -> None:
+    """Only the selected figure families are drawn, and an unknown family is an error.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Temporary export root from pytest.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Both runs have 9 evaluations, so the comparison family holds the evaluation and the
+    final-value views. The variant changes ``growth`` alone, so the sensitivity family holds
+    one view. The single-run views are pyplot figures, so a selection without them opens none.
+
+    Regression: A family that is drawn when it is not selected.
+    """
+    cases, box, _ = _metric_fixture()
+    before = set(plt.get_fignums())
+    plot_batch_box_metrics(
+        cases, (box, box), plot_families=("comparison",), save_folder=tmp_path / "comparison"
+    )
+    assert _saved_names(tmp_path / "comparison") == {
+        "PerformanceComparison-Evaluations.png",
+        "PerformanceComparisonFinal.png",
+    }
+    assert set(plt.get_fignums()) == before
+    plot_batch_box_metrics(
+        cases, (box, box), plot_families=("sensitivity",), save_folder=tmp_path / "sensitivity"
+    )
+    assert _saved_names(tmp_path / "sensitivity") == {
+        "OptionSensitivity/growth/base/Sensitivity.png"
+    }
+    assert plot_batch_box_metrics(cases, (box, box), plot_families=()) == ()
+    with pytest.raises(ValueError, match="unknown plot family: 3d"):
+        plot_batch_box_metrics(cases, (box, box), plot_families=("3d",))
+
+
+def test_runs_without_history_are_left_out_and_named() -> None:
+    """A run without retained history draws nothing and is named in the caption.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The run ``empty`` retained no iteration, so its series is unavailable. The comparison
+    views draw the run ``full`` alone: the final-value view has one row, and no legend entry
+    or row names ``empty``. The caption names the left-out run.
+
+    Regression: A ``ValueError`` for a run that kept no history, or a silent omission.
+    """
+    _, box, _ = _metric_fixture()
+    empty_float = np.array([], dtype=float)
+    empty_int = np.array([], dtype=np.int64)
+    empty = BoxRunMetrics(
+        phase=(),
+        evaluations=empty_int,
+        cumulative_evaluations=empty_int,
+        purity=empty_float,
+        measure_before_trim=empty_float,
+        measure_after_trim=empty_float,
+        normalized_measure=empty_float,
+        growth_rate=empty_float,
+        cumulative_time=empty_float,
+    )
+    cases = (BatchCase("full", "", {}), BatchCase("empty", "", {}))
+    figures = plot_batch_box_metrics(cases, (box, empty), plot_families=("comparison",))
+    final = figures[-1]
+    assert [label.get_text() for label in final.axes[0].get_yticklabels()] == ["full"]
+    labels = [
+        str(line.get_label()) for figure in figures for axes in figure.axes for line in axes.lines
+    ]
+    assert not any("empty" in label for label in labels)
+    assert "omitted (no retained history): empty" in _caption_text(final)
+
+
+def test_sensitivity_axis_names_the_value_source() -> None:
+    """The sensitivity axis says whether it shows declared or executed option values.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    ``minimum_purity_reset`` is a field of the box options record, so executed options hold
+    it, and the axis ends with "(executed)". Without executed options and with precomputed
+    metrics, which hold no options, the values are the declared ones. The option
+    ``growth_rate`` is avoided, because the fixture metrics would mark it as clipped.
+
+    Regression: An axis that hides which values it shows.
+    """
+    _, box, _ = _metric_fixture()
+    cases = (
+        BatchCase("base", "base", {"minimum_purity_reset": 0.1}),
+        BatchCase("variant", "base", {"minimum_purity_reset": 0.2}),
+    )
+    (declared,) = plot_batch_box_metrics(cases, (box, box), plot_families=("sensitivity",))
+    assert declared.axes[-1].get_xlabel().endswith("(declared)")
+    executed_options = [
+        BoxSsoOptions(minimum_purity_reset=0.1),
+        BoxSsoOptions(minimum_purity_reset=0.2),
+    ]
+    (executed,) = plot_batch_box_metrics(
+        cases, (box, box), plot_families=("sensitivity",), executed_options=executed_options
+    )
+    assert executed.axes[-1].get_xlabel().endswith("(executed)")
+
+
+def test_unavailable_total_evaluations_keep_the_batch_views_drawable() -> None:
+    """Nonfinite total evaluations draw nothing and leave finite evaluation axes.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The series functions mark an infinite or NaN cumulative evaluation count as unavailable,
+    so the plots must draw the run without that count. With one finite run (9 evaluations),
+    the total-evaluation axes of the final-value and sensitivity views end at 1.1 and 1.15
+    times 9. Without a finite total, they keep their default ranges, 0 to 1 and 0 to 1.15.
+
+    Regression: ``ValueError("Axis limits cannot be NaN or Inf")`` from the final-value or
+    sensitivity view for a run whose evaluation count is unavailable.
+    """
+    cases, box, _ = _metric_fixture()
+    for value in (np.inf, np.nan):
+        unavailable = replace(box, cumulative_evaluations=np.array([value, value]))
+        for metrics, final_high, sensitivity_high in (
+            ((box, unavailable), 1.1 * 9.0, 1.15 * 9.0),
+            ((unavailable, unavailable), 1.0, 1.15),
+        ):
+            final = plot_batch_box_metrics(cases, metrics, plot_families=("comparison",))[-1]
+            np.testing.assert_allclose(final.axes[2].get_xlim(), (0.0, final_high))
+            (sensitivity,) = plot_batch_box_metrics(cases, metrics, plot_families=("sensitivity",))
+            np.testing.assert_allclose(sensitivity.axes[1].get_ylim(), (0.0, sensitivity_high))
+
+
+def test_runs_with_equal_cost_and_measure_are_both_non_dominated() -> None:
+    """Two runs with equal total evaluations and equal last measure are both non-dominated.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    A run is dominated when another run has at least its last measure for no more
+    evaluations, one of them strictly. The runs ``a`` and ``b`` tie exactly, so neither
+    dominates the other, and both dominate the five other runs. With more than six runs, the
+    evaluation view keeps an item color and a legend entry "<ID> (non-dominated)" for each
+    non-dominated run.
+
+    Regression: Only the first of two exactly tied runs is shown as non-dominated.
+    """
+    _, box, _ = _metric_fixture()
+    best = replace(box, measure_before_trim=np.array([1.0, 2.0]))
+    dominated = replace(box, cumulative_evaluations=np.array([4, 12]))
+    names = ("a", "b", "c", "d", "e", "f", "g")
+    cases = tuple(BatchCase(name, "", {}) for name in names)
+    figures = plot_batch_box_metrics(
+        cases, (best, best, *(dominated,) * 5), plot_families=("comparison",)
+    )
+    texts = {
+        text.get_text() for figure in figures for legend in figure.legends for text in legend.texts
+    }
+    assert {"a (non-dominated)", "b (non-dominated)"} <= texts
+    assert not any(f"{name} (non-dominated)" in texts for name in names[2:])
+
+
+def test_one_tolerance_decides_the_line_and_the_mark_of_a_clipped_growth_rate() -> None:
+    """A started rate close to, but not at, the requested rate loses its line and gets a mark.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The run ``high`` requests the growth rate 0.3 and starts at ``0.3 * (1 - 1e-7)``. This
+    relative difference lies between the two tolerances used before (``1e-9`` for the
+    clipping marks, ``1e-5`` for the line). One tolerance now decides both: the caption
+    marks the clipped start, and the axis label says "before clipping", which the line rule
+    sets when no line joins a clipped run.
+
+    Regression: A run that is marked as clipped but keeps its line, so the label and the
+    caption disagree.
+    """
+    _, box, _ = _metric_fixture()
+    near = replace(box, growth_rate=np.array([0.3 * (1.0 - 1e-7), 0.05]))
+    cases = (
+        BatchCase("base", "base", {"growth_rate": 0.1}),
+        BatchCase("high", "base", {"growth_rate": 0.3}),
+    )
+    (figure,) = plot_batch_box_metrics(cases, (box, near), plot_families=("sensitivity",))
+    assert "clipped rate" in _caption_text(figure)
+    assert figure.axes[-1].get_xlabel().endswith("(declared, before clipping)")

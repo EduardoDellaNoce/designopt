@@ -24,19 +24,21 @@ Python frees each one when the caller drops it. They need no closing. The per-ru
 ``plot_batch_box_metrics`` and ``plot_batch_component_metrics`` come from
 ``plot_box_metrics`` and ``plot_component_metrics``, which create pyplot figures for
 interactive display. Their ``close_after_saving`` option closes only those per-run figures,
-and ``include_run_views=False`` skips them.
+and ``plot_families=("comparison", "sensitivity")`` skips them. ``case_ids`` draws a subset of
+the cases. :func:`designoptpy.sso.batch.batch_box_metric_series` and
+:func:`designoptpy.sso.batch.batch_component_metric_series` return the drawn data without a
+figure.
 """
 
 from __future__ import annotations
 
 import re
 import textwrap
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from hashlib import sha256
 from itertools import pairwise
-from numbers import Real
 from pathlib import Path
 from typing import Any, Literal, cast
 from urllib.parse import quote
@@ -73,14 +75,28 @@ from designoptpy.core.plotting.style import (
 
 from ._component_orchestration import postprocess_components
 from ._figure_export import _retain_figure
-from .batch import BatchCase
+from .batch import (
+    BatchCase,
+    BatchMetricSeriesResult,
+    BatchPlotFamily,
+    BatchSeriesStatus,
+    OptionValueSource,
+    _checked_executed_options,
+    _selected_positions,
+    batch_box_metric_series,
+    batch_component_metric_series,
+    sensitivity_selections,
+)
 from .box import postprocess_box
 from .models import (
     BoxOptimizationResult,
     BoxRunMetrics,
+    BoxSsoOptions,
     ComponentOptimizationResult,
     ComponentRunMetrics,
+    ComponentSsoOptions,
     OptimizationPhase,
+    SsoOptimizationResult,
 )
 
 type BoxMetricsInput = BoxRunMetrics | BoxOptimizationResult
@@ -253,6 +269,138 @@ def _preflight_export_paths(cases: Sequence[BatchCase], folder: Path | None) -> 
             raise ValueError("batch export destination resolves outside save_folder")
 
 
+def _plot_families(
+    value: Collection[BatchPlotFamily | str] | BatchPlotFamily | str,
+) -> frozenset[BatchPlotFamily]:
+    """Return the selected figure families of a batch plotter.
+
+    Parameters
+    ----------
+    value : collection of BatchPlotFamily or str, or one BatchPlotFamily or str
+        Family members or their exact value texts. A single name is one family.
+
+    Returns
+    -------
+    frozenset[BatchPlotFamily]
+        The selected families; a repeated family counts once, and an empty collection gives
+        an empty set.
+
+    Raises
+    ------
+    TypeError
+        If an entry is not a string.
+    ValueError
+        If an entry names no family. The text is checked against the member values before
+        conversion, so the message names the accepted values.
+    """
+    entries = (value,) if isinstance(value, str) else tuple(value)
+    names = {family.value for family in BatchPlotFamily}
+    families: set[BatchPlotFamily] = set()
+    for entry in entries:
+        if not isinstance(entry, str):
+            raise TypeError("plot_families must contain family names")
+        if entry not in names:
+            raise ValueError(
+                f"unknown plot family: {entry}; expected individual, comparison, or sensitivity"
+            )
+        families.add(BatchPlotFamily(entry))
+    return frozenset(families)
+
+
+def _executed_records(
+    results: Sequence[object],
+    executed_options: Sequence[BoxSsoOptions | ComponentSsoOptions] | None,
+) -> tuple[BoxSsoOptions | ComponentSsoOptions, ...] | None:
+    """Return the options that each case of a batch ran with, when they are known.
+
+    Parameters
+    ----------
+    results : sequence
+        Runs of the full batch, one per case: metrics or optimization results.
+    executed_options : Sequence[BoxSsoOptions | ComponentSsoOptions] or None
+        Executed options aligned with the full batch, or ``None``.
+
+    Returns
+    -------
+    tuple of options records, or None
+        ``executed_options`` when given; else ``result.options`` of every run when every run
+        is an optimization result; else ``None``, so the sensitivity views read the declared
+        case options. ``result.options`` holds the options passed to the optimizer; in a
+        batch run, these are the executed options after the case limits, the record that
+        ``BatchSsoRun.executed_options`` keeps. ``result.effective_options`` would also clip
+        ``growth_rate``; the views show a clipped start through the recorded first
+        exploration growth rate instead.
+
+    Raises
+    ------
+    ValueError
+        If ``executed_options`` does not have one record per case.
+    TypeError
+        If a record is neither ``BoxSsoOptions`` nor ``ComponentSsoOptions``.
+    """
+    if executed_options is not None:
+        return _checked_executed_options(executed_options, len(results))
+    if all(isinstance(item, SsoOptimizationResult) for item in results):
+        return tuple(
+            cast(BoxSsoOptions | ComponentSsoOptions, cast(SsoOptimizationResult, item).options)
+            for item in results
+        )
+    return None
+
+
+def _drawn_positions(data: BatchMetricSeriesResult) -> list[int]:
+    """Return the positions of the series that the batch views draw.
+
+    Parameters
+    ----------
+    data : BatchMetricSeriesResult
+        Series of the selected cases.
+
+    Returns
+    -------
+    list[int]
+        Positions in ``data.series`` of the runs whose status is not ``unavailable``, in case
+        order. A run without retained history has nothing to draw, so the views leave it out
+        and name it in the caption (see :func:`_omitted_note`).
+    """
+    return [
+        position
+        for position, series in enumerate(data.series)
+        if series.status is not BatchSeriesStatus.UNAVAILABLE
+    ]
+
+
+def _omitted_note(data: BatchMetricSeriesResult) -> tuple[str, ...]:
+    """Return the caption line that names the selected runs without retained history.
+
+    Parameters
+    ----------
+    data : BatchMetricSeriesResult
+        Series of the selected cases and of the box run.
+
+    Returns
+    -------
+    tuple[str, ...]
+        ``("omitted (no retained history): <ID>, <ID>",)`` with the box run first (named
+        ``box run``) and then the cases in case order; empty when every run has a history.
+        The line keeps a left-out run visible, so an omission is never silent.
+    """
+    names = [
+        *(
+            ("box run",)
+            if data.box_series is not None
+            and data.box_series.status is BatchSeriesStatus.UNAVAILABLE
+            else ()
+        ),
+        *(
+            _identifier(series.id)
+            for series in data.series
+            if series.status is BatchSeriesStatus.UNAVAILABLE
+        ),
+    ]
+    return (f"omitted (no retained history): {', '.join(names)}",) if names else ()
+
+
 def _last(values: np.ndarray, name: str) -> float:
     """Return the last element of a required nonempty metric series.
 
@@ -276,69 +424,6 @@ def _last(values: np.ndarray, name: str) -> float:
     if values.size == 0:
         raise ValueError(f"cannot plot batch results with empty {name}")
     return float(values[-1])
-
-
-def _same_value(left: object, right: object) -> bool:
-    """Compare scalar or array option values, treating aligned NaNs as equal.
-
-    Parameters
-    ----------
-    left, right : object
-        Option values.
-
-    Returns
-    -------
-    bool
-        True when the values have the same shape and elements, NaN matching NaN. Values that
-        NumPy cannot compare fall back to ``==``.
-    """
-    try:
-        return bool(np.array_equal(cast(Any, left), cast(Any, right), equal_nan=True))
-    except TypeError:
-        return left == right
-
-
-def _numeric_scalar(value: object) -> float | None:
-    """Return a finite numeric scalar, or ``None`` when unsupported.
-
-    Parameters
-    ----------
-    value : object
-        Option value.
-
-    Returns
-    -------
-    float | None
-        The value for a finite real number that is not a Boolean; otherwise ``None``.
-    """
-    if isinstance(value, bool) or not isinstance(value, Real):
-        return None
-    result = float(value)
-    return result if np.isfinite(result) else None
-
-
-def _required_numeric(value: object) -> float:
-    """Return a finite numeric option value or raise ``TypeError``.
-
-    Parameters
-    ----------
-    value : object
-        Option value.
-
-    Returns
-    -------
-    float
-        The finite real value.
-
-    Raises
-    ------
-    TypeError
-        If ``value`` is a Boolean or not a finite real number.
-    """
-    result = _numeric_scalar(value)
-    if result is None:
-        raise TypeError("expected a finite real option value")
-    return result
 
 
 # Above this many points per series, a marker per point hides the line: lines lose their
@@ -1091,10 +1176,11 @@ def _reference_indices(cases: Sequence[BatchCase]) -> list[int]:
     Returns
     -------
     list[int]
-        Positions in case order.
+        Positions in case order. A ``reference_id`` names a case only when it equals the case
+        ID exactly, as the batch runner compares IDs.
     """
-    named = {case.reference_id.casefold() for case in cases if case.reference_id}
-    return [index for index, case in enumerate(cases) if case.id.casefold() in named]
+    named = {case.reference_id for case in cases if case.reference_id}
+    return [index for index, case in enumerate(cases) if case.id in named]
 
 
 def _minimum_span(axis: Axes, values: Sequence[float], which: str = "y") -> None:
@@ -1902,16 +1988,29 @@ def _non_dominated(measure: np.ndarray, evaluations: np.ndarray) -> list[int]:
     list of int
         Positions of the non-dominated runs, in increasing cost. A run is dominated when
         another run has an equal or larger measure for equal or fewer evaluations, one of
-        them strictly. Runs without a finite measure or cost are left out.
+        them strictly. Runs with equal cost and equal measure do not dominate each other,
+        so all of them are kept, in case order. Runs without a finite measure or cost are
+        left out.
+
+    Notes
+    -----
+    The runs are sorted by increasing cost, ties by decreasing measure; the stable sort
+    (``numpy.lexsort``) keeps the case order of exact ties. A walk over this order keeps a
+    run when its measure exceeds the measure of the last kept run, because no run before it
+    has as much measure for no more cost. It also keeps a run with the same measure and the
+    same cost as the last kept run: that run is an exact tie, which neither run beats
+    strictly. The last kept run has the largest measure of all runs so far, so the walk
+    compares each run with that run only.
     """
     finite = np.isfinite(measure) & np.isfinite(evaluations)
     order = [index for index in np.lexsort((-measure, evaluations)) if finite[index]]
     front: list[int] = []
-    best = -np.inf
     for index in order:
-        if measure[index] > best:
+        if not front or measure[index] > measure[front[-1]]:
             front.append(int(index))
-            best = float(measure[index])
+        elif measure[index] == measure[front[-1]] and evaluations[index] == evaluations[front[-1]]:
+            # An exact tie with the last kept run: neither run dominates the other.
+            front.append(int(index))
     return front
 
 
@@ -2618,6 +2717,17 @@ def _executed_growth_rate(metrics: BoxRunMetrics) -> float | None:
     return None
 
 
+# A run started at a clipped growth rate when its started rate ``a`` and its option value
+# ``b`` fail ``numpy.isclose(a, b, rtol=..., atol=...)``, that is
+# ``|a - b| > atol + rtol * |b|``. A clip sets the rate exactly to a limit, and an unclipped
+# run records its option value, so the relative tolerance only has to cover rounding.
+# The line rule of the sensitivity view (no line into clipped runs, the "before clipping"
+# label) and the clipping marks (:func:`_mark_clipped_growth`) use this one tolerance, so a
+# run that loses its line always gets a mark, and a marked run never keeps its line.
+_CLIPPED_RATE_RTOL = 1e-9
+_CLIPPED_RATE_ATOL = 1e-12
+
+
 def _mark_clipped_growth(
     axes: Sequence[Axes],
     requested: np.ndarray,
@@ -2647,12 +2757,15 @@ def _mark_clipped_growth(
     ran at one rate ``r`` and the clipped runs are exactly the runs that requested more than
     ``r``, a grey band covers the requested values above ``r`` (or below ``r`` for a
     minimum), and a dotted line marks ``r``. Otherwise each clipped run gets its executed
-    rate written above its point in the top panel.
+    rate written above its point in the top panel. A run is clipped when its executed rate
+    is not close to its requested rate, with the tolerance ``_CLIPPED_RATE_RTOL`` and
+    ``_CLIPPED_RATE_ATOL`` that the line rule of the sensitivity view also uses.
     """
     clipped = [
         index
         for index, rate in enumerate(executed)
-        if rate is not None and not np.isclose(rate, requested[index], rtol=1e-9, atol=1e-12)
+        if rate is not None
+        and not np.isclose(rate, requested[index], rtol=_CLIPPED_RATE_RTOL, atol=_CLIPPED_RATE_ATOL)
     ]
     if not clipped:
         return []
@@ -2665,7 +2778,7 @@ def _mark_clipped_growth(
             index
             for index, value in enumerate(requested)
             if (value > limit if above else value < limit)
-            and not np.isclose(value, limit, rtol=1e-9, atol=1e-12)
+            and not np.isclose(value, limit, rtol=_CLIPPED_RATE_RTOL, atol=_CLIPPED_RATE_ATOL)
         }
         if beyond == set(clipped):
             # The band runs from the limit to the axis edge; the axes share the horizontal
@@ -2766,6 +2879,7 @@ def _sensitivity_figures(
     measure: Callable[[BoxRunMetrics], float],
     measure_label: str,
     *,
+    executed_options: Sequence[BoxSsoOptions | ComponentSsoOptions] | None,
     notes: Sequence[str],
     measure_reference: tuple[float, str] | None,
     save_folder: Path | None,
@@ -2775,30 +2889,41 @@ def _sensitivity_figures(
 ) -> list[Figure]:
     """Create one unmanaged option-sensitivity figure per reference case and numeric option.
 
-    Each figure has three stacked panels that share the option value as horizontal
-    coordinate: the last measure, the total evaluations, and the last sample purity of each
-    run. Small grey dots show every run of the reference group with a numeric value of
-    the option (the ``All`` selection); these runs may also change other options. Blue
-    points joined by a line show the runs that differ from the reference in this option
-    alone (the ``Individual`` selection). They show the effect of one option without the
-    effects of the others. A dark diamond marks the reference run, and "+n" beside it counts
-    the grey runs that it hides. As in every batch view, an open marker means a last sample
-    purity below 1; the purity value is written under its point. A ``measure_reference``
-    line is dashed and named where the name covers no data. An option that no run changes
-    alone gets no figure: the grey runs alone cannot separate its effect from the effects
-    of the other options. For ``growth_rate``, the runs whose requested rate the optimizer
-    clipped are not joined by the line (see :func:`_mark_clipped_growth`).
+    The runs of each figure are one selection of
+    :func:`designoptpy.sso.batch.sensitivity_selections`. Each figure has three stacked
+    panels that share the option value as horizontal coordinate: the last measure, the total
+    evaluations, and the last sample purity of each run. Small grey dots show every run of
+    the reference group with a numeric value of the option (the ``All`` selection); these
+    runs may also change other options. Blue points joined by a line show the runs that
+    differ from the reference in this option alone (the ``Individual`` selection). They show
+    the effect of one option without the effects of the others. A dark diamond marks the
+    reference run, and "+n" beside it counts the grey runs that it hides. As in every batch
+    view, an open marker means a last sample purity below 1; the purity value is written
+    under its point. A ``measure_reference`` line is dashed and named where the name covers
+    no data. An option that no run changes alone gets no figure: the grey runs alone cannot
+    separate its effect from the effects of the other options. For ``growth_rate``, the runs
+    whose requested rate the optimizer clipped are not joined by the line (see
+    :func:`_mark_clipped_growth`).
+
+    The horizontal label names the source of the values, ``option <name> (executed)`` or
+    ``option <name> (declared)``, and a caption line explains it. When a run of the line
+    started at a clipped growth rate, the label reads ``option growth_rate (<source>, before
+    clipping)``: the executed options keep the requested rate, and only the recorded first
+    exploration growth rate shows the clipped start.
 
     Parameters
     ----------
     cases : Sequence[BatchCase]
-        Batch cases; ``reference_id`` links a derived case to its reference.
+        Drawn batch cases; ``reference_id`` links a derived case to its reference.
     metrics : Sequence[BoxRunMetrics]
-        Metrics aligned with ``cases``.
+        Metrics aligned with ``cases``, each with a retained history.
     measure : Callable[[BoxRunMetrics], float]
         Final measure of one run.
     measure_label : str
         Axis label of the measure.
+    executed_options : Sequence[BoxSsoOptions | ComponentSsoOptions] or None
+        Options that each drawn run used, aligned with ``cases``, or ``None`` to read the
+        declared case options.
     notes : Sequence[str]
         Caption lines, for example the definition of a normalization.
     measure_reference : tuple of (float, str) or None
@@ -2818,338 +2943,301 @@ def _sensitivity_figures(
     Raises
     ------
     ValueError
-        If a required metric series is empty or a save fails a check.
+        If a save fails a check.
     """
     figures: list[Figure] = []
-    option_names = tuple(dict.fromkeys(name for case in cases for name in case.options))
-    by_id = {case.id.casefold(): index for index, case in enumerate(cases)}
-    reference_ids = tuple(dict.fromkeys(case.reference_id.casefold() for case in cases))
-    for reference_id in reference_ids:
-        reference_index = by_id.get(reference_id)
-        if reference_index is None:
-            continue
+
+    def values(
+        selected: Sequence[int], option_value: Mapping[int, float]
+    ) -> tuple[np.ndarray, ...]:
+        """Return the option values and the three final metrics of selected runs.
+
+        Parameters
+        ----------
+        selected : sequence of int
+            Case positions.
+        option_value : Mapping[int, float]
+            Selected option value of each related case position.
+
+        Returns
+        -------
+        tuple of numpy.ndarray
+            Option values, last measures, total evaluations, and last purities.
+        """
+        return (
+            np.asarray([option_value[index] for index in selected], dtype=float),
+            np.asarray([measure(metrics[index]) for index in selected], dtype=float),
+            np.asarray(
+                [_last(metrics[index].cumulative_evaluations, "evaluations") for index in selected],
+                dtype=float,
+            ),
+            np.asarray([_last(metrics[index].purity, "purity") for index in selected], dtype=float),
+        )
+
+    for selection in sensitivity_selections(cases, executed_options=executed_options):
+        option_name = selection.option_name
+        reference_index = selection.reference_index
         reference = cases[reference_index]
-        derived = [
-            index
-            for index, case in enumerate(cases)
-            if case.reference_id.casefold() == reference_id and index != reference_index
-        ]
-        # The option names in which each derived case differs from the reference, by
-        # presence or by value. A case varies one option alone when no other name is here.
-        differences = {
-            index: {
-                name
-                for name in option_names
-                if (name in cases[index].options) != (name in reference.options)
-                or not _same_value(cases[index].options.get(name), reference.options.get(name))
-            }
-            for index in derived
+        related = [int(index) for index in selection.related_indices]
+        individual = [int(index) for index in selection.individual_indices]
+        # The selected option values, executed or declared; the reference is related too.
+        option_value = dict(zip(related, selection.related_values.tolist(), strict=True))
+        all_values = values(related, option_value)
+        individual_values = values(individual, option_value)
+        reference_values = values([reference_index], option_value)
+        figure, axes = _new_figure(
+            3, size=_figure_size(6.4, 6.8, 3.9), height_ratios=(1.5, 1.0, 0.8)
+        )
+        figures.append(figure)
+        # Context runs are small grey dots: an open marker means a last sample purity
+        # below 1 in every batch view.
+        all_style: dict[str, Any] = {
+            "linestyle": "none",
+            "marker": "o",
+            "markersize": _mark(4.5),
+            "color": _CONTEXT_COLOR,
+            "markeredgecolor": "#888888",
+            "markeredgewidth": _line(0.6),
+            "zorder": 2.0,
+            **all_options,
         }
-        for option_name in option_names:
-            reference_value = _numeric_scalar(reference.options.get(option_name))
-            if reference_value is None:
-                continue
-            related = [
-                index
-                for index in (reference_index, *derived)
-                if _numeric_scalar(cases[index].options.get(option_name)) is not None
-            ]
-            related.sort(key=lambda index: _required_numeric(cases[index].options[option_name]))
-            individual = [reference_index]
-            individual.extend(
-                index
-                for index in derived
-                if not _same_value(
-                    cases[index].options.get(option_name),
-                    reference.options.get(option_name),
+        individual_style: dict[str, Any] = {
+            "linestyle": "-",
+            "linewidth": _line(1.4),
+            "marker": "o",
+            "markersize": _mark(5.5),
+            "color": item_color(0),
+            "zorder": 3.0,
+            **individual_options,
+        }
+        reference_style: dict[str, Any] = {
+            "linestyle": "none",
+            "marker": "D",
+            "markersize": _mark(6.0),
+            "color": _REFERENCE_RUN_COLOR,
+            "zorder": 3.5,
+        }
+        ylabels = (measure_label, "total evaluations", "last sample\npurity")
+        below = individual_values[3] < 1.0
+        context_below = all_values[3] < 1.0
+        # A run whose requested growth rate was clipped ran at another rate: it is drawn
+        # as a marker without a line, so no line suggests an effect of the option. The
+        # test compares the recorded start rate with the selected option value, with the
+        # tolerance of the clipping marks (_CLIPPED_RATE_RTOL, _CLIPPED_RATE_ATOL).
+        clipped = np.asarray(
+            [
+                option_name == "growth_rate"
+                and (rate := _executed_growth_rate(metrics[index])) is not None
+                and not np.isclose(
+                    rate, option_value[index], rtol=_CLIPPED_RATE_RTOL, atol=_CLIPPED_RATE_ATOL
                 )
-                and differences[index] <= {option_name}
-                and _numeric_scalar(cases[index].options.get(option_name)) is not None
-            )
-            individual.sort(key=lambda index: _required_numeric(cases[index].options[option_name]))
-            if len(individual) == 1:
-                # No run changes this option alone, so no figure can show its effect; the
-                # other runs also change other options.
-                continue
-
-            def values(selected: Sequence[int], name: str) -> tuple[np.ndarray, ...]:
-                """Return the option values and the three final metrics of selected runs.
-
-                Parameters
-                ----------
-                selected : sequence of int
-                    Case positions.
-                name : str
-                    Option name.
-
-                Returns
-                -------
-                tuple of numpy.ndarray
-                    Option values, last measures, total evaluations, and last purities.
-                """
-                return (
-                    np.asarray(
-                        [_required_numeric(cases[index].options[name]) for index in selected]
-                    ),
-                    np.asarray([measure(metrics[index]) for index in selected]),
-                    np.asarray(
-                        [
-                            _last(metrics[index].cumulative_evaluations, "evaluations")
-                            for index in selected
-                        ]
-                    ),
-                    np.asarray([_last(metrics[index].purity, "purity") for index in selected]),
-                )
-
-            all_values = values(related, option_name)
-            individual_values = values(individual, option_name)
-            reference_values = values([reference_index], option_name)
-            figure, axes = _new_figure(
-                3, size=_figure_size(6.4, 6.8, 3.9), height_ratios=(1.5, 1.0, 0.8)
-            )
-            figures.append(figure)
-            # Context runs are small grey dots: an open marker means a last sample purity
-            # below 1 in every batch view.
-            all_style: dict[str, Any] = {
-                "linestyle": "none",
-                "marker": "o",
-                "markersize": _mark(4.5),
-                "color": _CONTEXT_COLOR,
-                "markeredgecolor": "#888888",
-                "markeredgewidth": _line(0.6),
-                "zorder": 2.0,
-                **all_options,
-            }
-            individual_style: dict[str, Any] = {
-                "linestyle": "-",
-                "linewidth": _line(1.4),
-                "marker": "o",
-                "markersize": _mark(5.5),
-                "color": item_color(0),
-                "zorder": 3.0,
-                **individual_options,
-            }
-            reference_style: dict[str, Any] = {
-                "linestyle": "none",
-                "marker": "D",
-                "markersize": _mark(6.0),
-                "color": _REFERENCE_RUN_COLOR,
-                "zorder": 3.5,
-            }
-            ylabels = (measure_label, "total evaluations", "last sample\npurity")
-            below = individual_values[3] < 1.0
-            context_below = all_values[3] < 1.0
-            # A run whose requested growth rate was clipped ran at another rate: the line
-            # into such runs is dashed, so it does not suggest an effect of the option.
-            clipped = np.asarray(
-                [
-                    option_name == "growth_rate"
-                    and (rate := _executed_growth_rate(metrics[index])) is not None
-                    and not np.isclose(
-                        rate, _required_numeric(cases[index].options[option_name]), atol=1e-12
-                    )
-                    for index in individual
-                ],
-                dtype=bool,
-            )
-            for row, (axis, ylabel) in enumerate(zip(axes, ylabels, strict=True)):
-                axis.plot(all_values[0], all_values[row + 1], **all_style)
-                if np.any(context_below):
-                    axis.plot(
-                        all_values[0][context_below],
-                        all_values[row + 1][context_below],
-                        **{**all_style, "markerfacecolor": "white", "zorder": 2.1},
-                    )
+                for index in individual
+            ],
+            dtype=bool,
+        )
+        for row, (axis, ylabel) in enumerate(zip(axes, ylabels, strict=True)):
+            axis.plot(all_values[0], all_values[row + 1], **all_style)
+            if np.any(context_below):
                 axis.plot(
-                    individual_values[0][~clipped],
-                    individual_values[row + 1][~clipped],
-                    **individual_style,
+                    all_values[0][context_below],
+                    all_values[row + 1][context_below],
+                    **{**all_style, "markerfacecolor": "white", "zorder": 2.1},
                 )
-                if np.any(clipped):
-                    # No line joins the clipped runs: they ran at another rate, so a line
-                    # would show a trend that the option did not cause.
-                    axis.plot(
-                        individual_values[0][clipped],
-                        individual_values[row + 1][clipped],
-                        **{**individual_style, "linestyle": "none"},
-                    )
-                if np.any(below):
-                    # Runs below purity 1 get an open marker over the filled one.
-                    axis.plot(
-                        individual_values[0][below],
-                        individual_values[row + 1][below],
-                        linestyle="none",
-                        marker="o",
-                        markersize=individual_style["markersize"],
-                        markerfacecolor="white",
-                        markeredgecolor=individual_style["color"],
-                        markeredgewidth=_line(1.2),
-                        zorder=3.2,
-                    )
+            axis.plot(
+                individual_values[0][~clipped],
+                individual_values[row + 1][~clipped],
+                **individual_style,
+            )
+            if np.any(clipped):
+                # No line joins the clipped runs: they ran at another rate, so a line
+                # would show a trend that the option did not cause.
                 axis.plot(
-                    reference_values[0],
-                    reference_values[row + 1],
+                    individual_values[0][clipped],
+                    individual_values[row + 1][clipped],
+                    **{**individual_style, "linestyle": "none"},
+                )
+            if np.any(below):
+                # Runs below purity 1 get an open marker over the filled one.
+                axis.plot(
+                    individual_values[0][below],
+                    individual_values[row + 1][below],
+                    linestyle="none",
+                    marker="o",
+                    markersize=individual_style["markersize"],
+                    markerfacecolor="white",
+                    markeredgecolor=individual_style["color"],
+                    markeredgewidth=_line(1.2),
+                    zorder=3.2,
+                )
+            axis.plot(
+                reference_values[0],
+                reference_values[row + 1],
+                **{
+                    **reference_style,
+                    "markerfacecolor": "white"
+                    if reference_values[3][0] < 1.0
+                    else _REFERENCE_RUN_COLOR,
+                    "markeredgewidth": _line(1.2),
+                },
+            )
+            axis.set_ylabel(ylabel)
+        if measure_reference is not None:
+            # Dashed, as the box run in every batch view.
+            axes[0].axhline(
+                measure_reference[0], color=NEUTRAL_COLOR, linestyle="--", linewidth=_line(1.0)
+            )
+        axes[0].margins(y=0.15)
+        _minimum_span(
+            axes[0],
+            [
+                *all_values[1],
+                *(() if measure_reference is None else (measure_reference[0],)),
+            ],
+        )
+        axes[0].yaxis.set_major_locator(MaxNLocator(nbins=5, steps=_TICK_STEPS))
+        # Only finite totals set the axis: an unavailable total (NaN or infinite) draws no
+        # point, and without a finite total the axis keeps the range 0 to 1.15.
+        largest_cost = max([1.0, *(float(cost) for cost in all_values[2] if np.isfinite(cost))])
+        axes[1].set_ylim(0.0, 1.15 * largest_cost)
+        _thousands_axis(axes[1], largest_cost, ylabels[1], which="y")
+        _fraction_axis(axes[2])
+        _log_if_wide(axes[2], [all_values[0]], "x")
+        axes[2].margins(x=0.06)
+        # The label names the source of the values; a clipped start rate adds "before
+        # clipping", because the values are the requested rates.
+        source = selection.value_source.value
+        axes[2].set_xlabel(
+            f"option {_identifier(option_name)} "
+            + (f"({source}, before clipping)" if np.any(clipped) else f"({source})")
+        )
+        # Values that differ only by rounding, such as 0.15 and 3 * 0.05, are one setting.
+        tested = np.unique(np.round(all_values[0], 12))
+        spread = float(np.ptp(tested)) if tested.size > 1 else 0.0
+        if (
+            1 < tested.size <= 8
+            and axes[2].get_xscale() == "linear"
+            # 5 % of the axis at the full width; a one-column axis is about half as
+            # wide, so its tick labels need about twice that share.
+            and float(np.diff(tested).min())
+            >= 0.05 * spread * (COLUMN_LAYOUTS["full"].width / _LAYOUT.get().width)
+        ):
+            # Ticks at the tested values only, when they are far enough apart to read:
+            # no tick then suggests an untested setting.
+            axes[2].set_xticks(tested, _tick_texts(tested))
+        figure_notes = [
+            *notes,
+            "(executed): values from the options that each run used"
+            if selection.value_source is OptionValueSource.EXECUTED
+            else "(declared): values from the batch cases, which can differ from the options "
+            "that ran",
+        ]
+        if np.any(clipped):
+            figure_notes.append("no line joins the runs that started at a clipped rate")
+        if option_name == "growth_rate":
+            # A requested rate outside the rate bounds is clipped at run start; the
+            # recorded first rate shows it, so the plateau that it causes is explained.
+            figure_notes.extend(
+                _mark_clipped_growth(
+                    axes,
+                    all_values[0],
+                    [_executed_growth_rate(metrics[index]) for index in related],
+                )
+            )
+        # A sampled purity below 1 is hard to tell from 1 at this scale: write it.
+        for tested_value, purity in zip(individual_values[0], individual_values[3], strict=True):
+            if purity < 1.0:
+                axes[2].annotate(
+                    f"{purity:.3f}",
+                    xy=(float(tested_value), float(purity)),
+                    xytext=(0.0, -9.0),
+                    textcoords="offset points",
+                    ha="center",
+                    va="top",
+                    fontsize=_text(9.5),
+                    color="#222222",
+                    path_effects=[patheffects.withStroke(linewidth=_line(2.0), foreground="white")],
+                )
+        figure.align_ylabels(axes)
+        context = [index for index in related if index not in individual]
+        if _count_hidden(axes, reference_values, values(context, option_value)):
+            figure_notes.append("+n: n other runs hidden under the reference marker")
+        _legend_above(
+            figure,
+            [
+                # The keys copy the drawn markers: open when every such marker is open,
+                # and without a line when no line joins the runs (all clipped).
+                Line2D(
+                    [],
+                    [],
+                    **{
+                        **individual_style,
+                        **({"linestyle": "none"} if int(np.count_nonzero(~clipped)) < 2 else {}),
+                        **(
+                            {"markerfacecolor": "white", "markeredgewidth": _line(1.2)}
+                            if bool(np.all(below))
+                            else {}
+                        ),
+                        "label": f"only {_identifier(option_name)} changed",
+                    },
+                ),
+                Line2D(
+                    [],
+                    [],
                     **{
                         **reference_style,
-                        "markerfacecolor": "white"
-                        if reference_values[3][0] < 1.0
-                        else _REFERENCE_RUN_COLOR,
-                        "markeredgewidth": _line(1.2),
+                        **(
+                            {"markerfacecolor": "white", "markeredgewidth": _line(1.2)}
+                            if float(reference_values[3][0]) < 1.0
+                            else {}
+                        ),
+                        "label": f"reference run {_identifier(reference.id)}",
                     },
-                )
-                axis.set_ylabel(ylabel)
-            if measure_reference is not None:
-                # Dashed, as the box run in every batch view.
-                axes[0].axhline(
-                    measure_reference[0], color=NEUTRAL_COLOR, linestyle="--", linewidth=_line(1.0)
-                )
-            axes[0].margins(y=0.15)
-            _minimum_span(
+                ),
+                # The context key only when a context run is visible: the runs of
+                # the line lie on top of their own context dots.
+                *(
+                    (
+                        Line2D(
+                            [],
+                            [],
+                            **{**all_style, "label": "other runs (other options differ)"},
+                        ),
+                    )
+                    if context
+                    else ()
+                ),
+                *(
+                    (_open_key(),)
+                    if bool(np.any(below))
+                    or bool(np.any(context_below))
+                    or float(reference_values[3][0]) < 1.0
+                    else ()
+                ),
+            ],
+            figure_notes,
+        )
+        if measure_reference is not None:
+            # Named last, in the final layout, where its name covers no data and no
+            # other text.
+            figure.draw_without_rendering()
+            _name_guide(
                 axes[0],
+                measure_reference[0],
+                measure_reference[1],
                 [
-                    *all_values[1],
-                    *(() if measure_reference is None else (measure_reference[0],)),
+                    (all_values[0], all_values[1]),
+                    (individual_values[0], individual_values[1]),
                 ],
             )
-            axes[0].yaxis.set_major_locator(MaxNLocator(nbins=5, steps=_TICK_STEPS))
-            largest_cost = max(float(np.nanmax(all_values[2])), 1.0)
-            axes[1].set_ylim(0.0, 1.15 * largest_cost)
-            _thousands_axis(axes[1], largest_cost, ylabels[1], which="y")
-            _fraction_axis(axes[2])
-            _log_if_wide(axes[2], [all_values[0]], "x")
-            axes[2].margins(x=0.06)
-            axes[2].set_xlabel(
-                f"option {_identifier(option_name)}"
-                + (" (requested value)" if np.any(clipped) else "")
-            )
-            # Values that differ only by rounding, such as 0.15 and 3 * 0.05, are one setting.
-            tested = np.unique(np.round(all_values[0], 12))
-            spread = float(np.ptp(tested)) if tested.size > 1 else 0.0
-            if (
-                1 < tested.size <= 8
-                and axes[2].get_xscale() == "linear"
-                # 5 % of the axis at the full width; a one-column axis is about half as
-                # wide, so its tick labels need about twice that share.
-                and float(np.diff(tested).min())
-                >= 0.05 * spread * (COLUMN_LAYOUTS["full"].width / _LAYOUT.get().width)
-            ):
-                # Ticks at the tested values only, when they are far enough apart to read:
-                # no tick then suggests an untested setting.
-                axes[2].set_xticks(tested, _tick_texts(tested))
-            figure_notes = list(notes)
-            if np.any(clipped):
-                figure_notes.append("no line joins the runs that started at a clipped rate")
-            if option_name == "growth_rate":
-                # A requested rate outside the rate bounds is clipped at run start; the
-                # recorded first rate shows it, so the plateau that it causes is explained.
-                figure_notes.extend(
-                    _mark_clipped_growth(
-                        axes,
-                        all_values[0],
-                        [_executed_growth_rate(metrics[index]) for index in related],
-                    )
-                )
-            # A sampled purity below 1 is hard to tell from 1 at this scale: write it.
-            for option_value, purity in zip(
-                individual_values[0], individual_values[3], strict=True
-            ):
-                if purity < 1.0:
-                    axes[2].annotate(
-                        f"{purity:.3f}",
-                        xy=(float(option_value), float(purity)),
-                        xytext=(0.0, -9.0),
-                        textcoords="offset points",
-                        ha="center",
-                        va="top",
-                        fontsize=_text(9.5),
-                        color="#222222",
-                        path_effects=[
-                            patheffects.withStroke(linewidth=_line(2.0), foreground="white")
-                        ],
-                    )
-            figure.align_ylabels(axes)
-            context = [index for index in related if index not in individual]
-            if _count_hidden(axes, reference_values, values(context, option_name)):
-                figure_notes.append("+n: n other runs hidden under the reference marker")
-            _legend_above(
-                figure,
-                [
-                    # The keys copy the drawn markers: open when every such marker is open,
-                    # and without a line when no line joins the runs (all clipped).
-                    Line2D(
-                        [],
-                        [],
-                        **{
-                            **individual_style,
-                            **(
-                                {"linestyle": "none"} if int(np.count_nonzero(~clipped)) < 2 else {}
-                            ),
-                            **(
-                                {"markerfacecolor": "white", "markeredgewidth": _line(1.2)}
-                                if bool(np.all(below))
-                                else {}
-                            ),
-                            "label": f"only {_identifier(option_name)} changed",
-                        },
-                    ),
-                    Line2D(
-                        [],
-                        [],
-                        **{
-                            **reference_style,
-                            **(
-                                {"markerfacecolor": "white", "markeredgewidth": _line(1.2)}
-                                if float(reference_values[3][0]) < 1.0
-                                else {}
-                            ),
-                            "label": f"reference run {_identifier(reference.id)}",
-                        },
-                    ),
-                    # The context key only when a context run is visible: the runs of
-                    # the line lie on top of their own context dots.
-                    *(
-                        (
-                            Line2D(
-                                [],
-                                [],
-                                **{**all_style, "label": "other runs (other options differ)"},
-                            ),
-                        )
-                        if context
-                        else ()
-                    ),
-                    *(
-                        (_open_key(),)
-                        if bool(np.any(below))
-                        or bool(np.any(context_below))
-                        or float(reference_values[3][0]) < 1.0
-                        else ()
-                    ),
-                ],
-                figure_notes,
-            )
-            if measure_reference is not None:
-                # Named last, in the final layout, where its name covers no data and no
-                # other text.
-                figure.draw_without_rendering()
-                _name_guide(
-                    axes[0],
-                    measure_reference[0],
-                    measure_reference[1],
-                    [
-                        (all_values[0], all_values[1]),
-                        (individual_values[0], individual_values[1]),
-                    ],
-                )
-            _retain_figure(
-                figures,
-                figure,
-                save_folder,
-                f"OptionSensitivity/{_export_component(option_name)}/"
-                f"{_export_component(reference.id)}/Sensitivity",
-                False,
-                save_options,
-            )
+        _retain_figure(
+            figures,
+            figure,
+            save_folder,
+            f"OptionSensitivity/{_export_component(option_name)}/"
+            f"{_export_component(reference.id)}/Sensitivity",
+            False,
+            save_options,
+        )
     return figures
 
 
@@ -3305,9 +3393,20 @@ def _comparison_figures(
                 for item, style in named
             ],
         )
+    # The unit rule reads the finite counts only: an unavailable count draws nothing.
     _thousands_axis(
         bottom,
-        max(float(np.nanmax(item.cumulative_evaluations)) for item, _ in runs),
+        max(
+            [
+                0.0,
+                *(
+                    float(count)
+                    for item, _ in runs
+                    for count in item.cumulative_evaluations
+                    if np.isfinite(count)
+                ),
+            ]
+        ),
         "total evaluations",
         narrow=False,
     )
@@ -3638,11 +3737,12 @@ def _cost_figure(
     -----
     A run is non-dominated when no other run has a larger or equal last measure for fewer or
     equal evaluations, with at least one strict; the caption states this rule. A grey ring marks
-    each non-dominated run, also when one run dominates all others; with two or more, a
-    thin grey step line joins them
-    into the front of the largest measure for a given cost. The front ignores the sample
-    purity, and its legend key says so; when the runs that reached purity 1 form another front
-    of two or more runs, a dash-dot line shows it. Points are labeled with their case IDs where the
+    each non-dominated run, also when one run dominates all others. Runs with equal cost and
+    equal measure are all non-dominated and share one point. When the non-dominated runs lie
+    at two or more points, a thin grey step line joins them into the front of the largest
+    measure for a given cost. The front ignores the sample purity, and its legend key says
+    so; when the runs that reached purity 1 form another front of two or more points, a
+    dash-dot line shows it. Points are labeled with their case IDs where the
     labels fit (see :func:`_label_points`); the reference and non-dominated runs come
     first. With more than ``_MANY_RUNS`` runs, a cluster of overlapping points gets a
     capital letter, and a run whose name finds no room gets its case number (position in
@@ -3669,8 +3769,11 @@ def _cost_figure(
     for members, style, _ in groups:
         axis.plot(evaluations[members], measure[members], **style)
     handles = _run_marker_keys(groups)
+    # Exactly tied runs share one point: the number of points, not of runs, decides
+    # whether a front forms a line.
+    front_points = len(set(zip(evaluations[front].tolist(), measure[front].tolist(), strict=True)))
     ring: dict[str, Any] = {
-        "linestyle": "-" if len(front) > 1 else "none",
+        "linestyle": "-" if front_points > 1 else "none",
         "linewidth": _line(1.0),
         "color": NEUTRAL_COLOR,
         "marker": "o",
@@ -3693,8 +3796,12 @@ def _cost_figure(
     pure_front = _non_dominated(pure_measure, evaluations)
     pure_x = np.repeat(evaluations[pure_front], 2)[1:]
     pure_y = np.repeat(measure[pure_front], 2)[:-1]
-    # A front of one run is a single point, already ringed or plain: no line to draw.
-    if len(pure_front) > 1 and pure_front != front:
+    pure_points = len(
+        set(zip(evaluations[pure_front].tolist(), measure[pure_front].tolist(), strict=True))
+    )
+    # A front of one point (one run, or exactly tied runs) is already ringed or plain: no
+    # line to draw.
+    if pure_points > 1 and pure_front != front:
         axis.plot(
             pure_x,
             pure_y,
@@ -3797,10 +3904,10 @@ def _cost_figure(
         letters=many,
     )
     extra: list[str] = []
-    if len(pure_front) == 1 and pure_front != front:
-        extra.append(
-            f"front of the runs with purity 1: {_identifier(cases[pure_front[0]].id)} alone"
-        )
+    if pure_points == 1 and pure_front != front:
+        # Exactly tied runs of that front share its one point; each of them is named.
+        names = ", ".join(_identifier(cases[index].id) for index in pure_front)
+        extra.append(f"front of the runs with purity 1: {names} alone")
     if merged:
         # The merge rule and the degree sign are explained only when a label uses them.
         extra.append(
@@ -4146,8 +4253,8 @@ def _final_values_figure(
         "zorder": 3.0,
     }
     # Runs of one reference family share a group; a thin line separates the groups, and
-    # the box row.
-    family = [(case.reference_id or case.id).casefold() for case in cases]
+    # the box row. Reference IDs compare exactly, as the batch runner compares them.
+    family = [case.reference_id or case.id for case in cases]
     breaks = [
         0.5 * (positions[row - 1] + positions[row])
         for row in range(1, run_rows)
@@ -4215,7 +4322,8 @@ def _final_values_figure(
                 path_effects=[patheffects.withStroke(linewidth=_line(2.0), foreground="white")],
             )
     # Evaluations are counts: the axis starts at zero, with room for the largest marker.
-    largest = float(np.nanmax(totals))
+    # Only finite totals set the axis; an unavailable total has no dot and no text.
+    largest = max([0.0, *(float(total) for total in totals if np.isfinite(total))])
     axes[2].set_xlim(0.0, 1.1 * largest if largest > 0.0 else 1.0)
     _thousands_axis(axes[2], largest, _panel_label("total evaluations"))
     _write_row_values(axes[2], totals, row_positions, _count_texts(totals))
@@ -4434,7 +4542,13 @@ def plot_batch_box_metrics(
     save_folder: str | Path | None = None,
     close_after_saving: bool = True,
     save_options: PlotOptions | None = None,
-    include_run_views: bool = True,
+    plot_families: Collection[BatchPlotFamily | str] | BatchPlotFamily | str = (
+        BatchPlotFamily.INDIVIDUAL,
+        BatchPlotFamily.COMPARISON,
+        BatchPlotFamily.SENSITIVITY,
+    ),
+    case_ids: Sequence[str] | None = None,
+    executed_options: Sequence[BoxSsoOptions] | None = None,
     individual_options: PlotOptions | None = None,
     collated_options: PlotOptions | None = None,
     scatter_options: PlotOptions | None = None,
@@ -4446,22 +4560,34 @@ def plot_batch_box_metrics(
 
     The function draws, in this order:
 
-    - with ``include_run_views``, the single-run views of :func:`plot_box_metrics` for each
+    - family ``individual``: the single-run views of :func:`plot_box_metrics` for each
       case, saved in the folder ``<case ID>``;
-    - ``PerformanceComparison-Evaluations``: the measure before trimming and the sample
-      purity of every run over its total evaluations;
-    - ``PerformanceComparison-Cost``: the last measure of every run against its total
-      evaluations, labeled with the case IDs, with the non-dominated runs (the largest
-      measure for a given cost) joined by a thin grey step line, and a dash-dot front of the
-      runs that reached sample purity 1 when it differs. It is not drawn when all
-      runs share one total evaluations count: the final-value view then shows the ranking;
-    - ``PerformanceComparisonFinal``: one row per run with its last measure, last sample
-      purity, and total evaluations;
-    - ``OptionSensitivity/<option>/<reference ID>/Sensitivity``: for each reference case and
-      each option with a numeric reference value, the last measure, the total evaluations,
-      and the last sample purity against the option value. For the option ``growth_rate``,
-      a hatched band marks the requested rates that the optimizer clipped to its rate
-      bounds; the recorded first exploration growth rate gives the executed rate.
+    - family ``comparison``, ``PerformanceComparison-Evaluations``: the measure before
+      trimming and the sample purity of every run over its total evaluations;
+    - family ``comparison``, ``PerformanceComparison-Cost``: the last measure of every run
+      against its total evaluations, labeled with the case IDs, with the non-dominated runs
+      (the largest measure for a given cost) joined by a thin grey step line, and a dash-dot
+      front of the runs that reached sample purity 1 when it differs. It is not drawn when
+      all runs share one total evaluations count: the final-value view then shows the
+      ranking;
+    - family ``comparison``, ``PerformanceComparisonFinal``: one row per run with its last
+      measure, last sample purity, and total evaluations;
+    - family ``sensitivity``, ``OptionSensitivity/<option>/<reference ID>/Sensitivity``: for
+      each reference case and each option with a numeric reference value, the last measure,
+      the total evaluations, and the last sample purity against the option value. The runs
+      are those of :func:`~designoptpy.sso.batch.sensitivity_selections`. The horizontal
+      label names the value source, ``option <name> (executed)`` or ``option <name>
+      (declared)``. For the option ``growth_rate``, a hatched band marks the requested rates
+      that the optimizer clipped to its rate bounds; the recorded first exploration growth
+      rate gives the executed rate, and the label adds "before clipping".
+
+    The views draw the selected runs that retained a history. A run without retained history
+    (status ``unavailable`` of :class:`~designoptpy.sso.batch.BatchSeriesStatus`) has nothing
+    to draw: it gets no single-run view, and the comparison views name it in the caption line
+    "omitted (no retained history): <ID>, ...". Reference roles and sensitivity groups form over
+    the drawn runs only, so a reference without history removes its group. A run whose values
+    are all nonfinite (status ``processed-unavailable``) stays: its nonfinite values draw no
+    marker and no value, and the final-value view keeps its row and name.
 
     Reference runs are dark grey with diamonds in every view. Up to six runs, each other
     run has its own color, line style, and marker. With more runs, the non-dominated runs
@@ -4496,10 +4622,26 @@ def plot_batch_box_metrics(
         ``"formats"`` entry (iterable of suffixes, or one suffix) saves
         one file per requested format; it defaults to ``("png",)`` and is
         not forwarded to :meth:`Figure.savefig`.
-    include_run_views : bool, default=True
-        Also draw the single-run views of every case. Each run adds about ten pyplot
-        figures; False draws only the cross-run figures, for example to inspect a large
-        batch without saving.
+    plot_families : collection of BatchPlotFamily or str, or one of them, default=all three
+        Figure families to draw: ``"individual"`` (the single-run views),
+        ``"comparison"``, and ``"sensitivity"``, as :class:`~designoptpy.sso.batch.BatchPlotFamily`
+        members or their exact texts. One name selects one family; a repeated family draws
+        once, and an empty collection draws nothing and returns ``()``. Each run adds about
+        ten pyplot figures to the ``individual`` family; ``("comparison", "sensitivity")``
+        draws only the cross-run figures, for example to inspect a large batch without saving.
+    case_ids : Sequence[str] | None, default=None
+        Exact IDs of the cases to draw, in any order; the figures keep the case order. ``None``
+        draws every case. The other checks run on the full batch first, so selecting fewer
+        cases does not repair a misaligned batch.
+    executed_options : Sequence[BoxSsoOptions] | None, default=None
+        Options that each case ran with, aligned with the full ``cases`` (before
+        ``case_ids``), such as ``BatchSsoRun.executed_options``. The sensitivity views then
+        read the executed values of every option name that is a field of the record, and
+        label the axis ``(executed)``. ``None`` uses ``result.options`` when every entry of
+        ``results`` is an optimization result: the options passed to the optimizer, which in
+        a batch run are the executed options after the case limits, the record that
+        ``BatchSsoRun.executed_options`` keeps. Otherwise the views read the declared case
+        options and label the axis ``(declared)``.
     individual_options : PlotOptions | None
         Keyword options applied to each individual-run metric plot.
     collated_options : PlotOptions | None
@@ -4522,16 +4664,27 @@ def plot_batch_box_metrics(
     Returns
     -------
     tuple[Figure, ...]
-        Figures in creation order: per-run, comparison, and sensitivity figures.
+        Figures in creation order: per-run, comparison, and sensitivity figures. Empty when
+        ``plot_families`` is empty or no selected run retained a history.
 
     Raises
     ------
     ValueError
         If ``cases`` is empty, ``cases`` and ``results`` differ in length, two case IDs
-        differ only in letter case, ``column`` is neither ``"full"`` nor ``"single"``, or a
-        required metric series is empty.
+        differ only in letter case, ``column`` is neither ``"full"`` nor ``"single"``, a
+        family is unknown, ``executed_options`` does not have one record per case,
+        ``case_ids`` is empty or names an unknown ID, the three metric histories of a
+        selected run differ in length, or an export directory resolves outside
+        ``save_folder``.
     TypeError
-        If an entry of ``cases`` is not a ``BatchCase``.
+        If an entry of ``cases`` is not a ``BatchCase``, an entry of ``plot_families`` is
+        not a string, a record of ``executed_options`` is not an SSO options record, or
+        ``case_ids`` is a string or holds a value that is not a string.
+
+    See Also
+    --------
+    designoptpy.sso.batch.batch_box_metric_series : Prepare the plotted data without figures.
+    designoptpy.sso.batch.sensitivity_selections : Select the runs of the sensitivity views.
 
     Notes
     -----
@@ -4540,12 +4693,16 @@ def plot_batch_box_metrics(
     unmanaged ``Figure`` objects that pyplot does not register. Pyplot does not show them;
     save them with ``save_folder`` or with ``Figure.savefig``.
 
-    Sensitivity plots group cases by an existing reference case. Only finite
+    Sensitivity plots group cases by an existing reference case. A ``reference_id`` names
+    a case only when it equals the case ID exactly, as the batch runner compares IDs; the
+    reference roles of the comparison views use the same rule. Only finite
     numeric option values are plotted. All includes related cases even when
     other options change. Individual includes the reference and cases changing
     the selected option while all other recorded option values and presence match.
     Groups without their reference case are omitted, and so are options that no case
-    changes alone.
+    changes alone. Executed values attribute an effect only to settings that ran: when
+    case limits make two declared values run alike, both runs get the same executed value,
+    and no view shows an effect that the limits removed.
 
     These comparisons use the last sampled pre-trim measure, last sampled
     purity, and total evaluated-design count. Individual controls other
@@ -4558,16 +4715,27 @@ def plot_batch_box_metrics(
     _require_lengths(cases, results)
     # An unknown print width fails before any figure is drawn.
     column_layout(column)
-    metrics = tuple(_box_metrics(item) for item in results)
+    families = _plot_families(plot_families)
+    # The executed options align with the full batch, so their count is checked first.
+    executed = _executed_records(results, executed_options)
+    selected = _selected_positions(cases, case_ids)
+    chosen = [cases[index] for index in selected]
+    metrics = [_box_metrics(results[index]) for index in selected]
+    # The figure-free series decide which runs are drawn; the views draw the same values.
+    data = batch_box_metric_series(chosen, metrics)
+    drawn = _drawn_positions(data)
+    drawn_cases = [chosen[position] for position in drawn]
+    drawn_metrics = [metrics[position] for position in drawn]
+    drawn_executed = None if executed is None else [executed[selected[p]] for p in drawn]
     folder = None if save_folder is None else Path(save_folder)
-    _preflight_export_paths(cases, folder)
+    _preflight_export_paths(chosen, folder)
     save_style = {} if save_options is None else save_options
     figures: list[Figure] = []
     try:
         from .plotting import plot_box_metrics
 
-        if include_run_views:
-            for case, item in zip(cases, metrics, strict=True):
+        if BatchPlotFamily.INDIVIDUAL in families:
+            for case, item in zip(drawn_cases, drawn_metrics, strict=True):
                 figures.extend(
                     plot_box_metrics(
                         item,
@@ -4579,34 +4747,37 @@ def plot_batch_box_metrics(
                     )
                 )
         with _print_width(column):
-            figures.extend(
-                _comparison_figures(
-                    cases,
-                    metrics,
-                    measure=lambda item: item.measure_before_trim,
-                    measure_label="measure $V$",
-                    final_label="last measure $V$",
-                    notes=(_MEASURE_NOTE,),
-                    collated_options=_plot_options(collated_options, {}),
-                    scatter_options=_plot_options(scatter_options, {}),
-                    save_folder=folder,
-                    save_options=save_style,
+            if BatchPlotFamily.COMPARISON in families and drawn_cases:
+                figures.extend(
+                    _comparison_figures(
+                        drawn_cases,
+                        drawn_metrics,
+                        measure=lambda item: item.measure_before_trim,
+                        measure_label="measure $V$",
+                        final_label="last measure $V$",
+                        notes=(_MEASURE_NOTE, *_omitted_note(data)),
+                        collated_options=_plot_options(collated_options, {}),
+                        scatter_options=_plot_options(scatter_options, {}),
+                        save_folder=folder,
+                        save_options=save_style,
+                    )
                 )
-            )
-            figures.extend(
-                _sensitivity_figures(
-                    cases,
-                    metrics,
-                    measure=lambda item: _last(item.measure_before_trim, "measure"),
-                    measure_label="last measure $V$",
-                    notes=(_MEASURE_NOTE,),
-                    measure_reference=None,
-                    save_folder=folder,
-                    save_options=save_style,
-                    all_options=_plot_options(sensitivity_all_options, {}),
-                    individual_options=_plot_options(sensitivity_individual_options, {}),
+            if BatchPlotFamily.SENSITIVITY in families and drawn_cases:
+                figures.extend(
+                    _sensitivity_figures(
+                        drawn_cases,
+                        drawn_metrics,
+                        measure=lambda item: _last(item.measure_before_trim, "measure"),
+                        measure_label="last measure $V$",
+                        executed_options=drawn_executed,
+                        notes=(_MEASURE_NOTE,),
+                        measure_reference=None,
+                        save_folder=folder,
+                        save_options=save_style,
+                        all_options=_plot_options(sensitivity_all_options, {}),
+                        individual_options=_plot_options(sensitivity_individual_options, {}),
+                    )
                 )
-            )
         return tuple(figures)
 
     except BaseException:
@@ -4622,7 +4793,13 @@ def plot_batch_component_metrics(
     save_folder: str | Path | None = None,
     close_after_saving: bool = True,
     save_options: PlotOptions | None = None,
-    include_run_views: bool = True,
+    plot_families: Collection[BatchPlotFamily | str] | BatchPlotFamily | str = (
+        BatchPlotFamily.INDIVIDUAL,
+        BatchPlotFamily.COMPARISON,
+        BatchPlotFamily.SENSITIVITY,
+    ),
+    case_ids: Sequence[str] | None = None,
+    executed_options: Sequence[ComponentSsoOptions] | None = None,
     individual_options: PlotOptions | None = None,
     collated_options: PlotOptions | None = None,
     scatter_options: PlotOptions | None = None,
@@ -4638,7 +4815,9 @@ def plot_batch_component_metrics(
     The figures are those of :func:`plot_batch_box_metrics`, with the single-run views of
     :func:`plot_component_metrics`. With a box measure (``box_result`` or
     ``box_measure_comparison``), every measure is divided by it, so 1 means "as large as
-    the box". A ``box_result`` also appears as a dashed reference run.
+    the box". A ``box_result`` also appears as a dashed reference run. A ``box_result``
+    without retained history is left out of the comparison views like a run, and the caption
+    line "omitted (no retained history): box run" names it.
 
     Parameters
     ----------
@@ -4657,9 +4836,17 @@ def plot_batch_component_metrics(
         ``"formats"`` entry (iterable of suffixes, or one suffix) saves
         one file per requested format; it defaults to ``("png",)`` and is
         not forwarded to :meth:`Figure.savefig`.
-    include_run_views : bool, default=True
-        Also draw the single-run views of every case. Each run adds about ten pyplot
-        figures; False draws only the cross-run figures.
+    plot_families : collection of BatchPlotFamily or str, or one of them, default=all three
+        Figure families to draw, as in :func:`plot_batch_box_metrics`. Each run adds about
+        ten pyplot figures to the ``individual`` family; ``("comparison", "sensitivity")``
+        draws only the cross-run figures.
+    case_ids : Sequence[str] | None, default=None
+        Exact IDs of the cases to draw, as in :func:`plot_batch_box_metrics`. The box run is
+        not a case: it is drawn whenever it is given and retained a history.
+    executed_options : Sequence[ComponentSsoOptions] | None, default=None
+        Options that each case ran with, aligned with the full ``cases``, as in
+        :func:`plot_batch_box_metrics`. ``None`` uses ``result.options`` when every entry of
+        ``results`` is an optimization result, and the declared case options otherwise.
     individual_options : PlotOptions | None
         Keyword options applied to each individual-run metric plot.
     collated_options : PlotOptions | None
@@ -4691,14 +4878,31 @@ def plot_batch_component_metrics(
     Returns
     -------
     tuple[Figure, ...]
-        Figures in creation order: per-run, comparison, and sensitivity figures.
+        Figures in creation order: per-run, comparison, and sensitivity figures. Empty when
+        ``plot_families`` is empty or no selected run retained a history.
 
     Raises
     ------
     ValueError
-        If ``box_measure_stage`` is unknown, the selected box measure is unavailable, the
-        box measure is not finite and positive, or ``column`` is neither ``"full"`` nor
-        ``"single"``.
+        If ``cases`` is empty, ``cases`` and ``results`` differ in length, two case IDs
+        differ only in letter case, ``column`` is neither ``"full"`` nor ``"single"``, a
+        family is unknown, ``executed_options`` does not have one record per case,
+        ``case_ids`` is empty or names an unknown ID, ``box_measure_stage`` is unknown, the
+        selected box measure is unavailable, the default stage meets a ``box_result`` without
+        retained measure history (``box_result has no retained measure history; supply
+        box_measure_comparison``), the box measure is not finite and positive, the three
+        metric histories of a selected run differ in length, or an export directory resolves
+        outside ``save_folder``.
+    TypeError
+        If an entry of ``cases`` is not a ``BatchCase``, an entry of ``plot_families`` is
+        not a string, a record of ``executed_options`` is not an SSO options record, or
+        ``case_ids`` is a string or holds a value that is not a string.
+
+    See Also
+    --------
+    designoptpy.sso.batch.batch_component_metric_series : Prepare the plotted data without
+        figures.
+    designoptpy.sso.batch.sensitivity_selections : Select the runs of the sensitivity views.
 
     Notes
     -----
@@ -4707,12 +4911,16 @@ def plot_batch_component_metrics(
     unmanaged ``Figure`` objects that pyplot does not register. Pyplot does not show them;
     save them with ``save_folder`` or with ``Figure.savefig``.
 
-    Sensitivity plots group cases by an existing reference case. Only finite
+    Sensitivity plots group cases by an existing reference case. A ``reference_id`` names
+    a case only when it equals the case ID exactly, as the batch runner compares IDs; the
+    reference roles of the comparison views use the same rule. Only finite
     numeric option values are plotted. All includes related cases even when
     other options change. Individual includes the reference and cases changing
     the selected option while all other recorded option values and presence match.
     Groups without their reference case are omitted, and so are options that no case
-    changes alone.
+    changes alone. Executed values attribute an effect only to settings that ran: when
+    case limits make two declared values run alike, both runs get the same executed value,
+    and no view shows an effect that the limits removed.
 
     These comparisons use the last sampled pre-trim measure, last sampled
     purity, and total evaluated-design count. Individual controls other
@@ -4725,31 +4933,41 @@ def plot_batch_component_metrics(
     _require_lengths(cases, results)
     # An unknown print width fails before any figure is drawn.
     column_layout(column)
-    metrics = tuple(_component_metrics(item) for item in results)
+    families = _plot_families(plot_families)
+    # The executed options align with the full batch, so their count is checked first.
+    executed = _executed_records(results, executed_options)
+    selected = _selected_positions(cases, case_ids)
+    chosen = [cases[index] for index in selected]
+    metrics = [_component_metrics(results[index]) for index in selected]
     box_metrics = None if box_result is None else _box_metrics(box_result)
-    if box_measure_stage not in {"last_sampled_before_trim", "final_returned"}:
-        raise ValueError("box_measure_stage must select sampled or returned geometry")
-    source = ""
-    if box_measure_comparison is None:
-        if box_metrics is None:
-            if box_measure_stage == "final_returned":
-                raise ValueError("final returned box measure is unavailable; supply box_result")
-            normalization = 1.0
-        elif box_measure_stage == "last_sampled_before_trim":
-            normalization = _last(box_metrics.measure_before_trim, "box measure")
-            source = "last sampled box measure before trimming"
-        else:
-            if box_metrics.final_measure is None:
-                raise ValueError(
-                    "final returned box measure is unavailable; supply box_measure_comparison"
-                )
-            normalization = box_metrics.final_measure
-            source = "returned box measure"
-    else:
-        normalization = float(box_measure_comparison)
+    # The figure-free series check the box measure and decide which runs are drawn; the
+    # views draw the same values.
+    data = batch_component_metric_series(
+        chosen,
+        metrics,
+        box_result=box_metrics,
+        box_measure_stage=box_measure_stage,
+        box_measure_comparison=box_measure_comparison,
+    )
+    drawn = _drawn_positions(data)
+    drawn_cases = [chosen[position] for position in drawn]
+    drawn_metrics = [metrics[position] for position in drawn]
+    drawn_executed = None if executed is None else [executed[selected[p]] for p in drawn]
+    box_drawn = (
+        box_metrics
+        if data.box_series is not None
+        and data.box_series.status is not BatchSeriesStatus.UNAVAILABLE
+        else None
+    )
+    normalization = 1.0 if data.normalization is None else data.normalization
+    if box_measure_comparison is not None:
         source = "given box measure"
-    if not np.isfinite(normalization) or normalization <= 0:
-        raise ValueError("box_measure_comparison must be finite and positive")
+    elif box_metrics is None:
+        source = ""
+    elif box_measure_stage == "last_sampled_before_trim":
+        source = "last sampled box measure before trimming"
+    else:
+        source = "returned box measure"
     if source:
         history_label = "relative measure\n" + r"$V / V_\mathrm{box}$"
         final_label = "last relative measure\n" + r"$V / V_\mathrm{box}$"
@@ -4765,14 +4983,14 @@ def plot_batch_component_metrics(
         measure_reference = None
 
     folder = None if save_folder is None else Path(save_folder)
-    _preflight_export_paths(cases, folder)
+    _preflight_export_paths(chosen, folder)
     save_style = {} if save_options is None else save_options
     figures: list[Figure] = []
     try:
         from .plotting import plot_component_metrics
 
-        if include_run_views:
-            for case, item in zip(cases, metrics, strict=True):
+        if BatchPlotFamily.INDIVIDUAL in families:
+            for case, item in zip(drawn_cases, drawn_metrics, strict=True):
                 figures.extend(
                     plot_component_metrics(
                         item,
@@ -4784,36 +5002,41 @@ def plot_batch_component_metrics(
                     )
                 )
         with _print_width(column):
-            figures.extend(
-                _comparison_figures(
-                    cases,
-                    metrics,
-                    measure=lambda item: item.measure_before_trim / normalization,
-                    measure_label=history_label,
-                    final_label=final_label,
-                    notes=notes,
-                    box_run=box_metrics,
-                    measure_reference=measure_reference,
-                    collated_options=_plot_options(collated_options, {}),
-                    scatter_options=_plot_options(scatter_options, {}),
-                    save_folder=folder,
-                    save_options=save_style,
+            if BatchPlotFamily.COMPARISON in families and drawn_cases:
+                figures.extend(
+                    _comparison_figures(
+                        drawn_cases,
+                        drawn_metrics,
+                        measure=lambda item: item.measure_before_trim / normalization,
+                        measure_label=history_label,
+                        final_label=final_label,
+                        notes=(*notes, *_omitted_note(data)),
+                        box_run=box_drawn,
+                        measure_reference=measure_reference,
+                        collated_options=_plot_options(collated_options, {}),
+                        scatter_options=_plot_options(scatter_options, {}),
+                        save_folder=folder,
+                        save_options=save_style,
+                    )
                 )
-            )
-            figures.extend(
-                _sensitivity_figures(
-                    cases,
-                    metrics,
-                    measure=lambda item: _last(item.measure_before_trim, "measure") / normalization,
-                    measure_label=final_label,
-                    notes=notes,
-                    measure_reference=measure_reference,
-                    save_folder=folder,
-                    save_options=save_style,
-                    all_options=_plot_options(sensitivity_all_options, {}),
-                    individual_options=_plot_options(sensitivity_individual_options, {}),
+            if BatchPlotFamily.SENSITIVITY in families and drawn_cases:
+                figures.extend(
+                    _sensitivity_figures(
+                        drawn_cases,
+                        drawn_metrics,
+                        measure=lambda item: (
+                            _last(item.measure_before_trim, "measure") / normalization
+                        ),
+                        measure_label=final_label,
+                        executed_options=drawn_executed,
+                        notes=notes,
+                        measure_reference=measure_reference,
+                        save_folder=folder,
+                        save_options=save_style,
+                        all_options=_plot_options(sensitivity_all_options, {}),
+                        individual_options=_plot_options(sensitivity_individual_options, {}),
+                    )
                 )
-            )
         return tuple(figures)
 
     except BaseException:

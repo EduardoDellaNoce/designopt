@@ -226,8 +226,27 @@
   `PerformanceComparison-Purity-Measure`, `PerformanceComparison-TotalEvaluations-Measure`,
   `PerformanceComparisonFinal-Purity-Measure`, the 3-D `PerformanceComparison-TotalEvaluations-Purity-Measure`, and
   the six `Sensitivity{All,Individual}{Measure,TotalEvaluations,Purity}` files are removed, with no alias.
-- `plot_batch_box_metrics` and `plot_batch_component_metrics` gain `include_run_views` (default `True`). `False` draws
-  only the cross-run views, so a large batch shown without saving does not open about ten figures per run.
+- `plot_batch_box_metrics` and `plot_batch_component_metrics` gain `plot_families` (default: all three families).
+  It selects the figure families `"individual"` (the per-run views), `"comparison"`, and `"sensitivity"`, as
+  `BatchPlotFamily` members or their exact texts. `plot_families=("comparison", "sensitivity")` draws only the cross-run
+  views, so a large batch shown without saving does not open about ten figures per run. A repeated family draws once,
+  an empty collection draws nothing and returns `()`, and an unknown name raises `ValueError` before any figure exists.
+- `plot_batch_box_metrics` and `plot_batch_component_metrics` gain `case_ids` (default `None`, every case). The plots
+  draw only the cases with these exact IDs, in case order. An empty selection, an unknown ID, or a bare string raises
+  an error. The count and ID checks still run on the full batch, so a selection does not repair a misaligned batch.
+- Add `batch_box_metric_series` and `batch_component_metric_series`, with the records `BatchMetricSeriesResult`,
+  `BatchMetricSeries`, and `MetricAvailability` and the status `BatchSeriesStatus`. They return the data that the batch
+  plots draw, without Matplotlib: per selected case, the measure before trimming (divided by the box measure of a
+  component batch when one applies), the sample purity, and the cumulative evaluations as float64 arrays, with
+  finite-value masks, a status (`available`, `processed-unavailable`, or `unavailable`), and the termination reason of
+  an optimization result as `run_status`. A nonfinite value is unavailable in its mask; it does not raise, and no value
+  becomes zero.
+- The batch plots leave out a run without retained history (status `unavailable`), also a box run of a component
+  batch, and name it in the comparison captions ("omitted (no retained history): <ID>, ..."); reference roles and
+  sensitivity groups form over the drawn runs. Before, the plots raised `ValueError` ("cannot plot batch results with
+  empty ...") for such a run. A component batch with a box run without retained history and the default box measure
+  stage raises `box_result has no retained measure history; supply box_measure_comparison` (before, `cannot plot
+  batch results with empty box measure`).
 - `plot_sso_comparison_box_component_metrics` draws up to nine views: the new `ComparisonFinal` lists the last
   normalized measure, last sample purity, and total evaluations of each run by name. `MeasureRatioPurity` and
   `EvaluationsPurityNormalizedMeasure` are two-panel views (were a twin-axis view and a 3-D view). `NumberSamples` is left
@@ -242,6 +261,33 @@
   measures in a key below the plot; the front key says that it ignores the sample purity. The Sensitivity view of the
   option `growth_rate` marks requested rates that the optimizer clipped (hatched band, "(requested value)" axis, no line
   into those runs). Sensitivity figures are drawn only for a reference with at least one single-option variant.
+- The batch Sensitivity views read the options that each run used. `plot_batch_box_metrics` and
+  `plot_batch_component_metrics` gain `executed_options` (default `None`), one options record per case of the full
+  batch, such as `BatchSsoRun.executed_options`. Without it, they use `result.options` when every result is an
+  optimization result. A declared option name that is a field of the record takes its executed value: the total and
+  phase iteration limits that run, the resolved phase sample schedules, and the common phase schedule as
+  `number_samples`. Before, the views read only the declared case options, so case limits that made two cases run
+  alike still showed an option effect. Add `sensitivity_selections`, `SensitivitySelection`, and
+  `OptionValueSource`: the selected runs of every Sensitivity view without Matplotlib, with their positions, option
+  values, and value source.
+- Plots: the Sensitivity axis names the source of its values, `option <name> (executed)` or `option <name> (declared)`,
+  and a caption line explains it. A clipped growth rate gives `option growth_rate (<source>, before clipping)`. Before,
+  the label was `option <name>`, with ` (requested value)` for a clipped growth rate.
+- The batch views match reference IDs exactly: a `reference_id` names a case only when it equals the case ID, as the
+  batch runner compares IDs. This holds for the Sensitivity groups, the reference roles, and the reference families
+  of the final-value view. Before, the views compared the IDs after `str.casefold`, so `BASE` named the case `base`.
+- The batch views draw runs whose total evaluations are unavailable (NaN or infinite): such a total draws no point
+  and no text, and the evaluation axes take their range from the finite totals (0 to 1, or 0 to 1.15 in the
+  Sensitivity view, without one). Before, the final-value and Sensitivity views raised `ValueError` ("Axis limits
+  cannot be NaN or Inf").
+- The cost view and the many-run color rule keep every run with equal total evaluations and equal last measure as
+  non-dominated, because neither run beats the other strictly. Before, only the first of them in case order was kept.
+  Tied runs share one point: a front line needs two or more points, and the caption "front of the runs with purity 1:
+  <ID> alone" names every tied run of a one-point front.
+- The Sensitivity view of `growth_rate` uses one tolerance (relative `1e-9`, absolute `1e-12`) to decide that a run
+  started at a clipped rate, both for the line rule (no line into the run, "before clipping" label) and for the
+  clipping marks. Before, the line rule used the relative tolerance `1e-5`, so a run whose started rate differed by a
+  relative amount between `1e-9` and `1e-5` was marked as clipped but kept its line.
 - In every batch view, an open marker means a last sample purity below 1, and reference runs are dark grey diamonds.
 - X-Ray domain defaults follow the color roles. A violated quantity defaults to the red of bad designs (`#EE6677`; was
   pure red), also for a workbook violation cell without a resolved fill. The draggable bound lines default to the blue
