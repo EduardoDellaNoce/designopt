@@ -359,12 +359,19 @@ pub(super) fn layout(value: &Value) -> BridgeResult<ComponentLayout> {
 }
 /// Preserve all native trimming evidence, including timings and applied_box_components from Wave 1.
 /// Each replaced field is serialized once: as a typed conversion, not first through serde.
+/// The record also has `all_requested_exclusions_removed`: true when `residual_exclusion_indices` is
+/// empty. Serde does not write the native method, so the bridge adds the key.
 pub(super) fn trim_value(result: &ComponentTrimResult) -> BridgeResult<Value> {
     let mut value = to_value_replacing(result, &["candidate_regions"])?;
     set(
         &mut value,
         "candidate_regions",
         regions_value(&result.candidate_regions),
+    )?;
+    set(
+        &mut value,
+        "all_requested_exclusions_removed",
+        Value::Bool(result.all_requested_exclusions_removed()),
     )?;
     Ok(value)
 }
@@ -380,6 +387,9 @@ fn lean_value(result: &ComponentLeannessResult) -> BridgeResult<Value> {
 }
 /// Copy actual iteration work and timings. Disabled optional evidence remains None.
 /// Each replaced field is serialized once: as a typed conversion, not first through serde.
+/// The record also has `all_requested_exclusions_removed`: true when `residual_exclusion_indices` is
+/// empty, false when a row remains, and None when trimming did not run. Serde does not write the
+/// native method, so the bridge adds the key.
 fn iteration_value(result: &ComponentIterationRecord) -> BridgeResult<Value> {
     let mut value = to_value_replacing(
         result,
@@ -443,6 +453,13 @@ fn iteration_value(result: &ComponentIterationRecord) -> BridgeResult<Value> {
         &mut value,
         "evaluation_metadata",
         crate::ops::metadata::to_host(result.evaluation_metadata.as_ref())?,
+    )?;
+    set(
+        &mut value,
+        "all_requested_exclusions_removed",
+        result
+            .all_requested_exclusions_removed()
+            .map_or(Value::None, Value::Bool),
     )?;
     Ok(value)
 }
@@ -997,7 +1014,7 @@ pub(super) fn register(registry: &mut Registry) {
             Operation {
                 name: "trim_components",
                 family: "sso_regions",
-                doc: "Trim native component geometry against finite aligned evidence. Return actual work, timings, residuals, and completeness.",
+                doc: "Trim native component geometry against finite aligned evidence. Return actual work, timings, residuals (residual_exclusions, residual_exclusion_indices, and all_requested_exclusions_removed), and completeness.",
                 params: &[
                     p("regions", List),
                     p("layout", Object),
@@ -1074,7 +1091,7 @@ pub(super) fn register(registry: &mut Registry) {
             Operation {
                 name: "optimize_components",
                 family: "sso_regions",
-                doc: "Run native component growth, sampling, evaluation, and trimming. Lazy ranking probes use synchronous callback scope requests. Finite sampled purity never certifies unsampled feasibility. evaluator_snapshot (default None) is called once as evaluator_snapshot(evaluator) before the first batch; its plain value or None is the result key evaluator_snapshot. Each iteration record has evaluation_metadata (DesignEvaluation metadata of its batch) when options.save_evaluation_metadata or retain_evaluations is true, else None.",
+                doc: "Run native component growth, sampling, evaluation, and trimming. Lazy ranking probes use synchronous callback scope requests. Finite sampled purity never certifies unsampled feasibility. evaluator_snapshot (default None) is called once as evaluator_snapshot(evaluator) before the first batch; its plain value or None is the result key evaluator_snapshot. Each iteration record has evaluation_metadata (DesignEvaluation metadata of its batch) when options.save_evaluation_metadata or retain_evaluations is true, else None. Each iteration record has all_requested_exclusions_removed: True when residual_exclusion_indices is empty, False when a row remains, and None when trimming did not run.",
                 params: &[
                     p("evaluator", Any),
                     p("initial_regions", List),

@@ -182,12 +182,20 @@ pub(super) fn options_value(options: &BoxSsoOptions) -> BridgeResult<Value> {
     to_value(options)
 }
 /// Preserve selected native trimming geometry and actual search-completeness evidence.
+///
+/// The record also has `all_requested_exclusions_removed`: true when `residual_exclusion_indices` is
+/// empty. Serde does not write the native method, so the bridge adds the key.
 pub(super) fn trim_value(result: &TrimResult) -> BridgeResult<Value> {
     let mut value = to_value_replacing(result, &["candidate_box"])?;
     set(
         &mut value,
         "candidate_box",
         box_value(&result.candidate_box),
+    )?;
+    set(
+        &mut value,
+        "all_requested_exclusions_removed",
+        Value::Bool(result.all_requested_exclusions_removed()),
     )?;
     Ok(value)
 }
@@ -349,7 +357,11 @@ struct HostTrimmer {
     slot: LatchSlot,
 }
 impl BoxTrimmer for HostTrimmer {
-    /// Require every TrimResult field. Native controls remain authoritative after this proposal.
+    /// Read the host reply: the five required keys `candidate_box`, `measure`, `passes_completed`,
+    /// `search_complete`, and `residual_exclusions`. The keys `residual_exclusion_indices` and
+    /// `all_requested_exclusions_removed` of a `trim_box` result are accepted and ignored, so a
+    /// returned `trim_box` result is a valid reply. The workflow recounts the residual rows and their
+    /// count for every trimmer, so these native counts stay authoritative. Another key is an error.
     fn trim(
         &mut self,
         samples: ArrayView2<'_, f64>,
@@ -377,6 +389,8 @@ impl BoxTrimmer for HostTrimmer {
                     "passes_completed",
                     "search_complete",
                     "residual_exclusions",
+                    "residual_exclusion_indices",
+                    "all_requested_exclusions_removed",
                 ]
                 .contains(&key.as_str())
                 {
@@ -595,7 +609,7 @@ pub(super) fn register(registry: &mut Registry) {
             Operation {
                 name: "trim_box",
                 family: "sso_regions",
-                doc: "Greedily trim finite sample rows. Return candidate geometry, native measure, actual passes, completeness, and residual exclusions. Without a candidate (None), trimming starts from the bounding box of all sample rows.",
+                doc: "Greedily trim finite sample rows. Return candidate geometry, native measure, actual passes, completeness, and residual exclusions: the count residual_exclusions, the zero-based ascending rows residual_exclusion_indices, and all_requested_exclusions_removed (True when no requested exclusion row remains inside). Without a candidate (None), trimming starts from the bounding box of all sample rows.",
                 params: &[
                     p("samples", RealArray),
                     p("viable", BoolArray),
@@ -608,7 +622,7 @@ pub(super) fn register(registry: &mut Registry) {
             Operation {
                 name: "optimize_box",
                 family: "sso_regions",
-                doc: "Run native grow/sample/evaluate/trim box optimization. Callbacks receive owned values. Progress True stops normally. Native termination never certifies global optimality or unsampled feasibility. evaluator_snapshot (default None) is called once as evaluator_snapshot(evaluator), after the input checks and before the first batch, and returns a plain value or None for the result key evaluator_snapshot. Each iteration record has evaluation_metadata: the metadata of its batch (DesignEvaluation metadata) when options.save_evaluation_metadata or the evaluation retention is true, else None.",
+                doc: "Run native grow/sample/evaluate/trim box optimization. Callbacks receive owned values. Progress True stops normally. Native termination never certifies global optimality or unsampled feasibility. evaluator_snapshot (default None) is called once as evaluator_snapshot(evaluator), after the input checks and before the first batch, and returns a plain value or None for the result key evaluator_snapshot. Each iteration record has evaluation_metadata: the metadata of its batch (DesignEvaluation metadata) when options.save_evaluation_metadata or the evaluation retention is true, else None. A trimmer receives [samples, viable, orders, candidate, options] and returns a trim_box result record; the run recounts residual_exclusions and residual_exclusion_indices for every trimmer, so these reply values are not used.",
                 params: &[
                     p("evaluator", Any),
                     p("initial", Object),

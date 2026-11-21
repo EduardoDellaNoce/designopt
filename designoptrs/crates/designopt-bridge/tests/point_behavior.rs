@@ -1,7 +1,7 @@
 //! Point bridge behavior contracts. Root runs these only after applying qualified Wave 1 sources.
 
 use designopt_bridge::{
-    CallScope, CallbackCell, ErrorKind, HostCallback, HostFailure, Registry, Value,
+    BridgeError, CallScope, CallbackCell, ErrorKind, HostCallback, HostFailure, Registry, Value,
 };
 use std::cell::Cell;
 use std::rc::Rc;
@@ -1393,5 +1393,244 @@ fn line_searches_take_an_evaluator_form_with_the_accepted_record() {
         let (_, point) = required(&merit, "point").as_real_array().unwrap();
         // The penalty (residual squares divided by 0.01) keeps the step near the boundary x = 0.5.
         assert!(point[0] > 0.3, "{name}: {point:?}");
+    }
+}
+
+/// Run one constrained method on the squared norm over `[-2, 2]` from `x = 1` with the given
+/// constraints callback and keywords. Return the result record, or the error of the call.
+fn constrained_square(
+    registry: &Registry,
+    method: &str,
+    constraints: Value,
+    keywords: Vec<(&str, Value)>,
+) -> Result<Value, BridgeError> {
+    registry
+        .call(
+            "optimize_constrained",
+            &arguments(
+                vec![
+                    Value::Text(method.into()),
+                    Value::Callback(CallbackCell::new(Objective {
+                        calls: Rc::new(Cell::new(0)),
+                        fail: false,
+                    })),
+                    constraints,
+                    vector(&[1.0]),
+                    domain(registry),
+                ],
+                keywords,
+            ),
+        )
+        .map(|output| output.value)
+}
+
+/// The inner quasi-Newton options of a constrained method take the derivative controls of the
+/// standalone gradient options, and the values reach the native inner settings: a run with valid
+/// values succeeds, and a zero row cap fails with the native validation message.
+///
+/// Regression: the inner quasi-Newton reader rejects the `LocalOptions` keys `objective_relative_tolerance`,
+/// `gradient_relative_points`, `hessian_relative_points`, `use_relative_step_size`, `evaluation_batch_size`,
+/// and `retain_derivative_records` as unknown options, so C, C++, and Julia callers cannot set them for
+/// the inner solve of the augmented Lagrangian method.
+#[test]
+fn inner_quasi_newton_options_take_the_derivative_controls() {
+    let registry = Registry::standard();
+    let run = |batch_size: u64| {
+        let inner_options = record(vec![
+            ("objective_relative_tolerance", Value::Real(1e-9)),
+            ("gradient_relative_points", vector(&[-1.0, 1.0])),
+            ("hessian_relative_points", Value::None),
+            ("use_relative_step_size", Value::Bool(false)),
+            ("evaluation_batch_size", Value::UInt(batch_size)),
+            ("retain_derivative_records", Value::Bool(true)),
+        ]);
+        let options = record(vec![(
+            "common",
+            record(vec![
+                ("max_iterations", Value::UInt(2)),
+                ("retain_inner_results", Value::Bool(false)),
+                ("inner_solver", Value::Text("quasi-newton".into())),
+                ("inner_options", inner_options),
+            ]),
+        )]);
+        constrained_square(
+            &registry,
+            "augmented-lagrangian",
+            Value::Callback(CallbackCell::new(LowerLimit)),
+            vec![("options", options)],
+        )
+    };
+    let output = run(1).expect("valid inner controls");
+    assert!(required(&output, "point").as_real_array().is_ok());
+    let error = run(0).expect_err("a zero row cap");
+    assert_eq!(error.kind, ErrorKind::InvalidInput);
+    assert_eq!(
+        error.message,
+        "invalid input: evaluation_batch_size must be positive when supplied"
+    );
+}
+
+/// Residuals of `x <= 1.9` (strictly satisfied at the start `x = 1`) and of the equality `x = 0.5`.
+struct HalfEquality;
+impl HostCallback for HalfEquality {
+    /// Return one inequality and one equality residual in the plain list form.
+    fn call(&self, args: Value, _: &mut CallScope<'_>) -> Result<Value, HostFailure> {
+        let (_, point) = args.as_list().unwrap()[0].as_real_array().unwrap();
+        Ok(Value::List(vec![
+            vector(&[point[0] - 1.9]),
+            vector(&[point[0] - 0.5]),
+        ]))
+    }
+}
+
+/// An explicit None for `equality_penalty_function` keeps the native squared equality penalty in the
+/// penalty and barrier methods: the result equals the result with the key omitted.
+///
+/// Regression: the reader converts None as a callback, so the call fails with "expected a callback"
+/// instead of selecting the default formula.
+#[test]
+fn penalty_methods_take_none_for_the_squared_equality_penalty() {
+    let registry = Registry::standard();
+    for method in ["penalty", "barrier"] {
+        let run = |extra: Option<(&str, Value)>| {
+            let mut entries = vec![(
+                "common",
+                record(vec![
+                    ("max_iterations", Value::UInt(2)),
+                    ("retain_inner_results", Value::Bool(false)),
+                    ("inner_solver", Value::Text("quasi-newton".into())),
+                ]),
+            )];
+            entries.extend(extra);
+            constrained_square(
+                &registry,
+                method,
+                Value::Callback(CallbackCell::new(HalfEquality)),
+                vec![("options", record(entries))],
+            )
+            .unwrap()
+        };
+        let omitted = run(None);
+        let explicit = run(Some(("equality_penalty_function", Value::None)));
+        for name in [
+            "point",
+            "objective_value",
+            "status",
+            "n_iterations",
+            "counts",
+        ] {
+            assert_eq!(
+                format!("{:?}", required(&explicit, name)),
+                format!("{:?}", required(&omitted, name)),
+                "{method} {name}"
+            );
+        }
+    }
+}
+
+/// Host linear solver that forwards each SLP program to the native simplex solve with the options it
+/// receives, or returns the native result of the infeasible program `x <= -1`, `x >= 1` on `[-2, 2]`.
+struct ForwardingLinearSolver {
+    infeasible: bool,
+}
+impl HostCallback for ForwardingLinearSolver {
+    /// Return the native `solve_linear_program` record unchanged.
+    fn call(&self, args: Value, _: &mut CallScope<'_>) -> Result<Value, HostFailure> {
+        let registry = Registry::standard();
+        let args = args.as_list().unwrap();
+        let program = if self.infeasible {
+            let constraints = record(vec![
+                (
+                    "inequality_matrix",
+                    Value::RealArray {
+                        shape: vec![2, 1],
+                        data: vec![1.0, -1.0],
+                    },
+                ),
+                ("inequality_rhs", vector(&[-1.0, -1.0])),
+            ]);
+            registry
+                .new_object(
+                    "LinearProgram",
+                    &arguments(
+                        vec![vector(&[1.0]), vector(&[-2.0]), vector(&[2.0])],
+                        vec![("constraints", constraints)],
+                    ),
+                )
+                .map(|output| Value::Object(output.object))
+                .map_err(|error| HostFailure::new(error.message))?
+        } else {
+            args[0].clone()
+        };
+        registry
+            .call(
+                "solve_linear_program",
+                &arguments(vec![program], vec![("options", args[1].clone())]),
+            )
+            .map(|output| output.value)
+            .map_err(|error| HostFailure::new(error.message))
+    }
+}
+
+/// A host linear solver of SLP that returns native simplex records keeps their evidence: the pivot
+/// tableaus of a retained program result and the Phase-I candidates of a failed program.
+///
+/// Regression: the program-result reader replaces a supplied `tableau` with None and supplied
+/// `infeasibility_candidates` with an empty list, so a host solver loses the evidence that it reports.
+#[test]
+fn host_linear_solver_results_keep_the_tableaus_and_the_infeasibility_candidates() {
+    let registry = Registry::standard();
+    let run = |infeasible: bool| {
+        let options = record(vec![
+            ("common", record(vec![("max_iterations", Value::UInt(2))])),
+            (
+                "simplex_options",
+                record(vec![
+                    ("retain_history", Value::Bool(true)),
+                    ("retain_tableau", Value::Bool(true)),
+                ]),
+            ),
+        ]);
+        let callbacks = record(vec![(
+            "linear_solver",
+            Value::Callback(CallbackCell::new(ForwardingLinearSolver { infeasible })),
+        )]);
+        constrained_square(
+            &registry,
+            "slp",
+            Value::Callback(CallbackCell::new(LowerLimit)),
+            vec![("options", options), ("callbacks", callbacks)],
+        )
+        .unwrap()
+    };
+    let forwarded = run(false);
+    let mut pivots = Vec::new();
+    for record in required(&forwarded, "history").as_list().unwrap() {
+        let program = required(record, "program_result");
+        if !matches!(program, Value::None) {
+            pivots.extend_from_slice(required(program, "history").as_list().unwrap());
+        }
+    }
+    assert!(!pivots.is_empty(), "the elastic programs make a pivot");
+    for pivot in &pivots {
+        assert!(matches!(
+            required(pivot, "tableau"),
+            Value::RealArray { shape, .. } if shape.len() == 2
+        ));
+    }
+    let failed = run(true);
+    let failure = required(&failed, "subproblem_failure");
+    assert_eq!(required(failure, "status").as_text().unwrap(), "infeasible");
+    let candidates = required(failure, "infeasibility_candidates")
+        .as_list()
+        .unwrap();
+    assert!(!candidates.is_empty());
+    for candidate in candidates {
+        assert!(
+            required(candidate, "separation")
+                .as_real()
+                .unwrap()
+                .is_finite()
+        );
     }
 }

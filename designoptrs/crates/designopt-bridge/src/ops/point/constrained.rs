@@ -389,6 +389,11 @@ fn differential_evolution_inner(
 }
 
 /// Overlay local gradient controls onto the quasi-Newton inner defaults of 300 iterations and tolerance 1e-12.
+///
+/// Input: the method default and a record with the `LocalOptions` keys of the standalone
+/// `optimize_gradient` options (without its `evaluation` key).
+/// Output: the native inner settings. An omitted key keeps the method default, so the inner solve
+/// keeps its tighter limits and its disabled records unless the record sets them.
 fn quasi_newton_inner(mut settings: LocalOptions, value: &Value) -> BridgeResult<LocalOptions> {
     for (name, value) in Args::options(
         value,
@@ -397,10 +402,16 @@ fn quasi_newton_inner(mut settings: LocalOptions, value: &Value) -> BridgeResult
             "max_iterations",
             "max_evaluations",
             "objective_tolerance",
+            "objective_relative_tolerance",
             "gradient_tolerance",
             "gradient_step",
             "hessian_step",
             "typical_x",
+            "gradient_relative_points",
+            "hessian_relative_points",
+            "use_relative_step_size",
+            "evaluation_batch_size",
+            "retain_derivative_records",
             "curvature_tolerance",
             "normalize_direction",
             "line_search",
@@ -415,10 +426,22 @@ fn quasi_newton_inner(mut settings: LocalOptions, value: &Value) -> BridgeResult
             "max_iterations" => settings.max_iterations = FromValue::read(value)?,
             "max_evaluations" => settings.max_evaluations = FromValue::read(value)?,
             "objective_tolerance" => settings.objective_tolerance = FromValue::read(value)?,
+            "objective_relative_tolerance" => {
+                settings.objective_relative_tolerance = FromValue::read(value)?
+            }
             "gradient_tolerance" => settings.gradient_tolerance = FromValue::read(value)?,
             "gradient_step" => settings.gradient_step = FromValue::read(value)?,
             "hessian_step" => settings.hessian_step = FromValue::read(value)?,
             "typical_x" => settings.typical_x = FromValue::read(value)?,
+            "gradient_relative_points" => {
+                settings.gradient_relative_points = FromValue::read(value)?
+            }
+            "hessian_relative_points" => settings.hessian_relative_points = FromValue::read(value)?,
+            "use_relative_step_size" => settings.use_relative_step_size = FromValue::read(value)?,
+            "evaluation_batch_size" => settings.evaluation_batch_size = FromValue::read(value)?,
+            "retain_derivative_records" => {
+                settings.retain_derivative_records = FromValue::read(value)?
+            }
             "curvature_tolerance" => settings.curvature_tolerance = FromValue::read(value)?,
             "normalize_direction" => settings.normalize_direction = FromValue::read(value)?,
             "line_search" => settings.line_search = FromValue::read(value)?,
@@ -635,7 +658,9 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
                 }
                 // Both methods transform the equality residual row; None keeps the squared default.
                 "equality_penalty_function" => {
-                    penalty.equality_penalty_function = Some(transform(value, &callbacks)?)
+                    penalty.equality_penalty_function = (!matches!(value, Value::None))
+                        .then(|| transform(value, &callbacks))
+                        .transpose()?
                 }
                 _ => {
                     return Err(BridgeError::invalid(format!(
@@ -954,7 +979,7 @@ pub(super) fn register(registry: &mut Registry) {
                 k("vectorized", K::Bool, "False"),
             ]
         },
-        "Select native penalty, barrier, augmented Lagrangian, SLP, SQP, or moving asymptotes. Preserve original physical callbacks, shared budgets, separate inner merit counts, solver_status, feasible=None, retained witnesses, and diagnostics. Scalar derivative/inner scopes expose point.objective; Jacobian scopes expose point.constraints. With vectorized=True the objective and constraints receive one matrix of design rows per call; the objective returns one value per row and the constraints return one residual reply per row. Derivative stencils and inner generations then form one call per channel. callbacks.convergence receives one state record {iteration, point, starting_point, objective_value, starting_objective_value, tolerance, constraints} and returns a Boolean stop request. The common options accept objective_relative_tolerance, gradient_relative_points, jacobian_relative_points, typical_x, use_relative_step_size, evaluation_batch_size, retain_derivative_records, retain_derivatives, and retain_inner_results; penalty and barrier accept equality_penalty_function (a host transform of the equality residual row). Results report constraint_violation and stationarity_evidence; iterations report augmented_lagrangian, linearization, and the optional derivative records.",
+        "Select native penalty, barrier, augmented Lagrangian, SLP, SQP, or moving asymptotes. Preserve original physical callbacks, shared budgets, separate inner merit counts, solver_status, feasible=None, retained witnesses, and diagnostics. Scalar derivative/inner scopes expose point.objective; Jacobian scopes expose point.constraints. With vectorized=True the objective and constraints receive one matrix of design rows per call; the objective returns one value per row and the constraints return one residual reply per row. Derivative stencils and inner generations then form one call per channel. callbacks.convergence receives one state record {iteration, point, starting_point, objective_value, starting_objective_value, tolerance, constraints} and returns a Boolean stop request. The common options accept objective_relative_tolerance, gradient_relative_points, jacobian_relative_points, typical_x, use_relative_step_size, evaluation_batch_size, retain_derivative_records, retain_derivatives, and retain_inner_results; penalty and barrier accept equality_penalty_function (a host transform of the equality residual row; None keeps the squared formula). The quasi-newton inner_options accept the LocalOptions keys of the optimize_gradient options (not evaluation) over the inner defaults. Results report constraint_violation and stationarity_evidence; iterations report augmented_lagrangian, linearization, and the optional derivative records.",
         solve,
     );
     add(

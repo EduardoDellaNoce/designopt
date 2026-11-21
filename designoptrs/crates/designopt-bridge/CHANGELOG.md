@@ -112,6 +112,15 @@ The operation `doc` strings of `Registry::describe()` give the domain and the de
   `retain_evaluations`; direct sampling takes `lazy_sampling`; Nelder-Mead takes `retain_evaluations`. Records add
   `merit`, `best_merit`, `evaluation`, `final_evaluation`, `offspring`, the DE vectors and factors, the GA factors, the
   initial simplex, and `initial_rng_state` (`{seed, stream, word_pos}`) of the population and Pareto results.
+- Point family: the quasi-Newton `inner_options` of the constrained methods, `find_feasible_start`, and the `solve`
+  workflow take the derivative controls of the `optimize_gradient` options (`objective_relative_tolerance`,
+  `gradient_relative_points`, `hessian_relative_points`, `use_relative_step_size`, `evaluation_batch_size`, and
+  `retain_derivative_records`) over the inner defaults; before, they failed as unknown inner quasi-Newton options.
+  An explicit None for `equality_penalty_function` of penalty and barrier keeps the squared equality penalty, as an
+  omitted key does; before, it failed with `expected a callback`. A reply of a host `linear_solver` or
+  `quadratic_solver` keeps a supplied pivot `tableau` (a real matrix or None) and supplied `infeasibility_candidates`
+  (a list of `InfeasibilityCandidate` records); both keys stay optional. Before, the bridge replaced them with None
+  and an empty list.
 - Result signal: a supplied `stationarity.simplex_options` record now starts from the stationarity default, which keeps
   no pivot records, so `retain_history` is false unless the record sets it. Before, it started from the simplex default.
 - sso_regions family: region option keys `linear_program_tolerance` (geometry), `evaluation_batch_size` (measure),
@@ -130,6 +139,11 @@ The operation `doc` strings of `Registry::describe()` give the domain and the de
   fields of the box, component, common-design, and family records (for example `effective_options`,
   `operation_summary`, `finalization_timings`, `initial_rng_state`, `equality_count`, `minimax_point`,
   `pooled_rows`, `final_status`, and `selected_assignment`) reach hosts through serde.
+- sso_regions family: the box and component trim results and the component iteration records have the key
+  `all_requested_exclusions_removed` of the native method: true when `residual_exclusion_indices` is empty, and None
+  in a component record without a trim. A host box `trimmer` may return a `trim_box` result unchanged: the keys
+  `residual_exclusion_indices` and `all_requested_exclusions_removed` are accepted and ignored, because the run
+  recounts the residual rows for every trimmer. Before, the reply failed as `unknown trim result field`.
 - Surrogate family: strategy option `model_type` (`gaussian` or `point-prediction`) of `scheduled_top_down`; callbacks
   key `training_weight_function` (`[measures, lower_limits, upper_limits] -> weights`, needs `limits`, excludes
   `fitter`); SVM option `search_validation` (`{method: k-fold | holdout | partition, ...}`); neural options

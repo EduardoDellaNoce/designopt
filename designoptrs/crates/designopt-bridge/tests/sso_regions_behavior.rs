@@ -1433,3 +1433,242 @@ fn batched_compensation_starts_take_host_row_metadata() {
     assert!(field(&metadata, "row").as_uint().expect("row") < 3);
     assert_eq!(field(&metadata, "call_rows").as_uint().expect("rows"), 3);
 }
+
+/// Read a list of zero-based row indices from a result record.
+fn row_indices(value: &Value) -> Vec<u64> {
+    value
+        .as_list()
+        .expect("row list")
+        .iter()
+        .map(|row| row.as_uint().expect("row index"))
+        .collect()
+}
+
+/// Check that `all_requested_exclusions_removed` is true exactly when no residual exclusion row remains.
+fn assert_exclusion_signal(record: &Value) {
+    let rows = row_indices(field(record, "residual_exclusion_indices"));
+    assert_eq!(
+        field(record, "all_requested_exclusions_removed")
+            .as_bool()
+            .expect("signal"),
+        rows.is_empty()
+    );
+    assert_eq!(
+        field(record, "residual_exclusions")
+            .as_usize()
+            .expect("count"),
+        rows.len()
+    );
+}
+
+/// Host evaluator with the performance deficit `x - 0.5`: rows with `x <= 0.5` are good.
+struct HalfDeficit;
+impl HostCallback for HalfDeficit {
+    /// Return one deficit per copied sample row.
+    fn call(&self, args: Value, _scope: &mut CallScope<'_>) -> Result<Value, HostFailure> {
+        let values = args
+            .as_list()
+            .map_err(|error| HostFailure::new(error.message))?;
+        let (shape, data) = values[0]
+            .as_real_array()
+            .map_err(|error| HostFailure::new(error.message))?;
+        let deficits = Array2::from_shape_vec(
+            (shape[0], 1),
+            data.iter().map(|value| value - 0.5).collect(),
+        )
+        .map_err(|error| HostFailure::new(error.to_string()))?;
+        let evaluation = DesignEvaluation::new(deficits, Array2::zeros((shape[0], 0)))
+            .map_err(|error| HostFailure::new(error.to_string()))?;
+        Ok(Value::Object(ObjectCell::new(
+            "DesignEvaluation",
+            evaluation,
+        )))
+    }
+}
+
+/// Host box trimmer that forwards its five arguments to `trim_box` and returns the result unchanged.
+struct ForwardingTrimmer {
+    calls: Rc<Cell<usize>>,
+}
+impl HostCallback for ForwardingTrimmer {
+    /// Call `trim_box(samples, viable, orders, candidate, options=options)` and count the call.
+    fn call(&self, args: Value, _scope: &mut CallScope<'_>) -> Result<Value, HostFailure> {
+        self.calls.set(self.calls.get() + 1);
+        let values = args
+            .as_list()
+            .map_err(|error| HostFailure::new(error.message))?;
+        Registry::standard()
+            .call(
+                "trim_box",
+                &arguments(values[..4].to_vec(), vec![("options", values[4].clone())]),
+            )
+            .map(|output| output.value)
+            .map_err(|error| HostFailure::new(error.message))
+    }
+}
+
+/// A `trim_box` result reports `all_requested_exclusions_removed` with its residual rows, and a host
+/// trimmer that returns such a result unchanged runs inside `optimize_box`, whose trim records report
+/// the same key with the native recount.
+///
+/// Regression: the box trim converter omits `all_requested_exclusions_removed` (a native method, which
+/// serde does not write), or the host trimmer reader rejects the `trim_box` keys
+/// `residual_exclusion_indices` and `all_requested_exclusions_removed`, so a forwarded native result
+/// fails the run with "unknown trim result field".
+#[test]
+fn box_trim_results_report_removed_exclusions_and_reenter_as_trimmer_replies() {
+    let registry = Registry::standard();
+    // Row 2 is the only requested exclusion, and the trimmed box can leave it out.
+    let trimmed = registry
+        .call(
+            "trim_box",
+            &arguments(
+                vec![
+                    Value::real_array(vec![3, 1], vec![0.2, 0.4, 0.8]).expect("samples"),
+                    Value::bool_array(vec![3], vec![true, true, false]).expect("viable"),
+                    Value::List(vec![Value::List(vec![Value::UInt(2)])]),
+                ],
+                vec![],
+            ),
+        )
+        .expect("trim")
+        .value;
+    assert_exclusion_signal(&trimmed);
+    assert!(
+        field(&trimmed, "all_requested_exclusions_removed")
+            .as_bool()
+            .expect("signal")
+    );
+
+    let calls = Rc::new(Cell::new(0));
+    let options = Value::Record(vec![
+        ("number_samples".into(), Value::UInt(8)),
+        ("maximum_iterations".into(), Value::UInt(2)),
+    ]);
+    let result = registry
+        .call(
+            "optimize_box",
+            &arguments(
+                vec![
+                    Value::Callback(CallbackCell::new(HalfDeficit)),
+                    unit_box(),
+                    unit_box(),
+                ],
+                vec![
+                    ("options", options),
+                    ("seed", Value::UInt(2)),
+                    (
+                        "trimmer",
+                        Value::Callback(CallbackCell::new(ForwardingTrimmer {
+                            calls: Rc::clone(&calls),
+                        })),
+                    ),
+                ],
+            ),
+        )
+        .expect("box run with a forwarding trimmer")
+        .value;
+    assert!(calls.get() >= 1);
+    let trims: Vec<&Value> = field(&result, "iterations")
+        .as_list()
+        .expect("records")
+        .iter()
+        .map(|record| field(record, "trimming"))
+        .filter(|trim| !matches!(trim, Value::None))
+        .collect();
+    assert_eq!(trims.len(), calls.get());
+    for trim in trims {
+        assert_exclusion_signal(trim);
+    }
+}
+
+/// Component trim results and component iteration records report `all_requested_exclusions_removed`:
+/// true or false with the residual rows after a trim, and None in a record without a trim.
+///
+/// Regression: the component trim converter or the component iteration converter omits the key, because
+/// serde does not write the native methods.
+#[test]
+fn component_trim_records_report_removed_exclusions() {
+    let registry = Registry::standard();
+    let region = registry
+        .call(
+            "CandidateRegion.box_region",
+            &arguments(vec![unit_box()], vec![]),
+        )
+        .expect("region")
+        .value;
+    let layout = Value::Object(
+        registry
+            .new_object(
+                "ComponentLayout",
+                &arguments(
+                    vec![
+                        Value::List(vec![Value::List(vec![Value::UInt(0)])]),
+                        Value::UInt(1),
+                    ],
+                    vec![],
+                ),
+            )
+            .expect("layout")
+            .object,
+    );
+    let trimmed = registry
+        .call(
+            "trim_components",
+            &arguments(
+                vec![
+                    Value::List(vec![region]),
+                    layout.clone(),
+                    Value::real_array(vec![3, 1], vec![0.2, 0.4, 0.8]).expect("samples"),
+                    Value::bool_array(vec![3], vec![true, true, false]).expect("acceptable"),
+                    Value::bool_array(vec![3], vec![true, true, true]).expect("useful"),
+                    Value::real_array(vec![3], vec![-1.0, -1.0, 1.0]).expect("scores"),
+                ],
+                vec![("seed", Value::UInt(1))],
+            ),
+        )
+        .expect("component trim")
+        .value;
+    assert_exclusion_signal(&trimmed);
+
+    let result = registry
+        .call(
+            "optimize_components_from_box",
+            &arguments(
+                vec![
+                    Value::Callback(CallbackCell::new(HalfDeficit)),
+                    unit_box(),
+                    unit_box(),
+                    layout,
+                ],
+                vec![
+                    (
+                        "options",
+                        Value::Record(vec![
+                            ("number_samples".into(), Value::UInt(8)),
+                            ("maximum_iterations".into(), Value::UInt(2)),
+                        ]),
+                    ),
+                    ("seed", Value::UInt(2)),
+                ],
+            ),
+        )
+        .expect("component run")
+        .value;
+    let records = field(&result, "iterations").as_list().expect("records");
+    assert!(!records.is_empty());
+    for record in records {
+        match field(record, "residual_exclusion_indices") {
+            Value::None => assert!(matches!(
+                field(record, "all_requested_exclusions_removed"),
+                Value::None
+            )),
+            rows => assert_eq!(
+                field(record, "all_requested_exclusions_removed")
+                    .as_bool()
+                    .expect("signal"),
+                row_indices(rows).is_empty()
+            ),
+        }
+    }
+}
