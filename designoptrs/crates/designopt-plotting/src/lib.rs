@@ -1,7 +1,8 @@
 //! Native scalable vector graphics (SVG) for generic numerical inputs.
 //!
 //! Plot functions return SVG text without opening a window. Missing or nonfinite samples
-//! are skipped and counted. Axis limits are linear. These displays do not imply interpolation
+//! are skipped and counted. Axis limits are linear, except the logarithmic measure axes and the
+//! axis break of the SSO run-history views. These displays do not imply interpolation
 //! accuracy, feasibility outside samples, or convergence of a numerical algorithm.
 //! The separate [`output`] module creates run folders, writes a figure index page, and opens
 //! a file in the default viewer for programs that save and show their figures.
@@ -15,12 +16,26 @@ mod candidate;
 mod chart;
 mod diagnostic;
 mod engineering;
+// Region-state evolution figures of component SSO runs (G017).
+mod evolution;
 mod field;
 mod frame;
 mod geometry;
 pub mod output;
 mod panels;
+// Styled projection figure (G022).
+mod projection;
 mod scene;
+// SSO run-history comparison views (G016).
+mod sso_comparison;
+// Multi-panel figure frame of the SSO views.
+mod sso_frame;
+// Plain SSO run-history input types.
+mod sso_history;
+// Single-run SSO view suite (G015).
+mod sso_metrics;
+// Number text of the SSO views.
+mod sso_text;
 pub mod style;
 mod truss_diagnostic;
 
@@ -40,17 +55,30 @@ pub use diagnostic::{
 pub use engineering::{
     population_svg, surrogate_calibration_svg, surrogate_residual_svg, surrogate_svg, truss_svg,
 };
+pub use evolution::{
+    EvolutionLegend, EvolutionPanel, EvolutionRegion, EvolutionSampleClass, RegionState,
+    RegionStyle, component_evolution_scene, component_evolution_svg,
+};
 pub use field::{
     ContourData, ContourSegment, FieldLimits, IsosurfaceData, LevelTriangle, contour_svg,
     contours_2d, isosurfaces_3d, level_crossings_1d,
 };
 pub(crate) use frame::{Canvas, Decor};
-pub use geometry::{convex_hull_scene, convex_hull_svg, ellipse_svg, ellipsoid_scene};
+pub use geometry::{
+    BoxSceneStyle, box_scene, convex_hull_scene, convex_hull_svg, ellipse_svg, ellipsoid_scene,
+};
 pub use panels::{box_history_svg, scatter_matrix_svg, svg_grid};
+pub use projection::{LineOptions, MarkerOptions, ProjectionData, ProjectionStyle, projection_svg};
 pub use scene::{
     Camera3d, Label3d, Line3d, LinePattern, Point3d, Scene3d, SceneLegendEntry, SceneSymbol,
     Triangle3d, isosurface_scene, scene3d_svg,
 };
+pub use sso_comparison::{SsoComparisonOptions, SsoComparisonRun, sso_comparison_views};
+pub use sso_history::{
+    BOX_TIME_STAGES, COMPONENT_TIME_STAGES, GrowthTarget, NamedPlot, SsoBoxBounds, SsoPhase,
+    SsoRunHistory, SsoRunKind, SsoStage, StageTimeSeries,
+};
+pub use sso_metrics::{SsoMetricOptions, sso_metric_views};
 use std::io::Write as _;
 pub use truss_diagnostic::{TrussData, TrussPlotOptions, truss_diagnostic_svg};
 
@@ -95,7 +123,7 @@ pub struct PlotOptions {
 /// The default size gives text of 14 pixels on a 640-pixel width, the same ratio as the
 /// Matplotlib defaults (10 pt on 6.4 in). Scaled to a 3.4 in journal column, the text is about
 /// 5.4 pt and a 1.8-pixel line about 0.7 pt; set a smaller `width` and `height` for larger text
-/// at that size.
+/// at that size. The SSO run-history views take a [`style::FigureColumn`] instead.
 impl Default for PlotOptions {
     /// Return a 640 by 480 pixel plot on white, automatic axes, a 100000-item limit, the generic
     /// color-key label, and the equal-scale rule of each plot function.

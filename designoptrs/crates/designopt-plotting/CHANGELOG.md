@@ -2,6 +2,62 @@
 
 ## Unreleased
 
+### SSO, evolution, box, and projection figures
+
+- Add `sso_metric_views(history, options)`, the single-run views of an SSO run history (`TotalMeasure`,
+  `IntervalSizeNormalized` or `ComponentMeasures`, `IntervalBounds`, `GrowthRate`, `NumberLabelSamplePoints`,
+  `TotalMeasureRelativeChange`, `NormalizedMeasureSample`, `PaddingRatio`, `TimeElapsed`, `CumulativeTimeElapsed`,
+  `TotalTimeElapsed`), with the skip rules of DesignOptPy `plot_box_metrics` and `plot_component_metrics`.
+  `SsoMetricOptions` holds `target_accepted_fraction` (checked against the run's own target), `reference_measure`,
+  `reference_label`, `column`, and `max_points`. A run without iterations gives no view.
+- Add the plain input types `SsoRunHistory`, `SsoRunKind`, `SsoPhase`, `GrowthTarget`, `SsoStage`, `StageTimeSeries`,
+  `SsoBoxBounds`, the stage tables `BOX_TIME_STAGES` and `COMPONENT_TIME_STAGES`, and `NamedPlot { name, plot }`.
+  The box table names the trimming-order and leanness stages, which box runs time; DesignOptPy adds them to its box
+  table in the same wave. A misaligned series or a stage or field of the other run kind is an input error.
+- Add `sso_comparison_views(box_runs, component_runs, options)`, the nine comparison views of DesignOptPy
+  `plot_sso_comparison_box_component_metrics`, with per-run style fields (`SsoComparisonRun`), method blocks above
+  four runs, the logarithmic-scale rule, the axis break of start peaks (the NumPy linear percentile, so break values
+  agree), open end markers, and `ComparisonFinal`. `SsoComparisonOptions` holds `column` and `max_points`. When no
+  run has an iteration, it returns no view after its validation. A logarithmic axis starts below the smallest
+  positive value, so a run that starts at zero keeps its positive values on the axis. The grey band of the other
+  method follows the drawn line segments of its runs and leaves an iteration open that none of them records.
+- A dense (more than 40 iterations) step area of the single-run views ends at an unavailable value, so the fill
+  leaves a gap there instead of joining its neighbors.
+- Add `style::FigureColumn` (`Full`, 640 pixels; `Single`, 453 pixels with heights scaled by 453/640) and
+  `style::MarkerShape` with 15 named glyphs (`as_str`, `from_name`). Every filled glyph of one radius encloses the area
+  of the circle of that radius.
+- Add `component_evolution_svg` and `component_evolution_scene`, the region-state evolution figures of one component
+  and iteration (`EvolutionPanel`, `EvolutionRegion`, `RegionState`, `RegionStyle`, `EvolutionSampleClass`,
+  `EvolutionLegend`). They draw supplied slices and classes only. Two coordinates draw a square data area over the
+  panel limits; the scene of three coordinates sets `axis_limits` to the panel limits, so its box spans the
+  design-space ranges, and `title` to the panel title. The scene legend writes each line of the legend title as one
+  entry, so a title with line breaks fits a narrow panel. `RegionState::label` gives the legend label of a state.
+  The labels of the grown region and of the samples excluded by another component, and the merged keys of a single
+  figure, take two lines, as DesignOptPy breaks them, so no legend line leaves a series panel (305 pixels for two
+  coordinates, 380 for three).
+- A line break in a legend label starts a new line of that entry in every figure legend and scene legend. The
+  legend row grows by one row per line, and the key sits at the middle of the lines. Labels without a line break and
+  abbreviated labels keep their current output.
+- Interface change: `Scene3d` gains `axis_limits: Option<[[f64; 2]; 3]>`, a finite, ordered range per coordinate
+  that the box axes of `scene3d_svg` cover together with the data. `None` (the default) keeps the current output;
+  other limits are an input error ("scene axis limits must be finite and ordered").
+- Interface change: `Scene3d` gains `title: String`, which `scene3d_svg` writes as the plot title. Empty (the default)
+  keeps the current output. A scene title together with a nonempty `PlotOptions::title` is an input error ("set the
+  plot title in Scene3d::title or in PlotOptions::title, not both"), because a figure has one title line.
+- Add `box_scene(lower, upper, dimensions, style)` and `BoxSceneStyle`, the twelve edges and, with an opacity above
+  zero, the six faces of a three-dimensional box, as DesignOptPy `plot_box` draws them.
+- Add `projection_svg(data, style, options)` with `ProjectionData`, `ProjectionStyle`, `MarkerOptions`, and
+  `LineOptions`: the layered projection figure of DesignOptPy `plot_projection` with requirement palettes and labels,
+  rejected color, marker and line overrides, interval guides, and the solution box. The legend counts the rows of
+  each layer.
+- Number text of the SSO views: three significant digits, and values from 999.5 to below 10 000 as whole numbers
+  (`1230`, `1000`), never in e notation.
+- Documentation: the open-triangle mark of a missing value holds for the generic history and curve figures; the SSO,
+  evolution, and projection views use an open upward triangle as a data marker and draw no gap mark. The crate
+  documents the logarithmic axes and the axis break of the SSO views.
+- Result signal: none. Existing figures keep their output.
+- Add `serde_json` (with `float_roundtrip`) as a development dependency for the reference-vector tests.
+
 ### Convex hull figures
 
 - Add `convex_hull_svg(points, facet_indices, options)`, which draws supplied hull facets in one or two

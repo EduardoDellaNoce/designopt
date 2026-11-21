@@ -387,6 +387,8 @@ This export preserves configuration meanings. It does not preserve workbook form
 
 The module does not resolve executable callbacks from arbitrary text.
 Plotting and measured-result workbook export use their respective native components.
+The plotting route of run metrics is `designopt_plotting::sso_metric_views`, fed by the adapters of
+`designopt_examples::sso_figures`.
 It does not create independent repeated-run seeds automatically.
 Supply each replicate's explicit baseline generator and retain its pairing when comparing repeated runs.
 The behavior fixtures are in `tests/batch_behavior.rs`, `tests/batch_tables.rs`, and `tests/batch_parallel_runners.rs`.

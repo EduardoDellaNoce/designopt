@@ -301,7 +301,7 @@ pub fn scatter_matrix_svg(
     let width = panel_width as usize * cells;
     let rows = crate::frame::legend_rows(&legend, width as f64 - 40.0);
     let header = title_band
-        + rows.len() as f64 * crate::frame::LEGEND_ROW
+        + crate::frame::legend_height(&legend, &rows)
         + if rows.is_empty() { 0.0 } else { 8.0 }
         + if note.is_empty() { 0.0 } else { 18.0 };
     let height = row_top(cells) as usize + header as usize + 22;
@@ -707,7 +707,7 @@ pub fn box_history_svg(
         },
     });
     let legend_rows = crate::frame::legend_rows(&legend, width as f64 - 40.0);
-    let header = title_band + legend_rows.len() as f64 * crate::frame::LEGEND_ROW + 8.0;
+    let header = title_band + crate::frame::legend_height(&legend, &legend_rows) + 8.0;
     let stacked: usize = panels.iter().map(|p| p.1 as usize).sum();
     let height = stacked + header as usize + 26;
     if height > 32768 {

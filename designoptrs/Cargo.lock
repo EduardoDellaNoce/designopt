@@ -533,6 +533,7 @@ dependencies = [
  "ndarray",
  "rand",
  "rand_chacha",
+ "serde_json",
 ]
 
 [[package]]
@@ -558,6 +559,7 @@ dependencies = [
  "designopt-core",
  "ndarray",
  "quick-xml 0.39.4",
+ "serde_json",
  "tempfile",
 ]
 

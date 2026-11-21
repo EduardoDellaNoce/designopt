@@ -10,7 +10,9 @@
 //! so a reader can interpolate between ticks. Very large or very small values share one
 //! power-of-ten factor written at the end of the axis, instead of an exponent on every label.
 
-use crate::style::{AXIS, BACKGROUND, FONT_FAMILY, GRID, MUTED_TEXT, TEXT, hex, is_light_color};
+use crate::style::{
+    AXIS, BACKGROUND, FONT_FAMILY, GRID, MUTED_TEXT, MarkerShape, TEXT, hex, is_light_color,
+};
 use crate::{Axis, PlotOptions, Result, SvgPlot, escape, invalid};
 use std::fmt::Write;
 
@@ -36,7 +38,10 @@ pub(crate) enum Shape {
     /// An "x" cross. The crate uses it for the bad (red) category.
     Cross,
     /// An open triangle (white inside, colored outline) below the horizontal axis: the place of
-    /// a missing value. No series uses it as a marker, so it cannot be read as a data point.
+    /// a missing value. No series of the generic history and curve figures uses it as a marker,
+    /// so there it cannot be read as a data point. The SSO run-history, region-evolution, and
+    /// projection views use an open upward triangle as a data marker; they draw no gap marks, and
+    /// a missing value breaks their lines instead.
     Gap,
 }
 
@@ -406,7 +411,8 @@ impl Canvas {
         }
         let rows = legend_rows(&decor.legend, figure_width - 40.0);
         let legend_top = top + 6.0;
-        top = legend_top + rows.len() as f64 * LEGEND_ROW + if decor.axes { 12.0 } else { 6.0 };
+        top =
+            legend_top + legend_height(&decor.legend, &rows) + if decor.axes { 12.0 } else { 6.0 };
         let has_x_label = decor.axes && !options.x_label.is_empty();
         let has_y_label = decor.axes && decor.vertical_axis && !options.y_label.is_empty();
         let bottom = if decor.axes {
@@ -1210,12 +1216,41 @@ fn handle_width(handle: &Handle) -> f64 {
     }
 }
 
-/// Width of one legend entry: handle, gap, text, and the space before the next entry.
-fn entry_width(entry: &LegendEntry) -> f64 {
-    handle_width(&entry.handle) + 6.0 + text_width(&entry.text, FONT_SIZE) + 22.0
+/// Return the text lines of a legend entry: its markup split at line breaks. An abbreviated label
+/// (its complete text in a `<title>` element) stays one line, so the element stays whole.
+fn entry_lines(entry: &LegendEntry) -> Vec<&str> {
+    if entry.text.contains("<title>") {
+        vec![entry.text.as_str()]
+    } else {
+        entry.text.split('\n').collect()
+    }
 }
 
-/// Draw the legend rows centered above the data area.
+/// Width of one legend entry: handle, gap, widest text line, and the space before the next entry.
+fn entry_width(entry: &LegendEntry) -> f64 {
+    let text = entry_lines(entry)
+        .iter()
+        .map(|line| text_width(line, FONT_SIZE))
+        .fold(0.0, f64::max);
+    handle_width(&entry.handle) + 6.0 + text + 22.0
+}
+
+/// Return the height of legend rows: each row takes one [`LEGEND_ROW`] per line of its entry with
+/// the most lines, so a row of one-line entries is one [`LEGEND_ROW`] high.
+pub(crate) fn legend_height(entries: &[LegendEntry], rows: &[Vec<usize>]) -> f64 {
+    rows.iter()
+        .map(|row| {
+            row.iter()
+                .map(|&i| entry_lines(&entries[i]).len())
+                .max()
+                .unwrap_or(1) as f64
+                * LEGEND_ROW
+        })
+        .sum()
+}
+
+/// Draw the legend rows centered above the data area. An entry with a line break in its text
+/// writes one line per row height, with its handle at the middle of its lines.
 pub(crate) fn draw_legend(
     svg: &mut String,
     entries: &[LegendEntry],
@@ -1224,23 +1259,27 @@ pub(crate) fn draw_legend(
     top: f64,
     marker: Option<(f64, f64)>,
 ) {
-    for (row_index, row) in rows.iter().enumerate() {
+    let mut row_top = top;
+    for row in rows {
         let total: f64 = row.iter().map(|&i| entry_width(&entries[i])).sum::<f64>() - 22.0;
         let mut x = (figure_width - total) / 2.0;
-        let middle = top + row_index as f64 * LEGEND_ROW + LEGEND_ROW / 2.0;
         for &index in row {
             let entry = &entries[index];
+            let lines = entry_lines(entry);
+            let middle = row_top + lines.len() as f64 * LEGEND_ROW / 2.0;
             draw_handle(svg, &entry.handle, x, middle, marker);
-            write!(
-                svg,
-                "<text x=\"{:.2}\" y=\"{:.2}\">{}</text>",
-                x + handle_width(&entry.handle) + 6.0,
-                middle + FONT_SIZE * 0.35,
-                entry.text
-            )
-            .unwrap();
+            for (line_index, line) in lines.iter().enumerate() {
+                write!(
+                    svg,
+                    "<text x=\"{:.2}\" y=\"{:.2}\">{line}</text>",
+                    x + handle_width(&entry.handle) + 6.0,
+                    row_top + (line_index as f64 + 0.5) * LEGEND_ROW + FONT_SIZE * 0.35,
+                )
+                .unwrap();
+            }
             x += entry_width(entry);
         }
+        row_top += legend_height(entries, std::slice::from_ref(row));
     }
 }
 
@@ -1727,6 +1766,181 @@ pub(crate) fn marker_with_edge(
         }
     }
     .unwrap();
+}
+
+/// Paint of one [`MarkerShape`] glyph: an optional fill, an optional outline, and an opacity.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct GlyphPaint {
+    /// Fill color; `None` draws an open glyph (white inside). Stroke glyphs ignore it.
+    pub(crate) fill: Option<[u8; 3]>,
+    /// Outline color and width in pixels; stroke glyphs (plus, cross) use it as their stroke.
+    pub(crate) edge: Option<([u8; 3], f64)>,
+    /// Opacity in `[0, 1]`.
+    pub(crate) opacity: f64,
+}
+
+/// Draw one [`MarkerShape`] glyph centered at `(x, y)` whose filled area equals that of a circle
+/// of radius `radius`, so peers of different shapes have equal weight ("equal-area rule").
+///
+/// Geometry, with `r = radius`: square half side `0.886 r`; diamond half diagonal `1.253 r`; thin
+/// diamond half height `1.618 r` and half width `0.6` of it; equilateral triangles of side
+/// `2.694 r` centered on their centroid; pentagon circumradius `1.150 r`; hexagon circumradius
+/// `1.100 r`; filled plus and cross arms of half length `1.189 r` and half width `0.396 r`. The dot
+/// is half the circle radius. The plus and cross strokes reach `0.95 r` from the center.
+/// An open glyph (no fill) is white inside with a colored outline.
+pub(crate) fn glyph_svg(
+    svg: &mut String,
+    shape: MarkerShape,
+    x: f64,
+    y: f64,
+    radius: f64,
+    paint: GlyphPaint,
+) {
+    let r = radius;
+    let alpha = if paint.opacity < 1.0 {
+        format!(" opacity=\"{:.2}\"", paint.opacity)
+    } else {
+        String::new()
+    };
+    if shape.is_stroke() {
+        let (color, width) = paint
+            .edge
+            .unwrap_or((paint.fill.unwrap_or(crate::style::NEUTRAL_COLOR), 1.4));
+        let arm = r * 0.95;
+        let d = if shape == MarkerShape::Plus {
+            format!(
+                "M{:.2},{y:.2}h{:.2}M{x:.2},{:.2}v{:.2}",
+                x - arm,
+                2.0 * arm,
+                y - arm,
+                2.0 * arm
+            )
+        } else {
+            let a = arm * 0.85;
+            format!(
+                "M{:.2},{:.2}l{:.2},{:.2}M{:.2},{:.2}l{:.2},{:.2}",
+                x - a,
+                y - a,
+                2.0 * a,
+                2.0 * a,
+                x - a,
+                y + a,
+                2.0 * a,
+                -2.0 * a
+            )
+        };
+        write!(
+            svg,
+            "<path d=\"{d}\" stroke=\"{}\" stroke-width=\"{width:.2}\" stroke-linecap=\"round\" fill=\"none\"{alpha}/>",
+            hex(color)
+        )
+        .unwrap();
+        return;
+    }
+    let fill = paint.fill.map_or_else(|| BACKGROUND.to_string(), hex);
+    let edge = paint
+        .edge
+        .map(|(color, width)| format!(" stroke=\"{}\" stroke-width=\"{width:.2}\"", hex(color)))
+        .unwrap_or_default();
+    let polygon = |points: &[(f64, f64)]| -> String {
+        let mut d = String::new();
+        for (index, (px, py)) in points.iter().enumerate() {
+            write!(
+                d,
+                "{}{:.2},{:.2}",
+                if index == 0 { 'M' } else { 'L' },
+                x + px,
+                y + py
+            )
+            .unwrap();
+        }
+        d.push('Z');
+        d
+    };
+    let regular = |sides: usize, circumradius: f64, rotation: f64| -> String {
+        let points: Vec<(f64, f64)> = (0..sides)
+            .map(|k| {
+                let angle = rotation + std::f64::consts::TAU * k as f64 / sides as f64;
+                (circumradius * angle.sin(), -circumradius * angle.cos())
+            })
+            .collect();
+        polygon(&points)
+    };
+    let side = r * 2.694;
+    let height = side * 0.866;
+    let (apex, base) = (height * 2.0 / 3.0, height / 3.0);
+    let path = match shape {
+        MarkerShape::Circle | MarkerShape::Dot => {
+            let radius = if shape == MarkerShape::Dot {
+                0.5 * r
+            } else {
+                r
+            };
+            write!(
+                svg,
+                "<circle cx=\"{x:.2}\" cy=\"{y:.2}\" r=\"{radius:.2}\" fill=\"{fill}\"{edge}{alpha}/>"
+            )
+            .unwrap();
+            return;
+        }
+        MarkerShape::Square => {
+            let h = r * 0.886;
+            polygon(&[(-h, -h), (h, -h), (h, h), (-h, h)])
+        }
+        MarkerShape::Diamond => {
+            let h = r * 1.253;
+            polygon(&[(0.0, -h), (h, 0.0), (0.0, h), (-h, 0.0)])
+        }
+        MarkerShape::ThinDiamond => {
+            let h = r * 1.618;
+            let w = 0.6 * h;
+            polygon(&[(0.0, -h), (w, 0.0), (0.0, h), (-w, 0.0)])
+        }
+        MarkerShape::TriangleUp => {
+            polygon(&[(0.0, -apex), (side / 2.0, base), (-side / 2.0, base)])
+        }
+        MarkerShape::TriangleDown => {
+            polygon(&[(0.0, apex), (side / 2.0, -base), (-side / 2.0, -base)])
+        }
+        MarkerShape::TriangleLeft => {
+            polygon(&[(-apex, 0.0), (base, side / 2.0), (base, -side / 2.0)])
+        }
+        MarkerShape::TriangleRight => {
+            polygon(&[(apex, 0.0), (-base, side / 2.0), (-base, -side / 2.0)])
+        }
+        MarkerShape::Pentagon => regular(5, r * 1.150, 0.0),
+        MarkerShape::Hexagon => regular(6, r * 1.100, 0.0),
+        MarkerShape::FilledPlus | MarkerShape::FilledCross => {
+            let (l, t) = (r * 1.189, r * 0.396);
+            let arms = [
+                (-t, -l),
+                (t, -l),
+                (t, -t),
+                (l, -t),
+                (l, t),
+                (t, t),
+                (t, l),
+                (-t, l),
+                (-t, t),
+                (-l, t),
+                (-l, -t),
+                (-t, -t),
+            ];
+            if shape == MarkerShape::FilledPlus {
+                polygon(&arms)
+            } else {
+                let c = std::f64::consts::FRAC_1_SQRT_2;
+                let rotated: Vec<(f64, f64)> = arms
+                    .iter()
+                    .map(|&(px, py)| (c * (px - py), c * (px + py)))
+                    .collect();
+                polygon(&rotated)
+            }
+        }
+        // Drawn as strokes above.
+        MarkerShape::Plus | MarkerShape::Cross => return,
+    };
+    write!(svg, "<path d=\"{path}\" fill=\"{fill}\"{edge}{alpha}/>").unwrap();
 }
 
 /// Return the stroke color of a line in `color`: light colors (cyan, yellow, light grey) are

@@ -1,0 +1,382 @@
+{
+ "description": "SSO single-run views of DesignOptPy (_metric_views of designoptpy.sso.plotting, the renderer of plot_box_metrics and plot_component_metrics) for the box, component, and sparse fixtures of designopt-plotting/tests/sso_metric_views.rs, target purity 0.7 (Python 3.13.5, Matplotlib 3.11.1). 'views' lists the view names in order; 'texts' lists texts of a view after the plain-text mapping of mathtext (V_ds, µs, <2 %); 'relative_change' holds the drawn series of TotalMeasureRelativeChange and 'relative_change_limits' its vertical limits; 'measure_cap' is the top of the TotalMeasure axis; 'consolidation_start' the phase boundary; 'total_time_rows' the TotalTimeElapsed rows (label, total seconds, bar text, panel). Compare names and texts exactly, floats with relative tolerance 1e-12, NaN positions exactly. The box fixture times nine stages, so the box stage table of the views does not change the result.",
+ "cases": [
+  {
+   "name": "box",
+   "views": [
+    "TotalMeasure",
+    "IntervalSizeNormalized",
+    "IntervalBounds",
+    "GrowthRate",
+    "NumberLabelSamplePoints",
+    "TotalMeasureRelativeChange",
+    "NormalizedMeasureSample",
+    "TimeElapsed",
+    "CumulativeTimeElapsed",
+    "TotalTimeElapsed"
+   ],
+   "measure_cap": 4.5,
+   "consolidation_start": 3.5,
+   "relative_change": {
+    "change": [
+     {
+      "state": "nonfinite",
+      "value": "nan"
+     },
+     0.5,
+     0.20000000000000004,
+     -0.16666666666666669,
+     0.0
+    ],
+    "kept": [
+     0.01,
+     0.75,
+     0.75,
+     0.9375,
+     1.0
+    ],
+    "purity": [
+     0.5,
+     0.6,
+     0.75,
+     0.9,
+     1.0
+    ]
+   },
+   "relative_change_limits": [
+    -0.28,
+    1.05
+   ],
+   "total_time_title": "run time 500 ms over 5 iterations",
+   "total_time_detail_title": "minor stages (each <2 % of the run), summed in the grey bar above",
+   "total_time_rows": [
+    {
+     "label": "evaluate",
+     "total": 0.2,
+     "text": "200 ms (40.0 %)",
+     "panel": 0
+    },
+    {
+     "label": "generate samples",
+     "total": 0.075,
+     "text": "75.0 ms (15.0 %)",
+     "panel": 0
+    },
+    {
+     "label": "trim",
+     "total": 0.05,
+     "text": "50.0 ms (10.0 %)",
+     "panel": 0
+    },
+    {
+     "label": "measure",
+     "total": 0.03,
+     "text": "30.0 ms (6.00 %)",
+     "panel": 0
+    },
+    {
+     "label": "label",
+     "total": 0.02,
+     "text": "20.0 ms (4.00 %)",
+     "panel": 0
+    },
+    {
+     "label": "count labels",
+     "total": 0.0125,
+     "text": "12.5 ms (2.50 %)",
+     "panel": 0
+    },
+    {
+     "label": "not attributed\nto a stage",
+     "total": 0.10000000000000002,
+     "text": "100 ms (20.0 %)",
+     "panel": 0
+    },
+    {
+     "label": "3 minor stages",
+     "total": 0.012499999999999999,
+     "text": "12.5 ms (2.50 %)",
+     "panel": 0
+    },
+    {
+     "label": "grow",
+     "total": 0.005999999999999999,
+     "text": "6.00 ms (1.20 %)",
+     "panel": 1
+    },
+    {
+     "label": "adapt growth rate",
+     "total": 0.004,
+     "text": "4.00 ms (0.80 %)",
+     "panel": 1
+    },
+    {
+     "label": "convergence check",
+     "total": 0.0025,
+     "text": "2.50 ms (0.50 %)",
+     "panel": 1
+    }
+   ],
+   "texts": {
+    "TotalMeasure": [
+     "final V = 1.5 (V/V_ds = 0.375)",
+     "k = 1: 100 (off scale)"
+    ],
+    "TotalTimeElapsed": [
+     "200 ms (40.0 %)",
+     "evaluate",
+     "75.0 ms (15.0 %)",
+     "generate samples",
+     "50.0 ms (10.0 %)",
+     "trim",
+     "30.0 ms (6.00 %)",
+     "measure",
+     "20.0 ms (4.00 %)",
+     "label",
+     "12.5 ms (2.50 %)",
+     "count labels",
+     "100 ms (20.0 %)",
+     "not attributed to a stage",
+     "12.5 ms (2.50 %)",
+     "3 minor stages",
+     "run time 500 ms over 5 iterations",
+     "6.00 ms (1.20 %)",
+     "grow",
+     "4.00 ms (0.80 %)",
+     "adapt growth rate",
+     "2.50 ms (0.50 %)",
+     "convergence check"
+    ]
+   }
+  },
+  {
+   "name": "component",
+   "views": [
+    "TotalMeasure",
+    "ComponentMeasures",
+    "GrowthRate",
+    "NumberLabelSamplePoints",
+    "TotalMeasureRelativeChange",
+    "NormalizedMeasureSample",
+    "PaddingRatio",
+    "TimeElapsed",
+    "CumulativeTimeElapsed",
+    "TotalTimeElapsed"
+   ],
+   "measure_cap": 4.5,
+   "consolidation_start": 3.5,
+   "relative_change": {
+    "change": [
+     {
+      "state": "nonfinite",
+      "value": "nan"
+     },
+     0.5,
+     0.20000000000000004,
+     -0.16666666666666669,
+     0.0
+    ],
+    "kept": [
+     0.01,
+     0.75,
+     0.75,
+     0.9375,
+     1.0
+    ],
+    "purity": [
+     0.5,
+     0.6,
+     0.75,
+     0.9,
+     1.0
+    ]
+   },
+   "relative_change_limits": [
+    -0.28,
+    1.05
+   ],
+   "total_time_title": "run time 500 ms over 5 iterations",
+   "total_time_detail_title": "minor stages (each <2 % of the run), summed in the grey bar above",
+   "total_time_rows": [
+    {
+     "label": "evaluate",
+     "total": 0.2,
+     "text": "200 ms (40.0 %)",
+     "panel": 0
+    },
+    {
+     "label": "generate samples",
+     "total": 0.075,
+     "text": "75.0 ms (15.0 %)",
+     "panel": 0
+    },
+    {
+     "label": "trim",
+     "total": 0.039,
+     "text": "39.0 ms (7.80 %)",
+     "panel": 0
+    },
+    {
+     "label": "measure",
+     "total": 0.03,
+     "text": "30.0 ms (6.00 %)",
+     "panel": 0
+    },
+    {
+     "label": "label",
+     "total": 0.02,
+     "text": "20.0 ms (4.00 %)",
+     "panel": 0
+    },
+    {
+     "label": "count labels",
+     "total": 0.0125,
+     "text": "12.5 ms (2.50 %)",
+     "panel": 0
+    },
+    {
+     "label": "shape",
+     "total": 0.010499999999999999,
+     "text": "10.5 ms (2.10 %)",
+     "panel": 0
+    },
+    {
+     "label": "not attributed\nto a stage",
+     "total": 0.09949999999999994,
+     "text": "99.5 ms (19.9 %)",
+     "panel": 0
+    },
+    {
+     "label": "6 minor stages",
+     "total": 0.0135,
+     "text": "13.5 ms (2.70 %)",
+     "panel": 0
+    },
+    {
+     "label": "prepare",
+     "total": 0.005999999999999999,
+     "text": "6.00 ms (1.20 %)",
+     "panel": 1
+    },
+    {
+     "label": "trimming order",
+     "total": 0.004,
+     "text": "4.00 ms (0.80 %)",
+     "panel": 1
+    },
+    {
+     "label": "leanness",
+     "total": 0.0014999999999999998,
+     "text": "1.50 ms (0.30 %)",
+     "panel": 1
+    },
+    {
+     "label": "grow",
+     "total": 0.001,
+     "text": "1.00 ms (0.20 %)",
+     "panel": 1
+    },
+    {
+     "label": "adapt growth rate",
+     "total": 0.0005,
+     "text": "500 µs (0.10 %)",
+     "panel": 1
+    },
+    {
+     "label": "convergence check",
+     "total": 0.0005,
+     "text": "500 µs (0.10 %)",
+     "panel": 1
+    }
+   ],
+   "texts": {
+    "TotalMeasure": [
+     "final V = 1.5 (V/V_ds = 0.375)",
+     "k = 1: 100 (off scale)"
+    ],
+    "TotalTimeElapsed": [
+     "200 ms (40.0 %)",
+     "evaluate",
+     "75.0 ms (15.0 %)",
+     "generate samples",
+     "39.0 ms (7.80 %)",
+     "trim",
+     "30.0 ms (6.00 %)",
+     "measure",
+     "20.0 ms (4.00 %)",
+     "label",
+     "12.5 ms (2.50 %)",
+     "count labels",
+     "10.5 ms (2.10 %)",
+     "shape",
+     "99.5 ms (19.9 %)",
+     "not attributed to a stage",
+     "13.5 ms (2.70 %)",
+     "6 minor stages",
+     "run time 500 ms over 5 iterations",
+     "6.00 ms (1.20 %)",
+     "prepare",
+     "4.00 ms (0.80 %)",
+     "trimming order",
+     "1.50 ms (0.30 %)",
+     "leanness",
+     "1.00 ms (0.20 %)",
+     "grow",
+     "500 µs (0.10 %)",
+     "adapt growth rate",
+     "500 µs (0.10 %)",
+     "convergence check"
+    ]
+   }
+  },
+  {
+   "name": "sparse",
+   "views": [
+    "TotalMeasure",
+    "GrowthRate",
+    "NumberLabelSamplePoints",
+    "TotalMeasureRelativeChange",
+    "NormalizedMeasureSample",
+    "CumulativeTimeElapsed"
+   ],
+   "measure_cap": 4.5,
+   "consolidation_start": 3.5,
+   "relative_change": {
+    "change": [
+     {
+      "state": "nonfinite",
+      "value": "nan"
+     },
+     0.5,
+     0.20000000000000004,
+     -0.16666666666666669,
+     0.0
+    ],
+    "kept": [
+     0.01,
+     0.75,
+     0.75,
+     0.9375,
+     1.0
+    ],
+    "purity": [
+     0.5,
+     0.6,
+     0.75,
+     0.9,
+     1.0
+    ]
+   },
+   "relative_change_limits": [
+    -0.28,
+    1.05
+   ],
+   "texts": {
+    "TotalMeasure": [
+     "final V = 1.5 (V/V_ds = 0.375)",
+     "k = 1: 100 (off scale)"
+    ]
+   }
+  }
+ ]
+}

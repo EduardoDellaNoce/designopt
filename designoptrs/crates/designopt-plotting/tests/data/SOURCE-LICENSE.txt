@@ -1,0 +1,25 @@
+The files in reference-vectors/ hold deterministic inputs and the expected outputs
+of DesignOptPy functions. A short script computed them from the DesignOptPy
+sources of the same repository:
+
+- G015-metric-views.json: _metric_views of designoptpy.sso.plotting, the
+  renderer of plot_box_metrics and plot_component_metrics, for the fixtures of
+  tests/sso_metric_views.rs. The tolerance is stated in the description field
+  and in tests/sso_metric_views.rs and tests/private/sso_metric_series.rs.
+- G015-number-text.json: _three_digits, _math_number, _percent_text, and
+  _time_unit of designoptpy.sso.plotting. The tolerance is stated in the
+  description field and in tests/private/sso_number_text.rs.
+- G016-comparison-views.json: plot_sso_comparison_box_component_metrics and
+  _peak_break of designoptpy.sso.batch_plotting, for the fixtures of
+  tests/sso_comparison_views.rs. The tolerance is stated in the description
+  field and in that test file.
+- G020-box-faces.json: plot_box of designoptpy.sso.box_plotting. The tolerance
+  is stated in the description field and in tests/box_scene_faces.rs.
+- G022-projection-layers.json: plot_projection of designoptpy.sso.plotting,
+  for the fixture of tests/projection_figure.rs. The tolerance is stated in
+  the description field and in that test file.
+
+The native tests read these files, so DesignOptRs keeps the DesignOptPy
+behavior without a Python runtime.
+
+The files contain no third-party data. They are licensed under the MIT OR Apache-2.0 license, as is the rest of DesignOptRs. The license texts are in the LICENSE-MIT and LICENSE-APACHE files of this crate.

@@ -58,6 +58,60 @@ fn session_roundtrip_retains_numeric_evidence_without_loading_model_code() {
     assert!(svg.svg.contains("<path"));
 }
 
+/// The styled projection export draws the violation colors and texts of the configuration, while
+/// the default export keeps its own layer colors and fixed solution rectangle. Fixture: the demo
+/// configuration with two active quantities of distinct violation colors, 64 samples per pair,
+/// seed 9.
+///
+/// Regression: lost configuration colors, or a changed default export.
+#[test]
+fn styled_projection_export_uses_the_quantity_colors() {
+    let mut config = demo::configuration().unwrap();
+    config.samples_per_pair = 64;
+    config.quantities[0].violation_text = "radius too large".into();
+    config.quantities[1].violation_text = "sum outside its range".into();
+    let domain = XRayDomain::new(config).unwrap();
+    let mut model = MeasuresEvaluator {
+        evaluator: demo::measures,
+    };
+    let result =
+        compute_projections(&domain, &mut model, 9, &JobControl::new(30.0).unwrap()).unwrap();
+    let mut session = XRaySession::new(domain);
+    session.commit_projections(result).unwrap();
+    let config = session.domain.config().clone();
+    let style = designopt_xray::projection_style(&config);
+    assert_eq!(style.requirement_colors.len(), 2);
+    let styled = session
+        .projection_svg_with_style(0, &style, &designopt_plotting::PlotOptions::default())
+        .unwrap();
+    let projection = &session.projection_result().unwrap().projections[0];
+    let violated: Vec<usize> = (0..projection.len())
+        .filter_map(|row| {
+            let labels = projection.row_labels(row);
+            labels
+                .violated_requirement
+                .filter(|_| !labels.model_rejected)
+        })
+        .collect();
+    for (index, quantity) in config.quantities.iter().enumerate() {
+        assert!(
+            violated.contains(&index),
+            "fixture violates quantity {index}"
+        );
+        let [r, g, b] = quantity.violation_color;
+        assert!(styled.svg.contains(&format!("#{r:02x}{g:02x}{b:02x}")));
+        assert!(styled.svg.contains(&quantity.violation_text));
+    }
+    assert!(styled.svg.contains("box intervals"));
+    let default = session.projection_svg(0, 640, 480).unwrap();
+    assert!(
+        default.svg.contains("#64beff"),
+        "the fixed solution rectangle"
+    );
+    assert!(!default.svg.contains("box intervals"));
+    assert_eq!(default.plotted, styled.plotted);
+}
+
 /// Native workbook values retain all computational inputs while overriding evaluator identity explicitly.
 #[test]
 fn workbook_roundtrip_retains_labels_pairs_active_masks_and_native_settings() {

@@ -1,0 +1,1279 @@
+//! Conversion of stochastic solution space optimization (SSO) results into the plot inputs of
+//! `designopt-plotting`, and assembly of the component-evolution figures.
+//!
+//! Behavior: [`box_run_history`] and [`component_run_history`] convert a retained result into a
+//! [`SsoRunHistory`] for [`designopt_plotting::sso_metric_views`] and
+//! [`designopt_plotting::sso_comparison_views`]; [`box_metrics_history`] and
+//! [`component_metrics_history`] convert precomputed run metrics. [`component_evolution`] draws
+//! the initial, grown, and trimmed regions of chosen components and iterations with the evaluated
+//! samples, and [`evolution_sample_classes`] holds the class rule of its samples. The library
+//! prints nothing; a lesson prints [`ComponentEvolutionFigures::missing_evidence`] with `say!` and
+//! saves each [`NamedPlot`] with `out.write_svg(&format!("{}.svg", view.name), &view.plot)`.
+//!
+//! Which retention options feed which view: `retain_history` (box) or `retain_iterations`
+//! (component) keep the per-iteration metrics of every view; without them the history has no
+//! iteration and no view is drawn. `save_candidate_box_before_trim` and
+//! `save_candidate_box_after_trim` (box) keep the boxes of `IntervalBounds`. The evolution
+//! figures need `retain_regions` (regions before and after trimming), `retain_samples`, and
+//! `retain_evaluations` (acceptable labels).
+//!
+//! Theory: a run history is a plot input. It copies what the run recorded and certifies nothing
+//! more; sampled purity remains an estimate, and an unavailable value stays NaN or `None`, never
+//! zero.
+//!
+//! Limit of the stage times: the run records every stage as seconds, and a stage that did not
+//! run in an iteration reads as zero seconds. The conversion keeps the recorded values, so a
+//! stage that never ran (such as `shape` of a component run without a shape policy, or
+//! `leanness` without iteration leanness) shows as a zero row "0.00 s (0 %)" and counts as a
+//! minor stage, where DesignOptPy leaves such a stage out. The history marks a stage that did
+//! not run with NaN only when the run records stage times as unavailable values.
+
+// Copyright 2026 Eduardo Rodrigues Della Noce
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+use designopt_core::{DesignOptError, Result, format_general};
+use designopt_plotting::style::{BAD_COLOR, GOOD_COLOR};
+use designopt_plotting::{
+    Camera3d, CandidatePlotOptions, CandidateSliceData, EvolutionLegend, EvolutionPanel,
+    EvolutionRegion, EvolutionSampleClass, GrowthTarget, NamedPlot, PlotOptions, RegionState,
+    RegionStyle, SsoBoxBounds, SsoPhase, SsoRunHistory, SsoRunKind, SsoStage, StageTimeSeries,
+    candidate_slice, component_evolution_scene, component_evolution_svg, scene3d_svg, svg_grid,
+};
+use designopt_regions::{CandidateRegion, Region};
+use designopt_sso::batch::{
+    BoxRunMetrics, ComponentRunMetrics, postprocess_box, postprocess_components,
+};
+use designopt_sso::components::{ComponentLayout, ComponentOptimizationResult};
+use designopt_sso::{BoxOptimizationResult, IterationTimings, OptimizationPhase, RequirementSpace};
+use ndarray::{Array2, ArrayView2};
+
+/// Return an input error with a message.
+fn invalid(message: impl Into<String>) -> DesignOptError {
+    DesignOptError::InvalidInput(message.into())
+}
+
+/// Return the phase of a plot history.
+fn phase(value: OptimizationPhase) -> SsoPhase {
+    match value {
+        OptimizationPhase::Exploration => SsoPhase::Exploration,
+        OptimizationPhase::Consolidation => SsoPhase::Consolidation,
+    }
+}
+
+/// Return the recorded seconds of one stage of an iteration.
+///
+/// Interim rule: the run records every stage as `f64` seconds, and a stage that did not run
+/// stays zero, so the recorded value is returned unchanged; a zero is not turned into NaN.
+fn stage_seconds(timings: &IterationTimings, stage: SsoStage) -> f64 {
+    match stage {
+        SsoStage::AdaptGrowthRate => timings.adapt_growth_rate,
+        SsoStage::Grow => timings.grow,
+        SsoStage::Generate => timings.generate,
+        SsoStage::Evaluate => timings.evaluate,
+        SsoStage::Label => timings.label,
+        SsoStage::Count => timings.count,
+        SsoStage::Shape => timings.shape,
+        SsoStage::Prepare => timings.prepare,
+        SsoStage::TrimmingOrder => timings.trimming_order,
+        SsoStage::Trim => timings.trim,
+        SsoStage::Leanness => timings.leanness,
+        SsoStage::Measure => timings.measure,
+        SsoStage::Convergence => timings.convergence,
+    }
+}
+
+/// Return the stage series of the stage table of a run kind from per-iteration timings.
+fn stage_series(kind: SsoRunKind, timings: &[&IterationTimings]) -> Vec<StageTimeSeries> {
+    if timings.is_empty() {
+        return Vec::new();
+    }
+    kind.time_stages()
+        .iter()
+        .map(|&stage| StageTimeSeries {
+            stage,
+            seconds: timings.iter().map(|t| stage_seconds(t, stage)).collect(),
+        })
+        .collect()
+}
+
+/// Return a matrix with one row per iteration from rows of equal length, or an input error.
+fn matrix(rows: &[Vec<f64>]) -> Result<Array2<f64>> {
+    let columns = rows.first().map_or(0, Vec::len);
+    if rows.iter().any(|row| row.len() != columns) {
+        return Err(invalid(
+            "per-item metrics must have one value per item in every iteration",
+        ));
+    }
+    Ok(Array2::from_shape_fn((rows.len(), columns), |(r, c)| {
+        rows[r][c]
+    }))
+}
+
+/// Return a per-iteration series with `None` as NaN, or `None` when every entry is `None`.
+fn optional_series(values: impl Iterator<Item = Option<f64>> + Clone) -> Option<Vec<f64>> {
+    values
+        .clone()
+        .any(|v| v.is_some())
+        .then(|| values.map(|v| v.unwrap_or(f64::NAN)).collect())
+}
+
+/// Convert the run metrics of a box run into a plot history.
+///
+/// Input: metrics from `postprocess_box`. Output: a box history with `box_bounds = None` and
+/// `growth_target = Unrecorded`; metrics without history (`history == None`) give a history
+/// without iterations. Unavailable values (`None`) become NaN or a `None` series; a final measure
+/// that is not finite becomes `None`.
+///
+/// Errors (`InvalidInput`): normalized interval sizes with different lengths in different
+/// iterations.
+pub fn box_metrics_history(metrics: &BoxRunMetrics) -> Result<SsoRunHistory> {
+    let Some(history) = &metrics.history else {
+        return Ok(SsoRunHistory::default());
+    };
+    let interval = |rows: Vec<Vec<f64>>| -> Result<Option<Array2<f64>>> {
+        if rows.is_empty() || rows.iter().all(Vec::is_empty) {
+            return Ok(None);
+        }
+        matrix(&rows).map(Some)
+    };
+    let timings: Vec<&IterationTimings> = history.iter().map(|m| &m.timings).collect();
+    Ok(SsoRunHistory {
+        kind: SsoRunKind::Box,
+        phase: history.iter().map(|m| phase(m.phase)).collect(),
+        evaluations: history.iter().map(|m| m.evaluations).collect(),
+        cumulative_evaluations: history.iter().map(|m| m.cumulative_evaluations).collect(),
+        purity: history.iter().map(|m| m.purity_before_trim).collect(),
+        measure_before_trim: history.iter().map(|m| m.measure_before_trim).collect(),
+        measure_after_trim: history.iter().map(|m| m.measure_after_trim).collect(),
+        normalized_measure: optional_series(
+            history.iter().map(|m| m.normalized_measure_after_trim),
+        ),
+        normalized_measure_before_trim: optional_series(
+            history.iter().map(|m| m.normalized_measure_before_trim),
+        ),
+        growth_rate: history
+            .iter()
+            .map(|m| m.growth_rate.unwrap_or(f64::NAN))
+            .collect(),
+        cumulative_time: history.iter().map(|m| m.cumulative_seconds).collect(),
+        final_measure: metrics
+            .final_measure
+            .is_finite()
+            .then_some(metrics.final_measure),
+        is_using_requirement_spaces: metrics.is_using_requirement_spaces,
+        number_good_designs: Some(history.iter().map(|m| m.good_count).collect()),
+        number_acceptable_designs: Some(history.iter().map(|m| m.acceptable_count).collect()),
+        number_useful_designs: Some(history.iter().map(|m| m.useful_count).collect()),
+        number_acceptable_and_useful_designs: Some(history.iter().map(|m| m.joint_count).collect()),
+        normalized_interval_size_before_trim: interval(
+            history
+                .iter()
+                .map(|m| m.normalized_interval_size_before_trim.clone())
+                .collect(),
+        )?,
+        normalized_interval_size_after_trim: interval(
+            history
+                .iter()
+                .map(|m| m.normalized_interval_size_after_trim.clone())
+                .collect(),
+        )?,
+        stage_times: stage_series(SsoRunKind::Box, &timings),
+        time_elapsed_iteration: Some(timings.iter().map(|t| t.total).collect()),
+        ..SsoRunHistory::default()
+    })
+}
+
+/// Return the normalized candidate-box bounds of every record of a box result, or `None` when a
+/// record lacks a box (see `save_candidate_box_before_trim` and `save_candidate_box_after_trim`)
+/// or a design-space width is zero or not finite.
+fn box_bounds(result: &BoxOptimizationResult) -> Option<SsoBoxBounds> {
+    let lower = result.design_space.lower();
+    let widths = result.design_space.lengths();
+    if widths.iter().any(|w| !w.is_finite() || *w == 0.0) || result.iterations.is_empty() {
+        return None;
+    }
+    let n = result.iterations.len();
+    let d = lower.len();
+    let mut bounds = [
+        Array2::zeros((n, d)),
+        Array2::zeros((n, d)),
+        Array2::zeros((n, d)),
+        Array2::zeros((n, d)),
+    ];
+    for (row, record) in result.iterations.iter().enumerate() {
+        let before = record.candidate_box_before_trim.as_ref()?;
+        let after = record.candidate_box_after_trim.as_ref()?;
+        for j in 0..d {
+            let normalize = |value: f64| (value - lower[j]) / widths[j];
+            bounds[0][[row, j]] = normalize(before.lower()[j]);
+            bounds[1][[row, j]] = normalize(before.upper()[j]);
+            bounds[2][[row, j]] = normalize(after.lower()[j]);
+            bounds[3][[row, j]] = normalize(after.upper()[j]);
+        }
+    }
+    let [lower_before, upper_before, lower_after, upper_after] = bounds;
+    Some(SsoBoxBounds {
+        lower_before,
+        upper_before,
+        lower_after,
+        upper_after,
+    })
+}
+
+/// Return the growth target of a run: its target purity when it adapts its growth rate.
+fn growth_target(adaptive: bool, target: f64) -> GrowthTarget {
+    if adaptive {
+        GrowthTarget::Purity(target)
+    } else {
+        GrowthTarget::NotAdapted
+    }
+}
+
+/// Convert a box result into a plot history.
+///
+/// Input: a box result. Output: the history of [`box_metrics_history`] of `postprocess_box`,
+/// with the normalized candidate-box bounds of every record (`None` when a record lacks a box or a
+/// design-space width is zero or not finite) and the growth target of the run options
+/// (`Purity(target_accepted_fraction)` when `adaptive_growth`, else `NotAdapted`).
+///
+/// Errors: the errors of `postprocess_box` and of [`box_metrics_history`].
+pub fn box_run_history(result: &BoxOptimizationResult) -> Result<SsoRunHistory> {
+    let metrics = postprocess_box(result)?;
+    let mut history = box_metrics_history(&metrics)?;
+    if history.iterations() > 0 {
+        history.box_bounds =
+            box_bounds(result).filter(|bounds| bounds.lower_after.nrows() == history.iterations());
+        history.growth_target = growth_target(
+            result.options.adaptive_growth,
+            result.options.target_accepted_fraction,
+        );
+    }
+    Ok(history)
+}
+
+/// Convert the run metrics of a component run into a plot history.
+///
+/// Input: metrics from `postprocess_components`. Output: a component history with
+/// `growth_target = Unrecorded`; metrics without history give a component history without
+/// iterations. Raw component measures come from the measure estimates (`MeasureEstimate::value`);
+/// every `None` becomes NaN, and a series whose every entry is `None` is `None`.
+///
+/// Errors (`InvalidInput`): component measures with different counts in different iterations.
+pub fn component_metrics_history(metrics: &ComponentRunMetrics) -> Result<SsoRunHistory> {
+    let Some(history) = &metrics.history else {
+        // The kind stays that of the run, so a comparison accepts the empty history among the
+        // component runs and draws no curve for it.
+        return Ok(SsoRunHistory {
+            kind: SsoRunKind::Component,
+            ..SsoRunHistory::default()
+        });
+    };
+    let component_matrix = |rows: Vec<Vec<Option<f64>>>| -> Result<Option<Array2<f64>>> {
+        if rows.iter().flatten().all(Option::is_none) {
+            return Ok(None);
+        }
+        let values: Vec<Vec<f64>> = rows
+            .into_iter()
+            .map(|row| row.into_iter().map(|v| v.unwrap_or(f64::NAN)).collect())
+            .collect();
+        matrix(&values).map(Some)
+    };
+    let timings: Vec<&IterationTimings> = history.iter().map(|m| &m.timings).collect();
+    Ok(SsoRunHistory {
+        kind: SsoRunKind::Component,
+        phase: history.iter().map(|m| phase(m.phase)).collect(),
+        evaluations: history.iter().map(|m| m.evaluations).collect(),
+        cumulative_evaluations: history.iter().map(|m| m.cumulative_evaluations).collect(),
+        purity: history.iter().map(|m| m.purity_before_trim).collect(),
+        measure_before_trim: history
+            .iter()
+            .map(|m| m.measure_before_trim.unwrap_or(f64::NAN))
+            .collect(),
+        measure_after_trim: history
+            .iter()
+            .map(|m| m.measure_after_trim.unwrap_or(f64::NAN))
+            .collect(),
+        normalized_measure: optional_series(
+            history.iter().map(|m| m.normalized_measure_after_trim),
+        ),
+        normalized_measure_before_trim: optional_series(
+            history.iter().map(|m| m.normalized_measure_before_trim),
+        ),
+        growth_rate: history
+            .iter()
+            .map(|m| m.growth_rate.unwrap_or(f64::NAN))
+            .collect(),
+        cumulative_time: history.iter().map(|m| m.cumulative_seconds).collect(),
+        final_measure: metrics.final_measure.filter(|v| v.is_finite()),
+        is_using_requirement_spaces: metrics.is_using_requirement_spaces,
+        number_good_designs: Some(history.iter().map(|m| m.good_count).collect()),
+        number_acceptable_designs: Some(history.iter().map(|m| m.acceptable_count).collect()),
+        number_useful_designs: Some(history.iter().map(|m| m.useful_count).collect()),
+        number_acceptable_and_useful_designs: Some(history.iter().map(|m| m.joint_count).collect()),
+        component_measure_before_trim: component_matrix(
+            history
+                .iter()
+                .map(|m| m.measures_before.iter().map(|e| e.value).collect())
+                .collect(),
+        )?,
+        component_measure_after_trim: component_matrix(
+            history
+                .iter()
+                .map(|m| m.measures_after.iter().map(|e| e.value).collect())
+                .collect(),
+        )?,
+        normalized_component_measure_before_trim: component_matrix(
+            history
+                .iter()
+                .map(|m| m.normalized_component_measure_before_trim.clone())
+                .collect(),
+        )?,
+        normalized_component_measure_after_trim: component_matrix(
+            history
+                .iter()
+                .map(|m| m.normalized_component_measure_after_trim.clone())
+                .collect(),
+        )?,
+        padding_ratio: Some(history.iter().map(|m| m.padding_ratio).collect()),
+        stage_times: stage_series(SsoRunKind::Component, &timings),
+        time_elapsed_iteration: Some(timings.iter().map(|t| t.total).collect()),
+        ..SsoRunHistory::default()
+    })
+}
+
+/// Convert a component result into a plot history.
+///
+/// Input: a component result. Output: the history of [`component_metrics_history`] of
+/// `postprocess_components`, with the growth target of the run options.
+///
+/// Errors: the errors of `postprocess_components` and of [`component_metrics_history`].
+pub fn component_run_history(result: &ComponentOptimizationResult) -> Result<SsoRunHistory> {
+    let metrics = postprocess_components(result)?;
+    let mut history = component_metrics_history(&metrics)?;
+    if history.iterations() > 0 {
+        history.growth_target = growth_target(
+            result.options.adaptive_growth,
+            result.options.target_accepted_fraction,
+        );
+    }
+    Ok(history)
+}
+
+/// Layout of the evolution figures.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum EvolutionLayout {
+    /// One figure per component and iteration, ordered by component, then iteration.
+    #[default]
+    Separate,
+    /// One figure per component with one panel per iteration (small multiples).
+    Series,
+}
+
+impl EvolutionLayout {
+    /// Return the interface name: `"separate"` or `"series"`.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Separate => "separate",
+            Self::Series => "series",
+        }
+    }
+
+    /// Return the layout of an exact interface name, or `None` for another name.
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "separate" => Some(Self::Separate),
+            "series" => Some(Self::Series),
+            _ => None,
+        }
+    }
+}
+
+/// What to do when a selected iteration lacks retained evidence.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MissingEvidencePolicy {
+    /// Return an input error before any figure.
+    #[default]
+    Error,
+    /// List the missing evidence and draw what exists.
+    Partial,
+}
+
+impl MissingEvidencePolicy {
+    /// Return the interface name: `"error"` or `"partial"`.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Error => "error",
+            Self::Partial => "partial",
+        }
+    }
+
+    /// Return the policy of an exact interface name, or `None` for another name.
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "error" => Some(Self::Error),
+            "partial" => Some(Self::Partial),
+            _ => None,
+        }
+    }
+}
+
+/// Colors of one sample class: one color, or one color per sample of the class in sample order.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PointColors {
+    /// One color for every sample of the class.
+    One([u8; 3]),
+    /// One color per sample of the class, in sample order, in every drawn iteration.
+    PerSample(Vec<[u8; 3]>),
+}
+
+/// Options of [`component_evolution`]. The names equal the DesignOptPy `plot_component_evolution`
+/// keywords; `grid` holds `step_size`, `maximum_grid_points`, `membership_batch_size`, and the
+/// coarse-to-fine stride (`coarse_factor` in DesignOptPy).
+#[derive(Clone, Debug)]
+pub struct ComponentEvolutionOptions {
+    /// Unique zero-based components to draw, in this order; `None` draws all.
+    pub component_indices: Option<Vec<usize>>,
+    /// Unique zero-based retained iterations to draw, in this order; `None` draws all.
+    pub iteration_indices: Option<Vec<usize>>,
+    /// Write the titles: "component {j+1}, iteration k = {i+1}, {phase}" (separate) or
+    /// "iteration k = {i+1}, {phase}" with "component {j+1}" in the legend title (series).
+    pub plot_title: bool,
+    /// Draw the legend of region states and sample classes.
+    pub plot_legend: bool,
+    /// One figure per component and iteration, or one per component.
+    pub layout: EvolutionLayout,
+    /// Positive maximum number of panel columns of a series; one coordinate uses one column.
+    pub columns: usize,
+    /// Labels by design variable; `None` gives "x_{index+1}". They must cover every selected
+    /// coordinate.
+    pub variable_names: Option<Vec<String>>,
+    /// Draw the retained samples of each iteration.
+    pub plot_evaluated_points: bool,
+    /// What to do with missing retained evidence.
+    pub missing_evidence_policy: MissingEvidencePolicy,
+    /// Colors of the acceptable samples. Default `One(GOOD_COLOR)`.
+    pub acceptable_points_color: PointColors,
+    /// Colors of the not acceptable samples. Default `One(BAD_COLOR)`.
+    pub unacceptable_points_color: PointColors,
+    /// Finite, positive marker area of the samples in square points. Default 8.
+    pub scatter_point_size: f64,
+    /// Style of the region at the start.
+    pub initial_options: RegionStyle,
+    /// Style of the region after growth or before trimming.
+    pub grown_options: RegionStyle,
+    /// Style of the region after trimming.
+    pub trimmed_options: RegionStyle,
+    /// Grid controls of the region slices.
+    pub grid: CandidatePlotOptions,
+    /// The initial region of iteration `i` reuses the classified trimmed region of `i - 1` when
+    /// both are drawn one after the other for one component. Default true.
+    pub reuse_trimmed_grid: bool,
+    /// A separate three-coordinate figure adds three 2D slices below the surface view. Default true.
+    pub slice_panels: bool,
+}
+
+impl Default for ComponentEvolutionOptions {
+    /// Every component and iteration, titles and legend, separate figures, two columns, the
+    /// samples drawn, missing evidence as an error, green and red points of area 8, the reference
+    /// region styles, the default grid, grid reuse, and slice panels.
+    fn default() -> Self {
+        Self {
+            component_indices: None,
+            iteration_indices: None,
+            plot_title: true,
+            plot_legend: true,
+            layout: EvolutionLayout::Separate,
+            columns: 2,
+            variable_names: None,
+            plot_evaluated_points: true,
+            missing_evidence_policy: MissingEvidencePolicy::Error,
+            acceptable_points_color: PointColors::One(GOOD_COLOR),
+            unacceptable_points_color: PointColors::One(BAD_COLOR),
+            scatter_point_size: 8.0,
+            initial_options: RegionStyle::initial(),
+            grown_options: RegionStyle::grown(),
+            trimmed_options: RegionStyle::trimmed(),
+            grid: CandidatePlotOptions::default(),
+            reuse_trimmed_grid: true,
+            slice_panels: true,
+        }
+    }
+}
+
+/// The evolution figures and the evidence and work behind them.
+#[derive(Clone, Debug)]
+pub struct ComponentEvolutionFigures {
+    /// Named figures: `Component{j}/Iteration{i}` (separate) or `Component{j}/Iterations`
+    /// (series), zero-based.
+    pub plots: Vec<NamedPlot>,
+    /// Missing evidence of the partial policy: "iteration {i}: candidate regions" and
+    /// "iteration {i}: samples and acceptable labels".
+    pub missing_evidence: Vec<String>,
+    /// Classifier rows of every drawn grid, summed.
+    pub query_count: usize,
+    /// Classifier calls of every drawn grid, summed.
+    pub classification_batches: usize,
+}
+
+/// Return the class of each sample row of one iteration for one component.
+///
+/// Inputs: `samples`, the full design rows of the iteration; `is_acceptable`, one label per row;
+/// `trimmed`, the regions after trimming, one per component (`None`: not retained); `layout`, the
+/// component layout; `component`, the zero-based component.
+///
+/// Output: acceptable rows are `Acceptable`. Without trimmed regions, the other rows are
+/// `NotAcceptable`. Otherwise a not acceptable row is `OutsideTrimmed` when the trimmed region of
+/// `component` does not contain its component columns, `ExcludedByOtherComponent` when that region
+/// contains them but the trimmed region of another component does not contain that component's
+/// columns, and `InsideEveryTrimmed` when every trimmed region contains them. Membership uses
+/// `classify` of each region.
+///
+/// Errors (`InvalidInput`): `samples must align with the design space`, `acceptable labels must
+/// align with the samples`, `candidate regions must align with the component layout`, a component
+/// outside the layout, and the classification errors of the regions.
+pub fn evolution_sample_classes(
+    samples: ArrayView2<'_, f64>,
+    is_acceptable: &[bool],
+    trimmed: Option<&[Region]>,
+    layout: &ComponentLayout,
+    component: usize,
+) -> Result<Vec<EvolutionSampleClass>> {
+    if samples.ncols() != layout.dimension() {
+        return Err(invalid("samples must align with the design space"));
+    }
+    if is_acceptable.len() != samples.nrows() {
+        return Err(invalid("acceptable labels must align with the samples"));
+    }
+    if component >= layout.n_components() {
+        return Err(invalid("component index outside the component layout"));
+    }
+    let Some(regions) = trimmed else {
+        return Ok(is_acceptable
+            .iter()
+            .map(|&a| {
+                if a {
+                    EvolutionSampleClass::Acceptable
+                } else {
+                    EvolutionSampleClass::NotAcceptable
+                }
+            })
+            .collect());
+    };
+    if regions.len() != layout.n_components() {
+        return Err(invalid(
+            "candidate regions must align with the component layout",
+        ));
+    }
+    let inside = |c: usize| -> Result<Vec<bool>> {
+        let columns = &layout.indices()[c];
+        let local = Array2::from_shape_fn((samples.nrows(), columns.len()), |(r, k)| {
+            samples[[r, columns[k]]]
+        });
+        let classification = regions[c]
+            .classify(local.view())
+            .map_err(|error| invalid(error.to_string()))?;
+        Ok(classification.is_inside.to_vec())
+    };
+    let here = inside(component)?;
+    let mut every = here.clone();
+    for c in (0..layout.n_components()).filter(|&c| c != component) {
+        for (all, other) in every.iter_mut().zip(inside(c)?) {
+            *all &= other;
+        }
+    }
+    Ok((0..samples.nrows())
+        .map(|r| {
+            if is_acceptable[r] {
+                EvolutionSampleClass::Acceptable
+            } else if !here[r] {
+                EvolutionSampleClass::OutsideTrimmed
+            } else if every[r] {
+                EvolutionSampleClass::InsideEveryTrimmed
+            } else {
+                EvolutionSampleClass::ExcludedByOtherComponent
+            }
+        })
+        .collect())
+}
+
+/// Return the three-significant-digit text of a slice coordinate, with the four-digit rule and a
+/// power of ten outside `[0.001, 10 000)`, as the SSO views write measures.
+fn coordinate_text(value: f64) -> String {
+    if value == 0.0 || (1e-3..1e4).contains(&value.abs()) {
+        let rounded: f64 = format!("{value:.2e}").parse().unwrap_or(value);
+        if value.abs() < 1e4 && rounded.abs() >= 1e3 {
+            return format!("{rounded:.0}");
+        }
+        return format_general(value, 3);
+    }
+    let text = format!("{value:.2e}");
+    let (mantissa, exponent) = text.split_once('e').unwrap_or((&text, "0"));
+    format!("{mantissa} × 10^{exponent}")
+}
+
+/// Return the acceptability rule of a requirement space for the legend title.
+fn acceptability_rule(space: RequirementSpace) -> &'static str {
+    match space {
+        RequirementSpace::Omega0 | RequirementSpace::Omega2 => {
+            "meets every performance requirement"
+        }
+        RequirementSpace::Omega1 => "meets every performance and feasibility requirement",
+        RequirementSpace::Omega3 => "meets every performance requirement, or is infeasible",
+    }
+}
+
+/// Classify one region on the slice grid and return the slice, adding the classifier work.
+fn region_slice(
+    region: &Region,
+    displayed: &[usize],
+    fixed: Option<&[f64]>,
+    grid: &CandidatePlotOptions,
+    work: &mut (usize, usize),
+) -> Result<CandidateSliceData> {
+    let envelope = region.plot_envelope();
+    let center: Vec<f64> = match fixed {
+        Some(values) => values.to_vec(),
+        None => envelope
+            .lower()
+            .iter()
+            .zip(envelope.upper())
+            .map(|(l, u)| 0.5 * (l + u))
+            .collect(),
+    };
+    let mut classifier = |rows: ArrayView2<'_, f64>| -> Result<(Vec<bool>, Vec<f64>)> {
+        let classification = region
+            .classify(rows)
+            .map_err(|error| invalid(error.to_string()))?;
+        Ok((
+            classification.is_inside.to_vec(),
+            classification.score.to_vec(),
+        ))
+    };
+    let slice = candidate_slice(
+        region.bounds(),
+        envelope,
+        displayed,
+        &center,
+        &mut classifier,
+        grid,
+    )?;
+    work.0 += slice.query_count;
+    work.1 += slice.classification_batches;
+    Ok(slice)
+}
+
+/// Return the evidence entries that a selected iteration lacks.
+fn missing_entries(
+    result: &ComponentOptimizationResult,
+    iteration: usize,
+    samples: bool,
+) -> Vec<String> {
+    let record = &result.iterations[iteration];
+    let mut entries = Vec::new();
+    let previous = iteration
+        .checked_sub(1)
+        .is_none_or(|p| result.iterations[p].regions_after.is_some());
+    if record.regions_before.is_none() || record.regions_after.is_none() || !previous {
+        entries.push(format!("iteration {iteration}: candidate regions"));
+    }
+    if samples && (record.samples.is_none() || record.labels.is_none()) {
+        entries.push(format!(
+            "iteration {iteration}: samples and acceptable labels"
+        ));
+    }
+    entries
+}
+
+/// Return unique valid indices below `count`, or the input error of `name`.
+fn selected(indices: &Option<Vec<usize>>, count: usize, name: &str) -> Result<Vec<usize>> {
+    match indices {
+        None => Ok((0..count).collect()),
+        Some(values) => {
+            let mut seen = std::collections::BTreeSet::new();
+            if values.iter().any(|&v| v >= count || !seen.insert(v)) {
+                return Err(invalid(format!(
+                    "{name} must contain unique valid zero-based indices"
+                )));
+            }
+            Ok(values.clone())
+        }
+    }
+}
+
+/// Return the colors of the samples of one class set from a color option, or an input error when
+/// a sequence does not hold one color per sample of the class.
+fn class_colors(colors: &PointColors, count: usize) -> Result<Vec<[u8; 3]>> {
+    match colors {
+        PointColors::One(color) => Ok(vec![*color; count]),
+        PointColors::PerSample(sequence) if sequence.len() == count => Ok(sequence.clone()),
+        PointColors::PerSample(_) => Err(invalid(
+            "a point color sequence needs one color per sample of its class",
+        )),
+    }
+}
+
+/// Draw the region evolution of chosen components and iterations of a component run.
+///
+/// Inputs: `result`, a component result with retained regions, samples, and labels (see the
+/// module documentation for the retention options); `options`, the selection, layout, colors,
+/// styles, and grid controls (see [`ComponentEvolutionOptions`]).
+///
+/// Output: the figures, named `Component{j}/Iteration{i}` (separate, by component then
+/// iteration) or `Component{j}/Iterations` (series); the missing evidence of the partial policy;
+/// and the classifier rows and calls of every drawn grid. Each region state is drawn when its own
+/// retained regions exist: the region at the start needs `regions_after` of iteration `i - 1`,
+/// the grown or before-trim region `regions_before` of `i`, and the trimmed region
+/// `regions_after` of `i`. Under the partial policy, a state without regions is left out and the
+/// other states are drawn. Each region of a `d`-coordinate
+/// component is classified on a grid over its plot envelope by `candidate_slice` with the
+/// region's own `classify`; with `reuse_trimmed_grid`, the region at the start of iteration `i`
+/// reuses the trimmed slice of iteration `i - 1` when that iteration was drawn just before for the
+/// same component. Theory: the region at the start of `i` is the retained trimmed region of
+/// `i - 1`, and `classify` is deterministic for native regions, so reuse changes no geometry.
+/// One and two coordinates draw [`component_evolution_svg`] panels (separate 780 x 490 or 660 x
+/// 660 pixels; series panels 760 x 310 or 305 x 275 in a grid of `columns`, one column for one
+/// coordinate). Three coordinates draw [`component_evolution_scene`] (800 x 440 with a legend or
+/// slices, else 500 x 440; series panels 380 x 350) with each axis normalized separately, so the
+/// design-space box is a cube. A scene draws no region at the start (a surface has no
+/// outline-only form), so that region is not classified for three coordinates. In a series, the
+/// panel that carries the legend grows by 21 pixels per legend row, so its plot keeps the size of
+/// the other panels; a key whose label has a line break (the grown region and the samples
+/// excluded by another component) takes two rows, so no legend line leaves the narrow panel. A 3D
+/// series legend writes the component and the acceptability rule on three lines. A separate
+/// figure adds three slice panels (300 pixels high): panel
+/// `p` fixes local coordinate `2 - p` at the center of the box around the trimmed region
+/// (its membership box, else its bounds; the grown region without a trimmed one), draws the grown
+/// and trimmed slices, and the samples within ±0.05 of the design range of that coordinate, with
+/// grid step 0.004 when `grid.step_size` is `None`. The library prints nothing.
+///
+/// Errors (`InvalidInput`), all before any classification: `columns must be positive`,
+/// `scatter_point_size must be finite and positive`, `component_indices must contain unique valid
+/// zero-based indices`, `iteration_indices must contain unique valid zero-based indices`,
+/// `component evolution plotting supports one to three dimensions`, `variable_names must cover
+/// the selected component dimensions`, `candidate regions must align with the component layout`,
+/// `samples must align with the design space`, `acceptable labels must align with the samples`,
+/// `a point color sequence needs one color per sample of its class`, `a series figure holds at
+/// most 64 iterations; select them with iteration_indices`, the region-style validation, and,
+/// under the error policy, `missing retained evidence: ` with the entries joined by "; ". The
+/// plotting and classification errors follow.
+pub fn component_evolution(
+    result: &ComponentOptimizationResult,
+    options: &ComponentEvolutionOptions,
+) -> Result<ComponentEvolutionFigures> {
+    if options.columns == 0 {
+        return Err(invalid("columns must be positive"));
+    }
+    if !(options.scatter_point_size.is_finite() && options.scatter_point_size > 0.0) {
+        return Err(invalid("scatter_point_size must be finite and positive"));
+    }
+    let layout = &result.component_layout;
+    let components = selected(
+        &options.component_indices,
+        layout.n_components(),
+        "component_indices",
+    )?;
+    let iterations = selected(
+        &options.iteration_indices,
+        result.iterations.len(),
+        "iteration_indices",
+    )?;
+    for &j in &components {
+        if !(1..=3).contains(&layout.indices()[j].len()) {
+            return Err(invalid(
+                "component evolution plotting supports one to three dimensions",
+            ));
+        }
+    }
+    let names: Vec<String> = match &options.variable_names {
+        Some(names) => {
+            if components
+                .iter()
+                .flat_map(|&j| layout.indices()[j].iter())
+                .any(|&index| index >= names.len())
+            {
+                return Err(invalid(
+                    "variable_names must cover the selected component dimensions",
+                ));
+            }
+            names.clone()
+        }
+        None => (0..layout.dimension())
+            .map(|i| format!("x_{}", i + 1))
+            .collect(),
+    };
+    if options.layout == EvolutionLayout::Series && iterations.len() > 64 {
+        return Err(invalid(
+            "a series figure holds at most 64 iterations; select them with iteration_indices",
+        ));
+    }
+    // Every selected record is validated, and missing evidence collected, before any figure.
+    let mut missing = Vec::new();
+    for &i in &iterations {
+        let record = &result.iterations[i];
+        for regions in [&record.regions_before, &record.regions_after]
+            .into_iter()
+            .flatten()
+        {
+            if regions.len() != layout.n_components() {
+                return Err(invalid(
+                    "candidate regions must align with the component layout",
+                ));
+            }
+        }
+        if let Some(samples) = &record.samples {
+            if samples.ncols() != layout.dimension() {
+                return Err(invalid("samples must align with the design space"));
+            }
+            if let Some(labels) = &record.labels
+                && labels.is_acceptable.len() != samples.nrows()
+            {
+                return Err(invalid("acceptable labels must align with the samples"));
+            }
+            if options.plot_evaluated_points
+                && let Some(labels) = &record.labels
+            {
+                let acceptable = labels.is_acceptable.iter().filter(|&&a| a).count();
+                class_colors(&options.acceptable_points_color, acceptable)?;
+                class_colors(
+                    &options.unacceptable_points_color,
+                    samples.nrows() - acceptable,
+                )?;
+            }
+        }
+        missing.extend(missing_entries(result, i, options.plot_evaluated_points));
+    }
+    if !missing.is_empty()
+        && !components.is_empty()
+        && options.missing_evidence_policy == MissingEvidencePolicy::Error
+    {
+        return Err(invalid(format!(
+            "missing retained evidence: {}",
+            missing.join("; ")
+        )));
+    }
+    let title_rule = format!(
+        "acceptable (the label that drives trimming): {}",
+        acceptability_rule(result.options.requirement_space)
+    );
+    let mut figures = ComponentEvolutionFigures {
+        plots: Vec::new(),
+        missing_evidence: missing,
+        query_count: 0,
+        classification_batches: 0,
+    };
+    let mut work = (0usize, 0usize);
+    for &j in &components {
+        let columns = &layout.indices()[j];
+        let d = columns.len();
+        let displayed: Vec<usize> = (0..d).collect();
+        let limits: Vec<[f64; 2]> = columns
+            .iter()
+            .map(|&c| {
+                [
+                    result.design_space.lower()[c],
+                    result.design_space.upper()[c],
+                ]
+            })
+            .collect();
+        let labels: Vec<String> = columns.iter().map(|&c| names[c].clone()).collect();
+        let mut previous: Option<(usize, CandidateSliceData)> = None;
+        let mut panels: Vec<(usize, EvolutionPanel)> = Vec::new();
+        for &i in &iterations {
+            let record = &result.iterations[i];
+            let mut regions = Vec::new();
+            // Each region state is drawn when its own retained regions exist, so the partial
+            // policy keeps every available state when another state lacks its regions. A 3D
+            // scene draws no region at the start (a surface has no outline-only form), so that
+            // state is not classified for three coordinates.
+            let start = i
+                .checked_sub(1)
+                .filter(|_| d < 3)
+                .and_then(|p| result.iterations[p].regions_after.as_ref());
+            if let Some(start) = start {
+                let initial_slice = match &previous {
+                    Some((p, slice)) if *p + 1 == i && options.reuse_trimmed_grid => slice.clone(),
+                    _ => region_slice(&start[j], &displayed, None, &options.grid, &mut work)?,
+                };
+                regions.push(EvolutionRegion {
+                    state: RegionState::Initial,
+                    slice: initial_slice,
+                    style: options.initial_options.clone(),
+                });
+            }
+            if let Some(before) = &record.regions_before {
+                regions.push(EvolutionRegion {
+                    state: match record.phase {
+                        OptimizationPhase::Exploration => RegionState::Grown,
+                        OptimizationPhase::Consolidation => RegionState::BeforeTrim,
+                    },
+                    slice: region_slice(&before[j], &displayed, None, &options.grid, &mut work)?,
+                    style: options.grown_options.clone(),
+                });
+            }
+            let mut trimmed_slice = None;
+            if let Some(after) = &record.regions_after {
+                let trimmed = region_slice(&after[j], &displayed, None, &options.grid, &mut work)?;
+                trimmed_slice = Some(trimmed.clone());
+                regions.push(EvolutionRegion {
+                    state: RegionState::Trimmed,
+                    slice: trimmed,
+                    style: options.trimmed_options.clone(),
+                });
+            }
+            previous = trimmed_slice.map(|slice| (i, slice));
+            let (points, classes, colors) = match (&record.samples, &record.labels) {
+                (Some(samples), Some(sample_labels)) if options.plot_evaluated_points => {
+                    let acceptable = sample_labels.is_acceptable.to_vec();
+                    let trimmed = record.regions_after.as_deref();
+                    let classes =
+                        evolution_sample_classes(samples.view(), &acceptable, trimmed, layout, j)?;
+                    let good = acceptable.iter().filter(|&&a| a).count();
+                    let mut good_colors =
+                        class_colors(&options.acceptable_points_color, good)?.into_iter();
+                    let mut bad_colors =
+                        class_colors(&options.unacceptable_points_color, acceptable.len() - good)?
+                            .into_iter();
+                    let colors: Vec<[u8; 3]> = acceptable
+                        .iter()
+                        .map(|&a| {
+                            if a {
+                                good_colors.next().unwrap_or(GOOD_COLOR)
+                            } else {
+                                bad_colors.next().unwrap_or(BAD_COLOR)
+                            }
+                        })
+                        .collect();
+                    let points = Array2::from_shape_fn((samples.nrows(), d), |(r, k)| {
+                        samples[[r, columns[k]]]
+                    });
+                    (points, classes, colors)
+                }
+                _ => (Array2::zeros((0, d)), Vec::new(), Vec::new()),
+            };
+            let phase_name = match record.phase {
+                OptimizationPhase::Exploration => "exploration",
+                OptimizationPhase::Consolidation => "consolidation",
+            };
+            let title = if !options.plot_title {
+                String::new()
+            } else if options.layout == EvolutionLayout::Series {
+                format!("iteration k = {}, {phase_name}", i + 1)
+            } else {
+                format!("component {}, iteration k = {}, {phase_name}", j + 1, i + 1)
+            };
+            panels.push((
+                i,
+                EvolutionPanel {
+                    title,
+                    axis_labels: labels.clone(),
+                    limits: limits.clone(),
+                    regions,
+                    sample_points: points,
+                    sample_classes: classes,
+                    sample_colors: colors,
+                    point_size: options.scatter_point_size,
+                    phase: phase(record.phase),
+                    first_iteration: i == 0,
+                },
+            ));
+        }
+        match options.layout {
+            EvolutionLayout::Separate => {
+                for (i, panel) in &panels {
+                    let legend = EvolutionLegend {
+                        show: options.plot_legend,
+                        title: title_rule.clone(),
+                        states: None,
+                        classes: None,
+                    };
+                    let plot = draw_separate(result, panel, &legend, options, (j, *i), &mut work)?;
+                    figures.plots.push(NamedPlot {
+                        name: format!("Component{j}/Iteration{i}"),
+                        plot,
+                    });
+                }
+            }
+            EvolutionLayout::Series => {
+                if panels.is_empty() {
+                    continue;
+                }
+                let mut states: Vec<RegionState> = Vec::new();
+                let mut classes: Vec<EvolutionSampleClass> = Vec::new();
+                for (_, panel) in &panels {
+                    for region in &panel.regions {
+                        if !states.contains(&region.state) {
+                            states.push(region.state);
+                        }
+                    }
+                    for class in &panel.sample_classes {
+                        if !classes.contains(class) {
+                            classes.push(*class);
+                        }
+                    }
+                }
+                states.sort_by_key(|s| match s {
+                    RegionState::Initial => 0,
+                    RegionState::Grown => 1,
+                    RegionState::BeforeTrim => 2,
+                    RegionState::Trimmed => 3,
+                });
+                classes.sort_by_key(|c| {
+                    EvolutionSampleClass::ALL
+                        .iter()
+                        .position(|a| a == c)
+                        .unwrap_or(0)
+                });
+                // A 3D legend writes each title line as one legend entry, and a narrow panel
+                // holds no long entry: the title names the component, then the acceptability
+                // rule broken after its first colon, as DesignOptPy breaks it.
+                let series_title = if d == 3 {
+                    format!(
+                        "component {}\n{}",
+                        j + 1,
+                        title_rule.replacen(": ", ":\n", 1)
+                    )
+                } else {
+                    format!("component {}; {title_rule}", j + 1)
+                };
+                // Legend rows of the panel that carries the legend: one per line of each key (a
+                // label with a line break takes two), plus the title; a 3D legend has one entry
+                // per title line, the region keys, the classes, and two drawing notes.
+                let key_lines: usize = states
+                    .iter()
+                    .map(|state| state.label().lines().count())
+                    .chain(classes.iter().map(|class| class.label().lines().count()))
+                    .sum();
+                let legend_rows = if d == 3 {
+                    series_title.lines().count() + key_lines + 2
+                } else {
+                    key_lines + 3
+                };
+                let mut plots = Vec::new();
+                for (index, (_, panel)) in panels.iter().enumerate() {
+                    let legend = EvolutionLegend {
+                        show: options.plot_legend && index == 0,
+                        title: series_title.clone(),
+                        states: Some(states.clone()),
+                        classes: Some(classes.clone()),
+                    };
+                    // The panel that carries the legend grows by 21 pixels (one legend row) per
+                    // legend row, so its data area keeps the size of the other panels.
+                    let extra = if legend.show {
+                        21 * legend_rows as u32
+                    } else {
+                        0
+                    };
+                    plots.push(match d {
+                        1 => component_evolution_svg(panel, &legend, &size(760, 310 + extra))?,
+                        2 => component_evolution_svg(
+                            panel,
+                            &legend,
+                            &size(305, 275 + extra).with_min(),
+                        )?,
+                        _ => {
+                            // The scene carries the panel title, which the renderer writes as
+                            // the plot title.
+                            let scene = component_evolution_scene(panel, &legend)?;
+                            scene3d_svg(&scene, &camera(&labels), &size(380, 350 + extra))?
+                        }
+                    });
+                }
+                let columns = if d == 1 {
+                    1
+                } else {
+                    options.columns.min(plots.len())
+                };
+                figures.plots.push(NamedPlot {
+                    name: format!("Component{j}/Iterations"),
+                    plot: svg_grid(&plots, columns)?,
+                });
+            }
+        }
+    }
+    figures.query_count = work.0;
+    figures.classification_batches = work.1;
+    Ok(figures)
+}
+
+/// Return plot options of a size in pixels.
+fn size(width: u32, height: u32) -> PlotOptions {
+    PlotOptions {
+        width,
+        height,
+        ..PlotOptions::default()
+    }
+}
+
+/// Raise plot options to the smallest size the plotting crate accepts.
+trait MinimumSize {
+    /// Return the options with at least 240 by 200 pixels.
+    fn with_min(self) -> Self;
+}
+
+impl MinimumSize for PlotOptions {
+    fn with_min(mut self) -> Self {
+        self.width = self.width.max(240);
+        self.height = self.height.max(200);
+        self
+    }
+}
+
+/// Return the camera of a three-coordinate component with its axis labels. Each axis is
+/// normalized separately, so the design-space box is a cube also for unequal coordinate ranges,
+/// as a two-coordinate panel is square; the ticks keep the design-variable units.
+fn camera(labels: &[String]) -> Camera3d {
+    Camera3d {
+        normalize_axes: true,
+        axis_labels: [labels[0].clone(), labels[1].clone(), labels[2].clone()],
+        ..Camera3d::default()
+    }
+}
+
+/// Draw one separate evolution figure: a panel of one or two coordinates, or a 3D scene with its
+/// optional slice panels.
+fn draw_separate(
+    result: &ComponentOptimizationResult,
+    panel: &EvolutionPanel,
+    legend: &EvolutionLegend,
+    options: &ComponentEvolutionOptions,
+    (component, iteration): (usize, usize),
+    work: &mut (usize, usize),
+) -> Result<designopt_plotting::SvgPlot> {
+    let d = panel.axis_labels.len();
+    match d {
+        1 => component_evolution_svg(panel, legend, &size(780, 490)),
+        2 => {
+            let height = if options.plot_legend { 660 } else { 530 };
+            component_evolution_svg(panel, legend, &size(660, height))
+        }
+        _ => {
+            // The scene carries the panel title, which the renderer writes as the plot title.
+            let scene = component_evolution_scene(panel, legend)?;
+            let wide = options.plot_legend || options.slice_panels;
+            let view = scene3d_svg(
+                &scene,
+                &camera(&panel.axis_labels),
+                &size(if wide { 800 } else { 500 }, 440),
+            )?;
+            if !options.slice_panels {
+                return Ok(view);
+            }
+            let slices = slice_panels(result, panel, options, (component, iteration), work)?;
+            let row = svg_grid(&slices, 3)?;
+            svg_grid(&[view, row], 1)
+        }
+    }
+}
+
+/// Return the three slice panels of a separate three-coordinate figure.
+fn slice_panels(
+    result: &ComponentOptimizationResult,
+    panel: &EvolutionPanel,
+    options: &ComponentEvolutionOptions,
+    (component, iteration): (usize, usize),
+    work: &mut (usize, usize),
+) -> Result<Vec<designopt_plotting::SvgPlot>> {
+    let record = &result.iterations[iteration];
+    let after = record.regions_after.as_ref().map(|r| &r[component]);
+    let before = record.regions_before.as_ref().map(|r| &r[component]);
+    let around = after.or(before);
+    let center: Vec<f64> = match around {
+        Some(region) => {
+            let window = region.membership_box().unwrap_or(region.bounds());
+            window
+                .lower()
+                .iter()
+                .zip(window.upper())
+                .map(|(l, u)| 0.5 * (l + u))
+                .collect()
+        }
+        None => panel.limits.iter().map(|[l, u]| 0.5 * (l + u)).collect(),
+    };
+    let grid = CandidatePlotOptions {
+        step_size: options.grid.step_size.or(Some(0.004)),
+        ..options.grid.clone()
+    };
+    let mut plots = Vec::new();
+    for p in 0..3 {
+        let fixed = 2 - p;
+        let shown: Vec<usize> = (0..3).filter(|&k| k != fixed).collect();
+        let half = 0.05 * (panel.limits[fixed][1] - panel.limits[fixed][0]);
+        let mut regions = Vec::new();
+        for (region, state, style) in [
+            (
+                before,
+                RegionState::Grown,
+                RegionStyle {
+                    fill_alpha: 0.2,
+                    edge_width: 0.6,
+                    ..options.grown_options.clone()
+                },
+            ),
+            (
+                after,
+                RegionState::Trimmed,
+                RegionStyle {
+                    fill_alpha: 0.4,
+                    edge_width: 1.2,
+                    ..options.trimmed_options.clone()
+                },
+            ),
+        ] {
+            if let Some(region) = region {
+                let mut values = center.clone();
+                let envelope = region.plot_envelope();
+                for &k in &shown {
+                    values[k] = 0.5 * (envelope.lower()[k] + envelope.upper()[k]);
+                }
+                values[fixed] = values[fixed].clamp(
+                    region.bounds().lower()[fixed],
+                    region.bounds().upper()[fixed],
+                );
+                let slice = region_slice(region, &shown, Some(&values), &grid, work)?;
+                regions.push(EvolutionRegion {
+                    state,
+                    slice,
+                    style,
+                });
+            }
+        }
+        let near: Vec<usize> = (0..panel.sample_points.nrows())
+            .filter(|&r| (panel.sample_points[[r, fixed]] - center[fixed]).abs() <= half)
+            .collect();
+        let points = Array2::from_shape_fn((near.len(), 2), |(r, k)| {
+            panel.sample_points[[near[r], shown[k]]]
+        });
+        let shown_center = if center[fixed].abs() <= 1e-9 * (20.0 * half).max(1.0) {
+            0.0
+        } else {
+            center[fixed]
+        };
+        let slice_panel = EvolutionPanel {
+            title: format!(
+                "slice at {} = {}\nsamples within ±{} of it",
+                panel.axis_labels[fixed],
+                coordinate_text(shown_center),
+                coordinate_text(half)
+            ),
+            axis_labels: shown
+                .iter()
+                .map(|&k| panel.axis_labels[k].clone())
+                .collect(),
+            limits: shown.iter().map(|&k| panel.limits[k]).collect(),
+            regions,
+            sample_points: points,
+            sample_classes: near.iter().map(|&r| panel.sample_classes[r]).collect(),
+            sample_colors: near.iter().map(|&r| panel.sample_colors[r]).collect(),
+            point_size: panel.point_size,
+            phase: panel.phase,
+            first_iteration: false,
+        };
+        let legend = EvolutionLegend::default();
+        plots.push(component_evolution_svg(
+            &slice_panel,
+            &legend,
+            &size(266, 300),
+        )?);
+    }
+    Ok(plots)
+}

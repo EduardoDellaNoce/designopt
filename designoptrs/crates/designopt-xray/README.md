@@ -637,6 +637,12 @@ Headless calculations and rendering never enumerate displays or request window p
 
 `export_csv` writes full sample designs, all labels, scores, raw normalized primary deficits, and available raw measures.
 `export_svg` writes one projection with category colors and a solution rectangle.
+`XRaySession::projection_svg_with_style(index, style, options)` draws one projection with a
+`designopt_plotting::ProjectionStyle`: physically infeasible rings, one marker layer per violated performance
+quantity, model-rejected plus signs, valid dots, interval guides, and the solution box, as the DesignOptPy X-Ray app
+draws them. `projection_style(config)` gives the style of the configuration: the `violation_color` and
+`violation_text` of each performance quantity in configuration order. The default export of `projection_svg`,
+`export_svg`, and the bundle keeps its output.
 `export_session` writes versioned JSON configuration and current evidence.
 The current portable session schema is version `5`. Other schemas are rejected.
 A stored session writes its observations once, in the session configuration; the projection record omits them

@@ -1,0 +1,123 @@
+{
+ "description": "Sample classes of the component evolution figures: the class rule of plot_component_evolution of designoptpy.sso.plotting, with the classify of designoptpy.sso.regions.BoundingBoxRegion on box-shaped trimmed regions (Python 3.13.5). Inputs: the layout (two one-coordinate components), the lower and upper bounds of the trimmed box of each component in the design space [0, 1], ten sample rows, and is_acceptable. Outputs: the class of each sample for each component (shared-name spellings) and the counts of the one-coordinate sample rows (acceptable; not acceptable outside; not acceptable inside). Compare exactly.",
+ "cases": [
+  {
+   "layout": [
+    [
+     0
+    ],
+    [
+     1
+    ]
+   ],
+   "trimmed_lower": [
+    [
+     0.2
+    ],
+    [
+     0.3
+    ]
+   ],
+   "trimmed_upper": [
+    [
+     0.6
+    ],
+    [
+     0.8
+    ]
+   ],
+   "samples": [
+    [
+     0.1,
+     0.5
+    ],
+    [
+     0.3,
+     0.5
+    ],
+    [
+     0.5,
+     0.9
+    ],
+    [
+     0.4,
+     0.4
+    ],
+    [
+     0.7,
+     0.2
+    ],
+    [
+     0.25,
+     0.85
+    ],
+    [
+     0.55,
+     0.35
+    ],
+    [
+     0.9,
+     0.9
+    ],
+    [
+     0.2,
+     0.3
+    ],
+    [
+     0.45,
+     0.65
+    ]
+   ],
+   "is_acceptable": [
+    false,
+    true,
+    false,
+    false,
+    false,
+    false,
+    true,
+    false,
+    false,
+    false
+   ],
+   "classes": {
+    "0": [
+     "outside-trimmed",
+     "acceptable",
+     "excluded-by-other-component",
+     "inside-every-trimmed",
+     "outside-trimmed",
+     "excluded-by-other-component",
+     "acceptable",
+     "outside-trimmed",
+     "inside-every-trimmed",
+     "inside-every-trimmed"
+    ],
+    "1": [
+     "excluded-by-other-component",
+     "acceptable",
+     "outside-trimmed",
+     "inside-every-trimmed",
+     "outside-trimmed",
+     "outside-trimmed",
+     "acceptable",
+     "outside-trimmed",
+     "inside-every-trimmed",
+     "inside-every-trimmed"
+    ]
+   },
+   "row_counts": {
+    "0": {
+     "acceptable": 2,
+     "outside": 3,
+     "inside": 5
+    },
+    "1": {
+     "acceptable": 2,
+     "outside": 4,
+     "inside": 4
+    }
+   }
+  }
+ ]
+}

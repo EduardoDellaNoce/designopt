@@ -1,0 +1,1604 @@
+// Copyright 2026 Eduardo Rodrigues Della Noce
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! Multi-panel figure frame of the SSO run-history, comparison, and region-evolution views.
+//!
+//! Behavior: a view describes its figure as data, a [`FigureSpec`]: a legend above the panels,
+//! rows of panels, and caption notes below them. Each [`Panel`] has a horizontal and a vertical
+//! axis (linear or logarithmic), optional right and top axes, panel titles, and a list of
+//! [`Mark`] primitives in data coordinates. [`render`] lays the figure out on one SVG canvas and
+//! draws it. Stacked panels of one column share one left margin, so their vertical axes align.
+//!
+//! Theory: the views draw several panels with different scales (an axis break, a stacked purity
+//! panel, method blocks, small multiples). Composing separate plots would need every panel to
+//! pass the size limits of a whole figure; one canvas with explicit panel rectangles needs no such
+//! limit and keeps the legend and the count note once per figure. A logarithmic axis maps
+//! `log10(v)` linearly, so a value that is not positive has no place on it and breaks its line,
+//! as a NaN does.
+
+use crate::frame::{GlyphPaint, Ticks, glyph_svg, line_color, scale_by_power_of_ten, text_width};
+use crate::style::{AXIS, BACKGROUND, FONT_FAMILY, GRID, MUTED_TEXT, MarkerShape, TEXT, hex};
+use crate::{Axis, SvgPlot, escape, label_markup};
+use std::fmt::Write;
+
+/// Text size of tick labels, legend entries, and panel titles, in pixels.
+const FONT_SIZE: f64 = 14.0;
+/// Text size of axis labels, in pixels.
+const LABEL_SIZE: f64 = 15.0;
+/// Text size of caption notes and of the count note, in pixels.
+const NOTE_SIZE: f64 = 12.0;
+/// Height of one legend row, in pixels.
+const LEGEND_ROW: f64 = 21.0;
+
+/// Tick rule of one axis.
+#[derive(Clone, Debug, Default)]
+pub(crate) enum TickSpec {
+    /// About one tick per 70 (horizontal) or 45 (vertical) pixels at nice values.
+    #[default]
+    Auto,
+    /// Nice integer ticks, for iterations.
+    Integer,
+    /// Ticks at the given values with the given labels.
+    Fixed(Vec<(f64, String)>),
+}
+
+/// One axis of a panel.
+#[derive(Clone, Debug)]
+pub(crate) struct AxisSpec {
+    /// Lower limit. A logarithmic axis needs a positive limit.
+    pub(crate) low: f64,
+    /// Upper limit, above `low`.
+    pub(crate) high: f64,
+    /// Map `log10` of the values linearly.
+    pub(crate) log: bool,
+    /// Axis label, plain text; empty for none. A line break starts a second line.
+    pub(crate) label: String,
+    /// Tick rule.
+    pub(crate) ticks: TickSpec,
+    /// Write the tick labels (false for upper panels of a stack).
+    pub(crate) tick_labels: bool,
+}
+
+impl AxisSpec {
+    /// Return a linear axis with automatic ticks and labels.
+    pub(crate) fn linear(low: f64, high: f64, label: &str) -> Self {
+        let (low, high) = ordered(low, high);
+        Self {
+            low,
+            high,
+            log: false,
+            label: label.into(),
+            ticks: TickSpec::Auto,
+            tick_labels: true,
+        }
+    }
+
+    /// Return a logarithmic axis over positive limits.
+    pub(crate) fn log(low: f64, high: f64, label: &str) -> Self {
+        let low = if low.is_finite() && low > 0.0 {
+            low
+        } else {
+            1e-3
+        };
+        let high = if high.is_finite() && high > low {
+            high
+        } else {
+            low * 10.0
+        };
+        Self {
+            low,
+            high,
+            log: true,
+            label: label.into(),
+            ticks: TickSpec::Auto,
+            tick_labels: true,
+        }
+    }
+
+    /// Return this axis with another tick rule.
+    pub(crate) fn with_ticks(mut self, ticks: TickSpec) -> Self {
+        self.ticks = ticks;
+        self
+    }
+
+    /// Return this axis without tick labels.
+    pub(crate) fn unlabeled(mut self) -> Self {
+        self.tick_labels = false;
+        self
+    }
+
+    /// Return the axis fraction of a value, or `None` when the value has no place on the axis
+    /// (nonfinite, or not positive on a logarithmic axis).
+    pub(crate) fn fraction(&self, value: f64) -> Option<f64> {
+        if !value.is_finite() {
+            return None;
+        }
+        if self.log {
+            (value > 0.0).then(|| {
+                (value.log10() - self.low.log10()) / (self.high.log10() - self.low.log10())
+            })
+        } else {
+            Some(
+                Axis {
+                    low: self.low,
+                    high: self.high,
+                }
+                .fraction(value),
+            )
+        }
+    }
+
+    /// Return the tick values and labels of the axis for about `count` ticks.
+    fn ticks(&self, count: usize) -> Vec<(f64, String)> {
+        match &self.ticks {
+            TickSpec::Fixed(ticks) => ticks
+                .iter()
+                .filter(|(value, _)| {
+                    *value >= self.low - 1e-9 * (self.high - self.low).abs()
+                        && *value <= self.high + 1e-9 * (self.high - self.low).abs()
+                })
+                .cloned()
+                .collect(),
+            _ if self.log => log_ticks(self.low, self.high),
+            spec => {
+                let ticks = Ticks::new(
+                    Axis {
+                        low: self.low,
+                        high: self.high,
+                    },
+                    count,
+                    matches!(spec, TickSpec::Integer),
+                );
+                // A shared power-of-ten factor is written into each label, so every panel of a
+                // stack reads alone.
+                let factor = ticks.factor.is_some();
+                ticks
+                    .values
+                    .iter()
+                    .zip(ticks.labels)
+                    .map(|(&value, label)| {
+                        if factor {
+                            (value, crate::sso_text::math_number(value))
+                        } else {
+                            (value, label)
+                        }
+                    })
+                    .collect()
+            }
+        }
+    }
+}
+
+/// Return `(low, high)` in increasing order with a positive span.
+fn ordered(low: f64, high: f64) -> (f64, f64) {
+    let (low, high) = if low.is_finite() && high.is_finite() {
+        (low.min(high), low.max(high))
+    } else {
+        (0.0, 1.0)
+    };
+    if high > low {
+        (low, high)
+    } else {
+        let margin = (low.abs() * 0.05).max(1.0);
+        (low - margin, high + margin)
+    }
+}
+
+/// Return the ticks of a logarithmic axis: every decade inside the range, and the 2 and 5
+/// multiples when fewer than three decades fit. Labels write `10^k` (drawn as a superscript)
+/// for decades outside `[0.001, 10 000)` and plain numbers otherwise.
+fn log_ticks(low: f64, high: f64) -> Vec<(f64, String)> {
+    let first = low.log10().floor() as i32;
+    let last = high.log10().ceil() as i32;
+    let mut ticks = Vec::new();
+    let decades = (first..=last)
+        .filter(|&k| {
+            let v = scale_by_power_of_ten(1.0, k);
+            v >= low * (1.0 - 1e-9) && v <= high * (1.0 + 1e-9)
+        })
+        .count();
+    for k in first..=last {
+        let multiples: &[f64] = if decades < 3 {
+            &[1.0, 2.0, 5.0]
+        } else {
+            &[1.0]
+        };
+        for &m in multiples {
+            let value = scale_by_power_of_ten(m, k);
+            if value >= low * (1.0 - 1e-9) && value <= high * (1.0 + 1e-9) {
+                let text = if (-3..4).contains(&k) {
+                    crate::sso_text::math_number(value)
+                } else if m == 1.0 {
+                    format!("10^{k}")
+                } else {
+                    format!("{m:.0}×10^{k}")
+                };
+                ticks.push((value, text));
+            }
+        }
+    }
+    if ticks.len() < 2 {
+        ticks = vec![
+            (low, crate::sso_text::math_number(low)),
+            (high, crate::sso_text::math_number(high)),
+        ];
+    }
+    ticks
+}
+
+/// Line paint: color, width in pixels, dash lengths in pixels (empty: solid), and opacity.
+#[derive(Clone, Debug)]
+pub(crate) struct Stroke {
+    /// Line color.
+    pub(crate) color: [u8; 3],
+    /// Width in pixels.
+    pub(crate) width: f64,
+    /// Dash and gap lengths in pixels; empty draws a solid line.
+    pub(crate) dash: Vec<f64>,
+    /// Opacity in `[0, 1]`.
+    pub(crate) opacity: f64,
+    /// Draw the color exactly; otherwise a light color is drawn in a darker shade for contrast.
+    pub(crate) exact: bool,
+}
+
+impl Stroke {
+    /// Return a solid opaque line; a light color is drawn in a darker shade.
+    pub(crate) fn solid(color: [u8; 3], width: f64) -> Self {
+        Self {
+            color,
+            width,
+            dash: Vec::new(),
+            opacity: 1.0,
+            exact: false,
+        }
+    }
+
+    /// Return a solid opaque line in exactly this color, such as a white under-stroke.
+    pub(crate) fn exact(color: [u8; 3], width: f64) -> Self {
+        Self {
+            exact: true,
+            ..Self::solid(color, width)
+        }
+    }
+
+    /// Return this line with a dash pattern in pixels.
+    pub(crate) fn dashed(mut self, dash: &[f64]) -> Self {
+        self.dash = dash.to_vec();
+        self
+    }
+
+    /// Return this line with an opacity.
+    pub(crate) fn faded(mut self, opacity: f64) -> Self {
+        self.opacity = opacity;
+        self
+    }
+
+    /// Return the SVG stroke attributes of the line.
+    fn attributes(&self) -> String {
+        let mut text = format!(
+            " stroke=\"{}\" stroke-width=\"{:.2}\"",
+            hex(if self.exact {
+                self.color
+            } else {
+                line_color(self.color)
+            }),
+            self.width
+        );
+        if !self.dash.is_empty() {
+            let dash: Vec<String> = self.dash.iter().map(|v| format!("{v:.2}")).collect();
+            write!(text, " stroke-dasharray=\"{}\"", dash.join(" ")).unwrap();
+        }
+        if self.opacity < 1.0 {
+            write!(text, " stroke-opacity=\"{:.2}\"", self.opacity).unwrap();
+        }
+        text
+    }
+}
+
+/// Dash pattern of "before trimming" lines, in pixels.
+pub(crate) const DASHED: [f64; 2] = [5.5, 3.0];
+/// Dot pattern of reference lines, in pixels.
+pub(crate) const DOTTED: [f64; 2] = [1.3, 2.6];
+
+/// Hatch of a filled area.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Hatch {
+    /// Forward diagonal lines ("//").
+    Forward,
+    /// Dots ("..").
+    Dots,
+    /// Crossed diagonal lines ("xx").
+    Crossed,
+    /// Dense forward diagonal lines ("////").
+    Dense,
+}
+
+impl Hatch {
+    /// Return the hatch of a stage by its rank group (`index / 4`): none, `//`, `..`, `xx`.
+    pub(crate) fn of_group(group: usize) -> Option<Self> {
+        [
+            None,
+            Some(Self::Forward),
+            Some(Self::Dots),
+            Some(Self::Crossed),
+        ][group % 4]
+    }
+
+    /// Short identifier of the hatch in pattern ids.
+    fn id(self) -> &'static str {
+        match self {
+            Self::Forward => "f",
+            Self::Dots => "d",
+            Self::Crossed => "x",
+            Self::Dense => "n",
+        }
+    }
+}
+
+/// Area paint: fill color and opacity, optional hatch (in `hatch_color`), and optional edge.
+#[derive(Clone, Debug)]
+pub(crate) struct Fill {
+    /// Fill color; `None` leaves the inside empty.
+    pub(crate) color: Option<[u8; 3]>,
+    /// Fill opacity in `[0, 1]`.
+    pub(crate) opacity: f64,
+    /// Optional hatch drawn over the fill.
+    pub(crate) hatch: Option<Hatch>,
+    /// Color of the hatch lines.
+    pub(crate) hatch_color: [u8; 3],
+    /// Optional edge line.
+    pub(crate) edge: Option<Stroke>,
+}
+
+impl Fill {
+    /// Return a plain fill without hatch or edge.
+    pub(crate) fn plain(color: [u8; 3], opacity: f64) -> Self {
+        Self {
+            color: Some(color),
+            opacity,
+            hatch: None,
+            hatch_color: BLACKISH,
+            edge: None,
+        }
+    }
+
+    /// Return this fill with an edge.
+    pub(crate) fn edged(mut self, color: [u8; 3], width: f64) -> Self {
+        self.edge = Some(Stroke::solid(color, width));
+        self
+    }
+
+    /// Return this fill with a hatch in a color.
+    pub(crate) fn hatched(mut self, hatch: Option<Hatch>, color: [u8; 3]) -> Self {
+        self.hatch = hatch;
+        self.hatch_color = color;
+        self
+    }
+}
+
+/// Dark grey of hatch lines on light fills.
+const BLACKISH: [u8; 3] = [0x55, 0x55, 0x55];
+
+/// A coordinate of a text or a strip: a data value or a fraction of the axes.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Pos {
+    /// Data coordinate.
+    Data(f64),
+    /// Fraction of the panel axis from its lower (left or bottom) end.
+    Frac(f64),
+}
+
+/// Text anchor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Anchor {
+    /// Text starts at the position.
+    Start,
+    /// Text is centered on the position.
+    Middle,
+    /// Text ends at the position.
+    End,
+}
+
+impl Anchor {
+    /// SVG name of the anchor.
+    fn svg(self) -> &'static str {
+        match self {
+            Self::Start => "start",
+            Self::Middle => "middle",
+            Self::End => "end",
+        }
+    }
+}
+
+/// One drawing primitive of a panel, in data coordinates.
+#[derive(Clone, Debug)]
+pub(crate) enum Mark {
+    /// Connected line; a point without a place on the axes breaks it.
+    Line {
+        points: Vec<[f64; 2]>,
+        stroke: Stroke,
+    },
+    /// One glyph per point with a place on the axes.
+    Glyphs {
+        points: Vec<[f64; 2]>,
+        shape: MarkerShape,
+        radius: f64,
+        paint: GlyphPaint,
+    },
+    /// Closed polygon.
+    Polygon { points: Vec<[f64; 2]>, fill: Fill },
+    /// Rectangle between two data corners.
+    Rect {
+        x: [f64; 2],
+        y: [f64; 2],
+        fill: Fill,
+    },
+    /// Vertical band from `x[0]` to `x[1]` between two axes fractions of the height.
+    Span {
+        x: [f64; 2],
+        y: [f64; 2],
+        fill: Fill,
+    },
+    /// Horizontal line at `y` between two horizontal positions.
+    HLine { y: f64, x: [Pos; 2], stroke: Stroke },
+    /// Vertical line at `x` over the full height.
+    VLine { x: f64, stroke: Stroke },
+    /// Text; a line break starts a new line below. `dx` and `dy` shift it in pixels (right and
+    /// down positive).
+    Text {
+        x: Pos,
+        y: Pos,
+        dx: f64,
+        dy: f64,
+        text: String,
+        anchor: Anchor,
+        color: [u8; 3],
+        size: f64,
+        clip: bool,
+    },
+    /// Upward arrow whose head touches the top edge at `x`, for a value above the axis.
+    Arrow { x: f64, color: [u8; 3] },
+    /// Open ring of a radius in pixels around a data point.
+    Ring {
+        point: [f64; 2],
+        radius: f64,
+        color: [u8; 3],
+    },
+    /// Triangles filled as one shape, so shared edges do not add opacity.
+    Triangles {
+        triangles: Vec<[[f64; 2]; 3]>,
+        fill: Fill,
+    },
+    /// Separate straight segments in one stroke.
+    Segments {
+        segments: Vec<[[f64; 2]; 2]>,
+        stroke: Stroke,
+    },
+}
+
+/// Top axis with its own tick labels at horizontal data positions, such as a cost axis.
+#[derive(Clone, Debug)]
+pub(crate) struct TopAxis {
+    /// Tick positions in horizontal data coordinates and their labels.
+    pub(crate) ticks: Vec<(f64, String)>,
+    /// Axis label above the tick labels.
+    pub(crate) label: String,
+}
+
+/// One panel: axes and marks.
+#[derive(Clone, Debug)]
+pub(crate) struct Panel {
+    /// Horizontal axis.
+    pub(crate) x: AxisSpec,
+    /// Vertical axis.
+    pub(crate) y: AxisSpec,
+    /// Optional right axis with its own range over the same height.
+    pub(crate) right: Option<AxisSpec>,
+    /// Optional top axis.
+    pub(crate) top: Option<TopAxis>,
+    /// Title at the left above the panel; empty for none.
+    pub(crate) title_left: String,
+    /// Title at the right above the panel; one entry per line.
+    pub(crate) title_right: Vec<String>,
+    /// Color of the right title.
+    pub(crate) title_right_color: [u8; 3],
+    /// Drawing primitives in drawing order.
+    pub(crate) marks: Vec<Mark>,
+    /// Draw two diagonal strokes on the bottom edge (upper panel of an axis break).
+    pub(crate) break_bottom: bool,
+    /// Draw two diagonal strokes on the top edge (lower panel of an axis break).
+    pub(crate) break_top: bool,
+    /// Extra right margin in pixels, for direct labels beside the axes.
+    pub(crate) right_room: f64,
+    /// Draw horizontal grid lines at the vertical ticks.
+    pub(crate) grid: bool,
+    /// Keep the data area square: it shrinks to the largest square that fits its place and is
+    /// centered there, so equal axis ranges get equal screen lengths.
+    pub(crate) square: bool,
+}
+
+impl Panel {
+    /// Return a panel over two axes without marks.
+    pub(crate) fn new(x: AxisSpec, y: AxisSpec) -> Self {
+        Self {
+            x,
+            y,
+            right: None,
+            top: None,
+            title_left: String::new(),
+            title_right: Vec::new(),
+            title_right_color: crate::style::NEUTRAL_COLOR,
+            marks: Vec::new(),
+            break_bottom: false,
+            break_top: false,
+            right_room: 0.0,
+            grid: true,
+            square: false,
+        }
+    }
+}
+
+/// One row of panels; the panels share the row width in proportion to `weights`.
+#[derive(Clone, Debug)]
+pub(crate) struct PanelRow {
+    /// Data-area height in pixels.
+    pub(crate) height: f64,
+    /// Panels from left to right.
+    pub(crate) panels: Vec<Panel>,
+    /// Relative widths; empty gives equal widths.
+    pub(crate) weights: Vec<f64>,
+    /// Extra space above the row, in pixels.
+    pub(crate) gap: f64,
+    /// Text above the row, such as a method block title; empty for none.
+    pub(crate) heading: String,
+}
+
+impl PanelRow {
+    /// Return a row with one panel.
+    pub(crate) fn single(height: f64, panel: Panel) -> Self {
+        Self {
+            height,
+            panels: vec![panel],
+            weights: Vec::new(),
+            gap: 0.0,
+            heading: String::new(),
+        }
+    }
+}
+
+/// One legend entry.
+#[derive(Clone, Debug)]
+pub(crate) enum Key {
+    /// A short line with an optional glyph.
+    Line {
+        text: String,
+        stroke: Stroke,
+        glyph: Option<(MarkerShape, GlyphPaint)>,
+    },
+    /// A glyph alone.
+    Glyph {
+        text: String,
+        shape: MarkerShape,
+        paint: GlyphPaint,
+    },
+    /// A filled patch.
+    Patch { text: String, fill: Fill },
+    /// Text alone, such as a group header.
+    Header { text: String },
+    /// Start a new legend row.
+    Break,
+}
+
+impl Key {
+    /// Return the escaped markup of the entry text, or `None` for a break.
+    fn markup(&self) -> Option<String> {
+        match self {
+            Self::Line { text, .. }
+            | Self::Glyph { text, .. }
+            | Self::Patch { text, .. }
+            | Self::Header { text } => Some(label_markup(text)),
+            Self::Break => None,
+        }
+    }
+
+    /// Width of the entry handle in pixels.
+    fn handle_width(&self) -> f64 {
+        match self {
+            Self::Line { .. } | Self::Patch { .. } => 30.0,
+            Self::Glyph { .. } => 14.0,
+            Self::Header { .. } | Self::Break => -6.0,
+        }
+    }
+}
+
+/// A complete figure: legend, rows of panels, and caption notes.
+#[derive(Clone, Debug)]
+pub(crate) struct FigureSpec {
+    /// Figure width in pixels.
+    pub(crate) width: f64,
+    /// Title above the legend; empty for none.
+    pub(crate) title: String,
+    /// Legend entries above the panels.
+    pub(crate) legend: Vec<Key>,
+    /// Panel rows from top to bottom.
+    pub(crate) rows: Vec<PanelRow>,
+    /// Caption notes below the panels, plain text; each wraps at word boundaries.
+    pub(crate) notes: Vec<String>,
+    /// Plural noun of the counted records in the count note.
+    pub(crate) items: &'static str,
+    /// Finite records drawn.
+    pub(crate) plotted: usize,
+    /// Records omitted as nonfinite.
+    pub(crate) skipped: usize,
+    /// Total figure height in pixels; the data height of the first row grows or shrinks to
+    /// reach it (at least 60 pixels). `None` keeps the row heights.
+    pub(crate) fixed_height: Option<f64>,
+}
+
+/// Screen rectangle of a panel data area.
+#[derive(Clone, Copy, Debug)]
+struct Rect {
+    left: f64,
+    top: f64,
+    width: f64,
+    height: f64,
+}
+
+/// Return the number of text lines of a label.
+fn lines(text: &str) -> usize {
+    if text.is_empty() {
+        0
+    } else {
+        text.split('\n').count()
+    }
+}
+
+/// Return the widest tick label of an axis in pixels.
+fn tick_width(axis: &AxisSpec, count: usize) -> f64 {
+    if !axis.tick_labels {
+        return 0.0;
+    }
+    axis.ticks(count)
+        .iter()
+        .map(|(_, text)| text_width(&label_markup(text), FONT_SIZE))
+        .fold(0.0, f64::max)
+}
+
+/// Return the vertical tick count of a data area of `height` pixels.
+fn vertical_count(height: f64) -> usize {
+    ((height / 45.0).floor() as usize).clamp(3, 8)
+}
+
+/// Return the left margin of a panel: tick labels and axis label.
+fn left_margin(panel: &Panel, height: f64) -> f64 {
+    let ticks = tick_width(&panel.y, vertical_count(height));
+    8.0 + if ticks > 0.0 { ticks + 9.0 } else { 0.0 }
+        + lines(&panel.y.label) as f64 * (LABEL_SIZE + 4.0)
+        + 6.0
+}
+
+/// Return the right margin of a panel: right axis and room for direct labels.
+fn right_margin(panel: &Panel, height: f64) -> f64 {
+    let axis = panel.right.as_ref().map_or(0.0, |right| {
+        tick_width(right, vertical_count(height))
+            + 9.0
+            + lines(&right.label) as f64 * (LABEL_SIZE + 4.0)
+            + 4.0
+    });
+    14.0 + axis + panel.right_room
+}
+
+/// Return the band above a panel: titles and top axis.
+fn top_band(panel: &Panel) -> f64 {
+    let titles = lines(&panel.title_left).max(panel.title_right.len()) as f64 * (FONT_SIZE + 3.0);
+    let top = panel.top.as_ref().map_or(0.0, |top| {
+        8.0 + FONT_SIZE + 4.0 + lines(&top.label) as f64 * (LABEL_SIZE + 4.0)
+    });
+    titles + top + if titles + top > 0.0 { 6.0 } else { 4.0 }
+}
+
+/// Return the band below a panel: tick labels and axis label.
+fn bottom_band(panel: &Panel) -> f64 {
+    let ticks = if panel.x.tick_labels {
+        8.0 + FONT_SIZE + 4.0
+    } else {
+        6.0
+    };
+    ticks + lines(&panel.x.label) as f64 * (LABEL_SIZE + 4.0) + 4.0
+}
+
+/// Split plain text into lines of at most `limit` pixels at spaces; line breaks stay.
+pub(crate) fn wrap(text: &str, limit: f64, size: f64) -> Vec<String> {
+    let mut result = Vec::new();
+    for paragraph in text.split('\n') {
+        let mut line = String::new();
+        for word in paragraph.split(' ') {
+            let candidate = if line.is_empty() {
+                word.to_string()
+            } else {
+                format!("{line} {word}")
+            };
+            if !line.is_empty() && text_width(&escape(&candidate), size) > limit {
+                result.push(std::mem::take(&mut line));
+                line = word.to_string();
+            } else {
+                line = candidate;
+            }
+        }
+        result.push(line);
+    }
+    result
+}
+
+/// Return the width of a legend entry, including the space before the next entry. An entry text
+/// with line breaks is as wide as its widest line.
+fn key_width(key: &Key) -> f64 {
+    let text = key.markup().map_or(0.0, |m| {
+        m.split('\n')
+            .map(|line| text_width(line, FONT_SIZE))
+            .fold(0.0, f64::max)
+    });
+    key.handle_width() + 6.0 + text + 18.0
+}
+
+/// Return the number of text lines of a legend entry: a line break in its text starts a line.
+fn key_lines(key: &Key) -> usize {
+    key.markup().map_or(1, |m| m.split('\n').count())
+}
+
+/// Return the height of the legend rows: each row takes one [`LEGEND_ROW`] per line of its entry
+/// with the most lines, so an entry of two lines takes two rows of height.
+fn legend_height(keys: &[Key], rows: &[Vec<usize>]) -> f64 {
+    rows.iter()
+        .map(|row| row.iter().map(|&i| key_lines(&keys[i])).max().unwrap_or(1) as f64 * LEGEND_ROW)
+        .sum()
+}
+
+/// Split legend entries into rows that fit `available` pixels; a [`Key::Break`] starts a row.
+fn legend_rows(keys: &[Key], available: f64) -> Vec<Vec<usize>> {
+    let mut rows: Vec<Vec<usize>> = Vec::new();
+    let mut used = f64::INFINITY;
+    for (index, key) in keys.iter().enumerate() {
+        if matches!(key, Key::Break) {
+            used = f64::INFINITY;
+            continue;
+        }
+        let size = key_width(key);
+        if used + size > available {
+            rows.push(Vec::new());
+            used = 0.0;
+        }
+        rows.last_mut().expect("a row exists").push(index);
+        used += size;
+    }
+    rows
+}
+
+/// Draw the handle of a legend entry at `x`, centered on `middle`.
+fn draw_key(svg: &mut String, key: &Key, x: f64, middle: f64) {
+    match key {
+        Key::Line { stroke, glyph, .. } => {
+            write!(
+                svg,
+                "<path d=\"M{x:.2},{middle:.2}h30\" fill=\"none\"{}/>",
+                stroke.attributes()
+            )
+            .unwrap();
+            if let Some((shape, paint)) = glyph {
+                glyph_svg(svg, *shape, x + 15.0, middle, 4.0, *paint);
+            }
+        }
+        Key::Glyph { shape, paint, .. } => glyph_svg(svg, *shape, x + 7.0, middle, 4.5, *paint),
+        Key::Patch { fill, .. } => {
+            let rect = Rect {
+                left: x,
+                top: middle - 6.0,
+                width: 30.0,
+                height: 12.0,
+            };
+            fill_rect(svg, rect, fill);
+        }
+        Key::Header { .. } | Key::Break => {}
+    }
+}
+
+/// Return the pattern id of a hatch in a color.
+fn pattern_id(hatch: Hatch, color: [u8; 3]) -> String {
+    format!("hatch-{}-{}", hatch.id(), &hex(color)[1..])
+}
+
+/// Return the SVG definition of a hatch pattern in a color.
+fn pattern_def(hatch: Hatch, color: [u8; 3]) -> String {
+    let id = pattern_id(hatch, color);
+    let stroke = hex(color);
+    let (size, body) = match hatch {
+        Hatch::Forward => (
+            7.0,
+            format!(
+                "<path d=\"M0,7L7,0M-1,1L1,-1M6,8L8,6\" stroke=\"{stroke}\" stroke-width=\"0.8\"/>"
+            ),
+        ),
+        Hatch::Dense => (
+            3.5,
+            format!(
+                "<path d=\"M0,3.5L3.5,0M-1,1L1,-1M2.5,4.5L4.5,2.5\" stroke=\"{stroke}\" stroke-width=\"0.6\"/>"
+            ),
+        ),
+        Hatch::Dots => (
+            5.0,
+            format!("<circle cx=\"2.5\" cy=\"2.5\" r=\"0.8\" fill=\"{stroke}\"/>"),
+        ),
+        Hatch::Crossed => (
+            7.0,
+            format!("<path d=\"M0,7L7,0M0,0L7,7\" stroke=\"{stroke}\" stroke-width=\"0.7\"/>"),
+        ),
+    };
+    format!(
+        "<pattern id=\"{id}\" patternUnits=\"userSpaceOnUse\" width=\"{size}\" height=\"{size}\">{body}</pattern>"
+    )
+}
+
+/// Draw a screen rectangle with a fill.
+fn fill_rect(svg: &mut String, rect: Rect, fill: &Fill) {
+    let d = format!(
+        "M{:.2},{:.2}h{:.2}v{:.2}h{:.2}Z",
+        rect.left, rect.top, rect.width, rect.height, -rect.width
+    );
+    fill_path(svg, &d, fill);
+}
+
+/// Draw a closed path with a fill, its hatch, and its edge.
+fn fill_path(svg: &mut String, d: &str, fill: &Fill) {
+    if let Some(color) = fill.color {
+        write!(
+            svg,
+            "<path d=\"{d}\" fill=\"{}\" fill-opacity=\"{:.2}\" stroke=\"none\"/>",
+            hex(color),
+            fill.opacity
+        )
+        .unwrap();
+    }
+    if let Some(hatch) = fill.hatch {
+        write!(
+            svg,
+            "<path d=\"{d}\" fill=\"url(#{})\" stroke=\"none\"/>",
+            pattern_id(hatch, fill.hatch_color)
+        )
+        .unwrap();
+    }
+    if let Some(edge) = &fill.edge {
+        write!(svg, "<path d=\"{d}\" fill=\"none\"{}/>", edge.attributes()).unwrap();
+    }
+}
+
+/// Draw text lines with a white halo; `markup` is escaped, lines are split at line breaks.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Position, anchor, size, color, and halo are the distinct properties of one text."
+)]
+fn text_lines(
+    svg: &mut String,
+    x: f64,
+    y: f64,
+    text: &str,
+    anchor: Anchor,
+    size: f64,
+    color: [u8; 3],
+    halo: bool,
+) {
+    for (index, line) in text.split('\n').enumerate() {
+        write!(
+            svg,
+            "<text x=\"{x:.2}\" y=\"{:.2}\" text-anchor=\"{}\" font-size=\"{size}\" fill=\"{}\"{}>{}</text>",
+            y + index as f64 * (size + 2.0),
+            anchor.svg(),
+            hex(color),
+            if halo {
+                " stroke=\"#ffffff\" stroke-width=\"3\" stroke-linejoin=\"round\" paint-order=\"stroke\""
+            } else {
+                ""
+            },
+            label_markup(line)
+        )
+        .unwrap();
+    }
+}
+
+/// Return the height in pixels that [`render`] gives a figure with its row heights.
+fn total_height(figure: &FigureSpec) -> f64 {
+    let mut top = 8.0;
+    if !figure.title.is_empty() {
+        top += 26.0;
+    }
+    let rows = legend_rows(&figure.legend, figure.width - 32.0);
+    top += 2.0 + legend_height(&figure.legend, &rows) + 6.0;
+    for row in &figure.rows {
+        top += row.gap;
+        if !row.heading.is_empty() {
+            top += FONT_SIZE + 4.0;
+        }
+        top += row.panels.iter().map(top_band).fold(0.0, f64::max)
+            + row.height
+            + row.panels.iter().map(bottom_band).fold(0.0, f64::max);
+    }
+    let notes: usize = figure
+        .notes
+        .iter()
+        .map(|note| wrap(note, figure.width - 16.0, NOTE_SIZE).len())
+        .sum();
+    (top + 4.0 + notes as f64 * (NOTE_SIZE + 4.0) + 22.0).round()
+}
+
+/// Lay out and draw a figure on one SVG canvas.
+///
+/// Input: a figure description; every axis has finite ordered limits (logarithmic ones positive).
+/// Output: the SVG document with the counts of the description and the count note
+/// `"{items} shown: N; omitted as nonfinite: M"`.
+pub(crate) fn render(figure: &FigureSpec) -> SvgPlot {
+    if let Some(total) = figure.fixed_height
+        && !figure.rows.is_empty()
+    {
+        let mut adjusted = figure.clone();
+        adjusted.fixed_height = None;
+        let natural = total_height(&adjusted);
+        adjusted.rows[0].height = (adjusted.rows[0].height + total - natural).max(60.0);
+        return render(&adjusted);
+    }
+    let width = figure.width;
+    let mut top = 8.0;
+    let mut title_y = None;
+    if !figure.title.is_empty() {
+        top += 18.0 + 4.0;
+        title_y = Some(top);
+        top += 4.0;
+    }
+    let rows = legend_rows(&figure.legend, width - 32.0);
+    let legend_top = top + 2.0;
+    top = legend_top + legend_height(&figure.legend, &rows) + 6.0;
+    // One left and one right margin for every single-panel row, so stacked axes align.
+    let single = |row: &PanelRow| row.panels.len() == 1;
+    let shared_left = figure
+        .rows
+        .iter()
+        .filter(|row| single(row))
+        .map(|row| left_margin(&row.panels[0], row.height))
+        .fold(0.0, f64::max);
+    let shared_right = figure
+        .rows
+        .iter()
+        .filter(|row| single(row))
+        .map(|row| right_margin(&row.panels[0], row.height))
+        .fold(0.0, f64::max);
+    // Panel rectangles.
+    let mut placed: Vec<(usize, usize, Rect)> = Vec::new();
+    let mut headings: Vec<(f64, &str)> = Vec::new();
+    for (row_index, row) in figure.rows.iter().enumerate() {
+        top += row.gap;
+        if !row.heading.is_empty() {
+            top += FONT_SIZE + 4.0;
+            headings.push((top - 3.0, &row.heading));
+        }
+        let band_top = row.panels.iter().map(top_band).fold(0.0, f64::max);
+        let band_bottom = row.panels.iter().map(bottom_band).fold(0.0, f64::max);
+        let weights: Vec<f64> = if row.weights.len() == row.panels.len() {
+            row.weights.clone()
+        } else {
+            vec![1.0; row.panels.len()]
+        };
+        let total: f64 = weights.iter().sum::<f64>().max(f64::MIN_POSITIVE);
+        let mut cell_left = 0.0;
+        for (panel_index, panel) in row.panels.iter().enumerate() {
+            let cell_width = width * weights[panel_index] / total;
+            let (left, right) = if single(row) {
+                (shared_left, shared_right)
+            } else {
+                (
+                    left_margin(panel, row.height),
+                    right_margin(panel, row.height),
+                )
+            };
+            let mut rect = Rect {
+                left: cell_left + left,
+                top: top + band_top,
+                width: (cell_width - left - right).max(20.0),
+                height: row.height,
+            };
+            if panel.square {
+                let side = rect.width.min(rect.height);
+                rect.left += 0.5 * (rect.width - side);
+                rect.top += 0.5 * (rect.height - side);
+                rect.width = side;
+                rect.height = side;
+            }
+            placed.push((row_index, panel_index, rect));
+            cell_left += cell_width;
+        }
+        top += band_top + row.height + band_bottom;
+    }
+    let note_lines: Vec<String> = figure
+        .notes
+        .iter()
+        .flat_map(|note| wrap(note, width - 16.0, NOTE_SIZE))
+        .collect();
+    let notes_top = top + 4.0;
+    let height = (notes_top + note_lines.len() as f64 * (NOTE_SIZE + 4.0) + 22.0).round();
+    let mut svg = format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{w}\" height=\"{height}\" viewBox=\"0 0 {w} {height}\" role=\"img\"><title>{}</title><rect width=\"100%\" height=\"100%\" fill=\"{BACKGROUND}\"/>",
+        escape(&figure.title),
+        w = width.round(),
+    );
+    // Hatch patterns of every fill.
+    let mut patterns: Vec<(Hatch, [u8; 3])> = Vec::new();
+    let mut note_pattern = |fill: &Fill| {
+        if let Some(hatch) = fill.hatch
+            && !patterns.contains(&(hatch, fill.hatch_color))
+        {
+            patterns.push((hatch, fill.hatch_color));
+        }
+    };
+    for key in &figure.legend {
+        if let Key::Patch { fill, .. } = key {
+            note_pattern(fill);
+        }
+    }
+    for row in &figure.rows {
+        for panel in &row.panels {
+            for mark in &panel.marks {
+                match mark {
+                    Mark::Polygon { fill, .. }
+                    | Mark::Triangles { fill, .. }
+                    | Mark::Rect { fill, .. }
+                    | Mark::Span { fill, .. } => note_pattern(fill),
+                    _ => {}
+                }
+            }
+        }
+    }
+    svg.push_str("<defs>");
+    for (hatch, color) in &patterns {
+        svg.push_str(&pattern_def(*hatch, *color));
+    }
+    for (index, (_, _, rect)) in placed.iter().enumerate() {
+        write!(
+            svg,
+            "<clipPath id=\"panel-{index}\"><rect x=\"{:.2}\" y=\"{:.2}\" width=\"{:.2}\" height=\"{:.2}\"/></clipPath>",
+            rect.left, rect.top, rect.width, rect.height
+        )
+        .unwrap();
+    }
+    svg.push_str("</defs>");
+    write!(
+        svg,
+        "<g font-family=\"{FONT_FAMILY}\" font-size=\"{FONT_SIZE}\" fill=\"{TEXT}\">"
+    )
+    .unwrap();
+    if let Some(baseline) = title_y {
+        write!(
+            svg,
+            "<text x=\"{:.1}\" y=\"{baseline:.1}\" text-anchor=\"middle\" font-size=\"18\">{}</text>",
+            width / 2.0,
+            label_markup(&figure.title)
+        )
+        .unwrap();
+    }
+    let mut row_top = legend_top;
+    for row in &rows {
+        let total: f64 = row
+            .iter()
+            .map(|&i| key_width(&figure.legend[i]))
+            .sum::<f64>()
+            - 18.0;
+        let mut x = ((width - total) / 2.0).max(4.0);
+        for &index in row {
+            let key = &figure.legend[index];
+            // The handle sits at the middle of the entry's lines; each line takes one row.
+            let lines = key_lines(key) as f64;
+            draw_key(&mut svg, key, x, row_top + lines * LEGEND_ROW / 2.0);
+            let text_x = x + key.handle_width() + 6.0;
+            for (line_index, line) in key.markup().unwrap_or_default().split('\n').enumerate() {
+                write!(
+                    svg,
+                    "<text x=\"{text_x:.2}\" y=\"{:.2}\">{line}</text>",
+                    row_top + (line_index as f64 + 0.5) * LEGEND_ROW + FONT_SIZE * 0.35,
+                )
+                .unwrap();
+            }
+            x += key_width(key);
+        }
+        row_top += legend_height(&figure.legend, std::slice::from_ref(row));
+    }
+    for (baseline, heading) in headings {
+        write!(
+            svg,
+            "<text x=\"8\" y=\"{baseline:.2}\" font-size=\"{FONT_SIZE}\" font-weight=\"bold\">{}</text>",
+            label_markup(heading)
+        )
+        .unwrap();
+    }
+    for (clip, (row_index, panel_index, rect)) in placed.iter().enumerate() {
+        let row = &figure.rows[*row_index];
+        draw_panel(&mut svg, &row.panels[*panel_index], *rect, clip);
+    }
+    for (index, line) in note_lines.iter().enumerate() {
+        write!(
+            svg,
+            "<text x=\"8\" y=\"{:.2}\" font-size=\"{NOTE_SIZE}\" fill=\"{MUTED_TEXT}\">{}</text>",
+            notes_top + (index as f64 + 1.0) * (NOTE_SIZE + 4.0),
+            label_markup(line)
+        )
+        .unwrap();
+    }
+    write!(
+        svg,
+        "<text x=\"8\" y=\"{:.1}\" font-size=\"{NOTE_SIZE}\" fill=\"{MUTED_TEXT}\">{}</text></g></svg>",
+        height - 7.0,
+        crate::frame::count_note(figure.items, figure.plotted, figure.skipped)
+    )
+    .unwrap();
+    SvgPlot {
+        svg,
+        plotted: figure.plotted,
+        skipped: figure.skipped,
+    }
+}
+
+/// Draw one panel: grid, marks, axes, ticks, labels, and titles.
+fn draw_panel(svg: &mut String, panel: &Panel, rect: Rect, clip: usize) {
+    let px = |value: f64| panel.x.fraction(value).map(|f| rect.left + rect.width * f);
+    let py = |value: f64| {
+        panel
+            .y
+            .fraction(value)
+            .map(|f| rect.top + rect.height * (1.0 - f))
+    };
+    let point = |p: [f64; 2]| -> Option<(f64, f64)> { Some((px(p[0])?, py(p[1])?)) };
+    let pos_x = |pos: Pos| match pos {
+        Pos::Data(v) => px(v),
+        Pos::Frac(f) => Some(rect.left + rect.width * f),
+    };
+    let pos_y = |pos: Pos| match pos {
+        Pos::Data(v) => py(v),
+        Pos::Frac(f) => Some(rect.top + rect.height * (1.0 - f)),
+    };
+    let x_count = ((rect.width / 70.0).floor() as usize).clamp(2, 10);
+    let y_ticks = panel.y.ticks(vertical_count(rect.height));
+    let mut x_ticks = panel.x.ticks(x_count);
+    // Fewer ticks until the horizontal labels leave a gap of 12 pixels.
+    if matches!(panel.x.ticks, TickSpec::Auto | TickSpec::Integer) && !panel.x.log {
+        let mut count = x_count;
+        while count > 2 {
+            let widest = x_ticks
+                .iter()
+                .map(|(_, t)| text_width(&label_markup(t), FONT_SIZE))
+                .fold(0.0, f64::max);
+            let spacing = if x_ticks.len() > 1 {
+                rect.width / (x_ticks.len() - 1) as f64
+            } else {
+                rect.width
+            };
+            if spacing >= widest + 12.0 {
+                break;
+            }
+            count -= 1;
+            x_ticks = panel.x.ticks(count);
+        }
+    }
+    // Grid lines behind the data.
+    let mut grid = String::new();
+    for (value, _) in &x_ticks {
+        if let Some(x) = px(*value) {
+            write!(grid, "M{x:.2},{:.2}v{:.2}", rect.top, rect.height).unwrap();
+        }
+    }
+    if panel.grid {
+        for (value, _) in &y_ticks {
+            if let Some(y) = py(*value) {
+                write!(grid, "M{:.2},{y:.2}h{:.2}", rect.left, rect.width).unwrap();
+            }
+        }
+    }
+    write!(
+        svg,
+        "<path d=\"{grid}\" stroke=\"{GRID}\" stroke-width=\"0.8\" fill=\"none\"/><g clip-path=\"url(#panel-{clip})\">"
+    )
+    .unwrap();
+    let mut outside = String::new();
+    for mark in &panel.marks {
+        match mark {
+            Mark::Line { points, stroke } => {
+                let mut d = String::new();
+                let mut connected = false;
+                for p in points {
+                    match point(*p) {
+                        Some((x, y)) => {
+                            write!(d, "{}{x:.2},{y:.2}", if connected { 'L' } else { 'M' })
+                                .unwrap();
+                            connected = true;
+                        }
+                        None => connected = false,
+                    }
+                }
+                if !d.is_empty() {
+                    write!(
+                        svg,
+                        "<path d=\"{d}\" fill=\"none\" stroke-linejoin=\"round\"{}/>",
+                        stroke.attributes()
+                    )
+                    .unwrap();
+                }
+            }
+            Mark::Glyphs {
+                points,
+                shape,
+                radius,
+                paint,
+            } => {
+                for p in points {
+                    if let Some((x, y)) = point(*p) {
+                        glyph_svg(svg, *shape, x, y, *radius, *paint);
+                    }
+                }
+            }
+            Mark::Polygon { points, fill } => {
+                let screen: Vec<(f64, f64)> = points.iter().filter_map(|p| point(*p)).collect();
+                if screen.len() >= 3 {
+                    let mut d = String::new();
+                    for (index, (x, y)) in screen.iter().enumerate() {
+                        write!(d, "{}{x:.2},{y:.2}", if index == 0 { 'M' } else { 'L' }).unwrap();
+                    }
+                    d.push('Z');
+                    fill_path(svg, &d, fill);
+                }
+            }
+            Mark::Rect { x, y, fill } => {
+                if let (Some(x0), Some(x1), Some(y0), Some(y1)) = (
+                    px(x[0]),
+                    px(x[1]),
+                    py(y[0])
+                        .or_else(|| (panel.y.log && y[0] <= 0.0).then_some(rect.top + rect.height)),
+                    py(y[1]),
+                ) {
+                    fill_rect(
+                        svg,
+                        Rect {
+                            left: x0.min(x1),
+                            top: y0.min(y1),
+                            width: (x1 - x0).abs(),
+                            height: (y1 - y0).abs(),
+                        },
+                        fill,
+                    );
+                }
+            }
+            Mark::Span { x, y, fill } => {
+                if let (Some(x0), Some(x1)) = (pos_x(Pos::Data(x[0])), pos_x(Pos::Data(x[1]))) {
+                    let y0 = rect.top + rect.height * (1.0 - y[1]);
+                    let y1 = rect.top + rect.height * (1.0 - y[0]);
+                    fill_rect(
+                        svg,
+                        Rect {
+                            left: x0.min(x1),
+                            top: y0,
+                            width: (x1 - x0).abs(),
+                            height: y1 - y0,
+                        },
+                        fill,
+                    );
+                }
+            }
+            Mark::HLine { y, x, stroke } => {
+                if let (Some(y), Some(x0), Some(x1)) = (py(*y), pos_x(x[0]), pos_x(x[1])) {
+                    write!(
+                        svg,
+                        "<path d=\"M{x0:.2},{y:.2}H{x1:.2}\" fill=\"none\"{}/>",
+                        stroke.attributes()
+                    )
+                    .unwrap();
+                }
+            }
+            Mark::VLine { x, stroke } => {
+                if let Some(x) = px(*x) {
+                    write!(
+                        svg,
+                        "<path d=\"M{x:.2},{:.2}v{:.2}\" fill=\"none\"{}/>",
+                        rect.top,
+                        rect.height,
+                        stroke.attributes()
+                    )
+                    .unwrap();
+                }
+            }
+            Mark::Text {
+                x,
+                y,
+                dx,
+                dy,
+                text,
+                anchor,
+                color,
+                size,
+                clip,
+            } => {
+                if let (Some(sx), Some(sy)) = (pos_x(*x), pos_y(*y)) {
+                    let target = if *clip { &mut *svg } else { &mut outside };
+                    text_lines(target, sx + dx, sy + dy, text, *anchor, *size, *color, true);
+                }
+            }
+            Mark::Arrow { x, color } => {
+                if let Some(sx) = px(*x) {
+                    let top = rect.top;
+                    write!(
+                        outside,
+                        "<path d=\"M{sx:.2},{:.2}V{top:.2}M{:.2},{:.2}L{sx:.2},{top:.2}L{:.2},{:.2}\" stroke=\"{}\" stroke-width=\"1.4\" fill=\"none\"/>",
+                        top + 12.0,
+                        sx - 3.5,
+                        top + 4.5,
+                        sx + 3.5,
+                        top + 4.5,
+                        hex(*color)
+                    )
+                    .unwrap();
+                }
+            }
+            Mark::Ring {
+                point: p,
+                radius,
+                color,
+            } => {
+                if let Some((x, y)) = point(*p) {
+                    write!(
+                        outside,
+                        "<circle cx=\"{x:.2}\" cy=\"{y:.2}\" r=\"{radius:.2}\" fill=\"none\" stroke=\"{}\" stroke-width=\"1.2\"/>",
+                        hex(*color)
+                    )
+                    .unwrap();
+                }
+            }
+            Mark::Triangles { triangles, fill } => {
+                let mut d = String::new();
+                for triangle in triangles {
+                    let corners: Vec<(f64, f64)> =
+                        triangle.iter().filter_map(|p| point(*p)).collect();
+                    if corners.len() == 3 {
+                        for (index, (x, y)) in corners.iter().enumerate() {
+                            write!(d, "{}{x:.2},{y:.2}", if index == 0 { 'M' } else { 'L' })
+                                .unwrap();
+                        }
+                        d.push('Z');
+                    }
+                }
+                if !d.is_empty() {
+                    fill_path(svg, &d, fill);
+                }
+            }
+            Mark::Segments { segments, stroke } => {
+                let mut d = String::new();
+                for [a, b] in segments {
+                    if let (Some((x0, y0)), Some((x1, y1))) = (point(*a), point(*b)) {
+                        write!(d, "M{x0:.2},{y0:.2}L{x1:.2},{y1:.2}").unwrap();
+                    }
+                }
+                if !d.is_empty() {
+                    write!(
+                        svg,
+                        "<path d=\"{d}\" fill=\"none\" stroke-linecap=\"round\"{}/>",
+                        stroke.attributes()
+                    )
+                    .unwrap();
+                }
+            }
+        }
+    }
+    svg.push_str("</g>");
+    svg.push_str(&outside);
+    // Axis lines and ticks.
+    let bottom = rect.top + rect.height;
+    let right = rect.left + rect.width;
+    let mut axes = format!(
+        "M{:.2},{bottom:.2}H{right:.2}M{:.2},{:.2}V{bottom:.2}",
+        rect.left, rect.left, rect.top
+    );
+    for (value, _) in &x_ticks {
+        if let Some(x) = px(*value) {
+            write!(axes, "M{x:.2},{bottom:.2}v5").unwrap();
+        }
+    }
+    for (value, _) in &y_ticks {
+        if let Some(y) = py(*value) {
+            write!(axes, "M{:.2},{y:.2}h-5", rect.left).unwrap();
+        }
+    }
+    let right_ticks = panel
+        .right
+        .as_ref()
+        .map(|axis| axis.ticks(vertical_count(rect.height)))
+        .unwrap_or_default();
+    if let Some(axis) = &panel.right {
+        write!(axes, "M{right:.2},{:.2}V{bottom:.2}", rect.top).unwrap();
+        for (value, _) in &right_ticks {
+            if let Some(f) = axis.fraction(*value) {
+                write!(
+                    axes,
+                    "M{right:.2},{:.2}h5",
+                    rect.top + rect.height * (1.0 - f)
+                )
+                .unwrap();
+            }
+        }
+    }
+    if let Some(axis) = &panel.top {
+        write!(axes, "M{:.2},{:.2}H{right:.2}", rect.left, rect.top).unwrap();
+        for (value, _) in &axis.ticks {
+            if let Some(x) = px(*value) {
+                write!(axes, "M{x:.2},{:.2}v-5", rect.top).unwrap();
+            }
+        }
+    }
+    write!(
+        svg,
+        "<path d=\"{axes}\" stroke=\"{AXIS}\" stroke-width=\"1\" fill=\"none\"/>"
+    )
+    .unwrap();
+    // Break marks: two short diagonal strokes at each end of the broken edge.
+    let mut breaks = String::new();
+    for (flag, y) in [(panel.break_bottom, bottom), (panel.break_top, rect.top)] {
+        if flag {
+            for x in [rect.left, right] {
+                write!(
+                    breaks,
+                    "M{:.2},{:.2}l8,-6M{:.2},{:.2}l8,-6",
+                    x - 4.0,
+                    y + 1.0,
+                    x - 4.0,
+                    y + 5.0
+                )
+                .unwrap();
+            }
+        }
+    }
+    if !breaks.is_empty() {
+        write!(
+            svg,
+            "<path d=\"{breaks}\" stroke=\"{AXIS}\" stroke-width=\"1.1\" fill=\"none\"/>"
+        )
+        .unwrap();
+    }
+    if panel.x.tick_labels {
+        for (value, text) in &x_ticks {
+            if let Some(x) = px(*value) {
+                write!(
+                    svg,
+                    "<text x=\"{x:.2}\" y=\"{:.2}\" text-anchor=\"middle\">{}</text>",
+                    bottom + 8.0 + FONT_SIZE,
+                    label_markup(text)
+                )
+                .unwrap();
+            }
+        }
+    }
+    let y_width = tick_width(&panel.y, vertical_count(rect.height));
+    if panel.y.tick_labels {
+        for (value, text) in &y_ticks {
+            if let Some(y) = py(*value) {
+                write!(
+                    svg,
+                    "<text x=\"{:.2}\" y=\"{:.2}\" text-anchor=\"end\">{}</text>",
+                    rect.left - 8.0,
+                    y + FONT_SIZE * 0.35,
+                    label_markup(text)
+                )
+                .unwrap();
+            }
+        }
+    }
+    if let Some(axis) = &panel.right {
+        let widest = tick_width(axis, vertical_count(rect.height));
+        for (value, text) in &right_ticks {
+            if let Some(f) = axis.fraction(*value) {
+                write!(
+                    svg,
+                    "<text x=\"{:.2}\" y=\"{:.2}\">{}</text>",
+                    right + 8.0,
+                    rect.top + rect.height * (1.0 - f) + FONT_SIZE * 0.35,
+                    label_markup(text)
+                )
+                .unwrap();
+            }
+        }
+        for (index, line) in axis
+            .label
+            .split('\n')
+            .enumerate()
+            .filter(|_| !axis.label.is_empty())
+        {
+            write!(
+                svg,
+                "<text transform=\"translate({:.2},{:.2}) rotate(90)\" text-anchor=\"middle\" font-size=\"{LABEL_SIZE}\">{}</text>",
+                right + 10.0 + widest + 4.0 + index as f64 * (LABEL_SIZE + 4.0),
+                rect.top + rect.height / 2.0,
+                label_markup(line)
+            )
+            .unwrap();
+        }
+    }
+    if let Some(axis) = &panel.top {
+        for (value, text) in &axis.ticks {
+            if let Some(x) = px(*value) {
+                write!(
+                    svg,
+                    "<text x=\"{x:.2}\" y=\"{:.2}\" text-anchor=\"middle\">{}</text>",
+                    rect.top - 9.0,
+                    label_markup(text)
+                )
+                .unwrap();
+            }
+        }
+        write!(
+            svg,
+            "<text x=\"{:.2}\" y=\"{:.2}\" text-anchor=\"middle\" font-size=\"{LABEL_SIZE}\">{}</text>",
+            rect.left + rect.width / 2.0,
+            rect.top - 9.0 - FONT_SIZE - 6.0,
+            label_markup(&axis.label)
+        )
+        .unwrap();
+    }
+    if !panel.x.label.is_empty() {
+        for (index, line) in panel.x.label.split('\n').enumerate() {
+            write!(
+                svg,
+                "<text x=\"{:.2}\" y=\"{:.2}\" text-anchor=\"middle\" font-size=\"{LABEL_SIZE}\">{}</text>",
+                rect.left + rect.width / 2.0,
+                bottom
+                    + if panel.x.tick_labels { 8.0 + FONT_SIZE + 4.0 } else { 6.0 }
+                    + LABEL_SIZE
+                    + index as f64 * (LABEL_SIZE + 4.0),
+                label_markup(line)
+            )
+            .unwrap();
+        }
+    }
+    if !panel.y.label.is_empty() {
+        let label_lines: Vec<&str> = panel.y.label.split('\n').collect();
+        let gap = if y_width > 0.0 { y_width + 9.0 } else { 0.0 };
+        for (index, line) in label_lines.iter().enumerate() {
+            let offset = (label_lines.len() - 1 - index) as f64 * (LABEL_SIZE + 4.0);
+            write!(
+                svg,
+                "<text transform=\"translate({:.2},{:.2}) rotate(-90)\" text-anchor=\"middle\" font-size=\"{LABEL_SIZE}\">{}</text>",
+                rect.left - 8.0 - gap - 4.0 - offset,
+                rect.top + rect.height / 2.0,
+                label_markup(line)
+            )
+            .unwrap();
+        }
+    }
+    let title_base = rect.top
+        - 6.0
+        - panel.top.as_ref().map_or(0.0, |top| {
+            8.0 + FONT_SIZE + 4.0 + lines(&top.label) as f64 * (LABEL_SIZE + 4.0)
+        });
+    if !panel.title_left.is_empty() {
+        let count = lines(&panel.title_left);
+        for (index, line) in panel.title_left.split('\n').enumerate() {
+            write!(
+                svg,
+                "<text x=\"{:.2}\" y=\"{:.2}\">{}</text>",
+                rect.left,
+                title_base - (count - 1 - index) as f64 * (FONT_SIZE + 3.0),
+                label_markup(line)
+            )
+            .unwrap();
+        }
+    }
+    let count = panel.title_right.len();
+    for (index, line) in panel.title_right.iter().enumerate() {
+        write!(
+            svg,
+            "<text x=\"{right:.2}\" y=\"{:.2}\" text-anchor=\"end\" fill=\"{}\">{}</text>",
+            title_base - (count - 1 - index) as f64 * (FONT_SIZE + 3.0),
+            hex(panel.title_right_color),
+            label_markup(line)
+        )
+        .unwrap();
+    }
+}

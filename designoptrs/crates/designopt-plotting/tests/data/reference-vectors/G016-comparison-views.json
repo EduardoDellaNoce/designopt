@@ -1,0 +1,147 @@
+{
+ "description": "SSO comparison views of DesignOptPy (plot_sso_comparison_box_component_metrics of designoptpy.sso.batch_plotting) for the fixture runs(varying) of designopt-plotting/tests/sso_comparison_views.rs: two box runs and one component run (Python 3.13.5, Matplotlib 3.11.1). 'views' lists the view names in order; 'captions' the caption of each view after the plain-text mapping of mathtext; 'measure_break' the break and largest value of Measure from _peak_break; 'texts' the texts that each native view must contain; 'final_rows' the ComparisonFinal rows in order (labels and written values). Compare names and texts exactly and floats with relative tolerance 1e-12.",
+ "cases": [
+  {
+   "varying": true,
+   "views": [
+    "Measure",
+    "NormalizedMeasure",
+    "GrowthRate",
+    "NumberSamples",
+    "TotalTime",
+    "MeasureRatioPurity",
+    "PurityNormalizedMeasure",
+    "EvaluationsPurityNormalizedMeasure",
+    "ComparisonFinal"
+   ],
+   "captions": {
+    "Measure": "V: measure before trimming, in the units of the design space\naxis break: values above 7.00 in the upper panel (largest 100)\nshaded: consolidation phase\nopen end marker or ° after a name: last sample purity below 1",
+    "NormalizedMeasure": "V_after: measure after trimming; V_ds: design-space measure\nshaded: consolidation phase\nopen end marker or ° after a name: last sample purity below 1",
+    "GrowthRate": "shaded: consolidation phase",
+    "NumberSamples": "shaded: consolidation phase\nopen end marker: last sample purity below 1",
+    "TotalTime": "wall-clock time of the machine that ran the optimization\nshaded: consolidation phase\nopen end marker or ° after a name: last sample purity below 1",
+    "MeasureRatioPurity": "V_k: measure before trimming in iteration k\narrow at the top edge: one value above the axis, written above the arrow\nshaded: consolidation phase\nopen end marker or ° after a name: last sample purity below 1",
+    "PurityNormalizedMeasure": "V_after: measure after trimming; V_ds: design-space measure\nlines: recorded consolidation path, from the last exploration iteration (short bar) to the\nlast iteration (run marker); arrowhead: direction of travel\nsmall panels: one run each, purity 0.9 to 1 (grey frame), shared scales\nlight grey in the small panels: the other runs\nopen end marker: last sample purity below 1",
+    "EvaluationsPurityNormalizedMeasure": "V_after: measure after trimming; V_ds: design-space measure\nopen end marker or ° after a name: last sample purity below 1",
+    "ComparisonFinal": "V_after: measure after trimming; V_ds: design-space measure"
+   },
+   "measure_break": {
+    "break": 7.0,
+    "largest": 100.0
+   },
+   "samples_note": null,
+   "final_rows": [
+    {
+     "label": "box 1",
+     "normalized_measure_text": "0.375",
+     "evaluations_text": "115"
+    },
+    {
+     "label": "box 2",
+     "normalized_measure_text": "0.450",
+     "evaluations_text": "100"
+    },
+    {
+     "label": "component 1",
+     "normalized_measure_text": "0.375",
+     "evaluations_text": "100"
+    }
+   ],
+   "final_purity_texts": [
+    "0.950"
+   ],
+   "texts": {
+    "Measure": [
+     "axis break: values above 7.00 in the upper panel (largest 100)"
+    ],
+    "MeasureRatioPurity": [
+     "arrow at the top edge: one value above the axis, written above the arrow",
+     "2.33 (box 2)"
+    ],
+    "TotalTime": [],
+    "ComparisonFinal": [
+     "box 1",
+     "box 2",
+     "component 1",
+     "0.375",
+     "0.450",
+     "0.375",
+     "115",
+     "100",
+     "100",
+     "0.950"
+    ]
+   }
+  },
+  {
+   "varying": false,
+   "views": [
+    "Measure",
+    "NormalizedMeasure",
+    "GrowthRate",
+    "TotalTime",
+    "MeasureRatioPurity",
+    "PurityNormalizedMeasure",
+    "ComparisonFinal"
+   ],
+   "captions": {
+    "Measure": "V: measure before trimming, in the units of the design space\naxis break: values above 7.00 in the upper panel (largest 100)\nshaded: consolidation phase\nopen end marker or ° after a name: last sample purity below 1",
+    "NormalizedMeasure": "V_after: measure after trimming; V_ds: design-space measure\nshaded: consolidation phase\nopen end marker or ° after a name: last sample purity below 1",
+    "GrowthRate": "shaded: consolidation phase",
+    "TotalTime": "wall-clock time of the machine that ran the optimization\nall runs: 20 samples in every iteration\nshaded: consolidation phase\nopen end marker or ° after a name: last sample purity below 1",
+    "MeasureRatioPurity": "V_k: measure before trimming in iteration k\narrow at the top edge: one value above the axis, written above the arrow\nshaded: consolidation phase\nopen end marker or ° after a name: last sample purity below 1",
+    "PurityNormalizedMeasure": "V_after: measure after trimming; V_ds: design-space measure\nlines: recorded consolidation path, from the last exploration iteration (short bar) to the\nlast iteration (run marker); arrowhead: direction of travel\nsmall panels: one run each, purity 0.9 to 1 (grey frame), shared scales\nlight grey in the small panels: the other runs\nopen end marker: last sample purity below 1",
+    "ComparisonFinal": "V_after: measure after trimming; V_ds: design-space measure"
+   },
+   "measure_break": {
+    "break": 7.0,
+    "largest": 100.0
+   },
+   "samples_note": "all runs: 20 samples in every iteration",
+   "final_rows": [
+    {
+     "label": "box 1",
+     "normalized_measure_text": "0.375",
+     "evaluations_text": "100"
+    },
+    {
+     "label": "box 2",
+     "normalized_measure_text": "0.450",
+     "evaluations_text": "100"
+    },
+    {
+     "label": "component 1",
+     "normalized_measure_text": "0.375",
+     "evaluations_text": "100"
+    }
+   ],
+   "final_purity_texts": [
+    "0.950"
+   ],
+   "texts": {
+    "Measure": [
+     "axis break: values above 7.00 in the upper panel (largest 100)"
+    ],
+    "MeasureRatioPurity": [
+     "arrow at the top edge: one value above the axis, written above the arrow",
+     "2.33 (box 2)"
+    ],
+    "TotalTime": [
+     "all runs: 20 samples in every iteration"
+    ],
+    "ComparisonFinal": [
+     "box 1",
+     "box 2",
+     "component 1",
+     "0.375",
+     "0.450",
+     "0.375",
+     "100",
+     "100",
+     "100",
+     "0.950"
+    ]
+   }
+  }
+ ]
+}

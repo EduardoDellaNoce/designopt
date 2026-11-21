@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+### SSO figure adapters
+
+- Add the module `sso_figures`. `box_run_history`, `box_metrics_history`, `component_run_history`, and
+  `component_metrics_history` convert `designopt-sso` results and metrics into the `SsoRunHistory` of
+  `designopt_plotting::sso_metric_views` and `sso_comparison_views`, with the normalized candidate-box bounds of the
+  records and the growth target of the run options. Unavailable values stay NaN or `None`. Stage times keep the
+  recorded seconds, so a stage that never ran shows as a zero row, where DesignOptPy leaves it out (documented limit
+  until optional stage times merge). Metrics without a retained history give an empty history of their own run
+  kind, so a comparison accepts it and draws no curve for it.
+- Add `component_evolution(result, options)` with `ComponentEvolutionOptions`, `EvolutionLayout`,
+  `MissingEvidencePolicy`, `PointColors`, and `ComponentEvolutionFigures`: the region-state evolution figures of
+  DesignOptPy `plot_component_evolution` in separate or series layout, with missing-evidence reports, classifier work
+  counts, and the reuse of the trimmed grid of the previous iteration. Under the partial policy, each region state is
+  drawn when its own regions are retained. Three-coordinate figures write the panel title of `plot_title` and draw
+  the design-space box as a cube (each axis normalized separately), also for unequal coordinate ranges. They do not
+  classify the region at the start, which a surface cannot show, so `query_count` counts the drawn regions only, as in
+  DesignOptPy. In a series, the panel that carries the legend grows by one legend row per legend line, also for the
+  two-line keys of the grown region and of the samples excluded by another component, so its plot keeps the size of
+  the other plots. A three-coordinate series writes the component and the acceptability rule on three lines, so the
+  legend title is not cut off.
+  `evolution_sample_classes` holds the sample-class rule. The library prints nothing.
+- Add `serde_json` (with `float_roundtrip`) as a development dependency for the reference-vector test.
+
 ### Generators of the product-family helpers own their state (breaking)
 
 - The `rng` parameters of `uav_product_family::box_solution_space`, `component_solution_space`, and
