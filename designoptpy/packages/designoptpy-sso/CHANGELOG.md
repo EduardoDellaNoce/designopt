@@ -261,6 +261,18 @@
 - The batch views match reference IDs exactly: a `reference_id` names a case only when it equals the case ID, as the
   batch runner compares IDs. This holds for the Sensitivity groups, the reference roles, and the reference families
   of the final-value view. Before, the views compared the IDs after `str.casefold`, so `BASE` named the case `base`.
+- The batch views draw runs whose total evaluations are unavailable (NaN or infinite): such a total draws no point
+  and no text, and the evaluation axes take their range from the finite totals (0 to 1, or 0 to 1.15 in the
+  Sensitivity view, without one). Before, the final-value and Sensitivity views raised `ValueError` ("Axis limits
+  cannot be NaN or Inf").
+- The cost view and the many-run color rule keep every run with equal total evaluations and equal last measure as
+  non-dominated, because neither run beats the other strictly. Before, only the first of them in case order was kept.
+  Tied runs share one point: a front line needs two or more points, and the caption "front of the runs with purity 1:
+  <ID> alone" names every tied run of a one-point front.
+- The Sensitivity view of `growth_rate` uses one tolerance (relative `1e-9`, absolute `1e-12`) to decide that a run
+  started at a clipped rate, both for the line rule (no line into the run, "before clipping" label) and for the
+  clipping marks. Before, the line rule used the relative tolerance `1e-5`, so a run whose started rate differed by a
+  relative amount between `1e-9` and `1e-5` was marked as clipped but kept its line.
 - In every batch view, an open marker means a last sample purity below 1, and reference runs are dark grey diamonds.
 - X-Ray domain defaults follow the color roles. A violated quantity defaults to the red of bad designs (`#EE6677`; was
   pure red), also for a workbook violation cell without a resolved fill. The draggable bound lines default to the blue

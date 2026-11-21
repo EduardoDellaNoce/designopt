@@ -1980,16 +1980,29 @@ def _non_dominated(measure: np.ndarray, evaluations: np.ndarray) -> list[int]:
     list of int
         Positions of the non-dominated runs, in increasing cost. A run is dominated when
         another run has an equal or larger measure for equal or fewer evaluations, one of
-        them strictly. Runs without a finite measure or cost are left out.
+        them strictly. Runs with equal cost and equal measure do not dominate each other,
+        so all of them are kept, in case order. Runs without a finite measure or cost are
+        left out.
+
+    Notes
+    -----
+    The runs are sorted by increasing cost, ties by decreasing measure; the stable sort
+    (``numpy.lexsort``) keeps the case order of exact ties. A walk over this order keeps a
+    run when its measure exceeds the measure of the last kept run, because no run before it
+    has as much measure for no more cost. It also keeps a run with the same measure and the
+    same cost as the last kept run: that run is an exact tie, which neither run beats
+    strictly. The last kept run has the largest measure of all runs so far, so the walk
+    compares each run with that run only.
     """
     finite = np.isfinite(measure) & np.isfinite(evaluations)
     order = [index for index in np.lexsort((-measure, evaluations)) if finite[index]]
     front: list[int] = []
-    best = -np.inf
     for index in order:
-        if measure[index] > best:
+        if not front or measure[index] > measure[front[-1]]:
             front.append(int(index))
-            best = float(measure[index])
+        elif measure[index] == measure[front[-1]] and evaluations[index] == evaluations[front[-1]]:
+            # An exact tie with the last kept run: neither run dominates the other.
+            front.append(int(index))
     return front
 
 
@@ -2696,6 +2709,17 @@ def _executed_growth_rate(metrics: BoxRunMetrics) -> float | None:
     return None
 
 
+# A run started at a clipped growth rate when its started rate ``a`` and its option value
+# ``b`` fail ``numpy.isclose(a, b, rtol=..., atol=...)``, that is
+# ``|a - b| > atol + rtol * |b|``. A clip sets the rate exactly to a limit, and an unclipped
+# run records its option value, so the relative tolerance only has to cover rounding.
+# The line rule of the sensitivity view (no line into clipped runs, the "before clipping"
+# label) and the clipping marks (:func:`_mark_clipped_growth`) use this one tolerance, so a
+# run that loses its line always gets a mark, and a marked run never keeps its line.
+_CLIPPED_RATE_RTOL = 1e-9
+_CLIPPED_RATE_ATOL = 1e-12
+
+
 def _mark_clipped_growth(
     axes: Sequence[Axes],
     requested: np.ndarray,
@@ -2725,12 +2749,15 @@ def _mark_clipped_growth(
     ran at one rate ``r`` and the clipped runs are exactly the runs that requested more than
     ``r``, a grey band covers the requested values above ``r`` (or below ``r`` for a
     minimum), and a dotted line marks ``r``. Otherwise each clipped run gets its executed
-    rate written above its point in the top panel.
+    rate written above its point in the top panel. A run is clipped when its executed rate
+    is not close to its requested rate, with the tolerance ``_CLIPPED_RATE_RTOL`` and
+    ``_CLIPPED_RATE_ATOL`` that the line rule of the sensitivity view also uses.
     """
     clipped = [
         index
         for index, rate in enumerate(executed)
-        if rate is not None and not np.isclose(rate, requested[index], rtol=1e-9, atol=1e-12)
+        if rate is not None
+        and not np.isclose(rate, requested[index], rtol=_CLIPPED_RATE_RTOL, atol=_CLIPPED_RATE_ATOL)
     ]
     if not clipped:
         return []
@@ -2743,7 +2770,7 @@ def _mark_clipped_growth(
             index
             for index, value in enumerate(requested)
             if (value > limit if above else value < limit)
-            and not np.isclose(value, limit, rtol=1e-9, atol=1e-12)
+            and not np.isclose(value, limit, rtol=_CLIPPED_RATE_RTOL, atol=_CLIPPED_RATE_ATOL)
         }
         if beyond == set(clipped):
             # The band runs from the limit to the axis edge; the axes share the horizontal
@@ -2987,12 +3014,15 @@ def _sensitivity_figures(
         context_below = all_values[3] < 1.0
         # A run whose requested growth rate was clipped ran at another rate: it is drawn
         # as a marker without a line, so no line suggests an effect of the option. The
-        # test compares the recorded start rate with the selected option value.
+        # test compares the recorded start rate with the selected option value, with the
+        # tolerance of the clipping marks (_CLIPPED_RATE_RTOL, _CLIPPED_RATE_ATOL).
         clipped = np.asarray(
             [
                 option_name == "growth_rate"
                 and (rate := _executed_growth_rate(metrics[index])) is not None
-                and not np.isclose(rate, option_value[index], atol=1e-12)
+                and not np.isclose(
+                    rate, option_value[index], rtol=_CLIPPED_RATE_RTOL, atol=_CLIPPED_RATE_ATOL
+                )
                 for index in individual
             ],
             dtype=bool,
@@ -3057,7 +3087,9 @@ def _sensitivity_figures(
             ],
         )
         axes[0].yaxis.set_major_locator(MaxNLocator(nbins=5, steps=_TICK_STEPS))
-        largest_cost = max(float(np.nanmax(all_values[2])), 1.0)
+        # Only finite totals set the axis: an unavailable total (NaN or infinite) draws no
+        # point, and without a finite total the axis keeps the range 0 to 1.15.
+        largest_cost = max([1.0, *(float(cost) for cost in all_values[2] if np.isfinite(cost))])
         axes[1].set_ylim(0.0, 1.15 * largest_cost)
         _thousands_axis(axes[1], largest_cost, ylabels[1], which="y")
         _fraction_axis(axes[2])
@@ -3353,9 +3385,20 @@ def _comparison_figures(
                 for item, style in named
             ],
         )
+    # The unit rule reads the finite counts only: an unavailable count draws nothing.
     _thousands_axis(
         bottom,
-        max(float(np.nanmax(item.cumulative_evaluations)) for item, _ in runs),
+        max(
+            [
+                0.0,
+                *(
+                    float(count)
+                    for item, _ in runs
+                    for count in item.cumulative_evaluations
+                    if np.isfinite(count)
+                ),
+            ]
+        ),
         "total evaluations",
         narrow=False,
     )
@@ -3686,11 +3729,12 @@ def _cost_figure(
     -----
     A run is non-dominated when no other run has a larger or equal last measure for fewer or
     equal evaluations, with at least one strict; the caption states this rule. A grey ring marks
-    each non-dominated run, also when one run dominates all others; with two or more, a
-    thin grey step line joins them
-    into the front of the largest measure for a given cost. The front ignores the sample
-    purity, and its legend key says so; when the runs that reached purity 1 form another front
-    of two or more runs, a dash-dot line shows it. Points are labeled with their case IDs where the
+    each non-dominated run, also when one run dominates all others. Runs with equal cost and
+    equal measure are all non-dominated and share one point. When the non-dominated runs lie
+    at two or more points, a thin grey step line joins them into the front of the largest
+    measure for a given cost. The front ignores the sample purity, and its legend key says
+    so; when the runs that reached purity 1 form another front of two or more points, a
+    dash-dot line shows it. Points are labeled with their case IDs where the
     labels fit (see :func:`_label_points`); the reference and non-dominated runs come
     first. With more than ``_MANY_RUNS`` runs, a cluster of overlapping points gets a
     capital letter, and a run whose name finds no room gets its case number (position in
@@ -3717,8 +3761,11 @@ def _cost_figure(
     for members, style, _ in groups:
         axis.plot(evaluations[members], measure[members], **style)
     handles = _run_marker_keys(groups)
+    # Exactly tied runs share one point: the number of points, not of runs, decides
+    # whether a front forms a line.
+    front_points = len(set(zip(evaluations[front].tolist(), measure[front].tolist(), strict=True)))
     ring: dict[str, Any] = {
-        "linestyle": "-" if len(front) > 1 else "none",
+        "linestyle": "-" if front_points > 1 else "none",
         "linewidth": _line(1.0),
         "color": NEUTRAL_COLOR,
         "marker": "o",
@@ -3741,8 +3788,12 @@ def _cost_figure(
     pure_front = _non_dominated(pure_measure, evaluations)
     pure_x = np.repeat(evaluations[pure_front], 2)[1:]
     pure_y = np.repeat(measure[pure_front], 2)[:-1]
-    # A front of one run is a single point, already ringed or plain: no line to draw.
-    if len(pure_front) > 1 and pure_front != front:
+    pure_points = len(
+        set(zip(evaluations[pure_front].tolist(), measure[pure_front].tolist(), strict=True))
+    )
+    # A front of one point (one run, or exactly tied runs) is already ringed or plain: no
+    # line to draw.
+    if pure_points > 1 and pure_front != front:
         axis.plot(
             pure_x,
             pure_y,
@@ -3845,10 +3896,10 @@ def _cost_figure(
         letters=many,
     )
     extra: list[str] = []
-    if len(pure_front) == 1 and pure_front != front:
-        extra.append(
-            f"front of the runs with purity 1: {_identifier(cases[pure_front[0]].id)} alone"
-        )
+    if pure_points == 1 and pure_front != front:
+        # Exactly tied runs of that front share its one point; each of them is named.
+        names = ", ".join(_identifier(cases[index].id) for index in pure_front)
+        extra.append(f"front of the runs with purity 1: {names} alone")
     if merged:
         # The merge rule and the degree sign are explained only when a label uses them.
         extra.append(
@@ -4263,7 +4314,8 @@ def _final_values_figure(
                 path_effects=[patheffects.withStroke(linewidth=_line(2.0), foreground="white")],
             )
     # Evaluations are counts: the axis starts at zero, with room for the largest marker.
-    largest = float(np.nanmax(totals))
+    # Only finite totals set the axis; an unavailable total has no dot and no text.
+    largest = max([0.0, *(float(total) for total in totals if np.isfinite(total))])
     axes[2].set_xlim(0.0, 1.1 * largest if largest > 0.0 else 1.0)
     _thousands_axis(axes[2], largest, _panel_label("total evaluations"))
     _write_row_values(axes[2], totals, row_positions, _count_texts(totals))

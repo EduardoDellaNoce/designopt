@@ -898,3 +898,103 @@ def test_sensitivity_axis_names_the_value_source() -> None:
         cases, (box, box), plot_families=("sensitivity",), executed_options=executed_options
     )
     assert executed.axes[-1].get_xlabel().endswith("(executed)")
+
+
+def test_unavailable_total_evaluations_keep_the_batch_views_drawable() -> None:
+    """Nonfinite total evaluations draw nothing and leave finite evaluation axes.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The series functions mark an infinite or NaN cumulative evaluation count as unavailable,
+    so the plots must draw the run without that count. With one finite run (9 evaluations),
+    the total-evaluation axes of the final-value and sensitivity views end at 1.1 and 1.15
+    times 9. Without a finite total, they keep their default ranges, 0 to 1 and 0 to 1.15.
+
+    Regression: ``ValueError("Axis limits cannot be NaN or Inf")`` from the final-value or
+    sensitivity view for a run whose evaluation count is unavailable.
+    """
+    cases, box, _ = _metric_fixture()
+    for value in (np.inf, np.nan):
+        unavailable = replace(box, cumulative_evaluations=np.array([value, value]))
+        for metrics, final_high, sensitivity_high in (
+            ((box, unavailable), 1.1 * 9.0, 1.15 * 9.0),
+            ((unavailable, unavailable), 1.0, 1.15),
+        ):
+            final = plot_batch_box_metrics(cases, metrics, plot_families=("comparison",))[-1]
+            np.testing.assert_allclose(final.axes[2].get_xlim(), (0.0, final_high))
+            (sensitivity,) = plot_batch_box_metrics(cases, metrics, plot_families=("sensitivity",))
+            np.testing.assert_allclose(sensitivity.axes[1].get_ylim(), (0.0, sensitivity_high))
+
+
+def test_runs_with_equal_cost_and_measure_are_both_non_dominated() -> None:
+    """Two runs with equal total evaluations and equal last measure are both non-dominated.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    A run is dominated when another run has at least its last measure for no more
+    evaluations, one of them strictly. The runs ``a`` and ``b`` tie exactly, so neither
+    dominates the other, and both dominate the five other runs. With more than six runs, the
+    evaluation view keeps an item color and a legend entry "<ID> (non-dominated)" for each
+    non-dominated run.
+
+    Regression: Only the first of two exactly tied runs is shown as non-dominated.
+    """
+    _, box, _ = _metric_fixture()
+    best = replace(box, measure_before_trim=np.array([1.0, 2.0]))
+    dominated = replace(box, cumulative_evaluations=np.array([4, 12]))
+    names = ("a", "b", "c", "d", "e", "f", "g")
+    cases = tuple(BatchCase(name, "", {}) for name in names)
+    figures = plot_batch_box_metrics(
+        cases, (best, best, *(dominated,) * 5), plot_families=("comparison",)
+    )
+    texts = {
+        text.get_text() for figure in figures for legend in figure.legends for text in legend.texts
+    }
+    assert {"a (non-dominated)", "b (non-dominated)"} <= texts
+    assert not any(f"{name} (non-dominated)" in texts for name in names[2:])
+
+
+def test_one_tolerance_decides_the_line_and_the_mark_of_a_clipped_growth_rate() -> None:
+    """A started rate close to, but not at, the requested rate loses its line and gets a mark.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The run ``high`` requests the growth rate 0.3 and starts at ``0.3 * (1 - 1e-7)``. This
+    relative difference lies between the two tolerances used before (``1e-9`` for the
+    clipping marks, ``1e-5`` for the line). One tolerance now decides both: the caption
+    marks the clipped start, and the axis label says "before clipping", which the line rule
+    sets when no line joins a clipped run.
+
+    Regression: A run that is marked as clipped but keeps its line, so the label and the
+    caption disagree.
+    """
+    _, box, _ = _metric_fixture()
+    near = replace(box, growth_rate=np.array([0.3 * (1.0 - 1e-7), 0.05]))
+    cases = (
+        BatchCase("base", "base", {"growth_rate": 0.1}),
+        BatchCase("high", "base", {"growth_rate": 0.3}),
+    )
+    (figure,) = plot_batch_box_metrics(cases, (box, near), plot_families=("sensitivity",))
+    assert "clipped rate" in _caption_text(figure)
+    assert figure.axes[-1].get_xlabel().endswith("(declared, before clipping)")
