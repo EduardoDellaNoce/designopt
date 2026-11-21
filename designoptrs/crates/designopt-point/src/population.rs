@@ -2063,6 +2063,30 @@ pub struct BruteForceOptions {
     pub initial_designs: Option<Array2<f64>>,
     /// Sampler for generated rows after any supplied initial designs.
     pub sampling: PopulationSampling,
+    /// Generate the rows of each batch just before the batch is evaluated. Default: false.
+    ///
+    /// Behavior: false generates every planned row before the first batch, in one sampler call.
+    /// True applies to generated rows only, so explicit `points` are an input error. Each batch
+    /// then first takes the remaining `initial_designs` rows, and one sampler call supplies the
+    /// missing rows of the batch; a batch that the initial designs fill makes no sampler call.
+    /// The batch size, the threshold test, the stop request, the incumbent, the counts, and the
+    /// status rules do not change. A batch that the budget denies is not generated. Exception:
+    /// under `PopulationFeasibilityOptions::reuse_equal_designs` the domain route reserves only the
+    /// batch rows without a stored observation, so it generates the batch before the reservation.
+    /// `planned_initial_population` then holds the supplied initial rows and every generated row,
+    /// in order (also a generated batch that the reservation then denied), and no row of a batch
+    /// that was never generated.
+    ///
+    /// Theory: the default uniform sampler draws one value per free coordinate in row order, so
+    /// lazy batches give exactly the rows of one eager call. A Latin hypercube or a custom sampler
+    /// builds one design per call, so a call per batch can give another row set.
+    /// Tradeoff: a threshold or callback stop leaves later rows ungenerated (less memory and no
+    /// sampler work for them), so the caller-owned generator stops earlier.
+    /// DesignOptPy has the same option (`SamplingOptions.lazy_sampling`). DesignOptPy generates a
+    /// denied batch before it learns of the denial, so after a denied run the generator states
+    /// differ, and a run whose first batch is denied returns the first supplied initial row here,
+    /// or no point without one, where DesignOptPy returns the first row of the generated batch.
+    pub lazy_sampling: bool,
     /// Policy for nonfinite observations.
     pub invalid_objective: InvalidObjectivePolicy,
     /// Retain all evaluated points and observations in final_population.
@@ -2080,6 +2104,7 @@ impl Default for BruteForceOptions {
             objective_threshold: None,
             initial_designs: None,
             sampling: PopulationSampling::Uniform,
+            lazy_sampling: false,
             invalid_objective: InvalidObjectivePolicy::Error,
             retain_populations: true,
             history: PopulationHistoryOptions::default(),
@@ -2087,10 +2112,15 @@ impl Default for BruteForceOptions {
     }
 }
 
+/// Input error of `BruteForceOptions::lazy_sampling` with explicit points, which supply every row.
+pub(crate) const LAZY_SAMPLING_WITH_POINTS: &str =
+    "lazy_sampling applies to generated rows; explicit points supply every row";
+
 impl BruteForceOptions {
     /// Reject controls that do not need a box: the history settings, `batch_size == Some(0)`,
     /// and a NaN `objective_threshold`. Return an input error before any model work. The solver
-    /// also checks the box widths and the explicit and initial rows against the box.
+    /// also checks the box widths and the explicit and initial rows against the box, and rejects
+    /// `lazy_sampling` with explicit points, which this method cannot see.
     pub fn validate(&self) -> Result<()> {
         validate_history(&self.history)?;
         if self.batch_size == Some(0) {
@@ -2118,6 +2148,13 @@ impl BruteForceOptions {
 /// This entry point requires box-feasible samples; the domain entry point exposes raw sweep semantics.
 /// In generated mode, a `ChaCha8Rng` generator is copied into `initial_rng_state` before the first
 /// draw. Explicit points draw nothing, so they record no generator state.
+/// By default, one sampler call generates every planned row before the first batch. With
+/// `options.lazy_sampling`, each admitted batch takes the remaining initial designs, and one
+/// sampler call generates its missing rows after the budget admitted the batch; a denied batch
+/// draws nothing (see `BruteForceOptions::lazy_sampling`).
+/// Errors: `InvalidInput` for invalid options, rows, or widths, and for `lazy_sampling` with
+/// explicit points (`"lazy_sampling applies to generated rows; explicit points supply every row"`),
+/// before any draw or callback. Callback errors propagate.
 pub fn brute_force_sampling(
     objective: &mut dyn Objective,
     bounds: &DesignBox,
@@ -2139,11 +2176,21 @@ pub fn brute_force_sampling(
     if points.is_none() {
         validate_initial(bounds, supplied, options.max_evaluations)?;
     }
+    if points.is_some() && options.lazy_sampling {
+        return input_error(LAZY_SAMPLING_WITH_POINTS);
+    }
     let planned = points.map_or(options.max_evaluations, |x| x.nrows());
     let count = planned.min(options.max_evaluations);
     let rng_state = points.is_none().then(|| copy_rng_state(&*rng)).flatten();
-    let candidates = if let Some(points) = points {
+    let lazy = options.lazy_sampling;
+    let mut candidates = if let Some(points) = points {
         points.slice_axis(Axis(0), Slice::from(..count)).to_owned()
+    } else if lazy {
+        // Only the supplied initial rows exist before the first batch.
+        supplied.map_or_else(
+            || Array2::zeros((0, bounds.dimension())),
+            |rows| rows.to_owned(),
+        )
     } else {
         initial_designs(bounds, supplied, count, options.sampling, rng)?
     };
@@ -2165,7 +2212,9 @@ pub fn brute_force_sampling(
     };
     let mut run = ScalarRun::new(objective, &shared);
     run.initial_rng_state = rng_state;
-    run.initial_plan = Some(candidates.clone());
+    if !lazy {
+        run.initial_plan = Some(candidates.clone());
+    }
     let mut values = Vec::with_capacity(count);
     let mut processed = 0;
     let mut iteration = 0;
@@ -2179,6 +2228,14 @@ pub fn brute_force_sampling(
         if !run.fits(end - processed) {
             status = PopulationStop::MaxEvaluations;
             break;
+        }
+        if lazy && end > candidates.nrows() {
+            // The remaining initial designs come first; one sampler call fills the rest.
+            let missing = end - candidates.nrows();
+            let generated = initial_designs(bounds, None, missing, options.sampling, rng)?;
+            candidates
+                .append(Axis(0), generated.view())
+                .expect("generated rows have the box dimension");
         }
         // The samples of one batch are independent, so they form one objective batch.
         values.extend(
@@ -2213,6 +2270,10 @@ pub fn brute_force_sampling(
             .to_owned(),
         objectives: values,
     };
+    if lazy {
+        // The plan holds the supplied initial rows and every generated row, in order.
+        run.initial_plan = Some(candidates);
+    }
     let initial = if processed > 0 {
         ScalarPopulation {
             points: final_state
@@ -2985,7 +3046,12 @@ pub fn brute_force_sampling_with_domain(
 /// Compare direct samples with optional missing-row sampling and an explicit outside-box policy.
 /// Inputs and outputs follow brute_force_sampling_with_domain. `options.initial_designs` holds initial
 /// generated-mode rows, and extension selects Reject or Sweep. Explicit points replace that initial set
-/// and bypass the sampler. No sampler call occurs when the initial set is complete.
+/// and bypass the sampler. By default, the sampler (`callbacks.sampling`, else `options.sampling`)
+/// runs once for all missing rows before the first batch, and not at all when the initial set is
+/// complete. With `options.lazy_sampling`, it runs once per batch that needs generated rows, with
+/// that batch's positive missing count, after the reservation of the batch (before it under
+/// `reuse_equal_designs`, which needs the rows to reserve); see `BruteForceOptions::lazy_sampling`.
+/// `lazy_sampling` with explicit points is an input error before any draw or callback.
 /// Continuous Sweep rows remain unchanged and use residual-only qualification; domain_feasible still
 /// reports their true box membership. Integer Sweep projects every coordinate, matching Python.
 /// Generated samples always project to the bounded domain. Both original work caps remain hard.
@@ -3034,6 +3100,9 @@ pub fn brute_force_sampling_with_callbacks(
     if options.objective_threshold.is_some_and(f64::is_nan) {
         return input_error("objective_threshold must not be NaN");
     }
+    if points.is_some() && options.lazy_sampling {
+        return input_error(LAZY_SAMPLING_WITH_POINTS);
+    }
     let domain = IntegerDomain::new(problem, feasibility.integer_projection)?;
     let planned = points.map_or(options.max_evaluations, |x| x.nrows());
     let objective_count = planned.min(options.max_evaluations);
@@ -3041,7 +3110,9 @@ pub fn brute_force_sampling_with_callbacks(
     let pair_count = objective_count;
     // Explicit points draw nothing, so only generated mode records the generator.
     let rng_state = points.is_none().then(|| copy_rng_state(&*rng)).flatten();
-    let candidates = if let Some(points) = points {
+    let lazy = options.lazy_sampling;
+    let dimension = problem.bounds.dimension();
+    let mut candidates = if let Some(points) = points {
         points
             .slice_axis(Axis(0), Slice::from(..pair_count))
             .to_owned()
@@ -3049,7 +3120,10 @@ pub fn brute_force_sampling_with_callbacks(
         let initial = options.initial_designs.as_ref();
         let supplied = initial.map_or(0, |x| x.nrows()).min(pair_count);
         let kept = initial.map(|x| x.slice_axis(Axis(0), Slice::from(..supplied)));
-        if let Some(sampler) = callbacks
+        if lazy {
+            // Only the supplied initial rows exist before the first batch.
+            kept.map_or_else(|| Array2::zeros((0, dimension)), |rows| rows.to_owned())
+        } else if let Some(sampler) = callbacks
             .sampling
             .as_mut()
             .filter(|_| supplied < pair_count)
@@ -3097,14 +3171,26 @@ pub fn brute_force_sampling_with_callbacks(
     run.outside_points = extension.outside_points;
     run.allow_outside =
         points.is_some() && extension.outside_points == SamplingOutsidePolicy::Sweep;
-    let mut initial_plan = candidates.clone();
-    if !run.allow_outside {
-        for mut row in initial_plan.rows_mut() {
-            let point = domain.project(row.view(), problem.bounds)?;
-            row.assign(&point);
+    let allow_outside = run.allow_outside;
+    let bounds = problem.bounds;
+    // The plan holds the projected rows of `candidates`; a lazy run knows them only at the end.
+    let project_plan = |candidates: &Array2<f64>| -> Result<Array2<f64>> {
+        let mut plan = candidates.clone();
+        if !allow_outside {
+            for mut row in plan.rows_mut() {
+                let point = domain.project(row.view(), bounds)?;
+                row.assign(&point);
+            }
         }
+        Ok(plan)
+    };
+    if !lazy {
+        run.initial_plan = Some(project_plan(&candidates)?);
     }
-    run.initial_plan = Some(initial_plan);
+    // Without the exact-design store, every lazy batch row needs a call, so the batch is reserved
+    // before it is drawn. With the store, the reservation needs the projected rows first.
+    let reserve_before_draw = lazy && !feasibility.reuse_equal_designs;
+    let has_constraints = problem.constraints.is_some();
     let mut state = Vec::with_capacity(pair_count);
     let mut processed = 0usize;
     let mut iteration = 0;
@@ -3117,24 +3203,48 @@ pub fn brute_force_sampling_with_callbacks(
         let remaining = pair_count - processed;
         let count = batch.min(remaining);
         let end = processed + count;
+        if reserve_before_draw && let Some(stop) = run.reserve_batch(count, has_constraints) {
+            status = stop;
+            break;
+        }
+        if lazy && end > candidates.nrows() {
+            // The remaining initial designs come first; one sampler call fills the rest.
+            let missing = end - candidates.nrows();
+            let generated = if let Some(sampler) = callbacks.sampling.as_mut() {
+                let sampled = sampler(problem.bounds, missing, rng)?;
+                if sampled.dim() != (missing, dimension) || sampled.iter().any(|x| !x.is_finite()) {
+                    return input_error(
+                        "direct sampler must return the requested finite design matrix",
+                    );
+                }
+                sampled
+            } else {
+                initial_designs(problem.bounds, None, missing, options.sampling, rng)?
+            };
+            candidates
+                .append(Axis(0), generated.view())
+                .expect("generated rows have the box dimension");
+        }
         let mut points = candidates
             .slice_axis(Axis(0), Slice::from(processed..end))
             .to_owned();
-        if !run.allow_outside {
+        if !allow_outside {
             for mut point in points.rows_mut() {
                 let projected = domain.project(point.view(), problem.bounds)?;
                 point.assign(&projected);
             }
         }
-        // Reserve only the batch designs that need a call.
-        let required = run
-            .reuse_flags(points.rows())
-            .iter()
-            .filter(|reused| !**reused)
-            .count();
-        if let Some(stop) = run.reserve_batch(required, problem.constraints.is_some()) {
-            status = stop;
-            break;
+        if !reserve_before_draw {
+            // Reserve only the batch designs that need a call.
+            let required = run
+                .reuse_flags(points.rows())
+                .iter()
+                .filter(|reused| !**reused)
+                .count();
+            if let Some(stop) = run.reserve_batch(required, has_constraints) {
+                status = stop;
+                break;
+            }
         }
         // The samples of one batch are independent, so they form one callback batch per channel.
         state.extend(run.evaluate_rows(problem, &domain, points.view())?);
@@ -3156,6 +3266,10 @@ pub fn brute_force_sampling_with_callbacks(
             status = FeasiblePopulationStop::ObjectiveThreshold;
             break;
         }
+    }
+    if lazy {
+        // The supplied initial rows and every generated row, also a generated denied batch.
+        run.initial_plan = Some(project_plan(&candidates)?);
     }
     let initial = state.first().cloned().into_iter().collect();
     Ok(run.finish(problem, initial, state, status))
@@ -4226,6 +4340,9 @@ pub struct PopulationConvergenceState<'a> {
 
 /// Produce exactly count finite design rows. Solvers project returned rows before model calls.
 /// The callback receives the finite box and the run's explicit random generator.
+/// Initialization calls it once with the missing row count, and never with zero rows. Lazy direct
+/// sampling (`BruteForceOptions::lazy_sampling`) calls it once per batch that needs generated rows,
+/// with that batch's positive missing count.
 pub type PopulationSamplingCallback<'a> =
     dyn FnMut(&DesignBox, usize, &mut dyn RngCore) -> Result<Array2<f64>> + 'a;
 
@@ -4246,6 +4363,7 @@ pub type PopulationConvergenceCallback<'a> =
 #[derive(Default)]
 pub struct PopulationCallbacks<'a> {
     /// Sample only missing initial rows. None uses the method's named sampling strategy.
+    /// Lazy direct sampling calls it once per batch that needs generated rows instead.
     pub sampling: Option<&'a mut PopulationSamplingCallback<'a>>,
     /// Replace the default convergence criterion after each completed generation.
     ///

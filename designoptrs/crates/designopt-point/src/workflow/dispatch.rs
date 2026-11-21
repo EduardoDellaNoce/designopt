@@ -35,11 +35,11 @@ use crate::nelder_mead::{NelderMeadOptions, NelderMeadResult, nelder_mead};
 use crate::population::{
     BruteForceOptions, CovarianceMatrixAdaptationOptions, DifferentialEvolutionOptions,
     DirectSamplingOptions, FeasiblePopulationCandidate, FeasiblePopulationResult,
-    GeneticAlgorithmOptions, InfeasibleObjectiveEvaluation, ParetoSearchOptions,
-    ParticleSwarmOptions, PopulationCallbacks, PopulationFeasibilityOptions, PopulationProblem,
-    brute_force_sampling_with_callbacks, covariance_matrix_adaptation_with_domain,
-    differential_evolution_with_domain, genetic_algorithm_with_domain, particle_swarm_with_domain,
-    validate_feasibility_options,
+    GeneticAlgorithmOptions, InfeasibleObjectiveEvaluation, LAZY_SAMPLING_WITH_POINTS,
+    ParetoSearchOptions, ParticleSwarmOptions, PopulationCallbacks, PopulationFeasibilityOptions,
+    PopulationProblem, brute_force_sampling_with_callbacks,
+    covariance_matrix_adaptation_with_domain, differential_evolution_with_domain,
+    genetic_algorithm_with_domain, particle_swarm_with_domain, validate_feasibility_options,
 };
 use crate::{
     ConstrainedPatternSearchOptions, ConstrainedPatternSearchResult, EvaluationCounts, Objective,
@@ -343,6 +343,9 @@ impl PointSolver {
                 // and every merit term.
                 validate_feasibility_options(&solver.feasibility, false)?;
                 solver.options.validate()?;
+                if solver.points.is_some() && solver.options.lazy_sampling {
+                    return input_error(LAZY_SAMPLING_WITH_POINTS.into());
+                }
                 // Without explicit points, the start rows become the initial samples, and the
                 // sampler rejects more initial samples than `max_evaluations`. A refinement phase
                 // has one start row, so `max_evaluations == 0` always fails there.
@@ -578,7 +581,8 @@ impl Default for WorkflowOptions {
 /// `FeasibleFirst` for DE, PSO, GA, and CMA-ES, `ScalarMerit` together with
 /// `InfeasibleObjectiveEvaluation::Skip` for DE, PSO, GA, and CMA-ES,
 /// `GeneticAlgorithmOptions::reuse_equal_designs`, `InfeasibleObjectiveEvaluation::Skip` for GA
-/// and CMA-ES, and, for sampling without explicit points, more start rows than `max_evaluations`
+/// and CMA-ES, `BruteForceOptions::lazy_sampling` with explicit sampling points, and, for
+/// sampling without explicit points, more start rows than `max_evaluations`
 /// (so a sampling refinement with `max_evaluations == 0`). So an invalid refinement option runs no
 /// search callback. Checks that need the box or the refinement start (for example velocity-limit
 /// lengths or a box-width overflow) run when the phase starts, as the DesignOptPy solvers check

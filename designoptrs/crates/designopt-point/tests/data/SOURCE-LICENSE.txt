@@ -6,6 +6,10 @@ DesignOptPy implementation of the same behavior (package designoptpy-point):
 - G077-lagrange-tolerance.json: the release decision of the multiplier-sign
   tolerance of the active-set quadratic program solver. The tests in
   active_set_lagrange_tolerance.rs read it.
+- G096-lazy-sampling-batches.json: the sampler requests, the evaluated rows,
+  and the selected observation of direct sampling with and without lazy
+  sampling (sampling_optimization in methods/sampling_optimization.py). The
+  tests in brute_force_lazy_sampling.rs read it.
 - G109-objective-base-terms.json: the four weighted objective base term
   matrices, the term-definition masks has_nominal, has_lower, and has_upper,
   and the linear scalarization (objective_base_terms and scalarize_linear in

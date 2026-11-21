@@ -363,8 +363,9 @@ fn invalid_refinement_options_fail_before_any_callback() {
 /// before its own first callback: scalar-merit selection for direct sampling, which ranks feasible
 /// first only; scalar-merit selection together with an objective skip at infeasible designs for
 /// differential evolution and particle swarm, because scalar-merit ranking reads every objective;
-/// and a merit weight under feasible-first differential evolution, which its ranking would not
-/// read. The error keeps the message of the domain form.
+/// a merit weight under feasible-first differential evolution, which its ranking would not read;
+/// and lazy sampling with explicit sampling points, which supply every row. The error keeps the
+/// message of the domain form.
 /// Regression: the workflow check accepts an option that the domain form always rejects, so the
 /// search phase calls the model before the refinement phase rejects it.
 #[test]
@@ -409,6 +410,18 @@ fn rejected_refinement_constraint_selection_fails_before_any_callback() {
             "constraint_selection feasible-first does not read inequality_merit_weight",
             PointSolver::DifferentialEvolution(PopulationSolver {
                 feasibility: merit_weight,
+                ..Default::default()
+            }),
+        ),
+        (
+            "sampling lazy with explicit points",
+            "lazy_sampling applies to generated rows; explicit points supply every row",
+            PointSolver::Sampling(SamplingSolver {
+                options: BruteForceOptions {
+                    lazy_sampling: true,
+                    ..Default::default()
+                },
+                points: Some(array![[0.5]]),
                 ..Default::default()
             }),
         ),

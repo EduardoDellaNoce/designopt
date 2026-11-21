@@ -52,9 +52,10 @@ optimization and the gradient methods have no variant yet. A penalty/barrier met
   `ScalarMerit` together with `InfeasibleObjectiveEvaluation::Skip` for DE, PSO, GA, and CMA-ES
   (scalar-merit ranking reads every objective), `GeneticAlgorithmOptions::reuse_equal_designs`
   (the domain form reads `PopulationFeasibilityOptions::reuse_equal_designs`),
-  `InfeasibleObjectiveEvaluation::Skip` for GA and CMA-ES (both rank finite objectives), and, for
-  sampling without explicit points, more start rows than `max_evaluations` (so a sampling
-  refinement with `max_evaluations == 0`).
+  `InfeasibleObjectiveEvaluation::Skip` for GA and CMA-ES (both rank finite objectives),
+  `BruteForceOptions::lazy_sampling` with explicit sampling points (lazy sampling applies to
+  generated rows only), and, for sampling without explicit points, more start rows than
+  `max_evaluations` (so a sampling refinement with `max_evaluations == 0`).
 
 So an invalid refinement option runs no search callback. Checks that need the box or the
 refinement start (for example velocity-limit lengths or a box-width overflow) run when the phase

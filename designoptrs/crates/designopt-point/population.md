@@ -349,6 +349,17 @@ A supplied design is known evidence, and it costs one row. The generator fills t
 Alternatively, pass explicit finite box-feasible sample rows through `points`. These rows replace the initial designs.
 Explicit rows replace generation, but they do not override the hard evaluation budget.
 
+By default, one sampler call generates every planned row before the first batch.
+`BruteForceOptions::lazy_sampling` (default false, as DesignOptPy `lazy_sampling`) generates the rows of each batch just before the batch is evaluated.
+Each batch first takes the remaining initial designs; one sampler call then supplies its missing rows, and a batch that the initial designs fill makes no call.
+A batch that the budget denies is not generated, so a threshold, callback, or budget stop leaves later rows ungenerated, and the generator stops earlier.
+The default uniform sampler draws one value per free coordinate in row order, so lazy batches give exactly the rows of one eager call.
+A Latin hypercube or a custom sampler builds one design per call, so one call per batch can give another row set.
+`planned_initial_population` then holds the supplied initial rows and every generated row, in order.
+Lazy sampling applies to generated rows only; with explicit `points` it is an input error.
+DesignOptPy learns of a budget denial only at the callback, so it generates the denied batch first. After a denied run the generator states therefore differ,
+and a run whose first batch is denied returns the first supplied initial row here, or no point without one, where DesignOptPy returns the first generated row.
+
 Check the optional objective threshold after each completed batch. NaN is invalid.
 Negative infinity disables threshold success; positive infinity accepts any finite feasible observation.
 An unspecified batch size uses `ceil(sqrt(sample_count))` rows with or without a threshold.
@@ -666,6 +677,10 @@ This fallback preserves selection capability for a single positive weight.
 
 `brute_force_sampling_with_callbacks` accepts `DirectSamplingOptions` and optional initialization sampling.
 Generated mode retains `BruteForceOptions::initial_designs`, samples missing rows, and projects every row.
+The custom sampler runs once for all missing rows, or, with `lazy_sampling`, once per batch that needs generated rows,
+with that batch's positive missing count and after the batch reservation.
+Under `PopulationFeasibilityOptions::reuse_equal_designs` the reservation counts only rows without a stored observation,
+so a lazy batch is generated and projected first, and a denied batch stays in `planned_initial_population`.
 Explicit points replace the initial set and bypass the custom sampler.
 Both objective and constraint caps remain hard in either mode.
 
