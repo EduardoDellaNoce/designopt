@@ -99,6 +99,11 @@ Its supplied native callables use the active `bridge.callback` scope service.
 
 Component rankers can request lazy native measures through their scope.
 Family optimizers use `evaluate` with a real sample matrix.
+A family `metaheuristic` uses `sso_regions.assignment_cost` with one label vector (a list or an index array).
+It returns the verified finite cost of the decoded assignment, or `+inf` for an assignment without a verified design
+and after a budget or cancellation stop. Invalid labels fail the request. The family call then returns that first error,
+also when the callback catches it. This is a step protocol: the host drives the outer search one cost request at a time,
+while the native family call keeps the label decoding, the memo, and the budget.
 These services join the owning native ledger. They do not make hidden uncounted model calls.
 Foreign family callbacks receive supplied option channels as separate appended records.
 This replaces Python keyword expansion while preserving every supplied option.

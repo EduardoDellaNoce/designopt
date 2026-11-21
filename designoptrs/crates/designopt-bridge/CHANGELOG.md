@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+### Host protocols of the first parity wave
+
+These entries complete the exposure of the first parity wave. Results of existing calls do not change.
+
+- sso_regions family: `optimize_product_family` takes `metaheuristic` (host callback, default None) and
+  `metaheuristic_options` (record, default None), and `options.assignment_search` accepts `custom`. The callback
+  replaces the outer assignment search: it is called once as `metaheuristic(lower_bounds, upper_bounds[, options])`
+  (index arrays of `n - 1` zeros and `[1, ..., n - 1]`), asks the cost of one label vector with the new scope service
+  `sso_regions.assignment_cost(labels) -> real`, and returns `{assignment_values, output}`. A metaheuristic selects
+  `custom`; with another explicit search the call fails with `metaheuristic needs assignment_search custom`, and
+  `custom` without one fails with `assignment_search custom needs a metaheuristic`. The result reports
+  `selected_assignment` as an `AssignmentScheme` object.
+
 ### Native options, records, and operations of the first parity wave
 
 The operation `doc` strings of `Registry::describe()` give the domain and the default of each new keyword.

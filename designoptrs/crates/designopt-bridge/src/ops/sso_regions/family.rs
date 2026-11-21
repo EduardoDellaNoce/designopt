@@ -1,7 +1,7 @@
 //! Native family options and operation handlers.
 
 use super::components::prepared_regions;
-use super::family_execution::{HostOptimizer, prepared_assignments};
+use super::family_execution::{HostMetaheuristic, HostOptimizer, prepared_assignments};
 use super::shared::*;
 use crate::ops::evidence::{array_value, to_value};
 use crate::*;
@@ -209,6 +209,9 @@ fn family_options(dictionary: Option<&Value>) -> BridgeResult<FamilyOptimization
                         .is_ok_and(|name| name == "exhaustive")
                     {
                         FamilyAssignmentSearch::Exhaustive
+                    } else if value.as_text().is_ok_and(|name| name == "custom") {
+                        // The host `metaheuristic` callback proposes the labels.
+                        FamilyAssignmentSearch::Custom
                     } else {
                         let dictionary = value;
                         if dictionary.as_record()?.len() != 1 {
@@ -1131,6 +1134,15 @@ fn family_search(
             HostOptimizer::new(value, setting(nested, "score_optimizer_options")?, context)
         })
         .transpose()?;
+    let mut metaheuristic = args
+        .optional("metaheuristic")
+        .map(|value| HostMetaheuristic::new(value, args.optional("metaheuristic_options"), context))
+        .transpose()?;
+    if metaheuristic.is_none() && args.optional("metaheuristic_options").is_some() {
+        return Err(BridgeError::invalid(
+            "metaheuristic_options needs a metaheuristic",
+        ));
+    }
     let cost = args.required("cost")?;
     let constraint = args.optional("constraint");
     let family_constraint = args.optional("family_constraint");
@@ -1264,9 +1276,35 @@ fn family_search(
             },
             finder: finder_callback.map(|_| &mut configured_finder as &mut CommonDesignFinder<'_>),
         },
-        metaheuristic: None,
+        metaheuristic: metaheuristic
+            .as_mut()
+            .map(|value| value as &mut dyn AssignmentMetaheuristic),
     };
-    let family_options = family_options(options)?;
+    let mut family_options = family_options(options)?;
+    // A host metaheuristic selects the custom search, as in DesignOptPy. Another explicit search
+    // would leave the callback unused, and the custom search has no proposals without one.
+    let custom = matches!(
+        family_options.assignment_search,
+        FamilyAssignmentSearch::Custom
+    );
+    match (
+        execution.metaheuristic.is_some(),
+        setting(options, "assignment_search")?.is_some(),
+        custom,
+    ) {
+        (true, false, _) => family_options.assignment_search = FamilyAssignmentSearch::Custom,
+        (true, true, false) => {
+            return Err(BridgeError::invalid(
+                "metaheuristic needs assignment_search custom",
+            ));
+        }
+        (false, _, true) => {
+            return Err(BridgeError::invalid(
+                "assignment_search custom needs a metaheuristic",
+            ));
+        }
+        _ => {}
+    }
     let variant_constraint =
         constraint.map(|_| &mut physical_callback as &mut VariantConstraint<'_>);
     let cancellation_callback = cancellation.map(|_| &mut cancel as &mut dyn FnMut() -> bool);
@@ -1340,6 +1378,15 @@ fn family_result_value(result: &FamilyOptimizationResult) -> BridgeResult<Value>
         &mut output,
         "subset_results",
         subsets_value(&result.subset_results)?,
+    )?;
+    // The custom search reports its selection as an assignment object, as `best.assignment` is.
+    set(
+        &mut output,
+        "selected_assignment",
+        result
+            .selected_assignment
+            .as_ref()
+            .map_or(Value::None, assignment_value),
     )?;
     set(
         &mut output,
@@ -1503,7 +1550,7 @@ pub(super) fn register(registry: &mut Registry) {
             Operation {
                 name: "optimize_product_family",
                 family: "sso_regions",
-                doc: "Optimize native packed family costs with separate group inequalities and complete-family residual channels. High-level native local constrained defaults stay unchanged. Final native checks qualify every host proposal.",
+                doc: "Optimize native packed family costs with separate group inequalities and complete-family residual channels. High-level native local constrained defaults stay unchanged. Final native checks qualify every host proposal. options.assignment_search is exhaustive (default), {genetic: {...}}, or custom. A metaheuristic callback selects custom (another explicit search is an input error) and replaces the outer search: it is called once as metaheuristic(lower_bounds, upper_bounds[, metaheuristic_options]) with index arrays of n - 1 zeros and [1, ..., n - 1] for n products, asks for the cost of one label vector with the scope service sso_regions.assignment_cost(labels) -> real (n - 1 reduced labels inside the bounds or n full labels; +inf for an assignment without a verified design or after a budget or cancellation stop; invalid labels fail the request and the call), and returns {assignment_values, output=None}. The result then reports selected_assignment (an AssignmentScheme) and metaheuristic_output; both are None for the built-in searches.",
                 params: &[
                     p("cost", Callback),
                     k("boxes", Optional(&List), "None"),
@@ -1524,6 +1571,8 @@ pub(super) fn register(registry: &mut Registry) {
                     k("optimizer_options", Optional(&Record), "None"),
                     k("common_optimizer", Optional(&Callback), "None"),
                     k("finder", Optional(&Callback), "None"),
+                    k("metaheuristic", Optional(&Callback), "None"),
+                    k("metaheuristic_options", Optional(&Record), "None"),
                 ],
                 run: optimize_family,
             },

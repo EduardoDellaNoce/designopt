@@ -5,7 +5,10 @@ use designopt_bridge::{
 };
 use designopt_core::{DesignBox, DesignEvaluation};
 use ndarray::{Array1, Array2};
-use std::{cell::Cell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 /// Build the bridge argument envelope with copied positional and keyword values.
 fn arguments(positional: Vec<Value>, keywords: Vec<(&str, Value)>) -> Value {
@@ -861,4 +864,205 @@ fn region_sampler_options_use_the_shared_names() {
         assert_eq!(error.kind, ErrorKind::InvalidInput);
         assert!(error.message.contains(old), "{}", error.message);
     }
+}
+
+/// Cost of a family design: the number of groups of its assignment, so fewer groups cost less.
+struct GroupCount;
+impl HostCallback for GroupCount {
+    /// Read the group count of the `AssignmentScheme` object that follows the design vector.
+    fn call(&self, args: Value, _scope: &mut CallScope<'_>) -> Result<Value, HostFailure> {
+        let values = args
+            .as_list()
+            .map_err(|error| HostFailure::new(error.message))?;
+        let groups = values[1]
+            .as_object()
+            .and_then(|object| {
+                object.with::<designopt_sso::family::AssignmentScheme, _>(|assignment| {
+                    Ok(assignment.number_of_groups())
+                })
+            })
+            .map_err(|error| HostFailure::new(error.message))?;
+        Ok(Value::Real(groups as f64))
+    }
+}
+
+/// Host outer search that asks the native cost of fixed label vectors through the scope service.
+///
+/// It records the bounds and the costs, ignores failed requests (to show that the native error wins),
+/// and returns the first cheapest proposal with an output text.
+struct FixedProposals {
+    proposals: Vec<Vec<u64>>,
+    bounds: Rc<RefCell<Vec<Vec<u64>>>>,
+    costs: Rc<RefCell<Vec<Option<f64>>>>,
+}
+impl HostCallback for FixedProposals {
+    /// Request each proposal once and select the cheapest answered one.
+    fn call(&self, args: Value, scope: &mut CallScope<'_>) -> Result<Value, HostFailure> {
+        let values = args
+            .as_list()
+            .map_err(|error| HostFailure::new(error.message))?;
+        for bound in values {
+            let (_, data) = bound
+                .as_index_array()
+                .map_err(|error| HostFailure::new(error.message))?;
+            self.bounds.borrow_mut().push(data.to_vec());
+        }
+        let mut best: Option<(f64, &Vec<u64>)> = None;
+        for labels in &self.proposals {
+            let request = Value::index_array(vec![labels.len()], labels.clone())
+                .map_err(|error| HostFailure::new(error.message))?;
+            let cost = scope
+                .request("sso_regions.assignment_cost", &request)
+                .and_then(|value| value.as_real())
+                .ok();
+            self.costs.borrow_mut().push(cost);
+            if let Some(cost) = cost
+                && best.is_none_or(|(lowest, _)| cost < lowest)
+            {
+                best = Some((cost, labels));
+            }
+        }
+        let selected = best.map_or_else(Vec::new, |(_, labels)| labels.clone());
+        Ok(Value::Record(vec![
+            (
+                "assignment_values".into(),
+                Value::index_array(vec![selected.len()], selected)
+                    .map_err(|error| HostFailure::new(error.message))?,
+            ),
+            ("output".into(), Value::Text("fixed proposals".into())),
+        ]))
+    }
+}
+
+/// Outcome of one custom family search: the result, the bounds that the host saw, and its costs.
+type CustomSearch = (
+    designopt_bridge::BridgeResult<Value>,
+    Vec<Vec<u64>>,
+    Vec<Option<f64>>,
+);
+
+/// Run a family search over three intervals with a host outer search and an optional explicit search.
+///
+/// Only products 0 and 1 overlap, so `[0, 0, 1]` (two groups) is the cheapest feasible assignment.
+fn custom_family_search(proposals: Vec<Vec<u64>>, assignment_search: Option<&str>) -> CustomSearch {
+    let registry = Registry::standard();
+    let boxes = [[0.0, 1.0], [0.5, 1.5], [2.0, 3.0]]
+        .into_iter()
+        .map(|[lower, upper]| {
+            Value::Object(ObjectCell::new(
+                "DesignBox",
+                DesignBox::new(Array1::from_vec(vec![lower]), Array1::from_vec(vec![upper]))
+                    .expect("interval"),
+            ))
+        })
+        .collect();
+    let bounds = Rc::new(RefCell::new(Vec::new()));
+    let costs = Rc::new(RefCell::new(Vec::new()));
+    let mut options = vec![(
+        "continuous".to_string(),
+        Value::Record(vec![
+            ("method".into(), Value::Text("coordinate-poll".into())),
+            ("maximum_iterations".into(), Value::UInt(20)),
+        ]),
+    )];
+    if let Some(search) = assignment_search {
+        options.push(("assignment_search".into(), Value::Text(search.into())));
+    }
+    let result = registry
+        .call(
+            "optimize_product_family",
+            &arguments(
+                vec![Value::Callback(CallbackCell::new(GroupCount))],
+                vec![
+                    ("boxes", Value::List(boxes)),
+                    ("options", Value::Record(options)),
+                    ("seed", Value::UInt(3)),
+                    (
+                        "metaheuristic",
+                        Value::Callback(CallbackCell::new(FixedProposals {
+                            proposals,
+                            bounds: Rc::clone(&bounds),
+                            costs: Rc::clone(&costs),
+                        })),
+                    ),
+                ],
+            ),
+        )
+        .map(|output| output.value);
+    let bounds = bounds.borrow().clone();
+    let costs = costs.borrow().clone();
+    (result, bounds, costs)
+}
+
+/// A host metaheuristic selects the custom family search, receives the reduced label bounds, asks the
+/// cost of reduced and full labels through `sso_regions.assignment_cost`, and gets its selection back
+/// as an `AssignmentScheme` object. A failed cost request is the error of the call, also when the host
+/// ignores it, and another explicit search with a metaheuristic is an input error.
+///
+/// Regression: C, C++, and Julia callers cannot replace the outer assignment search, receive other
+/// bounds or costs than the native custom search defines, or have invalid labels pass silently.
+#[test]
+fn host_metaheuristic_asks_assignment_costs_through_the_scope_service() {
+    let (result, bounds, costs) = custom_family_search(
+        vec![
+            vec![0, 1],
+            vec![1, 0],
+            vec![5, 5, 9],
+            vec![1, 2],
+            vec![0, 0],
+        ],
+        None,
+    );
+    let result = result.expect("custom family search");
+    assert_eq!(bounds, vec![vec![0, 0], vec![1, 2]]);
+    assert_eq!(
+        costs,
+        vec![
+            Some(2.0),
+            Some(f64::INFINITY),
+            Some(2.0),
+            Some(3.0),
+            Some(f64::INFINITY)
+        ]
+    );
+    assert_eq!(
+        field(&result, "assignment_search").as_text().expect("name"),
+        "custom"
+    );
+    let groups = field(&result, "selected_assignment")
+        .as_object()
+        .expect("assignment object")
+        .with::<designopt_sso::family::AssignmentScheme, _>(|assignment| {
+            Ok(assignment.groups().to_vec())
+        })
+        .expect("groups");
+    assert_eq!(groups, vec![0, 0, 1]);
+    assert_eq!(
+        field(&result, "metaheuristic_output")
+            .as_text()
+            .expect("text"),
+        "fixed proposals"
+    );
+
+    // Reduced labels [2, 0] exceed the upper bound 1 of product 1.
+    let (result, _, costs) = custom_family_search(vec![vec![2, 0], vec![0, 1]], None);
+    let error = result.expect_err("invalid labels");
+    assert_eq!(error.kind, ErrorKind::InvalidInput);
+    assert!(
+        error
+            .message
+            .ends_with("metaheuristic assignment is outside its integer bounds"),
+        "{}",
+        error.message
+    );
+    // The first error also answers every later request.
+    assert_eq!(costs, vec![None, None]);
+
+    let (result, _, _) = custom_family_search(vec![vec![0, 1]], Some("exhaustive"));
+    let error = result.expect_err("unused metaheuristic");
+    assert_eq!(error.kind, ErrorKind::InvalidInput);
+    assert_eq!(
+        error.message,
+        "metaheuristic needs assignment_search custom"
+    );
 }
