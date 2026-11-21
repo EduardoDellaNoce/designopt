@@ -167,6 +167,20 @@ It accepts `f(x+t*d) <= f(x) + fraction*t*dot(g,d)`, including equality.
 The scalar slope refers to the proposed direction, including when coordinate addition rounds.
 Repeated rounded trial points are actual callbacks.
 
+`accepted_trial` and `last_rejected_trial` do not depend on `retain_history`; the switch changes only `history`.
+Golden section reports its quadratic-interpolation record: accepted, or rejected. A reused sample value keeps that record.
+A zero-length golden line reports its start record, at step zero, as the last rejected trial.
+Backtracking reports its last trial. With a zero step limit or a direction that is not a descent direction, it
+evaluates no trial and reports neither. A budget-ended search and a custom search report neither.
+`n_evaluations` counts the objective calls of a standalone search, including its start and slope probes.
+
+`golden_section_search_with_evaluator` and `backtracking_search_with_evaluator` take an `ObjectiveEvaluator`
+in place of the objective. Each row is one `ObjectiveEvaluator::evaluate` call, so the policies run for every trial.
+An accepted search sets `accepted_evaluation` to the decomposition record of its accepted design.
+A `+inf` trial merit is valid: the search stores the placeholder `1e110` and rejects the trial.
+A `+inf` merit at a finite-difference probe, including the `line_slope_estimate` probes, is an `Evaluation` error.
+The plain searches keep their rule that every objective value is finite.
+
 Each `_with_line_search` function adds a mutable `LineSearch` as its final argument.
 The callback returns a finite multiplier inside `[0, maximum_step]` and an acceptance flag.
 A false flag rejects the selection and records zero actual step.

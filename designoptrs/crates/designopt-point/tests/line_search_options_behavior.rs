@@ -5,15 +5,120 @@
 
 use std::cell::RefCell;
 
-use designopt_core::Result;
+use designopt_core::{DesignOptError, Result};
+use designopt_point::constrained::{
+    ConstraintResiduals, ConstraintTolerances, NonlinearConstraints, PenaltyFunction,
+};
 use designopt_point::gradient_methods::{GradientCallbacks, LocalOptions, steepest_descent};
 use designopt_point::line_search::{
-    BacktrackingOptions, GoldenSectionOptions, backtracking_search, golden_section_search,
+    BacktrackingOptions, GoldenSectionOptions, LineSearchPhase, ScalarLineSearchResult,
+    backtracking_search, backtracking_search_with_evaluator, golden_section_search,
+    golden_section_search_with_evaluator,
 };
+use designopt_point::merit::logarithmic_barrier;
 use designopt_point::{
-    LimitedMemoryBfgsOptions, OptimizationStatus, PointBounds, limited_memory_bfgs,
+    EvaluationOptions, LimitedMemoryBfgsOptions, LineSearchIteration, ObjectiveEvaluator,
+    OptimizationStatus, PointBounds, limited_memory_bfgs,
 };
 use ndarray::{ArrayView1, array};
+
+/// Assert that two optional trial records hold the same evidence, field by field and bit for bit.
+fn assert_same_trial(
+    actual: &Option<LineSearchIteration>,
+    expected: &Option<LineSearchIteration>,
+    label: &str,
+) {
+    match (actual, expected) {
+        (None, None) => {}
+        (Some(a), Some(b)) => {
+            assert_eq!(a.iteration, b.iteration, "{label}");
+            assert_eq!(a.phase, b.phase, "{label}");
+            assert_eq!(a.step_size.to_bits(), b.step_size.to_bits(), "{label}");
+            assert_eq!(a.point, b.point, "{label}");
+            assert_eq!(a.objective_value, b.objective_value, "{label}");
+            assert_eq!(a.working_interval, b.working_interval, "{label}");
+        }
+        _ => panic!("{label}: {actual:?} != {expected:?}"),
+    }
+}
+
+/// Run one standalone line-search case of the retention test with the given history switch.
+fn retention_case(case: usize, retain_history: bool) -> Result<ScalarLineSearchResult> {
+    let mut quadratic = |x: ArrayView1<'_, f64>| Ok((x[0] - 1.0).powi(2));
+    let mut flat = |_: ArrayView1<'_, f64>| Ok(1.0);
+    let golden = GoldenSectionOptions {
+        retain_history,
+        ..Default::default()
+    };
+    let backtracking = BacktrackingOptions {
+        retain_history,
+        ..Default::default()
+    };
+    let start = array![0.0];
+    let forward = array![1.0];
+    match case {
+        0 => golden_section_search(
+            &mut quadratic,
+            start.view(),
+            forward.view(),
+            3.0,
+            None,
+            &golden,
+            None,
+        ),
+        1 => backtracking_search(
+            &mut quadratic,
+            start.view(),
+            forward.view(),
+            3.0,
+            None,
+            None,
+            &backtracking,
+            None,
+        ),
+        2 => golden_section_search(
+            &mut flat,
+            start.view(),
+            forward.view(),
+            3.0,
+            None,
+            &golden,
+            None,
+        ),
+        3 => backtracking_search(
+            &mut quadratic,
+            start.view(),
+            forward.view(),
+            3.0,
+            None,
+            Some(-100.0),
+            &BacktrackingOptions {
+                max_iterations: 1,
+                ..backtracking
+            },
+            None,
+        ),
+        4 => backtracking_search(
+            &mut quadratic,
+            start.view(),
+            array![-1.0].view(),
+            3.0,
+            None,
+            None,
+            &backtracking,
+            None,
+        ),
+        _ => golden_section_search(
+            &mut quadratic,
+            start.view(),
+            forward.view(),
+            0.0,
+            None,
+            &golden,
+            None,
+        ),
+    }
+}
 
 /// Protect against a golden-section search that calls the objective again at a sampled step.
 /// A decreasing line ends at its maximum step, which the bracketing already sampled.
@@ -158,5 +263,216 @@ fn adaptive_first_trials_save_bracketing_rows_and_still_converge() -> Result<()>
         lbfgs_rows.push(result.counts.objective);
     }
     assert!(lbfgs_rows[1] < lbfgs_rows[0], "{lbfgs_rows:?}");
+    Ok(())
+}
+
+/// The history switch changes only the records; decisions, counts, and trial evidence stay.
+///
+/// Fixtures on `(x - 1)^2` from `0` along `+1` with maximum step `3`: golden section and backtracking
+/// (without a directional derivative: start, two central probes, one trial, so 4 calls) both accept
+/// step `1`. Rejected cases: golden section on the flat objective `1` (last rejected trial: the
+/// quadratic-interpolation record); backtracking with slope `-100` and one trial (the trial at step `1`
+/// has value `0`, above the Armijo threshold `-29`); backtracking along `-1` (no descent, no trial, no
+/// trial records); a zero-length golden line (the start record at step `0`). Each case runs with and
+/// without retained history. Steps, flags, counts, and trial records compare bit for bit. With history,
+/// the decisive trial is the last record.
+///
+/// Regression: retention changes decisions, counts, or evidence, or the trial evidence exists only in
+/// retained records.
+#[test]
+fn line_search_history_switch_keeps_step_counts_and_trials() -> Result<()> {
+    for case in 0..6 {
+        let retained = retention_case(case, true)?;
+        let plain = retention_case(case, false)?;
+        let label = format!("case {case}");
+        assert!(plain.history.is_empty(), "{label}");
+        assert!(!retained.history.is_empty(), "{label}");
+        assert_eq!(
+            retained.step_size.to_bits(),
+            plain.step_size.to_bits(),
+            "{label}"
+        );
+        assert_eq!(retained.converged, plain.converged, "{label}");
+        assert_eq!(retained.n_evaluations, plain.n_evaluations, "{label}");
+        assert_same_trial(&retained.accepted_trial, &plain.accepted_trial, &label);
+        assert_same_trial(
+            &retained.last_rejected_trial,
+            &plain.last_rejected_trial,
+            &label,
+        );
+        assert!(retained.accepted_evaluation.is_none() && plain.accepted_evaluation.is_none());
+        let decisive = if retained.converged {
+            &retained.accepted_trial
+        } else {
+            &retained.last_rejected_trial
+        };
+        match case {
+            0 | 1 => {
+                assert!(retained.converged, "{label}");
+                assert!((retained.step_size - 1.0).abs() <= 1e-6, "{label}");
+                assert!(retained.last_rejected_trial.is_none(), "{label}");
+                assert_same_trial(decisive, &retained.history.last().cloned(), &label);
+                let expected_phase = if case == 0 {
+                    LineSearchPhase::QuadraticInterpolation
+                } else {
+                    LineSearchPhase::Backtracking
+                };
+                assert_eq!(decisive.as_ref().unwrap().phase, expected_phase, "{label}");
+                if case == 1 {
+                    assert_eq!(retained.n_evaluations, 4, "{label}");
+                }
+            }
+            2 => {
+                assert!(!retained.converged && retained.accepted_trial.is_none());
+                let rejected = decisive.as_ref().expect("rejected golden trial");
+                assert_eq!(rejected.phase, LineSearchPhase::QuadraticInterpolation);
+                assert_same_trial(decisive, &retained.history.last().cloned(), &label);
+            }
+            3 => {
+                let rejected = decisive.as_ref().expect("rejected Armijo trial");
+                assert_eq!(rejected.step_size, 1.0, "{label}");
+                assert_eq!(rejected.objective_value, Some(0.0), "{label}");
+                assert_eq!(retained.n_evaluations, 2, "{label}");
+            }
+            4 => {
+                assert!(
+                    retained.accepted_trial.is_none() && retained.last_rejected_trial.is_none()
+                );
+            }
+            _ => {
+                let start = decisive.as_ref().expect("zero-length start record");
+                assert_eq!(start.phase, LineSearchPhase::ZeroLength, "{label}");
+                assert_eq!(start.step_size, 0.0, "{label}");
+                assert_eq!(start.point, array![0.0], "{label}");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// An evaluator search returns the decomposition record of its accepted design.
+///
+/// Fixture: `(x - 1)^2` with the inactive inequality `x - 3 <= 0` (tolerance `1e-6`) and the default
+/// policy, from `0` along `+1` with maximum step `2`. Golden section and backtracking accept a step near
+/// `1`; the record holds the accepted point, the merit of the accepted trial, and the inequality
+/// `x - 3` within `1e-12`. The evaluator calls the constraints once per objective row, and the search
+/// counts equal the evaluator rows. Backtracking needs 4 calls. Barrier fixture: `x - 0.5 <= 0` with
+/// `penalty_constant = 0.5` and the logarithmic barrier; the first golden trials meet `+inf` merits, the
+/// search still accepts a step in `(0, 0.5)`, and its record has a finite merit. A central probe across the
+/// barrier boundary (backtracking from `0.5 - 1e-12` along `-1`) is an `Evaluation` error.
+///
+/// Regression: no accepted response record, a record of another design, an infinite trial merit that
+/// ends an evaluator search with an error, or a probe at an infinite merit that gives a finite slope.
+#[test]
+fn evaluator_search_keeps_the_accepted_evaluation() -> Result<()> {
+    for backtracking in [false, true] {
+        let mut objective = |x: ArrayView1<'_, f64>| Ok((x[0] - 1.0).powi(2));
+        let mut residuals =
+            |x: ArrayView1<'_, f64>| ConstraintResiduals::new(array![x[0] - 3.0], array![]);
+        let mut constraints =
+            NonlinearConstraints::new(&mut residuals, ConstraintTolerances::uniform(1, 0, 1e-6)?)?;
+        let mut evaluator = ObjectiveEvaluator::new(
+            &mut objective,
+            Some(&mut constraints),
+            EvaluationOptions::default(),
+        )?;
+        let result = if backtracking {
+            backtracking_search_with_evaluator(
+                &mut evaluator,
+                array![0.0].view(),
+                array![1.0].view(),
+                2.0,
+                None,
+                None,
+                &BacktrackingOptions::default(),
+                None,
+            )?
+        } else {
+            golden_section_search_with_evaluator(
+                &mut evaluator,
+                array![0.0].view(),
+                array![1.0].view(),
+                2.0,
+                None,
+                &GoldenSectionOptions::default(),
+                None,
+            )?
+        };
+        assert!(result.converged, "{backtracking}: {result:?}");
+        let trial = result.accepted_trial.as_ref().expect("accepted trial");
+        let record = result
+            .accepted_evaluation
+            .as_ref()
+            .expect("accepted record");
+        assert_eq!(record.point, trial.point);
+        assert_eq!(record.point, result.point);
+        assert_eq!(Some(record.objective), trial.objective_value);
+        let inequality = record.constraints.as_ref().expect("residuals").inequality[0];
+        assert!((inequality - (record.point[0] - 3.0)).abs() <= 1e-12);
+        assert!((record.point[0] - 1.0).abs() <= 1e-6, "{record:?}");
+        let counts = evaluator.counts();
+        assert_eq!(counts.constraints, counts.objective);
+        assert_eq!(result.n_evaluations, counts.objective);
+        if backtracking {
+            assert_eq!(result.n_evaluations, 4);
+        }
+    }
+
+    let barrier = || EvaluationOptions {
+        penalty_constant: 0.5,
+        inequality_barrier: Some(PenaltyFunction::new(logarithmic_barrier)),
+        ..Default::default()
+    };
+    let mut objective = |x: ArrayView1<'_, f64>| Ok((x[0] - 1.0).powi(2));
+    let mut residuals =
+        |x: ArrayView1<'_, f64>| ConstraintResiduals::new(array![x[0] - 0.5], array![]);
+    let mut constraints =
+        NonlinearConstraints::new(&mut residuals, ConstraintTolerances::uniform(1, 0, 1e-6)?)?;
+    let mut evaluator = ObjectiveEvaluator::new(&mut objective, Some(&mut constraints), barrier())?;
+    let result = golden_section_search_with_evaluator(
+        &mut evaluator,
+        array![0.0].view(),
+        array![1.0].view(),
+        2.0,
+        None,
+        &GoldenSectionOptions::default(),
+        None,
+    )?;
+    assert!(result.converged, "{result:?}");
+    assert!(
+        result.step_size > 0.0 && result.step_size < 0.5,
+        "{result:?}"
+    );
+    let record = result.accepted_evaluation.expect("accepted barrier record");
+    assert!(record.objective.is_finite() && record.barrier.is_finite());
+    assert!(
+        result
+            .history
+            .iter()
+            .any(|sample| sample.objective_value == Some(1e110)),
+        "{:?}",
+        result.history
+    );
+
+    let mut objective = |x: ArrayView1<'_, f64>| Ok((x[0] - 1.0).powi(2));
+    let mut residuals =
+        |x: ArrayView1<'_, f64>| ConstraintResiduals::new(array![x[0] - 0.5], array![]);
+    let mut constraints =
+        NonlinearConstraints::new(&mut residuals, ConstraintTolerances::uniform(1, 0, 1e-6)?)?;
+    let mut evaluator = ObjectiveEvaluator::new(&mut objective, Some(&mut constraints), barrier())?;
+    let probe = backtracking_search_with_evaluator(
+        &mut evaluator,
+        array![0.5 - 1e-12].view(),
+        array![-1.0].view(),
+        2.0,
+        None,
+        None,
+        &BacktrackingOptions::default(),
+        None,
+    );
+    assert!(
+        matches!(probe, Err(DesignOptError::Evaluation(_))),
+        "{probe:?}"
+    );
     Ok(())
 }

@@ -263,6 +263,11 @@ Armijo accepts equality in its sufficient-decrease inequality.
 A custom search with `converged=false` rejects its multiplier.
 Only a matching actual last probe can supply an accepted endpoint observation.
 The removed final-step evaluation toggle has no replacement alias.
+`ScalarLineSearchResult` keeps `accepted_trial` and `last_rejected_trial` whatever `retain_history` says,
+so retention changes only `history`. Custom searches report neither.
+`golden_section_search_with_evaluator` and `backtracking_search_with_evaluator` search the merit of an
+`ObjectiveEvaluator` and return the decomposition record of the accepted design in `accepted_evaluation`.
+Their `+inf` trial merits are rejected trials, and a `+inf` probe merit is an `Evaluation` error.
 
 Dense BFGS uses `damped_bfgs_hessian_update`.
 Powell damping blends insufficient curvature with the current Hessian model before the rank-two update.

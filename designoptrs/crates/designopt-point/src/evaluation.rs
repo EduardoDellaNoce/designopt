@@ -7,6 +7,7 @@ use designopt_core::{DesignOptError, Result};
 use ndarray::{Array1, ArrayView1, ArrayView2, Axis};
 
 use crate::accounting::{EvaluationBudget, EvaluationLedger, EvaluationReservation};
+use crate::line_search::REJECTED_MERIT;
 use crate::{EvaluationCounts, PointBounds};
 
 /// Evaluate one scalar objective at one finite design vector, or at a batch of design rows.
@@ -171,6 +172,8 @@ enum ScalarSource<'a> {
         batches: usize,
         /// True when the physical callbacks behind the closure accept row batches.
         row_batches: bool,
+        /// True when the closure may return `+inf` merits, which the boundary applies by call kind.
+        infinite_merits: bool,
     },
 }
 
@@ -223,11 +226,37 @@ impl<'a> CountedObjective<'a> {
                 rows: 0,
                 batches: 0,
                 row_batches,
+                infinite_merits: false,
             },
             limit: own_merit_limit,
             counts: EvaluationCounts::default(),
             ledger: shared_ledger,
         }
+    }
+
+    /// Let a transformed closure return `+inf` merits and apply them by call kind.
+    ///
+    /// Behavior: a single-row call ([`Self::evaluate`]) is a trial, such as a start, a line-search
+    /// trial, a line endpoint, or a trust-region trial. Its `+inf` merit becomes the finite rejection
+    /// placeholder `REJECTED_MERIT` (`1e110`), so the trial ranks after every finite merit and the
+    /// search or the trust-region ratio rejects it. A batch call ([`Self::evaluate_batch`]) holds
+    /// finite-difference probes. Its `+inf` merit is an `Evaluation` error. Finite merits pass unchanged.
+    ///
+    /// Theory: a `+inf` merit is a valid saturated value (a barrier at or beyond its boundary, or a
+    /// saturated penalty), so a trial there is only worse than every finite trial. A difference
+    /// quotient through an infinite value has no meaning, so a probe there cannot give a gradient.
+    /// The local cores send trials through `evaluate` and probes through `evaluate_batch`. A
+    /// callback that probes through `CountedScalar::evaluate` (a user gradient, Hessian, or line
+    /// search) receives the placeholder instead of an error. Only the `_with_constraints` gradient
+    /// methods and the evaluator line searches select this mode; a physical source ignores it.
+    pub(crate) fn with_infinite_trial_merits(mut self) -> Self {
+        if let ScalarSource::Transformed {
+            infinite_merits, ..
+        } = &mut self.source
+        {
+            *infinite_merits = true;
+        }
+        self
     }
 
     /// Report whether solvers should send complete independent batches through `evaluate_batch`.
@@ -287,7 +316,7 @@ impl<'a> CountedObjective<'a> {
     pub(crate) fn evaluate(&mut self, point: ArrayView1<'_, f64>) -> Result<Option<f64>> {
         if matches!(&self.source, ScalarSource::Transformed { .. }) {
             return self
-                .evaluate_batch(point.insert_axis(Axis(0)))
+                .evaluate_transformed(point.insert_axis(Axis(0)), true)
                 .map(|values| values.map(|values| values[0]));
         }
         let Ok(mut reservation) = self.ledger.reserve(1, 0) else {
@@ -295,6 +324,20 @@ impl<'a> CountedObjective<'a> {
             return Ok(None);
         };
         self.evaluate_reserved(point, &mut reservation).map(Some)
+    }
+
+    /// Evaluate one finite-difference probe at one design.
+    ///
+    /// A physical source behaves as [`Self::evaluate`]. A transformed source sends the row to its
+    /// closure as a probe batch, so under [`Self::with_infinite_trial_merits`] a `+inf` merit is an
+    /// `Evaluation` error instead of a rejected trial. Return `None` for a denial.
+    pub(crate) fn evaluate_probe(&mut self, point: ArrayView1<'_, f64>) -> Result<Option<f64>> {
+        if matches!(&self.source, ScalarSource::Transformed { .. }) {
+            return self
+                .evaluate_transformed(point.insert_axis(Axis(0)), false)
+                .map(|values| values.map(|values| values[0]));
+        }
+        self.evaluate(point)
     }
 
     /// Evaluate one scalar using an existing complete-operation reservation without reserving twice.
@@ -347,40 +390,8 @@ impl<'a> CountedObjective<'a> {
         &mut self,
         points: ArrayView2<'_, f64>,
     ) -> Result<Option<Array1<f64>>> {
-        if let ScalarSource::Transformed {
-            evaluate,
-            rows,
-            batches,
-            ..
-        } = &mut self.source
-        {
-            let row_count = points.nrows();
-            if self
-                .limit
-                .is_some_and(|limit| row_count > limit.saturating_sub(*rows))
-            {
-                self.refresh_counts();
-                return Ok(None);
-            }
-            let next_rows = rows.checked_add(row_count).ok_or_else(|| {
-                DesignOptError::Numerical("transformed objective row count overflowed".into())
-            })?;
-            let next_batches = batches.checked_add(1).ok_or_else(|| {
-                DesignOptError::Numerical("transformed objective batch count overflowed".into())
-            })?;
-            *rows = next_rows;
-            *batches = next_batches;
-            let evaluated = evaluate(points);
-            self.refresh_counts();
-            let Some(values) = evaluated? else {
-                return Ok(None);
-            };
-            if values.len() != row_count || values.iter().any(|value| !value.is_finite()) {
-                return Err(DesignOptError::Evaluation(
-                    "transformed objective must return one finite scalar per design row".into(),
-                ));
-            }
-            return Ok(Some(values));
+        if matches!(&self.source, ScalarSource::Transformed { .. }) {
+            return self.evaluate_transformed(points, false);
         }
         let Ok(mut reservation) = self.ledger.reserve(points.nrows(), 0) else {
             self.refresh_counts();
@@ -405,6 +416,76 @@ impl<'a> CountedObjective<'a> {
             values[index] = self.evaluate_reserved(point, &mut reservation)?;
         }
         Ok(Some(values))
+    }
+
+    /// Evaluate design rows through a transformed closure, with `trial` true for one single-row trial.
+    ///
+    /// Check only the own merit limit, then call the closure once. Count its rows and batch when it
+    /// starts, also for an error or a physical denial. Return `None` for a denial. Under
+    /// [`Self::with_infinite_trial_merits`], a `+inf` value of a trial becomes `REJECTED_MERIT`, and
+    /// a `+inf` value of a probe batch is an `Evaluation` error. Every other value must be finite.
+    fn evaluate_transformed(
+        &mut self,
+        points: ArrayView2<'_, f64>,
+        trial: bool,
+    ) -> Result<Option<Array1<f64>>> {
+        if let ScalarSource::Transformed {
+            evaluate,
+            rows,
+            batches,
+            infinite_merits,
+            ..
+        } = &mut self.source
+        {
+            let infinite_merits = *infinite_merits;
+            let row_count = points.nrows();
+            if self
+                .limit
+                .is_some_and(|limit| row_count > limit.saturating_sub(*rows))
+            {
+                self.refresh_counts();
+                return Ok(None);
+            }
+            let next_rows = rows.checked_add(row_count).ok_or_else(|| {
+                DesignOptError::Numerical("transformed objective row count overflowed".into())
+            })?;
+            let next_batches = batches.checked_add(1).ok_or_else(|| {
+                DesignOptError::Numerical("transformed objective batch count overflowed".into())
+            })?;
+            *rows = next_rows;
+            *batches = next_batches;
+            let evaluated = evaluate(points);
+            self.refresh_counts();
+            let Some(mut values) = evaluated? else {
+                return Ok(None);
+            };
+            if values.len() != row_count {
+                return Err(DesignOptError::Evaluation(
+                    "transformed objective must return one finite scalar per design row".into(),
+                ));
+            }
+            if infinite_merits && values.iter().any(|&value| value == f64::INFINITY) {
+                if !trial {
+                    return Err(DesignOptError::Evaluation(
+                        "a finite-difference probe met a positive-infinite merit; the gradient is undefined there".into(),
+                    ));
+                }
+                values.mapv_inplace(|value| {
+                    if value == f64::INFINITY {
+                        REJECTED_MERIT
+                    } else {
+                        value
+                    }
+                });
+            }
+            if values.iter().any(|value| !value.is_finite()) {
+                return Err(DesignOptError::Evaluation(
+                    "transformed objective must return one finite scalar per design row".into(),
+                ));
+            }
+            return Ok(Some(values));
+        }
+        unreachable!("callers pass only transformed sources")
     }
 }
 

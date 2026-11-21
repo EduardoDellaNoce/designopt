@@ -28,7 +28,7 @@ use crate::gradient_methods::{
     quasi_newton_counted,
 };
 use crate::limited_memory_bfgs::limited_memory_bfgs_counted;
-use crate::line_search::{FINITE_MERIT_LIMIT, LineSearch};
+use crate::line_search::{FINITE_MERIT_LIMIT, LineSearch, REJECTED_MERIT};
 use crate::pattern_search::pattern_search_counted;
 use crate::population::{
     DifferentialEvolutionOptions, PopulationHistoryOptions, PopulationOptions, PopulationResult,
@@ -2145,9 +2145,8 @@ fn equality_transform_derivative(
 /// A rejected or clipped merit stays at or above `FINITE_MERIT_LIMIT`. A line search reads this
 /// magnitude as evidence that the sample is a placeholder, and it fits no parabola through it.
 fn finite_merit(raw: f64) -> (f64, bool) {
-    const REJECTION: f64 = 1e110;
     if raw.is_nan() || raw == f64::INFINITY {
-        return (REJECTION, true);
+        return (REJECTED_MERIT, true);
     }
     if raw == f64::NEG_INFINITY {
         return (-FINITE_MERIT_LIMIT, true);
