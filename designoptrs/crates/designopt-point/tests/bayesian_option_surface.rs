@@ -591,9 +591,8 @@ fn constraint_violation_reports_the_raw_excess_of_the_selected_observation() {
     let mut rng = ChaCha8Rng::seed_from_u64(7);
 
     let mut objective = |x: ArrayView1<'_, f64>| -> Result<f64> { Ok(-x[0]) };
-    let mut residuals = |x: ArrayView1<'_, f64>| {
-        ConstraintResiduals::new(array![x[0] - 0.3], array![x[0] - 0.5])
-    };
+    let mut residuals =
+        |x: ArrayView1<'_, f64>| ConstraintResiduals::new(array![x[0] - 0.3], array![x[0] - 0.5]);
     let mut constraints =
         NonlinearConstraints::with_optional_tolerances(&mut residuals, None, None).unwrap();
     let mut problem = PopulationProblem::new(&mut objective, &bounds);
