@@ -13,6 +13,7 @@ sources of the same repository:
 - G057-stirling-table.json: compute_bell_number of designoptpy.sso.family.
 - G058-commonality-pattern-order.json: all_commonality_patterns and its lazy
   iterator of designoptpy.sso.family.
+- G030-refill-batches.json: sample_all_feasible of designoptpy.sso.regions.
 
 Each file states its tolerance in its description field or in the test that
 reads it. The native tests read these files, so DesignOptRs keeps the
