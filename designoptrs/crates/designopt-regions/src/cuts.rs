@@ -18,8 +18,8 @@ use std::cell::{OnceCell, RefCell};
 mod lifecycle;
 pub use lifecycle::{
     CornerGrowthDirection, CornerRegionOptions, PlanarGrowthDirection, PlanarRedundancyRule,
-    PlanarRegionOptions, ShapeDefinition, prune_corner_cuts_detailed, prune_planar_cuts,
-    prune_planar_cuts_by_witness,
+    PlanarRegionOptions, PlanarWitnessSource, ShapeDefinition, prune_corner_cuts_detailed,
+    prune_planar_cuts, prune_planar_cuts_by_witness,
 };
 use lifecycle::{
     detach_corners, evidence_envelope, evidence_rows, extreme_evidence, inside_center,

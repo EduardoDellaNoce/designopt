@@ -23,8 +23,8 @@ pub use box_region::{BoundingBoxRegion, BoxRegionOptions};
 pub use cuts::{
     CornerCut, CornerGrowthDirection, CornerRegionOptions, CornerRemovalRegion, PlanarCut,
     PlanarGrowthDirection, PlanarHullEvidence, PlanarHullOptions, PlanarHullStatus,
-    PlanarRedundancyRule, PlanarRegion, PlanarRegionOptions, ShapeDefinition, prune_corner_cuts,
-    prune_corner_cuts_detailed, prune_planar_cuts, prune_planar_cuts_by_witness,
+    PlanarRedundancyRule, PlanarRegion, PlanarRegionOptions, PlanarWitnessSource, ShapeDefinition,
+    prune_corner_cuts, prune_corner_cuts_detailed, prune_planar_cuts, prune_planar_cuts_by_witness,
 };
 pub use dynamic::*;
 pub use geometry::*;

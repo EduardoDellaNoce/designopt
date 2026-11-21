@@ -21,14 +21,19 @@ These files come from the region classes of designoptpy.sso.regions
   PlanarRegion.convex_hull_evidence.
 - G324-corner-orientation-order.json: corner removal proposals of
   corner_removal_candidates in orientation order.
+- G023-witness-pruning.json: prune_planar_cuts_by_witness.
+- G025-witness-source.json: PlanarRegion.updated with redundancy_rule and
+  witness_source, and prune_planar_cuts_by_witness with the rows of each
+  witness source.
 
 Each file has a "description" field that states the behavior, its conventions,
 and the test tolerance. A nonfinite value is written as {"state": "nonfinite",
 "value": "nan" | "positive_infinity" | "negative_infinity"}, and an omitted
 value as {"state": "unavailable"}. These tests read the files:
 point_hull_functions.rs (G168), hull_linear_programming.rs (G169),
-sampling_box_slack.rs (G027), planar_slice_hull.rs (G032), and
-corner_orientation_order.rs (G324). DesignOptRs thus keeps the behavior of
+sampling_box_slack.rs (G027), planar_slice_hull.rs (G032),
+corner_orientation_order.rs (G324), and planar_witness_source.rs (G023 and
+G025). DesignOptRs thus keeps the behavior of
 DesignOptPy without the DesignOptPy source tree.
 
 The files hold only generated numbers and short descriptions. They are

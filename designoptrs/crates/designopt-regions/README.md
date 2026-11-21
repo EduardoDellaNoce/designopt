@@ -122,10 +122,19 @@ or until a minimum already proves redundancy. A subset minimum is a lower bound 
 program with every row in exact arithmetic. The subset programs have few rows, so pruning many cuts costs far less than full programs.
 They also fail less often: where a full program failed numerically, its cut stayed without proof, and the small programs can prove
 the removal. Such a removal changes no region at once, but later growth and trimming can then differ.
-`Witness` is opt-in: it projects the evidence rows onto each plane to find witnesses, solves no program,
+`Witness` is opt-in: it projects the rows that `witness_source` selects onto each plane to find witnesses, solves no program,
 and removes every cut without a witness that existed before the current update. The cuts of the current update stay.
 Tradeoff: a failed witness search does not prove redundancy. The rule can remove a cut that still bounds the region,
 so the region can grow beyond its cuts, accept bad designs, and change run statuses. No speed ratio was measured.
+A removal by this rule also discards the stored coordinate-bound optima of `sampling_box()`, because the region can grow.
+
+`PlanarRegionOptions::witness_source` selects the rows of the witness search. It has an effect only with the `Witness` rule;
+the exact rule reads no projected row. `Evidence`, the default, uses every stored evidence row before the update, then the update
+samples, then the anchors of the cuts that remain after the equal-normal rule. `Anchors` uses only those anchors, in cut order,
+including the anchor of each new cut. Tradeoff: `Anchors` is a subset of the `Evidence` rows, so the search costs less work.
+For a cut tested against the same other cuts, a subset finds no witness that the full rows miss, so `Anchors` usually removes
+more older cuts without proof and gives a larger region. This is a tendency, not a guarantee for each cut, because a removal
+makes the tests of later cuts easier. DesignOptPy has the same option name and values.
 
 Corner `sampling_box()` tightens envelope faces with complete, bounded slice tests.
 The hard membership box and plotting envelope remain unchanged.
