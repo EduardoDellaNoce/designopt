@@ -75,6 +75,36 @@ designoptpy.point.plotting.results and designoptpy.point.plotting.base):
   pareto_archive_rules_match_the_reference_vectors in the same file reads it
   (order and membership exact; the test states the value tolerance).
 
+Optimization progress views (package designoptpy-point, modules
+designoptpy.point.plotting.gradient, designoptpy.point.plotting.progress, and
+designoptpy.point.plotting.base; commit 612b43c14, Python 3.13.5, Matplotlib
+3.11.1, NumPy 2.5.2):
+
+- G126-gradient-arrow-scales.json: _frame_arrow_scales and the local-window
+  limits of plot_point_gradient_progress (read from the left axes after
+  AnimationController.set_frame). The test
+  automatic_arrow_scales_match_reference_vectors in
+  tests/private/gradient_progress_geometry.rs reads it.
+- G127-line-search-selection.json: the selection kind, the selected trial, the
+  phase categories, and the maximum step of plot_point_line_search_progress,
+  read from its artist labels and offsets. The test
+  line_search_selection_matches_reference_vectors in tests/progress_figures.rs
+  reads it.
+- G128-constraint-reference-arrow.json: the reference arrow, the symmetric
+  logarithmic violation-axis decision, and the tolerance-line decision of
+  plot_constraint_optimization_progress. The test
+  constraint_reference_arrow_follows_reference_vectors in
+  tests/private/constraint_reference_arrow.rs reads it.
+- G130-objective-progress-pairs.json: the shown pairs, the available pair
+  count, the title, and the triangle layout of plot_objective_value_progress_nd.
+  The test objective_progress_pairs_match_reference_vectors in
+  tests/progress_figures.rs reads it.
+- G130-design-limits.json: _design_limits. The test
+  design_limits_match_reference_vectors in tests/progress_figures.rs reads it.
+
+Each of these files states its tolerance in its description field and in the
+test that reads it.
+
 The tests of this crate compare the native results with these values within the
 tolerance that each test states, so DesignOptRs keeps the DesignOptPy behavior
 without a Python runtime or the Python source tree.

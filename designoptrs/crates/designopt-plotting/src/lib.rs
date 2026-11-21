@@ -5,13 +5,16 @@
 //! axis break of the SSO run-history views. These displays do not imply interpolation
 //! accuracy, feasibility outside samples, or convergence of a numerical algorithm.
 //! The separate [`output`] module creates run folders, writes a figure index page, and opens
-//! a file in the default viewer for programs that save and show their figures.
+//! a file in the default viewer for programs that save and show their figures. The [`animation`]
+//! module writes numbered SVG frame sequences and, with the `gif-export` feature, GIF files.
 
 #![doc = include_str!("../README.md")]
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+// Frame sequences with a manifest and optional GIF export. Callers name it as `designopt_plotting::animation`.
+pub mod animation;
 // Progress frames of one-variable Bayesian optimization.
 mod bayesian_progress;
 mod candidate;
@@ -29,6 +32,7 @@ mod panels;
 mod point_results;
 // Stage views of differential evolution, genetic algorithms, and particle swarms.
 mod population_stages;
+mod progress;
 // Styled projection figure (G022).
 mod projection;
 mod scene;
@@ -89,6 +93,13 @@ pub use population_stages::{
     PopulationStageRecord, RingRole, STACK_TOLERANCE, StackNote, StageArrows, StageConnectors,
     StageHighlight, StageLayer, StageLegendEntry, StagePanel, population_stage_data,
     population_stage_svg,
+};
+pub use progress::{
+    ConstraintProgressData, ConstraintProgressOptions, ConstraintRecord, ConstraintSlice,
+    GradientProgressData, GradientProgressOptions, GradientStep, LineSearchSelection,
+    LineSearchTrace, LineSearchTrial, ObjectiveProgressData, ObjectiveProgressOptions, PairContour,
+    constraint_progress_svg, design_limits, gradient_progress_svg, line_search_progress_svg,
+    objective_progress_pairs, objective_progress_svg,
 };
 pub use projection::{LineOptions, MarkerOptions, ProjectionData, ProjectionStyle, projection_svg};
 pub use scene::{

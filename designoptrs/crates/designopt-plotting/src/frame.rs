@@ -96,6 +96,71 @@ pub(crate) enum Handle {
         opacity: f64,
         stroke: Option<[u8; 3]>,
     },
+    /// An open marker of an [`OpenShape`] (white inside, colored outline), for start and final
+    /// designs, as [`open_shape_svg`] draws it.
+    OpenShapeMarker { edge: [u8; 3], shape: OpenShape },
+    /// A short arrow pointing right, for vector arrows such as gradients: a 20-pixel shaft and a
+    /// 9-pixel head.
+    VectorArrow { color: [u8; 3] },
+}
+
+/// Shape of an open marker: white inside with a colored outline, drawn by [`open_shape_svg`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OpenShape {
+    /// An open circle, for start designs.
+    Circle,
+    /// An open diamond, for final designs.
+    Diamond,
+    /// An open triangle pointing up, for a value above the axis range.
+    Up,
+    /// An open triangle pointing down, for a value below the axis range.
+    Down,
+}
+
+/// Draw one open marker of radius-equivalent `radius`: white fill and an outline of `width`
+/// pixels in `edge`. The diamond has no white fill, so a marker inside it stays visible.
+pub(crate) fn open_shape_svg(
+    svg: &mut String,
+    shape: OpenShape,
+    x: f64,
+    y: f64,
+    radius: f64,
+    edge: [u8; 3],
+    width: f64,
+) {
+    let stroke = hex(edge);
+    match shape {
+        OpenShape::Circle => write!(
+            svg,
+            "<circle cx=\"{x:.2}\" cy=\"{y:.2}\" r=\"{radius:.2}\" fill=\"#ffffff\" stroke=\"{stroke}\" stroke-width=\"{width:.2}\"/>"
+        ),
+        OpenShape::Diamond => {
+            let half = radius * 1.253;
+            write!(
+                svg,
+                "<path d=\"M{x:.2},{:.2}L{:.2},{y:.2}L{x:.2},{:.2}L{:.2},{y:.2}Z\" fill=\"none\" stroke=\"{stroke}\" stroke-width=\"{width:.2}\"/>",
+                y - half,
+                x + half,
+                y + half,
+                x - half
+            )
+        }
+        OpenShape::Up | OpenShape::Down => {
+            let side = radius * 2.694;
+            let h = side * 0.866;
+            let sign = if shape == OpenShape::Up { 1.0 } else { -1.0 };
+            write!(
+                svg,
+                "<path d=\"M{x:.2},{:.2}L{:.2},{:.2}L{:.2},{:.2}Z\" fill=\"#ffffff\" stroke=\"{stroke}\" stroke-width=\"{width:.2}\"/>",
+                y - sign * h * 2.0 / 3.0,
+                x + side / 2.0,
+                y + sign * h / 3.0,
+                x - side / 2.0,
+                y + sign * h / 3.0
+            )
+        }
+    }
+    .unwrap();
 }
 
 /// One legend entry. `text` is SVG text markup and must already be escaped.
@@ -297,7 +362,7 @@ pub(crate) struct Decor {
     /// pixels. Matrix panels use it, so one variable has the same ticks as a row and as a column.
     pub(crate) tick_count: Option<usize>,
     /// Escaped method note below the title. Empty means no note. A note wider than the figure
-    /// wraps at its "; " separators.
+    /// wraps at its "; " separators, and a "\n" always starts a new line.
     pub(crate) note: String,
     /// Upper bound of the data-area height in pixels; the figure becomes shorter. For views
     /// whose vertical extent carries little information, such as a few interval rows.
@@ -419,26 +484,29 @@ impl Canvas {
             top += 4.0;
         }
         // The method note wraps at its "; " separators into lines that fit the figure width; the
-        // line break replaces the separator.
+        // line break replaces the separator. A "\n" in the note always starts a new line, also an
+        // empty one, so views whose note changes from frame to frame can keep one line count.
         let mut note_lines: Vec<(f64, String)> = Vec::new();
         if !decor.note.is_empty() {
-            let mut line = String::new();
-            for part in decor.note.split("; ") {
-                let joined = if line.is_empty() {
-                    part.to_string()
-                } else {
-                    format!("{line}; {part}")
-                };
-                if !line.is_empty() && text_width(&joined, NOTE_SIZE) > figure_width - 24.0 {
-                    top += NOTE_SIZE + 4.0;
-                    note_lines.push((top, line));
-                    line = part.to_string();
-                } else {
-                    line = joined;
+            for paragraph in decor.note.split('\n') {
+                let mut line = String::new();
+                for part in paragraph.split("; ") {
+                    let joined = if line.is_empty() {
+                        part.to_string()
+                    } else {
+                        format!("{line}; {part}")
+                    };
+                    if !line.is_empty() && text_width(&joined, NOTE_SIZE) > figure_width - 24.0 {
+                        top += NOTE_SIZE + 4.0;
+                        note_lines.push((top, line));
+                        line = part.to_string();
+                    } else {
+                        line = joined;
+                    }
                 }
+                top += NOTE_SIZE + 4.0;
+                note_lines.push((top, line));
             }
-            top += NOTE_SIZE + 4.0;
-            note_lines.push((top, line));
         }
         let rows = legend_rows(&decor.legend, figure_width - 40.0);
         let legend_top = top + 6.0;
@@ -1249,13 +1317,15 @@ fn handle_width(handle: &Handle) -> f64 {
         Handle::Marker { .. }
         | Handle::OutlinedMarker { .. }
         | Handle::OpenMarker { .. }
+        | Handle::OpenShapeMarker { .. }
         | Handle::ErrorBar { .. }
         | Handle::Ring => 14.0,
         Handle::Line { .. }
         | Handle::Ramp { .. }
         | Handle::Patch { .. }
         | Handle::Outline { .. }
-        | Handle::Arrow { .. } => 30.0,
+        | Handle::Arrow { .. }
+        | Handle::VectorArrow { .. } => 30.0,
     }
 }
 
@@ -1443,6 +1513,18 @@ fn draw_handle(svg: &mut String, handle: &Handle, x: f64, middle: f64, marker: O
                 stroke
                     .map(|c| format!(" stroke=\"{}\" stroke-width=\"1.2\"", hex(c)))
                     .unwrap_or_default()
+            )
+            .unwrap();
+        }
+        Handle::OpenShapeMarker { edge, shape } => {
+            open_shape_svg(svg, *shape, x + 7.0, middle, 4.5, *edge, 1.4);
+        }
+        Handle::VectorArrow { color } => {
+            let stroke = hex(*color);
+            write!(
+                svg,
+                "<path d=\"M{x:.2},{middle:.2}h20\" stroke=\"{stroke}\" stroke-width=\"1.5\" fill=\"none\"/><path d=\"M{:.2},{middle:.2}l-9,-3.5v7Z\" fill=\"{stroke}\"/>",
+                x + 29.0
             )
             .unwrap();
         }

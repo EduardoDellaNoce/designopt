@@ -6,15 +6,31 @@ edition.workspace = true
 license.workspace = true
 authors.workspace = true
 
+[features]
+default = []
+# Raster GIF export of SVG frames: resvg renders, the gif crate encodes.
+gif-export = ["dep:resvg", "dep:gif"]
+
 [dependencies]
 designopt-core = { path = "../designopt-core" }
+gif = { version = "0.14", optional = true }
 ndarray.workspace = true
+# The default feature raster-images decodes images embedded in an SVG with JPEG and WebP
+# decoders; the figures of this crate embed no raster image, so it stays off.
+resvg = { version = "0.50", optional = true, default-features = false, features = ["text", "system-fonts", "memmap-fonts"] }
+serde.workspace = true
+serde_json.workspace = true
 tempfile = "3"
 
 [dev-dependencies]
+designopt-point = { path = "../designopt-point" }
 quick-xml = "0.39"
 # Exact float parsing, so the reference vectors read back bit for bit (as in designopt-regions).
 serde_json = { workspace = true, features = ["float_roundtrip"] }
+
+[[test]]
+name = "gif_export"
+required-features = ["gif-export"]
 
 [lints]
 workspace = true

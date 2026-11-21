@@ -574,8 +574,11 @@ pub(crate) fn render_scene(
             "relative physical lengths kept"
         }
     );
+    // An extra note that starts with a line break begins a new line instead of a "; " part.
     if !extra_note.is_empty() {
-        note.push_str("; ");
+        if !extra_note.starts_with('\n') {
+            note.push_str("; ");
+        }
         note.push_str(extra_note);
     }
     // One screen scale in both directions preserves angles and the projected shape.

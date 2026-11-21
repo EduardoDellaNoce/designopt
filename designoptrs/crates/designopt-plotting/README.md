@@ -73,13 +73,13 @@ Layout rules:
 ## Run folders, figure index, and default viewer
 
 The `output` module serves programs that save their figures and show them to a person.
-It uses only the Rust standard library.
+It uses the Rust standard library, and `serde_json` to read the manifest of a frame sequence.
 
 | Function | Behavior |
 | --- | --- |
 | `create_run_folder(parent, name)` | Creates and returns the new absolute folder `parent/name/YYYY-MM-DD_HH-MM-SS`. The time is UTC. |
 | `create_run_folder_at(parent, name, time)` | Does the same for a supplied time, for example in a test. |
-| `write_gallery_index(folder, title)` | Writes `folder/index.html` with every SVG file below `folder`. Returns `None` and writes nothing when there is no SVG file. |
+| `write_gallery_index(folder, title)` | Writes `folder/index.html` with every SVG and GIF file below `folder`, and one slider figure per frame sequence. Returns `None` and writes nothing when there is no SVG file, no GIF file, and no frame sequence. |
 | `open_in_default_viewer(path)` | Starts the default program for an existing file or folder and returns without waiting. |
 
 A run folder that already exists for the same second receives the suffix `_001`, then `_002`, and so on.
@@ -89,10 +89,15 @@ The time is Coordinated Universal Time (UTC), because the standard library canno
 The parent can contain links. The `name` level must be a real folder, so created folders stay inside the parent.
 `name` must be one portable folder name: not empty, `.`, or `..`, and without `< > : " | ? * / \`.
 
-The figure index shows each SVG file and links to it with a relative link, so it keeps working after the folder moves.
+The figure index shows each SVG and GIF file and links to it with a relative link, so it keeps working after the folder moves.
 Files of the folder come first, then each subfolder in sorted order. The search does not follow links.
+A folder with a `frames.json` manifest of `animation::write_frame_sequence` is one animated figure: its initial
+frame, a range slider (also moved with the arrow keys), the text "frame p of n", and a play button that advances at
+the frame rate of the manifest and stops at the last frame. Its frames are not listed again, and its subfolders are
+not searched. An inline script drives the slider; the page loads no external resource.
 The page uses light or dark colors from the viewer's system setting.
-An SVG file or folder name that is not valid Unicode is an input error, because the page cannot link it.
+A file or folder name that is not valid Unicode is an input error, because the page cannot link it.
+An unreadable or invalid manifest, or one that names a missing frame file, is an input error that names the manifest.
 
 The viewer command is `explorer.exe` on Windows, `open` on macOS, and `xdg-open` on other Unix systems.
 The viewer receives an absolute path in its ordinary form, without the Windows extended-length prefix `\\?\`.
@@ -116,10 +121,12 @@ if let Some(index) = write_gallery_index(&folder, "My study")? {
 # Ok::<(), designopt_core::DesignOptError>(())
 ```
 
-The two package examples follow this pattern. `cargo run -p designopt-plotting --example export_gallery`
-and `--example scientific_gallery` save into `RESULTS/<example>/<timestamp>` below the current folder,
-write `index.html`, and open it. `--output DIRECTORY` replaces `RESULTS` as the parent folder.
+The three package examples follow this pattern. `cargo run -p designopt-plotting --example export_gallery`,
+`--example scientific_gallery`, and `--example point_progress_gallery` save into `RESULTS/<example>/<timestamp>`
+below the current folder, write `index.html`, and open it. `--output DIRECTORY` replaces `RESULTS` as the parent folder.
 `--no-show` saves without opening the viewer. These examples exist to export SVG files, so they always save.
+`point_progress_gallery` runs two `designopt-point` solvers and also writes frame sequences, and, built with
+`--features gif-export`, one GIF file.
 
 ## Plot functions
 
@@ -158,6 +165,10 @@ write `index.html`, and open it. `--output DIRECTORY` replaces `RESULTS` as the 
 | `bayesian_frame_svg` | A `BayesianFrame` of a one-variable Bayesian run (design grid, surrogate mean and standard deviation, optional objective curve, earlier and new designs, and a `BayesianAcquisitionPanel`), `BayesianFigureOptions`, and `PlotOptions`. Draws the prediction with its 95 % band (mean ± 1.96 standard deviations) above and the acquisition of the previous model below, on one design axis; an acquisition at most `1e-12` times the scale of its `AcquisitionZeroTest` shows a note instead of a curve. `interval_95`, `is_numerically_zero`, and `upper_limit` return the drawn decisions. |
 | `point_optimization_results_svg` | The recorded designs and scalars of one point-optimization run, with an optional evaluated landscape and gradient arrow of a two-variable result: design and objective histories, optional normalized and per-variable panels, objective contour, and surface, in one figure grid. See "Point-optimization result views". |
 | `pareto_archive_svg` | A Pareto archive (designs and objectives), an optional final population, and the bounds: the sorted front in objective space with ringed non-archive members, and the archive designs, linked by first-objective colors. See "Point-optimization result views". |
+| `gradient_progress_svg` | Retained gradient steps of a two- or three-variable run (`GradientProgressData`): a local view of one step with the gradient and search-direction arrows, beside the accepted path in the whole design space. One frame per step. |
+| `line_search_progress_svg` | The trials of one line search (`LineSearchTrace`): step size against objective, by phase, with the selected step, its kind (`LineSearchSelection`), and an optional caller-evaluated curve. One frame per trial. |
+| `constraint_progress_svg` | A constrained run (`ConstraintProgressData`): the design path with feasibility markers, constraint boundaries, and the infeasible region, beside the objective and the largest-violation histories. One frame per path row (two variables). |
+| `objective_progress_svg` | A recorded path, optional populations, and contour slices (`ObjectiveProgressData`) in coordinate-pair panels beside the objective history. One frame per path row. |
 
 Use `BoxOverlay { lower: [x_low,y_low], upper: [x_high,y_high], color: [r,g,b], label }` for solution rectangles.
 An empty `label` gives no legend entry.
@@ -479,11 +490,250 @@ objective over a single variable. One first-objective color scale links each fro
 coordinates; an infinite bound of such a coordinate is an input error. Without it, the axes fit the designs, and the panel says
 how much a narrow axis is magnified when the two spans differ by more than a factor of four.
 
+## Optimization progress views
+
+Four views draw the retained progress of a point optimization. Each takes a plain data record that borrows the
+arrays of one run, not a solver type, so the crate does not depend on `designopt-point`; the caller converts the
+solver records, as shown below. Each view has one function `<view>_svg(data, frame, view_options, plot_options)`.
+`frame: None` draws the static view. `frame: Some(k)` draws animation frame `k < data.frame_count()`, which reveals
+the records up to step `k` only; a frame outside the record is an input error.
+
+| View | Data record | Frames | Panels |
+| --- | --- | --- | --- |
+| `gradient_progress_svg` | `GradientProgressData` with `GradientStep` records | one per step | local view of one step with the gradient ("gradient (ascent)") and the search direction; whole design space with the accepted path and the local window. Two or three variables. |
+| `line_search_progress_svg` | `LineSearchTrace` with `LineSearchTrial` records, optional curve | one per trial | trials by phase (bracketing, sectioning, backtracking, other), the selected step and its kind (`LineSearchSelection`: `accepted`, `criterion-unmet`, `no-motion-fallback`). |
+| `constraint_progress_svg` | `ConstraintProgressData` with `ConstraintRecord` records, optional `ConstraintSlice` | one per path row | design path with feasibility markers, boundaries, and the infeasible region; objective history; largest violation. Other variable counts: the two history panels only, without frames. |
+| `objective_progress_svg` | `ObjectiveProgressData` with optional populations and `PairContour` slices | one per path row | coordinate-pair panels (`objective_progress_pairs`) beside the objective history (`line_type`: `HistoryLine::Straight` for "line", `HistoryLine::Step` for "stairs"). |
+
+Common rules:
+
+- `plot.width` and `plot.height` are the size of each panel cell, `plot.max_points` bounds the records of the figure,
+  and a nonempty `plot.title` replaces the generated title. `plot.x_label`, `plot.y_label`, `plot.x_limits`,
+  `plot.y_limits`, `plot.color_label`, and `plot.equal_aspect` are not used, because each view names, limits, and
+  scales its own panels.
+- Every frame of one data record and its static view have one SVG width and height: the panels sit in cells of the
+  fixed panel size below a title band that every figure reserves, and each panel computes its limits and legend from
+  the whole record. The frame writers of `animation` reject frames of different sizes.
+- Each data group carries a `class` attribute in kebab case that names its legend role, for example `feasible-design`,
+  `gradient-arrow`, `trial-bracketing`, or `step-arrow`. Legend symbols carry no role class, so a count of a class counts
+  data marks only.
+- Each panel counts its records once in `plotted` (designs, trials, history values, drawn arrows); duplicate marks such
+  as the final-design diamond and the current-design ring add no count. `skipped` counts records omitted because a
+  value is not finite or not available.
+- Design-space panels use `design_limits(lower, upper, history, use_design_space_limits)` for each coordinate (the
+  DesignOptPy rule for infinite bounds and constant histories), widened by 3 % of the span, with a thin outline at
+  finite bounds and one screen scale when the two spans differ by at most a factor of 4.
+- Default variable names are `x1`, `x2`, .... Contour backgrounds are lines of supplied `ContourData`, with the
+  hatched omitted cells of `contour_svg`.
+- The axes are linear. Where DesignOptPy switches to a logarithmic objective axis (positive values that span more than
+  two decades), the objective panel writes "positive values span more than two decades; a linear axis compresses late
+  progress". Where it draws a symmetric logarithmic violation axis, the violation panel writes "violations span more
+  than two decades above {t}; small violations lie near zero".
+
+Conversions from `designopt-point` results:
+
+| View | Source | Conversion |
+| --- | --- | --- |
+| Gradient | `GradientOptimizationResult` with `LocalOptions { retain_history: true, retain_derivatives: true, .. }` (the defaults), or the limited-memory BFGS `OptimizationResult` | one `GradientStep` per history record; a record without `gradient` or `search_direction` fails with "gradient and search_direction evidence was not retained for this plot" |
+| Line search | `GradientIteration::line_search` with `retain_line_search: true` and the `retain_history: true` of the line-search options (both defaults), or `LimitedMemoryBfgsIteration::line_search` | one `LineSearchTrial { step_size, objective_value, phase: phase.as_str() }` per search history record; `search_step_size` is the search's `step_size`, `design_step_size` the record's `step_size`, `selected_objective_value` the record's `objective_value`. A search without trials fails with "line-search trace needs at least one trial" |
+| Constraint | `ConstrainedOptimizationResult::history` | path rows: the start, then each record point; one `ConstraintRecord` per record with `violation = constraint_violation` and `feasible = constraints.feasible(&tolerances)?`; `tolerance = Some(t)` when every tolerance equals `t`. An evaluated start is a caller step: evaluate the constraints once at the start and add a record with `path_row = 0` |
+| Objective | any result with `history` and points | path: the start, then the record points; objective: the start objective, then the record objectives; iterations: 0, then the record iteration numbers. For `PopulationResult` the start is the first row with the lowest finite objective of `initial_population` (ties keep the first row; a `None` objective never takes part) |
+
+```rust
+use designopt_plotting::{
+    DesignOptError, GradientProgressData, GradientProgressOptions, GradientStep, LineSearchTrace,
+    LineSearchTrial, PlotOptions, gradient_progress_svg, line_search_progress_svg,
+};
+use designopt_point::PointBounds;
+use designopt_point::gradient_methods::{GradientCallbacks, LocalOptions, conjugate_gradient};
+use ndarray::{ArrayView1, array};
+
+let bounds = PointBounds::new(array![-2.0, -2.0], array![2.0, 2.0])?;
+let mut objective =
+    |x: ArrayView1<'_, f64>| Ok((x[0] - 1.0).powi(2) + 10.0 * (x[1] + 0.5).powi(2));
+let run = conjugate_gradient(
+    &mut objective,
+    array![-1.5, 1.5].view(),
+    &bounds,
+    &LocalOptions::default(),
+    GradientCallbacks::default(),
+    None,
+)?;
+// One step per retained record; a record without its vectors cannot be drawn.
+let steps = run
+    .history
+    .iter()
+    .map(|record| match (&record.gradient, &record.search_direction) {
+        (Some(gradient), Some(direction)) => Ok(GradientStep {
+            iteration: record.iteration,
+            starting_point: record.starting_point.view(),
+            point: record.point.view(),
+            gradient: gradient.view(),
+            search_direction: direction.view(),
+        }),
+        _ => Err(DesignOptError::InvalidInput(
+            "gradient and search_direction evidence was not retained for this plot".into(),
+        )),
+    })
+    .collect::<Result<Vec<_>, _>>()?;
+let data = GradientProgressData {
+    initial_point: run.initial_point.view(),
+    steps: &steps,
+    lower: bounds.lower().view(),
+    upper: bounds.upper().view(),
+    contour: None,
+};
+let options = GradientProgressOptions::default();
+let figure = gradient_progress_svg(&data, None, &options, &PlotOptions::default())?;
+assert!(figure.plotted > 0);
+
+// The trials of the first line search.
+let record = &run.history[0];
+let search = record.line_search.as_ref().expect("line searches are retained by default");
+let trials: Vec<LineSearchTrial<'_>> = search
+    .history
+    .iter()
+    .map(|trial| LineSearchTrial {
+        step_size: trial.step_size,
+        objective_value: trial.objective_value,
+        phase: trial.phase.as_str(),
+    })
+    .collect();
+let trace = LineSearchTrace {
+    iteration: record.iteration,
+    trials: &trials,
+    search_step_size: search.step_size,
+    design_step_size: record.step_size,
+    converged: search.converged,
+    selected_objective_value: record.objective_value,
+};
+let last_frame = line_search_progress_svg(&trace, None, Some(trace.frame_count() - 1), &PlotOptions::default())?;
+assert_eq!(last_frame.plotted, trials.len());
+# Ok::<(), DesignOptError>(())
+```
+
+```rust
+use designopt_plotting::{
+    ConstraintProgressData, ConstraintProgressOptions, ConstraintRecord, DesignOptError,
+    PlotOptions, constraint_progress_svg,
+};
+use designopt_point::PointBounds;
+use designopt_point::constrained::{
+    ConstraintResiduals, ConstraintTolerances, NonlinearConstraints, SequentialOptions,
+    sequential_quadratic_programming,
+};
+use ndarray::{Array2, ArrayView1, array};
+
+let bounds = PointBounds::new(array![-2.0, -2.0], array![2.0, 2.0])?;
+let start = array![-1.5, 1.5];
+let tolerances = ConstraintTolerances::uniform(1, 0, 1e-6)?;
+let mut residuals =
+    |x: ArrayView1<'_, f64>| ConstraintResiduals::new(array![x[0] + x[1] - 0.5], array![]);
+let mut constraints = NonlinearConstraints::new(&mut residuals, tolerances.clone())?;
+let mut objective =
+    |x: ArrayView1<'_, f64>| Ok((x[0] - 1.0).powi(2) + 10.0 * (x[1] + 0.5).powi(2));
+let run = sequential_quadratic_programming(
+    &mut objective,
+    start.view(),
+    &bounds,
+    &mut constraints,
+    &SequentialOptions::default(),
+    None,
+)?;
+// Path row 0 is the start; path row j + 1 belongs to history record j.
+let mut points = vec![start.to_vec()];
+let mut iterations = vec![0];
+let mut values = vec![run.initial_objective_value.unwrap_or(f64::NAN)];
+let mut records = Vec::new();
+for record in &run.history {
+    points.push(record.point.to_vec());
+    iterations.push(record.iteration);
+    values.push(record.objective_value);
+    records.push(ConstraintRecord {
+        path_row: points.len() - 1,
+        violation: record.constraint_violation,
+        feasible: record.constraints.feasible(&tolerances)?,
+    });
+}
+let path = Array2::from_shape_fn((points.len(), 2), |(r, c)| points[r][c]);
+let data = ConstraintProgressData {
+    path: path.view(),
+    iterations: &iterations,
+    objective: &values,
+    records: &records,
+    lower: bounds.lower().view(),
+    upper: bounds.upper().view(),
+    tolerance: Some(1e-6),
+    contour: None,
+    constraints: None,
+};
+let figure = constraint_progress_svg(
+    &data,
+    None,
+    &ConstraintProgressOptions::default(),
+    &PlotOptions::default(),
+)?;
+assert!(figure.svg.contains("feasible: largest violation at most"));
+# Ok::<(), DesignOptError>(())
+```
+
+The Cargo example `point_progress_gallery` runs both solvers, writes each view as a static SVG file and as a frame
+sequence, and opens the figure index.
+
+## Animation: frame sequences, index slider, and GIF export
+
+`animation::write_frame_sequence(parent, name, frame_count, &options, render)` calls `render(k)` once per written
+frame, in ascending frame order, and writes `parent/name/frame_0000.svg`, `frame_0001.svg`, ... (zero-based, at least
+four digits) and the manifest `frames.json` (schema `designopt.frame-sequence/1`: title, frame count, frame rate,
+slider label, initial position, and the frames and files). `AnimationOptions` sets `frames_per_second` (default 5),
+`initial_frame` (`None` shows the last written frame), `selected_frames` (written and listed in ascending order, so the
+slider moves forward in time), `slider_label` (default "frame"; the line-search view uses "trial"), and `title`.
+All checks run before the first `render` call. Each frame is written before the next call, so memory does not grow with
+the frame count. The frames and the manifest are staged in a temporary sibling folder and replace an earlier
+`parent/name` as one set; a render, write, or size error keeps the earlier set and removes the staging folder.
+Crash durability is not provided. All frames must have the root size of the first frame.
+
+```rust,no_run
+use designopt_plotting::animation::{AnimationOptions, write_frame_sequence};
+use designopt_plotting::output::{create_run_folder, write_gallery_index};
+use designopt_plotting::{PlotOptions, history_svg};
+
+let folder = create_run_folder("RESULTS", "my_study")?;
+let values = [4.0, 2.0, 1.5, 1.2, 1.1];
+let plot = PlotOptions::default();
+write_frame_sequence(&folder, "history", values.len(), &AnimationOptions::default(), |k| {
+    history_svg(&values[..=k], &plot)
+})?;
+write_gallery_index(&folder, "My study")?;
+# Ok::<(), designopt_core::DesignOptError>(())
+```
+
+GIF files need the optional Cargo feature `gif-export`, which adds `resvg` (SVG rendering) and `gif` (encoding):
+`cargo build -p designopt-plotting --features gif-export`. Default builds have neither dependency.
+`animation::write_gif(path, frame_count, frames_per_second, &GifOptions, render)` and the streaming
+`animation::GifWriter::{create, write_frame, finish}` render each frame on white at `scale` raster pixels per SVG pixel
+(default 1, at most 8), quantize it to at most 256 colors (NeuQuant, `quantization_speed` 1 to 30, default 10), and
+write it before the next frame arrives, so at most one raster frame is in memory and the frame count has no limit.
+Each raster side is at most 16384 pixels and each frame at most 16,777,216 pixels.
+
+- Delay: `frame_delay_milliseconds`, or else `round_ties_even(1000 / frames_per_second)` milliseconds, stored as
+  `floor(ms / 10)` hundredths of a second (the Pillow rule): 5 frames per second give 20, 30 give 3, 60 give 1. A
+  delay under 10 ms is stored as 0, which viewers replace with their own default. The resolved delay must be at most
+  655350 ms, the 16-bit GIF field.
+- Loop: `loop_count` 0 (default) repeats forever; `n > 0` repeats `n` times after the first play. `comment` writes one
+  comment extension.
+- Text uses the system fonts. A machine without the font stack of the figures renders a substitute serif font; a
+  machine without any font renders no text, and `GifSummary::font_faces == 0` reports it.
+- The file is written to a temporary sibling and published by rename. A failed export keeps the old file.
+- Every frame is kept, also when two consecutive frames are equal (Pillow merges them): files are larger, and the frame
+  count is exact.
+
 ## Native workflow boundary
 
 Numerical evidence, sampling, and solver-state retention belong to their numerical workflows.
 This crate draws supplied records and surfaces without reconstructing missing solver states.
-It does not emulate Matplotlib figure/artist objects, GUI callbacks, or rendered GIF rotation.
+It does not emulate Matplotlib figure objects or interactive callbacks. It writes static SVG views, numbered SVG frame
+sequences that the figure index plays with a slider, and, with the `gif-export` feature, GIF files. It writes no video.
 The population stage views and the Bayesian progress frames draw retained records as static SVG
 views and as animation frames of one size, one per retained record.
 The point-result views draw supplied trajectories; `designopt_point::trajectory` converts solver results.
@@ -511,6 +761,8 @@ All projected plots hide unselected coordinates. They cannot certify a full-dime
 
 Run behavior tests with `cargo test -p designopt-plotting` from the Rust workspace.
 Run static checks separately with `cargo clippy -p designopt-plotting --all-targets -- -D warnings`.
+The qualification runner keeps the default features. Test the GIF export with
+`cargo test -p designopt-plotting --features gif-export`, and check it with Clippy and `cargo doc` with the same feature.
 Tests parse SVG XML and check missing data, category colors, shapes, and extreme coordinates.
 Run-folder tests use temporary folders. They do not use a window or browser.
 

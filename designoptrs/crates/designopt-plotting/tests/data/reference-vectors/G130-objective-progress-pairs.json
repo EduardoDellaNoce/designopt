@@ -1,0 +1,469 @@
+{
+ "description": "Objective progress view: the shown coordinate pairs ([across, up], zero-based, read from the axis labels of the pair panels), the number of available pairs, the figure title and its truncation note, and the triangular-matrix layout flag (read from the grid positions), for dimensions 2, 3, 6, 7, and 11 with selected_pairs and panel_budget cases. Cases with an error field raise ValueError with that message. Compare exactly. Generated with Python 3.13.5, Matplotlib 3.11.1, NumPy 2.5.2.",
+ "source": "DesignOptPy designoptpy.point.plotting.progress.plot_objective_value_progress_nd(show_contour=False), commit 612b43c14",
+ "cases": [
+  {
+   "name": "two variables",
+   "dimension": 2,
+   "selected_pairs": null,
+   "panel_budget": null,
+   "algorithm": null,
+   "pairs": [
+    [
+     0,
+     1
+    ]
+   ],
+   "available": 1,
+   "title": "",
+   "title_note": "",
+   "triangle": false
+  },
+  {
+   "name": "three variables",
+   "dimension": 3,
+   "selected_pairs": null,
+   "panel_budget": null,
+   "algorithm": null,
+   "pairs": [
+    [
+     0,
+     1
+    ],
+    [
+     0,
+     2
+    ],
+    [
+     1,
+     2
+    ]
+   ],
+   "available": 3,
+   "title": "",
+   "title_note": "",
+   "triangle": true
+  },
+  {
+   "name": "three variables, selected pairs",
+   "dimension": 3,
+   "selected_pairs": [
+    [
+     2,
+     0
+    ],
+    [
+     1,
+     2
+    ]
+   ],
+   "panel_budget": null,
+   "algorithm": null,
+   "pairs": [
+    [
+     2,
+     0
+    ],
+    [
+     1,
+     2
+    ]
+   ],
+   "available": 2,
+   "title": "",
+   "title_note": "",
+   "triangle": false
+  },
+  {
+   "name": "six variables",
+   "dimension": 6,
+   "selected_pairs": null,
+   "panel_budget": null,
+   "algorithm": null,
+   "pairs": [
+    [
+     0,
+     1
+    ],
+    [
+     0,
+     2
+    ],
+    [
+     0,
+     3
+    ],
+    [
+     0,
+     4
+    ],
+    [
+     0,
+     5
+    ],
+    [
+     1,
+     2
+    ],
+    [
+     1,
+     3
+    ],
+    [
+     1,
+     4
+    ],
+    [
+     1,
+     5
+    ],
+    [
+     2,
+     3
+    ],
+    [
+     2,
+     4
+    ],
+    [
+     2,
+     5
+    ],
+    [
+     3,
+     4
+    ],
+    [
+     3,
+     5
+    ],
+    [
+     4,
+     5
+    ]
+   ],
+   "available": 15,
+   "title": "",
+   "title_note": "",
+   "triangle": true
+  },
+  {
+   "name": "six variables, panel budget 5",
+   "dimension": 6,
+   "selected_pairs": null,
+   "panel_budget": 5,
+   "algorithm": null,
+   "pairs": [
+    [
+     0,
+     1
+    ],
+    [
+     0,
+     2
+    ],
+    [
+     0,
+     3
+    ],
+    [
+     0,
+     4
+    ]
+   ],
+   "available": 15,
+   "title": "first 4 of 15 coordinate pairs",
+   "title_note": "first 4 of 15 coordinate pairs",
+   "triangle": false
+  },
+  {
+   "name": "seven variables",
+   "dimension": 7,
+   "selected_pairs": null,
+   "panel_budget": null,
+   "algorithm": null,
+   "pairs": [
+    [
+     0,
+     1
+    ],
+    [
+     0,
+     2
+    ],
+    [
+     0,
+     3
+    ],
+    [
+     0,
+     4
+    ],
+    [
+     0,
+     5
+    ],
+    [
+     0,
+     6
+    ],
+    [
+     1,
+     2
+    ],
+    [
+     1,
+     3
+    ],
+    [
+     1,
+     4
+    ],
+    [
+     1,
+     5
+    ],
+    [
+     1,
+     6
+    ],
+    [
+     2,
+     3
+    ],
+    [
+     2,
+     4
+    ],
+    [
+     2,
+     5
+    ],
+    [
+     2,
+     6
+    ],
+    [
+     3,
+     4
+    ],
+    [
+     3,
+     5
+    ],
+    [
+     3,
+     6
+    ],
+    [
+     4,
+     5
+    ],
+    [
+     4,
+     6
+    ],
+    [
+     5,
+     6
+    ]
+   ],
+   "available": 21,
+   "title": "",
+   "title_note": "",
+   "triangle": false
+  },
+  {
+   "name": "seven variables, panel budget 4, algorithm",
+   "dimension": 7,
+   "selected_pairs": null,
+   "panel_budget": 4,
+   "algorithm": "Differential evolution",
+   "pairs": [
+    [
+     0,
+     1
+    ],
+    [
+     0,
+     2
+    ],
+    [
+     0,
+     3
+    ]
+   ],
+   "available": 21,
+   "title": "Differential evolution, first 3 of 21 coordinate pairs",
+   "title_note": "first 3 of 21 coordinate pairs",
+   "triangle": false
+  },
+  {
+   "name": "eleven variables, panel budget 10",
+   "dimension": 11,
+   "selected_pairs": null,
+   "panel_budget": 10,
+   "algorithm": null,
+   "pairs": [
+    [
+     0,
+     1
+    ],
+    [
+     0,
+     2
+    ],
+    [
+     0,
+     3
+    ],
+    [
+     0,
+     4
+    ],
+    [
+     0,
+     5
+    ],
+    [
+     0,
+     6
+    ],
+    [
+     0,
+     7
+    ],
+    [
+     0,
+     8
+    ],
+    [
+     0,
+     9
+    ]
+   ],
+   "available": 55,
+   "title": "first 9 of 55 coordinate pairs",
+   "title_note": "first 9 of 55 coordinate pairs",
+   "triangle": false
+  },
+  {
+   "name": "eleven variables, repeated selected pairs",
+   "dimension": 11,
+   "selected_pairs": [
+    [
+     0,
+     1
+    ],
+    [
+     0,
+     1
+    ],
+    [
+     10,
+     3
+    ]
+   ],
+   "panel_budget": null,
+   "algorithm": null,
+   "pairs": [
+    [
+     0,
+     1
+    ],
+    [
+     0,
+     1
+    ],
+    [
+     10,
+     3
+    ]
+   ],
+   "available": 3,
+   "title": "",
+   "title_note": "",
+   "triangle": false
+  },
+  {
+   "name": "eleven variables, selected pairs over budget",
+   "dimension": 11,
+   "selected_pairs": [
+    [
+     0,
+     1
+    ],
+    [
+     2,
+     3
+    ],
+    [
+     4,
+     5
+    ]
+   ],
+   "panel_budget": 3,
+   "algorithm": null,
+   "pairs": [
+    [
+     0,
+     1
+    ],
+    [
+     2,
+     3
+    ]
+   ],
+   "available": 3,
+   "title": "first 2 of 3 coordinate pairs",
+   "title_note": "first 2 of 3 coordinate pairs",
+   "triangle": false
+  },
+  {
+   "name": "panel budget 1 keeps only the history",
+   "dimension": 3,
+   "selected_pairs": null,
+   "panel_budget": 1,
+   "algorithm": null,
+   "pairs": [],
+   "available": 3,
+   "title": "first 0 of 3 coordinate pairs",
+   "title_note": "first 0 of 3 coordinate pairs",
+   "triangle": false
+  },
+  {
+   "name": "invalid pair",
+   "dimension": 3,
+   "selected_pairs": [
+    [
+     1,
+     1
+    ]
+   ],
+   "panel_budget": null,
+   "algorithm": null,
+   "error": "selected_pairs must contain distinct valid zero-based coordinate pairs."
+  },
+  {
+   "name": "pair index out of range",
+   "dimension": 3,
+   "selected_pairs": [
+    [
+     0,
+     3
+    ]
+   ],
+   "panel_budget": null,
+   "algorithm": null,
+   "error": "selected_pairs must contain distinct valid zero-based coordinate pairs."
+  },
+  {
+   "name": "zero panel budget",
+   "dimension": 3,
+   "selected_pairs": null,
+   "panel_budget": 0,
+   "algorithm": null,
+   "error": "panel_budget must be a positive integer."
+  }
+ ]
+}
