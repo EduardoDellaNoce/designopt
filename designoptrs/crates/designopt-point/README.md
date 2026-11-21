@@ -406,13 +406,14 @@ See [population.md](population.md), "Feasible-first comparison".
 `bayesian::bayesian_optimization` minimizes an expensive scalar inside a finite box with a Gaussian-process surrogate.
 It ports DesignOptPy `bayesian_optimization` with its option, record, and result names; see [bayesian.md](bayesian.md).
 `bayesian_optimization_with_callbacks` replaces the sampler, the acquisition, the acquisition optimizer, the exploration schedule, the model trainer, or the stop rule.
+`workflow::solve` runs it as `workflow::PointSolver::Bayesian` (name `"bayesian"`), with the native collaborators and the solve budget.
 
 - Work and budget: `max_iterations` (30), `initial_evaluations` (10), `trial_batch_size` (100), `evaluate_from_batch` (1), `max_evaluations`, and `evaluation_ledger`.
   Every objective row, constraint row, direct acquisition query, and fresh final observation counts. A denied batch ends the run with `MaxEvaluations`.
 - Acquisition: expected improvement (default) or probability of improvement with latent uncertainty, or a custom acquisition, and the exploration offset `initial_exploration` (0.2), halved from iteration 2 by default.
 - Constraints: inequalities `c <= tolerance` and equalities `abs(h) <= tolerance`. The search queries the actual constraints by default (one budget row per query) or the predicted means of per-column models (`use_surrogate_constraints`). Actual residuals decide feasibility.
 - Model: `GaussianProcess` with the kernel families `squared_exponential` (default), `exponential`, `matern32`, `matern52`, and `rational_quadratic`, and the bases `zero`, `constant` (default), `linear`, and `quadratic`. The fit maximizes the marginal likelihood from data-based starts.
-- Result signals: `success` and `converged()` require a feasible `ObjectiveThreshold`. `useful_completion` also accepts a finite feasible incumbent at `MaxIterations`, `NoFeasibleStep`, or `FinalObjectiveThresholdFailed`. `feasible` comes from the selected observation row; it is `None` when no observation exists or a requested fresh final observation was denied.
+- Result signals: `success` and `converged()` require a feasible `ObjectiveThreshold`. `useful_completion` also accepts a finite feasible incumbent at `MaxIterations`, `NoFeasibleStep`, or `FinalObjectiveThresholdFailed`. `feasible` comes from the selected observation row; it is `None` when no observation exists or a requested fresh final observation was denied. `constraint_violation` is the raw excess of the same row (tolerance zero), `None` together with `feasible`.
 - Records: each `BayesianIteration` keeps one `AcquisitionOptimizerOutput` per trial start when `retain_trial_points` is true. Unreported evidence is `None`.
 
 The default acquisition search is the native sequential quadratic programming method, the analog of the SciPy SLSQP default of DesignOptPy.
@@ -473,9 +474,11 @@ See [constrained.md](constrained.md) for method-specific formulas and collaborat
 and returns one `workflow::SolveResult` envelope. The native record stays in `SolveResult::details`.
 `workflow::PointSolver` names the solvers as DesignOptPy `solve` does: `"sqp"` (the default, the closest native analog of SLSQP),
 `"slp"`, `"augmented-lagrangian"`, `"mma"`, `"pattern-search"`, `"nelder-mead"`, `"differential-evolution"`,
-`"particle-swarm"`, `"genetic-algorithm"`, `"covariance-matrix-adaptation"`, `"sampling"`, `"steepest-descent"`,
-`"conjugate-gradient"`, `"quasi-newton"`, `"modified-newton"`, `"limited-memory-bfgs"`, and `"trust-region"`.
+`"particle-swarm"`, `"genetic-algorithm"`, `"covariance-matrix-adaptation"`, `"sampling"`, `"bayesian"`,
+`"steepest-descent"`, `"conjugate-gradient"`, `"quasi-newton"`, `"modified-newton"`, `"limited-memory-bfgs"`, and
+`"trust-region"`.
 A gradient method holds `workflow::GradientSolver { options, evaluation }`; with constraints it minimizes the merit of `evaluation`.
+The mapped workflows qualify a Bayesian result by its selected observation, as DesignOptPy does.
 One evaluation budget covers every phase and every policy check of a solve.
 `workflow::WorkflowOptions` adds evaluation logs (`log_evaluations`, `log_history_limit`), best-feasible selection
 (`return_best_feasible`, `reuse_history_residuals`), and a second refinement solver (`refinement`, with `returned_phase`).

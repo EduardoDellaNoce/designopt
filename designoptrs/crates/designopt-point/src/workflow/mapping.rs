@@ -37,9 +37,11 @@ use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 
 use super::dispatch::{
-    ParetoSolver, PointProblem, PointSolver, SolveResult, SolverSelection, WorkflowOptions, solve,
+    ParetoSolver, PointProblem, PointSolver, SolveResult, SolverDetails, SolverSelection,
+    WorkflowOptions, solve,
 };
 use crate::accounting::{EvaluationBudget, EvaluationLedger};
+use crate::bayesian::BayesianOptimizationResult;
 use crate::constrained::{
     ConstraintCallback, ConstraintResiduals, DEFAULT_CONSTRAINT_TOLERANCE, NonlinearConstraints,
 };
@@ -152,8 +154,9 @@ impl MappedOptions {
 pub struct QuantityOptions {
     /// Shared mapped-workflow options.
     pub mapped: MappedOptions,
-    /// Finite nonnegative residual allowance of the noisy final check. `None` uses the constraint
-    /// tolerance of the free problem, `DEFAULT_CONSTRAINT_TOLERANCE`.
+    /// Finite nonnegative residual allowance of the noisy final check. `None` uses the tolerance
+    /// of the solver verdict: the `constraint_tolerance` that a Bayesian record states, else the
+    /// constraint tolerance of the free problem, `DEFAULT_CONSTRAINT_TOLERANCE`.
     pub constraint_tolerance: Option<f64>,
     /// Merit policy of the solver objective. The default minimizes the only objective column, or
     /// the row sum of several columns.
@@ -230,9 +233,14 @@ pub struct MappedOptimizationResult {
     pub design: Array1<f64>,
     /// Objective of the returned design: `+inf` for a rejected observation; in noisy mode the
     /// solver-scale objective of the fresh observation; `None` when no design was evaluated.
+    /// Otherwise it equals `optimization.objective_value`.
     pub objective: Option<f64>,
     /// Solve result of the free-coordinate problem, with the final qualification applied.
-    /// `solver_status` keeps the termination of the solver run.
+    /// `solver_status` keeps the termination of the solver run. A non-Bayesian result also
+    /// reports the qualified objective in `objective_value`. A Bayesian result
+    /// (`SolverDetails::Bayesian`) reports `+inf` for a rejected design and otherwise keeps the
+    /// objective of its selected observation, because its record identifies that observation by
+    /// index. A failed qualification also sets `useful_completion = false` in its record.
     pub optimization: SolveResult,
     /// Response records selected by `response_retention`.
     pub evaluations: Vec<ResponseRecord>,
@@ -243,6 +251,9 @@ pub struct MappedOptimizationResult {
     /// True when the record cap dropped an earlier record.
     pub responses_truncated: bool,
     /// Mapping record that qualified the returned design, or `None` without an evaluated design.
+    /// `None` also for a deterministic Bayesian result: its `selected_observation_index`
+    /// identifies the qualifying observation without a new model row, and `ResponseRetention::All`
+    /// keeps the mapping record of the batch that holds it.
     pub final_evaluation: Option<ResponseRecord>,
 }
 
@@ -802,6 +813,19 @@ fn checked_weights(weights: &Array1<f64>) -> Result<()> {
 /// threshold gives `FinalObjectiveThresholdFailed`. The reported objective is then the merit of
 /// the fresh observation. A failed check sets `success == false`; `solver_status` keeps the run
 /// termination. The cache assumes a deterministic mapping. Success does not certify a global optimum.
+///
+/// Bayesian results. A result whose `details` is `SolverDetails::Bayesian` (from
+/// `PointSolver::Bayesian` or a `CustomSolver`) is qualified by its selected observation, as
+/// DesignOptPy qualifies a `BayesianOptimizationResult`. Deterministic mode runs no mapping call
+/// and leaves `final_evaluation` as `None`: the residual row
+/// `evaluated_constraints[selected_observation_index]` of the record qualifies the design, and a
+/// positive rejection entry (the last inequality) gives `RejectedDesign` and objective `+inf`. A
+/// record without a selected observation stays unqualified. An index outside the observations,
+/// or a row without the rejection column, is an `Evaluation` error. Noisy mode runs the fresh
+/// observation as above, but `optimization.objective_value` keeps the objective of the selected
+/// observation (`+inf` when the fresh observation is rejected), and without an explicit
+/// `constraint_tolerance` the check uses the `constraint_tolerance` of the record when it is set.
+/// A failed qualification also sets `useful_completion = false` in the record.
 pub fn optimize_quantities_of_interest(
     mapping: &mut dyn BottomUpMapping,
     initial_design: ArrayView2<'_, f64>,
@@ -852,9 +876,13 @@ pub fn optimize_quantities_of_interest(
 ///
 /// # Algorithm and limits
 ///
-/// The qualification of `optimize_quantities_of_interest` applies. The final check also requires
-/// every raw physical deficit of the qualifying observation to be `<= 0`; otherwise the status is
-/// `FinalFeasibilityFailed` and the objective is kept. With SQP, deterministic mode, one start
+/// The qualification of `optimize_quantities_of_interest` applies, also its rule for Bayesian
+/// results. The final check also requires every raw physical deficit of the qualifying
+/// observation to be `<= 0`; otherwise the status is `FinalFeasibilityFailed` and the objective is
+/// kept. A deterministic Bayesian result applies this check to the weighted physical residuals of
+/// its selected observation: their signs equal the raw deficit signs, because the weights are
+/// positive and `-inf` becomes `-1`. The noisy check has no tolerance option here, so it uses the
+/// `constraint_tolerance` of a Bayesian record when set. With SQP, deterministic mode, one start
 /// strictly inside the free bounds, a budget of at least one row, an accepted start, and no
 /// physical requirement, the rejection column is the only constraint and is constant near the
 /// start; the workflow then gives SQP no constraint source (a bound-only solve). It observes the
@@ -1074,9 +1102,19 @@ fn optimize_mapped(
             )?
             .objective
         };
+        // Without an explicit tolerance, the check uses the tolerance of the solver verdict: the
+        // override that a Bayesian record states, else the tolerance of the constraint source.
+        let bayesian = match &optimization.details {
+            SolverDetails::Bayesian(details) => Some(details),
+            _ => None,
+        };
         let tolerance = run
             .constraint_tolerance
+            .or(bayesian.and_then(|details| details.constraint_tolerance))
             .unwrap_or(DEFAULT_CONSTRAINT_TOLERANCE);
+        // A Bayesian record identifies its selected observation, so it keeps that objective. A
+        // rejected design has no objective value, so every result then reports `+inf`.
+        let keeps_observation_objective = bayesian.is_some() && !rejected;
         let mapped_inequality = inequality.row(0);
         let residuals_violated = mapped_inequality
             .iter()
@@ -1116,36 +1154,51 @@ fn optimize_mapped(
         } else {
             None
         };
-        optimization.objective_value = Some(reported);
+        if !keeps_observation_objective {
+            optimization.objective_value = Some(reported);
+        }
         if let Some((status, message)) = failure {
             withdraw_success(&mut optimization, status, message);
         }
         final_evaluation = Some((*record).clone());
         Some(reported)
     } else {
-        let point = optimization.point.view().insert_axis(Axis(0));
-        let record = state.cache.evaluate(point, false)?;
-        let rejected = !MappedState::usable(&record)[0];
-        let physical_violated = record
-            .physical_feasibility
-            .row(0)
-            .iter()
-            .any(|value| *value > 0.0);
-        if rejected {
-            optimization.objective_value = Some(f64::INFINITY);
-            withdraw_success(
-                &mut optimization,
-                OptimizationStatus::RejectedDesign,
-                "The selected model observation explicitly rejects the design.",
-            );
-        } else if run.physical_feasibility_check && physical_violated {
-            withdraw_success(
-                &mut optimization,
-                OptimizationStatus::FinalFeasibilityFailed,
-                "The selected observation violates a physical-feasibility requirement.",
-            );
+        // Deterministic mode. A Bayesian record identifies its selected observation by index, so
+        // its stored residuals qualify the design and no mapping call runs. Another result is
+        // qualified by the response of its returned design: a cache hit when the solver
+        // requested exactly that design, otherwise one more mapping call.
+        let evidence = if let SolverDetails::Bayesian(details) = &optimization.details {
+            selected_observation_evidence(details)?
+        } else {
+            let point = optimization.point.view().insert_axis(Axis(0));
+            let record = state.cache.evaluate(point, false)?;
+            let rejected = !MappedState::usable(&record)[0];
+            let physical_violated = record
+                .physical_feasibility
+                .row(0)
+                .iter()
+                .any(|value| *value > 0.0);
+            final_evaluation = Some((*record).clone());
+            Some((rejected, physical_violated))
+        };
+        match evidence {
+            Some((true, _)) => {
+                optimization.objective_value = Some(f64::INFINITY);
+                withdraw_success(
+                    &mut optimization,
+                    OptimizationStatus::RejectedDesign,
+                    "The selected model observation explicitly rejects the design.",
+                );
+            }
+            Some((false, true)) if run.physical_feasibility_check => {
+                withdraw_success(
+                    &mut optimization,
+                    OptimizationStatus::FinalFeasibilityFailed,
+                    "The selected observation violates a physical-feasibility requirement.",
+                );
+            }
+            _ => {}
         }
-        final_evaluation = Some((*record).clone());
         optimization.objective_value
     };
     let design = state
@@ -1197,10 +1250,46 @@ fn rejection_is_uninformative(
     Ok(inequality.ncols() == 1 && equality.ncols() == 0)
 }
 
+/// Return the qualification evidence of the selected observation of a Bayesian record (rule W4).
+///
+/// Input: the Bayesian record of a deterministic mapped run. Its residual rows hold the mapped
+/// inequality residuals with the rejection column last. Output: `None` when the record has no
+/// selected observation (the result stays unqualified), else `(rejected, physical_violated)`:
+/// the rejection entry is positive, or another inequality entry is positive. The other entries
+/// are the mapped residuals; in the performance score they are the weighted physical deficits,
+/// whose signs equal the raw deficit signs, because the weights are positive and `-inf` becomes
+/// `-1`. A rejected row holds the residual placeholder `0.0`, so only its rejection entry is
+/// positive. Error: `Evaluation` when the index is outside the observations or its row has no
+/// rejection column; only a `CustomSolver` can build such a record.
+fn selected_observation_evidence(
+    record: &BayesianOptimizationResult,
+) -> Result<Option<(bool, bool)>> {
+    let Some(index) = record.selected_observation_index else {
+        return Ok(None);
+    };
+    let Some(residuals) = record
+        .evaluated_constraints
+        .get(index)
+        .map(|row| &row.inequality)
+        .filter(|inequality| !inequality.is_empty())
+    else {
+        return evaluation_error(
+            "selected_observation_index must identify an existing observation".into(),
+        );
+    };
+    let mapped = residuals.len() - 1;
+    let rejected = residuals[mapped] > 0.0;
+    let physical_violated = residuals.iter().take(mapped).any(|value| *value > 0.0);
+    Ok(Some((rejected, physical_violated)))
+}
+
 /// Record a failed final qualification on a solve result.
 ///
 /// `RejectedDesign` and `FinalFeasibilityFailed` also set `feasible` to false;
 /// `FinalObjectiveThresholdFailed` keeps the verdict. `solver_status` keeps the run termination.
+/// A Bayesian record in `details` also gets `useful_completion = false`, because `SolveResult`
+/// has no such field and DesignOptPy clears it in the same qualified copy. The other fields of
+/// `details` keep the solver's own record.
 fn withdraw_success(result: &mut SolveResult, status: OptimizationStatus, message: &str) {
     if matches!(
         status,
@@ -1211,6 +1300,9 @@ fn withdraw_success(result: &mut SolveResult, status: OptimizationStatus, messag
     result.success = false;
     result.status = status;
     result.message = message.into();
+    if let SolverDetails::Bayesian(record) = &mut result.details {
+        record.useful_completion = false;
+    }
 }
 
 /// Optimize two or more mapped objective columns of a bottom-up mapping with Pareto search.

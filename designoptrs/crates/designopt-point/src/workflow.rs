@@ -11,9 +11,9 @@ mod mapping;
 mod policies;
 
 pub use dispatch::{
-    CustomSolver, GradientSolver, ParetoSolver, PointProblem, PointSolver, PopulationSolver,
-    ReturnedPhase, SamplingSolver, SolveResult, SolverDetails, SolverSelection, WorkflowOptions,
-    solve,
+    BayesianSolver, CustomSolver, GradientSolver, ParetoSolver, PointProblem, PointSolver,
+    PopulationSolver, ReturnedPhase, SamplingSolver, SolveResult, SolverDetails, SolverSelection,
+    WorkflowOptions, solve,
 };
 pub use logging::{ConstraintLog, ConstraintLogger, ObjectiveLog, ObjectiveLogger};
 pub use mapping::{

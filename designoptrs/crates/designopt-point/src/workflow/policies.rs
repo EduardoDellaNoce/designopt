@@ -142,6 +142,12 @@ fn candidates(result: &SolveResult, custom: bool, reuse: bool) -> Vec<Candidate>
                     }
                 }
             }
+            SolverDetails::Bayesian(record) => {
+                // The incumbent after each iteration. As in DesignOptPy, its residuals enter the batch.
+                for item in &record.history {
+                    push(&item.point, Some(item.objective_value), None);
+                }
+            }
             // The gradient records hold the merit of each design and no residuals, so the
             // selection evaluates their candidates in the counted batch.
             SolverDetails::Gradient(record) => {
