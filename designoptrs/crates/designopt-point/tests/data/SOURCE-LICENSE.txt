@@ -3,9 +3,17 @@ deterministic inputs and the expected outputs of one behavior, with a short
 description and the comparison tolerances. A script wrote each file from the
 DesignOptPy implementation of the same behavior (package designoptpy-point):
 
+- G074-objective-change-criterion.json: the decisions of the objective-change
+  stop rule (objective_change_within_tolerance in methods/_gradient.py) with an
+  absolute and a relative tolerance. The tests in
+  objective_change_stopping_behavior.rs read it.
 - G077-lagrange-tolerance.json: the release decision of the multiplier-sign
   tolerance of the active-set quadratic program solver. The tests in
   active_set_lagrange_tolerance.rs read it.
+- G078-bfgs-inverse-update-record.json: the updated matrix, the skip reason,
+  the curvature values, and the term breakdown of the inverse BFGS update
+  (bfgs_inverse_update_with_record in differentiation.py) for nine cases. The
+  tests in secant_and_step_utilities.rs read it.
 - G115-objective-merit.json: the merit, the scalarized objective, and the
   penalty and barrier totals of the objective evaluator (ObjectiveEvaluator in
   evaluation.py) for four one-row cases. The tests in
@@ -13,6 +21,10 @@ DesignOptPy implementation of the same behavior (package designoptpy-point):
 - G118-population-constraint-selection.json: the initial selection of
   differential evolution under the two constraint selection modes. The tests in
   population_constraint_selection.rs read it.
+- G339-best-objective-change.json: the decisions of the population
+  best-objective-change criterion (best_objective_change in
+  methods/population.py) with a relative tolerance, on one-member incumbents.
+  The tests in objective_change_stopping_behavior.rs read it.
 
 The tests of this crate compare the native results with these values within the
 tolerance that each test states, so the native and the Python behavior stay in

@@ -34,6 +34,15 @@ pub struct LocalOptions {
     pub max_evaluations: Option<usize>,
     /// Finite nonnegative absolute objective-change stop tolerance.
     pub objective_tolerance: f64,
+    /// Finite nonnegative relative partner of `objective_tolerance`. The default `0.0` keeps the absolute rule.
+    ///
+    /// The default stop rule passes when `|f_k - f_(k-1)| <= objective_tolerance +
+    /// objective_relative_tolerance * max(|f_k|, |f_(k-1)|)` (see
+    /// [`objective_change_within_tolerance`]). With `objective_tolerance = 0.0` and a positive value,
+    /// a positive rescaling of the objective does not change the decision. A supplied
+    /// `GradientCallbacks::convergence` callback replaces the rule and does not receive this value.
+    /// DesignOptPy has the same option name.
+    pub objective_relative_tolerance: f64,
     /// Finite nonnegative stationarity tolerance, scaled by max(1, initial projected norm).
     pub gradient_tolerance: f64,
     /// Positive finite relative three-point gradient step.
@@ -90,6 +99,7 @@ impl Default for LocalOptions {
             max_iterations: 100,
             max_evaluations: None,
             objective_tolerance: 1e-6,
+            objective_relative_tolerance: 0.0,
             gradient_tolerance: 1e-6,
             gradient_step: DEFAULT_GRADIENT_STEP.into(),
             hessian_step: DEFAULT_HESSIAN_STEP.into(),
@@ -123,11 +133,93 @@ impl LocalOptions {
         {
             return Err(DesignOptError::InvalidInput("local controls require finite nonnegative tolerances, positive derivative steps/history settings, and a finite nonnegative curvature_tolerance".into()));
         }
+        if !self.objective_relative_tolerance.is_finite() || self.objective_relative_tolerance < 0.0
+        {
+            return Err(DesignOptError::InvalidInput(
+                "objective_relative_tolerance must be finite and nonnegative".into(),
+            ));
+        }
         self.gradient_step.validate("gradient_step")?;
         self.hessian_step.validate("hessian_step")?;
         self.typical_x.validate("typical_x")?;
         self.line_search.validate()
     }
+}
+
+/// Decide whether two successive objective values differ by at most a combined tolerance.
+///
+/// Return `Ok(true)` when
+/// `|current_value - previous_value| <= absolute_tolerance + relative_tolerance * max(|current_value|, |previous_value|)`.
+/// Return `Ok(false)` when either value is NaN or infinite, because such a value gives no evidence of a
+/// small change. Two zeros pass for any tolerances. The decision is symmetric in the two values, and
+/// equality passes. This is the default objective-change stop rule of steepest descent, conjugate
+/// gradient, quasi-Newton, modified Newton, sequential linear programming (SLP), sequential quadratic
+/// programming (SQP), the method of moving asymptotes (MMA), and the penalty method. DesignOptPy has
+/// the same function name and rule.
+///
+/// Inputs:
+/// - `previous_value`, `current_value`: two successive objective values, any `f64`.
+/// - `absolute_tolerance`: finite nonnegative allowance on the change, in objective units.
+///   The solver default is `1e-6`.
+/// - `relative_tolerance`: finite nonnegative allowance relative to
+///   `max(|current_value|, |previous_value|)`. Zero keeps the absolute rule.
+///
+/// Output: the decision. Errors: `InvalidInput` when a tolerance is negative, NaN, or infinite.
+/// The tolerances are checked before the values.
+///
+/// Theory: with `relative_tolerance == 0.0` the function evaluates the plain absolute test
+/// `(current_value - previous_value).abs() <= absolute_tolerance`, bit for bit the earlier rule of
+/// every solver. The difference of two finite values overflows to infinity only when the true change
+/// exceeds `f64::MAX`, which also exceeds every finite tolerance, so this test cannot give a false
+/// stop. A positive `relative_tolerance` measures the change against the larger magnitude
+/// `scale = max(|current_value|, |previous_value|)`. With `absolute_tolerance == 0.0`, the decision
+/// then does not change when the objective is multiplied by a positive constant.
+///
+/// The relative branch divides both sides by `scale`, so it stays finite near the `f64` limit. The
+/// change becomes `|current - previous| / scale` when both values have the same sign, and
+/// `|current| / scale + |previous| / scale` otherwise. Each term of the second form is at most one,
+/// so it cannot overflow. The allowance becomes `absolute_tolerance / scale + relative_tolerance`.
+/// The unscaled test would give `inf <= inf`, a false stop, for `previous_value = -f64::MAX`,
+/// `current_value = f64::MAX`, and `relative_tolerance = 1.1`. The scaled test gives `2 <= 1.1`, false.
+///
+/// Limits: a small change shows stagnation, not stationarity. The local methods therefore follow a
+/// true decision with a first-order stationarity test, and the constrained methods also require
+/// feasibility. Population runs reach this rule through [`crate::population::best_objective_change`]
+/// in a `PopulationCallbacks::convergence` closure.
+pub fn objective_change_within_tolerance(
+    previous_value: f64,
+    current_value: f64,
+    absolute_tolerance: f64,
+    relative_tolerance: f64,
+) -> Result<bool> {
+    for (name, tolerance) in [
+        ("absolute_tolerance", absolute_tolerance),
+        ("relative_tolerance", relative_tolerance),
+    ] {
+        if !tolerance.is_finite() || tolerance < 0.0 {
+            return Err(DesignOptError::InvalidInput(format!(
+                "{name} must be finite and nonnegative"
+            )));
+        }
+    }
+    if !previous_value.is_finite() || !current_value.is_finite() {
+        return Ok(false);
+    }
+    if relative_tolerance == 0.0 {
+        return Ok((current_value - previous_value).abs() <= absolute_tolerance);
+    }
+    let scale = current_value.abs().max(previous_value.abs());
+    if scale == 0.0 {
+        return Ok(true);
+    }
+    let change = if (current_value >= 0.0) == (previous_value >= 0.0) {
+        (current_value - previous_value).abs() / scale
+    } else {
+        current_value.abs() / scale + previous_value.abs() / scale
+    };
+    // A tiny scale can round the allowance to infinity, which passes; the change is at most two.
+    let allowance = absolute_tolerance / scale + relative_tolerance;
+    Ok(change <= allowance)
 }
 
 /// Request a progress stop from consecutive scalar values and the one-based attempted step.
@@ -149,7 +241,8 @@ pub type GradientProgressCallback<'a> = dyn FnMut(&GradientIteration) -> bool + 
 pub struct GradientCallbacks<'a> {
     /// Analytic derivative of the complete scalar. None uses bounded numerical differences.
     pub gradient: Option<&'a mut dyn Gradient>,
-    /// Replace the absolute objective-change stop rule, followed by stationarity verification.
+    /// Replace the objective-change stop rule, followed by stationarity verification.
+    /// The callback receives neither tolerance; it captures its own values.
     pub convergence: Option<&'a mut ConvergenceCallback<'a>>,
     /// Observe attempted steps independently of retained history.
     pub progress: Option<&'a mut GradientProgressCallback<'a>>,
@@ -897,10 +990,15 @@ fn local_solve_counted(
             value
         };
         if !unchanged {
-            stagnant = callbacks.convergence.as_mut().map_or_else(
-                || (next_value - current_value).abs() <= options.objective_tolerance,
-                |callback| callback(current_value, next_value, iteration),
-            );
+            stagnant = match callbacks.convergence.as_mut() {
+                Some(callback) => callback(current_value, next_value, iteration),
+                None => objective_change_within_tolerance(
+                    current_value,
+                    next_value,
+                    options.objective_tolerance,
+                    options.objective_relative_tolerance,
+                )?,
+            };
             norm = None;
         }
         let record = GradientIteration {

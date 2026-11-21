@@ -146,7 +146,7 @@ fn native_callbacks_receive_full_generation_evidence_and_project_operator_result
         assert_eq!(state.population_previous.unwrap().len(), 4);
         assert!(state.optimum_previous.is_some());
         assert!(population_objective_range(state, 0.0)?);
-        assert!(!best_objective_change(state, 0.0)?);
+        assert!(!best_objective_change(state, 0.0, 0.0)?);
         Ok(true)
     };
     let mut callbacks = PopulationCallbacks {

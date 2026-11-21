@@ -1,0 +1,470 @@
+{
+ "description": "bfgs_inverse_update_with_record(H, s, y, curvature_tolerance, include_terms) with the rank-two arithmetic. Skip reasons in check order: no-change (s or y zero), nonfinite (curvature y @ s not finite), curvature (not y @ s > t * (|y| * |s|)), nonfinite (updated matrix not finite). Terms: first = H, second = c * outer(u, s), third = outer(u, Hy) + outer(Hy, u) with u = s / (y @ s) and c = 1 + (y @ H @ y) / (y @ s); null when not requested or when the arithmetic did not run. Matrix entries compare with 1e-12 * max(1, |b|); booleans, reasons, and nonfinite tags exactly.",
+ "cases": [
+  {
+   "name": "applied-diagonal",
+   "inverse_hessian": [
+    [
+     1.0,
+     0.0
+    ],
+    [
+     0.0,
+     1.0
+    ]
+   ],
+   "step": [
+    1.0,
+    0.0
+   ],
+   "gradient_change": [
+    2.0,
+    0.0
+   ],
+   "curvature_tolerance": 1e-12,
+   "include_terms": true,
+   "expected": {
+    "matrix": [
+     [
+      0.5,
+      0.0
+     ],
+     [
+      0.0,
+      1.0
+     ]
+    ],
+    "applied": true,
+    "skip_reason": null,
+    "curvature": 2.0,
+    "curvature_threshold": 2e-12,
+    "first_term": [
+     [
+      1.0,
+      0.0
+     ],
+     [
+      0.0,
+      1.0
+     ]
+    ],
+    "second_term": [
+     [
+      1.5,
+      0.0
+     ],
+     [
+      0.0,
+      0.0
+     ]
+    ],
+    "third_term": [
+     [
+      2.0,
+      0.0
+     ],
+     [
+      0.0,
+      0.0
+     ]
+    ]
+   }
+  },
+  {
+   "name": "applied-coupled",
+   "inverse_hessian": [
+    [
+     1.0,
+     0.0
+    ],
+    [
+     0.0,
+     1.0
+    ]
+   ],
+   "step": [
+    1.0,
+    0.0
+   ],
+   "gradient_change": [
+    2.0,
+    1.0
+   ],
+   "curvature_tolerance": 1e-12,
+   "include_terms": true,
+   "expected": {
+    "matrix": [
+     [
+      0.75,
+      -0.5
+     ],
+     [
+      -0.5,
+      1.0
+     ]
+    ],
+    "applied": true,
+    "skip_reason": null,
+    "curvature": 2.0,
+    "curvature_threshold": 2.2360679774997897e-12,
+    "first_term": [
+     [
+      1.0,
+      0.0
+     ],
+     [
+      0.0,
+      1.0
+     ]
+    ],
+    "second_term": [
+     [
+      1.75,
+      0.0
+     ],
+     [
+      0.0,
+      0.0
+     ]
+    ],
+    "third_term": [
+     [
+      2.0,
+      0.5
+     ],
+     [
+      0.5,
+      0.0
+     ]
+    ]
+   }
+  },
+  {
+   "name": "applied-relative-guard",
+   "inverse_hessian": [
+    [
+     1.0,
+     0.0
+    ],
+    [
+     0.0,
+     1.0
+    ]
+   ],
+   "step": [
+    1.0,
+    0.0
+   ],
+   "gradient_change": [
+    1.0,
+    1.0
+   ],
+   "curvature_tolerance": 0.5,
+   "include_terms": true,
+   "expected": {
+    "matrix": [
+     [
+      2.0,
+      -1.0
+     ],
+     [
+      -1.0,
+      1.0
+     ]
+    ],
+    "applied": true,
+    "skip_reason": null,
+    "curvature": 1.0,
+    "curvature_threshold": 0.7071067811865476,
+    "first_term": [
+     [
+      1.0,
+      0.0
+     ],
+     [
+      0.0,
+      1.0
+     ]
+    ],
+    "second_term": [
+     [
+      3.0,
+      0.0
+     ],
+     [
+      0.0,
+      0.0
+     ]
+    ],
+    "third_term": [
+     [
+      2.0,
+      1.0
+     ],
+     [
+      1.0,
+      0.0
+     ]
+    ]
+   }
+  },
+  {
+   "name": "applied-without-terms",
+   "inverse_hessian": [
+    [
+     1.0,
+     0.0
+    ],
+    [
+     0.0,
+     1.0
+    ]
+   ],
+   "step": [
+    1.0,
+    0.0
+   ],
+   "gradient_change": [
+    2.0,
+    1.0
+   ],
+   "curvature_tolerance": 1e-12,
+   "include_terms": false,
+   "expected": {
+    "matrix": [
+     [
+      0.75,
+      -0.5
+     ],
+     [
+      -0.5,
+      1.0
+     ]
+    ],
+    "applied": true,
+    "skip_reason": null,
+    "curvature": 2.0,
+    "curvature_threshold": 2.2360679774997897e-12,
+    "first_term": null,
+    "second_term": null,
+    "third_term": null
+   }
+  },
+  {
+   "name": "no-change-step",
+   "inverse_hessian": [
+    [
+     1.0,
+     0.0
+    ],
+    [
+     0.0,
+     1.0
+    ]
+   ],
+   "step": [
+    0.0,
+    0.0
+   ],
+   "gradient_change": [
+    1.0,
+    1.0
+   ],
+   "curvature_tolerance": 1e-12,
+   "include_terms": true,
+   "expected": {
+    "matrix": [
+     [
+      1.0,
+      0.0
+     ],
+     [
+      0.0,
+      1.0
+     ]
+    ],
+    "applied": false,
+    "skip_reason": "no-change",
+    "curvature": 0.0,
+    "curvature_threshold": 0.0,
+    "first_term": null,
+    "second_term": null,
+    "third_term": null
+   }
+  },
+  {
+   "name": "no-change-gradient",
+   "inverse_hessian": [
+    [
+     1.0,
+     0.0
+    ],
+    [
+     0.0,
+     1.0
+    ]
+   ],
+   "step": [
+    1.0,
+    0.0
+   ],
+   "gradient_change": [
+    0.0,
+    0.0
+   ],
+   "curvature_tolerance": 1e-12,
+   "include_terms": true,
+   "expected": {
+    "matrix": [
+     [
+      1.0,
+      0.0
+     ],
+     [
+      0.0,
+      1.0
+     ]
+    ],
+    "applied": false,
+    "skip_reason": "no-change",
+    "curvature": 0.0,
+    "curvature_threshold": 0.0,
+    "first_term": null,
+    "second_term": null,
+    "third_term": null
+   }
+  },
+  {
+   "name": "curvature-negative",
+   "inverse_hessian": [
+    [
+     1.0,
+     0.0
+    ],
+    [
+     0.0,
+     1.0
+    ]
+   ],
+   "step": [
+    1.0,
+    0.0
+   ],
+   "gradient_change": [
+    -1.0,
+    0.0
+   ],
+   "curvature_tolerance": 1e-12,
+   "include_terms": true,
+   "expected": {
+    "matrix": [
+     [
+      1.0,
+      0.0
+     ],
+     [
+      0.0,
+      1.0
+     ]
+    ],
+    "applied": false,
+    "skip_reason": "curvature",
+    "curvature": -1.0,
+    "curvature_threshold": 1e-12,
+    "first_term": null,
+    "second_term": null,
+    "third_term": null
+   }
+  },
+  {
+   "name": "curvature-relative",
+   "inverse_hessian": [
+    [
+     1.0,
+     0.0
+    ],
+    [
+     0.0,
+     1.0
+    ]
+   ],
+   "step": [
+    1.0,
+    0.0
+   ],
+   "gradient_change": [
+    1.0,
+    1.0
+   ],
+   "curvature_tolerance": 0.8,
+   "include_terms": true,
+   "expected": {
+    "matrix": [
+     [
+      1.0,
+      0.0
+     ],
+     [
+      0.0,
+      1.0
+     ]
+    ],
+    "applied": false,
+    "skip_reason": "curvature",
+    "curvature": 1.0,
+    "curvature_threshold": 1.1313708498984762,
+    "first_term": null,
+    "second_term": null,
+    "third_term": null
+   }
+  },
+  {
+   "name": "nonfinite-curvature",
+   "inverse_hessian": [
+    [
+     1.0,
+     0.0
+    ],
+    [
+     0.0,
+     1.0
+    ]
+   ],
+   "step": [
+    1e+200,
+    0.0
+   ],
+   "gradient_change": [
+    1e+200,
+    0.0
+   ],
+   "curvature_tolerance": 1e-12,
+   "include_terms": true,
+   "expected": {
+    "matrix": [
+     [
+      1.0,
+      0.0
+     ],
+     [
+      0.0,
+      1.0
+     ]
+    ],
+    "applied": false,
+    "skip_reason": "nonfinite",
+    "curvature": {
+     "state": "nonfinite",
+     "value": "positive_infinity"
+    },
+    "curvature_threshold": {
+     "state": "nonfinite",
+     "value": "positive_infinity"
+    },
+    "first_term": null,
+    "second_term": null,
+    "third_term": null
+   }
+  }
+ ]
+}

@@ -1,0 +1,163 @@
+{
+ "description": "Decisions of objective_change_within_tolerance(previous_value, current_value, absolute_tolerance, relative_tolerance): |c - p| <= a + r * max(|c|, |p|), false for a NaN or infinite value, the plain absolute test for r = 0, and the scaled form for r > 0. Exact boolean comparison. The decision is symmetric in the two values.",
+ "cases": [
+  {
+   "name": "absolute-pass-near-one-million",
+   "previous_value": 1000000.0000005,
+   "current_value": 1000000.0,
+   "absolute_tolerance": 1e-06,
+   "relative_tolerance": 0.0,
+   "expected": true
+  },
+  {
+   "name": "absolute-fail-near-one-million",
+   "previous_value": 1000000.5,
+   "current_value": 1000000.0,
+   "absolute_tolerance": 1e-06,
+   "relative_tolerance": 0.0,
+   "expected": false
+  },
+  {
+   "name": "absolute-pass-from-zero",
+   "previous_value": 0.0,
+   "current_value": 0.02,
+   "absolute_tolerance": 0.03,
+   "relative_tolerance": 0.0,
+   "expected": true
+  },
+  {
+   "name": "infinite-previous",
+   "previous_value": {
+    "state": "nonfinite",
+    "value": "positive_infinity"
+   },
+   "current_value": 0.0,
+   "absolute_tolerance": 1e-06,
+   "relative_tolerance": 0.0,
+   "expected": false
+  },
+  {
+   "name": "nan-previous",
+   "previous_value": {
+    "state": "nonfinite",
+    "value": "nan"
+   },
+   "current_value": 0.0,
+   "absolute_tolerance": 1e-06,
+   "relative_tolerance": 0.0,
+   "expected": false
+  },
+  {
+   "name": "two-zeros-zero-tolerances",
+   "previous_value": 0.0,
+   "current_value": 0.0,
+   "absolute_tolerance": 0.0,
+   "relative_tolerance": 0.0,
+   "expected": true
+  },
+  {
+   "name": "relative-equality-passes",
+   "previous_value": 1.0,
+   "current_value": 3.0,
+   "absolute_tolerance": 0.5,
+   "relative_tolerance": 0.5,
+   "expected": true
+  },
+  {
+   "name": "relative-fail",
+   "previous_value": 1.0,
+   "current_value": 3.0,
+   "absolute_tolerance": 0.25,
+   "relative_tolerance": 0.5,
+   "expected": false
+  },
+  {
+   "name": "opposite-limits-relative-1.1",
+   "previous_value": -1.7976931348623157e+308,
+   "current_value": 1.7976931348623157e+308,
+   "absolute_tolerance": 0.0,
+   "relative_tolerance": 1.1,
+   "expected": false
+  },
+  {
+   "name": "opposite-limits-relative-2",
+   "previous_value": -1.7976931348623157e+308,
+   "current_value": 1.7976931348623157e+308,
+   "absolute_tolerance": 0.0,
+   "relative_tolerance": 2.0,
+   "expected": true
+  },
+  {
+   "name": "opposite-limits-absolute-realmax-relative-0.5",
+   "previous_value": -1.7976931348623157e+308,
+   "current_value": 1.7976931348623157e+308,
+   "absolute_tolerance": 1.7976931348623157e+308,
+   "relative_tolerance": 0.5,
+   "expected": false
+  },
+  {
+   "name": "opposite-limits-absolute-realmax-relative-1",
+   "previous_value": -1.7976931348623157e+308,
+   "current_value": 1.7976931348623157e+308,
+   "absolute_tolerance": 1.7976931348623157e+308,
+   "relative_tolerance": 1.0,
+   "expected": true
+  },
+  {
+   "name": "opposite-limits-absolute-only",
+   "previous_value": -1.7976931348623157e+308,
+   "current_value": 1.7976931348623157e+308,
+   "absolute_tolerance": 1e-06,
+   "relative_tolerance": 0.0,
+   "expected": false
+  },
+  {
+   "name": "relative-pass-scale-1e-12",
+   "previous_value": 1e-10,
+   "current_value": 9.995e-11,
+   "absolute_tolerance": 0.0,
+   "relative_tolerance": 0.001,
+   "expected": true
+  },
+  {
+   "name": "relative-fail-scale-1e-12",
+   "previous_value": 1e-10,
+   "current_value": 9.9e-11,
+   "absolute_tolerance": 0.0,
+   "relative_tolerance": 0.001,
+   "expected": false
+  },
+  {
+   "name": "relative-pass-scale-1",
+   "previous_value": 100.0,
+   "current_value": 99.95,
+   "absolute_tolerance": 0.0,
+   "relative_tolerance": 0.001,
+   "expected": true
+  },
+  {
+   "name": "relative-fail-scale-1",
+   "previous_value": 100.0,
+   "current_value": 99.0,
+   "absolute_tolerance": 0.0,
+   "relative_tolerance": 0.001,
+   "expected": false
+  },
+  {
+   "name": "relative-pass-scale-1e12",
+   "previous_value": 100000000000000.0,
+   "current_value": 99950000000000.0,
+   "absolute_tolerance": 0.0,
+   "relative_tolerance": 0.001,
+   "expected": true
+  },
+  {
+   "name": "relative-fail-scale-1e12",
+   "previous_value": 100000000000000.0,
+   "current_value": 99000000000000.0,
+   "absolute_tolerance": 0.0,
+   "relative_tolerance": 0.001,
+   "expected": false
+  }
+ ]
+}

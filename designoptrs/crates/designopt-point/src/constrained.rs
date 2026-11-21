@@ -24,7 +24,8 @@ use crate::evaluation::{
     validate_point,
 };
 use crate::gradient_methods::{
-    GradientCallbacks, GradientOptimizationResult, LocalOptions, quasi_newton_counted,
+    GradientCallbacks, GradientOptimizationResult, LocalOptions, objective_change_within_tolerance,
+    quasi_newton_counted,
 };
 use crate::limited_memory_bfgs::limited_memory_bfgs_counted;
 use crate::line_search::{FINITE_MERIT_LIMIT, LineSearch};
@@ -1165,6 +1166,15 @@ pub enum DifferenceScheme {
 pub struct ConstrainedOptions {
     /// Absolute objective change between completed subproblem results.
     pub objective_tolerance: f64,
+    /// Finite nonnegative relative partner of `objective_tolerance`. The default `0.0` keeps the absolute rule.
+    ///
+    /// The default stop rule of penalty, barrier, SLP, SQP, and MMA passes when
+    /// `|f_k - f_(k-1)| <= objective_tolerance + objective_relative_tolerance * max(|f_k|, |f_(k-1)|)`
+    /// ([`objective_change_within_tolerance`]). The augmented Lagrangian method applies no
+    /// objective-change rule, as for `objective_tolerance`. A custom convergence callback replaces the
+    /// rule and receives only the absolute tolerance. DesignOptPy names this option
+    /// `objective_relative_tolerance` on `SqpOptions`, `SlpOptions`, `MmaOptions`, and `PenaltyOptions`.
+    pub objective_relative_tolerance: f64,
     /// Final feasible-direction verification policy for penalty, SLP, SQP, and MMA.
     pub stationarity: StationarityOptions,
     /// Maximum outer iterations. Zero only evaluates and independently checks the initial design.
@@ -1198,6 +1208,7 @@ impl Default for ConstrainedOptions {
     fn default() -> Self {
         Self {
             objective_tolerance: 1e-6,
+            objective_relative_tolerance: 0.0,
             stationarity: StationarityOptions::default(),
             max_iterations: 50,
             max_evaluations: None,
@@ -1219,6 +1230,10 @@ impl ConstrainedOptions {
     pub fn validate(&self) -> Result<()> {
         self.stationarity.validate()?;
         nonnegative("objective_tolerance", self.objective_tolerance)?;
+        nonnegative(
+            "objective_relative_tolerance",
+            self.objective_relative_tolerance,
+        )?;
         positive("gradient_step", self.gradient_step)?;
         positive("jacobian_step", self.jacobian_step)?;
         nonnegative("stationarity_tolerance", self.stationarity_tolerance)?;
@@ -3220,8 +3235,12 @@ pub fn penalty_barrier_with_callbacks(
                 None
             };
             let old_objective = previous;
-            let criterion = (value.objective - previous).abs() <= controls.objective_tolerance
-                && value.residuals.feasible(&calls.constraints.tolerances)?
+            let criterion = objective_change_within_tolerance(
+                previous,
+                value.objective,
+                controls.objective_tolerance,
+                controls.objective_relative_tolerance,
+            )? && value.residuals.feasible(&calls.constraints.tolerances)?
                 && gap.is_none_or(|g| g <= options.duality_gap_tolerance);
             let inner_status = inner.status();
             let record = ConstrainedIteration {
@@ -4901,7 +4920,12 @@ fn slp_impl(
                     .unwrap_or(controls.objective_tolerance),
             )
         } else {
-            (next.objective - value.objective).abs() <= controls.objective_tolerance
+            objective_change_within_tolerance(
+                value.objective,
+                next.objective,
+                controls.objective_tolerance,
+                controls.objective_relative_tolerance,
+            )?
         };
         let feasible = next.residuals.feasible(&calls.constraints.tolerances)?;
         let diagnostic = SlpDiagnostics {
@@ -5705,7 +5729,12 @@ fn sqp_impl(
                     .unwrap_or(controls.objective_tolerance),
             )
         } else {
-            (next.objective - value.objective).abs() <= controls.objective_tolerance
+            objective_change_within_tolerance(
+                value.objective,
+                next.objective,
+                controls.objective_tolerance,
+                controls.objective_relative_tolerance,
+            )?
         };
         let feasible = next.residuals.feasible(&calls.constraints.tolerances)?;
         let diagnostic = SqpDiagnostics {
@@ -6341,7 +6370,12 @@ pub fn method_of_moving_asymptotes_with_callbacks(
                     .unwrap_or(controls.objective_tolerance),
             )
         } else {
-            (next.objective - value.objective).abs() <= controls.objective_tolerance && feasible
+            objective_change_within_tolerance(
+                value.objective,
+                next.objective,
+                controls.objective_tolerance,
+                controls.objective_relative_tolerance,
+            )? && feasible
         };
         let record = ConstrainedIteration {
             iteration,

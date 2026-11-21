@@ -74,6 +74,7 @@ and its value needs no second call. Custom searches keep clipped trials without 
 
 `LocalOptions` defaults to 100 completed searches, unlimited objective rows, and no direction normalization.
 Objective and gradient tolerances both default to `1e-6`. Dense inverse curvature tolerance defaults to `1e-12`.
+`objective_relative_tolerance` defaults to `0.0`, which keeps the absolute objective-change rule.
 The curvature tolerance accepts every finite nonnegative value, including values above one.
 
 `gradient_step`, `hessian_step`, and `typical_x` are `CoordinateControl` values.
@@ -169,6 +170,14 @@ Interior components keep their full gradient units, even inside narrow intervals
 The success threshold is `gradient_tolerance * max(1, initial_projected_norm)`.
 Only verified stationarity returns `Converged`.
 A small objective change with a nonstationary final gradient returns `Stalled`.
+
+The default objective-change rule is `objective_change_within_tolerance(f_(k-1), f_k, objective_tolerance,
+objective_relative_tolerance)`. It passes when
+`|f_k - f_(k-1)| <= objective_tolerance + objective_relative_tolerance * max(|f_k|, |f_(k-1)|)`.
+A NaN or infinite value never passes. With the zero relative default, the rule is the plain absolute test, bit for bit.
+A positive relative tolerance evaluates the test divided by `max(|f_k|, |f_(k-1)|)`, so it stays finite near `f64::MAX`.
+With `objective_tolerance = 0` and a positive relative tolerance, a positive rescaling of the objective
+does not change the decision. A `GradientCallbacks::convergence` callback replaces the rule and receives neither tolerance.
 A rejected search returns `NoFeasibleStep`.
 An accepted step with unchanged stored coordinates returns `NoRepresentableProgress`.
 

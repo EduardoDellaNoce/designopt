@@ -54,6 +54,12 @@ The denial still ends the outer solve at the same accepted design, so the outer 
 The nested solver counts merit rows in its own diagnostics, without charging another physical row.
 Its own merit limit stays separate from the shared physical row limit.
 The convergence callback's final tolerance argument defaults to `common.objective_tolerance`.
+The default objective-change rule of penalty, barrier, SLP, SQP, and MMA is
+`gradient_methods::objective_change_within_tolerance(f_(k-1), f_k, common.objective_tolerance, common.objective_relative_tolerance)`.
+It passes when `|f_k - f_(k-1)| <= objective_tolerance + objective_relative_tolerance * max(|f_k|, |f_(k-1)|)`.
+A NaN or infinite value never passes. The relative tolerance defaults to `0.0`, which keeps the absolute rule bit for bit.
+A custom convergence callback replaces the rule and receives only the absolute tolerance.
+The augmented Lagrangian method applies no objective-change rule, so it reads neither tolerance.
 Final stationarity controls remain in `common.stationarity`.
 
 A true custom convergence decision has these method-specific effects:
@@ -175,6 +181,7 @@ The default differential evolution ranks designs, so it can reach the interior f
 The first predecessor objective is positive infinity.
 An unchanged initial design cannot terminate the first solved subproblem.
 An objective plateau must also be physically feasible.
+The plateau test is the objective-change rule of `common`, with both tolerances.
 Barrier mode additionally requires `sum(lambda_i*(-c_i)) <= duality_gap_tolerance`.
 The default gap tolerance is `1e-6`.
 Multiplier estimates use `lambda_i=factor*B'(c_i)`.
@@ -277,6 +284,7 @@ It contracts the allowance at ratios below `0.25`.
 Rejected trials retry inside the same outer iteration.
 At the smallest allowance, a scaled predicted slope distinguishes zero steps from unavailable descent.
 A repeated infeasible zero step returns `Infeasible` when the stopping criterion passes.
+The default stopping criterion is the objective-change rule of `common`, with both tolerances.
 This is a termination signal, not a global infeasibility proof.
 
 Defaults are move allowance `0.5`, update `0.5`, minimum allowance `1e-6`, and initial weight one.
@@ -326,6 +334,7 @@ Later weights use the larger of that value and its average with the previous wei
 A line search with `converged=false` rejects the step even when it returns a positive multiplier.
 SQP keeps the design and records step size zero.
 Only a rejected evaluated zero trial can still satisfy the stopping rule.
+The default stopping rule is the objective-change rule of `common`, with both tolerances.
 Other rejection returns `NoFeasibleStep`.
 Tiny QP steps use coordinate rounding scales and `10*QP_tolerance*finite_width`.
 
@@ -384,7 +393,7 @@ MMA evaluates a successful subproblem design directly. It has no physical merit 
 Explicit subproblem failure returns `NumericalError` at the last accepted physical point.
 Failed subproblem evidence remains available.
 The outer default is 1000 iterations, with objective-change stopping and final feasible-direction verification.
-The default stopping rule requires feasibility.
+The default stopping rule is the objective-change rule of `common`, with both tolerances, and requires feasibility.
 A custom convergence callback returning true stops MMA even when the endpoint is infeasible.
 That completed physical check produces `Infeasible` in both status fields, without success.
 SLP keeps its feasibility prerequisite for custom stops.
