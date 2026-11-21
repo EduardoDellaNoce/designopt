@@ -254,14 +254,19 @@ pub fn box_run_history(result: &BoxOptimizationResult) -> Result<SsoRunHistory> 
 /// Convert the run metrics of a component run into a plot history.
 ///
 /// Input: metrics from `postprocess_components`. Output: a component history with
-/// `growth_target = Unrecorded`; metrics without history give a history without iterations. Raw
-/// component measures come from the measure estimates (`MeasureEstimate::value`); every `None`
-/// becomes NaN, and a series whose every entry is `None` is `None`.
+/// `growth_target = Unrecorded`; metrics without history give a component history without
+/// iterations. Raw component measures come from the measure estimates (`MeasureEstimate::value`);
+/// every `None` becomes NaN, and a series whose every entry is `None` is `None`.
 ///
 /// Errors (`InvalidInput`): component measures with different counts in different iterations.
 pub fn component_metrics_history(metrics: &ComponentRunMetrics) -> Result<SsoRunHistory> {
     let Some(history) = &metrics.history else {
-        return Ok(SsoRunHistory::default());
+        // The kind stays that of the run, so a comparison accepts the empty history among the
+        // component runs and draws no curve for it.
+        return Ok(SsoRunHistory {
+            kind: SsoRunKind::Component,
+            ..SsoRunHistory::default()
+        });
     };
     let component_matrix = |rows: Vec<Vec<Option<f64>>>| -> Result<Option<Array2<f64>>> {
         if rows.iter().flatten().all(Option::is_none) {
@@ -715,7 +720,11 @@ fn class_colors(colors: &PointColors, count: usize) -> Result<Vec<[u8; 3]>> {
 ///
 /// Output: the figures, named `Component{j}/Iteration{i}` (separate, by component then
 /// iteration) or `Component{j}/Iterations` (series); the missing evidence of the partial policy;
-/// and the classifier rows and calls of every drawn grid. Each region of a `d`-coordinate
+/// and the classifier rows and calls of every drawn grid. Each region state is drawn when its own
+/// retained regions exist: the region at the start needs `regions_after` of iteration `i - 1`,
+/// the grown or before-trim region `regions_before` of `i`, and the trimmed region
+/// `regions_after` of `i`. Under the partial policy, a state without regions is left out and the
+/// other states are drawn. Each region of a `d`-coordinate
 /// component is classified on a grid over its plot envelope by `candidate_slice` with the
 /// region's own `classify`; with `reuse_trimmed_grid`, the region at the start of iteration `i`
 /// reuses the trimmed slice of iteration `i - 1` when that iteration was drawn just before for the
@@ -865,39 +874,35 @@ pub fn component_evolution(
         for &i in &iterations {
             let record = &result.iterations[i];
             let mut regions = Vec::new();
-            let regions_ok = missing_entries(result, i, false).is_empty();
-            let mut trimmed_slice = None;
-            if regions_ok {
-                let before = &record.regions_before.as_ref().expect("checked")[j];
-                let after = &record.regions_after.as_ref().expect("checked")[j];
-                if i > 0 {
-                    let initial_slice = match &previous {
-                        Some((p, slice)) if *p + 1 == i && options.reuse_trimmed_grid => {
-                            slice.clone()
-                        }
-                        _ => {
-                            let start = &result.iterations[i - 1]
-                                .regions_after
-                                .as_ref()
-                                .expect("checked")[j];
-                            region_slice(start, &displayed, None, &options.grid, &mut work)?
-                        }
-                    };
-                    regions.push(EvolutionRegion {
-                        state: RegionState::Initial,
-                        slice: initial_slice,
-                        style: options.initial_options.clone(),
-                    });
-                }
+            // Each region state is drawn when its own retained regions exist, so the partial
+            // policy keeps every available state when another state lacks its regions.
+            let start = i
+                .checked_sub(1)
+                .and_then(|p| result.iterations[p].regions_after.as_ref());
+            if let Some(start) = start {
+                let initial_slice = match &previous {
+                    Some((p, slice)) if *p + 1 == i && options.reuse_trimmed_grid => slice.clone(),
+                    _ => region_slice(&start[j], &displayed, None, &options.grid, &mut work)?,
+                };
+                regions.push(EvolutionRegion {
+                    state: RegionState::Initial,
+                    slice: initial_slice,
+                    style: options.initial_options.clone(),
+                });
+            }
+            if let Some(before) = &record.regions_before {
                 regions.push(EvolutionRegion {
                     state: match record.phase {
                         OptimizationPhase::Exploration => RegionState::Grown,
                         OptimizationPhase::Consolidation => RegionState::BeforeTrim,
                     },
-                    slice: region_slice(before, &displayed, None, &options.grid, &mut work)?,
+                    slice: region_slice(&before[j], &displayed, None, &options.grid, &mut work)?,
                     style: options.grown_options.clone(),
                 });
-                let trimmed = region_slice(after, &displayed, None, &options.grid, &mut work)?;
+            }
+            let mut trimmed_slice = None;
+            if let Some(after) = &record.regions_after {
+                let trimmed = region_slice(&after[j], &displayed, None, &options.grid, &mut work)?;
                 trimmed_slice = Some(trimmed.clone());
                 regions.push(EvolutionRegion {
                     state: RegionState::Trimmed,
@@ -1031,8 +1036,13 @@ pub fn component_evolution(
                             &size(305, 275 + extra).with_min(),
                         )?,
                         _ => {
+                            // The scene renderer writes the panel title as the plot title.
                             let scene = component_evolution_scene(panel, &legend)?;
-                            scene3d_svg(&scene, &camera(&labels), &size(380, 350))?
+                            let options = PlotOptions {
+                                title: panel.title.clone(),
+                                ..size(380, 350)
+                            };
+                            scene3d_svg(&scene, &camera(&labels), &options)?
                         }
                     });
                 }
@@ -1104,10 +1114,14 @@ fn draw_separate(
         _ => {
             let scene = component_evolution_scene(panel, legend)?;
             let wide = options.plot_legend || options.slice_panels;
+            // The scene renderer writes the panel title as the plot title.
             let view = scene3d_svg(
                 &scene,
                 &camera(&panel.axis_labels),
-                &size(if wide { 800 } else { 500 }, 440),
+                &PlotOptions {
+                    title: panel.title.clone(),
+                    ..size(if wide { 800 } else { 500 }, 440)
+                },
             )?;
             if !options.slice_panels {
                 return Ok(view);

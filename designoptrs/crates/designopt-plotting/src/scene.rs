@@ -119,6 +119,11 @@ pub struct Scene3d {
     pub labels: Vec<Label3d>,
     /// Optional legend entries, drawn above the scene. `isosurface_scene` names its levels here.
     pub legend: Vec<SceneLegendEntry>,
+    /// Optional finite, ordered range `[low, high]` of each coordinate that the box axes cover,
+    /// such as the design-space ranges of the drawn variables. The box then spans these ranges
+    /// and every finite primitive, so figures of one design space share one frame while their
+    /// geometry changes. `None` fits the box to the finite primitives.
+    pub axis_limits: Option<[[f64; 2]; 3]>,
 }
 
 /// The symbol of one scene legend entry.
@@ -267,7 +272,9 @@ pub fn isosurface_scene(data: &IsosurfaceData, opacity: f64) -> Result<Scene3d> 
 
 /// Draw bounded three-dimensional primitives with a parallel-ray camera and depth-sorted SVG elements.
 /// `max_points` bounds the combined primitive count, including labels. Missing primitives are counted once.
-/// The bounding box of the data is drawn as thin grey edges under the data. Each axis with a
+/// The bounding box of the data is drawn as thin grey edges under the data; with
+/// [`Scene3d::axis_limits`], the box also covers those ranges (limits that are not finite and
+/// ordered are an input error). Each axis with a
 /// nonzero extent carries nice tick values and its name from `camera.axis_labels` on one box
 /// edge (the lowest edge for an axis that runs mostly horizontally on the screen, the leftmost
 /// edge otherwise), so the reader can read coordinates. A note below the title states the camera.
@@ -339,6 +346,14 @@ pub(crate) fn render_scene(
     }
     if scene.legend.len() > 64 {
         return Err(invalid("scene legend exceeds 64 entries"));
+    }
+    if scene
+        .axis_limits
+        .iter()
+        .flatten()
+        .any(|[low, high]| !(low.is_finite() && high.is_finite() && low <= high))
+    {
+        return Err(invalid("scene axis limits must be finite and ordered"));
     }
     let mut legend = legend;
     for entry in &scene.legend {
@@ -424,7 +439,15 @@ pub(crate) fn render_scene(
                 .map(|l| l.position),
         )
         .collect();
-    let axes: [Axis; 3] = std::array::from_fn(|i| extent(vertices.iter().map(|p| p[i])));
+    // The box covers the supplied axis limits and the data.
+    let axes: [Axis; 3] = std::array::from_fn(|i| {
+        extent(
+            vertices
+                .iter()
+                .map(|p| p[i])
+                .chain(scene.axis_limits.iter().flat_map(|limits| limits[i])),
+        )
+    });
     let scale = axes
         .iter()
         .flat_map(|a| [a.low.abs(), a.high.abs()])
@@ -446,7 +469,7 @@ pub(crate) fn render_scene(
         transform(scaled, rotation)
     };
     // The bounding box of the data carries the numerical scale: its corners belong to the view.
-    let corners: Vec<[f64; 3]> = if vertices.is_empty() {
+    let corners: Vec<[f64; 3]> = if vertices.is_empty() && scene.axis_limits.is_none() {
         Vec::new()
     } else {
         (0..8)

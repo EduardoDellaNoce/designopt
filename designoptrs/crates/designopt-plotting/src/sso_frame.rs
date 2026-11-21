@@ -512,6 +512,9 @@ pub(crate) struct Panel {
     pub(crate) right_room: f64,
     /// Draw horizontal grid lines at the vertical ticks.
     pub(crate) grid: bool,
+    /// Keep the data area square: it shrinks to the largest square that fits its place and is
+    /// centered there, so equal axis ranges get equal screen lengths.
+    pub(crate) square: bool,
 }
 
 impl Panel {
@@ -530,6 +533,7 @@ impl Panel {
             break_top: false,
             right_room: 0.0,
             grid: true,
+            square: false,
         }
     }
 }
@@ -973,16 +977,20 @@ pub(crate) fn render(figure: &FigureSpec) -> SvgPlot {
                     right_margin(panel, row.height),
                 )
             };
-            placed.push((
-                row_index,
-                panel_index,
-                Rect {
-                    left: cell_left + left,
-                    top: top + band_top,
-                    width: (cell_width - left - right).max(20.0),
-                    height: row.height,
-                },
-            ));
+            let mut rect = Rect {
+                left: cell_left + left,
+                top: top + band_top,
+                width: (cell_width - left - right).max(20.0),
+                height: row.height,
+            };
+            if panel.square {
+                let side = rect.width.min(rect.height);
+                rect.left += 0.5 * (rect.width - side);
+                rect.top += 0.5 * (rect.height - side);
+                rect.width = side;
+                rect.height = side;
+            }
+            placed.push((row_index, panel_index, rect));
             cell_left += cell_width;
         }
         top += band_top + row.height + band_bottom;

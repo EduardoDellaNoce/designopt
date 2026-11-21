@@ -8,10 +8,15 @@
 use designopt_core::{DesignBox, DesignEvaluation, DesignOptError, Result};
 use designopt_examples::sso_figures::{
     ComponentEvolutionOptions, EvolutionLayout, MissingEvidencePolicy, box_run_history,
-    component_evolution, component_run_history, evolution_sample_classes,
+    component_evolution, component_metrics_history, component_run_history,
+    evolution_sample_classes,
 };
-use designopt_plotting::{CandidatePlotOptions, SsoMetricOptions, sso_metric_views};
+use designopt_plotting::{
+    CandidatePlotOptions, SsoComparisonOptions, SsoComparisonRun, SsoMetricOptions, SsoRunKind,
+    sso_comparison_views, sso_metric_views,
+};
 use designopt_regions::{BoundingBoxRegion, GeometryWorkPolicy, Region};
+use designopt_sso::batch::postprocess_components;
 use designopt_sso::components::{
     ComponentLayout, ComponentOptimizationResult, ComponentRegionKind, ComponentSsoOptions,
     initialize_component_regions, optimize_components_seeded,
@@ -137,6 +142,29 @@ fn component_run_history_feeds_every_component_view() -> Result<()> {
     Ok(())
 }
 
+/// Component metrics without a retained history (`retain_iterations = false`) convert into an
+/// empty component history, which a comparison accepts among the component runs and draws no
+/// figure for. Fixture: the metrics of a component run on the disk with the history removed.
+///
+/// Regression: the empty history had the box kind, so the comparison rejected it as a box history
+/// among the component runs.
+#[test]
+fn component_metrics_without_history_stay_a_component_history() -> Result<()> {
+    let result = component_run(vec![vec![0], vec![1]], 1, 1, false)?;
+    let mut metrics = postprocess_components(&result)?;
+    metrics.history = None;
+    let history = component_metrics_history(&metrics)?;
+    assert_eq!(history.kind, SsoRunKind::Component);
+    assert_eq!(history.iterations(), 0);
+    let run = SsoComparisonRun {
+        history,
+        ..SsoComparisonRun::default()
+    };
+    let views = sso_comparison_views(&[], &[run], &SsoComparisonOptions::default())?;
+    assert!(views.is_empty());
+    Ok(())
+}
+
 /// Evolution options with a coarse grid (step 0.05), so the tests stay fast.
 fn coarse(layout: EvolutionLayout) -> ComponentEvolutionOptions {
     ComponentEvolutionOptions {
@@ -202,6 +230,84 @@ fn evolution_missing_evidence_fails_before_classification() -> Result<()> {
     assert_eq!(partial.plots.len(), 3);
     assert_eq!(partial.query_count, 0, "no region was classified");
     assert!(partial.plots.iter().all(|p| p.plot.plotted == 20));
+    Ok(())
+}
+
+/// Under the partial policy, an iteration that lacks its regions before trimming still draws its
+/// trimmed region and reports the missing regions. Fixture: the run of
+/// [`evolution_names_each_component_and_iteration`] with the regions before trimming of
+/// iteration 0 removed, iteration 0 only.
+///
+/// Regression: one missing region state discarded every region state of the iteration.
+#[test]
+fn partial_evolution_draws_each_available_region_state() -> Result<()> {
+    let mut result = component_run(vec![vec![0, 1]], 2, 1, true)?;
+    result.iterations[0].regions_before = None;
+    let partial = component_evolution(
+        &result,
+        &ComponentEvolutionOptions {
+            iteration_indices: Some(vec![0]),
+            missing_evidence_policy: MissingEvidencePolicy::Partial,
+            ..coarse(EvolutionLayout::Separate)
+        },
+    )?;
+    assert_eq!(partial.missing_evidence, ["iteration 0: candidate regions"]);
+    assert!(
+        partial.query_count > 0,
+        "the trimmed region was not classified"
+    );
+    let svg = &partial.plots[0].plot.svg;
+    assert!(svg.contains("region after trimming"));
+    assert!(!svg.contains("region after growth"));
+    Ok(())
+}
+
+/// Three-coordinate evolution figures carry the requested titles: the separate figure names the
+/// component, iteration, and phase, and each series panel names its iteration and phase. Fixture:
+/// a component run on the ball `x . x <= 0.5` in `[-1, 1]^3` with layout `[[0, 1, 2]]`, 1 + 1
+/// iterations, grid step 0.1.
+///
+/// Regression: the scene renders dropped the title that `plot_title` asks for.
+#[test]
+fn three_coordinate_evolution_writes_the_titles() -> Result<()> {
+    let domain = DesignBox::new(array![-1.0, -1.0, -1.0], array![1.0, 1.0, 1.0])?;
+    let seed = DesignBox::new(array![-0.1, -0.1, -0.1], array![0.1, 0.1, 0.1])?;
+    let layout = ComponentLayout::new(vec![vec![0, 1, 2]], 3)?;
+    let initial = initialize_component_regions(
+        &seed,
+        &domain,
+        &layout,
+        &[ComponentRegionKind::Planar],
+        &GeometryWorkPolicy::default(),
+    )?;
+    let options = ComponentSsoOptions {
+        number_samples: 20,
+        maximum_exploration_iterations: Some(1),
+        maximum_consolidation_iterations: Some(1),
+        retain_regions: true,
+        retain_samples: true,
+        retain_evaluations: true,
+        ..ComponentSsoOptions::default()
+    };
+    let result = optimize_components_seeded(&mut disk, &initial, &domain, &layout, &options, 5)?;
+    let grid = |layout: EvolutionLayout| ComponentEvolutionOptions {
+        grid: CandidatePlotOptions {
+            step_size: Some(0.1),
+            ..CandidatePlotOptions::default()
+        },
+        ..coarse(layout)
+    };
+    let separate = component_evolution(&result, &grid(EvolutionLayout::Separate))?;
+    assert!(
+        separate.plots[0]
+            .plot
+            .svg
+            .contains("component 1, iteration k = 1, exploration")
+    );
+    let series = component_evolution(&result, &grid(EvolutionLayout::Series))?;
+    let svg = &series.plots[0].plot.svg;
+    assert!(svg.contains("iteration k = 1, exploration"));
+    assert!(svg.contains("iteration k = 2, consolidation"));
     Ok(())
 }
 

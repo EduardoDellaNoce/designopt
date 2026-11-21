@@ -186,6 +186,84 @@ fn comparison_without_evidence_draws_no_figure() {
     ));
 }
 
+/// Return the SVG of one view of a comparison with default options.
+fn view_svg(
+    box_runs: &[SsoComparisonRun],
+    component_runs: &[SsoComparisonRun],
+    name: &str,
+) -> String {
+    sso_comparison_views(box_runs, component_runs, &SsoComparisonOptions::default())
+        .unwrap()
+        .into_iter()
+        .find(|view| view.name == name)
+        .unwrap()
+        .plot
+        .svg
+}
+
+/// A logarithmic measure axis starts below the smallest positive value, so a run whose history
+/// starts at zero keeps its positive values on the axis. Fixture: two box runs with the measures
+/// `[0, 1e-6, 1e-6, 1e-6, 1e-6]` and `1e-2` in every iteration; their last values lie four
+/// decades apart, which selects the logarithmic scale.
+///
+/// Regression: the zero entry moved the lower limit to the default 1e-3, so the 1e-6 values fell
+/// below the axis and no tick reached them.
+#[test]
+fn log_measure_axis_keeps_the_positive_values_of_a_zero_start() {
+    let wrap = |measure: [f64; 5]| SsoComparisonRun {
+        history: run(SsoRunKind::Box, measure, measure, [1.0; 5], [20; 5]),
+        ..SsoComparisonRun::default()
+    };
+    let svg = view_svg(
+        &[wrap([0.0, 1e-6, 1e-6, 1e-6, 1e-6]), wrap([1e-2; 5])],
+        &[],
+        "Measure",
+    );
+    assert!(
+        svg.contains(">\u{2212}6</tspan>"),
+        "the axis lacks the tick 10^-6"
+    );
+}
+
+/// The grey band of the other method follows only the drawn segments of its runs: a run without
+/// two neighboring values adds nothing, and an iteration that no run of the other method records
+/// splits the band. Fixture: four box runs with the measures `[2.0, 2.2, 2.4, 2.3, 2.2]` shifted
+/// by 0.1 per run (five runs split the views into method blocks), and one or two component runs
+/// with unavailable (NaN) measures.
+///
+/// Regression: the band joined values across unavailable entries, so it showed a range where no
+/// component line exists.
+#[test]
+fn method_band_leaves_unavailable_iterations_open() {
+    let wrap = |kind: SsoRunKind, measure: [f64; 5]| SsoComparisonRun {
+        history: run(kind, measure, measure, [1.0; 5], [20; 5]),
+        ..SsoComparisonRun::default()
+    };
+    let boxes: Vec<SsoComparisonRun> = (0..4)
+        .map(|i| {
+            let shift = 0.1 * f64::from(i);
+            wrap(
+                SsoRunKind::Box,
+                [2.0, 2.2, 2.4, 2.3, 2.2].map(|v| v + shift),
+            )
+        })
+        .collect();
+    let bands = |components: &[SsoComparisonRun]| {
+        view_svg(&boxes, components, "Measure")
+            .matches("fill=\"#bdbdbd\" fill-opacity=\"0.35\"")
+            .count()
+    };
+    // No drawn component segment: only the component block shows the band of the box runs.
+    let isolated = wrap(SsoRunKind::Component, [1.0, f64::NAN, 2.0, f64::NAN, 1.5]);
+    assert_eq!(bands(&[isolated]), 1);
+    // Both component runs lack iteration 3: the box block shows two band pieces.
+    let gapped = [
+        wrap(SsoRunKind::Component, [1.0, 1.2, f64::NAN, 1.4, 1.5]),
+        wrap(SsoRunKind::Component, [1.1, 1.3, f64::NAN, 1.6, 1.7]),
+    ];
+    assert_eq!(bands(&gapped), 3);
+}
+
 /// `ComparisonFinal` names every run and writes "unavailable" for a run without a normalized
 /// measure. Fixture: [`runs`] with box run 2 lacking its normalized measure.
 ///

@@ -298,6 +298,9 @@ Triangles are shaded by their angle to the viewing direction. Dashed segments ar
 A label that would overlap an earlier label is left out; a note under the scene counts such labels,
 and they do not count in `plotted`.
 `Scene3d::legend` holds optional `SceneLegendEntry { label, color, symbol }` entries; `isosurface_scene` names its levels there.
+`Scene3d::axis_limits` holds an optional finite, ordered `[low, high]` range per coordinate, such as the design-space
+ranges; the box then covers these ranges and the data, so figures of one design space share one frame. `None` fits
+the box to the data.
 Rendering uses parallel viewing rays, called orthographic projection.
 Mean-depth sorting approximates occlusion. Intersecting triangles can render with imperfect occlusion.
 Missing primitives are omitted and counted once. Combined primitive count, including labels, must fit `max_points`.
@@ -446,7 +449,10 @@ color, marker, line_dash }`, with family defaults by position) in the views `Mea
 `PurityNormalizedMeasure`, `EvaluationsPurityNormalizedMeasure` (only when more than one per-iteration count
 exists), and `ComparisonFinal`. With both methods and more than four runs, the history views draw the box runs
 above the component runs on one scale, each block with the minimum-to-maximum range of the other method as a grey
-band. A measure axis is logarithmic when the last values span more than a factor of 100; otherwise an early peak
+band. The band follows the drawn line segments of the other method's runs, so an iteration that none of them
+records leaves a gap in it. A measure axis is logarithmic when the last values span more than a factor of 100; its
+lower limit lies below the smallest positive value, so a run that starts at zero keeps its positive values on the
+axis. Otherwise an early peak
 far above the settled values moves to an upper panel (an axis break), and a single value above the break is an
 arrow at the top edge with its value. An open end marker and a degree sign after a name mean a last sample purity
 below 1. When no run has an iteration, the function returns no view after its validation. `SsoComparisonOptions`
@@ -477,12 +483,15 @@ BeforeTrim, Trimmed}`, the classified slice of `candidate_slice`, and a `RegionS
 `EvolutionSampleClass` and one color each, the point size in square points, the phase, and whether it is the first
 iteration. `RegionStyle::initial()`, `grown()`, and `trimmed()` give the reference styles: a dashed `#8C8C8C`
 outline; blue at opacity 0.2 with a blue edge; blue at opacity 0.32 with a darker edge. Two coordinates draw the
-fills and their outlines; one coordinate draws one row per state and per sample group, each named with its count;
-three coordinates draw the grown and trimmed surfaces and the samples. The renderers draw supplied geometry and
-classes only. The adapter `designopt_examples::sso_figures::component_evolution` classifies the retained regions,
-sorts the samples (`evolution_sample_classes`), and composes separate figures or a series; a series holds at most
-64 iterations (select them with `iteration_indices`). The frame draws major grid lines only and has no minor ticks,
-so the native options have no `grid_style` field.
+fills and their outlines in a square data area over the design-space limits; one coordinate draws one row per state
+and per sample group, each named with its count; three coordinates draw the grown and trimmed surfaces and the
+samples in a box that spans the design-space limits (`Scene3d::axis_limits`). The scene holds no title: pass the
+panel title as `PlotOptions::title` to `scene3d_svg`. The renderers draw supplied geometry and classes only. The
+adapter `designopt_examples::sso_figures::component_evolution` classifies the retained regions, sorts the samples
+(`evolution_sample_classes`), and composes separate figures or a series; a series holds at most 64 iterations
+(select them with `iteration_indices`). Under its partial missing-evidence policy, each region state is drawn when
+its own regions are retained. The frame draws major grid lines only and has no minor ticks, so the native options
+have no `grid_style` field.
 
 ## Projection figures
 

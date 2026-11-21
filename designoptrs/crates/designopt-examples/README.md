@@ -205,7 +205,8 @@ result into a `designopt_plotting::SsoRunHistory` for `sso_metric_views` (the si
 metrics. The per-iteration views need `retain_history` (box) or `retain_iterations` (component); `IntervalBounds`
 also needs `save_candidate_box_before_trim` and `save_candidate_box_after_trim`. `component_evolution` draws the
 initial, grown, and trimmed regions of chosen components and iterations with the evaluated samples; it needs
-`retain_regions`, `retain_samples`, and `retain_evaluations`, and reports missing evidence in its result. The
+`retain_regions`, `retain_samples`, and `retain_evaluations`, and reports missing evidence in its result (the partial
+policy draws each region state whose regions are retained). The
 functions write nothing: a lesson saves each `NamedPlot` with `out.write_svg(&format!("{}.svg", view.name),
 &view.plot)`, which also creates the subfolders of names such as `Component0/Iteration1`.
 

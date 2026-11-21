@@ -18,13 +18,22 @@
   `plot_sso_comparison_box_component_metrics`, with per-run style fields (`SsoComparisonRun`), method blocks above
   four runs, the logarithmic-scale rule, the axis break of start peaks (the NumPy linear percentile, so break values
   agree), open end markers, and `ComparisonFinal`. `SsoComparisonOptions` holds `column` and `max_points`. When no
-  run has an iteration, it returns no view after its validation.
+  run has an iteration, it returns no view after its validation. A logarithmic axis starts below the smallest
+  positive value, so a run that starts at zero keeps its positive values on the axis. The grey band of the other
+  method follows the drawn line segments of its runs and leaves an iteration open that none of them records.
+- A dense (more than 40 iterations) step area of the single-run views ends at an unavailable value, so the fill
+  leaves a gap there instead of joining its neighbors.
 - Add `style::FigureColumn` (`Full`, 640 pixels; `Single`, 453 pixels with heights scaled by 453/640) and
   `style::MarkerShape` with 15 named glyphs (`as_str`, `from_name`). Every filled glyph of one radius encloses the area
   of the circle of that radius.
 - Add `component_evolution_svg` and `component_evolution_scene`, the region-state evolution figures of one component
   and iteration (`EvolutionPanel`, `EvolutionRegion`, `RegionState`, `RegionStyle`, `EvolutionSampleClass`,
-  `EvolutionLegend`). They draw supplied slices and classes only.
+  `EvolutionLegend`). They draw supplied slices and classes only. Two coordinates draw a square data area over the
+  panel limits; the scene of three coordinates sets `axis_limits` to the panel limits, so its box spans the
+  design-space ranges.
+- Interface change: `Scene3d` gains `axis_limits: Option<[[f64; 2]; 3]>`, a finite, ordered range per coordinate
+  that the box axes of `scene3d_svg` cover together with the data. `None` (the default) keeps the current output;
+  other limits are an input error ("scene axis limits must be finite and ordered").
 - Add `box_scene(lower, upper, dimensions, style)` and `BoxSceneStyle`, the twelve edges and, with an opacity above
   zero, the six faces of a three-dimensional box, as DesignOptPy `plot_box` draws them.
 - Add `projection_svg(data, style, options)` with `ProjectionData`, `ProjectionStyle`, `MarkerOptions`, and

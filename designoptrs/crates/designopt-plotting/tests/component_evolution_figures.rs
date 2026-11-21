@@ -7,9 +7,9 @@
 use designopt_core::DesignBox;
 use designopt_plotting::style::{BAD_COLOR, GOOD_COLOR};
 use designopt_plotting::{
-    CandidatePlotOptions, CandidateSliceData, DesignOptError, EvolutionLegend, EvolutionPanel,
-    EvolutionRegion, EvolutionSampleClass, PlotOptions, RegionState, RegionStyle, SsoPhase,
-    candidate_slice, component_evolution_scene, component_evolution_svg,
+    Camera3d, CandidatePlotOptions, CandidateSliceData, DesignOptError, EvolutionLegend,
+    EvolutionPanel, EvolutionRegion, EvolutionSampleClass, PlotOptions, RegionState, RegionStyle,
+    SsoPhase, candidate_slice, component_evolution_scene, component_evolution_svg, scene3d_svg,
 };
 use ndarray::{Array2, ArrayView2, array};
 
@@ -125,6 +125,70 @@ fn two_coordinate_panel_names_its_states_and_classes() {
         assert!(plot.svg.contains(text), "legend lacks {text}");
     }
     assert_eq!(plot.plotted, 4);
+}
+
+/// Return the width and height of the clip rectangle of the first panel of an SVG figure: the
+/// data area.
+fn data_area(svg: &str) -> (f64, f64) {
+    let rect = svg
+        .split("<clipPath id=\"panel-0\"><rect ")
+        .nth(1)
+        .and_then(|rest| rest.split("/>").next())
+        .unwrap();
+    let value = |name: &str| -> f64 {
+        rect.split(&format!("{name}=\""))
+            .nth(1)
+            .and_then(|rest| rest.split('"').next())
+            .unwrap()
+            .parse()
+            .unwrap()
+    };
+    (value("width"), value("height"))
+}
+
+/// A two-coordinate panel has a square data area over equal design-space ranges, also when the
+/// figure leaves a wider place for it. Fixture: [`panel`] with two coordinates in a 660 x 660
+/// figure with a legend.
+///
+/// Regression: the data area filled its rectangular place, which stretched the region shapes.
+#[test]
+fn two_coordinate_panel_keeps_a_square_data_area() {
+    let plot = component_evolution_svg(
+        &panel(2),
+        &legend(),
+        &PlotOptions {
+            width: 660,
+            height: 660,
+            ..PlotOptions::default()
+        },
+    )
+    .unwrap();
+    let (width, height) = data_area(&plot.svg);
+    assert!((width - height).abs() < 0.01, "{width} x {height}");
+}
+
+/// The scene of three coordinates spans the design-space ranges of the panel, not only its
+/// geometry, so successive iterations share one frame. Fixture: [`panel`] with three coordinates
+/// (geometry within `[0.1, 0.9]`) and the limits `[0, 1]` or `[-100, 100]` per coordinate.
+///
+/// Regression: the scene ignored the limits, so both limits gave the same figure.
+#[test]
+fn three_coordinate_scene_spans_the_design_space() {
+    let render = |limits: [f64; 2]| {
+        let three = EvolutionPanel {
+            limits: vec![limits; 3],
+            ..panel(3)
+        };
+        let scene = component_evolution_scene(&three, &legend()).unwrap();
+        assert_eq!(scene.axis_limits, Some([limits; 3]));
+        scene3d_svg(&scene, &Camera3d::default(), &PlotOptions::default())
+            .unwrap()
+            .svg
+    };
+    let unit = render([0.0, 1.0]);
+    let wide = render([-100.0, 100.0]);
+    assert_ne!(unit, wide);
+    assert!(wide.contains(">100<"), "the box axes lack the tick 100");
 }
 
 /// A one-coordinate panel draws one row per state and per sample group, each named on the

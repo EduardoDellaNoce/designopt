@@ -429,7 +429,8 @@ fn class_color(panel: &EvolutionPanel, class: EvolutionSampleClass) -> [u8; 3] {
 /// states and classes to name; `options`, the figure width and height and the record limit
 /// `max_points` (the axis labels and limits come from the panel).
 ///
-/// Output: two coordinates draw each region as its filled slice triangles with its outline (the
+/// Output: two coordinates draw, in a square data area over the panel limits (the largest square
+/// that fits the figure, centered), each region as its filled slice triangles with its outline (the
 /// edges used by one triangle only), the samples by class, and "no region before the first
 /// iteration" at the top center of a first iteration. One coordinate draws one row per state
 /// (rows 5 to 3: at the start, after growth or before trimming, after trimming) and three sample
@@ -639,6 +640,9 @@ fn two_coordinate_panel(panel: &EvolutionPanel, finite: &[bool]) -> Panel {
         ),
     );
     spec.title_left = panel.title.clone();
+    // A square data area over the design-space ranges, so region shapes are not stretched when
+    // the ranges are equal.
+    spec.square = true;
     for region in &panel.regions {
         if region.style.fill_alpha > 0.0 {
             spec.marks.push(Mark::Triangles {
@@ -785,7 +789,10 @@ fn one_coordinate_panel(panel: &EvolutionPanel, finite: &[bool]) -> Panel {
 ///
 /// Output: a scene with the grown (or before-trim) and trimmed surfaces as triangles in the fill
 /// color and opacity of their style (the region at the start is not drawn), the finite samples as
-/// points in their colors, and legend entries for the drawn states and classes. The legend title
+/// points in their colors, `axis_limits` equal to the panel limits (so the box axes span the
+/// design-space range of each coordinate), and legend entries for the drawn states and classes.
+/// The plot title is not part of the scene: pass the panel title as `PlotOptions::title` to
+/// [`crate::scene3d_svg`]. The legend title
 /// is the first legend entry, and a first iteration adds the entry "no region before the first
 /// iteration" ("region at the start not shown" otherwise) and "a sample drawn over a surface can
 /// lie outside it". Render it with [`crate::scene3d_svg`].
@@ -803,7 +810,11 @@ pub fn component_evolution_scene(
         ));
     }
     crate::diagnostic::label_check(&legend.title)?;
-    let mut scene = Scene3d::default();
+    // The box axes span the design-space ranges, so every iteration keeps one frame.
+    let mut scene = Scene3d {
+        axis_limits: Some([panel.limits[0], panel.limits[1], panel.limits[2]]),
+        ..Scene3d::default()
+    };
     for region in &panel.regions {
         if region.state == RegionState::Initial {
             continue;

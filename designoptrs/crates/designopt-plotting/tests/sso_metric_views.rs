@@ -220,6 +220,44 @@ fn component_history_gives_component_measures_and_padding() {
     );
 }
 
+/// Over more than 40 iterations, the padding share is drawn as a step area, and an iteration
+/// without a recorded share (NaN) splits that area. Fixture: a component history of 41
+/// exploration iterations with the share 0.5, NaN at iteration 21.
+///
+/// Regression: the dense fill joined the iterations on both sides of an unavailable share.
+#[test]
+fn dense_padding_area_leaves_an_unavailable_share_open() {
+    let n = 41;
+    let mut padding = vec![0.5; n];
+    padding[20] = f64::NAN;
+    let history = SsoRunHistory {
+        kind: SsoRunKind::Component,
+        phase: vec![SsoPhase::Exploration; n],
+        evaluations: vec![20; n],
+        cumulative_evaluations: (1..=n).map(|k| 20 * k).collect(),
+        purity: vec![0.8; n],
+        measure_before_trim: vec![1.0; n],
+        measure_after_trim: vec![1.0; n],
+        growth_rate: vec![0.1; n],
+        cumulative_time: (1..=n).map(|k| 0.1 * k as f64).collect(),
+        padding_ratio: Some(padding),
+        ..SsoRunHistory::default()
+    };
+    let views = sso_metric_views(&history, &SsoMetricOptions::default()).unwrap();
+    let svg = &views
+        .iter()
+        .find(|v| v.name == "PaddingRatio")
+        .unwrap()
+        .plot
+        .svg;
+    // The padding area is blue (#4477aa) at opacity 0.25: one piece on each side of the gap.
+    assert_eq!(
+        svg.matches("fill=\"#4477aa\" fill-opacity=\"0.25\"")
+            .count(),
+        2
+    );
+}
+
 /// Without item matrices, bounds, stage times, and iteration time, only the views of the
 /// recorded series remain; `cumulative_time` keeps the cumulative view. Fixture:
 /// [`sparse_fixture`].

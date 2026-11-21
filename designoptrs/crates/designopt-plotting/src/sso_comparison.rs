@@ -770,66 +770,89 @@ impl<'a> Ctx<'a> {
     }
 
     /// Return the grey band of the minimum-to-maximum range of other curves.
+    ///
+    /// Each curve counts only where its drawn line exists: on a segment between two neighboring
+    /// recorded points at different positions that both have a finite value, interpolated
+    /// linearly. The grid holds every recorded position of the curves. An interval between two
+    /// neighboring grid positions that no segment covers breaks the band, so the fill and its
+    /// edges leave the gap open, as the lines do. A curve without a drawn segment, such as
+    /// `[1, NaN, 2]`, adds nothing; without any drawn segment, no band is drawn.
     fn range_band(&self, curves: &[(Vec<f64>, Vec<f64>)], others: &[usize]) -> Vec<Mark> {
+        // Recorded points with a finite position, sorted by position; a value may be NaN. A curve
+        // with fewer than two finite values draws no segment and adds no grid position.
         let lines: Vec<Vec<[f64; 2]>> = others
             .iter()
             .map(|&i| {
-                curves[i]
+                let mut line: Vec<[f64; 2]> = curves[i]
                     .0
                     .iter()
                     .zip(&curves[i].1)
-                    .filter(|(x, y)| x.is_finite() && y.is_finite())
+                    .filter(|(x, _)| x.is_finite())
                     .map(|(x, y)| [*x, *y])
-                    .collect::<Vec<_>>()
+                    .collect();
+                line.sort_by(|a, b| a[0].total_cmp(&b[0]));
+                line
             })
-            .filter(|line| line.len() >= 2)
+            .filter(|line| line.iter().filter(|p| p[1].is_finite()).count() >= 2)
             .collect();
-        if lines.is_empty() {
-            return Vec::new();
-        }
         let mut grid: Vec<f64> = lines.iter().flatten().map(|p| p[0]).collect();
         grid.sort_by(f64::total_cmp);
         grid.dedup();
-        let at = |line: &[[f64; 2]], x: f64| -> Option<f64> {
-            line.windows(2).find_map(|w| {
-                (x >= w[0][0] && x <= w[1][0]).then(|| {
-                    let span = w[1][0] - w[0][0];
-                    if span > 0.0 {
-                        w[0][1] + (x - w[0][0]) / span * (w[1][1] - w[0][1])
-                    } else {
-                        w[0][1]
+        // Lowest and highest drawn value at each grid position, and whether a drawn segment
+        // covers each interval between neighboring grid positions.
+        let mut low = vec![f64::INFINITY; grid.len()];
+        let mut high = vec![f64::NEG_INFINITY; grid.len()];
+        let mut covered = vec![false; grid.len().saturating_sub(1)];
+        for line in &lines {
+            // Segments of one line run left to right, so the grid search only moves forward.
+            let mut start = 0;
+            for pair in line.windows(2) {
+                let ([x0, y0], [x1, y1]) = (pair[0], pair[1]);
+                if !(x1 > x0 && y0.is_finite() && y1.is_finite()) {
+                    continue;
+                }
+                while grid[start] < x0 {
+                    start += 1;
+                }
+                let mut j = start;
+                while j < grid.len() && grid[j] <= x1 {
+                    let y = y0 + (grid[j] - x0) / (x1 - x0) * (y1 - y0);
+                    low[j] = low[j].min(y);
+                    high[j] = high[j].max(y);
+                    if grid[j] < x1 {
+                        covered[j] = true;
                     }
-                })
-            })
-        };
-        let mut low = Vec::new();
-        let mut high = Vec::new();
-        for &x in &grid {
-            let values: Vec<f64> = lines.iter().filter_map(|line| at(line, x)).collect();
-            if let (Some(min), Some(max)) = (
-                finite_min(values.iter().copied()),
-                finite_max(values.iter().copied()),
-            ) {
-                low.push([x, min]);
-                high.push([x, max]);
+                    j += 1;
+                }
             }
         }
-        let mut polygon = low.clone();
-        polygon.extend(high.iter().rev());
-        vec![
-            Mark::Polygon {
-                points: polygon,
-                fill: Fill::plain(OTHER_METHOD_BAND, 0.35),
-            },
-            Mark::Line {
-                points: low,
-                stroke: Stroke::solid(OTHER_METHOD_EDGE, 0.6),
-            },
-            Mark::Line {
-                points: high,
-                stroke: Stroke::solid(OTHER_METHOD_EDGE, 0.6),
-            },
-        ]
+        // Each run of grid positions joined by covered intervals is one piece of the band.
+        let mut marks = Vec::new();
+        let mut piece: Vec<usize> = Vec::new();
+        for j in 0..=grid.len() {
+            if j < grid.len() && (piece.is_empty() || covered[j - 1]) {
+                piece.push(j);
+                continue;
+            }
+            if piece.len() >= 2 {
+                let lower: Vec<[f64; 2]> = piece.iter().map(|&k| [grid[k], low[k]]).collect();
+                let upper: Vec<[f64; 2]> = piece.iter().map(|&k| [grid[k], high[k]]).collect();
+                let mut polygon = lower.clone();
+                polygon.extend(upper.iter().rev());
+                marks.push(Mark::Polygon {
+                    points: polygon,
+                    fill: Fill::plain(OTHER_METHOD_BAND, 0.35),
+                });
+                for edge in [lower, upper] {
+                    marks.push(Mark::Line {
+                        points: edge,
+                        stroke: Stroke::solid(OTHER_METHOD_EDGE, 0.6),
+                    });
+                }
+            }
+            piece = if j < grid.len() { vec![j] } else { Vec::new() };
+        }
+        marks
     }
 
     /// Return the vertical rule of a quantity: log scale, axis break, and limits.
@@ -878,7 +901,14 @@ impl<'a> Ctx<'a> {
                 single = Some(above[0]);
             }
         }
-        let low_all = finite_min(finite.iter().copied()).unwrap_or(0.0);
+        // A logarithmic axis has no place for zero, so its lower limit comes from the smallest
+        // positive value: a history that starts at zero keeps its positive values on the axis.
+        let low_all = if log {
+            finite_min(finite.iter().copied().filter(|v| *v > 0.0))
+        } else {
+            finite_min(finite.iter().copied())
+        }
+        .unwrap_or(0.0);
         let high_all = finite_max(finite.iter().copied()).unwrap_or(1.0);
         let bottom = if log {
             low_all / 1.3
@@ -1419,7 +1449,13 @@ impl<'a> Ctx<'a> {
             .flat_map(|(_, y)| y.iter().copied())
             .collect();
         let log = is_wide(&lasts);
-        let low = finite_min(all_y.iter().copied()).unwrap_or(0.0);
+        // A logarithmic axis starts below the smallest positive value, as in the history views.
+        let low = if log {
+            finite_min(all_y.iter().copied().filter(|v| *v > 0.0))
+        } else {
+            finite_min(all_y.iter().copied())
+        }
+        .unwrap_or(0.0);
         let high = finite_max(all_y.iter().copied()).unwrap_or(1.0);
         let y_axis = |label: &str| {
             if log {

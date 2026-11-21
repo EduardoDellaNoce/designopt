@@ -1244,28 +1244,40 @@ fn growth_rate(run: &Run<'_>, target: Option<f64>) -> FigureSpec {
     figure
 }
 
-/// Return the bar marks of one stacked layer: a bar 0.7 wide per iteration, or one step area one
-/// iteration wide when the run is dense.
+/// Return the bar marks of one stacked layer: a bar 0.7 wide per iteration, or step areas one
+/// iteration wide per iteration when the run is dense. An iteration with a nonfinite bottom or
+/// height draws nothing: it ends a dense step area, so the fill leaves a gap where the value is
+/// unavailable instead of bridging it.
 pub(crate) fn columns(run: &Run<'_>, bottom: &[f64], height: &[f64], fill: Fill) -> Vec<Mark> {
     if run.dense {
-        let mut lower = Vec::new();
-        let mut upper = Vec::new();
-        for k in 0..run.n {
-            let x = (k + 1) as f64;
-            let (b, t) = (bottom[k], bottom[k] + height[k]);
-            if !(b.is_finite() && t.is_finite()) {
-                continue;
-            }
-            lower.push([x - 0.5, b]);
-            lower.push([x + 0.5, b]);
-            upper.push([x - 0.5, t]);
-            upper.push([x + 0.5, t]);
-        }
-        lower.extend(upper.into_iter().rev());
-        vec![Mark::Polygon {
-            points: lower,
-            fill: Fill { edge: None, ..fill },
-        }]
+        let finite: Vec<usize> = (0..run.n)
+            .filter(|&k| bottom[k].is_finite() && (bottom[k] + height[k]).is_finite())
+            .collect();
+        // Each run of consecutive finite iterations is one step area.
+        finite
+            .chunk_by(|a, b| a + 1 == *b)
+            .map(|piece| {
+                let step = |k: usize, value: f64| {
+                    let x = (k + 1) as f64;
+                    [[x - 0.5, value], [x + 0.5, value]]
+                };
+                let mut points: Vec<[f64; 2]> =
+                    piece.iter().flat_map(|&k| step(k, bottom[k])).collect();
+                points.extend(
+                    piece
+                        .iter()
+                        .rev()
+                        .flat_map(|&k| step(k, bottom[k] + height[k]).into_iter().rev()),
+                );
+                Mark::Polygon {
+                    points,
+                    fill: Fill {
+                        edge: None,
+                        ..fill.clone()
+                    },
+                }
+            })
+            .collect()
     } else {
         (0..run.n)
             .filter(|&k| bottom[k].is_finite() && height[k].is_finite())
