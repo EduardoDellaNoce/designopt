@@ -748,3 +748,164 @@ fn gradient_constraints_qualify_the_design_and_need_a_callback_for_a_policy() {
     assert!(violation >= 0.0);
     assert!(required(&output, "feasible").as_bool().is_ok());
 }
+
+/// Construct a one-dimensional `DesignBox` object over `[lower, upper]`.
+fn design_box(registry: &Registry, lower: f64, upper: f64) -> Value {
+    Value::Object(
+        registry
+            .new_object(
+                "DesignBox",
+                &arguments(vec![vector(&[lower]), vector(&[upper])], vec![]),
+            )
+            .unwrap()
+            .object,
+    )
+}
+
+/// Custom acquisition that scores each design by the latent standard deviation of the scope model.
+struct DeviationAcquisition {
+    calls: Rc<Cell<usize>>,
+}
+impl HostCallback for DeviationAcquisition {
+    /// Ask `point.surrogate_prediction` for the rows and return their standard deviations.
+    fn call(&self, args: Value, scope: &mut CallScope<'_>) -> Result<Value, HostFailure> {
+        self.calls.set(self.calls.get() + 1);
+        let values = args.as_list().unwrap();
+        assert_eq!(values.len(), 3, "designs, current_best, exploration");
+        let request = Value::Record(vec![
+            ("points".into(), values[0].clone()),
+            ("uncertainty_kind".into(), Value::Text("latent".into())),
+        ]);
+        let prediction = scope
+            .request("point.surrogate_prediction", &request)
+            .map_err(|error| HostFailure::new(error.message))?;
+        assert_eq!(
+            required(&prediction, "uncertainty_kind").as_text().unwrap(),
+            "latent"
+        );
+        Ok(required(&prediction, "standard_deviation").clone())
+    }
+}
+
+/// Stop request after the first completed iteration, with a call counter.
+struct StopAfterFirst {
+    calls: Rc<Cell<usize>>,
+}
+impl HostCallback for StopAfterFirst {
+    /// Return true for the record of iteration 1.
+    fn call(&self, args: Value, _: &mut CallScope<'_>) -> Result<Value, HostFailure> {
+        self.calls.set(self.calls.get() + 1);
+        let record = &args.as_list().unwrap()[0];
+        Ok(Value::Bool(
+            required(record, "iteration").as_uint().unwrap() == 1,
+        ))
+    }
+}
+
+/// Bayesian optimization runs through the bridge with a host acquisition that queries the scope model,
+/// a host stop request, and retained models that predict as objects; an unknown built-in name fails.
+///
+/// Regression: C, C++, and Julia callers cannot run the native Bayesian workflow, cannot reach the
+/// model inside a custom acquisition, or lose the stop signal or the fitted models.
+#[test]
+fn bayesian_optimization_serves_host_acquisition_stop_and_models() {
+    let registry = Registry::standard();
+    let objective_calls = Rc::new(Cell::new(0));
+    let acquisition_calls = Rc::new(Cell::new(0));
+    let stop_calls = Rc::new(Cell::new(0));
+    let options = Value::Record(vec![
+        ("max_iterations".into(), Value::UInt(3)),
+        ("initial_evaluations".into(), Value::UInt(3)),
+        ("trial_batch_size".into(), Value::UInt(2)),
+        ("acquisition_max_iterations".into(), Value::UInt(5)),
+        ("hyperparameter_max_iterations".into(), Value::UInt(5)),
+    ]);
+    let output = registry
+        .call(
+            "bayesian_optimization",
+            &arguments(
+                vec![
+                    Value::Callback(CallbackCell::new(Objective {
+                        calls: Rc::clone(&objective_calls),
+                        fail: false,
+                    })),
+                    design_box(&registry, -1.0, 2.0),
+                ],
+                vec![
+                    ("options", options),
+                    ("seed", Value::UInt(4)),
+                    (
+                        "acquisition_function",
+                        Value::Callback(CallbackCell::new(DeviationAcquisition {
+                            calls: Rc::clone(&acquisition_calls),
+                        })),
+                    ),
+                    (
+                        "stop_callback",
+                        Value::Callback(CallbackCell::new(StopAfterFirst {
+                            calls: Rc::clone(&stop_calls),
+                        })),
+                    ),
+                ],
+            ),
+        )
+        .unwrap()
+        .value;
+    assert!(acquisition_calls.get() > 0);
+    assert_eq!(stop_calls.get(), 1);
+    assert_eq!(required(&output, "status").as_text().unwrap(), "stopped");
+    assert_eq!(required(&output, "n_iterations").as_uint().unwrap(), 1);
+    let (shape, _) = required(&output, "evaluated_points")
+        .as_real_array()
+        .unwrap();
+    assert_eq!(shape[0], objective_calls.get());
+    let history = required(&output, "history").as_list().unwrap();
+    assert_eq!(history.len(), 1);
+    assert!(matches!(
+        required(&history[0], "acquisition_uncertainty_kind"),
+        Value::None
+    ));
+    let surrogate = required(&output, "surrogate").as_object().unwrap();
+    let prediction = registry
+        .call_method(
+            surrogate,
+            "predict",
+            &arguments(
+                vec![Value::RealArray {
+                    shape: vec![2, 1],
+                    data: vec![0.0, 1.0],
+                }],
+                vec![],
+            ),
+        )
+        .unwrap()
+        .value;
+    assert_eq!(
+        required(&prediction, "mean").as_real_array().unwrap().0,
+        &[2]
+    );
+    assert_eq!(
+        required(&prediction, "uncertainty_kind").as_text().unwrap(),
+        "response"
+    );
+
+    let error = registry
+        .call(
+            "bayesian_optimization",
+            &arguments(
+                vec![
+                    Value::Callback(CallbackCell::new(Objective {
+                        calls: Rc::new(Cell::new(0)),
+                        fail: false,
+                    })),
+                    design_box(&registry, -1.0, 2.0),
+                ],
+                vec![(
+                    "acquisition_function",
+                    Value::Text("lower_confidence_bound".into()),
+                )],
+            ),
+        )
+        .unwrap_err();
+    assert_eq!(error.kind, ErrorKind::InvalidInput);
+}

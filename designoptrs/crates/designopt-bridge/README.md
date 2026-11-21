@@ -85,6 +85,9 @@ With `vectorized=True`, the objective receives one real matrix with one design p
 A Pareto objective returns one objective row per design. A constraints callback returns a list with one residual reply per row.
 A convergence callback of `optimize_gradient` and of the constrained methods receives one state record
 `{iteration, point, starting_point, objective_value, starting_objective_value, tolerance, constraints}` and returns a Boolean stop request.
+A custom `acquisition_function` of `bayesian_optimization` uses `point.surrogate_prediction` with a design matrix
+or `{points, uncertainty_kind}` and receives `{mean, standard_deviation, uncertainty_kind}` from the model fitted before
+that acquisition. The native solver lends the model only for that call, so a scope service, not an object, carries it.
 The `evaluation` merit record of the gradient, L-BFGS, trust-region, and domain population operations takes host callbacks:
 `scalarizer` maps objective rows to one value per row, and the penalties and the barrier map a one-row residual matrix to a matrix of the same shape.
 

@@ -31,6 +31,17 @@ These entries complete the exposure of the first parity wave. Results of existin
   batch; the result key `evaluator_snapshot` holds its plain value, or None. `NativeEvaluator.compensation` takes
   `start_batch_row_metadata` (host callback, default None): with `batch_start_evaluation`, it maps `[call metadata,
   row]` to the metadata of one start. Without metadata nothing changes.
+- Point family: new operation `bayesian_optimization(objective, bounds, *, initial_design=None, options=None,
+  seed=0, vectorized=False, constraints=None, inequality_tolerances=None, equality_tolerances=None,
+  nonfinite_policy="error", sampling_function=None, acquisition_function="expected_improvement",
+  exploration_update=None, stop_callback=None)` on a finite `DesignBox`. `options` holds the `BayesianOptions`
+  fields without `evaluation_ledger` (unknown keys fail as `unknown bayesian option: <name>`). The native
+  Gaussian-process trainer and the native SQP acquisition search always run; host model trainers and acquisition
+  optimizers are not exposed. `acquisition_function` is `expected_improvement`, `probability_of_improvement`, or a
+  host callback `(designs, current_best, exploration) -> scores` that queries the current model through the new scope
+  service `point.surrogate_prediction`. The result and the iteration records keep the native fields; fitted models
+  are objects of the new factory-only class `BayesianSurrogate` with `predict(points, *,
+  uncertainty_kind="response")`.
 
 ### Native options, records, and operations of the first parity wave
 

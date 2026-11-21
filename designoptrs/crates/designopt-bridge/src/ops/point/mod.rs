@@ -5,6 +5,7 @@
 
 #[macro_use]
 mod support;
+mod bayesian;
 mod constrained;
 mod constrained_callbacks;
 mod gradient;
@@ -39,6 +40,7 @@ pub(crate) fn register(registry: &mut Registry) {
     programming_callbacks::register(registry);
     constrained::register(registry);
     constrained_callbacks::register(registry);
+    bayesian::register(registry);
     population::register(registry);
     population_domain::register(registry);
     population_extra::register(registry);
