@@ -450,6 +450,53 @@ fn bayesian_options_reject_invalid_controls() {
 }
 
 #[test]
+/// A NaN source constraint tolerance returns `InvalidInput` before any draw, objective call, or
+/// residual call. This also holds with `max_evaluations = Some(0)`, which would deny the
+/// initial batch.
+///
+/// Regression: the entry points skip the check of the public `tolerances` field, so the NaN
+/// tolerance reaches the callbacks, or a zero budget returns `MaxEvaluations` with it.
+fn bayesian_optimization_rejects_invalid_constraint_tolerances_before_callbacks() {
+    let bounds = DesignBox::new(array![0.0], array![1.0]).unwrap();
+    let objective_calls = Cell::new(0);
+    let residual_calls = Cell::new(0);
+    let mut objective = |x: ArrayView1<'_, f64>| -> Result<f64> {
+        objective_calls.set(objective_calls.get() + 1);
+        Ok(x[0])
+    };
+    let mut residuals = |x: ArrayView1<'_, f64>| {
+        residual_calls.set(residual_calls.get() + 1);
+        ConstraintResiduals::new(array![x[0] - 0.5], array![])
+    };
+    for max_evaluations in [None, Some(0)] {
+        let mut constraints = NonlinearConstraints::with_optional_tolerances(
+            &mut residuals,
+            Some(array![1e-6]),
+            None,
+        )
+        .unwrap();
+        constraints.tolerances.inequality[0] = f64::NAN;
+        let mut problem = PopulationProblem::new(&mut objective, &bounds);
+        problem.constraints = Some(&mut constraints);
+        let options = BayesianOptions {
+            initial_evaluations: 2,
+            max_iterations: 1,
+            max_evaluations,
+            ..BayesianOptions::default()
+        };
+        let mut rng = ChaCha8Rng::seed_from_u64(1);
+        let result = bayesian_optimization(&mut problem, None, &mut rng, &options);
+        assert!(
+            matches!(result, Err(DesignOptError::InvalidInput(_))),
+            "{max_evaluations:?}"
+        );
+        assert_eq!(rng, ChaCha8Rng::seed_from_u64(1));
+    }
+    assert_eq!(objective_calls.get(), 0);
+    assert_eq!(residual_calls.get(), 0);
+}
+
+#[test]
 /// The rational quadratic keeps its true correlation for every finite positive shape: the
 /// squared-exponential limit `exp(-0.125)` for the shape `1e308` (where `2 alpha` overflows), zero
 /// for an infinite squared distance, and `q^(-alpha)` for the shape `1e-6` where

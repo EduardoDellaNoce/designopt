@@ -606,9 +606,10 @@ pub fn bayesian_optimization(
 /// # Errors
 ///
 /// `InvalidInput` before any callback or draw for invalid options, integer variables,
-/// `NonfiniteModelPolicy::Reject` constraints, or an invalid initial design. `Evaluation` for a
-/// nonfinite objective or residual, or a callback output that breaks its contract (sampler rows,
-/// scores, optimizer design, exploration offset, prediction length). Callback errors propagate.
+/// `NonfiniteModelPolicy::Reject` constraints, a negative or nonfinite constraint tolerance, or
+/// an invalid initial design. `Evaluation` for a nonfinite objective or residual, or a callback
+/// output that breaks its contract (sampler rows, scores, optimizer design, exploration offset,
+/// prediction length). Callback errors propagate.
 pub fn bayesian_optimization_with_callbacks(
     problem: &mut PopulationProblem<'_, '_>,
     initial_design: Option<ArrayView2<'_, f64>>,
@@ -1101,8 +1102,9 @@ fn as_evaluation(error: DesignOptError) -> DesignOptError {
 /// Check the problem and the initial design before any callback, and return the supplied rows.
 ///
 /// Errors (`InvalidInput`): integer variables, constraints with `NonfiniteModelPolicy::Reject`
-/// (the solver has no rejected-design state), more rows than `initial_evaluations`, a row of
-/// another width, or a row outside the box.
+/// (the solver has no rejected-design state), a negative or nonfinite source constraint
+/// tolerance, more rows than `initial_evaluations`, a row of another width, or a row outside
+/// the box.
 fn validate_problem(
     problem: &PopulationProblem<'_, '_>,
     initial_design: Option<ArrayView2<'_, f64>>,
@@ -1111,12 +1113,16 @@ fn validate_problem(
     if !problem.integer_variables.is_empty() {
         return input_error("bayesian_optimization requires continuous variables");
     }
-    if problem
-        .constraints
-        .as_ref()
-        .is_some_and(|constraints| constraints.nonfinite_policy == NonfiniteModelPolicy::Reject)
-    {
-        return input_error("bayesian_optimization requires finite model values");
+    if let Some(constraints) = problem.constraints.as_ref() {
+        if constraints.nonfinite_policy == NonfiniteModelPolicy::Reject {
+            return input_error("bayesian_optimization requires finite model values");
+        }
+        // `tolerances` is a public field, so check it again at this solver boundary. An omitted
+        // tolerance is still empty here and passes; the first residual record sizes it.
+        ConstraintTolerances::new(
+            constraints.tolerances.inequality.clone(),
+            constraints.tolerances.equality.clone(),
+        )?;
     }
     let dimension = problem.bounds.dimension();
     let supplied =
