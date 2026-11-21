@@ -166,6 +166,12 @@ They return the mass column only with `density`, and the buckling columns only w
 The default `truss_performance_names(definition)` gives their complete layout; the result metadata names the returned columns.
 Their physical feasibility group has one structural-rejection column (see the next section).
 
+`movable_node_positions(designs, definition)` returns the complete node coordinates of each design, shape `(n_samples, n_nodes, n_dimensions)`.
+It replaces the NaN entries of `definition.node_positions` by the values of each design row in row-major order: node rows first, then coordinate columns within a row.
+For the base `[[0, NaN], [NaN, 2], [NaN, NaN]]`, the design `[1, 3, 4, 5]` gives `[[0, 1], [3, 2], [4, 5]]`.
+A wrong column count raises `ValueError`.
+Both movable-node evaluators and the truss figures use this function, so a figure shows the geometry that a model evaluates.
+
 This example uses metres, newtons, kilograms, and pascals.
 Each design row holds `radius, thickness, modulus` for each of the two bars.
 
@@ -473,7 +479,7 @@ The option `condition_method` of `analyze_truss` and of the application evaluato
 
 Definitions accept array-like source values.
 At construction, they validate force and support dimensions and exact integer connectivity within node bounds.
-For movable-node designs, fill the NaN coordinates and prepare geometry separately for each design.
+For movable-node designs, fill the NaN coordinates with `movable_node_positions` and prepare geometry separately for each design.
 
 ## Supported numeric domain
 
@@ -505,3 +511,98 @@ When an option fails after drawing has started, the functions remove what they a
 `plot_truss_response_ranking` sorts the element responses into a bar chart with the same colors, which shows their
 distribution also for dense trusses.
 The three functions take the node coordinates, connectivity, supports, and loads in the convention of `TrussModel`.
+
+### Structure figure of movable-node trusses
+
+`plot_truss_structure(axes, definition, ...)` draws a truss with movable nodes as a design study presents it:
+the initial truss in light grey, the optimized truss in Tol blue, sampled trusses, their magnified deformed copies, a support wall, the applied loads, and an optional legend.
+`plot_truss_samples` draws sampled trusses alone, and `plot_truss_wall` draws the wall alone.
+The figure draws supplied data; it runs no analysis.
+
+- Designs: `initial_design` and `optimized_design` hold one value per movable coordinate, and `sample_designs` holds one design per row.
+  `movable_node_positions` fills them into the base geometry.
+  Without `initial_design`, a base without movable coordinates is the initial truss. With no truss to draw, the call raises `ValueError`.
+- Displacements: `initial_displacements`, `optimized_displacements` (shape `(n_nodes, n_dimensions)`), and `sample_displacements` (shape `(n_samples, n_nodes, n_dimensions)`) are inputs, for example from `analyze_truss`.
+  A truss with displacements shows `geometry + s * displacement` over a dashed reference of its undeformed geometry, with the deformation scale `s`.
+  Displacements of a truss that is not drawn raise `ValueError`.
+- Options of each truss: `initial_options`, `optimized_options`, and `sample_options` are `TrussDeformationOptions` mappings with the keywords of `plot_truss_deformation`.
+  Their defaults are `deformation_scale` 25 (`STRUCTURE_DEFORMATION_SCALE`) and `maximum_linewidth` 3 points (`STRUCTURE_MAXIMUM_LINEWIDTH`); the initial truss also has `truss_options={"colors": PHASE_COLOR}`.
+  A caller mapping replaces top-level keys and is merged over the default `truss_options`. An unknown key raises `TypeError`.
+- Sample colors: `sample_colors[i]`, else the color of `sample_options["truss_options"]` for every sample, else the cycle cyan, yellow, purple.
+  The cycle leaves out blue, the color of the optimized truss, and red and green, which mean bad and good designs.
+  The sample color replaces only the color of the shared `truss_options`.
+- Reference geometry: the wall, the supports, and the loads sit at the optimized geometry, else at the initial geometry, else at the first sampled geometry.
+- Wall (`show_wall=True`): an illustration in the plane `x = wall_position` (default 0); it models no constraint.
+  It covers the supported nodes (any prescribed coordinate), or all nodes when none is supported.
+  Along each axis parallel to the wall, the covered nodes span `[lo, hi]` with the range `r = hi - lo`, and the wall spans `[lo - f r, hi + f r]`.
+  The margin fraction `f` is `wall_margin_fraction`, by default 0.1 in 2-D and 0.5 in 3-D. A zero range uses the largest coordinate span of the truss, so the wall never collapses to a point.
+  In 2-D the wall is a dark grey line of 8 points below every truss; in 3-D it is a light grey rectangle of opacity 0.4.
+- Loads (`show_loads=True`) and supports (`show_supports=False`) follow `plot_truss_supports_and_loads`: dark grey arrows proportional to the load magnitudes, the largest `load_length` long (default 8 % of the largest span in 2-D, 16 % in 3-D), pushing on the node or pulling along a bar.
+- Axes: the figure sets an equal aspect ratio and hides the axis lines, ticks, and labels unless `show_axes=True`.
+- Legend (`show_legend=False`; `legend_options` merged over `{"loc": "center left"}`): only drawn groups, in this order:
+  `"initial truss"`, `"initial truss, deformed, displacement × s"`, `"optimized truss"`, `"optimized truss, deformed, displacement × s"`, `"sampled trusses (n)"`, `"sampled trusses, deformed, displacement × s"`, `"support wall"`, `"pinned support"`, `"roller support"`, and `"applied load"`.
+  The times sign and a minus sign are mathematical text, because the Computer Modern text font lacks them.
+- Errors: every input is checked before anything is drawn. A later failure, for example of a display value inside an options mapping, removes every artist that the call added.
+
+This example draws a catalogue topology at its start, an optimized design with the deformation of a steel truss, and three sampled designs:
+
+```python
+from matplotlib.figure import Figure
+
+from designoptpy.truss import TrussModel, analyze_truss, movable_node_positions, truss_topology
+from designoptpy.truss.plotting import plot_truss_structure
+
+topology = truss_topology("4-bar-planar")
+definition = topology.definition
+optimized_design = [1.5, 0.8]
+optimized = movable_node_positions([optimized_design], definition)[0]
+model = TrussModel(
+    optimized,
+    definition.connectivity,
+    1e-3,  # cross-section area in m**2
+    210e9,  # Young's modulus in Pa
+    definition.node_forces,
+    definition.prescribed_displacements,
+)
+figure = Figure(layout="constrained")
+axes = figure.subplots()
+plot_truss_structure(
+    axes,
+    definition,
+    initial_design=topology.initial_design,
+    optimized_design=optimized_design,
+    optimized_displacements=analyze_truss(model).displacements,
+    sample_designs=[[1.2, 0.6], [1.0, 0.9], [1.8, 1.2]],
+    show_legend=True,
+    legend_options={"loc": "upper left", "bbox_to_anchor": (1.0, 1.0)},
+)
+figure.savefig("truss-structure.png")
+```
+
+### Per-element and per-node solution spaces
+
+A truss design vector often holds one block of `d` consecutive variables per element (bar properties, such as thickness and Young's modulus) or per movable node (its coordinates).
+The component solution spaces of such a study give each block its own region.
+`plot_component_boxes` and `plot_component_regions` of `designoptpy.sso.plotting` draw each block in its own variables: one panel per element or node, or all blocks on one axes.
+They live in the SSO package, because the truss package does not import it.
+For `n` blocks of `d` consecutive variables, the component layout is `ComponentLayout(tuple(np.arange(n * d).reshape(n, d)), dimension=n * d)`.
+Three variables per block need `Axes3D` panels.
+
+```python
+import matplotlib.pyplot as plt
+import numpy as np
+
+from designoptpy.sso.plotting import plot_component_boxes
+from designoptpy.sso.regions import ComponentLayout
+
+n, d = 2, 2  # two elements, each with thickness (m) and Young's modulus (Pa)
+layout = ComponentLayout(tuple(np.arange(n * d).reshape(n, d)), dimension=n * d)
+box = [[0.002, 70e9, 0.003, 70e9], [0.004, 210e9, 0.006, 210e9]]  # lower row, then upper row
+figure, axes = plt.subplots(1, n, layout="constrained")
+plot_component_boxes(axes, box, layout)
+for element, panel in enumerate(axes):
+    panel.set(title=f"element {element + 1}", xlabel="thickness [m]", ylabel="Young's modulus [Pa]")
+```
+
+For the regions of a component run, pass `result.candidate_regions` to `plot_component_regions` with the same axes.
+The movable-node layout is the same with `d` coordinates per node, in the order of `movable_node_positions`.

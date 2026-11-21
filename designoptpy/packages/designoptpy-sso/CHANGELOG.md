@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- New functions `plot_component_boxes(axes, box, layout)` (in `designoptpy.sso.box_plotting`, re-exported by
+  `designoptpy.sso.plotting`) and `plot_component_regions(axes, regions)` (in `designoptpy.sso.plotting`): they draw each
+  component in its own variables, one panel per component or all components on one axes. `plot_component_boxes` splits a
+  full design box by a `ComponentLayout` (one to three indices per component; `require_complete=False` layouts plot a
+  subset) and draws each part with `plot_box` and its defaults (Tol blue outline, no fill, 2 points).
+  `plot_component_regions` draws each region of a sequence, such as `ComponentOptimizationResult.candidate_regions`,
+  whole with `plot_region` and its grid options; an empty sequence draws nothing. One `Axes` overlays the components and
+  needs components of one count, two or three; a sequence or array of `Axes` gives one panel per component. Three
+  coordinates need `Axes3D`. Mismatched axes, layouts, and a `dimensions` or `fixed_variables` keyword raise before
+  drawing. Before, a caller had to slice the box and loop over the regions by hand. Limit: a region that fails inside
+  `plot_region`, for example on its grid cap, leaves the earlier regions drawn.
 - Caller plot options keep their effect: a caller marker without a face (for example `"x"`) for an open default mark
   takes the category color (before, `plot_projection` and `plot_component_evolution` drew such marks invisible);
   the slice panels of `plot_component_evolution` accept the same `scatter_options` as its surface view (the options

@@ -11,6 +11,8 @@ evaluators prepare a fixed geometry once per call; each design rebuilds material
 With movable coordinates, each design prepares its own geometry.
 :func:`tube_section_properties` exposes the hollow circular section formulas that the tube
 evaluators use: area, second moment of area, and wall deficit.
+:func:`movable_node_positions` fills the NaN (movable) coordinates of a base geometry with the
+values of each design row. The movable-node evaluators use it, so one fill rule exists.
 :func:`evaluate_truss_bar_properties_movable_nodes` takes the tube properties of every bar and
 the movable node coordinates in one design row. Its density, yield strength, and Poisson ratio
 can be functions of Young's modulus (:data:`ModulusFunction`). With a Poisson ratio, it adds the
@@ -542,6 +544,71 @@ def evaluate_truss_bar_properties_fixed_material(
     )
 
 
+def movable_node_positions(
+    designs: ArrayLike, definition: TrussApplicationDefinition
+) -> FloatArray:
+    """Fill the movable node coordinates of a truss definition with the values of each design.
+
+    The base geometry ``definition.node_positions`` holds NaN at every movable coordinate, a
+    node coordinate that a design chooses. Each design row supplies one finite value per NaN
+    entry. The function returns one complete geometry per design. The movable-node evaluators
+    and the truss figures use this function, so a figure shows the geometry that a model
+    evaluates.
+
+    Parameters
+    ----------
+    designs : array_like of shape (n_samples, n_movable_coordinates)
+        Finite design rows. ``n_movable_coordinates`` is the number of NaN entries of
+        ``definition.node_positions``; it can be zero. ``n_samples`` can be zero.
+    definition : TrussApplicationDefinition
+        Base geometry with NaN at the movable coordinates.
+
+    Returns
+    -------
+    ndarray of shape (n_samples, n_nodes, n_dimensions)
+        New array. Row ``i`` is ``definition.node_positions`` with its NaN entries replaced by
+        ``designs[i]``. Fixed coordinates are copied unchanged.
+
+    Raises
+    ------
+    ValueError
+        If ``designs`` is not a two-dimensional array of finite real values, or its column
+        count differs from the number of movable coordinates.
+
+    Notes
+    -----
+    The replacements follow C (row-major) order of the NaN entries: node rows first, then
+    coordinate columns within a row. This is also the node-major order of the topology
+    catalogues: all movable coordinates of one node come before those of the next node. A node
+    can have movable and fixed coordinates at the same time.
+
+    Examples
+    --------
+    For ``definition.node_positions = [[0, NaN], [NaN, 2], [NaN, NaN]]``, the design row
+    ``[1, 3, 4, 5]`` gives ``[[0, 1], [3, 2], [4, 5]]``. The first value fills the second
+    coordinate of node 0. The second value fills the first coordinate of node 1. The last two
+    values fill the coordinates of node 2 in column order.
+
+    >>> definition = TrussApplicationDefinition(
+    ...     [[0.0, np.nan], [np.nan, 2.0], [np.nan, np.nan]],
+    ...     [[True, True], [False, False], [False, False]],
+    ...     np.zeros((3, 2)),
+    ...     [[0, 1], [1, 2]],
+    ... )
+    >>> movable_node_positions([[1.0, 3.0, 4.0, 5.0]], definition)[0].tolist()
+    [[0.0, 1.0], [3.0, 2.0], [4.0, 5.0]]
+    """
+    base = definition.node_positions
+    movable = np.isnan(base)
+    samples = as_samples(designs, name="designs")
+    if samples.shape[1] != int(np.count_nonzero(movable)):
+        raise ValueError("designs must supply one finite value per movable node coordinate")
+    positions = np.repeat(base[None, :, :], len(samples), axis=0)
+    # A two-dimensional mask selects the NaN entries of each geometry in row-major order.
+    positions[:, movable] = samples
+    return positions
+
+
 def evaluate_movable_node_truss(
     designs: ArrayLike,
     definition: TrussApplicationDefinition,
@@ -597,7 +664,8 @@ def evaluate_movable_node_truss(
     Notes
     -----
     The function validates the loads, supports, areas, and moduli once for the batch. For each
-    design row, it fills the NaN coordinates, prepares that geometry, and solves equilibrium.
+    design row, it fills the NaN coordinates with :func:`movable_node_positions`, prepares that
+    geometry, and solves equilibrium.
     The Euler load is ``pi**2 * E * I / L**2``. The buckling ratio is
     compression force divided by this load. Its numerator is constant across the batch and is
     computed once. Each row uses the lengths already prepared for its equilibrium solve. The
@@ -623,11 +691,8 @@ def evaluate_movable_node_truss(
     fill node 2's coordinates in column order.
     """
     _validate_condition_method(condition_method)
-    base = definition.node_positions
-    variable_mask = np.isnan(base)
-    samples = as_samples(designs, name="designs")
-    if samples.shape[1] != int(np.sum(variable_mask)):
-        raise ValueError("designs must supply one finite value per movable node coordinate")
+    # One complete geometry per design row, filled by the shared rule.
+    geometries = movable_node_positions(designs, definition)
     number_elements = _number_elements(definition)
     areas = _element_values(cross_section_areas, number_elements, "cross_section_areas")
     moduli = _element_values(young_moduli, number_elements, "young_moduli")
@@ -649,12 +714,12 @@ def evaluate_movable_node_truss(
     available[1] = element_density is not None
     available[2 + number_elements :] = moments is not None
     names = tuple(name for name, kept in zip(all_names, available, strict=True) if kept)
-    performance = np.full((len(samples), len(names)), np.inf)
-    structural_rejection = np.full((len(samples), 1), -np.inf)
+    performance = np.full((len(geometries), len(names)), np.inf)
+    structural_rejection = np.full((len(geometries), 1), -np.inf)
     # The batch shares loads and supports. One model validates them; its placeholder zero
     # coordinates do not matter, because every row supplies its own geometry.
     shared = TrussModel(
-        np.nan_to_num(base, nan=0.0),
+        np.nan_to_num(definition.node_positions, nan=0.0),
         definition.connectivity,
         areas,
         moduli,
@@ -662,9 +727,7 @@ def evaluate_movable_node_truss(
         definition.prescribed_displacements,
     )
     fixed_dofs = ~np.isnan(shared.prescribed_displacements.reshape(-1))
-    for index, sample in enumerate(samples):
-        positions = base.copy()
-        positions[variable_mask] = sample
+    for index, positions in enumerate(geometries):
         try:
             geometry = TrussGeometry(positions, definition.connectivity, fixed_dofs)
             result = _solve_truss(
@@ -1286,7 +1349,7 @@ def _evaluate_tubes_with_movable_nodes(
         Tube and material properties, as in :func:`_evaluate_tubes`.
     coordinates : ndarray of shape (n_samples, n_movable_coordinates)
         Finite values of the movable coordinates of each design, in the fill order of
-        :func:`evaluate_movable_node_truss`.
+        :func:`movable_node_positions`.
     material_feasibility_estimator, material_feasibility_estimator_batch : callable or None
         Estimator forms, as in :func:`_evaluate_tubes`; at most one is given.
     condition_method : {"exact", "hager-higham-estimate"}
@@ -1326,11 +1389,9 @@ def _evaluate_tubes_with_movable_nodes(
     )
     # Step 1: loads and supports, validated once for the batch. The placeholder coordinates of
     # this model do not matter, because every design supplies its own geometry.
-    base = definition.node_positions
-    movable = np.isnan(base)
     unit = np.ones(number_elements)
     shared = TrussModel(
-        np.nan_to_num(base, nan=0.0),
+        np.nan_to_num(definition.node_positions, nan=0.0),
         definition.connectivity,
         unit,
         unit,
@@ -1357,12 +1418,12 @@ def _evaluate_tubes_with_movable_nodes(
             radius[valid], thickness[valid], modulus[valid], poisson_ratio[valid]
         )
     )
-    # Step 4: one geometry and one equilibrium solve per kept design.
+    # Step 4: one geometry and one equilibrium solve per kept design. The shared fill rule
+    # builds the complete node coordinates of the kept designs.
+    geometries = movable_node_positions(coordinates[valid], definition)
     for position, index in enumerate(valid.tolist()):
-        positions = base.copy()
-        positions[movable] = coordinates[index]
         try:
-            geometry = TrussGeometry(positions, definition.connectivity, fixed_dofs)
+            geometry = TrussGeometry(geometries[position], definition.connectivity, fixed_dofs)
             result = _solve_truss(
                 geometry,
                 area[position],

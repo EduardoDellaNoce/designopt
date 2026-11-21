@@ -10,6 +10,11 @@ as a sorted bar chart with the same colors. Each function validates
 its inputs and builds its line collections before it adds anything to the axes. An invalid
 input therefore leaves the caller's axes unchanged.
 
+The structure figure (:func:`plot_truss_structure`) combines these parts for a truss
+definition with movable nodes: an initial truss, an optimized truss, many sampled trusses
+(:func:`plot_truss_samples`), their magnified deformed copies, a support wall
+(:func:`plot_truss_wall`), the applied loads, and a legend.
+
 The functions keep the font and sizes of the caller's axes and use the color roles of
 :mod:`designoptpy.core.plotting.style`: Tol blue for the main geometry, light grey for a
 reference geometry, and colormaps without green or red, because green and red
@@ -18,10 +23,11 @@ mean good and bad designs in every DesignOptPy figure.
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
-from math import floor, log10
-from typing import Any, Literal, cast
+from dataclasses import dataclass
+from math import floor, isfinite, log10, trunc
+from typing import Any, Literal, TypedDict, cast
 
 import numpy as np
 from matplotlib import patheffects
@@ -30,15 +36,17 @@ from matplotlib.axes import Axes
 from matplotlib.backend_bases import RendererBase
 from matplotlib.cbook import normalize_kwargs
 from matplotlib.collections import LineCollection, PathCollection
-from matplotlib.colors import Colormap, Normalize, to_hex
+from matplotlib.colors import Colormap, Normalize, is_color_like, to_hex, to_rgba
 from matplotlib.container import BarContainer
 from matplotlib.font_manager import FontProperties
+from matplotlib.legend import Legend
+from matplotlib.lines import Line2D
 from matplotlib.markers import MarkerStyle
 from matplotlib.patches import FancyArrowPatch, Patch
 from matplotlib.path import Path
 from matplotlib.transforms import Bbox
-from matplotlib.typing import LineStyleType
-from mpl_toolkits.mplot3d.art3d import Line3DCollection
+from matplotlib.typing import ColorType, LineStyleType
+from mpl_toolkits.mplot3d.art3d import Line3DCollection, Poly3DCollection
 from mpl_toolkits.mplot3d.axes3d import Axes3D
 from numpy.typing import ArrayLike
 
@@ -50,6 +58,7 @@ from designoptpy.core.arrays import (
     as_samples,
 )
 from designoptpy.core.plotting.style import (
+    ITEM_COLORS,
     MAGNITUDE_COLORMAP,
     NEUTRAL_COLOR,
     PHASE_COLOR,
@@ -59,10 +68,12 @@ from designoptpy.core.plotting.style import (
 )
 from designoptpy.core.validation import validate_integer
 from designoptpy.truss.analysis import _validate_connectivity
+from designoptpy.truss.models import TrussApplicationDefinition, movable_node_positions
 
 type ArtistOptions = Mapping[str, object]
 type TrussLineCollection = LineCollection | Line3DCollection
 type MarkerPlan = tuple[IntArray, dict[str, Any]] | None
+type TrussLayers = tuple[TrussLineCollection, TrussLineCollection | None]
 
 DENSE_ELEMENT_COUNT = 60
 """Element count above which endpoint markers are off by default, so dense trusses stay legible."""
@@ -146,6 +157,35 @@ COLORBAR_WIDTH = 0.14
 COLORBAR_GAP = 0.12
 """Gap, in inches, between the axes box and the default two-dimensional response colorbar."""
 
+STRUCTURE_DEFORMATION_SCALE = 25.0
+"""Default displacement magnification of the structure figure and of sampled trusses.
+
+Truss displacements are often a small fraction of the bar lengths. A magnification of 25
+makes them visible without hiding the undeformed shape.
+"""
+
+STRUCTURE_MAXIMUM_LINEWIDTH = 3.0
+"""Default width, in points, of the largest area in the structure figure."""
+
+WALL_MARGIN_FRACTION = 0.1
+"""Two-dimensional wall margin beyond the covered nodes, as a share of their coordinate range."""
+
+WALL_MARGIN_FRACTION_3D = 0.5
+"""Three-dimensional wall margin beyond the covered nodes, as a share of each coordinate range.
+
+A three-dimensional wall needs a wider margin than a two-dimensional one, so it reads as a
+plane and not as a patch behind the supports in a perspective view.
+"""
+
+WALL_LINEWIDTH = 8.0
+"""Width, in points, of the two-dimensional wall line."""
+
+WALL_FACE_ALPHA = 0.4
+"""Opacity of the face of the three-dimensional wall, so the trusses behind it stay visible."""
+
+WALL_ZORDER = 0.9
+"""Drawing order of the two-dimensional wall: below every truss artist (order 1.5 and above)."""
+
 # Colorbar keywords that place the colorbar; the inset default would ignore them.
 _COLORBAR_PLACEMENT_OPTIONS = frozenset(
     {
@@ -208,6 +248,61 @@ _NUMBER_BOX: dict[str, object] = {
 _MARKER_OPTION_NAMES = frozenset(
     {"marker", "markersize", "markerfacecolor", "markeredgecolor", "markeredgewidth", "markevery"}
 )
+
+
+class TrussDeformationOptions(TypedDict, total=False):
+    """Keyword arguments of plot_truss_deformation for one truss of a structure figure.
+
+    Every key is optional and has the meaning, the domain, and the default of the keyword of
+    the same name of :func:`plot_truss_deformation`. :func:`plot_truss_structure` and
+    :func:`plot_truss_samples` merge a caller mapping over their own defaults (see Notes). A
+    mapping with another key raises ``TypeError`` before anything is drawn.
+
+    Attributes
+    ----------
+    deformation_scale : float
+        Finite magnification of the displacements.
+    minimum_linewidth : float or None
+        Finite nonnegative width, in points, of the smallest area; None maps zero area to zero
+        width.
+    maximum_linewidth : float
+        Finite nonnegative width, in points, of the largest area.
+    truss_options, undeformed_options, deformed_options : mapping or None
+        Shared and layer-specific Matplotlib collection and marker options.
+    show_bar_numbers : bool
+        Write the one-based element numbers at the midpoints of the drawn result.
+    bar_number_options : mapping or None
+        Keyword arguments for ``axes.text`` of the bar numbers.
+
+    Notes
+    -----
+    Merging a caller mapping over the defaults: a top-level key replaces its default. For
+    ``truss_options``, the caller mapping is merged over the default mapping, so the other
+    default keys stay. A caller key wins also through an alias, for example ``color`` over a
+    default ``colors``, because aliases are resolved in order, defaults first.
+    """
+
+    deformation_scale: float
+    minimum_linewidth: float | None
+    maximum_linewidth: float
+    truss_options: ArtistOptions | None
+    undeformed_options: ArtistOptions | None
+    deformed_options: ArtistOptions | None
+    show_bar_numbers: bool
+    bar_number_options: ArtistOptions | None
+
+
+_DEFORMATION_OPTION_NAMES = TrussDeformationOptions.__optional_keys__
+# Defaults of the optimized and sampled trusses of a structure figure.
+_STRUCTURE_OPTIONS: TrussDeformationOptions = {
+    "deformation_scale": STRUCTURE_DEFORMATION_SCALE,
+    "maximum_linewidth": STRUCTURE_MAXIMUM_LINEWIDTH,
+}
+# The initial truss is the light grey reference of the structure figure.
+_INITIAL_OPTIONS: TrussDeformationOptions = {
+    **_STRUCTURE_OPTIONS,
+    "truss_options": {"colors": PHASE_COLOR},
+}
 
 
 def plot_truss_deformation(
@@ -879,26 +974,9 @@ def plot_truss_supports_and_loads(
         if connectivity is None
         else _validate_connectivity(connectivity, len(positions), require_distinct_nodes=False)
     )
-    # Divide by the largest component first, so huge load values cannot overflow, and take
-    # the norms without squares (hypot), so a tiny load next to a large one keeps its arrow.
-    scale = float(np.max(np.abs(forces))) if forces.size else 0.0
-    unit = forces / scale if scale > 0.0 else forces
-    magnitudes = np.hypot.reduce(unit, axis=1)
-    loaded = np.flatnonzero(magnitudes > 0.0)
-    vectors = np.zeros((loaded.size, positions.shape[1]))
-    if load_length is not None and (not np.isfinite(load_length) or load_length <= 0.0):
-        raise ValueError("load_length must be positive and finite")
-    if loaded.size:
-        span = float(np.max(np.ptp(positions, axis=0)))
-        fraction = LOAD_LENGTH_FRACTION_3D if positions.shape[1] == 3 else LOAD_LENGTH_FRACTION
-        length = fraction * span if load_length is None else float(load_length)
-        if not np.isfinite(length) or length <= 0.0:
-            raise ValueError("load_length must be positive and finite; a single node needs one")
-        vectors = length * (unit[loaded] / float(np.max(magnitudes)))
-    pulls = _arrows_along_bars(positions, indices, loaded, vectors)
-    # A pushing arrow runs from its tail to the node; a pulling arrow runs from the node.
-    starts = np.where(pulls[:, None], positions[loaded], positions[loaded] - vectors)
-    ends = starts + vectors
+    three_d = isinstance(axes, Axes3D)
+    loaded, starts, ends, pulls = _load_arrows(positions, forces, indices, load_length, three_d)
+    vectors = ends - starts
 
     marker = MarkerStyle(Path([(0.0, 0.0), (-0.6, -1.0), (0.6, -1.0), (0.0, 0.0)], closed=True))
     support_defaults: dict[str, object] = {
@@ -913,7 +991,6 @@ def plot_truss_supports_and_loads(
         (full, {"facecolors": NEUTRAL_COLOR, "label": "pinned support"}),
         (np.any(supported, axis=1) & ~full, {"facecolors": "white", "label": "roller support"}),
     ]
-    three_d = isinstance(axes, Axes3D)
     supports: list[PathCollection] = []
     loads: list[Artist] = []
     with _undo_on_failure(axes):
@@ -961,6 +1038,915 @@ def plot_truss_supports_and_loads(
                 loads.append(arrow)
         _autoscale(axes, np.vstack([positions, starts, ends]))
     return supports, loads
+
+
+def plot_truss_wall(
+    axes: Axes,
+    node_positions: ArrayLike,
+    *,
+    supported: ArrayLike | None = None,
+    position: float = 0.0,
+    margin_fraction: float | None = None,
+    wall_options: ArtistOptions | None = None,
+) -> Line2D | Poly3DCollection:
+    """Draw an illustrative support wall in the plane ``x = position``.
+
+    The wall marks where a structure is supported, for example a truss fixed to a building.
+    It is an illustration: it does not model support constraints. On two-dimensional axes the
+    wall is a thick line; on three-dimensional axes it is a translucent rectangle.
+
+    Parameters
+    ----------
+    axes : matplotlib.axes.Axes
+        Two- or three-dimensional destination matching the node coordinates.
+    node_positions : array_like of shape (n_nodes, 2 or 3)
+        Finite truss node coordinates, at least one node.
+    supported : array_like of bool, shape (n_nodes,), optional
+        Mask of the nodes that the wall must cover. None, or a mask without True, covers all
+        nodes.
+    position : float, default=0.0
+        Finite x coordinate of the wall plane.
+    margin_fraction : float or None, default=None
+        Finite nonnegative margin beyond the covered nodes, as a share of their coordinate
+        range. None uses ``WALL_MARGIN_FRACTION`` (0.1) in 2-D and ``WALL_MARGIN_FRACTION_3D``
+        (0.5) in 3-D.
+    wall_options : mapping, optional
+        Keyword arguments that override the defaults: of
+        :class:`matplotlib.lines.Line2D` in 2-D and of
+        :class:`mpl_toolkits.mplot3d.art3d.Poly3DCollection` in 3-D. Matplotlib aliases such
+        as ``lw`` and ``fc`` are accepted.
+
+    Returns
+    -------
+    matplotlib.lines.Line2D or mpl_toolkits.mplot3d.art3d.Poly3DCollection
+        The wall line (2-D) or the wall rectangle (3-D), with the label ``"support wall"``.
+
+    Raises
+    ------
+    ValueError
+        If the coordinates are not finite or do not have two or three columns, ``supported``
+        is not a Boolean mask with one value per node, ``position`` is not finite,
+        ``margin_fraction`` is negative or not finite, the axes type does not match the
+        coordinates, or the wall extent leaves the floating-point range. These checks run
+        before anything is added to ``axes``.
+
+    Notes
+    -----
+    Extent: for each axis parallel to the wall (y in 2-D; y and z in 3-D), let ``lo`` and
+    ``hi`` be the smallest and largest coordinates of the covered nodes and ``r = hi - lo``.
+    If ``r`` is zero, ``r`` is the largest coordinate span of all nodes, or one when all nodes
+    coincide. The wall spans ``[lo - f r, hi + f r]`` with the margin fraction ``f``. A truss
+    supported at y and z in [0, 1] gets the wall [-0.1, 1.1] in 2-D and [-0.5, 1.5] squared in
+    3-D. The rule scales with the size of the truss, so the wall fits trusses of any unit.
+
+    Default look: 2-D, a dark grey (``NEUTRAL_COLOR``) line of ``WALL_LINEWIDTH`` (8 points)
+    with butt caps at ``WALL_ZORDER`` (0.9), below every truss artist. 3-D, a light grey
+    (``PHASE_COLOR``) face of opacity ``WALL_FACE_ALPHA`` (0.4) with a dark grey edge of
+    1 point; a white face would be invisible on a white background. The data limits include
+    the wall, in 2-D with the frame margin of the truss plots.
+    """
+    positions = as_samples(node_positions, name="node_positions")
+    if not len(positions) or positions.shape[1] not in (2, 3):
+        raise ValueError("node_positions must hold at least one node with two or three columns")
+    mask = None
+    if supported is not None:
+        mask = np.asarray(supported)
+        if mask.dtype != np.bool_ or mask.shape != (len(positions),):
+            raise ValueError("supported must be a Boolean mask with one value per node")
+    wall = float(position)
+    if not isfinite(wall):
+        raise ValueError("position must be finite")
+    if margin_fraction is not None and not (isfinite(margin_fraction) and margin_fraction >= 0.0):
+        raise ValueError("margin_fraction must be finite and nonnegative")
+    _validate_axes_dimension(axes, positions.shape[1])
+    extent = _wall_extent(positions, mask, margin_fraction)
+    if positions.shape[1] == 2:
+        ((lower, upper),) = extent
+        line_defaults: dict[str, object] = {
+            "color": NEUTRAL_COLOR,
+            "linewidth": WALL_LINEWIDTH,
+            "solid_capstyle": "butt",
+            "zorder": WALL_ZORDER,
+            "label": "support wall",
+        }
+        style = {**line_defaults, **normalize_kwargs(dict(wall_options or {}), Line2D)}
+        line = Line2D([wall, wall], [lower, upper], **style)
+        with _undo_on_failure(axes):
+            axes.add_line(line)
+            _autoscale(axes, np.array([[wall, lower], [wall, upper]]))
+        return line
+    (y0, y1), (z0, z1) = extent
+    corners = np.array([[wall, y0, z0], [wall, y1, z0], [wall, y1, z1], [wall, y0, z1]])
+    face_defaults: dict[str, object] = {
+        "facecolor": to_rgba(PHASE_COLOR, WALL_FACE_ALPHA),
+        "edgecolor": NEUTRAL_COLOR,
+        "linewidth": 1.0,
+        "label": "support wall",
+    }
+    style = {**face_defaults, **normalize_kwargs(dict(wall_options or {}), Poly3DCollection)}
+    surface = Poly3DCollection([corners], **style)
+    with _undo_on_failure(axes):
+        cast(Axes3D, axes).add_collection3d(surface)
+        _autoscale(axes, corners)
+    return surface
+
+
+def plot_truss_samples(
+    axes: Axes,
+    definition: TrussApplicationDefinition,
+    designs: ArrayLike,
+    *,
+    node_displacements: ArrayLike | None = None,
+    colors: Sequence[ColorType] | None = None,
+    cross_section_areas: ArrayLike = 1.0,
+    options: TrussDeformationOptions | None = None,
+) -> list[TrussLayers]:
+    """Draw one truss per movable-node design, for example the samples of a solution space.
+
+    Each design row fills the movable coordinates of ``definition`` with
+    :func:`~designoptpy.truss.models.movable_node_positions`. The function draws the filled
+    geometry, and its magnified deformed copy when displacements are given, with
+    :func:`plot_truss_deformation`. Many overlaid samples show how much the designs of a
+    solution space vary.
+
+    Parameters
+    ----------
+    axes : matplotlib.axes.Axes
+        Two- or three-dimensional destination matching the node coordinates.
+    definition : TrussApplicationDefinition
+        Base geometry with NaN at the movable coordinates, and the connectivity.
+    designs : array_like of shape (n_samples, n_movable_coordinates)
+        Finite design rows. Zero rows draw nothing.
+    node_displacements : array_like of shape (n_samples, n_nodes, n_dimensions), optional
+        Finite displacements of each sample. A flattened row ``[ux1, uy1, ux2, ...]`` becomes
+        one sample with ``row.reshape(n_nodes, n_dimensions)``. None draws no deformed copies.
+    colors : sequence of Matplotlib colors, optional
+        One color per sample. See Notes for the default.
+    cross_section_areas : array_like, default=1.0
+        Finite nonnegative scalar or one value per element, as in
+        :func:`plot_truss_deformation`.
+    options : TrussDeformationOptions, optional
+        Options of every sample, merged over the defaults ``deformation_scale``
+        ``STRUCTURE_DEFORMATION_SCALE`` (25) and ``maximum_linewidth``
+        ``STRUCTURE_MAXIMUM_LINEWIDTH`` (3 points).
+
+    Returns
+    -------
+    list of tuple
+        One ``(undeformed, deformed)`` pair of line collections per sample, in sample order.
+        ``deformed`` is None without displacements. An empty list for zero designs.
+
+    Raises
+    ------
+    TypeError
+        If ``definition`` is not a :class:`~designoptpy.truss.TrussApplicationDefinition`, or
+        ``options`` holds an unknown key.
+    ValueError
+        If the designs, displacements, or colors do not have the documented shapes and
+        domains, or the axes type does not match the coordinates. These checks run before
+        anything is drawn. A display value inside ``options`` is checked by
+        :func:`plot_truss_deformation`; when one fails, every artist that this call added is
+        removed and the axes limits are restored.
+
+    Notes
+    -----
+    Color of sample ``i``: ``colors[i]`` when ``colors`` is given; else the color of
+    ``options["truss_options"]`` (its ``color`` or ``colors`` key) for every sample; else the
+    cycle cyan, yellow, purple (``ITEM_COLORS[1 + i % 3]``). The cycle leaves out blue, the
+    color of the optimized truss, and contains no red or green, which mean bad and good
+    designs. The sample color replaces only the color of the shared ``truss_options``; the
+    other caller styles stay. Layer options (``undeformed_options``, ``deformed_options``)
+    still override it.
+    """
+    _require_definition(definition)
+    _validate_axes_dimension(axes, definition.node_positions.shape[1])
+    geometries = _design_geometries(designs, definition, "designs")
+    displacements = (
+        None
+        if node_displacements is None
+        else _displacement_stack(node_displacements, geometries.shape, "node_displacements")
+    )
+    sample_colors = _sample_colors(colors, len(geometries), "colors")
+    merged = _deformation_options(_STRUCTURE_OPTIONS, options)
+    return _draw_samples(
+        axes,
+        definition.connectivity,
+        geometries,
+        displacements,
+        sample_colors,
+        cross_section_areas,
+        merged,
+    )
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class TrussStructureArtists:
+    """Store the artists of one structure figure, grouped by meaning.
+
+    :func:`plot_truss_structure` returns this record. A group that was not drawn is None or
+    an empty tuple.
+
+    Attributes
+    ----------
+    initial, optimized : tuple or None
+        ``(undeformed, deformed)`` line collections of the initial and the optimized truss.
+        ``deformed`` is None without displacements. None when the truss was not drawn.
+    samples : tuple of tuple
+        One ``(undeformed, deformed)`` pair per sampled truss, in sample order.
+    wall : Line2D, Poly3DCollection, or None
+        Support wall, or None with ``show_wall=False``.
+    supports : tuple of PathCollection
+        Support markers: pinned supports, then roller supports; empty kinds are omitted.
+    loads : tuple of Artist
+        Load arrows: one patch per loaded node in 2-D, one line collection in 3-D.
+    legend : matplotlib.legend.Legend or None
+        Legend, or None with ``show_legend=False``.
+    """
+
+    initial: TrussLayers | None
+    optimized: TrussLayers | None
+    samples: tuple[TrussLayers, ...]
+    wall: Line2D | Poly3DCollection | None
+    supports: tuple[PathCollection, ...]
+    loads: tuple[Artist, ...]
+    legend: Legend | None
+
+
+def plot_truss_structure(
+    axes: Axes,
+    definition: TrussApplicationDefinition,
+    *,
+    initial_design: ArrayLike | None = None,
+    initial_displacements: ArrayLike | None = None,
+    optimized_design: ArrayLike | None = None,
+    optimized_displacements: ArrayLike | None = None,
+    sample_designs: ArrayLike | None = None,
+    sample_displacements: ArrayLike | None = None,
+    sample_colors: Sequence[ColorType] | None = None,
+    cross_section_areas: ArrayLike = 1.0,
+    initial_options: TrussDeformationOptions | None = None,
+    optimized_options: TrussDeformationOptions | None = None,
+    sample_options: TrussDeformationOptions | None = None,
+    show_wall: bool = True,
+    wall_position: float = 0.0,
+    wall_margin_fraction: float | None = None,
+    wall_options: ArtistOptions | None = None,
+    show_loads: bool = True,
+    load_length: float | None = None,
+    load_options: ArtistOptions | None = None,
+    show_supports: bool = False,
+    support_options: ArtistOptions | None = None,
+    show_axes: bool = False,
+    show_legend: bool = False,
+    legend_options: ArtistOptions | None = None,
+) -> TrussStructureArtists:
+    """Draw the structure figure: initial, optimized, and sampled trusses with wall and loads.
+
+    The figure shows a truss with movable nodes as a reader of a design study needs it: the
+    initial structure, the optimized structure, how a load deforms them (magnified), where
+    the structure is supported, where the load acts, and how much sampled designs vary.
+
+    Layers, in drawing order:
+
+    1. Sampled trusses, one per row of ``sample_designs`` (:func:`plot_truss_samples`).
+    2. The initial truss, light grey. It is drawn when ``initial_design`` is given, or when
+       the base geometry has no movable coordinate (then the base is the initial truss).
+    3. The optimized truss, Tol blue, drawn only when ``optimized_design`` is given.
+    4. The support wall (``show_wall``), with :func:`plot_truss_wall`.
+    5. Support markers (``show_supports``) and load arrows (``show_loads``), with
+       :func:`plot_truss_supports_and_loads`.
+    6. The legend (``show_legend``).
+
+    Each truss gets a dashed reference and its deformed copy when its displacements are
+    given. Afterwards the axes get an equal aspect ratio, and their axis lines, ticks, and
+    labels are hidden unless ``show_axes``.
+
+    Parameters
+    ----------
+    axes : matplotlib.axes.Axes
+        Two-dimensional axes for two-column node coordinates, ``Axes3D`` for three columns.
+    definition : TrussApplicationDefinition
+        Base geometry with NaN at the movable coordinates, connectivity, supports
+        (``prescribed_displacements``), and loads (``node_forces``).
+    initial_design, optimized_design : array_like, optional
+        One design of ``n_movable_coordinates`` finite values, shape ``(n,)`` or ``(1, n)``,
+        in the order of :func:`~designoptpy.truss.models.movable_node_positions`.
+    initial_displacements, optimized_displacements : array_like, optional
+        Finite ``(n_nodes, n_dimensions)`` displacements of the drawn initial or optimized
+        truss. Plotting solves nothing; displacements are inputs, for example from
+        :func:`~designoptpy.truss.analysis.analyze_truss`.
+    sample_designs : array_like of shape (n_samples, n_movable_coordinates), optional
+        Finite designs of the sampled trusses.
+    sample_displacements : array_like of shape (n_samples, n_nodes, n_dimensions), optional
+        Finite displacements of the sampled trusses.
+    sample_colors : sequence of Matplotlib colors, optional
+        One color per sample, as in :func:`plot_truss_samples`.
+    cross_section_areas : array_like, default=1.0
+        Finite nonnegative scalar or one value per element; it sets the line widths of every
+        truss.
+    initial_options, optimized_options, sample_options : TrussDeformationOptions, optional
+        Options of each truss, merged over the defaults: ``deformation_scale`` 25 and
+        ``maximum_linewidth`` 3 points for all three, and ``truss_options``
+        ``{"colors": PHASE_COLOR}`` for the initial truss.
+    show_wall : bool, default=True
+        Draw the support wall.
+    wall_position : float, default=0.0
+        Finite x coordinate of the wall plane.
+    wall_margin_fraction : float or None, default=None
+        Finite nonnegative wall margin, as in :func:`plot_truss_wall`.
+    wall_options : mapping, optional
+        Wall artist options, as in :func:`plot_truss_wall`.
+    show_loads : bool, default=True
+        Draw the nonzero loads of ``definition.node_forces`` as arrows.
+    load_length : float or None, default=None
+        Positive finite arrow length of the largest load, as in
+        :func:`plot_truss_supports_and_loads`.
+    load_options : mapping, optional
+        Arrow options, as in :func:`plot_truss_supports_and_loads`.
+    show_supports : bool, default=False
+        Draw the support triangles of :func:`plot_truss_supports_and_loads`.
+    support_options : mapping, optional
+        Support-marker options, as in :func:`plot_truss_supports_and_loads`.
+    show_axes : bool, default=False
+        Keep the axis lines, ticks, and labels.
+    show_legend : bool, default=False
+        Add a legend of the drawn groups.
+    legend_options : mapping, optional
+        Keyword arguments of ``axes.legend``, merged over ``{"loc": "center left"}``.
+
+    Returns
+    -------
+    TrussStructureArtists
+        The artists of each drawn group.
+
+    Raises
+    ------
+    TypeError
+        If ``definition`` is not a :class:`~designoptpy.truss.TrussApplicationDefinition`, or
+        an options mapping holds an unknown key.
+    ValueError
+        If a design does not supply one finite value per movable coordinate, displacements
+        have the wrong shape, are not finite, or belong to a truss that is not drawn, the
+        sample colors do not match the samples, nothing is to be drawn, ``wall_position`` is
+        not finite, ``wall_margin_fraction`` is negative or not finite, ``load_length`` is not
+        positive and finite, or the axes type does not match the coordinates. These checks
+        run before anything is drawn. A later failure, for example of a display value inside
+        an options mapping, removes every artist that this call added and restores the axes
+        limits.
+
+    Notes
+    -----
+    Reference geometry: the wall, the supports, and the loads sit at the optimized geometry,
+    else at the initial geometry, else at the first sampled geometry (undeformed). A node is
+    supported when any entry of its ``prescribed_displacements`` row is True (Boolean mask) or
+    finite (numeric). The wall covers the supported nodes, or all nodes when none is.
+
+    Display magnification: a deformed copy shows ``geometry + s * displacement`` with the
+    deformation scale ``s`` of its truss. The magnification makes small displacements
+    visible; it does not change the solved response.
+
+    Loads: the arrow lengths are proportional to the load magnitudes; one common scale gives
+    the largest load the length ``load_length``, so the arrows keep the force ratios. An arrow
+    pushes on its node, or pulls when it would lie along a bar of the node. Zero loads draw
+    nothing. The arrows are dark grey, because a load is an input of the analysis.
+
+    Legend: only drawn groups, in this order, each with the first artist of its group as
+    handle: ``"initial truss"``, ``"initial truss, deformed, displacement $\\times$ s"``,
+    ``"optimized truss"``, ``"optimized truss, deformed, displacement $\\times$ s"``,
+    ``"sampled trusses (n)"``, ``"sampled trusses, deformed, displacement $\\times$ s"``, the
+    wall label (``"support wall"``), the support labels (``"pinned support"``,
+    ``"roller support"``), and ``"applied load"``. ``s`` is the deformation scale of that
+    truss and ``n`` the number of samples. Mathematical text writes the times sign and a minus
+    sign, which the Computer Modern text font lacks. On three-dimensional axes the legend is
+    drawn above every other artist, because Matplotlib gives the depth-sorted 3-D artists
+    drawing orders above the default legend order at each draw.
+
+    Numeric domain: finite coordinates, displacements, and designs. At least one truss must
+    be drawn: an initial, optimized, or sampled truss. The function draws supplied data; it
+    runs no analysis.
+    """
+    _require_definition(definition)
+    base = definition.node_positions
+    dimension = base.shape[1]
+    _validate_axes_dimension(axes, dimension)
+    # Geometries of the three truss kinds; None (or no rows) when the kind is not drawn.
+    # Without an initial design, a base without movable coordinates is the initial truss.
+    initial: FloatArray | None = None
+    if initial_design is not None:
+        initial = _design_geometries(initial_design, definition, "initial_design", single=True)
+    elif not np.any(np.isnan(base)):
+        initial = base.copy()
+    optimized = (
+        None
+        if optimized_design is None
+        else _design_geometries(optimized_design, definition, "optimized_design", single=True)
+    )
+    samples = (
+        np.empty((0, *base.shape))
+        if sample_designs is None
+        else _design_geometries(sample_designs, definition, "sample_designs")
+    )
+    initial_motion = _truss_displacements(
+        initial_displacements, initial, base.shape, "initial_displacements", "initial truss"
+    )
+    optimized_motion = _truss_displacements(
+        optimized_displacements,
+        optimized,
+        base.shape,
+        "optimized_displacements",
+        "optimized truss",
+    )
+    sample_motion = None
+    if sample_displacements is not None:
+        if not len(samples):
+            raise ValueError("sample_displacements need drawn sampled trusses")
+        sample_motion = _displacement_stack(
+            sample_displacements, samples.shape, "sample_displacements"
+        )
+    colors = _sample_colors(sample_colors, len(samples), "sample_colors")
+    initial_style = _deformation_options(_INITIAL_OPTIONS, initial_options)
+    optimized_style = _deformation_options(_STRUCTURE_OPTIONS, optimized_options)
+    sample_style = _deformation_options(_STRUCTURE_OPTIONS, sample_options)
+    if initial is None and optimized is None and not len(samples):
+        raise ValueError(
+            "nothing to draw: supply initial_design, optimized_design, or sample_designs, "
+            "or a base geometry without movable coordinates"
+        )
+    if not isfinite(wall_position):
+        raise ValueError("wall_position must be finite")
+    if wall_margin_fraction is not None and not (
+        isfinite(wall_margin_fraction) and wall_margin_fraction >= 0.0
+    ):
+        raise ValueError("wall_margin_fraction must be finite and nonnegative")
+    if load_length is not None and not (isfinite(load_length) and load_length > 0.0):
+        raise ValueError("load_length must be positive and finite")
+    # Reference geometry G of the wall, the supports, and the loads: the optimized truss, else
+    # the initial truss, else the first sampled truss.
+    if optimized is not None:
+        reference = optimized
+    elif initial is not None:
+        reference = initial
+    else:
+        reference = samples[0]
+    prescribed = np.asarray(definition.prescribed_displacements)
+    supported = (
+        np.any(prescribed, axis=1)
+        if prescribed.dtype == np.bool_
+        else np.any(np.isfinite(prescribed), axis=1)
+    )
+
+    initial_layers = optimized_layers = None
+    wall = legend = None
+    supports: list[PathCollection] = []
+    loads: list[Artist] = []
+    with _undo_on_failure(axes):
+        sample_layers = _draw_samples(
+            axes,
+            definition.connectivity,
+            samples,
+            sample_motion,
+            colors,
+            cross_section_areas,
+            sample_style,
+        )
+        if initial is not None:
+            initial_layers = plot_truss_deformation(
+                axes,
+                initial,
+                definition.connectivity,
+                node_displacements=initial_motion,
+                cross_section_areas=cross_section_areas,
+                **initial_style,
+            )
+        if optimized is not None:
+            optimized_layers = plot_truss_deformation(
+                axes,
+                optimized,
+                definition.connectivity,
+                node_displacements=optimized_motion,
+                cross_section_areas=cross_section_areas,
+                **optimized_style,
+            )
+        if show_wall:
+            wall = plot_truss_wall(
+                axes,
+                reference,
+                supported=supported,
+                position=wall_position,
+                margin_fraction=wall_margin_fraction,
+                wall_options=wall_options,
+            )
+        if show_supports or show_loads:
+            supports, loads = plot_truss_supports_and_loads(
+                axes,
+                reference,
+                definition.prescribed_displacements if show_supports else None,
+                definition.node_forces if show_loads else None,
+                connectivity=definition.connectivity,
+                load_length=load_length,
+                support_options=support_options,
+                load_options=load_options,
+            )
+        if show_legend:
+            trusses = [
+                ("initial truss", "initial truss", initial_layers, initial_style),
+                ("optimized truss", "optimized truss", optimized_layers, optimized_style),
+            ]
+            if sample_layers:
+                label = f"sampled trusses ({len(sample_layers)})"
+                trusses.append((label, "sampled trusses", sample_layers[0], sample_style))
+            handles, labels = _structure_legend_entries(trusses, wall, supports, loads)
+            legend_style = {"loc": "center left", **(legend_options or {})}
+            legend = axes.legend(handles, labels, **cast(dict[str, Any], legend_style))
+            if isinstance(axes, Axes3D):
+                # At each draw, Axes3D gives its collections depth-sorted drawing orders above
+                # the default legend order (5), so the translucent wall would cover the legend.
+                legend.set_zorder(np.inf)
+    axes.set_aspect("equal")
+    if not show_axes:
+        axes.set_axis_off()
+    return TrussStructureArtists(
+        initial=initial_layers,
+        optimized=optimized_layers,
+        samples=tuple(sample_layers),
+        wall=wall,
+        supports=tuple(supports),
+        loads=tuple(loads),
+        legend=legend,
+    )
+
+
+def _require_definition(definition: object) -> None:
+    """Raise TypeError unless ``definition`` is a truss application definition.
+
+    Parameters
+    ----------
+    definition : object
+        Candidate :class:`~designoptpy.truss.TrussApplicationDefinition`.
+
+    Returns
+    -------
+    None
+        No return value.
+    """
+    if not isinstance(definition, TrussApplicationDefinition):
+        raise TypeError("definition must be a TrussApplicationDefinition")
+
+
+def _design_geometries(
+    designs: ArrayLike,
+    definition: TrussApplicationDefinition,
+    name: str,
+    *,
+    single: bool = False,
+) -> FloatArray:
+    """Validate movable-node designs and return their complete node coordinates.
+
+    Parameters
+    ----------
+    designs : array_like
+        Design rows of shape ``(n_samples, n_movable_coordinates)``, or with ``single`` one
+        design of shape ``(n_movable_coordinates,)`` or ``(1, n_movable_coordinates)``.
+    definition : TrussApplicationDefinition
+        Base geometry with NaN at the movable coordinates.
+    name : str
+        Argument name used in error messages.
+    single : bool, default=False
+        Whether ``designs`` holds exactly one design.
+
+    Returns
+    -------
+    ndarray
+        Shape ``(n_samples, n_nodes, n_dimensions)``, or ``(n_nodes, n_dimensions)`` with
+        ``single``, filled by :func:`~designoptpy.truss.models.movable_node_positions`.
+
+    Raises
+    ------
+    ValueError
+        If the designs are not finite real values with one value per movable coordinate.
+    """
+    count = int(np.count_nonzero(np.isnan(definition.node_positions)))
+    message = f"{name} must supply one finite value per movable node coordinate"
+    if single:
+        values = as_float_array(designs, name=name)
+        if (
+            values.ndim not in (1, 2)
+            or (values.ndim == 2 and len(values) != 1)
+            or values.size != count
+            or not np.all(np.isfinite(values))
+        ):
+            raise ValueError(message)
+        geometry: FloatArray = movable_node_positions(values.reshape(1, count), definition)[0]
+        return geometry
+    rows = as_samples(designs, name=name)
+    if rows.shape[1] != count:
+        raise ValueError(message)
+    return movable_node_positions(rows, definition)
+
+
+def _truss_displacements(
+    displacements: ArrayLike | None,
+    geometry: FloatArray | None,
+    shape: tuple[int, ...],
+    name: str,
+    truss: str,
+) -> FloatArray | None:
+    """Validate the displacements of the initial or the optimized truss.
+
+    Parameters
+    ----------
+    displacements : array_like or None
+        Candidate ``(n_nodes, n_dimensions)`` displacements; None means none.
+    geometry : ndarray or None
+        Geometry of the truss, or None when the truss is not drawn.
+    shape : tuple of int
+        Shape ``(n_nodes, n_dimensions)`` of the base geometry.
+    name, truss : str
+        Argument name and truss name used in error messages.
+
+    Returns
+    -------
+    ndarray or None
+        Validated displacements, or None.
+
+    Raises
+    ------
+    ValueError
+        If displacements are given for a truss that is not drawn, or they are not finite with
+        the shape of the base geometry.
+    """
+    if displacements is None:
+        return None
+    if geometry is None:
+        raise ValueError(f"{name} need a drawn {truss}")
+    values = as_samples(displacements, name=name)
+    if values.shape != shape:
+        raise ValueError(f"{name} must have shape (n_nodes, n_dimensions)")
+    return values
+
+
+def _displacement_stack(displacements: ArrayLike, shape: tuple[int, ...], name: str) -> FloatArray:
+    """Validate the displacements of the sampled trusses.
+
+    Parameters
+    ----------
+    displacements : array_like
+        Candidate ``(n_samples, n_nodes, n_dimensions)`` displacements.
+    shape : tuple of int
+        Shape of the sampled geometries.
+    name : str
+        Argument name used in error messages.
+
+    Returns
+    -------
+    ndarray of shape (n_samples, n_nodes, n_dimensions)
+        Validated finite displacements.
+
+    Raises
+    ------
+    ValueError
+        If the shape differs from ``shape`` or a value is not finite.
+    """
+    values = as_float_array(displacements, name=name)
+    if values.shape != shape:
+        raise ValueError(f"{name} must have shape (n_samples, n_nodes, n_dimensions)")
+    if not np.all(np.isfinite(values)):
+        raise ValueError(f"{name} must contain only finite values")
+    return values
+
+
+def _sample_colors(
+    colors: Sequence[ColorType] | None, count: int, name: str
+) -> list[ColorType] | None:
+    """Validate one Matplotlib color per sampled truss.
+
+    Parameters
+    ----------
+    colors : sequence of colors or None
+        Candidate colors; None selects the default colors.
+    count : int
+        Number of samples.
+    name : str
+        Argument name used in error messages.
+
+    Returns
+    -------
+    list or None
+        The colors, or None.
+
+    Raises
+    ------
+    ValueError
+        If the length differs from ``count`` or an entry is not a Matplotlib color.
+    """
+    if colors is None:
+        return None
+    values = list(colors)
+    if len(values) != count or not all(is_color_like(color) for color in values):
+        raise ValueError(f"{name} must hold one Matplotlib color per sample")
+    return values
+
+
+def _deformation_options(
+    defaults: TrussDeformationOptions, options: TrussDeformationOptions | None
+) -> TrussDeformationOptions:
+    """Merge the caller options of one structure-figure truss over its defaults.
+
+    Parameters
+    ----------
+    defaults : TrussDeformationOptions
+        Defaults of the truss kind.
+    options : TrussDeformationOptions or None
+        Caller options; None keeps the defaults.
+
+    Returns
+    -------
+    TrussDeformationOptions
+        New mapping: caller keys replace default keys, and the caller ``truss_options`` is
+        merged over the default ``truss_options`` with :func:`_merge_options`.
+
+    Raises
+    ------
+    TypeError
+        If ``options`` holds a key that is not a :class:`TrussDeformationOptions` key.
+    """
+    caller = dict(options or {})
+    unknown = sorted(set(caller) - _DEFORMATION_OPTION_NAMES)
+    if unknown:
+        raise TypeError(f"unknown truss deformation option: {unknown[0]}")
+    merged = cast(TrussDeformationOptions, {**defaults, **caller})
+    merged["truss_options"] = _merge_options(
+        defaults.get("truss_options"), cast(ArtistOptions | None, caller.get("truss_options"))
+    )
+    return merged
+
+
+def _draw_samples(
+    axes: Axes,
+    connectivity: IntArray,
+    geometries: FloatArray,
+    displacements: FloatArray | None,
+    colors: list[ColorType] | None,
+    cross_section_areas: ArrayLike,
+    options: TrussDeformationOptions,
+) -> list[TrussLayers]:
+    """Draw validated sampled trusses, one color per sample.
+
+    Parameters
+    ----------
+    axes : matplotlib.axes.Axes
+        Destination matching the geometry dimension.
+    connectivity : ndarray of int64, shape (n_elements, 2)
+        Validated element node pairs.
+    geometries : ndarray of shape (n_samples, n_nodes, n_dimensions)
+        Filled node coordinates of each sample.
+    displacements : ndarray of shape (n_samples, n_nodes, n_dimensions) or None
+        Displacements of each sample, or None.
+    colors : list of colors or None
+        One color per sample, or None for the default colors.
+    cross_section_areas : array_like
+        Areas forwarded to :func:`plot_truss_deformation`.
+    options : TrussDeformationOptions
+        Merged options of every sample.
+
+    Returns
+    -------
+    list of tuple
+        One ``(undeformed, deformed)`` pair per sample.
+
+    Notes
+    -----
+    The sample color replaces the ``colors`` key (after alias resolution, also ``color``) of
+    the shared ``truss_options``. Aliases are resolved in mapping order, so only the removal
+    of both keys guarantees that the sample color is the one that applies.
+    """
+    shared = _merge_options(options.get("truss_options"))
+    shared_color = shared.pop("colors", None)
+    layers: list[TrussLayers] = []
+    with _undo_on_failure(axes):
+        for index, geometry in enumerate(geometries):
+            if colors is not None:
+                color: object = colors[index]
+            elif shared_color is not None:
+                color = shared_color
+            else:
+                # Cyan, yellow, purple: blue is the optimized truss.
+                color = ITEM_COLORS[1 + index % 3]
+            sample_options = options.copy()
+            sample_options["truss_options"] = {**shared, "colors": color}
+            layers.append(
+                plot_truss_deformation(
+                    axes,
+                    geometry,
+                    connectivity,
+                    node_displacements=None if displacements is None else displacements[index],
+                    cross_section_areas=cross_section_areas,
+                    **sample_options,
+                )
+            )
+    return layers
+
+
+def _structure_legend_entries(
+    trusses: list[tuple[str, str, TrussLayers | None, TrussDeformationOptions]],
+    wall: Line2D | Poly3DCollection | None,
+    supports: list[PathCollection],
+    loads: list[Artist],
+) -> tuple[list[Artist], list[str]]:
+    """Return the legend handles and texts of the drawn groups of a structure figure.
+
+    Parameters
+    ----------
+    trusses : list of tuple
+        ``(label, name, layers, options)`` of the initial, the optimized, and the first
+        sampled truss, in legend order. ``label`` names the undeformed layer, ``name`` starts
+        the text of the deformed layer, ``layers`` is None for a truss that was not drawn, and
+        ``options`` holds its deformation scale.
+    wall : Line2D, Poly3DCollection, or None
+        Drawn wall.
+    supports : list of PathCollection
+        Drawn support markers.
+    loads : list of Artist
+        Drawn load arrows.
+
+    Returns
+    -------
+    handles : list of Artist
+        First artist of each drawn group; a proxy line with an arrow marker for the loads.
+    labels : list of str
+        Legend text of each group.
+    """
+    handles: list[Artist] = []
+    labels: list[str] = []
+    for label, name, layers, options in trusses:
+        if layers is None:
+            continue
+        undeformed, deformed = layers
+        handles.append(undeformed)
+        labels.append(label)
+        if deformed is not None:
+            scale = _scale_text(float(options.get("deformation_scale", 1.0)))
+            handles.append(deformed)
+            labels.append(f"{name}, deformed, displacement $\\times$ {scale}")
+    if wall is not None:
+        handles.append(wall)
+        labels.append(str(wall.get_label()))
+    for support in supports:
+        handles.append(support)
+        labels.append(str(support.get_label()))
+    if loads:
+        first = loads[0]
+        edge = (
+            first.get_edgecolor()
+            if isinstance(first, FancyArrowPatch)
+            else cast(LineCollection, first).get_edgecolor()[0]
+        )
+        color = to_rgba(cast(ColorType, edge))
+        handles.append(Line2D([], [], color=color, linewidth=1.2, marker=">", markersize=6))
+        labels.append("applied load")
+    return handles, labels
+
+
+def _scale_text(value: float) -> str:
+    """Write a deformation scale as legend text with the native number rule of the figures.
+
+    Parameters
+    ----------
+    value : float
+        Finite deformation scale.
+
+    Returns
+    -------
+    str
+        ``"0"`` for zero. For a decimal exponent ``k = floor(log10(|value|))`` from -3 to 4,
+        fixed point with ``max(2 - k, 0)`` decimals and no trailing zeros or point: 25 gives
+        ``"25"``, 12.5 gives ``"12.5"``, 0.004 gives ``"0.004"``, 12345 gives ``"12345"``.
+        Otherwise a mantissa with two decimals, stripped the same way, and a power of ten:
+        250000 gives ``"$2.5 \\times 10^{5}$"``. A negative value is mathematical text, such
+        as ``"$-2.5$"``.
+
+    Notes
+    -----
+    The rule matches the number text of the DesignOptRs figures, so both implementations
+    print the same digits. The exponent comes from the unrounded value, so 99999.6 gives
+    ``"100000"``. The mantissa is scaled by the power of ten in two steps, so no
+    intermediate power leaves the floating-point range. Mathematical text draws the minus
+    sign and the times sign, which the Computer Modern text font (``cmr10``) lacks.
+    """
+    if value == 0.0:
+        return "0"
+    exponent = floor(log10(abs(value)))
+    sign = "-" if value < 0.0 else ""
+    if -3 <= exponent <= 4:
+        text = f"{abs(value):.{max(2 - exponent, 0)}f}"
+        if "." in text:
+            text = text.rstrip("0").rstrip(".")
+        return f"${sign}{text}$" if sign else text
+    power = -exponent
+    half = trunc(power / 2)
+    mantissa = abs(value) * 10.0**half * 10.0 ** (power - half)
+    text = f"{mantissa:.2f}".rstrip("0").rstrip(".")
+    return f"${sign}{text} \\times 10^{{{exponent}}}$"
 
 
 def _bars_hold_labels(axes: Axes, count: int, width: float) -> bool:
@@ -1043,6 +2029,78 @@ def _response_color_scale(
     return cmap, Normalize(lower, upper)
 
 
+def _load_arrows(
+    positions: FloatArray,
+    forces: FloatArray,
+    indices: IntArray | None,
+    load_length: float | None,
+    three_dimensional: bool,
+) -> tuple[IntArray, FloatArray, FloatArray, BoolArray]:
+    """Return the geometry of the load arrows: which nodes, where each arrow starts and ends.
+
+    Parameters
+    ----------
+    positions : ndarray of shape (n_nodes, dimension)
+        Finite node coordinates, with ``dimension`` two or three.
+    forces : ndarray of shape (n_nodes, dimension)
+        Finite applied nodal loads.
+    indices : ndarray of int64, shape (n_elements, 2), or None
+        Validated element node pairs. None means no bars are known, so every arrow pushes.
+    load_length : float or None
+        Positive finite length, in coordinate units, of the arrow of the largest load. None
+        uses ``LOAD_LENGTH_FRACTION`` (0.08), or ``LOAD_LENGTH_FRACTION_3D`` (0.16) when
+        ``three_dimensional``, times the largest coordinate span.
+    three_dimensional : bool
+        Whether the arrows are drawn on three-dimensional axes; it selects the default length.
+
+    Returns
+    -------
+    loaded : ndarray of int64, shape (n_loaded,)
+        Indices of the nodes with a nonzero load, in increasing order.
+    starts, ends : ndarray of shape (n_loaded, dimension)
+        Tail and head of each arrow. A pushing arrow ends at its node; a pulling arrow starts
+        at its node. ``ends - starts`` is parallel to the load.
+    pulls : ndarray of bool, shape (n_loaded,)
+        True where the arrow pulls on its node (see :func:`_arrows_along_bars`).
+
+    Raises
+    ------
+    ValueError
+        If ``load_length`` is given and not positive and finite, also without loads, or if the
+        default length is zero (all nodes at one point) while a load exists.
+
+    Notes
+    -----
+    The arrow lengths are proportional to the load magnitudes, and the largest load gets
+    ``load_length``. The loads are first divided by their largest component, so huge values
+    cannot overflow, and their norms use ``hypot`` instead of squares, so a tiny load next to a
+    large one keeps its arrow. The geometry is the one before the drawing adjustments: the
+    three-dimensional tip gap (``LOAD_TIP_GAP_3D``) and the two-dimensional shrink at the node
+    marker are applied by the caller.
+    """
+    # Divide by the largest component first, so huge load values cannot overflow, and take
+    # the norms without squares (hypot), so a tiny load next to a large one keeps its arrow.
+    scale = float(np.max(np.abs(forces))) if forces.size else 0.0
+    unit = forces / scale if scale > 0.0 else forces
+    magnitudes = np.hypot.reduce(unit, axis=1)
+    loaded = np.flatnonzero(magnitudes > 0.0)
+    vectors = np.zeros((loaded.size, positions.shape[1]))
+    if load_length is not None and (not np.isfinite(load_length) or load_length <= 0.0):
+        raise ValueError("load_length must be positive and finite")
+    if loaded.size:
+        span = float(np.max(np.ptp(positions, axis=0)))
+        fraction = LOAD_LENGTH_FRACTION_3D if three_dimensional else LOAD_LENGTH_FRACTION
+        length = fraction * span if load_length is None else float(load_length)
+        if not np.isfinite(length) or length <= 0.0:
+            raise ValueError("load_length must be positive and finite; a single node needs one")
+        vectors = length * (unit[loaded] / float(np.max(magnitudes)))
+    pulls = _arrows_along_bars(positions, indices, loaded, vectors)
+    # A pushing arrow runs from its tail to the node; a pulling arrow runs from the node.
+    starts = np.where(pulls[:, None], positions[loaded], positions[loaded] - vectors)
+    ends = starts + vectors
+    return loaded.astype(np.int64), starts, ends, pulls
+
+
 def _arrows_along_bars(
     positions: FloatArray,
     indices: IntArray | None,
@@ -1091,6 +2149,65 @@ def _arrows_along_bars(
         bars = bars[lengths > 0.0] / lengths[lengths > 0.0, None]
         pulls[row] = bool(np.any(bars @ shaft > threshold))
     return pulls
+
+
+def _wall_extent(
+    positions: FloatArray,
+    supported: BoolArray | None,
+    margin_fraction: float | None,
+) -> tuple[tuple[float, float], ...]:
+    """Return the extent of the support wall along each axis parallel to the wall.
+
+    Parameters
+    ----------
+    positions : ndarray of shape (n_nodes, 2 or 3)
+        Finite node coordinates, at least one node.
+    supported : ndarray of bool, shape (n_nodes,), or None
+        Nodes that the wall must cover. None, or a mask without True, covers all nodes.
+    margin_fraction : float or None
+        Finite nonnegative margin as a share of the covered coordinate range. None uses
+        ``WALL_MARGIN_FRACTION`` (2-D) or ``WALL_MARGIN_FRACTION_3D`` (3-D).
+
+    Returns
+    -------
+    tuple of tuple of float
+        ``((lower, upper),)`` along y in 2-D; ``((y_lower, y_upper), (z_lower, z_upper))`` in
+        3-D.
+
+    Raises
+    ------
+    ValueError
+        If an extent is not finite.
+
+    Notes
+    -----
+    For each wall-parallel axis, the covered nodes span ``[lo, hi]`` with the range
+    ``r = hi - lo``. A zero range, for example of one supported node, uses the largest
+    coordinate span of all nodes, or one when all nodes coincide, so the wall never collapses
+    to a point. The extent is ``[lo - f r, hi + f r]``.
+    """
+    dimension = positions.shape[1]
+    if margin_fraction is not None:
+        fraction = float(margin_fraction)
+    else:
+        fraction = WALL_MARGIN_FRACTION if dimension == 2 else WALL_MARGIN_FRACTION_3D
+    covered = positions if supported is None or not np.any(supported) else positions[supported]
+    with np.errstate(over="ignore", invalid="ignore"):
+        largest_span = float(np.max(np.ptp(positions, axis=0)))
+    extent = []
+    for axis in range(1, dimension):
+        lower, upper = float(np.min(covered[:, axis])), float(np.max(covered[:, axis]))
+        span = upper - lower
+        if span == 0.0:
+            span = largest_span if largest_span > 0.0 else 1.0
+        # Python floats overflow to infinity without an error; the check below catches it. A
+        # zero fraction adds no margin, also when the range itself overflows.
+        margin = fraction * span if fraction > 0.0 else 0.0
+        bounds = (lower - margin, upper + margin)
+        if not all(isfinite(bound) for bound in bounds):
+            raise ValueError("the wall extent exceeds the floating-point range")
+        extent.append(bounds)
+    return tuple(extent)
 
 
 def _draw_response(
