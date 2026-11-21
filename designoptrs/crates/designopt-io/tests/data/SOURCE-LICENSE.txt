@@ -1,0 +1,14 @@
+The files in reference-vectors/ hold deterministic inputs and the expected outputs
+of DesignOptPy functions. A short script computed them from the DesignOptPy
+sources of the same repository:
+
+- G148-workbook-row-diagnostics.json: read_workbook_model_data of
+  designoptpy.core.io and the row diagnostics of its WorkbookModelData record
+  (invalid, complete, and per-column invalid data rows). The test
+  spreadsheet_workflows.rs reads it.
+
+The native tests read these files, so DesignOptRs keeps the DesignOptPy behavior
+without a Python runtime. Each test states its tolerance.
+
+The files are licensed under the MIT OR Apache-2.0 license, as is
+the rest of DesignOptRs. The license texts are in the LICENSE-MIT and LICENSE-APACHE files of this crate.

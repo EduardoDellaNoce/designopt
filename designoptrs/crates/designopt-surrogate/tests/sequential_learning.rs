@@ -390,9 +390,10 @@ fn uncertainty_validation_keeps_absent_error_evidence_unavailable() {
         &scoring,
         &UncertaintyScoreSearchOptions {
             candidate_count: 20,
-            evaluation_budget: 7,
+            evaluation_budget: Some(7),
             evaluation_batch_size: 3,
             retain_history: false,
+            ..Default::default()
         },
         &mut ChaCha8Rng::seed_from_u64(3),
     )

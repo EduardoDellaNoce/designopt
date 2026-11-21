@@ -104,6 +104,20 @@
   the text of precision 800, which is the same text. No existing result, count, or seeded draw changes.
 - Add `serde_json` as a dev-dependency for the reference-vector test `tests/general_number_format.rs`.
 
+### Matthews correlation for extreme class imbalance (P15)
+
+- `ClassificationCounts::metrics` computes the Matthews correlation coefficient (MCC) in a factored form:
+  `(sqrt(tp)/sqrt(tp+fp))*(sqrt(tp)/sqrt(tp+fn))*(sqrt(tn)/sqrt(tn+fp))*(sqrt(tn)/sqrt(tn+fn))` minus the same
+  product of the error counts. Each factor lies in `[0, 1]`, so no product overflows and a tiny count beside a huge
+  count is kept. The old form divided each count by the total first, so `tp = 1e-308` beside `tn = f64::MAX / 4`
+  underflowed and gave NaN. The change also applies to `classification_metrics`, `classification_evaluation_metrics`,
+  and `classification_membership_metrics`. The other eight metrics and the errors do not change.
+  Result signal: MCC values can change in the last digits (for example `fp, fn, tp, tn = 2, 1, 3, 4` now gives
+  `0.40824829046386296`), and the MCC of the extreme case above is now 1 instead of NaN.
+  A zero marginal sum still gives NaN.
+- Add the reference-vector test `matthews_correlation_keeps_a_tiny_count_beside_a_huge_count` and the fixture note
+  `tests/data/SOURCE-LICENSE.txt`, which lists every file of `tests/data/reference-vectors/`.
+
 ### Portable toolchain instructions (documentation)
 
 - The qualification section of the README no longer points to historical result logs in disposable `.artifacts`

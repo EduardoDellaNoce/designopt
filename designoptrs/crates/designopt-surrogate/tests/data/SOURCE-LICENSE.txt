@@ -2,16 +2,23 @@ The files in reference-vectors/ hold deterministic inputs and the expected outpu
 of DesignOptPy functions. A short script computed them from the DesignOptPy
 sources of the same repository:
 
+- G136-weighted-top-down-fits.json: the weighted top-down fits of train_top_down
+  of designoptpy.surrogate with training_weight_function (degree-1
+  PolynomialSurrogate, two cases). The tests in training_weights.rs read it.
+- G153-training-row-indices.json: LinearSurrogate of designoptpy.surrogate,
+  its accepted_rows and discarded_rows after a fit and after an update. The
+  test learning_update_contracts.rs reads it.
 - G162-per-output-initial-parameters.json: NonlinearSurrogate of
   designoptpy.surrogate with a shared start and with one start per output.
 - G166-custom-kernel-candidates.json: GaussianProcessSurrogate of
   designoptpy.surrogate with two covariance callbacks in kernel_candidates.
+- G203-score-search-evidence.json: find_uncertainty_score of
+  designoptpy.surrogate with a linear model, a deterministic sampler, and two
+  evaluation budgets (the checked ranks, the error band, the score strata, and
+  the batches). The test uncertainty_score_search.rs reads it.
 - G323-start-replacement.json: the start replacement rule of the
   optimal-acquisition samplers of designoptpy.surrogate (the replacement masks
   and the trial pools). The tests in optimal_sampling.rs read it.
-- G136-weighted-top-down-fits.json: the weighted top-down fits of train_top_down
-  of designoptpy.surrogate with training_weight_function (degree-1
-  PolynomialSurrogate, two cases). The tests in training_weights.rs read it.
 
 The native tests read these files, so DesignOptRs keeps the DesignOptPy behavior
 without a Python runtime. Each test states its tolerance.

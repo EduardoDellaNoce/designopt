@@ -38,6 +38,9 @@ Other models reject this method with `InvalidInput` unless they explicitly suppo
 Failed and unsupported replacement fits preserve the previous fitted model.
 
 Fits discard paired rows containing NaN or infinity.
+`TrainingData::accepted_rows` lists the kept rows and `discarded_rows` counts the dropped rows, in the coordinates of the rows passed to the fit.
+An append `update` fits `[retained rows; new rows as passed]`, so its record uses the coordinates of that combined matrix:
+the retained rows come first and are always accepted, and the dropped rows are the nonfinite new rows.
 Weights and grouping labels follow the same row mask.
 Queries must be finite and match the fitted input width.
 Empty queries preserve output width.
@@ -89,6 +92,13 @@ Changing public options affects the next fit. It does not change an existing fit
   `NeuralNetworkOptions::cascade_forward` keeps its own limit of 500 iterations.
   Feed-forward and cascade-forward connections remain distinct choices.
   `cascade_forward` defaults omitted L2 regularization to zero. Explicit values remain authoritative.
+  By default every accepted row trains the network. A positive `validation_fraction` (in `[0, 1)`, default 0) holds out
+  `max(1, floor(f n + 0.5))` of the `n` accepted rows, drawn from the seeded generator before the start. Training then
+  records the validation loss of the start and of each accepted step, stops after `validation_patience` (default 6)
+  iterates in a row without a new lowest validation loss, and returns the parameters of the lowest validation loss.
+  `NeuralFitDiagnostics` reports `validation_rows`, `validation_losses`, `best_validation_iteration`,
+  `best_validation_loss`, and `validation_stopped`, and a patience stop has the termination `ValidationPatience`.
+  This is validation early stopping: the held-out rows do not train the weights, and the result depends on the division.
 
 ### Gaussian-process models
 
@@ -400,7 +410,17 @@ It reports the largest absolute predicted score among observed classification er
 No observed error leaves the threshold `None` with `NoErrorsObserved`.
 `find_uncertainty_score` spends a bounded physical-row budget across predicted-score ranks.
 The defaults match DesignOptPy: 100000 candidates, 500 checked rows, and batches of 64.
+`evaluation_budget: None` sets no budget, so every candidate is checked.
+`find_uncertainty_score_with` is the full form. Its evaluator returns both measure groups and optional metadata
+(`LearningEvaluation`), and `measure_choice` selects the compared group. `region: None` samples the relaxed bounding box
+of the training designs labeled good. `UncertaintyScoreSearchCallbacks` holds an optional candidate sampler and optional
+custom good and bad scorers. `deficit_weight` weights the scores. Weights and scorers change the scores, never the labels.
 Unchecked candidates retain missing observed labels and NaN observed scores.
+The result reports the checked ranks (`checked_indices`), the error band `[nearest_error_score, threshold]`,
+and `score_strata`: the absolute predicted-score range of the sorted candidates that each check represents.
+The strata partition the pool and are not certified regions.
+The result also records the requested settings and `initial_rng_state`, a copy of a `ChaCha8Rng` generator before the first draw.
+Passing a clone of it as the generator, with the same inputs and a deterministic evaluator and sampler, repeats the search.
 Both routes use one frozen normalization scale for observations and predictions.
 Direct validation uses observed validation responses as its normalization reference.
 Score search uses retained training responses as its reference.

@@ -4,7 +4,7 @@
 //! Signal and noise deviations use original response units. Only design columns are standardized.
 
 use crate::linalg::{array, dense, least_squares};
-use crate::protocol::{appended_training, unfitted, validate_query};
+use crate::protocol::{appended_raw_rows, unfitted, validate_query};
 use crate::regression::linear_features;
 use crate::{
     GaussianCovarianceOptimizer, GaussianCovarianceOptimizerDiagnostics,
@@ -639,6 +639,8 @@ pub struct GaussianProcessOptions {
     /// Explicit folds address accepted rows. The validated plan must match the accepted row count.
     pub model_selection_plan: Option<ValidationPlan>,
     /// Optional raw-row scoring weights. Fitting remains unweighted.
+    /// A fit needs one weight per row passed to it. An update fits `[retained rows; new rows as passed]`,
+    /// so it needs one weight per retained row, then one per new row, nonfinite new rows included.
     pub model_selection_weights: Option<Array1<f64>>,
     pub maximum_model_selection_fits: usize,
     pub retain_history: bool,
@@ -1893,7 +1895,9 @@ impl SurrogateModel for GaussianProcessSurrogate {
         self.data.as_deref()
     }
 
-    /// Append compatible finite observations and refit the combined rows, as the default update does.
+    /// Append observations and refit `[retained rows; new rows as passed]`, as the default update does.
+    /// The fit drops the nonfinite new rows, and the row record uses the coordinates of that combined matrix.
+    /// So `model_selection_weights`, when set, needs one entry per combined row, retained rows first.
     /// The refit policy of the options decides whether each output keeps its previous family or starts its search
     /// at its previous values. The default policy repeats the complete fit. State changes only on success.
     fn update(
@@ -1901,13 +1905,9 @@ impl SurrogateModel for GaussianProcessSurrogate {
         samples: ArrayView2<'_, f64>,
         measures: ArrayView2<'_, f64>,
     ) -> Result<()> {
-        let combined = appended_training(self.training_data(), samples, measures)?;
+        let (x, y) = appended_raw_rows(self.training_data(), samples, measures)?;
         let plan = self.refit_plan();
-        self.fit_with_plan(
-            combined.samples.view(),
-            combined.measures.view(),
-            plan.as_ref(),
-        )?;
+        self.fit_with_plan(x.view(), y.view(), plan.as_ref())?;
         self.updates_since_search = if plan.is_some_and(|plan| plan.reuse_family) {
             self.updates_since_search + 1
         } else {

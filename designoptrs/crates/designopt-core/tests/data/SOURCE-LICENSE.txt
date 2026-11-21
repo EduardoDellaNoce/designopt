@@ -12,6 +12,10 @@ DesignOptPy implementation of the same behavior (package designoptpy-core):
 - G065-explicit-free-nodes.json: ContinuousVariableMapping.from_design_spaces of
   designoptpy.core with free_interpolation_nodes. The tests in
   functional_setup.rs read it.
+- G159-matthews-correlation-extreme-counts.json:
+  classification_evaluation_metrics of designoptpy.core.metrics, for scalar
+  counts and for membership arrays, with the factored Matthews correlation. The
+  tests in grid_and_classification.rs read it.
 - G167-budget-rejection.json: the row budget of a general stencil, checked
   before any model call. The tests in stencil_evaluation_controls.rs read it.
 - G167-gradient-evaluation-batches.json: a central gradient of two output groups

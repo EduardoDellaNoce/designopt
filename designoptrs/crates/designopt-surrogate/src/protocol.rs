@@ -215,15 +215,22 @@ pub trait SurrogateModel: TrainableModel {
     /// Return accepted finite designs and responses, or `None` before the first successful fit.
     fn training_data(&self) -> Option<&TrainingData>;
 
-    /// Append compatible finite observations and refit. Return an error when no new finite row remains.
+    /// Append observations and refit. Return an error when no new finite row remains.
     /// Unweighted updates refit the combined data without weights. Use `update_weighted` to retain explicit weights.
+    ///
+    /// Inputs: new designs and responses, one observation per row, with the widths of the retained data.
+    /// The default fits `[retained rows; new rows as passed]`, and the fit drops the nonfinite new rows.
+    /// So `TrainingData::accepted_rows` and `discarded_rows` of the update use the coordinates of that combined matrix:
+    /// the retained rows `0..n_retained` are always accepted, followed by `n_retained + j` for each accepted new row `j`.
+    /// An unfitted model has no retained rows, so its record uses the coordinates of the rows passed to `update`.
+    /// Errors: mismatched widths, or no finite new row, before any refit. A failed fit keeps the previous state.
     fn update(
         &mut self,
         samples: ArrayView2<'_, f64>,
         measures: ArrayView2<'_, f64>,
     ) -> Result<()> {
-        let combined = appended_training(self.training_data(), samples, measures)?;
-        self.fit(combined.samples.view(), combined.measures.view())
+        let (x, y) = appended_raw_rows(self.training_data(), samples, measures)?;
+        self.fit(x.view(), y.view())
     }
 
     /// Append observations and fit with weights for every combined row, in retained-then-new order.
@@ -361,8 +368,11 @@ pub struct TrainingData {
     pub samples: Array2<f64>,
     pub measures: Array2<f64>,
     pub sample_weights: Option<Array1<f64>>,
-    /// Original row indices that survived finite-row filtering.
+    /// Ascending original row indices that survived finite-row filtering, in the coordinates of the rows passed to the fit.
+    /// After `SurrogateModel::update` of a fitted model, the coordinates are those of `[retained rows; new rows as passed]`.
     pub accepted_rows: Vec<usize>,
+    /// Count of rows that finite-row filtering dropped, in the same coordinates as `accepted_rows`.
+    /// The dropped indices are the complement of `accepted_rows` in `0..accepted_rows.len() + discarded_rows`.
     pub discarded_rows: usize,
 }
 
@@ -487,9 +497,10 @@ pub(crate) fn normalized_observation_weights(
     Ok(normalized)
 }
 
-/// Combine retained rows with raw new rows for a weighted append update, in retained-then-new order.
+/// Combine retained rows with raw new rows for an append update, in retained-then-new order.
 /// The new batch must have at least one finite paired row, so an all-invalid update cannot refit old data.
 /// Widths must match the retained data. Without retained data, the new rows alone are returned.
+/// The later fit filters the combined rows, so its row record uses the coordinates of the combined matrix.
 pub(crate) fn appended_raw_rows(
     old: Option<&TrainingData>,
     samples: ArrayView2<'_, f64>,
@@ -511,29 +522,6 @@ pub(crate) fn appended_raw_rows(
         concatenate(Axis(0), &[old.measures.view(), measures])
             .map_err(|e| DesignOptError::InvalidInput(e.to_string()))?,
     ))
-}
-
-/// Combine retained rows with accepted new rows after checking both widths.
-pub(crate) fn appended_training(
-    old: Option<&TrainingData>,
-    x: ArrayView2<'_, f64>,
-    y: ArrayView2<'_, f64>,
-) -> Result<TrainingData> {
-    let new = TrainingData::from_arrays(x, y, None)?;
-    if let Some(old) = old {
-        if x.ncols() != old.samples.ncols() || y.ncols() != old.measures.ncols() {
-            return Err(DesignOptError::InvalidInput(
-                "new input and output widths must match the fitted data".into(),
-            ));
-        }
-        let x = concatenate(Axis(0), &[old.samples.view(), new.samples.view()])
-            .map_err(|e| DesignOptError::InvalidInput(e.to_string()))?;
-        let y = concatenate(Axis(0), &[old.measures.view(), new.measures.view()])
-            .map_err(|e| DesignOptError::InvalidInput(e.to_string()))?;
-        TrainingData::from_arrays(x.view(), y.view(), None)
-    } else {
-        Ok(new)
-    }
 }
 
 /// Return a consistent error when prediction precedes fitting.

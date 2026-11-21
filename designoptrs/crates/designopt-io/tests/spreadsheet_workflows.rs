@@ -8,6 +8,9 @@ use designopt_io::literals::{
 };
 use designopt_io::model_data::{read_workbook_model_data, workbook_model_data};
 use designopt_io::workbook::{CellValue as C, Sheet, WorkbookData, WorkbookLimits, write_xlsx};
+use ndarray::Array2;
+use serde_json::Value;
+use std::path::Path;
 
 /// Nested values retain matrix shape, text escapes, and one shared element/depth budget.
 #[test]
@@ -138,4 +141,157 @@ fn paired_workbook_import_keeps_names_missing_values_and_pairing() {
         )
         .is_err()
     );
+}
+
+/// Decode one reference value: a JSON number, or the tag `{"state": "nonfinite", "value": NAME}`.
+fn reference_value(value: &Value) -> f64 {
+    if let Some(number) = value.as_f64() {
+        return number;
+    }
+    assert_eq!(value["state"], "nonfinite", "unknown value tag {value}");
+    match value["value"].as_str() {
+        Some("nan") => f64::NAN,
+        Some("positive_infinity") => f64::INFINITY,
+        Some("negative_infinity") => f64::NEG_INFINITY,
+        other => panic!("unknown nonfinite value {other:?}"),
+    }
+}
+
+/// Decode one tagged reference cell `{"kind": "number" | "text" | "empty", "value": ...}`.
+fn reference_cell(cell: &Value) -> C {
+    match cell["kind"].as_str() {
+        Some("number") => C::Number(reference_value(&cell["value"])),
+        Some("text") => C::Text(cell["value"].as_str().unwrap().into()),
+        Some("empty") => C::Empty,
+        other => panic!("unknown cell kind {other:?}"),
+    }
+}
+
+/// Decode a list of zero-based indices.
+fn indices(value: &Value) -> Vec<usize> {
+    value
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|index| usize::try_from(index.as_u64().unwrap()).unwrap())
+        .collect()
+}
+
+/// Decode a list of strings.
+fn names(value: &Value) -> Vec<String> {
+    value
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|name| name.as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// Assert that `actual` has the rows of `expected`: finite values equal exactly, NaN and infinity by kind.
+fn assert_matrix_matches(actual: &Array2<f64>, expected: &Value, context: &str) {
+    let rows = expected.as_array().unwrap();
+    assert_eq!(actual.nrows(), rows.len(), "{context} rows");
+    for (r, row) in rows.iter().enumerate() {
+        let row = row.as_array().unwrap();
+        assert_eq!(actual.ncols(), row.len(), "{context} columns");
+        for (c, value) in row.iter().enumerate() {
+            let (actual, expected) = (actual[[r, c]], reference_value(value));
+            if expected.is_nan() {
+                assert!(
+                    actual.is_nan(),
+                    "{context} [{r}, {c}]: expected NaN, got {actual}"
+                );
+            } else {
+                assert_eq!(actual, expected, "{context} [{r}, {c}]");
+            }
+        }
+    }
+}
+
+/// The import reports the data rows with a NaN or infinite design or measure value, the complete rows, and the
+/// nonfinite rows of each column, for every case of `tests/data/reference-vectors/G148-workbook-row-diagnostics.json`
+/// (DesignOptPy values). Indices and finite values compare exactly; NaN and infinity compare by kind.
+/// The vector has no sheet names, and sheet names must differ, so the test names the sheets `Sheet1`, `Sheet2`, and so on.
+///
+/// Regression: the import must report the rows that complete-case fitting will drop, with zero-based data-row indices
+/// that skip the header row.
+#[test]
+fn workbook_import_reports_invalid_and_complete_data_rows() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/data/reference-vectors/G148-workbook-row-diagnostics.json");
+    let document: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let cases = document["cases"].as_array().unwrap();
+    assert!(!cases.is_empty());
+    let limits = WorkbookLimits::default();
+    for case in cases {
+        let name = case["name"].as_str().unwrap();
+        let sheets = case["sheets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .enumerate()
+            .map(|(index, sheet)| Sheet {
+                name: format!("Sheet{}", index + 1),
+                rows: sheet
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|row| row.as_array().unwrap().iter().map(reference_cell).collect())
+                    .collect(),
+            })
+            .collect();
+        let data = workbook_model_data(
+            &WorkbookData { sheets },
+            &indices(&case["quantity_columns"]),
+            case["has_header"].as_bool().unwrap(),
+            &limits,
+        )
+        .unwrap();
+        let expected = &case["expected"];
+        assert_matrix_matches(&data.design_samples, &expected["design_samples"], name);
+        assert_matrix_matches(&data.measure_samples, &expected["measure_samples"], name);
+        assert_eq!(
+            data.design_variable_names,
+            names(&expected["design_variable_names"]),
+            "{name}"
+        );
+        assert_eq!(
+            data.measure_names,
+            names(&expected["measure_names"]),
+            "{name}"
+        );
+        assert_eq!(
+            data.invalid_design_rows(),
+            indices(&expected["invalid_design_rows"]),
+            "{name}"
+        );
+        assert_eq!(
+            data.invalid_measure_rows(),
+            indices(&expected["invalid_measure_rows"]),
+            "{name}"
+        );
+        assert_eq!(
+            data.complete_rows(),
+            indices(&expected["complete_rows"]),
+            "{name}"
+        );
+        let by_column = |key: &str| -> Vec<Vec<usize>> {
+            expected[key]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(indices)
+                .collect()
+        };
+        assert_eq!(
+            data.invalid_design_rows_by_column(),
+            by_column("invalid_design_rows_by_column"),
+            "{name}"
+        );
+        assert_eq!(
+            data.invalid_measure_rows_by_column(),
+            by_column("invalid_measure_rows_by_column"),
+            "{name}"
+        );
+    }
 }

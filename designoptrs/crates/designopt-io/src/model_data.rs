@@ -10,6 +10,14 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 /// Numerical training tables. One design and its corresponding response occupy the same row.
+///
+/// Row diagnostics: [`invalid_design_rows`](Self::invalid_design_rows), [`invalid_measure_rows`](Self::invalid_measure_rows),
+/// [`complete_rows`](Self::complete_rows), [`invalid_design_rows_by_column`](Self::invalid_design_rows_by_column), and
+/// [`invalid_measure_rows_by_column`](Self::invalid_measure_rows_by_column) report which data rows hold NaN or infinite values.
+/// They are computed from the two matrices on each call, so they cannot disagree with them.
+/// A data row is a worksheet row after the header row, when there is one, counted from zero.
+/// Theory: complete-case filtering, which keeps only rows finite in every column, is the job of the model fit.
+/// The complete rows are the rows that such a fit keeps, and the per-column lists locate the cells that did not convert.
 #[derive(Clone, Debug)]
 pub struct WorkbookModelData {
     /// Design variables, including NaN for missing or unparseable cells.
@@ -20,6 +28,86 @@ pub struct WorkbookModelData {
     pub design_variable_names: Vec<String>,
     /// Response column names in the same order as `measure_samples`.
     pub measure_names: Vec<String>,
+}
+
+impl WorkbookModelData {
+    /// Return ascending zero-based data rows with at least one NaN or infinite design value.
+    ///
+    /// Output: data-row indices that skip the header row. A design matrix with zero columns or zero rows gives an empty list.
+    /// The matrices do not change.
+    pub fn invalid_design_rows(&self) -> Vec<usize> {
+        nonfinite_rows(&self.design_samples)
+    }
+
+    /// Return ascending zero-based data rows with at least one NaN or infinite measure value.
+    ///
+    /// Output: data-row indices that skip the header row. A measure matrix with zero columns or zero rows gives an empty list.
+    /// The matrices do not change.
+    pub fn invalid_measure_rows(&self) -> Vec<usize> {
+        nonfinite_rows(&self.measure_samples)
+    }
+
+    /// Return ascending zero-based data rows that are finite in every design and measure column.
+    ///
+    /// Output: data-row indices that skip the header row. NaN and both infinities make a row incomplete.
+    /// With zero measure columns, the complete rows are the rows with a finite design. With zero rows, the list is empty.
+    /// These are the rows that a complete-case model fit keeps.
+    pub fn complete_rows(&self) -> Vec<usize> {
+        self.design_samples
+            .rows()
+            .into_iter()
+            .zip(self.measure_samples.rows())
+            .enumerate()
+            .filter(|(_, (design, measure))| {
+                design.iter().all(|value| value.is_finite())
+                    && measure.iter().all(|value| value.is_finite())
+            })
+            .map(|(row, _)| row)
+            .collect()
+    }
+
+    /// Return, for each design column in name order, the ascending data rows whose value is NaN or infinite.
+    ///
+    /// Output: one list per entry of `design_variable_names`, each with zero-based data-row indices that skip the header row.
+    /// Zero design columns give an empty outer list. Zero rows give one empty list per column.
+    pub fn invalid_design_rows_by_column(&self) -> Vec<Vec<usize>> {
+        nonfinite_rows_by_column(&self.design_samples)
+    }
+
+    /// Return, for each measure column in name order, the ascending data rows whose value is NaN or infinite.
+    ///
+    /// Output: one list per entry of `measure_names`, each with zero-based data-row indices that skip the header row.
+    /// Zero measure columns give an empty outer list. Zero rows give one empty list per column.
+    pub fn invalid_measure_rows_by_column(&self) -> Vec<Vec<usize>> {
+        nonfinite_rows_by_column(&self.measure_samples)
+    }
+}
+
+/// Return the ascending rows of `matrix` that hold at least one NaN or infinite value.
+fn nonfinite_rows(matrix: &Array2<f64>) -> Vec<usize> {
+    matrix
+        .rows()
+        .into_iter()
+        .enumerate()
+        .filter(|(_, row)| row.iter().any(|value| !value.is_finite()))
+        .map(|(row, _)| row)
+        .collect()
+}
+
+/// Return, for each column of `matrix` in order, the ascending rows whose value is NaN or infinite.
+fn nonfinite_rows_by_column(matrix: &Array2<f64>) -> Vec<Vec<usize>> {
+    matrix
+        .columns()
+        .into_iter()
+        .map(|column| {
+            column
+                .iter()
+                .enumerate()
+                .filter(|(_, value)| !value.is_finite())
+                .map(|(row, _)| row)
+                .collect()
+        })
+        .collect()
 }
 
 /// Read a bounded one- or two-sheet XLSX training workbook.

@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Workbook import row diagnostics (P15)
+
+- Add the `WorkbookModelData` methods `invalid_design_rows`, `invalid_measure_rows`, `complete_rows`,
+  `invalid_design_rows_by_column`, and `invalid_measure_rows_by_column`. They return ascending zero-based data-row
+  indices that skip the header row: the rows with a NaN or infinite design or measure value, the rows finite in every
+  column, and the nonfinite rows of each column in name order. They read the matrices on each call, so they cannot
+  disagree with them. The matrices, names, limits, and errors of the reader do not change.
+- Add the reference-vector test `workbook_import_reports_invalid_and_complete_data_rows` and the fixture note
+  `tests/data/SOURCE-LICENSE.txt`.
+
 ### Performance work from the audit of 2026-11-11
 
 These changes implement findings of the read-only performance audit of DesignOptRs. Entries marked "result signal" change a counter, a record, a status, or a seeded result; all other entries keep every output bit-identical.

@@ -627,7 +627,8 @@ Boolean true is the positive class. `ClassificationCounts` also accepts finite n
 Undefined ratios return NaN, following Python. A missing participating population does not become a zero score.
 `classification_membership_metrics` reduces four Boolean membership arrays along sample axis zero.
 Its nine metric arrays preserve every remaining test dimension, including scalar outputs from one-dimensional memberships.
-Matthews correlation uses population proportions to avoid overflow in count products.
+Matthews correlation uses the factored form `(sqrt(tp)/sqrt(tp+fp))*(sqrt(tp)/sqrt(tp+fn))*(sqrt(tn)/sqrt(tn+fp))*(sqrt(tn)/sqrt(tn+fn))`
+minus the same product of the error counts. Each factor lies in [0, 1], so no product overflows and a tiny count beside a huge count is kept.
 Empty sample populations retain NaN ratios. Membership arrays need not form mutually exclusive masks, following Python's count interface.
 
 ## Opt-in parallel loops

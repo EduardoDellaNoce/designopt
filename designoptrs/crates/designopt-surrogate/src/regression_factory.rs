@@ -3,7 +3,7 @@
 //! Automatic search draws 50 settings, evaluates five held-out folds, then refits the first lowest-MSE setting.
 //! Direct native estimator constructors remain available. Candidate errors abort rather than becoming successful fits.
 
-use crate::protocol::{appended_raw_rows, appended_training, unfitted, validate_query};
+use crate::protocol::{appended_raw_rows, unfitted, validate_query};
 use crate::random_feature_kernel::{
     RandomFeatureKernelOptions, RandomFeatureKernelSurrogate, interquartile_range,
 };
@@ -521,21 +521,17 @@ impl SurrogateModel for RegressionFactorySurrogate {
         self.data.as_ref()
     }
 
-    /// Append compatible finite observations and refit the combined rows without weights, as the default update does.
+    /// Append observations and refit `[retained rows; new rows as passed]` without weights, as the default update does.
+    /// The fit drops the nonfinite new rows, and the row record uses the coordinates of that combined matrix.
     /// The fit continues the sequence of this model, so `search_interval` decides whether it searches.
     fn update(
         &mut self,
         samples: ArrayView2<'_, f64>,
         measures: ArrayView2<'_, f64>,
     ) -> Result<()> {
-        let combined = appended_training(self.training_data(), samples, measures)?;
+        let (x, y) = appended_raw_rows(self.training_data(), samples, measures)?;
         let carried = self.own_selection();
-        self.fit_in_sequence(
-            combined.samples.view(),
-            combined.measures.view(),
-            None,
-            carried,
-        )
+        self.fit_in_sequence(x.view(), y.view(), None, carried)
     }
 
     /// Append raw observations and refit with weights for every combined row, as the default weighted update does.

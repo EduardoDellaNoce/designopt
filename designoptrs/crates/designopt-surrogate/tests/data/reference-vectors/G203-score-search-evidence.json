@@ -1,0 +1,497 @@
+{
+ "description": "Uncertainty score search of a linear least-squares model fitted on x = [[0], [1]], y = [[0], [1]] (it predicts y = x). The requirement is y <= 2 (lower limit -inf, upper limit 2). The normalization factor is frozen from the training measures and equals the absolute upper limit 2, so a deficit is (y - 2) / 2; a satisfied row scores the negative deficit magnitude and a violated row its positive magnitude. Both training rows are good, so the sampling box is the bounding box [0, 1] of the training designs. The candidate sampler returns linspace(lower, upper, candidate_count) as one column and does not use the generator. The mapping returns the performance measure y = x, except y = 3 at x = 0.25 and x = 0.75. Candidates are sorted by increasing absolute predicted score (stable sort). With n candidates and budget m (m = n without a budget), the checked zero-based ranks are unique(floor(linspace(1, n, m) + 0.5)) - 1; they are evaluated in rank order in batches of at most evaluation_batch_size rows. An error is a checked candidate whose evaluated label differs from its predicted label; threshold and nearest_error_score are the largest and smallest absolute predicted scores of an error. score_strata row k is [a[b_k], a[b_(k+1) - 1]] of the sorted absolute predicted scores a, with b_0 = 0, b_k = floor((c_(k-1) + c_k) / 2) + 1, and b_m = n for the checked ranks c. evaluated_label and evaluated_score are per sorted candidate; an unchecked candidate is tagged unavailable. A label is true when the row satisfies the requirement. Compare indices, labels, and counts exactly and scores, deficits, and strata with relative tolerance 1e-12.",
+ "tolerance": {
+  "relative": 1e-12
+ },
+ "model": {
+  "kind": "linear-least-squares-with-intercept",
+  "design_samples": [
+   [
+    0.0
+   ],
+   [
+    1.0
+   ]
+  ],
+  "measures": [
+   [
+    0.0
+   ],
+   [
+    1.0
+   ]
+  ]
+ },
+ "lower_limits": [
+  {
+   "state": "nonfinite",
+   "value": "negative_infinity"
+  }
+ ],
+ "upper_limits": [
+  2.0
+ ],
+ "candidate_count": 9,
+ "evaluation_batch_size": 2,
+ "error_designs": [
+  0.25,
+  0.75
+ ],
+ "error_response": 3.0,
+ "cases": [
+  {
+   "name": "budget-5",
+   "evaluation_budget": 5,
+   "expected": {
+    "sampling_box": {
+     "lower": [
+      0.0
+     ],
+     "upper": [
+      1.0
+     ]
+    },
+    "candidate_designs": [
+     [
+      1.0
+     ],
+     [
+      0.875
+     ],
+     [
+      0.75
+     ],
+     [
+      0.625
+     ],
+     [
+      0.5
+     ],
+     [
+      0.375
+     ],
+     [
+      0.25
+     ],
+     [
+      0.125
+     ],
+     [
+      0.0
+     ]
+    ],
+    "predicted_measures": [
+     [
+      1.0
+     ],
+     [
+      0.8750000000000001
+     ],
+     [
+      0.7500000000000001
+     ],
+     [
+      0.625
+     ],
+     [
+      0.5
+     ],
+     [
+      0.375
+     ],
+     [
+      0.24999999999999994
+     ],
+     [
+      0.12499999999999992
+     ],
+     [
+      -1.1543010925091303e-16
+     ]
+    ],
+    "predicted_deficit": [
+     [
+      -0.5
+     ],
+     [
+      -0.5625
+     ],
+     [
+      -0.625
+     ],
+     [
+      -0.6875
+     ],
+     [
+      -0.75
+     ],
+     [
+      -0.8125
+     ],
+     [
+      -0.875
+     ],
+     [
+      -0.9375
+     ],
+     [
+      -1.0
+     ]
+    ],
+    "predicted_score": [
+     -0.5,
+     -0.5625,
+     -0.625,
+     -0.6875,
+     -0.75,
+     -0.8125,
+     -0.875,
+     -0.9375,
+     -1.0
+    ],
+    "predicted_label": [
+     true,
+     true,
+     true,
+     true,
+     true,
+     true,
+     true,
+     true,
+     true
+    ],
+    "checked_indices": [
+     0,
+     2,
+     4,
+     6,
+     8
+    ],
+    "evaluated_label": [
+     true,
+     {
+      "state": "unavailable"
+     },
+     false,
+     {
+      "state": "unavailable"
+     },
+     true,
+     {
+      "state": "unavailable"
+     },
+     false,
+     {
+      "state": "unavailable"
+     },
+     true
+    ],
+    "evaluated_score": [
+     -0.5,
+     {
+      "state": "unavailable"
+     },
+     0.5,
+     {
+      "state": "unavailable"
+     },
+     -0.75,
+     {
+      "state": "unavailable"
+     },
+     0.5,
+     {
+      "state": "unavailable"
+     },
+     -1.0
+    ],
+    "threshold": 0.875,
+    "nearest_error_score": 0.625,
+    "status": "ObservedErrors",
+    "error_count": 2,
+    "tested_rows": 5,
+    "score_strata": [
+     [
+      0.5,
+      0.5625
+     ],
+     [
+      0.625,
+      0.6875
+     ],
+     [
+      0.75,
+      0.8125
+     ],
+     [
+      0.875,
+      0.9375
+     ],
+     [
+      1.0,
+      1.0
+     ]
+    ],
+    "tested_absolute_score_range": [
+     0.5,
+     1.0
+    ],
+    "batch_checked_indices": [
+     [
+      0,
+      2
+     ],
+     [
+      4,
+      6
+     ],
+     [
+      8
+     ]
+    ],
+    "batch_sizes": [
+     2,
+     2,
+     1
+    ],
+    "candidate_count": 9,
+    "evaluation_batch_size": 2
+   }
+  },
+  {
+   "name": "unlimited",
+   "evaluation_budget": {
+    "state": "unavailable"
+   },
+   "expected": {
+    "sampling_box": {
+     "lower": [
+      0.0
+     ],
+     "upper": [
+      1.0
+     ]
+    },
+    "candidate_designs": [
+     [
+      1.0
+     ],
+     [
+      0.875
+     ],
+     [
+      0.75
+     ],
+     [
+      0.625
+     ],
+     [
+      0.5
+     ],
+     [
+      0.375
+     ],
+     [
+      0.25
+     ],
+     [
+      0.125
+     ],
+     [
+      0.0
+     ]
+    ],
+    "predicted_measures": [
+     [
+      1.0
+     ],
+     [
+      0.8750000000000001
+     ],
+     [
+      0.7500000000000001
+     ],
+     [
+      0.625
+     ],
+     [
+      0.5
+     ],
+     [
+      0.375
+     ],
+     [
+      0.24999999999999994
+     ],
+     [
+      0.12499999999999992
+     ],
+     [
+      -1.1543010925091303e-16
+     ]
+    ],
+    "predicted_deficit": [
+     [
+      -0.5
+     ],
+     [
+      -0.5625
+     ],
+     [
+      -0.625
+     ],
+     [
+      -0.6875
+     ],
+     [
+      -0.75
+     ],
+     [
+      -0.8125
+     ],
+     [
+      -0.875
+     ],
+     [
+      -0.9375
+     ],
+     [
+      -1.0
+     ]
+    ],
+    "predicted_score": [
+     -0.5,
+     -0.5625,
+     -0.625,
+     -0.6875,
+     -0.75,
+     -0.8125,
+     -0.875,
+     -0.9375,
+     -1.0
+    ],
+    "predicted_label": [
+     true,
+     true,
+     true,
+     true,
+     true,
+     true,
+     true,
+     true,
+     true
+    ],
+    "checked_indices": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8
+    ],
+    "evaluated_label": [
+     true,
+     true,
+     false,
+     true,
+     true,
+     true,
+     false,
+     true,
+     true
+    ],
+    "evaluated_score": [
+     -0.5,
+     -0.5625,
+     0.5,
+     -0.6875,
+     -0.75,
+     -0.8125,
+     0.5,
+     -0.9375,
+     -1.0
+    ],
+    "threshold": 0.875,
+    "nearest_error_score": 0.625,
+    "status": "ObservedErrors",
+    "error_count": 2,
+    "tested_rows": 9,
+    "score_strata": [
+     [
+      0.5,
+      0.5
+     ],
+     [
+      0.5625,
+      0.5625
+     ],
+     [
+      0.625,
+      0.625
+     ],
+     [
+      0.6875,
+      0.6875
+     ],
+     [
+      0.75,
+      0.75
+     ],
+     [
+      0.8125,
+      0.8125
+     ],
+     [
+      0.875,
+      0.875
+     ],
+     [
+      0.9375,
+      0.9375
+     ],
+     [
+      1.0,
+      1.0
+     ]
+    ],
+    "tested_absolute_score_range": [
+     0.5,
+     1.0
+    ],
+    "batch_checked_indices": [
+     [
+      0,
+      1
+     ],
+     [
+      2,
+      3
+     ],
+     [
+      4,
+      5
+     ],
+     [
+      6,
+      7
+     ],
+     [
+      8
+     ]
+    ],
+    "batch_sizes": [
+     2,
+     2,
+     2,
+     2,
+     1
+    ],
+    "candidate_count": 9,
+    "evaluation_batch_size": 2
+   }
+  }
+ ]
+}
