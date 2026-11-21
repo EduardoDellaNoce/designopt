@@ -227,14 +227,15 @@ def _region_measure_estimate(
     Returns
     -------
     MeasureEstimate or None
-        ``region.estimate_measure(...)`` with the options of the component, or ``None`` for a
-        region without ``estimate_measure``, such as a box or hull region, which computes its
-        measure exactly.
+        ``region.estimate_measure(...)`` with every field of the component options, including
+        ``evaluation_batch_size``, or ``None`` for a region without ``estimate_measure``, such
+        as a box or hull region, which computes its measure exactly.
 
     Raises
     ------
     TypeError
-        If ``estimate_measure`` returns another type than :class:`MeasureEstimate`.
+        If ``estimate_measure`` returns another type than :class:`MeasureEstimate`, or does
+        not accept the ``evaluation_batch_size`` keyword.
     """
     estimator = getattr(region, "estimate_measure", None)
     if estimator is None:
@@ -245,6 +246,7 @@ def _region_measure_estimate(
         seed=options.seed,
         confidence_level=options.confidence_level,
         refresh=options.refresh,
+        evaluation_batch_size=options.evaluation_batch_size,
     )
     if not isinstance(estimate, MeasureEstimate):
         raise TypeError("estimate_measure must return a MeasureEstimate")

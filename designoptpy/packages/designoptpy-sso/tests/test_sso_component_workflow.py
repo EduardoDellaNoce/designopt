@@ -874,6 +874,7 @@ class _UnmeasurableCornerRegion(CornerRemovalRegion):
         seed: int = MEASURE_ESTIMATION_SEED,
         confidence_level: float = 0.95,
         refresh: bool = False,
+        evaluation_batch_size: int | None = None,
     ) -> MeasureEstimate:
         """Estimate a region without evidence, or raise a work-limit error for evidence.
 
@@ -887,6 +888,8 @@ class _UnmeasurableCornerRegion(CornerRemovalRegion):
             Coverage of the Wilson intervals.
         refresh : bool
             Whether to recompute a stored estimate.
+        evaluation_batch_size : int or None
+            Positive cap on the rows per batch, or ``None`` for one batch.
 
         Returns
         -------
@@ -905,6 +908,7 @@ class _UnmeasurableCornerRegion(CornerRemovalRegion):
                 seed=seed,
                 confidence_level=confidence_level,
                 refresh=refresh,
+                evaluation_batch_size=evaluation_batch_size,
             )
         raise GeometryUnavailableError("measure exceeds the test budget", status="work-limit")
 
@@ -3615,6 +3619,53 @@ def test_default_measure_options_follow_the_component_seed_rule() -> None:
         assert result.final_component_measure[component] == expected
     shared = regions[1].estimate_measure(seed=MEASURE_ESTIMATION_SEED).value
     assert result.final_component_measure[1] != shared
+
+
+def test_component_measure_batch_size_reaches_the_estimates_and_keeps_the_run() -> None:
+    """A bounded measure batch size reaches every component estimate and keeps the results.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    ``MeasureOptions(evaluation_batch_size=300)`` makes every sampled estimate of 2000 rows
+    draw six batches of 300 rows and one batch of 200 rows. The batches continue one
+    row-major generator stream, so the run must give the same final measures and estimates
+    as the run with one batch; only the recorded batch size differs. The options validate
+    the batch size with the rule of ``estimate_measure``.
+
+    Regression: ``MeasureOptions`` has no ``evaluation_batch_size``, or the component
+    estimator does not pass it to ``estimate_measure``, so a component run cannot bound
+    the memory of its measure estimates.
+    """
+    one_batch = _ball_run(
+        ComponentSsoOptions(measure_options=MeasureOptions(number_samples=2000, seed=7))
+    )
+    batched = _ball_run(
+        ComponentSsoOptions(
+            measure_options=MeasureOptions(number_samples=2000, seed=7, evaluation_batch_size=300)
+        )
+    )
+    assert batched.final_component_measure is not None
+    np.testing.assert_array_equal(
+        batched.final_component_measure, one_batch.final_component_measure
+    )
+    assert any(cast(PlanarRegion, region).cuts for region in batched.candidate_regions)
+    for estimate, reference in zip(
+        batched.final_measure_estimates, one_batch.final_measure_estimates, strict=True
+    ):
+        assert estimate is not None and reference is not None
+        assert estimate.evaluation_batch_size == 300
+        assert replace(estimate, evaluation_batch_size=None) == reference
+    with pytest.raises(ValueError, match="evaluation_batch_size"):
+        MeasureOptions(evaluation_batch_size=0)
+    with pytest.raises(TypeError, match="evaluation_batch_size"):
+        MeasureOptions(evaluation_batch_size=True)
 
 
 def test_regions_without_estimates_report_no_measure_evidence() -> None:

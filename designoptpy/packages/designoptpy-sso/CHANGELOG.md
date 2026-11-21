@@ -586,14 +586,19 @@ The [README](README.md) states the method, the options, the result signals, and 
   ("leanness_order must give one order: score-ascending, score-descending, or random"), because leanness runs one order.
   Before, the built-in leanness order was fixed to ascending scores. `random` draws from the run generator, so the later
   draws of a seeded run change.
-- Add `MeasureOptions` (`number_samples`, `seed`, `confidence_level`, `refresh`; exported from `designoptpy.sso` and
-  `designoptpy.sso.regions`), `ComponentSsoOptions.measure_options`, `ComponentTrimmingControls.measure_options`, and
+- Add `MeasureOptions` (`number_samples`, `seed`, `confidence_level`, `refresh`, `evaluation_batch_size`; exported from
+  `designoptpy.sso` and `designoptpy.sso.regions`), `ComponentSsoOptions.measure_options`,
+  `ComponentTrimmingControls.measure_options`, and
   `ComponentOptimizationResult.final_measure_estimates`. Component SSO measures every region (initial, grown, trimmed,
   lean, and final, also inside the built-in trimmer) with `estimate_measure` and these options when the region has the
   method, and with its `measure` property otherwise. `final_measure_estimates` keeps the final estimate of each component
   with its sample count, seed, standard error, and Wilson intervals, or `None` for a box or hull region. Before, component SSO
   used the `measure` property only, so a run could not set its Monte Carlo policy and returned no estimator evidence.
-  A custom region subclass that overrides only `measure` must now also override `estimate_measure`. A batch name that is a
+  `evaluation_batch_size` (default `None`, one batch; a positive integer, validated like the `estimate_measure` keyword)
+  passes unchanged to every component estimate, so a run can bound the temporary memory of its estimates. Every batch size
+  gives the same regions, measures, and statuses; only `MeasureEstimate.evaluation_batch_size` records the request.
+  A custom region subclass that overrides only `measure` must now also override `estimate_measure`, and the override must
+  accept the `evaluation_batch_size` keyword. A batch name that is a
   field of the option record is now that field, so a fixed component `measure_options` is accepted; before, it was read as
   keywords of the box `measure` function and rejected. Corner regions now compute their exact cell measure once per region,
   as their `measure` property already did.

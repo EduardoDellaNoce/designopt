@@ -659,10 +659,10 @@ class MeasureOptions:
     """Monte Carlo measure policy of the component measurements of a component SSO run.
 
     Component solution space optimization (SSO) measures each component region with
-    ``region.estimate_measure(number_samples, seed=..., confidence_level=..., refresh=...)``
-    when the region has that method, and with its ``measure`` property otherwise. The options
-    hold these four inputs. Planar and corner regions have the method; box and hull regions
-    compute their measure exactly.
+    ``region.estimate_measure(number_samples, seed=..., confidence_level=..., refresh=...,
+    evaluation_batch_size=...)`` when the region has that method, and with its ``measure``
+    property otherwise. The options hold these five inputs. Planar and corner regions have the
+    method; box and hull regions compute their measure exactly.
 
     Attributes
     ----------
@@ -680,15 +680,22 @@ class MeasureOptions:
     refresh : bool, default=False
         Recompute an estimate even when the region already holds one for the same count and
         seed. The value is the same, because the seed fixes the draws; only the work grows.
+    evaluation_batch_size : int or None, default=None
+        Positive cap on the Monte Carlo rows that each estimate draws and classifies per
+        batch, or ``None`` for one batch. It bounds the temporary memory of the sample and its
+        labels. For the built-in regions, every batch size gives the same estimate, bit for
+        bit: the batches continue one row-major generator stream, and the membership of a row
+        does not depend on the other rows of its batch. Each estimate records the value in
+        :attr:`MeasureEstimate.evaluation_batch_size`.
 
     Raises
     ------
     TypeError
-        If ``number_samples`` or ``seed`` is not an integer (a Boolean is not an integer), or
-        ``refresh`` is not a Boolean.
+        If ``number_samples``, ``seed``, or ``evaluation_batch_size`` is not an integer (a
+        Boolean is not an integer), or ``refresh`` is not a Boolean.
     ValueError
-        If ``number_samples`` is below one, ``seed`` is negative, or ``confidence_level`` is
-        not a real number strictly between zero and one.
+        If ``number_samples`` or ``evaluation_batch_size`` is below one, ``seed`` is negative,
+        or ``confidence_level`` is not a real number strictly between zero and one.
 
     Notes
     -----
@@ -702,6 +709,7 @@ class MeasureOptions:
     seed: int = MEASURE_ESTIMATION_SEED
     confidence_level: float = 0.95
     refresh: bool = False
+    evaluation_batch_size: int | None = None
 
     def __post_init__(self) -> None:
         """Validate the measure policy with the rules of ``estimate_measure``.
@@ -716,17 +724,23 @@ class MeasureOptions:
         Raises
         ------
         TypeError
-            If ``number_samples`` or ``seed`` is not an integer, or ``refresh`` is not a
-            Boolean.
+            If ``number_samples``, ``seed``, or ``evaluation_batch_size`` is not an integer,
+            or ``refresh`` is not a Boolean.
         ValueError
-            If ``number_samples`` is below one, ``seed`` is negative, or ``confidence_level``
-            is not strictly between zero and one.
+            If ``number_samples`` or ``evaluation_batch_size`` is below one, ``seed`` is
+            negative, or ``confidence_level`` is not strictly between zero and one.
         """
         if self.number_samples is not None:
             object.__setattr__(
                 self,
                 "number_samples",
                 validate_integer(self.number_samples, "number_samples", minimum=1),
+            )
+        if self.evaluation_batch_size is not None:
+            object.__setattr__(
+                self,
+                "evaluation_batch_size",
+                validate_integer(self.evaluation_batch_size, "evaluation_batch_size", minimum=1),
             )
         object.__setattr__(self, "seed", validate_integer(self.seed, "seed", minimum=0))
         if (
