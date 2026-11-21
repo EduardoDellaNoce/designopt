@@ -10,6 +10,7 @@ from numpy.typing import NDArray
 
 from designoptrs import ComponentLayout, DesignBox, DesignEvaluation, NativeEvaluator, box_sso_defaults, component_phase_iterations, component_sso_defaults, initialize_component_regions, optimize_box, optimize_components, prediction_range_from_training, run_box_batch, trim_box
 from designoptrs.contracts import BoxSsoOptions, CompensationDiagnostics, CompensationOptions, ComponentSsoOptions, FastForwardDiagnostics, MultiFidelityDiagnostics, PerformanceScorerCallbacks, TrimOptions, TrimResult
+from designoptrs.contracts import MultiFidelityEvaluationMetadata
 
 FloatArray = NDArray[np.float64]
 BooleanArray = NDArray[np.bool_]
@@ -132,6 +133,89 @@ class NativeEvaluatorBehavior(unittest.TestCase):
                     optimize_box(counted_model, bounds, bounds, options=run,
                                  scorers=cast(PerformanceScorerCallbacks, {key: zero_score}))
         self.assertEqual(calls, [])
+
+    def test_multifidelity_metadata_keeps_both_member_objects(self) -> None:
+        """Protect the multi-fidelity evaluation metadata record.
+
+        A multi-fidelity evaluation reports the performance selection and the metadata objects of both fidelity
+        calls by identity. Regression: the native record reads as None, or a member object is copied.
+        """
+        low_tag = ["low"]
+        high_tag = {"high": 1}
+
+        def low(samples: FloatArray) -> DesignEvaluation:
+            """Return satisfied deficits with the low-fidelity metadata object."""
+            return DesignEvaluation(-np.ones((len(samples), 1)), metadata=low_tag)
+
+        def high(samples: FloatArray) -> DesignEvaluation:
+            """Return satisfied deficits with the high-fidelity metadata object."""
+            return DesignEvaluation(-np.ones((len(samples), 1)), metadata=high_tag)
+
+        def first_row(samples: FloatArray, evaluation: DesignEvaluation) -> BooleanArray:
+            """Select only the first row for high fidelity."""
+            del evaluation
+            return np.arange(len(samples)) == 0
+
+        evaluator = NativeEvaluator.multi_fidelity(NativeEvaluator.leaf(low), NativeEvaluator.leaf(high), first_row)
+        metadata = cast(MultiFidelityEvaluationMetadata, evaluator(np.array([[0.0], [1.0]])).metadata)
+        np.testing.assert_array_equal(metadata["is_uncertain"], [True, False])
+        self.assertIs(metadata["low_fidelity_evaluation_metadata"], low_tag)
+        self.assertIs(metadata["high_fidelity_evaluation_metadata"], high_tag)
+
+    def test_batched_starts_keep_row_metadata_through_the_callback(self) -> None:
+        """Protect start_batch_row_metadata and the metadata of compensation base records.
+
+        One base call evaluates both starts. The callback receives the call metadata and the zero-based row and
+        returns the metadata of that start, which the selected start keeps. Without the callback a batched start
+        has no metadata. A verified optimizer proposal keeps its base metadata in the retained base record.
+        Regression: batched starts lose the base metadata, or base records omit evaluation_metadata.
+        """
+        calls: list[int] = []
+
+        def base(samples: FloatArray) -> DesignEvaluation:
+            """Return a row-independent deficit and the call number as metadata."""
+            calls.append(len(samples))
+            return DesignEvaluation((1.0 - samples[:, 1:2]), metadata={"call": len(calls) - 1})
+
+        received: list[tuple[object, int]] = []
+
+        def derive(call: object, row: int) -> tuple[object, int]:
+            """Record the call metadata and return the metadata of one start."""
+            received.append((call, row))
+            return (call, row)
+
+        options: CompensationOptions = {
+            "initial_design": [0.0], "additional_starts": [[1.0]], "use_center": False, "use_closest": False,
+            "do_not_optimize_if_initial_is_valid": False, "batch_start_evaluation": True,
+            "maximum_optimizations": 0, "retention": {"designs": True, "evaluations": True},
+        }
+        for callback in (derive, None):
+            calls.clear()
+            evaluator = NativeEvaluator.compensation(
+                NativeEvaluator.leaf(base), [True, False], [0.0], [1.0], options=options,
+                start_batch_row_metadata=callback)
+            evaluator([[0.25]])
+            self.assertEqual(calls, [2])
+            diagnostics = cast(CompensationDiagnostics, evaluator.diagnostics)
+            row = diagnostics["samples"][0]
+            selected = row["selected_evaluation"]
+            assert selected is not None
+            if callback is None:
+                self.assertIsNone(selected.metadata)
+            else:
+                self.assertEqual(selected.metadata, ({"call": 0}, 1))
+                self.assertEqual([entry[1] for entry in received], [0, 1])
+        verified = NativeEvaluator.compensation(
+            NativeEvaluator.leaf(base), [True, False], [0.0], [1.0],
+            options={"use_closest": False, "retention": {"base_evaluations": True}})
+        calls.clear()
+        verified([[0.25]])
+        records = cast(CompensationDiagnostics, verified.diagnostics)["samples"][0]["base_evaluation_records_optimization"]
+        assert records is not None
+        self.assertTrue(records)
+        for record in records:
+            self.assertIn("evaluation_metadata", record)
+            self.assertIsInstance(record["evaluation_metadata"], dict)
 
     def test_compensation_retention_keeps_native_infinity_and_unrequested_fields_absent(self) -> None:
         """A valid start needs one model row, and inactive deficits remain negative infinity."""

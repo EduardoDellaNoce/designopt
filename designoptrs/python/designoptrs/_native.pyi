@@ -305,8 +305,8 @@ class DesignEvaluation:
         ...
 
     @property
-    def metadata(self) -> object | None:
-        """Return the attached metadata object, or None."""
+    def metadata(self) -> object | MultiFidelityEvaluationMetadata | CompensationDiagnostics | None:
+        """Return the attached metadata object, the record of a multi-fidelity or compensation evaluator, or None."""
         ...
 
     @property
@@ -864,6 +864,10 @@ class CandidateRegion:
         """Use checked native inputs and return copied evidence for is_subset."""
         ...
 
+    def convex_hull_evidence(self, tolerance: float=1e-9, fixed_variables: ArrayLike | None=None, *, maximum_candidates: int | None=1000000) -> PlanarHullEvidence:
+        """Return the vertices, facets, and measure of a planar region or slice, or an explicit status."""
+        ...
+
     @property
     def membership_box(self) -> DesignBox | None:
         """Use checked native inputs and return copied evidence for membership_box."""
@@ -1056,7 +1060,7 @@ class NativeEvaluator:
         ...
 
     @staticmethod
-    def compensation(base: NativeEvaluator, a_mask: ArrayLike, lower: ArrayLike, upper: ArrayLike, *, options: CompensationOptions | None=None, precomputed_designs: ArrayLike | None=None, distance: Callable[[FloatArray, FloatArray], float] | None=None, distance_batch: Callable[[FloatArray, FloatArray], ArrayLike] | None=None, scorers: ScorerCallbacks | None=None) -> NativeEvaluator:
+    def compensation(base: NativeEvaluator, a_mask: ArrayLike, lower: ArrayLike, upper: ArrayLike, *, options: CompensationOptions | None=None, precomputed_designs: ArrayLike | None=None, distance: Callable[[FloatArray, FloatArray], float] | None=None, distance_batch: Callable[[FloatArray, FloatArray], ArrayLike] | None=None, scorers: ScorerCallbacks | None=None, start_batch_row_metadata: StartBatchRowMetadata | None=None) -> NativeEvaluator:
         """Use checked native inputs and return copied evidence for compensation."""
         ...
 
@@ -2733,11 +2737,11 @@ def trim_components(regions: Sequence[CandidateRegion], layout: ComponentLayout,
     """Use checked native inputs and return copied evidence for trim_components."""
     ...
 
-def sample_individual_feasible(regions: Sequence[CandidateRegion], layout: ComponentLayout, count: int, *, options: RegionSamplingOptions | None=None, seed: int=0, sample_design_space: bool=False, maximum_evaluations_per_component: int | None=None, require_complete_component_partition: bool=True) -> RegionSamplingResult:
+def sample_individual_feasible(regions: Sequence[CandidateRegion], layout: ComponentLayout, count: int, *, options: RegionSamplingOptions | None=None, seed: int=0, sample_design_space: bool=False, maximum_evaluations_per_component: int | None=None, require_complete_component_partition: bool=True, sampler: Callable[[DesignBox, int, int], ArrayLike] | None=None) -> RegionSamplingResult:
     """Use checked native inputs and return copied evidence for sample_individual_feasible."""
     ...
 
-def sample_all_feasible(regions: Sequence[CandidateRegion], layout: ComponentLayout, count: int, *, options: RegionSamplingOptions | None=None, sample_design_space: bool=False, seed: int=0) -> RegionSamplingResult:
+def sample_all_feasible(regions: Sequence[CandidateRegion], layout: ComponentLayout, count: int, *, options: RegionSamplingOptions | None=None, sample_design_space: bool=False, seed: int=0, sampler: Callable[[DesignBox, int, int], ArrayLike] | None=None) -> RegionSamplingResult:
     """Rejection-sample complete designs that every component region accepts at once."""
     ...
 
@@ -3320,3 +3324,32 @@ def enumerate_assignment_schemes(n_variants: int, *, order: Literal['by-groups',
 def restricted_assignment_schemes(n_variants: Sequence[int], patterns_by_component: Sequence[Sequence[Sequence[bool]]], *, order: Literal['by-groups', 'restricted-growth']='by-groups', evaluation_budget: int | None=None) -> RestrictedAssignmentEnumeration:
     """Enumerate allowed complete sharing groups under one optional admitted-state budget."""
     ...
+
+# Region geometry descriptions and point hulls of the wave-1 binding exposure (part 2b).
+from .contracts import ConvexHullFacets, FacetMembershipOptions, FacetReferences, GeometryDescription, InwardHullFacets, LinearProgrammingMembership, LinearProgrammingMembershipOptions, MultiFidelityEvaluationMetadata, PlanarHullEvidence, StartBatchRowMetadata
+
+def describe_geometry(region: CandidateRegion, *, geometry: GeometryWorkPolicy | None=None) -> GeometryDescription:
+    """Return the normalized description of a region that the geometry comparisons use."""
+    ...
+
+def compute_convex_hull(points: ArrayLike, *, geometry: GeometryWorkPolicy | None=None) -> ConvexHullFacets:
+    """Return the zero-based facet row indices and the measure of the convex hull of finite point rows."""
+    ...
+
+def find_facet_reference_point_normal(facet_vertices: ArrayLike, facet_indices: ArrayLike, *, face_point_preference: Literal['center', 'vertex']='center') -> FacetReferences:
+    """Return one reference point and one unit normal of arbitrary sign per supplied facet."""
+    ...
+
+def find_convex_hull_facet_normal_inside(points: ArrayLike, *, geometry: GeometryWorkPolicy | None=None) -> InwardHullFacets:
+    """Return the hull facets with centers, inward unit normals, the measure, and the outward plane shifts."""
+    ...
+
+def is_in_convex_hull_with_facet_normal(facet_points: ArrayLike, inward_normals: ArrayLike, query_points: ArrayLike, *, options: FacetMembershipOptions | None=None, variant_good: VariantScoreCallback | None=None, variant_bad: VariantScoreCallback | None=None) -> RegionClassification:
+    """Classify query rows against inward facet planes; optional scorers replace the built-in variant score."""
+    ...
+
+def is_in_convex_hull_linear_programming(hull_points: ArrayLike, query_points: ArrayLike, *, options: LinearProgrammingMembershipOptions | None=None, geometry: GeometryWorkPolicy | None=None) -> LinearProgrammingMembership:
+    """Classify query rows by one feasibility linear program per row over the hull points."""
+    ...
+
+__all__ += ['describe_geometry', 'compute_convex_hull', 'find_facet_reference_point_normal', 'find_convex_hull_facet_normal_inside', 'is_in_convex_hull_with_facet_normal', 'is_in_convex_hull_linear_programming']

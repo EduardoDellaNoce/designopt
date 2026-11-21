@@ -66,6 +66,7 @@ mod plotting;
 mod plotting_scene;
 mod point;
 mod point_bounds;
+mod point_hull;
 mod point_records;
 mod population;
 mod population_domain;
@@ -355,17 +356,53 @@ pub(crate) struct PyDesignEvaluation {
 /// thread-safe to hold, so the handle meets the `Send + Sync` bound of `EvaluationMetadata`.
 struct PythonMetadata(Py<PyAny>);
 
-/// Return the Python object behind native evaluation metadata, or None.
+/// Return the Python form of native evaluation metadata, or None.
 ///
-/// Input: optional native metadata. Output: the attached Python object, shared and not copied, when a Python
-/// evaluator attached it. Metadata of a native evaluator has no Python form, so it reads as None. None stays None.
+/// Input: optional native metadata. Output:
+/// - the attached Python object, shared and not copied, when a Python evaluator attached it;
+/// - for a multi-fidelity evaluation, the record `{is_uncertain, low_fidelity_evaluation_metadata,
+///   high_fidelity_evaluation_metadata}`, whose member metadata convert by the same rule;
+/// - for a compensation evaluation, its diagnostics record, as `NativeEvaluator.diagnostics` returns it;
+/// - None for no metadata. Every native evaluator of this binding attaches one of these forms; metadata of
+///   another native type has no Python form and also reads as None.
+///
+/// Theory: native metadata must be `Send + Sync`. A `Py<PyAny>` handle is both, so a Python object can be the
+/// metadata itself and comes back by identity. The composite records hold native data only, so they convert to
+/// new dictionaries.
 fn metadata_to_python(
     py: Python<'_>,
     metadata: Option<&designopt_core::EvaluationMetadata>,
-) -> Option<Py<PyAny>> {
-    metadata
-        .and_then(|value| value.downcast_ref::<PythonMetadata>())
-        .map(|value| value.0.clone_ref(py))
+) -> PyResult<Option<Py<PyAny>>> {
+    let Some(metadata) = metadata else {
+        return Ok(None);
+    };
+    if let Some(value) = metadata.downcast_ref::<PythonMetadata>() {
+        return Ok(Some(value.0.clone_ref(py)));
+    }
+    if let Some(record) =
+        metadata.downcast_ref::<designopt_sso::evaluation::MultiFidelityEvaluationMetadata>()
+    {
+        let output = PyDict::new(py);
+        output.set_item(
+            "is_uncertain",
+            record.is_uncertain.to_owned().into_pyarray(py),
+        )?;
+        output.set_item(
+            "low_fidelity_evaluation_metadata",
+            metadata_to_python(py, record.low_fidelity_evaluation_metadata.as_ref())?,
+        )?;
+        output.set_item(
+            "high_fidelity_evaluation_metadata",
+            metadata_to_python(py, record.high_fidelity_evaluation_metadata.as_ref())?,
+        )?;
+        return Ok(Some(output.into_any().unbind()));
+    }
+    if let Some(diagnostics) =
+        metadata.downcast_ref::<designopt_sso::evaluation::CompensationDiagnostics>()
+    {
+        return evaluators::compensation_diagnostics(py, diagnostics).map(Some);
+    }
+    Ok(None)
 }
 
 #[pymethods]
@@ -396,9 +433,10 @@ impl PyDesignEvaluation {
         })
     }
 
-    /// Return the attached Python metadata object, or None when the evaluation carries none.
+    /// Return the attached Python metadata object, the record of a multi-fidelity or compensation
+    /// evaluator, or None when the evaluation carries none.
     #[getter]
-    fn metadata(&self, py: Python<'_>) -> Option<Py<PyAny>> {
+    fn metadata(&self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
         metadata_to_python(py, self.inner.metadata())
     }
 
@@ -504,6 +542,7 @@ fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     plotting_scene::register(module)?;
     pattern_constraints::register(module)?;
     regions::register(module)?;
+    point_hull::register(module)?;
     components::register(module)?;
     component_strategies::register(module)?;
     evaluators::register(module)?;

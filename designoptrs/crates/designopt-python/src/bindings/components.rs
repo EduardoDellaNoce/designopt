@@ -22,11 +22,11 @@ use designopt_sso::component_strategies::{
 };
 use designopt_sso::components::*;
 use designopt_sso::{
-    GrowthAdaptation, LeannessPolicy, RandomProvenance, RequirementSpace, TrimmingOrderMode,
-    TrimmingPasses,
+    BoxSampler, GrowthAdaptation, LeannessPolicy, RandomProvenance, RequirementSpace,
+    TrimmingOrderMode, TrimmingPasses,
 };
 use numpy::IntoPyArray;
-use pyo3::exceptions::PyValueError;
+use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
 use rand::SeedableRng;
@@ -563,7 +563,7 @@ fn iteration_to_python<'py>(
     )?;
     record.set_item(
         "evaluation_metadata",
-        super::metadata_to_python(py, result.evaluation_metadata.as_ref()),
+        super::metadata_to_python(py, result.evaluation_metadata.as_ref())?,
     )?;
     record.set_item(
         "trimming",
@@ -638,7 +638,7 @@ pub(super) fn result_to_python<'py>(
     record.set_item("iterations", iterations)?;
     record.set_item(
         "evaluator_snapshot",
-        super::metadata_to_python(py, result.evaluator_snapshot.as_ref()),
+        super::metadata_to_python(py, result.evaluator_snapshot.as_ref())?,
     )?;
     Ok(record)
 }
@@ -1049,8 +1049,11 @@ fn py_trim_components<'py>(
 ///
 /// `sample_design_space=True` proposes in each region's outer bounds instead of its sampling box.
 /// `maximum_evaluations_per_component` (positive or None) caps the membership rows of one component.
-/// `require_complete_component_partition=False` accepts a partial layout; the uncovered columns are zero.
-#[pyfunction(name = "sample_individual_feasible", signature = (regions, layout, count, *, options=None, seed=0, sample_design_space=false, maximum_evaluations_per_component=None, require_complete_component_partition=true))]
+/// `require_complete_component_partition=False` accepts a partial layout; the uncovered columns are NaN.
+/// `sampler(bounds, count, seed)` (default None: uniform proposals) is a custom base sampler: it returns
+/// `(count, box width)` finite rows inside the proposal box of one component, for every proposal and padding filler.
+/// Rejection keeps the sampler distribution restricted to the region, so only a uniform sampler gives uniform samples.
+#[pyfunction(name = "sample_individual_feasible", signature = (regions, layout, count, *, options=None, seed=0, sample_design_space=false, maximum_evaluations_per_component=None, require_complete_component_partition=true, sampler=None))]
 #[allow(
     clippy::too_many_arguments,
     reason = "Keep independent Python keyword controls explicit."
@@ -1065,6 +1068,7 @@ fn py_sample_components(
     #[pyo3(from_py_with = checked_extract)] sample_design_space: bool,
     #[pyo3(from_py_with = checked_extract)] maximum_evaluations_per_component: Option<usize>,
     #[pyo3(from_py_with = checked_extract)] require_complete_component_partition: bool,
+    sampler: Option<Bound<'_, PyAny>>,
 ) -> PyResult<Py<PyAny>> {
     let owned_regions = region_values(regions)?;
     let individual = IndividualSamplingOptions {
@@ -1072,21 +1076,42 @@ fn py_sample_components(
         maximum_evaluations_per_component,
         require_complete_component_partition,
     };
-    to_python(
-        py,
-        &finish_native(
-            sample_individual_feasible_with(
-                &owned_regions,
-                &layout.inner,
-                count,
-                &mut ChaCha8Rng::seed_from_u64(seed),
-                &sampling_options(options)?,
-                &individual,
-                None,
-            ),
-            &owned_regions,
-        )?,
-    )
+    let options = sampling_options(options)?;
+    let errors = RefCell::new(None);
+    let mut sampler = base_sampler(sampler, &errors)?;
+    let result = sample_individual_feasible_with(
+        &owned_regions,
+        &layout.inner,
+        count,
+        &mut ChaCha8Rng::seed_from_u64(seed),
+        &options,
+        &individual,
+        sampler.as_mut().map(|value| value as &mut dyn BoxSampler),
+    );
+    drop(sampler);
+    if let Some(error) = errors.into_inner() {
+        return Err(error);
+    }
+    to_python(py, &finish_native(result, &owned_regions)?)
+}
+
+/// Adapt an optional Python base sampler of the component samplers.
+///
+/// Input: None (uniform proposals) or a callable `(bounds, count, seed) -> rows`, as the box SSO `sampler`.
+/// Output: the native sampler adapter, which keeps the first Python exception in `errors`. Error: `TypeError`
+/// for a value that is not callable.
+fn base_sampler<'a, 'py>(
+    sampler: Option<Bound<'py, PyAny>>,
+    errors: &'a RefCell<Option<PyErr>>,
+) -> PyResult<Option<super::sso::PythonSampler<'a, 'py>>> {
+    sampler
+        .map(|callback| {
+            if !callback.is_callable() {
+                return Err(PyTypeError::new_err("sampler must be callable or None"));
+            }
+            Ok(super::sso::PythonSampler { callback, errors })
+        })
+        .transpose()
 }
 
 /// Rejection-sample complete designs that lie inside every component region at once.
@@ -1096,7 +1121,9 @@ fn py_sample_components(
 /// of the component acceptance rates. Each proposed design counts one membership test per component.
 /// `options["maximum_refill_batch_size"]` caps each refill. A work limit returns no partial rows.
 /// `sample_design_space=True` proposes in each region's outer bounds instead of its sampling box.
-#[pyfunction(name = "sample_all_feasible", signature = (regions, layout, count, *, options=None, sample_design_space=false, seed=0))]
+/// `sampler(bounds, count, seed)` (default None: uniform proposals) is a custom base sampler of the complete
+/// proposal designs in the combined proposal box; it returns `(count, dimension)` finite rows inside that box.
+#[pyfunction(name = "sample_all_feasible", signature = (regions, layout, count, *, options=None, sample_design_space=false, seed=0, sampler=None))]
 fn py_sample_all_feasible(
     py: Python<'_>,
     regions: &Bound<'_, PyAny>,
@@ -1105,25 +1132,28 @@ fn py_sample_all_feasible(
     options: Option<&Bound<'_, PyDict>>,
     #[pyo3(from_py_with = checked_extract)] sample_design_space: bool,
     #[pyo3(from_py_with = checked_extract)] seed: u64,
+    sampler: Option<Bound<'_, PyAny>>,
 ) -> PyResult<Py<PyAny>> {
     let owned_regions = region_values(regions)?;
-    to_python(
-        py,
-        &finish_native(
-            sample_all_feasible_with(
-                &owned_regions,
-                &layout.inner,
-                count,
-                &mut ChaCha8Rng::seed_from_u64(seed),
-                &sampling_options(options)?,
-                &JointSamplingOptions {
-                    sample_design_space,
-                },
-                None,
-            ),
-            &owned_regions,
-        )?,
-    )
+    let options = sampling_options(options)?;
+    let errors = RefCell::new(None);
+    let mut sampler = base_sampler(sampler, &errors)?;
+    let result = sample_all_feasible_with(
+        &owned_regions,
+        &layout.inner,
+        count,
+        &mut ChaCha8Rng::seed_from_u64(seed),
+        &options,
+        &JointSamplingOptions {
+            sample_design_space,
+        },
+        sampler.as_mut().map(|value| value as &mut dyn BoxSampler),
+    );
+    drop(sampler);
+    if let Some(error) = errors.into_inner() {
+        return Err(error);
+    }
+    to_python(py, &finish_native(result, &owned_regions)?)
 }
 
 /// Assemble full-design boundary-evidence rows without evaluating a model.

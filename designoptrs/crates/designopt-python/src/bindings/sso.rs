@@ -469,7 +469,7 @@ fn iteration_to_python<'py>(
     )?;
     item.set_item(
         "evaluation_metadata",
-        super::metadata_to_python(py, record.evaluation_metadata.as_ref()),
+        super::metadata_to_python(py, record.evaluation_metadata.as_ref())?,
     )?;
     let labels = record
         .labels
@@ -582,7 +582,7 @@ pub(super) fn result_to_python<'py>(
     )?;
     item.set_item(
         "evaluator_snapshot",
-        super::metadata_to_python(py, result.evaluator_snapshot.as_ref()),
+        super::metadata_to_python(py, result.evaluator_snapshot.as_ref())?,
     )?;
     let iterations = PyList::empty(py);
     for record in &result.iterations {
@@ -634,9 +634,12 @@ pub(super) fn result_to_python<'py>(
 }
 
 /// Supply custom samples with an independent per-request seed drawn from the optimizer's explicit generator.
-struct PythonSampler<'a, 'py> {
-    callback: Bound<'py, PyAny>,
-    errors: &'a RefCell<Option<PyErr>>,
+///
+/// The callable receives a copied `DesignBox`, the requested count, and a `u64` seed, and returns sample-major
+/// rows. Native code checks the shape, finiteness, and containment. The box SSO and the component samplers use it.
+pub(super) struct PythonSampler<'a, 'py> {
+    pub(super) callback: Bound<'py, PyAny>,
+    pub(super) errors: &'a RefCell<Option<PyErr>>,
 }
 impl BoxSampler for PythonSampler<'_, '_> {
     /// Pass immutable copied bounds, requested count, and a u64 seed; copy returned real sample-major rows.

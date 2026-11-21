@@ -39,6 +39,7 @@ class CandidateRegion:
     def exact_measure(self, *, geometry_work: GeometryWorkPolicy | None = None) -> float | None: ...
     def geometry_change(self, other: CandidateRegion, *, geometry_work: GeometryWorkPolicy | None = None) -> RegionGeometryEvidence: ...
     def is_subset(self, container: CandidateRegion, *, geometry_work: GeometryWorkPolicy | None = None) -> bool: ...
+    def convex_hull_evidence(self, tolerance: float = 1e-9, fixed_variables: ArrayLike | None = None, *, maximum_candidates: int | None = 1000000) -> PlanarHullEvidence: ...
 
 class ComponentLayout:
     def __init__(self, indices: Sequence[Sequence[int]], dimension: int, require_complete: bool = True) -> None: ...
@@ -56,8 +57,8 @@ def initialize_component_regions(initial: DesignBox, domain: DesignBox, layout: 
 def optimize_components(evaluator: Callable[[FloatArray], DesignEvaluation], initial_regions: Sequence[CandidateRegion], domain: DesignBox, layout: ComponentLayout, *, options: ComponentSsoOptions | None = None, seed: int = 0, progress: Callable[[ComponentIterationRecord], bool] | None = None, trimmer: ComponentWholeTrimmer | None = None, cut_ranker: ComponentCutRanker | None = None, component_ranker: ComponentCutRanker | None = None, pass_ranker: ComponentPassRanker | None = None, ordering: Callable[[FloatArray], Sequence[Sequence[int]]] | None = None) -> ComponentOptimizationResult: ...
 def optimize_components_from_box(evaluator: Callable[[FloatArray], DesignEvaluation], initial: DesignBox, domain: DesignBox, layout: ComponentLayout, *, kinds: Sequence[Literal["bounding-box", "convex-hull", "planar", "corner-removal"]] | None = None, options: ComponentSsoOptions | None = None, seed: int = 0) -> ComponentOptimizationResult: ...
 def trim_components(regions: Sequence[CandidateRegion], layout: ComponentLayout, samples: ArrayLike, acceptable: ArrayLike, useful: ArrayLike, scores: ArrayLike, *, options: ComponentTrimmingOptions | None = None, seed: int = 0) -> ComponentTrimResult: ...
-def sample_individual_feasible(regions: Sequence[CandidateRegion], layout: ComponentLayout, count: int, *, options: RegionSamplingOptions | None = None, seed: int = 0, sample_design_space: bool = False, maximum_evaluations_per_component: int | None = None, require_complete_component_partition: bool = True) -> RegionSamplingResult: ...
-def sample_all_feasible(regions: Sequence[CandidateRegion], layout: ComponentLayout, count: int, *, options: RegionSamplingOptions | None = None, sample_design_space: bool = False, seed: int = 0) -> RegionSamplingResult: ...
+def sample_individual_feasible(regions: Sequence[CandidateRegion], layout: ComponentLayout, count: int, *, options: RegionSamplingOptions | None = None, seed: int = 0, sample_design_space: bool = False, maximum_evaluations_per_component: int | None = None, require_complete_component_partition: bool = True, sampler: Callable[[DesignBox, int, int], ArrayLike] | None = None) -> RegionSamplingResult: ...
+def sample_all_feasible(regions: Sequence[CandidateRegion], layout: ComponentLayout, count: int, *, options: RegionSamplingOptions | None = None, sample_design_space: bool = False, seed: int = 0, sampler: Callable[[DesignBox, int, int], ArrayLike] | None = None) -> RegionSamplingResult: ...
 def sample_component_shapes(regions: Sequence[CandidateRegion], layout: ComponentLayout, *, shape_type: Literal["simple", "advanced"] = "advanced", options: RegionSamplingOptions | None = None, seed: int = 0) -> RegionSamplingResult: ...
 ```
 
@@ -534,7 +535,7 @@ class NativeEvaluator:
     @staticmethod
     def multi_fidelity(low: NativeEvaluator, high: NativeEvaluator, decision: Callable[[FloatArray, DesignEvaluation], ArrayLike], *, physical_policy: Literal["verify-all", "trust-low-fidelity"] = "trust-low-fidelity", retain_evaluations: bool = False) -> NativeEvaluator: ...
     @staticmethod
-    def compensation(base: NativeEvaluator, a_mask: ArrayLike, lower: ArrayLike, upper: ArrayLike, *, options: CompensationOptions | None = None, precomputed_designs: ArrayLike | None = None, distance: Callable[[FloatArray, FloatArray], float] | None = None, distance_batch: Callable[[FloatArray, FloatArray], ArrayLike] | None = None, scorers: ScorerCallbacks | None = None) -> NativeEvaluator: ...
+    def compensation(base: NativeEvaluator, a_mask: ArrayLike, lower: ArrayLike, upper: ArrayLike, *, options: CompensationOptions | None = None, precomputed_designs: ArrayLike | None = None, distance: Callable[[FloatArray, FloatArray], float] | None = None, distance_batch: Callable[[FloatArray, FloatArray], ArrayLike] | None = None, scorers: ScorerCallbacks | None = None, start_batch_row_metadata: StartBatchRowMetadata | None = None) -> NativeEvaluator: ...
     def __call__(self, samples: ArrayLike) -> DesignEvaluation: ...
     diagnostics: MultiFidelityDiagnostics | CompensationDiagnostics | FastForwardDiagnostics | None
 
@@ -754,13 +755,15 @@ class CompensationSolverEvidence(TypedDict):
     message: str
 
 class CompensationBaseEvaluationRecord(TypedDict):
-    """Keeps an owned optimizer-verification design and its raw deficit matrices.
+    """Keeps an owned optimizer-verification design, its raw deficit matrices, and its base evaluation metadata.
 
-    The record contains completed model observations. It adds no model call.
+    The record contains completed model observations. It adds no model call. ``evaluation_metadata`` is the
+    metadata of the verified base evaluation (a shared Python object, or a native evaluator record), or None.
     """
     design: FloatArray
     performance_deficit: FloatArray
     physical_feasibility_deficit: FloatArray
+    evaluation_metadata: object | None
 
 class CompensationSampleDiagnostics(TypedDict):
     number_of_evaluations: int
@@ -2253,3 +2256,133 @@ The rule applies to trials that rank a proposal. Proposal generation, evidence r
 A hull fit failure on full-rank rows, such as a construction tolerance or a consistency check, stays an unavailable trial.
 The counts count executed trial attempts. Trimming skips a repeated retained mask before its trial, so the repeat adds to no count; a custom cut ranker turns that skip off. Leanness does not skip repeated masks, so each repeated leanness trial counts. No shortcut gives a membership to a rank-deficient trial.
 These counters do not describe private work inside a custom whole-trimmer callback. That work remains unavailable unless reported separately.
+
+## Region descriptions, point hulls, custom base samplers, and evaluator metadata
+
+```python
+def describe_geometry(region: CandidateRegion, *, geometry: GeometryWorkPolicy | None = None) -> GeometryDescription: ...
+def compute_convex_hull(points: ArrayLike, *, geometry: GeometryWorkPolicy | None = None) -> ConvexHullFacets: ...
+def find_facet_reference_point_normal(facet_vertices: ArrayLike, facet_indices: ArrayLike, *, face_point_preference: Literal["center", "vertex"] = "center") -> FacetReferences: ...
+def find_convex_hull_facet_normal_inside(points: ArrayLike, *, geometry: GeometryWorkPolicy | None = None) -> InwardHullFacets: ...
+def is_in_convex_hull_with_facet_normal(facet_points: ArrayLike, inward_normals: ArrayLike, query_points: ArrayLike, *, options: FacetMembershipOptions | None = None, variant_good: VariantScoreCallback | None = None, variant_bad: VariantScoreCallback | None = None) -> RegionClassification: ...
+def is_in_convex_hull_linear_programming(hull_points: ArrayLike, query_points: ArrayLike, *, options: LinearProgrammingMembershipOptions | None = None, geometry: GeometryWorkPolicy | None = None) -> LinearProgrammingMembership: ...
+# New keywords of existing functions:
+def sample_individual_feasible(..., sampler: Callable[[DesignBox, int, int], ArrayLike] | None = None) -> RegionSamplingResult: ...
+def sample_all_feasible(..., sampler: Callable[[DesignBox, int, int], ArrayLike] | None = None) -> RegionSamplingResult: ...
+
+class GeometryDescription(TypedDict):
+    kind: Literal["box", "convex", "corner"]
+    bounds: FloatArray | None
+    boundary: FloatArray | None
+    complete: bool
+    status: GeometryUnavailableStatus | None
+
+class PlanarHullEvidence(TypedDict):
+    vertices: FloatArray | None
+    simplices: RegionIndexArray | None
+    measure: float | None
+    complete: bool
+    status: Literal["complete", "undefined", "work-limit", "arithmetic-unavailable"]
+
+class ConvexHullFacets(TypedDict):
+    facet_indices: RegionIndexArray
+    measure: float
+
+class FacetReferences(TypedDict):
+    reference_points: FloatArray
+    normals: FloatArray
+
+class InwardHullFacets(TypedDict):
+    facet_points: FloatArray
+    inward_normals: FloatArray
+    facet_indices: RegionIndexArray
+    measure: float
+    facet_offsets: FloatArray
+
+class FacetMembershipOptions(TypedDict, total=False):
+    tolerance: float | None
+    facet_offset: ArrayLike | None
+    coordinate_range: ArrayLike | None
+    scoring: RegionScoringOptions
+    membership_batch_size: int | None
+
+class LinearProgrammingMembershipOptions(TypedDict, total=False):
+    tolerance: float
+    hull_vertices_only: bool
+
+class LinearProgrammingMembership(TypedDict):
+    is_inside: BoolArray
+    score: FloatArray
+    linear_programs: int
+    pivots: int
+    elapsed_seconds: float
+
+class MultiFidelityEvaluationMetadata(TypedDict):
+    is_uncertain: BoolArray
+    low_fidelity_evaluation_metadata: object | None
+    high_fidelity_evaluation_metadata: object | None
+
+StartBatchRowMetadata: TypeAlias = Callable[[object, int], object | None]
+```
+
+`describe_geometry` returns the normalized description that `geometry_change` and `is_subset` compare.
+Coordinates are normalized to the declared domain, `(x - lower) / width`, and rounded to `precision_digits` decimal places.
+A bounding box, an unfitted hull, and a planar region without cuts are `"box"`: `boundary` holds the lower and upper endpoints.
+A fitted hull and a planar region with cuts are `"convex"`: `boundary` holds the sorted unique vertices.
+A corner-removal region is `"corner"`: each row of `boundary` is one merged exposed face (face axis, plane coordinate,
+then the lower and upper limits of the other coordinates). A work cap or unavailable arithmetic is not an error: the record
+has `complete=False`, no arrays, and the geometry status, for example `"work-limit"` when the planar reconstruction needs more
+than `maximum_combinations` plane choices. A dynamic region has no native description and raises `ValueError`.
+One normalized format lets one metric compare different representations, because a box enters a comparison with convex
+geometry as its corners, and a convex set is the convex hull of its vertices.
+
+`CandidateRegion.convex_hull_evidence` (planar regions only) returns the vertices, the facets (`simplices`, rows of vertex
+indices), and the measure of the region or of one slice. `fixed_variables` holds one value per coordinate, NaN for a free
+coordinate; the slice lives in the free coordinates, so its vertices have one column per free coordinate. An empty slice is
+complete with measure 0, and a lower-dimensional slice has vertices, no facet, and measure 0. The method enumerates the
+vertices: it solves every choice of `active` plane rows and keeps the solutions that satisfy every cut within `tolerance`.
+Its work is the binomial count of plane choices, so `maximum_candidates` caps it before any solve and gives `"work-limit"`
+with no arrays. A region without evidence and without an explicit envelope gives `"undefined"`.
+Other region kinds raise `ValueError`.
+
+The point-hull functions work on plain point matrices, without a design domain or a region object.
+`compute_convex_hull` returns zero-based facet row indices (one facet of `d` rows per row) and the measure in `[0, +inf]`;
+`+inf` means only that the measure exceeds the float64 range. Boundary points that are not vertices are dropped, and the facet
+order is not part of the contract. Points of affine rank below `d` raise `RuntimeError` with `geometry_status="degenerate"`.
+`find_facet_reference_point_normal` returns one reference point (the facet center, or with `face_point_preference="vertex"`
+the first indexed vertex) and one unit normal of arbitrary sign per facet. `find_convex_hull_facet_normal_inside` turns every
+normal into the hull and returns `facet_offsets`, the nonnegative outward plane shifts that keep every input point inside.
+`is_in_convex_hull_with_facet_normal` labels a query inside when it passes every facet within the tolerance: `tolerance`
+(None, the default, selects an automatic tolerance from the floating-point spacing of each projection), `facet_offset`
+(the offsets above), `coordinate_range` (the width of the automatic tolerance), `scoring` (a region scoring record), and
+`membership_batch_size` (rows per deficit matrix). With `scoring.enabled`, the optional `variant_good` and `variant_bad`
+callables `(deficits, weights) -> scores` replace the built-in variant score; they rank rows and never change labels.
+`is_in_convex_hull_linear_programming` solves one feasibility linear program per query: the query is inside exactly when
+nonnegative weights that sum to one reproduce it from the hull points (barycentric weights). The test also decides point sets
+of lower dimension, such as a segment in a plane. A score of -1 is a feasible program, 1 is certified infeasibility, and NaN
+is inconclusive (a pivot cap or a numerical failure); NaN does not prove that the query is outside.
+`hull_vertices_only=True` (default `False`) first reduces the points to the hull vertices, so each program is smaller and
+faster. Tradeoff: the solver works on another program, so a query within the tolerance of the boundary can change its label,
+and an inconclusive result can appear or disappear.
+
+`sample_individual_feasible(..., sampler=f)` and `sample_all_feasible(..., sampler=f)` take a custom base sampler with the
+form of the box SSO `sampler`: `f(bounds, count, seed)` returns `(count, width)` rows in the `DesignBox` `bounds`.
+The individual sampler calls it with the proposal box of one component for every proposal batch and padding filler; the
+joint sampler calls it with the combined proposal box of complete designs. Native code rejects rows of another shape,
+nonfinite values (`"sampler must return finite samples with the requested shape"`), and rows outside the box
+(`"sampler samples must lie within the proposal box"`), all as `ValueError`. An exception of `f` propagates unchanged.
+Rejection keeps the distribution of the sampler restricted to the region, so only a uniform sampler gives uniform samples.
+
+Evaluator metadata. A Python `DesignEvaluation(..., metadata=obj)` keeps `obj` by identity. Native metadata must be
+`Send + Sync`, and a Python object handle is both, so the object itself travels with the evaluation and comes back
+unchanged wherever a record keeps the metadata. The composite native evaluators attach their own records:
+a multi-fidelity evaluation has the `MultiFidelityEvaluationMetadata` record `{is_uncertain, low_fidelity_evaluation_metadata,
+high_fidelity_evaluation_metadata}` (the performance selection and the member metadata of both calls, None when a call did not
+run or attached none), and a compensation evaluation has its `CompensationDiagnostics` record. These records convert to new
+dictionaries at each read. Each retained compensation base record (`retention={"base_evaluations": True}`) holds
+`evaluation_metadata`, the metadata of its verified base evaluation, or None.
+With `options={"batch_start_evaluation": True}` (and `do_not_optimize_if_initial_is_valid=False`), one base call evaluates all
+starts of an A-space row, so the call metadata describes the whole batch. `NativeEvaluator.compensation(...,
+start_batch_row_metadata=f)` then calls `f(call_metadata, row)` with the zero-based row of each start in that call; the start,
+and a selected evaluation that came from it, keeps the returned object (None for no metadata). Without `f`, a batched start
+has no metadata; a call without metadata makes no call of `f`. One-row calls keep their own metadata and never call `f`.

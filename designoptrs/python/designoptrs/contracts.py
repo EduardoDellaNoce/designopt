@@ -1216,9 +1216,21 @@ class RegionMetricSource(DistanceOptions, total=False):
     """Describe checked native fields for RegionMetricSource."""
     source: Literal['supplied', 'pooled']
 
+class DistanceFunction(Protocol):
+    """Return the distances from every row of ``first`` to every row of ``second`` (a custom metric).
+
+    The selectors pass two float64 blocks of shape ``(n_first, d)`` and ``(n_second, d)`` in the coordinates of
+    the operation, after any normalization. The function returns ``(n_first, n_second)`` finite nonnegative
+    distances. Each entry must depend only on its own two rows, because the block size is not part of the contract.
+    """
+
+    def __call__(self, first: FloatArray, second: FloatArray, /) -> ArrayLike:
+        """Return the distance matrix of the two copied blocks."""
+        ...
+
 class RegionDistanceOptions(TypedDict, total=False):
-    """Describe checked native fields for RegionDistanceOptions."""
-    metric: RegionMetricSource
+    """Describe the metric of one selector: a metric record or a Python distance function."""
+    metric: RegionMetricSource | DistanceFunction
 
 class PointDistanceOptions(TypedDict, total=False):
     """Describe checked native fields for PointDistanceOptions."""
@@ -1226,8 +1238,8 @@ class PointDistanceOptions(TypedDict, total=False):
     distance: RegionDistanceOptions
 
 class BoundarySelectionOptions(TypedDict, total=False):
-    """Describe checked native fields for BoundarySelectionOptions."""
-    metrics: Sequence[RegionMetricSource]
+    """Describe the metric records and distance functions whose selections form the union."""
+    metrics: Sequence[RegionMetricSource | DistanceFunction]
     maximum_pairwise_distances: int | None
 
 class BoundarySelectionResult(TypedDict):
@@ -1425,7 +1437,7 @@ class CoreHitAndRunOptions(TypedDict, total=False):
     line_search_tolerance: float | None
     line_search_batched_first_search: bool
     thinning_normalize_dimensions: bool
-    thinning_distance_metric: DistanceOptions
+    thinning_distance_metric: RegionMetricSource
     max_steps: int | None
     retain_history: bool
 
@@ -3102,13 +3114,15 @@ class CompensationSolverEvidence(TypedDict):
     message: str
 
 class CompensationBaseEvaluationRecord(TypedDict):
-    """Keeps an owned optimizer-verification design and its raw deficit matrices.
+    """Keeps an owned optimizer-verification design, its raw deficit matrices, and its base evaluation metadata.
 
-    The record contains completed model observations. It adds no model call.
+    The record contains completed model observations. It adds no model call. ``evaluation_metadata`` is the
+    metadata of the verified base evaluation (a shared Python object, or a native evaluator record), or None.
     """
     design: FloatArray
     performance_deficit: FloatArray
     physical_feasibility_deficit: FloatArray
+    evaluation_metadata: object | None
 
 class CompensationSampleDiagnostics(TypedDict):
     """Describe checked native fields for CompensationSampleDiagnostics."""
@@ -5941,3 +5955,72 @@ class FamilyOptimizerWithOptions(Protocol[_KeywordOptionT_contra]):
 CommonDesignReason: TypeAlias = Literal['no-regions', 'disjoint-bounds', 'score-search-disabled', 'cancelled', 'existing-design', 'score-search-proposal', 'score-search-start', 'score-search-miss', 'evaluation-budget', 'certified-infeasible-subset', 'sampled-witness', 'configured-finder', 'linear-program', 'linear-program-certificate']
 CliqueMethod: TypeAlias = Literal['auto', 'repeat-search', 'depth-level', 'pure-backtracking']
 SubproblemStopReason: TypeAlias = Literal['cancelled', 'evaluation-budget', 'certified-infeasible-group', 'search-miss-group']
+
+# Region geometry, point hulls, evaluator metadata, and surrogate controls of the wave-1 binding exposure (part 2b).
+
+GeometryDescriptionKind: TypeAlias = Literal['box', 'convex', 'corner']
+GeometryUnavailableStatus: TypeAlias = Literal['work-limit', 'degenerate', 'arithmetic-unavailable', 'hull-consistency', 'capability-unavailable', 'membership-tolerance']
+PlanarHullStatus: TypeAlias = Literal['complete', 'undefined', 'work-limit', 'arithmetic-unavailable']
+
+class GeometryDescription(TypedDict):
+    """Normalized region description that the geometry comparisons use; arrays are None when incomplete."""
+    kind: GeometryDescriptionKind
+    bounds: FloatArray | None
+    boundary: FloatArray | None
+    complete: bool
+    status: GeometryUnavailableStatus | None
+
+class PlanarHullEvidence(TypedDict):
+    """Vertices, facets, and measure of a planar region or slice, or None arrays with an explicit status."""
+    vertices: FloatArray | None
+    simplices: RegionIndexArray | None
+    measure: float | None
+    complete: bool
+    status: PlanarHullStatus
+
+class ConvexHullFacets(TypedDict):
+    """Zero-based facet row indices (one facet per row) and the hull measure in [0, +inf]."""
+    facet_indices: RegionIndexArray
+    measure: float
+
+class FacetReferences(TypedDict):
+    """One reference point and one unit normal of arbitrary sign per supplied facet."""
+    reference_points: FloatArray
+    normals: FloatArray
+
+class InwardHullFacets(TypedDict):
+    """Hull facets with centers, inward unit normals, the measure, and nonnegative outward plane shifts."""
+    facet_points: FloatArray
+    inward_normals: FloatArray
+    facet_indices: RegionIndexArray
+    measure: float
+    facet_offsets: FloatArray
+
+class FacetMembershipOptions(TypedDict, total=False):
+    """Tolerance, plane shifts, tolerance width, variant scoring, and row batches of the facet membership test."""
+    tolerance: float | None
+    facet_offset: ArrayLike | None
+    coordinate_range: ArrayLike | None
+    scoring: RegionScoringOptions
+    membership_batch_size: int | None
+
+class LinearProgrammingMembershipOptions(TypedDict, total=False):
+    """Feasibility tolerance and the faster hull-vertex columns of the linear-program membership test."""
+    tolerance: float
+    hull_vertices_only: bool
+
+class LinearProgrammingMembership(TypedDict):
+    """Labels, categorical scores (-1 feasible, 1 infeasible, NaN inconclusive), and work counts."""
+    is_inside: BoolArray
+    score: FloatArray
+    linear_programs: int
+    pivots: int
+    elapsed_seconds: float
+
+class MultiFidelityEvaluationMetadata(TypedDict):
+    """Metadata of one multi-fidelity evaluation: the performance selection and the member metadata of both fidelities."""
+    is_uncertain: BoolArray
+    low_fidelity_evaluation_metadata: object | None
+    high_fidelity_evaluation_metadata: object | None
+
+StartBatchRowMetadata: TypeAlias = Callable[[object, int], object | None]

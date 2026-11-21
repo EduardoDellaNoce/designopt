@@ -93,6 +93,28 @@
 - `Scene3d` accepts `legend` entries (`label`, optional `color`, optional `symbol`: `surface`,
   `point`, `line`, or `dashed-line`), and `definition` returns them under `legend`.
 
+### Regions, samplers, evaluator metadata, and surrogate controls (wave-1 exposure, second part)
+
+- `sample_hit_and_run` reads `thinning_distance_metric` as a region metric source record, so
+  `{"source": "pooled", "metric": "seuclidean" | "mahalanobis"}` estimates the thinning statistics from
+  the chain states. Supplied records keep their former meaning.
+- The four selectors accept a Python distance function: a callable `distance["metric"]` in
+  `closest_points_with_different_labels`, a callable `options["distance"]["metric"]` in
+  `select_max_distance` and `sort_min_distance`, and callable entries of `options["metrics"]` in
+  `boundary_samples`. They call the native `*_with` entry points; the native selector checks each
+  returned block, and the first Python exception propagates unchanged.
+- New `describe_geometry(region, *, geometry=None)`, `CandidateRegion.convex_hull_evidence(tolerance=1e-9,
+  fixed_variables=None, *, maximum_candidates=1000000)`, and the point-hull functions
+  `compute_convex_hull`, `find_facet_reference_point_normal`, `find_convex_hull_facet_normal_inside`,
+  `is_in_convex_hull_with_facet_normal` (with the `variant_good` and `variant_bad` scorers), and
+  `is_in_convex_hull_linear_programming` (new `bindings/point_hull.rs`).
+- Evaluator metadata of the multi-fidelity and compensation evaluators reaches Python: a multi-fidelity
+  evaluation reports `{is_uncertain, low_fidelity_evaluation_metadata, high_fidelity_evaluation_metadata}`,
+  a compensation evaluation its diagnostics record, and each retained compensation base record its
+  `evaluation_metadata` (before: None). `NativeEvaluator.compensation` takes `start_batch_row_metadata`.
+- `sample_individual_feasible` and `sample_all_feasible` take a custom base sampler `sampler`
+  (`(bounds, count, seed) -> rows`, the box SSO sampler form).
+
 ### Performance work from the audit of 2026-11-11
 
 These changes implement findings of the read-only performance audit of DesignOptRs. Entries marked "result signal" change a counter, a record, a status, or a seeded result; all other entries keep every output bit-identical.

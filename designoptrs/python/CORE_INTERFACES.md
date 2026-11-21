@@ -319,15 +319,18 @@ RegionIndexArray: TypeAlias = NDArray[np.uintp]
 class RegionMetricSource(DistanceOptions, total=False):
     source: Literal['supplied', 'pooled']
 
+class DistanceFunction(Protocol):
+    def __call__(self, first: FloatArray, second: FloatArray, /) -> ArrayLike: ...
+
 class RegionDistanceOptions(TypedDict, total=False):
-    metric: RegionMetricSource
+    metric: RegionMetricSource | DistanceFunction
 
 class PointDistanceOptions(TypedDict, total=False):
     normalize_dimensions: bool
     distance: RegionDistanceOptions
 
 class BoundarySelectionOptions(TypedDict, total=False):
-    metrics: Sequence[RegionMetricSource]
+    metrics: Sequence[RegionMetricSource | DistanceFunction]
     maximum_pairwise_distances: int | None
 
 class BoundarySelectionResult(TypedDict):
@@ -404,6 +407,26 @@ def region_limit_line_search(initial: ArrayLike, directions: ArrayLike, bounds: 
 Use `{'metric': {'source': 'pooled', 'metric': 'mahalanobis'}}` for a pooled distance.
 A pooled metric accepts no supplied variance or inverse covariance.
 Use `source='supplied'`, or omit source, with the existing flat metric parameters.
+
+Distance functions (custom metrics). The four selectors also accept a Python callable in place of a metric record:
+`distance={'metric': f}` in `closest_points_with_different_labels`, `options={'distance': {'metric': f}}` in
+`select_max_distance` and `sort_min_distance`, and callable entries of `options['metrics']` in `boundary_samples`.
+`f(first, second)` receives two float64 blocks `(n_first, d)` and `(n_second, d)` and returns the
+`(n_first, n_second)` matrix of finite nonnegative distances (`DistanceFunction`). The blocks are copies in the
+coordinates of the operation, after any `normalize_dimensions` mapping:
+
+- the opposite-label selector passes the negative rows of a block as `first` and the positive rows as `second`;
+- farthest-point selection passes query blocks against all reference rows, then all query rows against the chosen row;
+- the path selector passes all rows twice in one call, and the segment from row `a` to row `b` is entry `(a, b)`.
+
+Each entry must depend only on its own two rows, because the block sizes are not part of the contract.
+A returned shape other than the requested block raises `ValueError`; NaN, an infinity, or a negative entry raises
+`RuntimeError`; an exception of `f` propagates unchanged. A function estimates no statistic, so it adds no entry to
+`effective_metrics`, and `effective_metric` is None. In `boundary_samples`, the selection of each function joins the
+union after every metric record.
+The selection rules do not depend on the metric form. A distance function therefore covers geometries that have no
+named metric, for example a weighted city-block distance, the Hamming distance, or a rank-correlation distance.
+A block call fills many pairs at once, so it costs fewer Python calls than one call per pair.
 
 Ray search observes agreement with each ray's initial Boolean state.
 `inside_step` names that state, which can be false. It does not always mean physical feasibility.
