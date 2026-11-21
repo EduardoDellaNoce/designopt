@@ -15,9 +15,12 @@ use rand_chacha::ChaCha8Rng;
 /// Check finite nonnegative seconds against the containing iteration and run, with clock slack.
 /// The inputs are one completed iteration's stage summary and its containing run's elapsed seconds.
 /// This checks accounting bounds without requiring any stage to take a minimum time.
-/// Every stage of the shared `IterationTimings` takes part, also `grow`, `count`, and `convergence`.
+/// Every stage that ran (`Some`) takes part, also `grow`, `count`, and `convergence`. A box run never runs
+/// `shape` or `prepare`, so both must be `None`.
 fn assert_stage_accounting(timings: &IterationTimings, run_seconds: f64) {
-    let stages = [
+    assert_eq!(timings.shape, None);
+    assert_eq!(timings.prepare, None);
+    let stages: Vec<f64> = [
         timings.adapt_growth_rate,
         timings.grow,
         timings.generate,
@@ -31,8 +34,11 @@ fn assert_stage_accounting(timings: &IterationTimings, run_seconds: f64) {
         timings.leanness,
         timings.measure,
         timings.convergence,
-    ];
-    for seconds in stages {
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    for &seconds in &stages {
         assert!(seconds.is_finite() && seconds >= 0.0);
     }
     assert!(timings.total.is_finite() && timings.total >= 0.0);
@@ -90,14 +96,19 @@ fn stage_summaries_remain_available_without_history() -> Result<()> {
         assert_eq!(result.candidate_box.upper(), &array![0.4]);
         assert_stage_accounting(&observed[0], result.elapsed_seconds);
         if leanness == LeannessPolicy::Never {
-            assert_eq!(observed[0].leanness, 0.0);
+            assert_eq!(observed[0].leanness, None);
+        } else {
+            assert!(observed[0].leanness.is_some());
         }
     }
     Ok(())
 }
 
 /// Pure consolidation skips ordinary trimming while retaining its separate leanness and measurement summaries.
-/// Three finite rows keep only the middle row useful and produce a lean interval of width 0.8.
+/// Three finite rows keep only the middle row useful and produce a lean interval of width 0.8. The skipped order
+/// and trim stages are unavailable (`None`); leanness and the convergence test ran.
+///
+/// Regression: skipped trimming stages read as measured zero durations, or leanness hides in them.
 #[test]
 fn pure_consolidation_keeps_leanness_separate_from_skipped_trimming() -> Result<()> {
     let bounds = DesignBox::new(array![-1.0], array![1.0])?;
@@ -127,8 +138,10 @@ fn pure_consolidation_keeps_leanness_separate_from_skipped_trimming() -> Result<
     let record = &result.iterations[0];
     assert!(!record.rolled_back);
     assert!(record.trimming.is_none());
-    assert_eq!(record.timings.trimming_order, 0.0);
-    assert_eq!(record.timings.trim, 0.0);
+    assert_eq!(record.timings.trimming_order, None);
+    assert_eq!(record.timings.trim, None);
+    assert!(record.timings.leanness.is_some());
+    assert!(record.timings.convergence.is_some());
     assert_eq!(record.measure_after, 0.8);
     assert_eq!(result.candidate_box.lower(), &array![-0.4]);
     assert_eq!(result.candidate_box.upper(), &array![0.4]);
@@ -136,10 +149,12 @@ fn pure_consolidation_keeps_leanness_separate_from_skipped_trimming() -> Result<
     Ok(())
 }
 
-/// A batch with no acceptable row keeps its prior interval and reports skipped trimming stages as zero.
-/// The finite three-row batch still exposes a finite nonnegative candidate-measurement duration.
+/// A consolidation batch with no acceptable row keeps its prior interval. Its trimming, leanness, and convergence
+/// stages did not run, so they are unavailable (`None`), while its measured candidate-measurement duration is kept.
+///
+/// Regression: a stage that did not run reads as a measured zero duration.
 #[test]
-fn rollback_reports_zero_for_skipped_trimming_stages() -> Result<()> {
+fn rollback_reports_skipped_trimming_stages_as_unavailable() -> Result<()> {
     let bounds = DesignBox::new(array![-1.0], array![1.0])?;
     let mut sampler = |_box: &DesignBox, _count: usize, _rng: &mut dyn rand::RngCore| {
         Ok(array![[-0.8], [0.0], [0.8]])
@@ -167,9 +182,11 @@ fn rollback_reports_zero_for_skipped_trimming_stages() -> Result<()> {
     let record = &result.iterations[0];
     assert!(record.rolled_back);
     assert!(record.trimming.is_none());
-    assert_eq!(record.timings.trimming_order, 0.0);
-    assert_eq!(record.timings.trim, 0.0);
-    assert_eq!(record.timings.leanness, 0.0);
+    assert_eq!(record.timings.trimming_order, None);
+    assert_eq!(record.timings.trim, None);
+    assert_eq!(record.timings.leanness, None);
+    assert_eq!(record.timings.convergence, None);
+    assert!(record.timings.measure.is_some());
     assert_eq!(result.candidate_box, bounds);
     assert_stage_accounting(&record.timings, result.elapsed_seconds);
     Ok(())

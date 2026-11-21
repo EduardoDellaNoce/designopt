@@ -818,6 +818,7 @@ fn greedy_box_search(
             passes_completed: 0,
             search_complete: true,
             residual_exclusions: 0,
+            residual_exclusion_indices: Vec::new(),
         }));
     }
     let anchor_candidates: Vec<usize> = (0..samples.nrows())
@@ -979,18 +980,22 @@ fn greedy_box_search(
             }
         }
     }
-    let residual = best_box
+    // The residual rows are the requested exclusions inside the selected box, in ascending row order.
+    let residual: Vec<usize> = best_box
         .contains(samples)?
         .iter()
         .zip(&requested)
-        .filter(|(a, b)| **a && **b)
-        .count();
+        .enumerate()
+        .filter(|(_, (inside, requested))| **inside && **requested)
+        .map(|(row, _)| row)
+        .collect();
     Ok(Some(TrimResult {
         candidate_box: best_box,
         measure: best_stats.0,
         passes_completed,
         search_complete,
-        residual_exclusions: residual,
+        residual_exclusions: residual.len(),
+        residual_exclusion_indices: residual,
     }))
 }
 

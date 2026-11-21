@@ -561,6 +561,7 @@ const SHARED_COLUMNS: &[(&str, TableColumn)] = &[
 const BOX_COLUMNS: &[(&str, TableColumn)] = &[
     ("trimming_slack", TableColumn::Field("trimming.slack")),
     ("trimming_order", TableColumn::Field("trimming_order")),
+    ("leanness_order", TableColumn::Field("leanness_order")),
     (
         "save_evaluated_samples",
         TableColumn::Field("save_evaluated_samples"),
@@ -592,6 +593,10 @@ const BOX_COLUMNS: &[(&str, TableColumn)] = &[
 /// The padding columns map to the padding schedules. The scalar `maximum_padding` field has no column.
 const COMPONENT_COLUMNS: &[(&str, TableColumn)] = &[
     ("trimming_order", TableColumn::Field("trimming.order")),
+    (
+        "leanness_order",
+        TableColumn::Field("trimming.leanness_order"),
+    ),
     (
         "minimum_padding",
         TableColumn::Field("minimum_padding_schedule"),
@@ -1220,6 +1225,7 @@ fn apply_component_batch_option(
         sampling.batch_size,
         trimming.passes,
         trimming.order,
+        trimming.leanness_order,
         trimming.maximum_passes,
         trimming.retain_diagnostics,
         trimming.defer_leanness_updates,
@@ -1754,8 +1760,9 @@ where
 /// One retained iteration's scientific summary. Counts describe evaluated samples only.
 ///
 /// Normalized measures divide by the configured measure of the domain, so the units of one measure function cancel.
-/// A change ratio divides by the previous iteration. The first iteration has a zero predecessor,
-/// so its ratio is infinity for a positive value and NaN for a zero value, as in DesignOptPy.
+/// A change ratio divides by the previous iteration. The first iteration has a zero predecessor. A ratio is NaN
+/// (undefined) when the predecessor is zero, NaN, or infinite, or when the quotient is not finite, so the first
+/// ratio is always NaN, as in DesignOptPy. NaN never reads as a measured growth.
 #[derive(Debug, Clone, Serialize)]
 pub struct BoxIterationMetrics {
     /// Exploration or consolidation phase.
@@ -1788,9 +1795,9 @@ pub struct BoxIterationMetrics {
     pub normalized_measure_before_trim: Option<f64>,
     /// Post-trim measure divided by the domain measure. None when the domain measure is unavailable or zero.
     pub normalized_measure_after_trim: Option<f64>,
-    /// Change ratio of the pre-trim measure.
+    /// Change ratio of the pre-trim measure. NaN when undefined (see the type documentation).
     pub ratio_measure_change_before_trim: f64,
-    /// Change ratio of the post-trim measure.
+    /// Change ratio of the post-trim measure. NaN when undefined (see the type documentation).
     pub ratio_measure_change_after_trim: f64,
     /// Candidate-box side lengths before trimming, one per design variable.
     pub interval_size_before_trim: Vec<f64>,
@@ -1800,9 +1807,9 @@ pub struct BoxIterationMetrics {
     pub normalized_interval_size_before_trim: Vec<f64>,
     /// Post-trim side lengths divided by the domain side lengths. A fixed domain coordinate gives NaN.
     pub normalized_interval_size_after_trim: Vec<f64>,
-    /// Change ratio of each pre-trim side length.
+    /// Change ratio of each pre-trim side length. NaN where undefined.
     pub ratio_interval_size_change_before_trim: Vec<f64>,
-    /// Change ratio of each post-trim side length.
+    /// Change ratio of each post-trim side length. NaN where undefined.
     pub ratio_interval_size_change_after_trim: Vec<f64>,
     /// Stage durations of this iteration in seconds.
     pub timings: crate::IterationTimings,
@@ -1812,9 +1819,31 @@ pub struct BoxIterationMetrics {
     pub rolled_back: bool,
 }
 
-/// Return one change ratio. The first iteration has a zero predecessor.
+/// Return one change ratio `current / previous`, or NaN when it is undefined.
+///
+/// Inputs: the value of this iteration and the value of the previous one; `None` marks the first iteration, whose
+/// predecessor is zero. Output: the quotient, or NaN when the predecessor is zero, NaN, or infinite, or when the quotient
+/// is not finite. The ratio describes relative growth, and a growth from zero or from an undefined value has no finite
+/// ratio. An infinite ratio would read as a measured, unbounded growth in ratio plots, so NaN marks it undefined.
+/// DesignOptPy uses the same rule.
 fn change_ratio(current: f64, previous: Option<f64>) -> f64 {
-    current / previous.unwrap_or(0.0)
+    let previous = previous.unwrap_or(0.0);
+    let ratio = current / previous;
+    if previous == 0.0 || !previous.is_finite() || !ratio.is_finite() {
+        f64::NAN
+    } else {
+        ratio
+    }
+}
+
+/// Return the change ratio of an optional component metric, or `None` when it is undefined.
+///
+/// Inputs: the value of this iteration and the value of the previous one, each `None` when unavailable; the first
+/// iteration passes `None`, because its predecessor is zero. Output: `None` for an unavailable value or predecessor,
+/// and wherever `change_ratio` gives NaN; otherwise the finite quotient. Box metrics give NaN in the same cases.
+fn optional_change_ratio(current: Option<f64>, previous: Option<f64>) -> Option<f64> {
+    let ratio = change_ratio(current?, previous);
+    (!ratio.is_nan()).then_some(ratio)
 }
 
 /// Return one change ratio per entry of an aligned vector.
@@ -2243,17 +2272,18 @@ pub struct ComponentIterationMetrics {
     pub normalized_measure_before_trim: Option<f64>,
     /// Total post-trim measure divided by the design-space volume. None when either is unavailable, or the volume is zero.
     pub normalized_measure_after_trim: Option<f64>,
-    /// Change ratio of the total pre-trim measure. The first iteration has a zero predecessor. None when unavailable.
+    /// Change ratio of the total pre-trim measure. The first iteration has a zero predecessor. None when undefined:
+    /// an unavailable measure, a zero or nonfinite predecessor (so always for the first iteration), or a nonfinite quotient.
     pub ratio_measure_change_before_trim: Option<f64>,
-    /// Change ratio of the total post-trim measure. The first iteration has a zero predecessor. None when unavailable.
+    /// Change ratio of the total post-trim measure, with the `None` rule of `ratio_measure_change_before_trim`.
     pub ratio_measure_change_after_trim: Option<f64>,
     /// Pre-trim component measures divided by the volume of the component domain.
     pub normalized_component_measure_before_trim: Vec<Option<f64>>,
     /// Post-trim component measures divided by the volume of the component domain.
     pub normalized_component_measure_after_trim: Vec<Option<f64>>,
-    /// Change ratios of the pre-trim component measures.
+    /// Change ratios of the pre-trim component measures, with the `None` rule of `ratio_measure_change_before_trim`.
     pub ratio_component_measure_change_before_trim: Vec<Option<f64>>,
-    /// Change ratios of the post-trim component measures.
+    /// Change ratios of the post-trim component measures, with the `None` rule of `ratio_measure_change_before_trim`.
     pub ratio_component_measure_change_after_trim: Vec<Option<f64>>,
     /// Padding rows available after the padding limits.
     pub generated_padding: usize,
@@ -2332,6 +2362,7 @@ pub fn postprocess_components(result: &ComponentOptimizationResult) -> Result<Co
             .map(|(measure, volume)| measure.value.and_then(|value| normalized(value, *volume)))
             .collect()
     };
+    // An unavailable earlier measure and the zero predecessor of the first iteration both give `None`.
     let component_ratios = |measures: &[MeasureEstimate],
                             previous: Option<&Vec<MeasureEstimate>>|
      -> Vec<Option<f64>> {
@@ -2339,11 +2370,7 @@ pub fn postprocess_components(result: &ComponentOptimizationResult) -> Result<Co
             .iter()
             .enumerate()
             .map(|(i, measure)| {
-                let earlier = match previous {
-                    Some(row) => row[i].value?,
-                    None => 0.0,
-                };
-                Some(measure.value? / earlier)
+                optional_change_ratio(measure.value, previous.and_then(|row| row[i].value))
             })
             .collect()
     };
@@ -2357,10 +2384,8 @@ pub fn postprocess_components(result: &ComponentOptimizationResult) -> Result<Co
             let before = total(&record.measures_before);
             let after = total(&record.measures_after);
             let earlier = metrics.last();
-            let ratio = |value: Option<f64>, previous: Option<Option<f64>>| match previous {
-                Some(Some(previous)) => value.map(|value| value / previous),
-                Some(None) => None,
-                None => value.map(|value| value / 0.0),
+            let ratio = |value: Option<f64>, previous: Option<Option<f64>>| {
+                optional_change_ratio(value, previous.flatten())
             };
             let denominator = record.number_samples + record.used_padding;
             metrics.push(ComponentIterationMetrics {

@@ -90,6 +90,27 @@
 - Result signal: the text `none` fails with `the color 'none' draws nothing; choose a visible color`, as in
   DesignOptPy. It failed before as an unknown color, with another message. Texts that read before keep their color.
 
+### Archived effective options describe the executed run (result signal)
+
+- Result signal: the `effective_options_json` value of a diagnostic archive now holds the effective options of the
+  run (`BoxOptimizationResult::effective_options` of `designopt-sso`): the allocated phase limits and their sum, the
+  executed sample schedules, and the clipped initial growth rate. Before, it held the requested options, although the
+  key claimed the effective ones. Reason: DesignOptPy writes the effective options under the same key.
+
+### The optimization options cell writes the leanness order
+
+- The `optimization_options` cell of an X-Ray workbook now writes `leanness_order`, the new box option of
+  `designopt-sso`. Before, the cell had no such name, so a workbook lost a nondefault leanness order in the shared cell.
+  The reader accepts the name through the box batch-table column.
+
+### Archived stage times keep unavailable stages missing (result signal)
+
+- Result signal: the `<prefix>_generate_seconds`, `_evaluate_seconds`, `_label_seconds`, and `_trim_seconds` values of a
+  diagnostic archive are `Missing` when the stage did not run in that iteration, because the stage times of
+  `IterationTimings` in `designopt-sso` are now optional. For example, a consolidation batch that meets its purity has
+  no trim, so its `_trim_seconds` is `Missing`. Before, the value was `0.0`. `_total_seconds` is always a number.
+  Portable session JSON writes `null` for such a stage and still reads earlier numbers.
+
 ### Archived trimming measures describe the trim (result signal)
 
 - Result signal: the `<prefix>_trimming_measure` value of a session archive now holds the measure of the trimmed box,

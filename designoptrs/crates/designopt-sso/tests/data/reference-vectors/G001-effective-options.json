@@ -1,0 +1,335 @@
+{
+ "description": "Effective box options from requested options (BoxSsoOptions.effective_options). Inputs list every field that a rule reads; {'state': 'unavailable'} means not given (None). The phase limits come from phase_iterations: two explicit limits are used as given; otherwise the total (40 when not given) allocates each missing limit, total // 2 to exploration and the rest to consolidation without explicit limits, and max(0, total - explicit) to the other phase with one explicit limit. maximum_iterations becomes the sum of the phase limits. The phase schedules become the phase setting, or number_samples when the phase has none; every schedule is a list of counts whose last entry repeats, and an input schedule of one count is a one-entry list. number_samples becomes c when both phase schedules hold the one constant count c (a one-entry list), otherwise it keeps its value. With adaptive_growth, growth_rate is clipped to [minimum_growth_rate, maximum_growth_rate]. Compare exactly.",
+ "cases": [
+  {
+   "name": "defaults",
+   "inputs": {
+    "maximum_iterations": {
+     "state": "unavailable"
+    },
+    "maximum_exploration_iterations": {
+     "state": "unavailable"
+    },
+    "maximum_consolidation_iterations": {
+     "state": "unavailable"
+    },
+    "number_samples": 100,
+    "exploration_samples": {
+     "state": "unavailable"
+    },
+    "consolidation_samples": {
+     "state": "unavailable"
+    },
+    "growth_rate": 0.1,
+    "adaptive_growth": true,
+    "minimum_growth_rate": 0.0,
+    "maximum_growth_rate": 0.2
+   },
+   "effective": {
+    "maximum_iterations": 40,
+    "maximum_exploration_iterations": 20,
+    "maximum_consolidation_iterations": 20,
+    "exploration_samples": [
+     100
+    ],
+    "consolidation_samples": [
+     100
+    ],
+    "number_samples": 100,
+    "growth_rate": 0.1
+   }
+  },
+  {
+   "name": "total-7",
+   "inputs": {
+    "maximum_iterations": 7,
+    "maximum_exploration_iterations": {
+     "state": "unavailable"
+    },
+    "maximum_consolidation_iterations": {
+     "state": "unavailable"
+    },
+    "number_samples": 100,
+    "exploration_samples": {
+     "state": "unavailable"
+    },
+    "consolidation_samples": {
+     "state": "unavailable"
+    },
+    "growth_rate": 0.1,
+    "adaptive_growth": true,
+    "minimum_growth_rate": 0.0,
+    "maximum_growth_rate": 0.2
+   },
+   "effective": {
+    "maximum_iterations": 7,
+    "maximum_exploration_iterations": 3,
+    "maximum_consolidation_iterations": 4,
+    "exploration_samples": [
+     100
+    ],
+    "consolidation_samples": [
+     100
+    ],
+    "number_samples": 100,
+    "growth_rate": 0.1
+   }
+  },
+  {
+   "name": "exploration-5-total-3",
+   "inputs": {
+    "maximum_iterations": 3,
+    "maximum_exploration_iterations": 5,
+    "maximum_consolidation_iterations": {
+     "state": "unavailable"
+    },
+    "number_samples": 100,
+    "exploration_samples": {
+     "state": "unavailable"
+    },
+    "consolidation_samples": {
+     "state": "unavailable"
+    },
+    "growth_rate": 0.1,
+    "adaptive_growth": true,
+    "minimum_growth_rate": 0.0,
+    "maximum_growth_rate": 0.2
+   },
+   "effective": {
+    "maximum_iterations": 5,
+    "maximum_exploration_iterations": 5,
+    "maximum_consolidation_iterations": 0,
+    "exploration_samples": [
+     100
+    ],
+    "consolidation_samples": [
+     100
+    ],
+    "number_samples": 100,
+    "growth_rate": 0.1
+   }
+  },
+  {
+   "name": "consolidation-2-only",
+   "inputs": {
+    "maximum_iterations": {
+     "state": "unavailable"
+    },
+    "maximum_exploration_iterations": {
+     "state": "unavailable"
+    },
+    "maximum_consolidation_iterations": 2,
+    "number_samples": 100,
+    "exploration_samples": {
+     "state": "unavailable"
+    },
+    "consolidation_samples": {
+     "state": "unavailable"
+    },
+    "growth_rate": 0.1,
+    "adaptive_growth": true,
+    "minimum_growth_rate": 0.0,
+    "maximum_growth_rate": 0.2
+   },
+   "effective": {
+    "maximum_iterations": 40,
+    "maximum_exploration_iterations": 38,
+    "maximum_consolidation_iterations": 2,
+    "exploration_samples": [
+     100
+    ],
+    "consolidation_samples": [
+     100
+    ],
+    "number_samples": 100,
+    "growth_rate": 0.1
+   }
+  },
+  {
+   "name": "both-explicit-4-6-total-3",
+   "inputs": {
+    "maximum_iterations": 3,
+    "maximum_exploration_iterations": 4,
+    "maximum_consolidation_iterations": 6,
+    "number_samples": 100,
+    "exploration_samples": {
+     "state": "unavailable"
+    },
+    "consolidation_samples": {
+     "state": "unavailable"
+    },
+    "growth_rate": 0.1,
+    "adaptive_growth": true,
+    "minimum_growth_rate": 0.0,
+    "maximum_growth_rate": 0.2
+   },
+   "effective": {
+    "maximum_iterations": 10,
+    "maximum_exploration_iterations": 4,
+    "maximum_consolidation_iterations": 6,
+    "exploration_samples": [
+     100
+    ],
+    "consolidation_samples": [
+     100
+    ],
+    "number_samples": 100,
+    "growth_rate": 0.1
+   }
+  },
+  {
+   "name": "growth-0.5-adaptive",
+   "inputs": {
+    "maximum_iterations": {
+     "state": "unavailable"
+    },
+    "maximum_exploration_iterations": {
+     "state": "unavailable"
+    },
+    "maximum_consolidation_iterations": {
+     "state": "unavailable"
+    },
+    "number_samples": 100,
+    "exploration_samples": {
+     "state": "unavailable"
+    },
+    "consolidation_samples": {
+     "state": "unavailable"
+    },
+    "growth_rate": 0.5,
+    "adaptive_growth": true,
+    "minimum_growth_rate": 0.0,
+    "maximum_growth_rate": 0.2
+   },
+   "effective": {
+    "maximum_iterations": 40,
+    "maximum_exploration_iterations": 20,
+    "maximum_consolidation_iterations": 20,
+    "exploration_samples": [
+     100
+    ],
+    "consolidation_samples": [
+     100
+    ],
+    "number_samples": 100,
+    "growth_rate": 0.2
+   }
+  },
+  {
+   "name": "growth-0.5-not-adaptive",
+   "inputs": {
+    "maximum_iterations": {
+     "state": "unavailable"
+    },
+    "maximum_exploration_iterations": {
+     "state": "unavailable"
+    },
+    "maximum_consolidation_iterations": {
+     "state": "unavailable"
+    },
+    "number_samples": 100,
+    "exploration_samples": {
+     "state": "unavailable"
+    },
+    "consolidation_samples": {
+     "state": "unavailable"
+    },
+    "growth_rate": 0.5,
+    "adaptive_growth": false,
+    "minimum_growth_rate": 0.0,
+    "maximum_growth_rate": 0.2
+   },
+   "effective": {
+    "maximum_iterations": 40,
+    "maximum_exploration_iterations": 20,
+    "maximum_consolidation_iterations": 20,
+    "exploration_samples": [
+     100
+    ],
+    "consolidation_samples": [
+     100
+    ],
+    "number_samples": 100,
+    "growth_rate": 0.5
+   }
+  },
+  {
+   "name": "exploration-schedule-10-20-only",
+   "inputs": {
+    "maximum_iterations": {
+     "state": "unavailable"
+    },
+    "maximum_exploration_iterations": {
+     "state": "unavailable"
+    },
+    "maximum_consolidation_iterations": {
+     "state": "unavailable"
+    },
+    "number_samples": 100,
+    "exploration_samples": [
+     10,
+     20
+    ],
+    "consolidation_samples": {
+     "state": "unavailable"
+    },
+    "growth_rate": 0.1,
+    "adaptive_growth": true,
+    "minimum_growth_rate": 0.0,
+    "maximum_growth_rate": 0.2
+   },
+   "effective": {
+    "maximum_iterations": 40,
+    "maximum_exploration_iterations": 20,
+    "maximum_consolidation_iterations": 20,
+    "exploration_samples": [
+     10,
+     20
+    ],
+    "consolidation_samples": [
+     100
+    ],
+    "number_samples": 100,
+    "growth_rate": 0.1
+   }
+  },
+  {
+   "name": "both-schedules-30",
+   "inputs": {
+    "maximum_iterations": {
+     "state": "unavailable"
+    },
+    "maximum_exploration_iterations": {
+     "state": "unavailable"
+    },
+    "maximum_consolidation_iterations": {
+     "state": "unavailable"
+    },
+    "number_samples": 100,
+    "exploration_samples": [
+     30
+    ],
+    "consolidation_samples": [
+     30
+    ],
+    "growth_rate": 0.1,
+    "adaptive_growth": true,
+    "minimum_growth_rate": 0.0,
+    "maximum_growth_rate": 0.2
+   },
+   "effective": {
+    "maximum_iterations": 40,
+    "maximum_exploration_iterations": 20,
+    "maximum_consolidation_iterations": 20,
+    "exploration_samples": [
+     30
+    ],
+    "consolidation_samples": [
+     30
+    ],
+    "number_samples": 30,
+    "growth_rate": 0.1
+   }
+  }
+ ]
+}

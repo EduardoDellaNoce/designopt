@@ -1,0 +1,162 @@
+{
+ "description": "trim_box residual exclusions. 'order' is one zero-based removal order; the requested exclusions are its rows. 'start_box' {'state': 'unavailable'} means no start box: the strict bounding box of all rows. The default measure is the box volume times the viable fraction of the rows inside the box. residual_exclusion_indices are the requested rows inside the selected box (inclusive bounds), zero-based and ascending; residual_exclusions is their count; all_requested_exclusions_removed is true when the count is zero. Compare indices, counts, and flags exactly; boxes and measures with relative tolerance 1e-12.",
+ "cases": [
+  {
+   "name": "one-dimensional-shared-coordinate",
+   "samples": [
+    [
+     0.0
+    ],
+    [
+     1.0
+    ],
+    [
+     1.0
+    ],
+    [
+     2.0
+    ]
+   ],
+   "viable": [
+    true,
+    true,
+    false,
+    true
+   ],
+   "order": [
+    2
+   ],
+   "start_box": {
+    "lower": [
+     0.0
+    ],
+    "upper": [
+     2.0
+    ]
+   },
+   "slack": 0.5,
+   "passes": "single",
+   "candidate_box": {
+    "lower": [
+     1.0
+    ],
+    "upper": [
+     2.0
+    ]
+   },
+   "measure": 0.6666666666666666,
+   "residual_exclusions": 1,
+   "residual_exclusion_indices": [
+    2
+   ],
+   "all_requested_exclusions_removed": false
+  },
+  {
+   "name": "two-dimensional-every-exclusion-leaves",
+   "samples": [
+    [
+     0.0,
+     0.0
+    ],
+    [
+     1.0,
+     1.0
+    ],
+    [
+     0.2,
+     0.9
+    ],
+    [
+     0.9,
+     0.2
+    ],
+    [
+     0.5,
+     0.5
+    ]
+   ],
+   "viable": [
+    true,
+    true,
+    false,
+    false,
+    true
+   ],
+   "order": [
+    2,
+    3
+   ],
+   "start_box": {
+    "state": "unavailable"
+   },
+   "slack": 0.5,
+   "passes": "full",
+   "candidate_box": {
+    "lower": [
+     0.0,
+     0.0
+    ],
+    "upper": [
+     0.7,
+     0.7
+    ]
+   },
+   "measure": 0.48999999999999994,
+   "residual_exclusions": 0,
+   "residual_exclusion_indices": [],
+   "all_requested_exclusions_removed": true
+  },
+  {
+   "name": "empty-order",
+   "samples": [
+    [
+     0.0,
+     0.0
+    ],
+    [
+     1.0,
+     1.0
+    ],
+    [
+     0.2,
+     0.9
+    ],
+    [
+     0.9,
+     0.2
+    ],
+    [
+     0.5,
+     0.5
+    ]
+   ],
+   "viable": [
+    true,
+    true,
+    false,
+    false,
+    true
+   ],
+   "order": [],
+   "start_box": {
+    "state": "unavailable"
+   },
+   "slack": 0.5,
+   "passes": "full",
+   "candidate_box": {
+    "lower": [
+     0.0,
+     0.0
+    ],
+    "upper": [
+     1.0,
+     1.0
+    ]
+   },
+   "measure": 0.6,
+   "residual_exclusions": 0,
+   "residual_exclusion_indices": [],
+   "all_requested_exclusions_removed": true
+  }
+ ]
+}

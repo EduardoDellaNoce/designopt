@@ -97,21 +97,17 @@ pub fn label_evaluation_with_callbacks(
     })
 }
 
-/// Build the one leanness visit order. The built-in order uses ascending scores.
-/// A custom ordering must return one order, because leanness accepts one. An empty selection returns no visits.
+/// Build the one leanness visit order with the mode `BoxSsoOptions::leanness_order`.
+/// A `random` mode draws from the run generator. A custom ordering takes precedence and must return one order,
+/// because leanness accepts one. An empty selection returns no visits.
 fn leanness_order(
     exclude: ArrayView1<'_, bool>,
     scores: ArrayView1<'_, f64>,
+    mode: TrimmingOrderMode,
     rng: &mut impl Rng,
     ordering: Option<&mut dyn BoxOrdering>,
 ) -> Result<Vec<usize>> {
-    let orders = trimming_order_with(
-        exclude,
-        scores,
-        TrimmingOrderMode::ScoreAscending,
-        rng,
-        ordering,
-    )?;
+    let orders = trimming_order_with(exclude, scores, mode, rng, ordering)?;
     if orders.len() > 1 {
         return Err(DesignOptError::InvalidInput(
             "a leanness ordering must return one order".into(),
@@ -275,6 +271,8 @@ pub fn optimize_box_seeded<E: DesignEvaluator + ?Sized>(
 /// thread, so that combination is an input error before any evaluation.
 /// After these checks and before its first draw, the run copies a `ChaCha8Rng` generator into
 /// `initial_rng_state`. Another generator type gives `None`. The generator type must own its state (`'static`).
+/// Then it records `options.effective_options()` in `effective_options` and calls `evaluator.snapshot()` once
+/// for `evaluator_snapshot`, before the first batch. An error of the snapshot propagates.
 pub fn optimize_box_with<E: DesignEvaluator + ?Sized, R: Rng + 'static>(
     evaluator: &mut E,
     initial: &DesignBox,
@@ -310,6 +308,10 @@ pub fn optimize_box_with<E: DesignEvaluator + ?Sized, R: Rng + 'static>(
     }
     let initial_rng_state = initial_generator_state(rng);
     let start_run = Instant::now();
+    // The run record states the executed options next to the requested ones.
+    let effective_options = options.effective_options()?;
+    // The snapshot records evaluator values before the first batch, also when no batch runs.
+    let evaluator_snapshot = evaluator.snapshot()?;
     let measure: &BoxMeasure<'_> = callbacks.measure.unwrap_or(&default_box_measure);
     let mut current = initial.clone();
     let mut current_measure = checked_measure(measure(&current, Some(1.0))?)?;
@@ -345,6 +347,8 @@ pub fn optimize_box_with<E: DesignEvaluator + ?Sized, R: Rng + 'static>(
             let start_iteration = Instant::now();
             let mut timings = IterationTimings::default();
             let requested = options.sample_count(phase, iteration);
+            // Whole-batch admission: the batch runs only when it fits every remaining cap. Both caps are tested,
+            // so the classification and the summary know each cap that refused it.
             let phase_refused =
                 phase_cap.is_some_and(|cap| requested > cap.saturating_sub(phase_rows));
             let total_refused = options
@@ -358,7 +362,7 @@ pub fn optimize_box_with<E: DesignEvaluator + ?Sized, R: Rng + 'static>(
             let before = if phase == OptimizationPhase::Exploration {
                 let stage = Instant::now();
                 let grown = current.grow(domain, rate)?;
-                timings.grow = stage.elapsed().as_secs_f64();
+                timings.grow = Some(stage.elapsed().as_secs_f64());
                 grown
             } else {
                 current.clone()
@@ -380,7 +384,7 @@ pub fn optimize_box_with<E: DesignEvaluator + ?Sized, R: Rng + 'static>(
                     "sampler must return the requested finite rows inside the candidate box".into(),
                 ));
             }
-            timings.generate = stage.elapsed().as_secs_f64();
+            timings.generate = Some(stage.elapsed().as_secs_f64());
             let stage = Instant::now();
             evaluation_batches = evaluation_batches.checked_add(1).ok_or_else(|| {
                 DesignOptError::Numerical("evaluation batch count overflow".into())
@@ -391,7 +395,7 @@ pub fn optimize_box_with<E: DesignEvaluator + ?Sized, R: Rng + 'static>(
                     "evaluator must return exactly one row per sampled design".into(),
                 ));
             }
-            timings.evaluate = stage.elapsed().as_secs_f64();
+            timings.evaluate = Some(stage.elapsed().as_secs_f64());
             total_rows = total_rows
                 .checked_add(requested)
                 .ok_or_else(|| DesignOptError::Numerical("evaluated row count overflow".into()))?;
@@ -399,6 +403,8 @@ pub fn optimize_box_with<E: DesignEvaluator + ?Sized, R: Rng + 'static>(
                 .checked_add(requested)
                 .ok_or_else(|| DesignOptError::Numerical("phase row count overflow".into()))?;
             facts.phase_rows[phase_index] = phase_rows;
+            // The batch reached the evaluator, so it is an evaluated batch of its phase.
+            facts.phase_iterations[phase_index] += 1;
             let stage = Instant::now();
             let labels = label_evaluation_with_callbacks(
                 &evaluation,
@@ -419,7 +425,7 @@ pub fn optimize_box_with<E: DesignEvaluator + ?Sized, R: Rng + 'static>(
                     .as_mut()
                     .map(|callback| &mut **callback as &mut dyn DeficitScore),
             )?;
-            timings.label = stage.elapsed().as_secs_f64();
+            timings.label = Some(stage.elapsed().as_secs_f64());
             let stage = Instant::now();
             let good_count = labels.is_good_performance.iter().filter(|v| **v).count();
             let feasible_count = labels.is_physically_feasible.iter().filter(|v| **v).count();
@@ -435,7 +441,8 @@ pub fn optimize_box_with<E: DesignEvaluator + ?Sized, R: Rng + 'static>(
             let joint_count = joint.iter().filter(|v| **v).count();
             let purity = acceptable_count as f64 / requested as f64;
             let useful_fraction = useful_count as f64 / requested as f64;
-            timings.count = stage.elapsed().as_secs_f64();
+            timings.count = Some(stage.elapsed().as_secs_f64());
+            facts.last_batch_invalid = joint_count == 0;
             log::debug!(
                 "box SSO {} iteration {} counts: samples={} good={} physically_feasible={} acceptable={} useful={} joint={}",
                 phase.as_str(),
@@ -454,7 +461,7 @@ pub fn optimize_box_with<E: DesignEvaluator + ?Sized, R: Rng + 'static>(
             // Every batch records its own measure before the trim. An invalid batch records the accepted measure after its rollback.
             let stage = Instant::now();
             let measure_before = checked_measure(measure(&before, Some(useful_fraction))?)?;
-            timings.measure = stage.elapsed().as_secs_f64();
+            timings.measure = Some(stage.elapsed().as_secs_f64());
             let purity_satisfied = phase == OptimizationPhase::Consolidation
                 && purity >= options.consolidation_purity
                 && !rollback;
@@ -481,7 +488,7 @@ pub fn optimize_box_with<E: DesignEvaluator + ?Sized, R: Rng + 'static>(
                 if update == GrowthRateUpdate::ReducedAfterRollback {
                     growth_rate_after_rollback = Some(next);
                 }
-                timings.adapt_growth_rate = stage.elapsed().as_secs_f64();
+                timings.adapt_growth_rate = Some(stage.elapsed().as_secs_f64());
             }
             if rollback {
                 log::warn!(
@@ -503,6 +510,7 @@ pub fn optimize_box_with<E: DesignEvaluator + ?Sized, R: Rng + 'static>(
                         let order = leanness_order(
                             excluded.view(),
                             labels.score.view(),
+                            options.leanness_order,
                             rng,
                             callbacks
                                 .leanness_ordering
@@ -516,7 +524,7 @@ pub fn optimize_box_with<E: DesignEvaluator + ?Sized, R: Rng + 'static>(
                             &after,
                             options.trimming.slack,
                         )?;
-                        timings.leanness = stage.elapsed().as_secs_f64();
+                        timings.leanness = Some(stage.elapsed().as_secs_f64());
                         let stage = Instant::now();
                         let inside = after.contains(samples.view())?;
                         let count = inside.iter().filter(|inside| **inside).count();
@@ -530,7 +538,7 @@ pub fn optimize_box_with<E: DesignEvaluator + ?Sized, R: Rng + 'static>(
                             &after,
                             (count > 0).then(|| useful as f64 / count as f64),
                         )?)?;
-                        timings.measure += stage.elapsed().as_secs_f64();
+                        *timings.measure.get_or_insert(0.0) += stage.elapsed().as_secs_f64();
                     }
                 } else {
                     let stage = Instant::now();
@@ -545,7 +553,7 @@ pub fn optimize_box_with<E: DesignEvaluator + ?Sized, R: Rng + 'static>(
                             .as_mut()
                             .map(|callback| &mut **callback as &mut dyn BoxOrdering),
                     )?;
-                    timings.trimming_order = stage.elapsed().as_secs_f64();
+                    timings.trimming_order = Some(stage.elapsed().as_secs_f64());
                     let stage = Instant::now();
                     // A batch without a rejected row needs no trimming, so no trimmer runs for it.
                     let mut raw = if acceptable_count == requested {
@@ -555,6 +563,7 @@ pub fn optimize_box_with<E: DesignEvaluator + ?Sized, R: Rng + 'static>(
                             passes_completed: 0,
                             search_complete: true,
                             residual_exclusions: 0,
+                            residual_exclusion_indices: Vec::new(),
                         }
                     } else if let Some(trimmer) = callbacks.trimmer.as_mut() {
                         trimmer.trim(
@@ -611,24 +620,29 @@ pub fn optimize_box_with<E: DesignEvaluator + ?Sized, R: Rng + 'static>(
                     for index in orders.iter().flatten() {
                         requested_exclusions[*index] = true;
                     }
-                    raw.residual_exclusions = raw
+                    // Recount the residual rows for every trimmer, so a custom trimmer reports them too.
+                    raw.residual_exclusion_indices = raw
                         .candidate_box
                         .contains(samples.view())?
                         .iter()
                         .zip(&requested_exclusions)
-                        .filter(|(inside, excluded)| **inside && **excluded)
-                        .count();
+                        .enumerate()
+                        .filter(|(_, (inside, excluded))| **inside && **excluded)
+                        .map(|(row, _)| row)
+                        .collect();
+                    raw.residual_exclusions = raw.residual_exclusion_indices.len();
                     after = raw.candidate_box.clone();
                     measure_after = raw.measure;
                     incomplete_trim |= !raw.search_complete;
                     trimming = Some(raw);
-                    timings.trim = stage.elapsed().as_secs_f64();
+                    timings.trim = Some(stage.elapsed().as_secs_f64());
                     if options.apply_leanness == LeannessPolicy::Always {
                         let stage = Instant::now();
                         let lean_exclude = labels.is_useful.mapv(|v| !v);
                         let order = leanness_order(
                             lean_exclude.view(),
                             labels.score.view(),
+                            options.leanness_order,
                             rng,
                             callbacks
                                 .leanness_ordering
@@ -642,7 +656,7 @@ pub fn optimize_box_with<E: DesignEvaluator + ?Sized, R: Rng + 'static>(
                             &after,
                             options.trimming.slack,
                         )?;
-                        timings.leanness = stage.elapsed().as_secs_f64();
+                        timings.leanness = Some(stage.elapsed().as_secs_f64());
                         let stage = Instant::now();
                         let inside = after.contains(samples.view())?;
                         let n_inside = inside.iter().filter(|v| **v).count();
@@ -653,46 +667,49 @@ pub fn optimize_box_with<E: DesignEvaluator + ?Sized, R: Rng + 'static>(
                             .count();
                         let fraction = (n_inside > 0).then(|| n_useful as f64 / n_inside as f64);
                         measure_after = checked_measure(measure(&after, fraction)?)?;
-                        timings.measure += stage.elapsed().as_secs_f64();
+                        *timings.measure.get_or_insert(0.0) += stage.elapsed().as_secs_f64();
                         // The trimming evidence keeps the trimmed box. The after-trim fields hold the lean box.
                     }
                 }
             }
-            let stage = Instant::now();
-            let geometry_change = if phase == OptimizationPhase::Exploration
-                && !rollback
-                && (!options.fixed_exploration_iterations || options.save_geometry_change)
-            {
-                let change = if let Some(callback) = callbacks.geometry_change.as_mut() {
-                    callback(&current, &after)?
-                } else {
-                    box_relative_change(&current, &after, domain)?
-                };
-                if !change.is_finite() || change < 0.0 {
-                    return Err(DesignOptError::InvalidInput(
-                        "geometry_change must return a finite nonnegative scalar".into(),
-                    ));
+            // A rolled-back or invalid batch cannot converge, so its convergence test does not run and its time
+            // stays `None`.
+            let mut geometry_change = None;
+            let mut converged = false;
+            if !rollback {
+                let stage = Instant::now();
+                if phase == OptimizationPhase::Exploration
+                    && (!options.fixed_exploration_iterations || options.save_geometry_change)
+                {
+                    let change = if let Some(callback) = callbacks.geometry_change.as_mut() {
+                        callback(&current, &after)?
+                    } else {
+                        box_relative_change(&current, &after, domain)?
+                    };
+                    if !change.is_finite() || change < 0.0 {
+                        return Err(DesignOptError::InvalidInput(
+                            "geometry_change must return a finite nonnegative scalar".into(),
+                        ));
+                    }
+                    geometry_change = Some(change);
                 }
-                Some(change)
-            } else {
-                None
-            };
-            let successful = !rollback && trimming.as_ref().is_none_or(|trim| trim.search_complete);
-            let converged = successful
-                && match phase {
-                    OptimizationPhase::Exploration => {
-                        !options.fixed_exploration_iterations
-                            && purity >= options.exploration_purity
-                            && geometry_change.is_some_and(|change| {
-                                change <= options.exploration_geometry_tolerance
-                            })
-                    }
-                    OptimizationPhase::Consolidation => {
-                        !options.fixed_consolidation_iterations
-                            && purity >= options.consolidation_purity
-                    }
-                };
-            timings.convergence = stage.elapsed().as_secs_f64();
+                let successful = trimming.as_ref().is_none_or(|trim| trim.search_complete);
+                converged = successful
+                    && match phase {
+                        OptimizationPhase::Exploration => {
+                            !options.fixed_exploration_iterations
+                                && purity >= options.exploration_purity
+                                && geometry_change.is_some_and(|change| {
+                                    change <= options.exploration_geometry_tolerance
+                                })
+                        }
+                        OptimizationPhase::Consolidation => {
+                            !options.fixed_consolidation_iterations
+                                && purity >= options.consolidation_purity
+                        }
+                    };
+                timings.convergence = Some(stage.elapsed().as_secs_f64());
+            }
             timings.total = start_iteration.elapsed().as_secs_f64();
             let record = BoxIterationRecord {
                 iteration: iteration + 1,
@@ -759,12 +776,20 @@ pub fn optimize_box_with<E: DesignEvaluator + ?Sized, R: Rng + 'static>(
                 current = after;
                 current_measure = measure_after;
             }
+            // Each phase sets only its own fact, so a consolidation stop keeps the exploration convergence that came
+            // before it. The fact is recorded before the stop check, so a requested stop in the iteration that met the
+            // criterion keeps it, as in component runs.
+            if converged {
+                match phase {
+                    OptimizationPhase::Exploration => facts.exploration_converged = true,
+                    OptimizationPhase::Consolidation => facts.consolidation_converged = true,
+                }
+            }
             if requested_stop {
                 facts.stopped = true;
                 break 'phases;
             }
             if converged {
-                facts.exploration_converged = phase == OptimizationPhase::Exploration;
                 break;
             }
             if rollback && phase == OptimizationPhase::Consolidation {
@@ -773,12 +798,19 @@ pub fn optimize_box_with<E: DesignEvaluator + ?Sized, R: Rng + 'static>(
             }
         }
     }
+    // Final processing: final leanness, the witness check, the stop classification, and the final measures.
+    // `FinalizationTimings` keeps its seconds apart from the iteration records.
+    let finalization_start = Instant::now();
+    let mut final_leanness_seconds = None;
+    // A box search is incomplete only when the pass cap stopped it, so an incomplete box trim is a work limit.
     if incomplete_trim {
         facts.incomplete_trim = Some(SsoTerminationReason::WorkLimit);
+        facts.trimming_search_incomplete = true;
     }
     if options.apply_leanness != LeannessPolicy::Never
         && let Some((samples, labels)) = &last_valid
     {
+        let stage = Instant::now();
         let joint = Array1::from_iter(
             labels
                 .is_acceptable
@@ -790,6 +822,7 @@ pub fn optimize_box_with<E: DesignEvaluator + ?Sized, R: Rng + 'static>(
         let order = leanness_order(
             excluded.view(),
             labels.score.view(),
+            options.leanness_order,
             rng,
             callbacks
                 .leanness_ordering
@@ -803,6 +836,7 @@ pub fn optimize_box_with<E: DesignEvaluator + ?Sized, R: Rng + 'static>(
             &current,
             options.trimming.slack,
         )?;
+        final_leanness_seconds = Some(stage.elapsed().as_secs_f64());
     }
     if let Some((samples, labels)) = &last_valid {
         let inside = current.contains(samples.view())?;
@@ -817,6 +851,14 @@ pub fn optimize_box_with<E: DesignEvaluator + ?Sized, R: Rng + 'static>(
         ],
     );
     let termination_reason = TerminationFacts::primary(&termination_reasons);
+    let operation_summary = facts.summary(
+        options.maximum_function_evaluations,
+        [
+            options.maximum_exploration_evaluations,
+            options.maximum_consolidation_evaluations,
+        ],
+        (exploration, consolidation),
+    );
     if termination_reason == SsoTerminationReason::NoValidSample && !any_acceptable {
         log::warn!(
             "box SSO found no acceptable sampled design in any iteration; check that the initial design satisfies the requirements"
@@ -835,21 +877,29 @@ pub fn optimize_box_with<E: DesignEvaluator + ?Sized, R: Rng + 'static>(
         Err(DesignOptError::Numerical(_)) => None,
         Err(error) => return Err(error),
     };
+    let finalization_timings = FinalizationTimings {
+        leanness: final_leanness_seconds,
+        total: finalization_start.elapsed().as_secs_f64(),
+    };
     Ok(BoxOptimizationResult {
         initial_design: initial.clone(),
         design_space: domain.clone(),
         candidate_box: current,
         options: options.clone(),
+        effective_options,
+        evaluator_snapshot,
         iterations: history,
         n_iterations: total_iterations,
         evaluated_rows: total_rows,
         evaluation_batches,
         termination_reason,
         termination_reasons,
+        operation_summary,
         has_useful_retained_evidence: facts.useful_witness,
         final_measure,
         domain_measure,
         elapsed_seconds: start_run.elapsed().as_secs_f64(),
+        finalization_timings,
         random_provenance: None,
         initial_rng_state,
     })

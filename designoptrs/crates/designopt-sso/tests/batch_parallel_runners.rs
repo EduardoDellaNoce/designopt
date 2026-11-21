@@ -27,12 +27,17 @@ fn disk_evaluator(samples: ArrayView2<'_, f64>) -> Result<DesignEvaluation> {
 
 /// Serialize a record and remove every wall-time field, which depends on processor load.
 /// Input: any serializable record. Output: its JSON value without `elapsed_seconds`, `timings`,
-/// and `cumulative_seconds` entries, at any depth.
+/// `cumulative_seconds`, and `finalization_timings` entries, at any depth.
 fn without_times(record: &impl Serialize) -> serde_json::Value {
     fn strip(value: &mut serde_json::Value) {
         match value {
             serde_json::Value::Object(entries) => {
-                for key in ["elapsed_seconds", "timings", "cumulative_seconds"] {
+                for key in [
+                    "elapsed_seconds",
+                    "timings",
+                    "cumulative_seconds",
+                    "finalization_timings",
+                ] {
                     entries.remove(key);
                 }
                 entries.values_mut().for_each(strip);

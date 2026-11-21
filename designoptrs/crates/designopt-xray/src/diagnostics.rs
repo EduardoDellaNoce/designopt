@@ -91,9 +91,10 @@ impl XRaySession {
             archive.missing("accepted_configuration_json");
             archive.missing("accepted_domain_revision");
         }
+        // The executed options: allocated phase limits, executed schedules, and the clipped initial growth rate.
         archive.text(
             "effective_options_json",
-            &serde_json::to_string(&native.options).map_err(json_error)?,
+            &serde_json::to_string(&native.effective_options).map_err(json_error)?,
         );
         archive.text(
             "termination_reason",
@@ -157,15 +158,20 @@ impl XRaySession {
             } else {
                 archive.missing(&format!("{prefix}_growth_rate"));
             }
+            // A stage that did not run in this iteration has no time, so its value is missing, not zero.
             for (name, value) in [
                 ("generate", record.timings.generate),
                 ("evaluate", record.timings.evaluate),
                 ("label", record.timings.label),
                 ("trim", record.timings.trim),
-                ("total", record.timings.total),
             ] {
-                archive.number(&format!("{prefix}_{name}_seconds"), value);
+                let key = format!("{prefix}_{name}_seconds");
+                match value {
+                    Some(seconds) => archive.number(&key, seconds),
+                    None => archive.missing(&key),
+                }
             }
+            archive.number(&format!("{prefix}_total_seconds"), record.timings.total);
             archive.optional_bounds(
                 &format!("{prefix}_box_before"),
                 record.candidate_box_before_trim.as_ref(),

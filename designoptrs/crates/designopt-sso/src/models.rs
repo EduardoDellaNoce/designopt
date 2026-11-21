@@ -266,15 +266,83 @@ pub enum GrowthRateUpdate {
     SkippedNoMeasuredIncrease,
 }
 
+/// Work counts and independent run facts of one solution space optimization (SSO) run.
+///
+/// An evaluated batch is a batch whose rows reached the evaluator. A batch that an evaluation cap or a work limit
+/// stopped before evaluation is not an evaluated batch. A cap that is `None` is never exhausted. Box and component
+/// results fill it, also when history retention is off. DesignOptPy `SsoOperationSummary` has the same fields.
+///
+/// The flags are independent facts. For example, a run with fixed consolidation iterations can meet the
+/// consolidation purity in its last batch and exhaust its consolidation iterations at the same time. A run status
+/// names one fact in a priority order, so `termination_reasons` can omit a fact that this record keeps: the
+/// exploration cap names the run only without a consolidation phase, but `exploration_budget_exhausted` is set
+/// whenever that cap was reached or refused a batch.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub struct SsoOperationSummary {
+    /// Evaluated design rows of the run.
+    pub total_evaluations: usize,
+    /// Evaluated design rows of exploration.
+    pub exploration_evaluations: usize,
+    /// Evaluated design rows of consolidation.
+    pub consolidation_evaluations: usize,
+    /// Evaluated batches of exploration.
+    pub exploration_iterations: usize,
+    /// Evaluated batches of consolidation.
+    pub consolidation_iterations: usize,
+    /// `total_evaluations` reached `maximum_function_evaluations`, or that cap refused a scheduled batch in either phase.
+    /// Box and component runs test the total cap and the phase cap independently, so a batch that both caps refuse
+    /// sets this flag and the flag of the phase cap.
+    pub total_budget_exhausted: bool,
+    /// `exploration_evaluations` reached `maximum_exploration_evaluations`, or that cap refused an exploration batch.
+    pub exploration_budget_exhausted: bool,
+    /// `consolidation_evaluations` reached `maximum_consolidation_evaluations`, or that cap refused a consolidation batch.
+    pub consolidation_budget_exhausted: bool,
+    /// The evaluated exploration batches reached the effective exploration limit. A zero limit counts as exhausted.
+    pub exploration_iterations_exhausted: bool,
+    /// The evaluated consolidation batches reached the effective consolidation limit. A zero limit counts as exhausted.
+    pub consolidation_iterations_exhausted: bool,
+    /// The last evaluated consolidation batch met `consolidation_purity`. False for an invalid batch and for a run
+    /// without an evaluated consolidation batch.
+    pub purity_satisfied: bool,
+    /// Exploration stopped at its convergence criterion.
+    ///
+    /// Box and component runs record convergence before the progress callback. So a progress-callback stop in the
+    /// iteration that met the criterion keeps the flag true, and the status stays `Stopped`.
+    pub converged_exploration: bool,
+    /// The purity test stopped consolidation early, which needs `fixed_consolidation_iterations = false`.
+    /// A progress-callback stop follows the rule of `converged_exploration`.
+    pub converged_consolidation: bool,
+    /// The latest evaluated batch of either phase had no row that is both acceptable and useful. False for a run
+    /// without an evaluated batch.
+    pub last_batch_invalid: bool,
+    /// A trimming search of an iteration stopped at a work limit: the pass cap `maximum_passes`, or, in a component
+    /// search, a geometry work limit (status `WorkLimit`) of the trim or of the iteration leanness.
+    ///
+    /// A box search is incomplete only at the pass cap. The built-in component trimmer reports a pass cap that refused
+    /// a further requested pass in `ComponentTrimResult::stopped_at_pass_cap`. A whole trimmer does not report it, so
+    /// its incomplete search counts as stopped at the pass cap when it reports at least `maximum_passes` passes. A
+    /// search that is incomplete only because of unavailable geometry does not set the flag; `GeometryUnavailable` in
+    /// `termination_reasons` records that fact. Final leanness is not an iteration search, so it does not set the flag.
+    pub trimming_search_incomplete: bool,
+}
+
 /// Accumulate stopping facts independently of optional history retention.
 #[derive(Default)]
 pub(crate) struct TerminationFacts {
     pub phase_rows: [usize; 2],
+    /// Evaluated batches of each phase, counted right after the evaluator call.
+    pub phase_iterations: [usize; 2],
     pub has_consolidation: bool,
     pub invalid_sample: bool,
     pub useful_witness: bool,
     pub consolidation_pure: bool,
     pub exploration_converged: bool,
+    /// The purity test stopped consolidation early.
+    pub consolidation_converged: bool,
+    /// The latest evaluated batch had no acceptable and useful row, from the joint count of its count stage.
+    pub last_batch_invalid: bool,
+    /// A trimming search of an iteration stopped at a work limit (see `SsoOperationSummary`).
+    pub trimming_search_incomplete: bool,
     pub geometry_incomplete: bool,
     pub work_stop: Option<SsoTerminationReason>,
     pub incomplete_trim: Option<SsoTerminationReason>,
@@ -284,6 +352,50 @@ pub(crate) struct TerminationFacts {
 }
 
 impl TerminationFacts {
+    /// Build the operation summary of the run from the accumulated facts.
+    ///
+    /// Inputs: the optional total and phase row caps of the run options, and the effective phase iteration limits
+    /// (`phase_iterations`). Output: the counts and flags of `SsoOperationSummary`. A cap is exhausted when its rows
+    /// reach it or when it refused a scheduled batch. Whole-batch admission can leave up to one batch minus one row
+    /// of a cap unused, so the row count alone does not show the stop. A cap of `None` is never exhausted. A phase
+    /// limit is exhausted when the evaluated batches of the phase reach it, so a zero limit is always exhausted.
+    pub fn summary(
+        &self,
+        total_cap: Option<usize>,
+        phase_caps: [Option<usize>; 2],
+        phase_limits: (usize, usize),
+    ) -> SsoOperationSummary {
+        let total = self.phase_rows[0].saturating_add(self.phase_rows[1]);
+        let exhausted = |cap: Option<usize>, rows: usize, refused: bool| {
+            cap.is_some_and(|cap| refused || rows >= cap)
+        };
+        SsoOperationSummary {
+            total_evaluations: total,
+            exploration_evaluations: self.phase_rows[0],
+            consolidation_evaluations: self.phase_rows[1],
+            exploration_iterations: self.phase_iterations[0],
+            consolidation_iterations: self.phase_iterations[1],
+            total_budget_exhausted: exhausted(total_cap, total, self.total_refused),
+            exploration_budget_exhausted: exhausted(
+                phase_caps[0],
+                self.phase_rows[0],
+                self.phase_refused[0],
+            ),
+            consolidation_budget_exhausted: exhausted(
+                phase_caps[1],
+                self.phase_rows[1],
+                self.phase_refused[1],
+            ),
+            exploration_iterations_exhausted: self.phase_iterations[0] >= phase_limits.0,
+            consolidation_iterations_exhausted: self.phase_iterations[1] >= phase_limits.1,
+            purity_satisfied: self.consolidation_pure,
+            converged_exploration: self.exploration_converged,
+            converged_consolidation: self.consolidation_converged,
+            last_batch_invalid: self.last_batch_invalid,
+            trimming_search_incomplete: self.trimming_search_incomplete,
+        }
+    }
+
     /// Return all applicable reasons in target priority using optional total and phase row caps.
     /// Counts include completed evaluator rows; refused batches contribute no evaluator rows.
     pub fn classify(
@@ -405,6 +517,20 @@ pub struct TrimResult {
     pub search_complete: bool,
     /// Number of distinct requested exclusions still inside the selected box.
     pub residual_exclusions: usize,
+    /// Zero-based rows of the trimming input that `residual_exclusions` counts, in ascending order: the requested
+    /// exclusions (the rows named in any removal order) inside the selected box, with inclusive bounds. Its length
+    /// equals `residual_exclusions`. An empty order requests nothing, so it gives no row. Inclusive boundaries, slack
+    /// one, or coincident contradictory rows can leave exclusions inside. A box run recounts both fields for every
+    /// trimmer, so a custom trimmer can return an empty vector. DesignOptPy `BoxTrimResult.residual_exclusion_indices`
+    /// has the same meaning.
+    pub residual_exclusion_indices: Vec<usize>,
+}
+
+impl TrimResult {
+    /// Return whether no requested exclusion remains inside the selected box: `residual_exclusion_indices` is empty.
+    pub fn all_requested_exclusions_removed(&self) -> bool {
+        self.residual_exclusion_indices.is_empty()
+    }
 }
 
 /// Per-row scores and labels. Labels derive from deficits, not score signs.
@@ -507,6 +633,16 @@ pub struct BoxSsoOptions {
     pub save_geometry_change: bool,
     /// Rejected-sample ordering strategy.
     pub trimming_order: TrimmingOrderMode,
+    /// Removal order of leanness, independent of `trimming_order`. Default `ScoreAscending` (lowest score first).
+    ///
+    /// Iteration leanness and final leanness visit the rows that are not useful in this order. `ScoreDescending`
+    /// visits the highest score first, and `Random` draws a permutation from the run generator, so every later draw
+    /// of the run changes. Sorts are stable: equal scores keep their row order. Leanness takes one order, so
+    /// `ScoreAscendingThenDescending` is an input error. A `leanness_ordering` callback takes precedence over it.
+    /// DesignOptPy `CommonSsoOptions.leanness_order` has the same values. Saved records without this field read
+    /// back with the default.
+    #[serde(default = "default_leanness_order")]
+    pub leanness_order: TrimmingOrderMode,
     /// Interpolation, pass policy, and optional cap.
     pub trimming: TrimOptions,
     /// Unsupported-edge removal policy.
@@ -566,6 +702,7 @@ impl Default for BoxSsoOptions {
             fixed_consolidation_iterations: true,
             save_geometry_change: false,
             trimming_order: TrimmingOrderMode::ScoreAscendingThenDescending,
+            leanness_order: default_leanness_order(),
             trimming: TrimOptions::default(),
             apply_leanness: LeannessPolicy::Always,
             retain_history: true,
@@ -585,6 +722,28 @@ pub(crate) const fn default_minimum_growth_exponent() -> f64 {
     1.0
 }
 
+/// Return the default leanness order `ScoreAscending`. The enum default is the two-order mode, which leanness
+/// rejects, so Serde uses this function for saved box option records that do not hold the field.
+pub(crate) const fn default_leanness_order() -> TrimmingOrderMode {
+    TrimmingOrderMode::ScoreAscending
+}
+
+/// Check that a leanness order gives one order.
+///
+/// Input: any order mode. Output: `Ok(())` for `ScoreAscending`, `ScoreDescending`, and `Random`. Leanness takes one
+/// removal order, so `ScoreAscendingThenDescending` gives the input error
+/// `leanness_order must give one order: score-ascending, score-descending, or random`.
+pub(crate) fn validate_leanness_order(mode: TrimmingOrderMode) -> Result<()> {
+    if mode == TrimmingOrderMode::ScoreAscendingThenDescending {
+        Err(DesignOptError::InvalidInput(
+            "leanness_order must give one order: score-ascending, score-descending, or random"
+                .into(),
+        ))
+    } else {
+        Ok(())
+    }
+}
+
 /// Check the minimum growth exponent of the volume growth policies.
 ///
 /// Input: any value. Output: `Ok(())` for a finite positive value. Otherwise an input error with the
@@ -602,10 +761,11 @@ pub(crate) fn validate_minimum_growth_exponent(value: f64) -> Result<()> {
 
 impl BoxSsoOptions {
     /// Check finite positive performance weights, schedules, interpolation controls, finite rates,
-    /// ordered fraction bounds, and a finite positive minimum growth exponent.
+    /// ordered fraction bounds, a finite positive minimum growth exponent, and a leanness order with one order.
     pub fn validate(&self) -> Result<()> {
         self.trimming.validate()?;
         validate_minimum_growth_exponent(self.minimum_growth_exponent)?;
+        validate_leanness_order(self.leanness_order)?;
         if self
             .performance_weights
             .iter()
@@ -661,6 +821,55 @@ impl BoxSsoOptions {
             ));
         }
         Ok(())
+    }
+
+    /// Return the options that a run executes: the effective options.
+    ///
+    /// Input: the requested options. Output: a validated copy with these rules applied:
+    ///
+    /// 1. The phase limits come from `phase_iterations`. Two explicit limits stay as given. Otherwise the total
+    ///    (`maximum_iterations`, default 40) gives `total / 2` to exploration and the rest to consolidation
+    ///    without explicit limits, and `max(0, total - explicit)` to the other phase with one explicit limit.
+    /// 2. `maximum_iterations` becomes the sum of the two phase limits.
+    /// 3. `exploration_samples` and `consolidation_samples` become the executed phase schedules. An empty
+    ///    schedule becomes `vec![number_samples]`.
+    /// 4. `number_samples` becomes `c` when both phase schedules equal `vec![c]`. Otherwise it keeps its value.
+    /// 5. With `adaptive_growth`, `growth_rate` is clipped to `[minimum_growth_rate, maximum_growth_rate]`.
+    ///
+    /// Every other field keeps its value. The rules are idempotent: the effective options of effective options
+    /// are equal to them. The record states what ran. It is not a template for a new run: its explicit phase
+    /// fields take precedence over a later edit of `maximum_iterations` or `number_samples`. Rule 4 restates only
+    /// one constant count, because `number_samples` cannot hold a schedule; the phase fields always state the
+    /// executed schedules. DesignOptPy `CommonSsoOptions.effective_options` applies the same rules.
+    ///
+    /// Errors: the input errors of `validate`.
+    pub fn effective_options(&self) -> Result<BoxSsoOptions> {
+        let (exploration, consolidation) = self.phase_iterations()?;
+        let mut effective = self.clone();
+        effective.maximum_exploration_iterations = Some(exploration);
+        effective.maximum_consolidation_iterations = Some(consolidation);
+        effective.maximum_iterations = Some(exploration.saturating_add(consolidation));
+        for schedule in [
+            &mut effective.exploration_samples,
+            &mut effective.consolidation_samples,
+        ] {
+            if schedule.is_empty() {
+                *schedule = vec![self.number_samples];
+            }
+        }
+        if let ([first], [second]) = (
+            effective.exploration_samples.as_slice(),
+            effective.consolidation_samples.as_slice(),
+        ) && first == second
+        {
+            effective.number_samples = *first;
+        }
+        if self.adaptive_growth {
+            effective.growth_rate = self
+                .growth_rate
+                .clamp(self.minimum_growth_rate, self.maximum_growth_rate);
+        }
+        Ok(effective)
     }
 
     /// Resolve a positive count for a zero-based phase iteration, repeating the final schedule entry.
@@ -734,43 +943,76 @@ pub struct TrimmingTimings {
 /// | `convergence` | the convergence test: geometry comparison and purity test of exploration, purity test of consolidation |
 /// | `total` | the whole iteration, before the progress callback and record retention |
 ///
-/// The stages do not overlap, so their sum is at most `total`. Other iteration work, such as building the record
-/// copies, is not timed separately. A stage that did not run, such as `shape` and `prepare` of a box iteration,
-/// stays zero. A measure that runs inside the trimming search stays in `trim`: a box trimmer measures its
-/// candidate boxes, and component trimming measures its selected regions when a record keeps the trim or the
-/// cut ranking needs measures. In exploration, the component pre-trim measure is the measure of the grown regions,
-/// so it belongs to `grow`. In consolidation, it belongs to `measure`.
+/// A stage field is `None` when the stage did not run in this iteration. A recorded `Some(0.0)` is a measured
+/// duration. `total` is always measured. The stages do not overlap, so the sum of the `Some` stages is at most
+/// `total`. Other iteration work, such as building the record copies, is not timed separately.
+///
+/// Availability (DesignOptPy uses the same rules):
+///
+/// - `adapt_growth_rate` and `grow` run for every exploration batch, also a rolled-back one, and never in consolidation.
+/// - `generate`, `evaluate`, `label`, and `count` run for every batch.
+/// - `shape` and `prepare` never run in a box run. A component batch runs `prepare` when it trims, and `shape` when it
+///   trims with a shape policy for its phase, also when the shape sampler returns no row.
+/// - `trimming_order` and `trim` run when the batch trims: an accepted exploration batch, also one whose rows are all
+///   acceptable, and a valid consolidation batch below `consolidation_purity`.
+/// - `leanness` runs with `LeannessPolicy::Always` for every batch that is not rolled back or invalid. A component
+///   trim without an available trimmed measure gives leanness no region, so it stays `None` there.
+/// - `measure` runs for every box batch and every component consolidation batch, also an invalid one. A component
+///   exploration batch measures its grown regions inside `grow`, so a rolled-back one has no `measure`.
+/// - `convergence` runs for every batch that is not rolled back or invalid.
+///
+/// A measure that runs inside the trimming search stays in `trim`: a box trimmer measures its candidate boxes, and
+/// component trimming measures its selected regions when a record keeps the trim or the cut ranking needs measures.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct IterationTimings {
-    /// Rollback decision and growth-rate update seconds of an exploration batch.
-    pub adapt_growth_rate: f64,
+    /// Rollback decision and growth-rate update seconds of an exploration batch. `None` in consolidation.
+    pub adapt_growth_rate: Option<f64>,
     /// Growth seconds of the accepted region. Component runs include the measurement of the grown regions.
-    pub grow: f64,
+    /// `None` in consolidation.
+    pub grow: Option<f64>,
     /// Sampling seconds, including padding rows and the sampler output checks.
-    pub generate: f64,
+    pub generate: Option<f64>,
     /// Evaluator seconds, including the check of its output rows.
-    pub evaluate: f64,
+    pub evaluate: Option<f64>,
     /// Seconds that turn deficits into labels and scores.
-    pub label: f64,
+    pub label: Option<f64>,
     /// Seconds that count the label populations and the sampled purity.
-    pub count: f64,
-    /// Seconds that build the boundary-shape rows of a component iteration.
-    pub shape: f64,
-    /// Seconds that assemble the reused, padding, and shape rows of a component trim.
-    pub prepare: f64,
-    /// Removal-order seconds of the trimming search, excluding the leanness order.
-    pub trimming_order: f64,
-    /// Trimming seconds, including the input, order, and result checks.
+    pub count: Option<f64>,
+    /// Seconds that build the boundary-shape rows of a component trim. `None` when the shape sampler did not run.
+    pub shape: Option<f64>,
+    /// Seconds that assemble the reused, padding, and shape rows of a component trim. `None` without a component trim.
+    pub prepare: Option<f64>,
+    /// Removal-order seconds of the trimming search, excluding the leanness order. `None` without a trim.
+    pub trimming_order: Option<f64>,
+    /// Trimming seconds, including the input, order, and result checks. `None` without a trim.
     /// Order generation, iteration leanness, and measures outside the search are separate stages.
-    pub trim: f64,
+    pub trim: Option<f64>,
     /// Iteration leanness seconds, including its own order but excluding the measure of the lean geometry.
-    pub leanness: f64,
+    /// `None` when iteration leanness did not run.
+    pub leanness: Option<f64>,
     /// Region measurement seconds outside growth and outside the trimming search: the pre-trim measure, and the
     /// measures of trimmed and lean geometry, with the lean-box membership and useful fraction.
-    pub measure: f64,
-    /// Convergence test seconds: geometry comparison and purity test.
-    pub convergence: f64,
-    /// Whole-iteration seconds before the progress callback and record retention.
+    pub measure: Option<f64>,
+    /// Convergence test seconds: geometry comparison and purity test. `None` for a rolled-back or invalid batch.
+    pub convergence: Option<f64>,
+    /// Whole-iteration seconds before the progress callback and record retention. Always measured.
+    pub total: f64,
+}
+
+/// Wall-clock seconds of the final processing of one solution space optimization (SSO) run.
+///
+/// Final processing starts after the last iteration of the phase loops. It applies the final leanness when the
+/// policy asks for it, checks the retained useful evidence (the witness check), classifies the stop, and measures
+/// the returned geometry. Iteration records do not contain this work. DesignOptPy `FinalizationTimings` has the
+/// same fields and meanings.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct FinalizationTimings {
+    /// Seconds of the final leanness, including its removal order; component runs also include the measure of the
+    /// lean regions. `None` means that final leanness did not run: the policy is `Never`, or the run has no accepted
+    /// evaluated evidence. A recorded `0.0` is a measured duration.
+    pub leanness: Option<f64>,
+    /// Seconds from the end of the phase loops until the result is built: the final leanness, the witness check, the
+    /// stop classification, and the final measures (box runs also measure the domain). It includes `leanness`.
     pub total: f64,
 }
 
@@ -860,8 +1102,17 @@ pub struct BoxOptimizationResult {
     pub design_space: DesignBox,
     /// Retained final candidate.
     pub candidate_box: DesignBox,
-    /// Requested options, copied before the run. Growth clipping and phase allocation are applied at run time.
+    /// Requested options, copied before the run. They can configure a new run, where an edit of a generic field,
+    /// such as `maximum_iterations`, takes effect.
     pub options: BoxSsoOptions,
+    /// Effective options: the settings that the run executed, from `options.effective_options()`. They state the
+    /// allocated phase limits, the executed sample schedules, and the clipped initial growth rate. They are a record,
+    /// not a template: their explicit phase fields take precedence over a later edit of `maximum_iterations`.
+    pub effective_options: BoxSsoOptions,
+    /// Value of `DesignEvaluator::snapshot`, taken once after the input checks and before the first batch, also when
+    /// no batch runs. `None` when the evaluator supplies no snapshot, as closures do. The value is not serialized.
+    #[serde(skip)]
+    pub evaluator_snapshot: Option<EvaluationMetadata>,
     /// Optional retained metrics and selected diagnostic arrays.
     pub iterations: Vec<BoxIterationRecord>,
     /// Actual completed sample batches, independent of retention.
@@ -874,6 +1125,9 @@ pub struct BoxOptimizationResult {
     pub termination_reason: SsoTerminationReason,
     /// Every applicable stopping fact, in priority order.
     pub termination_reasons: Vec<SsoTerminationReason>,
+    /// Work counts and independent run facts: evaluated rows and batches per phase, exhausted caps and limits,
+    /// purity, convergence, the last batch, and incomplete trimming searches. Filled also without history.
+    pub operation_summary: SsoOperationSummary,
     /// At least one accepted useful evaluated row remains inside final geometry.
     pub has_useful_retained_evidence: bool,
     /// Final geometric measure with useful fraction one.
@@ -881,8 +1135,10 @@ pub struct BoxOptimizationResult {
     /// Configured measure of the domain with useful fraction one. None when it is not finite.
     /// Iteration summaries divide by this value, so the units of one measure function cancel.
     pub domain_measure: Option<f64>,
-    /// Full elapsed wall time in seconds.
+    /// Full elapsed wall time in seconds, from after the input checks until the result is built.
     pub elapsed_seconds: f64,
+    /// Seconds of the final processing after the phase loops, and of the final leanness within it.
+    pub finalization_timings: FinalizationTimings,
     /// Seed and algorithm when the seeded entry point owns the generator; otherwise None.
     pub random_provenance: Option<RandomProvenance>,
     /// Copy of the run generator after option and input validation and before the first draw.

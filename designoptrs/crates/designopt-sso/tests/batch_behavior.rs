@@ -254,7 +254,8 @@ fn box_metrics_hold_series_normalized_by_the_configured_domain_measure() -> Resu
     let history = metrics.history.expect("history is retained by default");
     assert_eq!(history[0].good_count, 4);
     assert_eq!(history[0].normalized_measure_after_trim, Some(2.0 / 8.0));
-    assert_eq!(history[0].ratio_measure_change_after_trim, f64::INFINITY);
+    // The first iteration has the predecessor zero, so its ratio is undefined.
+    assert!(history[0].ratio_measure_change_after_trim.is_nan());
     assert_eq!(history[1].ratio_measure_change_after_trim, 1.0);
     assert_eq!(history[0].interval_size_after_trim, vec![1.0, 2.0]);
     assert_eq!(
@@ -348,10 +349,8 @@ fn component_metrics_hold_total_normalized_ratio_and_padding_series() -> Result<
     close(history[0].measure_before_trim, 8.0);
     close(history[0].normalized_measure_before_trim, 1.0);
     close(history[0].normalized_component_measure_before_trim[1], 1.0);
-    assert_eq!(
-        history[0].ratio_measure_change_before_trim,
-        Some(f64::INFINITY)
-    );
+    // The first iteration has the predecessor zero, so its ratio is undefined.
+    assert_eq!(history[0].ratio_measure_change_before_trim, None);
     close(history[1].ratio_measure_change_before_trim, 1.0);
     close(
         history[1].ratio_component_measure_change_before_trim[0],

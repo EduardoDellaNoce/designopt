@@ -600,7 +600,8 @@ pub(crate) fn trim_components_measured(
             let values = selected
                 .regions
                 .iter()
-                .map(|region| tracker.measure(region, false))
+                .enumerate()
+                .map(|(component, region)| tracker.measure(region, component, false))
                 .collect::<ComponentStrategyResult<Vec<_>>>()?;
             let summary = summarize_measures(&values, input, &selected.inside, None)?;
             Ok::<_, ComponentStrategyError>((values, summary.weighted))
@@ -641,6 +642,10 @@ pub(crate) fn trim_components_measured(
             selected.inside[row] && input.acceptable[row] && input.useful[row]
         }),
     )?;
+    // The rows that `counts.residual` counts: inside the selected product and not acceptable.
+    let residual_rows: Vec<usize> = (0..input.samples.nrows())
+        .filter(|&row| selected.inside[row] && !input.acceptable[row])
+        .collect();
     let result = ComponentTrimResult {
         timings: native_timings_available.then(|| tracker.timings.clone()),
         candidate_regions: selected.regions,
@@ -649,9 +654,12 @@ pub(crate) fn trim_components_measured(
         retained_viable: counts.viable,
         viable_volume: Some(viable_volume),
         residual_exclusions: counts.residual,
+        residual_exclusion_indices: residual_rows,
         passes_completed: tracker.work.passes_completed,
         candidates_evaluated: tracker.work.trial_regions + tracker.work.final_regions,
         search_complete: status == ComponentTrimStatus::Complete,
+        // Only the built-in search observes its passes. A whole trimmer reports them in its external work.
+        stopped_at_pass_cap: native_timings_available.then_some(tracker.stopped_at_pass_cap),
         status,
         geometry_status: tracker.work.unavailable.first().copied(),
         unavailable_trials: tracker.unavailable_trials,
@@ -720,6 +728,8 @@ pub(crate) struct Tracker {
     rank_deficient_trials: usize,
     /// A pass cap, a geometry work limit, or a dropped proposal stopped part of the configured search.
     search_incomplete: bool,
+    /// The pass cap refused a further requested pass. Unlike `search_incomplete`, no other cause sets it.
+    stopped_at_pass_cap: bool,
     /// A proposal was dropped for a reason other than a work limit.
     proposal_unavailable: bool,
     /// Whole-trimmer output could not be validated, so the input regions remain.
@@ -737,6 +747,7 @@ impl Tracker {
             shortcut_trials: 0,
             rank_deficient_trials: 0,
             search_incomplete: false,
+            stopped_at_pass_cap: false,
             proposal_unavailable: false,
             validation_unavailable: false,
         }
@@ -863,15 +874,21 @@ impl Tracker {
         self.timings.propose += propose_start.elapsed().as_secs_f64();
         Ok(result?)
     }
-    /// Request one finite measure. An unavailable value stays unavailable.
+    /// Request one finite measure of the region of zero-based component `component`. An unavailable value stays
+    /// unavailable. The estimate uses the seed of the component (`component_measure_options`): `seed + component`.
     fn measure(
         &mut self,
         region: &Region,
+        component: usize,
         trial: bool,
     ) -> ComponentStrategyResult<MeasureEstimate> {
         self.work.measure_requests += 1;
         self.work.trial_measure_requests += usize::from(trial);
-        let value = estimate_measure(region, &self.options.measure, &self.options.geometry_work)?;
+        let value = estimate_measure(
+            region,
+            &crate::components::component_measure_options(&self.options.measure, component),
+            &self.options.geometry_work,
+        )?;
         let numeric = value
             .value
             .ok_or_else(|| missing(GeometryStatus::CapabilityUnavailable))?;
@@ -1270,10 +1287,10 @@ impl Candidate {
         let mut values = Vec::with_capacity(regions.len());
         for (index, region) in regions.iter().enumerate() {
             let value = if index == component {
-                tracker.measure(trial, true)
+                tracker.measure(trial, component, true)
             } else {
                 measures[index]
-                    .get_or_insert_with(|| tracker.measure(region, true))
+                    .get_or_insert_with(|| tracker.measure(region, index, true))
                     .clone()
             };
             values.push(value?);
@@ -1406,7 +1423,9 @@ fn native_trim_with_initial(
                 .maximum_passes
                 .is_some_and(|cap| tracker.work.passes_completed >= cap)
             {
+                // The cap refuses this requested pass, so the search ends at the pass cap.
                 tracker.search_incomplete = true;
+                tracker.stopped_at_pass_cap = true;
                 break 'passes;
             }
             let replay = anchor.filter(|_| replay_enabled).map(|anchor| {
@@ -2479,9 +2498,10 @@ fn measure_product(
     trial: bool,
     tracker: &mut Tracker,
 ) -> ComponentStrategyResult<ComponentStrategyMeasures> {
+    // The product holds every component in component order, so the position is the component index.
     let mut values = Vec::with_capacity(regions.len());
-    for region in regions {
-        values.push(tracker.measure(region, trial)?);
+    for (index, region) in regions.iter().enumerate() {
+        values.push(tracker.measure(region, index, trial)?);
     }
     summarize_measures(&values, input, inside, component)
 }

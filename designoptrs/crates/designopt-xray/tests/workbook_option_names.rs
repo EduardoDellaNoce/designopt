@@ -4,7 +4,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use designopt_io::workbook::{CellValue, WorkbookData, WorkbookLimits, read_xlsx};
-use designopt_sso::RequirementSpace;
+use designopt_sso::{RequirementSpace, TrimmingOrderMode};
 use designopt_xray::workbook::{configuration_from_workbook, configuration_workbook};
 use designopt_xray::{ProjectionView, XRayConfig, XRayResourceLimits};
 
@@ -170,6 +170,7 @@ fn shared_option_names_include_style_sampling_and_physical_limits() {
 /// Regression: the writer rounded a count above 2^53 to the nearest double instead of failing.
 /// Regression: the `optimization_options` cell could not hold `requirement_space`, so a workbook lost
 /// the requirement space of the optimization, and DesignOptPy read another one than this reader.
+/// Regression: the cell left out `leanness_order`, so a workbook lost a nondefault leanness order.
 #[test]
 fn written_other_options_use_the_reader_names() {
     let mut config = read(&crash_workbook()).unwrap();
@@ -181,6 +182,7 @@ fn written_other_options_use_the_reader_names() {
     optimization.trimming.slack = 0.3;
     optimization.exploration_samples = vec![10, 20];
     optimization.trimming.maximum_passes = None;
+    optimization.leanness_order = TrimmingOrderMode::ScoreDescending;
     config.optimization_options = Some(optimization);
     let workbook = configuration_workbook(&config).unwrap();
     let options = workbook
@@ -223,6 +225,7 @@ fn written_other_options_use_the_reader_names() {
     assert_eq!(restored.trimming.slack, 0.3);
     assert_eq!(restored.exploration_samples, [10, 20]);
     assert_eq!(restored.trimming.maximum_passes, None);
+    assert_eq!(restored.leanness_order, TrimmingOrderMode::ScoreDescending);
     // Every portable field reads back. The other fields are the defaults on both sides.
     assert_eq!(
         serde_json::to_value(restored).unwrap(),

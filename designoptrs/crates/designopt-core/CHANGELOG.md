@@ -85,6 +85,10 @@
 - `DesignEvaluation` equality is now written by hand: equal deficits, and both evaluations without metadata or both
   sharing one metadata value. Evaluations without metadata compare as before.
 - Add `serde_json` as a development dependency for the serialization test. It is a workspace dependency already.
+- Add the default method `DesignEvaluator::snapshot(&self) -> Result<Option<EvaluationMetadata>>`, which returns
+  `Ok(None)`. An evaluator overrides it to give a caller-defined copy of its values for a run record. Box and component
+  solution space optimization call it once before the first batch and store the value in `evaluator_snapshot`.
+  Closures and every existing implementation keep the default, so no evaluation, count, or seeded result changes.
 
 ### Progress records
 

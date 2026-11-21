@@ -70,6 +70,85 @@
   fields (`measure_after`, `interval_size_after_trim`, `candidate_box_after_trim`) already describe the accepted lean box.
   This reverses the entry "Keep retained and live trimming geometry, measures, and residual evidence consistent after
   leanness" of the "Fixed" section below. Boxes, statuses, and the after-trim fields do not change.
+- Add `BoxSsoOptions::effective_options()` and `ComponentSsoOptions::effective_options()`, and the result fields
+  `effective_options` and `evaluator_snapshot` of `BoxOptimizationResult` and `ComponentOptimizationResult`.
+  The effective options state what ran: the allocated phase limits, their sum in `maximum_iterations`, the executed
+  phase sample schedules, one constant count restated in `number_samples` (component runs then clear
+  `sample_schedule`), and the clipped initial growth rate under adaptive growth. They are idempotent and match
+  DesignOptPy `CommonSsoOptions.effective_options`. `options` keeps the requested options. `evaluator_snapshot` holds
+  the value of the new `DesignEvaluator::snapshot` of `designopt-core`, called once before the first batch, also when
+  no batch runs; closures give `None`, and the value is not serialized. This corrects the README, which said that the
+  result recorded the effective options while it held only the requested ones. No run behavior changes.
+- Add `SsoOperationSummary` and the field `operation_summary` of `BoxOptimizationResult` and
+  `ComponentOptimizationResult`, filled also without history, with the DesignOptPy field names: evaluated rows and
+  batches of the run and of each phase, `total_budget_exhausted`, `exploration_budget_exhausted`,
+  `consolidation_budget_exhausted` (a cap reached or refusing a batch), `exploration_iterations_exhausted` and
+  `consolidation_iterations_exhausted` (a zero limit counts), `purity_satisfied`, `converged_exploration`,
+  `converged_consolidation`, `last_batch_invalid`, and `trimming_search_incomplete`. A batch counts when it reaches the
+  evaluator, also when a later work limit stops its iteration. A component search counts as incomplete at a work limit
+  only for a pass-cap stop or a geometry work limit, not for unavailable geometry alone.
+- Result signal: component runs test the phase cap and the total cap of a scheduled batch independently, as box runs
+  and DesignOptPy do. When both caps refuse the same batch, `termination_reasons` include `EvaluationLimit`, and
+  `operation_summary.total_budget_exhausted` is true. Before, the loop stopped at the phase-cap refusal and did not test
+  the total cap. So when no later batch tested the total cap (for example, without a consolidation phase), the reasons
+  omitted `EvaluationLimit`, and the status changes in that case from `ExplorationEvaluationLimit` or
+  `ConsolidationEvaluationLimit` to `EvaluationLimit` when no higher-priority fact applies. Reason: the box and component
+  workflows and both implementations report the same caps. Evaluated rows, batches, and regions do not change.
+- Result signal: box runs record the convergence of an iteration before the progress-callback stop check, as component
+  runs do. A stop in the iteration that met a convergence criterion now keeps `converged_exploration` or
+  `converged_consolidation` true, and without a consolidation phase `termination_reasons` gain `ExplorationConverged`
+  after `Stopped`. The status stays `Stopped`. Before, the stop ended the run before convergence was recorded, so the
+  flag was false. Reason: the flags state that the criterion was met, in both workflows. DesignOptPy box runs have no
+  progress callback.
+- Add `ComponentTrimResult::stopped_at_pass_cap` (`Option<bool>`): `Some(true)` when the pass cap refused a further
+  requested pass of the built-in search, `Some(false)` otherwise, and `None` for a whole trimmer. It has the meaning of
+  the DesignOptPy field of the same name. A struct literal of `ComponentTrimResult` needs the new field.
+- The box workflow records exploration convergence and consolidation convergence as two facts, so a consolidation stop
+  keeps the exploration fact. Before, it cleared it. `termination_reasons` do not change, because the classification
+  reads exploration convergence only without a consolidation phase.
+- Add `FinalizationTimings { leanness, total }` and the field `finalization_timings` of both results: the seconds from
+  the end of the phase loops until the result is built, and the seconds of the final leanness within them (`None` when
+  final leanness did not run). Before, the final box leanness was untimed, and the component final leanness time existed
+  only inside `final_leanness` with `retain_trimming`. The component final leanness time now covers the whole call,
+  also the measure of the lean regions, as in DesignOptPy. `elapsed_seconds` is unchanged.
+- **Breaking:** add `TrimResult::residual_exclusion_indices` and `ComponentTrimResult::residual_exclusion_indices`
+  (`Vec<usize>`), the zero-based, ascending rows that `residual_exclusions` counts, with the method
+  `all_requested_exclusions_removed()`. `ComponentIterationRecord` gains `residual_exclusion_indices`
+  (`Option<Vec<usize>>`, `None` without a trim) and the method `all_requested_exclusions_removed()`
+  (`Option<bool>`). The box workflow recounts the rows with the count for every trimmer, so a custom `BoxTrimmer` may
+  return an empty vector. Like the count, the rows describe the trim before iteration leanness. A struct literal of
+  `TrimResult` needs the new field. The counts do not change.
+- **Breaking; result signal:** every stage field of `IterationTimings` is `Option<f64>`; `total` stays `f64`. A stage
+  that did not run in an iteration is `None`, and a recorded `Some(0.0)` is a measured duration. Before, such a stage
+  was `0.0`, which reads as a measured zero. Reason: an unavailable value is never zero, as in DesignOptPy, which uses
+  the same availability rules (listed in the `IterationTimings` rustdoc). The convergence test no longer runs its
+  (empty) block for a rolled-back or invalid batch, so `convergence` is `None` there. A component `shape` is `Some`
+  whenever the shape sampler ran, also without returned rows. Batch metrics copy the timings unchanged, and
+  `cumulative_seconds` still sums `total`. Serialized records write `null` for such a stage.
+- Result signal: a change ratio of the batch metrics is undefined when its predecessor is zero, NaN, or infinite, or
+  when the quotient is not finite. Box metrics then hold NaN, and component metrics `None`. So the first ratio of every
+  series is undefined. Before, a positive value after a zero predecessor (the first iteration) gave `+inf` (component:
+  `Some(inf)`), which reads as a measured, unbounded growth. Reason: DesignOptPy uses the same rule.
+- Add `BoxSsoOptions::leanness_order` and `ComponentTrimmingOptions::leanness_order` (`TrimmingOrderMode`, default
+  `ScoreAscending`, no change), and the batch column `leanness_order` of box and component tables. Iteration and final
+  leanness visit the rows that are not useful in this order. `ScoreDescending` visits high scores first, and `Random`
+  draws a permutation from the run generator, so the later draws of the run change. `validate()` and
+  `make_components_lean_with_ordering` reject `ScoreAscendingThenDescending` with
+  `leanness_order must give one order: score-ascending, score-descending, or random`. A `leanness_ordering` callback
+  still takes precedence. Saved box option records without the field read back with the default.
+- Result signal: component `i` (zero-based) of a component run estimates its Monte Carlo measure with the seed
+  `trimming.measure.seed + i` (wrapping addition), in the region measures of the run and inside the trimming search;
+  `MeasureEstimate::seed` records it. Before, every component used the same seed, so the estimates were correlated and
+  their product was biased. Reason: independent component estimates give an unbiased product, as in DesignOptPy. The
+  estimates of every component after the first change, and with them the growth updates, trimming decisions, regions,
+  and seeded results of component runs that estimate two or more components. Component 0 keeps its seed, so a run with
+  one component keeps its results.
+- Result signal: leanness counts every update that ran. A per-removal update counts right after its combination call,
+  also when the update is unavailable or fails its check, and the application of the first safe proposal after that
+  adds nothing. After a combined-update fallback, `combined_updates` and `per_removal_updates` include the discarded
+  pass, as `candidates_evaluated` already did. Before, a per-removal update counted only when an update was applied, and
+  the counts held only the repeated pass. Reason: the counts state the work of the whole call, as in DesignOptPy. The
+  record fields and run totals follow. Regions, labels, measures, statuses, and the other counts do not change.
 
 ### Progress records
 

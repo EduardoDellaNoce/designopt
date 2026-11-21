@@ -62,10 +62,10 @@ fn phase(value: OptimizationPhase) -> SsoPhase {
 
 /// Return the recorded seconds of one stage of an iteration.
 ///
-/// Interim rule: the run records every stage as `f64` seconds, and a stage that did not run
-/// stays zero, so the recorded value is returned unchanged; a zero is not turned into NaN.
+/// Interim rule: a stage that did not run reads as zero seconds, as when the run recorded every
+/// stage as `f64` seconds; a zero is not turned into NaN.
 fn stage_seconds(timings: &IterationTimings, stage: SsoStage) -> f64 {
-    match stage {
+    let seconds = match stage {
         SsoStage::AdaptGrowthRate => timings.adapt_growth_rate,
         SsoStage::Grow => timings.grow,
         SsoStage::Generate => timings.generate,
@@ -79,7 +79,8 @@ fn stage_seconds(timings: &IterationTimings, stage: SsoStage) -> f64 {
         SsoStage::Leanness => timings.leanness,
         SsoStage::Measure => timings.measure,
         SsoStage::Convergence => timings.convergence,
-    }
+    };
+    seconds.unwrap_or(0.0)
 }
 
 /// Return the stage series of the stage table of a run kind from per-iteration timings.

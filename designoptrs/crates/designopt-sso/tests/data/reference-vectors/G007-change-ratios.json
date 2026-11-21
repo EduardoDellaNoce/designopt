@@ -1,0 +1,147 @@
+{
+ "description": "Change ratios of postprocessed SSO metrics. Each row (iteration) is divided by its predecessor, and the first row has the predecessor zero. A ratio is NaN where the predecessor is zero, NaN, or infinite, or where the quotient is not finite; otherwise it is the quotient. A matrix applies the rule per column (interval sizes, component measures). Nonfinite values are tagged {'state': 'nonfinite', 'value': 'nan' | 'positive_infinity' | 'negative_infinity'}. Compare exactly: Python and the box metrics of DesignOptRs give NaN where the vector has NaN; DesignOptRs component metrics give None there.",
+ "cases": [
+  {
+   "name": "doubling-then-constant",
+   "series": [
+    2.0,
+    4.0,
+    4.0
+   ],
+   "ratio": [
+    {
+     "state": "nonfinite",
+     "value": "nan"
+    },
+    2.0,
+    1.0
+   ]
+  },
+  {
+   "name": "zero-first-value",
+   "series": [
+    0.0,
+    3.0,
+    6.0
+   ],
+   "ratio": [
+    {
+     "state": "nonfinite",
+     "value": "nan"
+    },
+    {
+     "state": "nonfinite",
+     "value": "nan"
+    },
+    2.0
+   ]
+  },
+  {
+   "name": "zero-in-the-middle",
+   "series": [
+    5.0,
+    0.0,
+    1.0
+   ],
+   "ratio": [
+    {
+     "state": "nonfinite",
+     "value": "nan"
+    },
+    0.0,
+    {
+     "state": "nonfinite",
+     "value": "nan"
+    }
+   ]
+  },
+  {
+   "name": "infinite-value",
+   "series": [
+    1.0,
+    {
+     "state": "nonfinite",
+     "value": "positive_infinity"
+    }
+   ],
+   "ratio": [
+    {
+     "state": "nonfinite",
+     "value": "nan"
+    },
+    {
+     "state": "nonfinite",
+     "value": "nan"
+    }
+   ]
+  },
+  {
+   "name": "nan-value",
+   "series": [
+    1.0,
+    {
+     "state": "nonfinite",
+     "value": "nan"
+    },
+    2.0
+   ],
+   "ratio": [
+    {
+     "state": "nonfinite",
+     "value": "nan"
+    },
+    {
+     "state": "nonfinite",
+     "value": "nan"
+    },
+    {
+     "state": "nonfinite",
+     "value": "nan"
+    }
+   ]
+  },
+  {
+   "name": "matrix-with-zero-column",
+   "series": [
+    [
+     1.0,
+     0.0
+    ],
+    [
+     2.0,
+     0.0
+    ],
+    [
+     2.0,
+     1.0
+    ]
+   ],
+   "ratio": [
+    [
+     {
+      "state": "nonfinite",
+      "value": "nan"
+     },
+     {
+      "state": "nonfinite",
+      "value": "nan"
+     }
+    ],
+    [
+     2.0,
+     {
+      "state": "nonfinite",
+      "value": "nan"
+     }
+    ],
+    [
+     1.0,
+     {
+      "state": "nonfinite",
+      "value": "nan"
+     }
+    ]
+   ]
+  }
+ ]
+}

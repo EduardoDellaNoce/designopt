@@ -55,7 +55,10 @@ Box and component runs therefore take no physical scoring policy, no physical we
 Compensation scoring ranks physical rows, so `CompensationScoring` and `LabelScorers` keep them.
 An optional `ordering` callback returns complete local permutations of selected exclusions.
 The workflow checks each permutation before trimming.
-An independent `leanness_ordering` callback returns one permutation for leanness. Without it, leanness uses ascending scores.
+The option `leanness_order` (`BoxSsoOptions::leanness_order`, `ComponentTrimmingOptions::leanness_order`) selects the
+leanness order: `ScoreAscending` (default), `ScoreDescending`, or `Random`, which draws from the run generator. Leanness
+takes one order, so `ScoreAscendingThenDescending` is an input error. An independent `leanness_ordering` callback
+returns one permutation for leanness and takes precedence over the option.
 Progress receives every completed iteration, including when `retain_history` is false.
 A progress callback returns true to request a normal `Stopped` result.
 The seeded entry point records the ChaCha8 algorithm and initial seed.
@@ -64,7 +67,9 @@ It holds values, so later draws do not change it, and it also records a generato
 Passing a clone of it as the generator, with the same inputs, options, callbacks, and a deterministic evaluator, repeats
 the run. A generator of another type gives `None`, because the run cannot copy an unknown state. The entry points
 therefore take a generator type that owns its state (`'static`). One generator drives every draw of a run, so no
-callback has its own stream; the component measure estimates use the seed of their `MeasureOptions`.
+callback has its own stream. The component measure estimates never draw from it: component `i` (zero-based) estimates
+with the seed `trimming.measure.seed + i` (wrapping addition), which `MeasureEstimate::seed` records, so the components
+draw independent estimates and their product is not biased by correlated draws, as in DesignOptPy.
 Equal native seeds do not reproduce NumPy samples.
 
 ### Progress records
@@ -166,6 +171,9 @@ History keeps scalar metrics by default. Flags select copied samples, evaluation
 requested exclusions inside its box. Iteration leanness changes the accepted box but not this evidence, so a residual
 exclusion that leanness removes still counts there, as in DesignOptPy. `measure_after`, `interval_size_after_trim`, and
 `candidate_box_after_trim` describe the accepted box: the lean box when iteration leanness ran, else the trimmed box.
+`TrimResult::residual_exclusion_indices` and `ComponentTrimResult::residual_exclusion_indices` name those requested
+exclusions as zero-based, ascending rows of the trimming input; `all_requested_exclusions_removed()` is true when none
+remains. Component records copy the rows in `residual_exclusion_indices` (`None` without a trim).
 `save_evaluation_metadata` (also `save_evaluation`) keeps the `EvaluationMetadata` that the evaluator attached to each
 batch in `evaluation_metadata`. The value is shared with the evaluation, not copied, and not serialized.
 Disabling history preserves counts, stopping behavior, geometry, and live progress.
@@ -176,17 +184,39 @@ Box and component records share one `IterationTimings` with the DesignOptPy stag
 `grow` times the growth of the accepted geometry; a component run also measures the grown regions there.
 `generate` includes padding rows and the sampler checks, and `evaluate` includes the check of the evaluator rows.
 `label` turns deficits into labels and scores, and `count` counts the label populations.
-`shape` builds the boundary-shape rows and `prepare` assembles the component trimming rows; a box run leaves both zero.
+`shape` builds the boundary-shape rows and `prepare` assembles the component trimming rows; a box run leaves both `None`.
 `trimming_order` measures ordinary removal-order generation.
 `trim` measures the trimmer, its input/order checks, and its result checks.
 `leanness` measures iteration leanness, including its own removal order.
 `measure` combines the pre-trim measurement outside growth and the measures of trimmed and lean geometry,
 including the lean-box membership calculation.
 Measurements inside the trimmer remain in `trim`. `convergence` times the geometry comparison and the purity test.
-Skipped stages remain zero.
+A stage that did not run is `None`, and a recorded `Some(0.0)` is a measured duration; `total` is always measured.
+For example, a rolled-back or invalid batch has no `trimming_order`, `trim`, `leanness`, or `convergence`, a consolidation
+batch has no `grow` or `adapt_growth_rate`, and a consolidation batch that meets its purity has no trim stages.
+The rustdoc of `IterationTimings` lists every rule; they are those of DesignOptPy.
 Stage sums can be less than `total` because other iteration work is not timed separately.
 Progress receives the summary even with history disabled. `total` still stops before progress and history retention.
-The result records the final candidate, effective options, termination, evaluated rows, batches, and optional history.
+Final processing after the phase loops has its own times, `finalization_timings` (`FinalizationTimings`): `total` covers
+the final leanness, the witness check, the stop classification, and the final measures, and `leanness` covers the final
+leanness with its order (component runs also the measure of the lean regions). `leanness` is `None` when final leanness
+did not run. Iteration records never contain this work, and `elapsed_seconds` contains both.
+The result records the final candidate, termination, evaluated rows, batches, and optional history.
+`options` holds the requested options, and `effective_options` holds what ran (`effective_options()` of the request):
+the allocated phase limits and their sum, the executed phase sample schedules, and the clipped initial growth rate.
+The effective options are a record, not a template: their explicit phase limits ignore a later edit of
+`maximum_iterations`. `evaluator_snapshot` holds the value of `DesignEvaluator::snapshot`, which the run calls once before
+the first batch; the default and every closure give `None`.
+`operation_summary` (`SsoOperationSummary`, also without history) holds the evaluated rows and batches of the run and of
+each phase, and independent facts: each row cap reached or refusing a batch, each effective phase limit reached (a zero
+limit counts), the consolidation purity of the last consolidation batch, convergence of each phase, a last batch without
+an acceptable and useful row, and a trimming search that stopped at a work limit. A component search counts when the
+pass cap refused a further requested pass (`ComponentTrimResult::stopped_at_pass_cap`) or a geometry work limit occurred;
+unavailable geometry alone does not count. The flags do not depend on the status priority, so `termination_reasons`
+can omit a fact that the summary keeps. Box and component runs test the total cap and the phase cap independently, so a
+batch that both caps refuse sets both flags, and `termination_reasons` include `EvaluationLimit`.
+Both workflows record convergence before the progress callback. A progress-callback stop in the iteration that met a
+convergence criterion keeps that convergence flag true, and the status stays `Stopped`.
 
 ### Exact trimming reuse and internal timing
 

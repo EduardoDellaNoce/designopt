@@ -9,7 +9,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use crate::models::{
-    GrowthRateUpdate, IterationTimings, SsoTerminationReason, TerminationFacts, TrimmingTimings,
+    FinalizationTimings, GrowthRateUpdate, IterationTimings, SsoOperationSummary,
+    SsoTerminationReason, TerminationFacts, TrimmingTimings,
 };
 use crate::{
     BoxGrowthAdaptation, BoxOrdering, BoxSampler, DesignLabels, GrowthAdaptation, LeannessPolicy,
@@ -261,6 +262,14 @@ pub struct ComponentTrimmingOptions {
     pub passes: TrimmingPasses,
     /// Exclusion ordering. Both independently examines ascending and descending scores.
     pub order: TrimmingOrderMode,
+    /// Removal order of leanness, independent of `order`. Default `ScoreAscending` (lowest score first).
+    ///
+    /// Iteration leanness and final leanness visit the evaluated rows that are not useful in this order.
+    /// `ScoreDescending` visits the highest score first, and `Random` draws a permutation from the run generator, so
+    /// every later draw of the run changes. Sorts are stable. Leanness takes one order, so
+    /// `ScoreAscendingThenDescending` is an input error. A `leanness_ordering` callback takes precedence over it.
+    /// DesignOptPy `CommonSsoOptions.leanness_order` has the same values.
+    pub leanness_order: TrimmingOrderMode,
     /// Optional cap on complete order/anchor passes. None runs the configured search. A stopped search reports `search_complete=false`.
     pub maximum_passes: Option<usize>,
     /// Planar proposal settings used by boxes, hulls, and half-space regions.
@@ -270,6 +279,8 @@ pub struct ComponentTrimmingOptions {
     /// Explicit geometry enumeration limits. A limit makes search incomplete.
     pub geometry_work: GeometryWorkPolicy,
     /// Region measure policy. Planar trial measures use a deterministic local Monte Carlo estimate.
+    /// `seed` is the seed of component 0: component `i` (zero-based) estimates with `seed + i` (wrapping addition), so
+    /// the components draw independent estimates. DesignOptPy `MeasureOptions.seed` follows the same rule.
     pub measure: MeasureOptions,
     /// Retain per-selected-cut diagnostics when true.
     pub retain_diagnostics: bool,
@@ -302,12 +313,13 @@ pub struct ComponentTrimmingOptions {
 
 impl Default for ComponentTrimmingOptions {
     /// Use the reduced anchor search (the DesignOptPy default), all keep-plane references, all corner orientations,
-    /// per-removal leanness updates (the DesignOptPy default), and one worker.
+    /// ascending-score leanness, per-removal leanness updates (the DesignOptPy default), and one worker.
     fn default() -> Self {
         Self {
             ranking: ComponentCutRanking::SampleCounts,
             passes: TrimmingPasses::Reduced,
             order: TrimmingOrderMode::ScoreAscendingThenDescending,
+            leanness_order: crate::models::default_leanness_order(),
             maximum_passes: None,
             planar: PlanarTrimmingOptions::default(),
             corner: CornerTrimmingOptions::default(),
@@ -387,6 +399,12 @@ pub struct ComponentTrimResult {
     pub viable_volume: Option<f64>,
     /// Rejected sample rows still inside, including rows on retained boundaries.
     pub residual_exclusions: usize,
+    /// Zero-based rows of the trimming input that `residual_exclusions` counts, in ascending order: the rows inside the
+    /// selected product that are not acceptable. A row is inside the product when every component region contains its
+    /// coordinates. The rows are those of the trimming input in the order the trimmer received them, so a component run
+    /// numbers its evaluated, reused, shape, and padding rows together. Its length equals `residual_exclusions`.
+    /// DesignOptPy `ComponentTrimResult.residual_exclusion_indices` has the same meaning.
+    pub residual_exclusion_indices: Vec<usize>,
     /// Actual complete order/anchor passes executed.
     pub passes_completed: usize,
     /// Actual trial and selected region constructions attempted. Exact masks need no trial.
@@ -395,6 +413,14 @@ pub struct ComponentTrimResult {
     /// A pass cap, a geometry work limit, or a dropped proposal makes it false. A false value blocks convergence.
     /// A rejected rank-deficient trial is not a dropped proposal, so it keeps this value true.
     pub search_complete: bool,
+    /// Whether `maximum_passes` refused a further requested pass, so the search ended at the pass cap.
+    ///
+    /// The built-in search gives `Some(true)` only then, and `Some(false)` otherwise: also when the search used exactly
+    /// the allowed passes, or stopped only because geometry was unavailable. A whole trimmer gives `None`, because the
+    /// run cannot observe its passes. `search_complete = false` alone does not tell a pass-cap stop from unavailable
+    /// geometry, so component SSO reads this field for `SsoOperationSummary::trimming_search_incomplete`.
+    /// DesignOptPy `ComponentTrimResult.stopped_at_pass_cap` has the same meaning.
+    pub stopped_at_pass_cap: Option<bool>,
     /// Machine-readable search outcome.
     pub status: ComponentTrimStatus,
     /// First unavailable geometry status, if any. This is a record: the selected regions stay in use.
@@ -413,6 +439,13 @@ pub struct ComponentTrimResult {
     pub rank_deficient_trials: usize,
     /// Selected-cut records from the winning pass, or None when disabled.
     pub diagnostics: Option<Vec<ComponentCutRecord>>,
+}
+
+impl ComponentTrimResult {
+    /// Return whether no requested exclusion remains inside the selected product: `residual_exclusion_indices` is empty.
+    pub fn all_requested_exclusions_removed(&self) -> bool {
+        self.residual_exclusion_indices.is_empty()
+    }
 }
 
 /// Trim a region product using full-design labels and component-local geometric proposals.
@@ -1400,13 +1433,20 @@ pub struct ComponentLeannessResult {
     /// A box or hull proposal that repeats the removal mask of an earlier proposal for the same target and
     /// component runs no trial, so it adds to no count: trial, shortcut, unavailable, rank-deficient, or applied cut.
     pub rank_deficient_trials: usize,
-    /// Planar and corner components whose accepted cuts applied in one combined update after the last exclusion.
+    /// Combined updates that ran after the last exclusion: one per planar or corner component with accepted cuts,
+    /// in component order, including an update whose check failed. The first failed check stops these updates.
+    /// After a fallback, the count holds the updates of the discarded pass.
     pub combined_updates: usize,
-    /// Region updates applied right after one accepted exclusion: every box and hull exclusion, and every
-    /// planar or corner exclusion when leanness does not combine their cuts.
+    /// Per-removal updates that ran at an exclusion: one per exclusion and component whose safe proposals were
+    /// combined, whatever the outcome of that update. The application of the first safe proposal after a failed
+    /// combination adds nothing. Every box and hull exclusion counts, and every planar or corner exclusion when
+    /// leanness does not combine their cuts. After a fallback, the count holds the discarded and the repeated pass.
     pub per_removal_updates: usize,
     /// 1 when a combined update was unavailable or failed its containment check, so leanness repeated the
-    /// exclusions with one update per exclusion and returned that result; otherwise 0.
+    /// exclusions with one update per exclusion and returned that result; otherwise 0. After a fallback,
+    /// `candidates_evaluated`, `combined_updates`, and `per_removal_updates` state the work of the whole call; the
+    /// regions, the shortcut, rank-deficient, and unavailable trial counts, the applied cuts, and the search
+    /// completion come from the repeated pass only.
     pub combined_update_fallbacks: usize,
     /// False when a proposal was dropped, or when the leaner regions could not be measured.
     /// A rejected rank-deficient proposal is not a dropped proposal.
@@ -1421,6 +1461,11 @@ pub struct ComponentLeannessResult {
     pub diagnostics: Option<Vec<ComponentCutRecord>>,
     /// Complete leanness duration in seconds.
     pub elapsed_seconds: f64,
+    /// A geometry work limit (status `WorkLimit`) made this leanness incomplete. `status` and `geometry_status` keep
+    /// only the priority and the first status, so unavailable geometry can hide the work limit there. The component
+    /// run reads this fact for `SsoOperationSummary::trimming_search_incomplete`. It is crate state, not serialized.
+    #[serde(skip)]
+    pub(crate) work_limit_reached: bool,
 }
 
 /// Remove non-useful evaluated rows while every protected row stays inside every component.
@@ -1480,9 +1525,11 @@ struct LeannessTrial {
     applied: Option<Region>,
 }
 
-/// Remove unsupported evaluated evidence with a checked custom low-to-high exclusion order.
-/// The callback must return one complete local permutation, because leanness takes one order. Empty selections request no removals.
-/// The default order does not consume the supplied generator. All containment and protected-row contracts remain unchanged.
+/// Remove unsupported evaluated evidence with a checked custom exclusion order, or with `options.leanness_order`.
+/// The callback takes precedence and must return one complete local permutation, because leanness takes one order.
+/// Empty selections request no removals. The `random` leanness order draws from the supplied generator;
+/// `make_components_lean` then draws from its fixed seed-0 generator. The score orders draw nothing.
+/// `ScoreAscendingThenDescending` is an input error. All containment and protected-row contracts remain unchanged.
 pub fn make_components_lean_with_ordering(
     regions: &[Region],
     layout: &ComponentLayout,
@@ -1495,6 +1542,7 @@ pub fn make_components_lean_with_ordering(
     validate_trim_data(data, layout.dimension)?;
     options.planar.validate().map_err(region_error)?;
     options.corner.validate().map_err(region_error)?;
+    crate::models::validate_leanness_order(options.leanness_order)?;
     let start = Instant::now();
     let rows = data.samples.nrows();
     // A region without a first envelope keeps its box: the rows attach as evidence, and no refit happens.
@@ -1544,7 +1592,7 @@ pub fn make_components_lean_with_ordering(
     let orders = trimming_order_with(
         remove.view(),
         data.score.view(),
-        TrimmingOrderMode::ScoreAscending,
+        options.leanness_order,
         rng,
         ordering,
     )?;
@@ -1574,6 +1622,7 @@ pub fn make_components_lean_with_ordering(
         measure: None,
         diagnostics: options.retain_diagnostics.then(Vec::new),
         elapsed_seconds: 0.0,
+        work_limit_reached: false,
     };
     let local_points: Vec<Array2<f64>> = layout
         .indices
@@ -1598,10 +1647,14 @@ pub fn make_components_lean_with_ordering(
         && starting.iter().any(Region::has_exact_proposal_masks);
     let (mut result, combined_ok) = run_leanness_exclusions(&setup, &order, combine)?;
     if !combined_ok {
-        // The failed attempt built real regions, so its constructions stay in the count.
-        let constructions = result.candidates_evaluated;
+        // The failed attempt built real regions and ran real updates, so its work counts stay in the totals:
+        // constructions, combined updates (the failed one included), and per-removal updates. Every other field,
+        // the regions and the trial and search signals, comes from the repeated pass.
+        let discarded = result;
         (result, _) = run_leanness_exclusions(&setup, &order, false)?;
-        result.candidates_evaluated += constructions;
+        result.candidates_evaluated += discarded.candidates_evaluated;
+        result.combined_updates += discarded.combined_updates;
+        result.per_removal_updates += discarded.per_removal_updates;
         result.combined_update_fallbacks = 1;
     }
     result.elapsed_seconds = start.elapsed().as_secs_f64();
@@ -1870,6 +1923,9 @@ fn run_leanness_exclusions(
                 &combined_cuts,
                 &options.geometry_work,
             );
+            // The per-removal update of this exclusion and component ran, whatever its outcome. The application
+            // of the first safe proposal below, after a failed combination, is part of it and adds nothing.
+            result.per_removal_updates += 1;
             let mut accepted = None;
             match combined {
                 Ok(value) => {
@@ -1922,7 +1978,6 @@ fn run_leanness_exclusions(
                 }
             }
             let (region, actual, applied, cuts) = accepted.expect("a proposal was accepted");
-            result.per_removal_updates += 1;
             for i in 0..rows {
                 membership[component][i] &= actual[i];
             }
@@ -2444,6 +2499,64 @@ impl ComponentSsoOptions {
         })
     }
 
+    /// Return the options that a run executes: the effective options.
+    ///
+    /// Input: the requested options. Output: a validated copy with these rules applied:
+    ///
+    /// 1. The phase limits come from `phase_iterations`. Two explicit limits stay as given. Otherwise the total
+    ///    (`maximum_iterations`, default 40) gives `total / 2` to exploration and the rest to consolidation
+    ///    without explicit limits, and `max(0, total - explicit)` to the other phase with one explicit limit.
+    /// 2. `maximum_iterations` becomes the sum of the two phase limits.
+    /// 3. `exploration_samples` and `consolidation_samples` become the executed phase schedules: the phase
+    ///    schedule, else `sample_schedule`, else `ComponentCountSchedule::Fixed(number_samples)`.
+    /// 4. When both phase schedules state one constant count `c` (`Fixed(c)` or `Values(vec![c])`),
+    ///    `number_samples` becomes `c` and `sample_schedule` becomes `None`, so the generic schedule states `c`.
+    ///    Otherwise both keep their values.
+    /// 5. With `adaptive_growth`, `growth_rate` is clipped to `[minimum_growth_rate, maximum_growth_rate]`.
+    ///
+    /// Every other field keeps its value. A set shape type needs no step: `shape_exploration` and
+    /// `shape_consolidation` already state the executed shape policies. The rules are idempotent. The record states
+    /// what ran. It is not a template for a new run: its explicit phase fields take precedence over a later edit of
+    /// `maximum_iterations`, `sample_schedule`, or `number_samples`. `sample_schedule` and `number_samples` together
+    /// are the Rust form of the DesignOptPy `number_samples` schedule, so rule 4 matches DesignOptPy
+    /// `CommonSsoOptions.effective_options`.
+    ///
+    /// Errors: the input errors of `validate`.
+    pub fn effective_options(&self) -> Result<ComponentSsoOptions> {
+        let (exploration, consolidation) = self.phase_iterations()?;
+        let resolved = |phase| {
+            self.phase_schedule(phase)
+                .cloned()
+                .unwrap_or(ComponentCountSchedule::Fixed(self.number_samples))
+        };
+        let mut effective = self.clone();
+        effective.maximum_exploration_iterations = Some(exploration);
+        effective.maximum_consolidation_iterations = Some(consolidation);
+        effective.maximum_iterations = Some(exploration.saturating_add(consolidation));
+        effective.exploration_samples = Some(resolved(OptimizationPhase::Exploration));
+        effective.consolidation_samples = Some(resolved(OptimizationPhase::Consolidation));
+        // A schedule states one constant count when it is `Fixed(c)` or holds the single entry `c`.
+        let constant = |schedule: &Option<ComponentCountSchedule>| match schedule {
+            Some(ComponentCountSchedule::Fixed(count)) => Some(*count),
+            Some(ComponentCountSchedule::Values(values)) if values.len() == 1 => Some(values[0]),
+            _ => None,
+        };
+        if let (Some(first), Some(second)) = (
+            constant(&effective.exploration_samples),
+            constant(&effective.consolidation_samples),
+        ) && first == second
+        {
+            effective.number_samples = first;
+            effective.sample_schedule = None;
+        }
+        if self.adaptive_growth {
+            effective.growth_rate = self
+                .growth_rate
+                .clamp(self.minimum_growth_rate, self.maximum_growth_rate);
+        }
+        Ok(effective)
+    }
+
     /// Select the phase override, then the common schedule. None uses the fixed number_samples count.
     fn phase_schedule(&self, phase: OptimizationPhase) -> Option<&ComponentCountSchedule> {
         (if phase == OptimizationPhase::Exploration {
@@ -2474,9 +2587,10 @@ impl ComponentSsoOptions {
     }
 
     /// Validate finite positive performance weights, positive sample/batch sizes, finite ordered growth
-    /// bounds, purity fractions, and a finite positive minimum growth exponent.
+    /// bounds, purity fractions, a finite positive minimum growth exponent, and a leanness order with one order.
     pub fn validate(&self) -> Result<()> {
         crate::models::validate_minimum_growth_exponent(self.minimum_growth_exponent)?;
+        crate::models::validate_leanness_order(self.trimming.leanness_order)?;
         if self
             .performance_weights
             .iter()
@@ -2695,6 +2809,9 @@ pub struct ComponentIterationRecord {
     pub trimming_search_complete: Option<bool>,
     /// Rejected sample rows remaining inside after the attempted trim. None when trimming did not run.
     pub residual_exclusions: Option<usize>,
+    /// Zero-based trimming-input rows that `residual_exclusions` counts, ascending. None when trimming did not run.
+    /// Like the count, they describe the trim, before iteration leanness.
+    pub residual_exclusion_indices: Option<Vec<usize>>,
     /// Actual complete order/anchor passes of this iteration.
     pub trimming_passes: usize,
     /// Actual trial and selected region constructions attempted by this iteration.
@@ -2711,6 +2828,14 @@ pub struct ComponentIterationRecord {
     /// Component trimming measures its selected regions inside `trim` when `retain_trimming` keeps the trim,
     /// when leanness does not follow every trim, or when a custom trimmer runs. Otherwise `measure` holds them.
     pub timings: IterationTimings,
+}
+
+impl ComponentIterationRecord {
+    /// Return whether the trim of this iteration removed every requested exclusion: `Some(true)` when
+    /// `residual_exclusion_indices` is empty, `Some(false)` when a row remains, and `None` when trimming did not run.
+    pub fn all_requested_exclusions_removed(&self) -> Option<bool> {
+        self.residual_exclusion_indices.as_ref().map(Vec::is_empty)
+    }
 }
 
 /// Selected native component regions and all requested run evidence.
@@ -2749,8 +2874,17 @@ pub struct ComponentOptimizationResult {
     pub component_layout: ComponentLayout,
     /// Last accepted concrete region product.
     pub candidate_regions: Vec<Region>,
-    /// Requested run controls, copied before the run. Growth clipping and phase allocation are applied at run time.
+    /// Requested run controls, copied before the run. They can configure a new run, where an edit of a generic field,
+    /// such as `maximum_iterations`, takes effect.
     pub options: ComponentSsoOptions,
+    /// Effective run controls: the settings that the run executed, from `options.effective_options()`. They state the
+    /// allocated phase limits, the executed sample schedules, and the clipped initial growth rate. They are a record,
+    /// not a template: their explicit phase fields take precedence over a later edit of `maximum_iterations`.
+    pub effective_options: ComponentSsoOptions,
+    /// Value of `DesignEvaluator::snapshot`, taken once after the input checks and before the first batch, also when
+    /// no batch runs. `None` when the evaluator supplies no snapshot, as closures do. The value is not serialized.
+    #[serde(skip)]
+    pub evaluator_snapshot: Option<EvaluationMetadata>,
     /// Optional retained completed iteration records.
     pub iterations: Vec<ComponentIterationRecord>,
     /// Actual completed model iterations, independent of retention.
@@ -2765,6 +2899,9 @@ pub struct ComponentOptimizationResult {
     pub termination_reason: ComponentTerminationReason,
     /// All applicable stopping facts in priority order.
     pub termination_reasons: Vec<ComponentTerminationReason>,
+    /// Work counts and independent run facts: evaluated rows and batches per phase, exhausted caps and limits,
+    /// purity, convergence, the last batch, and incomplete trimming searches. Filled also without retained iterations.
+    pub operation_summary: SsoOperationSummary,
     /// A useful accepted evaluated row remains inside every returned region.
     pub has_useful_retained_evidence: bool,
     /// Retained unavailable geometry status, including incomplete searches that allowed later iterations.
@@ -2772,16 +2909,22 @@ pub struct ComponentOptimizationResult {
     /// Product of defined final component measures. None means geometry or its measure remains unavailable.
     pub final_measure: Option<f64>,
     /// Per-component final measure estimates and uncertainty. Empty when initial measurement was unavailable.
+    /// Estimate `i` used the seed `trimming.measure.seed + i` (its `seed` field), so `estimate_measure` of
+    /// `candidate_regions[i]` with that seed and the same sample count reproduces it.
     pub final_component_measures: Vec<MeasureEstimate>,
-    /// Complete run elapsed seconds.
+    /// Complete run elapsed seconds, from after the input checks until the result is built.
     pub elapsed_seconds: f64,
+    /// Seconds of the final processing after the phase loops, and of the final leanness within it. The final
+    /// leanness time includes the measure of the lean regions. It is available also without `retain_trimming`.
+    pub finalization_timings: FinalizationTimings,
     /// Explicit generator seed/algorithm for the seeded entry point, otherwise None.
     pub random_provenance: Option<RandomProvenance>,
     /// Copy of the run generator after option and input validation and before the first draw.
     /// `None` when the generator is not a `ChaCha8Rng`, because the run cannot copy an unknown generator's state.
     /// Replay: passing `result.initial_rng_state.clone()` as the generator, with the same inputs, options,
-    /// callbacks, and a deterministic evaluator, repeats the run. The component measure estimates draw from
-    /// their own seed in `trimming.measure`, which the copied options record.
+    /// callbacks, and a deterministic evaluator, repeats the run. The component measure estimates never draw from
+    /// the run generator: component `i` estimates with the seed `trimming.measure.seed + i`, which the copied options
+    /// and `MeasureEstimate::seed` record.
     pub initial_rng_state: Option<ChaCha8Rng>,
 }
 
@@ -3028,7 +3171,9 @@ pub type ComponentProgress<'a> = dyn FnMut(&ComponentIterationRecord) -> bool + 
 /// Return the last accepted regions, ordinary termination signals, work counts, and requested diagnostics.
 /// Exploration grows before sampling. Consolidation samples without growth and can accept its purity threshold before trimming.
 /// The generator type must own its state (`'static`). After the input checks and before the first draw, the run
-/// copies a `ChaCha8Rng` generator into `initial_rng_state`; another generator type gives `None`.
+/// copies a `ChaCha8Rng` generator into `initial_rng_state`; another generator type gives `None`. Then it records
+/// `options.effective_options()` in `effective_options` and calls `evaluator.snapshot()` once for
+/// `evaluator_snapshot`, before the first batch and also when no batch runs. An error of the snapshot propagates.
 pub fn optimize_components(
     evaluator: &mut impl DesignEvaluator,
     initial_regions: &[Region],
@@ -3214,6 +3359,23 @@ fn run_components(
     // The checks above draw nothing, so this copy is the state before the first draw of the run.
     let initial_rng_state = crate::models::initial_generator_state(rng);
     let start = Instant::now();
+    // The run record states the executed options next to the requested ones.
+    let effective_options = options.effective_options()?;
+    // The snapshot records evaluator values before the first batch, also when no batch runs.
+    let evaluator_snapshot = evaluator.snapshot()?;
+    // Iteration limits come only from the iteration options; evaluation caps only cap.
+    let (exploration_iterations, consolidation_iterations) = options.phase_iterations()?;
+    // The operation summary compares the run facts with the caps and the effective phase limits.
+    let summarize = |facts: &TerminationFacts| {
+        facts.summary(
+            options.maximum_function_evaluations,
+            [
+                options.maximum_exploration_evaluations,
+                options.maximum_consolidation_evaluations,
+            ],
+            (exploration_iterations, consolidation_iterations),
+        )
+    };
     let mut regions = initial_regions.to_vec();
     let mut iterations = Vec::new();
     let initial_measurement = measure_checked(
@@ -3224,6 +3386,8 @@ fn run_components(
     let mut measures = match initial_measurement {
         Ok(value) => value,
         Err(RegionError::GeometryUnavailable { status, .. }) => {
+            // No batch runs. Final processing is the time from the failed measurement to the record.
+            let finalization_start = Instant::now();
             return Ok(ComponentOptimizationResult {
                 trimming_strategy_work: Vec::new(),
                 final_leanness_status: None,
@@ -3242,6 +3406,8 @@ fn run_components(
                 component_layout: layout.clone(),
                 candidate_regions: regions,
                 options: options.clone(),
+                effective_options,
+                evaluator_snapshot,
                 iterations,
                 n_iterations: 0,
                 evaluated_rows: 0,
@@ -3252,10 +3418,17 @@ fn run_components(
                     ComponentTerminationReason::NotRun,
                     geometry_termination(status),
                 ],
+                // No batch ran, so every count is zero and only a zero limit or a zero cap is exhausted.
+                operation_summary: summarize(&TerminationFacts::default()),
                 has_useful_retained_evidence: false,
                 geometry_status: Some(status),
                 final_measure: None,
                 final_component_measures: Vec::new(),
+                // The finalization time is read first, so it stays within the run time read next.
+                finalization_timings: FinalizationTimings {
+                    leanness: None,
+                    total: finalization_start.elapsed().as_secs_f64(),
+                },
                 elapsed_seconds: start.elapsed().as_secs_f64(),
                 random_provenance: None,
                 initial_rng_state,
@@ -3292,7 +3465,6 @@ fn run_components(
     let mut leanness_updates = LeannessUpdateTotals::default();
     // Whether any completed iteration had an acceptable row. It decides the final warning, also without history.
     let mut any_acceptable = false;
-    let (exploration_iterations, consolidation_iterations) = options.phase_iterations()?;
     facts.has_consolidation = consolidation_iterations > 0;
     'phases: for (phase, maximum) in [
         (OptimizationPhase::Exploration, exploration_iterations),
@@ -3317,15 +3489,16 @@ fn run_components(
             let executed_rate = rate;
             let requested = options.sample_count(phase, iteration)?;
             let (minimum_padding, maximum_padding) = options.padding_limits(iteration)?;
-            if phase_cap.is_some_and(|cap| requested > cap.saturating_sub(phase_evaluations)) {
-                facts.phase_refused[phase_index] = true;
-                break;
-            }
-            if options
+            // Whole-batch admission: the batch runs only when it fits every remaining cap. Both caps are tested,
+            // so the classification and the summary know each cap that refused it.
+            let phase_refused =
+                phase_cap.is_some_and(|cap| requested > cap.saturating_sub(phase_evaluations));
+            let total_refused = options
                 .maximum_function_evaluations
-                .is_some_and(|cap| requested > cap.saturating_sub(evaluated_rows))
-            {
-                facts.total_refused = true;
+                .is_some_and(|cap| requested > cap.saturating_sub(evaluated_rows));
+            if phase_refused || total_refused {
+                facts.phase_refused[phase_index] |= phase_refused;
+                facts.total_refused |= total_refused;
                 break;
             }
             let prior_regions = regions.clone();
@@ -3381,9 +3554,9 @@ fn run_components(
                 Err(error) => return Err(region_error(error)),
             };
             if phase == OptimizationPhase::Exploration {
-                timings.grow = stage.elapsed().as_secs_f64();
+                timings.grow = Some(stage.elapsed().as_secs_f64());
             } else {
-                timings.measure = measure_stage.elapsed().as_secs_f64();
+                timings.measure = Some(measure_stage.elapsed().as_secs_f64());
             }
             let stage = Instant::now();
             let sampling_controls = RegionSamplingOptions {
@@ -3446,20 +3619,23 @@ fn run_components(
                 sampled.attempted_count += missing;
                 sampler_proposals += missing;
             }
-            timings.generate = stage.elapsed().as_secs_f64();
+            timings.generate = Some(stage.elapsed().as_secs_f64());
             let mut iteration_proposals = sampled.attempted_count;
             let stage = Instant::now();
             let evaluation = evaluator.evaluate(sampled.samples.view())?;
             evaluated_rows += sampled.samples.nrows();
             phase_evaluations += sampled.samples.nrows();
             facts.phase_rows[phase_index] = phase_evaluations;
+            // The batch reached the evaluator, so it is an evaluated batch of its phase, also when a later
+            // sampling or trimming limit stops the iteration before its record.
+            facts.phase_iterations[phase_index] += 1;
             calls += 1;
             if evaluation.n_samples() != sampled.samples.nrows() {
                 return Err(DesignOptError::Evaluation(
                     "component evaluator must return one row per design".into(),
                 ));
             }
-            timings.evaluate = stage.elapsed().as_secs_f64();
+            timings.evaluate = Some(stage.elapsed().as_secs_f64());
             let stage = Instant::now();
             let labels = label_evaluation_with_callbacks(
                 &evaluation,
@@ -3480,7 +3656,7 @@ fn run_components(
                     .as_mut()
                     .map(|callback| &mut **callback as &mut dyn DeficitScore),
             )?;
-            timings.label = stage.elapsed().as_secs_f64();
+            timings.label = Some(stage.elapsed().as_secs_f64());
             let stage = Instant::now();
             let good = labels.is_good_performance.iter().filter(|v| **v).count();
             let physically_feasible = labels.is_physically_feasible.iter().filter(|v| **v).count();
@@ -3493,7 +3669,8 @@ fn run_components(
                 .filter(|(a, u)| **a && **u)
                 .count();
             let purity = acceptable as f64 / sampled.samples.nrows() as f64;
-            timings.count = stage.elapsed().as_secs_f64();
+            timings.count = Some(stage.elapsed().as_secs_f64());
+            facts.last_batch_invalid = jointly == 0;
             log::debug!(
                 "component SSO {} iteration {} counts: samples={} padding={} good={good} physically_feasible={physically_feasible} acceptable={acceptable} useful={useful} joint={jointly}",
                 phase.as_str(),
@@ -3511,6 +3688,10 @@ fn run_components(
             let mut preparation: Option<PreparedComponentEvidence> = None;
             let mut stop_after = false;
             let mut phase_converged = false;
+            // Facts of `SsoOperationSummary::trimming_search_incomplete`: the trim stopped at the pass cap, or a
+            // geometry work limit occurred in the trim.
+            let mut trim_pass_cap = false;
+            let mut trim_work_limit = false;
             let purity_satisfied = phase == OptimizationPhase::Consolidation
                 && !rollback
                 && purity >= options.consolidation_purity;
@@ -3539,7 +3720,7 @@ fn run_components(
                 if update == GrowthRateUpdate::ReducedAfterRollback {
                     growth_rate_after_rollback = Some(next);
                 }
-                timings.adapt_growth_rate = stage.elapsed().as_secs_f64();
+                timings.adapt_growth_rate = Some(stage.elapsed().as_secs_f64());
             }
             if rollback {
                 log::warn!(
@@ -3593,8 +3774,9 @@ fn run_components(
                         note_incomplete_trim(&mut facts, lean.status);
                     }
                     geometry_status = geometry_status.or(lean.geometry_status);
-                    timings.leanness = (stage.elapsed().as_secs_f64() - measure_seconds).max(0.0);
-                    timings.measure += measure_seconds;
+                    timings.leanness =
+                        Some((stage.elapsed().as_secs_f64() - measure_seconds).max(0.0));
+                    *timings.measure.get_or_insert(0.0) += measure_seconds;
                     lean_result = Some(lean);
                 }
                 phase_converged = !options.fixed_consolidation_iterations;
@@ -3621,8 +3803,12 @@ fn run_components(
                 )?;
                 sampler_proposals += prepared.sampler_proposals;
                 iteration_proposals += prepared.sampler_proposals;
+                // The shape stage is `None` when the phase has no shape policy, so the shape sampler did not run.
                 timings.shape = prepared.shape_seconds;
-                timings.prepare = (stage.elapsed().as_secs_f64() - prepared.shape_seconds).max(0.0);
+                timings.prepare = Some(
+                    (stage.elapsed().as_secs_f64() - prepared.shape_seconds.unwrap_or(0.0))
+                        .max(0.0),
+                );
                 if !prepared.complete {
                     log::warn!(
                         "component SSO {} iteration {} stopped at a sampling limit: {SAMPLING_LIMIT_TEXT}",
@@ -3665,14 +3851,27 @@ fn run_components(
                     trimming_strategy_work.push(outcome.work.clone());
                 }
                 let strategy_component_measures = outcome.component_measures;
+                // A whole trimmer reports no stop at the pass cap. Its incomplete search counts as stopped there
+                // when it reports at least the allowed passes.
+                let external_at_cap = outcome.work.external.as_ref().is_some_and(|work| {
+                    work.search_complete == Some(false)
+                        && options.trimming.maximum_passes.is_some_and(|cap| {
+                            work.passes_completed.is_some_and(|passes| passes >= cap)
+                        })
+                });
+                trim_work_limit = outcome
+                    .work
+                    .unavailable
+                    .contains(&GeometryStatus::WorkLimit);
                 let Some(mut selected) = outcome.trimming else {
                     geometry_status = outcome.work.unavailable.first().copied();
                     termination =
                         geometry_termination(geometry_status.unwrap_or(GeometryStatus::WorkLimit));
                     break 'phases;
                 };
-                timings.trimming_order = order_seconds;
-                timings.trim = (stage.elapsed().as_secs_f64() - order_seconds).max(0.0);
+                trim_pass_cap = selected.stopped_at_pass_cap.unwrap_or(external_at_cap);
+                timings.trimming_order = Some(order_seconds);
+                timings.trim = Some((stage.elapsed().as_secs_f64() - order_seconds).max(0.0));
                 // Shape and padding rows exist only during this trim. Leanness and later iterations use evaluated rows.
                 let considered = prepared
                     .considered
@@ -3720,7 +3919,7 @@ fn run_components(
                             &options.trimming.geometry_work,
                         ),
                     };
-                    timings.measure += stage.elapsed().as_secs_f64();
+                    *timings.measure.get_or_insert(0.0) += stage.elapsed().as_secs_f64();
                     match trimmed_measures {
                         Ok(values) => {
                             regions = selected.candidate_regions.clone();
@@ -3760,13 +3959,14 @@ fn run_components(
                     }
                     geometry_status = geometry_status.or(lean.geometry_status);
                     timings.leanness =
-                        (stage.elapsed().as_secs_f64() - lean_measure_seconds).max(0.0);
-                    timings.measure += lean_measure_seconds;
+                        Some((stage.elapsed().as_secs_f64() - lean_measure_seconds).max(0.0));
+                    *timings.measure.get_or_insert(0.0) += lean_measure_seconds;
                     lean_result = Some(lean);
                 }
                 // A trimmed region without an available measure keeps the last accepted regions, and the run continues.
                 // Without deferral, leanness has no new regions to work on and does not run.
                 if let Some(status) = trim_unavailable {
+                    trim_work_limit |= status == GeometryStatus::WorkLimit;
                     mark_trim_incomplete(&mut selected, trim_status(status));
                     selected.geometry_status = selected.geometry_status.or(Some(status));
                     geometry_status = geometry_status.or(Some(status));
@@ -3782,10 +3982,11 @@ fn run_components(
                         .filter(inside)
                         .filter(|&i| prepared.data.acceptable[i] && prepared.data.useful[i])
                         .count();
-                    selected.residual_exclusions = rows
+                    selected.residual_exclusion_indices = rows
                         .filter(inside)
                         .filter(|&i| !prepared.data.acceptable[i])
-                        .count();
+                        .collect();
+                    selected.residual_exclusions = selected.residual_exclusion_indices.len();
                     selected.candidate_regions = regions.clone();
                     selected.measure = None;
                     selected.viable_volume = None;
@@ -3860,12 +4061,22 @@ fn run_components(
                     ComponentTerminationReason::ExplorationConverged
                 };
             }
-            timings.convergence = stage.elapsed().as_secs_f64();
+            // A rolled-back or invalid batch has no trim, so it runs no convergence test, and its time stays `None`.
+            if !rollback {
+                timings.convergence = Some(stage.elapsed().as_secs_f64());
+            }
             regions_defined |= !rollback;
             rate = next_rate;
-            if phase_converged && phase == OptimizationPhase::Exploration {
-                facts.exploration_converged = true;
+            // Each phase sets only its own fact, before the progress callback can stop the run.
+            if phase_converged {
+                match phase {
+                    OptimizationPhase::Exploration => facts.exploration_converged = true,
+                    OptimizationPhase::Consolidation => facts.consolidation_converged = true,
+                }
             }
+            let lean_work_limit = lean_result
+                .as_ref()
+                .is_some_and(|lean| lean.work_limit_reached);
             n_iterations += 1;
             if !stop_after && !phase_converged {
                 termination = ComponentTerminationReason::IterationLimit;
@@ -3954,6 +4165,9 @@ fn run_components(
                     }
                 }),
                 residual_exclusions: trim.as_ref().map(|value| value.residual_exclusions),
+                residual_exclusion_indices: trim
+                    .as_ref()
+                    .map(|value| value.residual_exclusion_indices.clone()),
                 trimming_passes: trim.as_ref().map_or(0, |value| value.passes_completed),
                 trimming_candidates: trim.as_ref().map_or(0, |value| value.candidates_evaluated),
                 trimming_shortcut_trials: trim.as_ref().map_or(0, |value| value.shortcut_trials),
@@ -3964,6 +4178,15 @@ fn run_components(
                 sampler_proposals: iteration_proposals,
                 timings,
             };
+            // An incomplete search stopped at a work limit when the pass cap refused a further requested pass, or
+            // when a geometry work limit occurred in the trim or in the iteration leanness. Unavailable geometry
+            // alone is not a work limit. A pure consolidation batch has no trim, so its leanness decides.
+            let search_incomplete = record.trimming_search_complete == Some(false)
+                || (record.trimming_status.is_none()
+                    && record.leanness_search_complete == Some(false));
+            if search_incomplete && (trim_pass_cap || trim_work_limit || lean_work_limit) {
+                facts.trimming_search_incomplete = true;
+            }
             any_acceptable |= acceptable > 0;
             log::info!(
                 "component SSO {} iteration {}: purity={} measure={}",
@@ -3994,12 +4217,18 @@ fn run_components(
             }
         }
     }
+    // Final processing: final leanness, the witness check, the stop classification, and the final measure.
+    // `FinalizationTimings` keeps its seconds apart from the iteration records.
+    let finalization_start = Instant::now();
+    let mut final_leanness_seconds = None;
     // A callback stop stays a stop, also when final leanness is incomplete.
     facts.stopped = termination == ComponentTerminationReason::Stopped;
     let mut final_leanness = None;
     if options.apply_leanness != LeannessPolicy::Never
         && let Some(data) = &last_trimming_data
     {
+        // The final leanness time covers the whole call, also the measure of the lean regions.
+        let stage = Instant::now();
         let (lean, _) = apply_component_leanness(
             &mut regions,
             &mut measures,
@@ -4012,6 +4241,7 @@ fn run_components(
                 .as_mut()
                 .map(|ordering| &mut **ordering as &mut dyn BoxOrdering),
         )?;
+        final_leanness_seconds = Some(stage.elapsed().as_secs_f64());
         leanness_candidates += lean.candidates_evaluated;
         leanness_cuts += lean.cuts_applied;
         leanness_updates.add(&lean);
@@ -4049,6 +4279,7 @@ fn run_components(
         .map(component_stop_reason)
         .collect();
     let termination_reason = component_stop_reason(TerminationFacts::primary(&status_reasons));
+    let operation_summary = summarize(&facts);
     if termination_reason == ComponentTerminationReason::NoValidSample && !any_acceptable {
         log::warn!(
             "component SSO found no acceptable sampled design in any iteration; check that the initial design satisfies the requirements"
@@ -4059,6 +4290,10 @@ fn run_components(
         Ok(value) => Some(value),
         Err(RegionError::GeometryUnavailable { .. }) => None,
         Err(error) => return Err(region_error(error)),
+    };
+    let finalization_timings = FinalizationTimings {
+        leanness: final_leanness_seconds,
+        total: finalization_start.elapsed().as_secs_f64(),
     };
     Ok(ComponentOptimizationResult {
         trimming_strategy_work,
@@ -4082,6 +4317,8 @@ fn run_components(
         component_layout: layout.clone(),
         candidate_regions: regions,
         options: options.clone(),
+        effective_options,
+        evaluator_snapshot,
         iterations,
         n_iterations,
         evaluated_rows,
@@ -4089,11 +4326,13 @@ fn run_components(
         sampler_proposals,
         termination_reason,
         termination_reasons,
+        operation_summary,
         has_useful_retained_evidence: facts.useful_witness,
         geometry_status,
         final_measure,
         final_component_measures: measures,
         elapsed_seconds: start.elapsed().as_secs_f64(),
+        finalization_timings,
         random_provenance: None,
         initial_rng_state,
     })
@@ -4187,8 +4426,9 @@ struct PreparedComponentEvidence {
     /// Evaluated rows of this iteration, reused rows included. The run takes them once for leanness and later iterations.
     considered: Option<ComponentTrimData>,
     shapes: Array2<f64>,
-    /// Nonnegative seconds spent building and checking the boundary-shape rows; zero without shape rows.
-    shape_seconds: f64,
+    /// Nonnegative seconds spent building and checking the boundary-shape rows. `None` when the phase has no shape
+    /// policy, so the shape sampler did not run; a run that returned no row is timed.
+    shape_seconds: Option<f64>,
     padding_used: usize,
     reused: usize,
     sampler_proposals: usize,
@@ -4293,7 +4533,7 @@ fn prepare_component_evidence(
         data: considered.clone(),
         considered: Some(considered),
         shapes: Array2::zeros((0, layout.dimension)),
-        shape_seconds: 0.0,
+        shape_seconds: None,
         padding_used: 0,
         sampler_proposals: 0,
         complete: true,
@@ -4342,7 +4582,7 @@ fn prepare_component_evidence(
         }
         result.sampler_proposals = shaped.attempted_count;
         result.shapes = shaped.samples;
-        result.shape_seconds = shape_start.elapsed().as_secs_f64();
+        result.shape_seconds = Some(shape_start.elapsed().as_secs_f64());
         if shaped.termination != RegionSamplingTermination::Complete {
             result.complete = false;
             return Ok(result);
@@ -4473,10 +4713,12 @@ fn note_leanness_unavailable(result: &mut ComponentLeannessResult, status: Geome
     mark_leanness_incomplete(result, status);
 }
 
-/// Make a leanness result incomplete. Unavailable geometry has priority over a work limit.
+/// Make a leanness result incomplete. Unavailable geometry has priority over a work limit in `status`, and
+/// `work_limit_reached` keeps a work limit also behind that priority.
 fn mark_leanness_incomplete(result: &mut ComponentLeannessResult, status: GeometryStatus) {
     result.geometry_status.get_or_insert(status);
     result.search_complete = false;
+    result.work_limit_reached |= status == GeometryStatus::WorkLimit;
     if status != GeometryStatus::WorkLimit {
         result.status = ComponentTrimStatus::GeometryUnavailable;
     } else if result.status != ComponentTrimStatus::GeometryUnavailable {
@@ -4681,7 +4923,11 @@ fn intersect_membership(components: &[Array1<bool>], rows: usize) -> Array1<bool
     Array1::from_shape_fn(rows, |i| components.iter().all(|inside| inside[i]))
 }
 
-/// Measure each concrete region with complete work limits and deterministic local estimate seeds.
+/// Measure each concrete region with complete work limits and one deterministic estimate seed per component.
+///
+/// Inputs: the regions of every component in component order, the measure options of the run, and the work limits.
+/// Output: one estimate per region. Region `i` estimates with `component_measure_options(options, i)`, so its seed is
+/// `options.seed + i`. Every caller passes the full component list, so the list position is the component index.
 fn measure_regions(
     regions: &[Region],
     options: &MeasureOptions,
@@ -4689,8 +4935,47 @@ fn measure_regions(
 ) -> RegionResult<Vec<MeasureEstimate>> {
     regions
         .iter()
-        .map(|region| estimate_measure(region, options, policy))
+        .enumerate()
+        .map(|(component, region)| {
+            estimate_measure(
+                region,
+                &component_measure_options(options, component),
+                policy,
+            )
+        })
         .collect()
+}
+
+/// Return the measure options of component `component`: a copy whose seed is `options.seed + component`.
+///
+/// Inputs: the measure options of the run and the zero-based component index. Output: the same options with the seed
+/// `options.seed.wrapping_add(component)`; every other field passes through. The addition wraps at `2^64`, so the
+/// components of one run keep distinct seeds while the run has fewer than `2^64` components. DesignOptPy uses the rule
+/// `seed + i` and agrees while `seed + i < 2^64`.
+///
+/// Behavior: each component draws its Monte Carlo estimate from its own generator, `ChaCha8Rng::seed_from_u64`,
+/// and restarts it for every estimate, so all estimates of one component in a run use the same draws. A region with an
+/// exact measure draws nothing, and its estimate still records the component seed. `MeasureEstimate::seed` states the
+/// seed, so `estimate_measure` with that seed and the same sample count reproduces the estimate.
+///
+/// Theory: the product region is a Cartesian product, so its measure is the product of the component measures. For
+/// independent component estimates `X` and `Y`, `E[XY] = E[X] E[Y]`, so unbiased component estimates give an unbiased
+/// product. One shared seed makes every component transform the same uniform numbers, so the estimates are correlated,
+/// and `E[XY] = E[X] E[Y] + Cov(X, Y)` adds a bias. Within one component, the repeated draws are common random numbers:
+/// they reduce the variance of the difference of two estimates, `Var(X - Y) = Var(X) + Var(Y) - 2 Cov(X, Y)`, so the
+/// growth and trimming comparisons see less sampling noise. The generator hashes the integer seed into its state, so
+/// neighboring seeds give unrelated sequences. The function derives a seed, not a stream (as
+/// `designopt_core::parallel::item_stream` does), because `estimate_measure` takes a seed and a seed alone reproduces
+/// the estimate. Limit: two runs whose measure seeds differ by less than the number of components share some
+/// component seeds; the seeds inside one run are distinct.
+pub(crate) fn component_measure_options(
+    options: &MeasureOptions,
+    component: usize,
+) -> MeasureOptions {
+    MeasureOptions {
+        seed: options.seed.wrapping_add(component as u64),
+        ..options.clone()
+    }
 }
 
 /// Multiply nonnegative component measures in logarithmic coordinates and reject unrepresentable positive products.

@@ -147,7 +147,7 @@ Pre-trim sampled purity is not a final-box feasibility certificate.
 
 Iteration measures are normalized by the configured measure of the domain, `BoxOptimizationResult::domain_measure`. One measure function in both terms cancels its units.
 Interval sizes are normalized by the domain side lengths.
-A change ratio divides by the previous iteration. The first iteration has a zero predecessor, so its ratio is infinity for a positive value and NaN for a zero value.
+A change ratio divides by the previous iteration. The first iteration has a zero predecessor. A ratio is undefined when the predecessor is zero, NaN, or infinite, or when the quotient is not finite: box metrics then hold NaN and component metrics `None`, as DesignOptPy holds NaN. So the first ratio is always undefined, and no ratio is infinite.
 
 The final configured measure remains separate from ambient geometric box volume, which is normalized by domain volume.
 A zero-volume domain gives an unavailable normalized value.
@@ -163,6 +163,7 @@ An estimated measure remains an estimate.
 The summary also preserves unavailable-geometry status, sampler proposal counts, and actual model work.
 Optional iteration metrics retain per-component pre-trim and post-trim measurements.
 Box and component iteration metrics carry the same `IterationTimings` stage times, with the DesignOptPy stage names.
+The metrics copy the record timings unchanged, so a stage that did not run stays `None`; `cumulative_seconds` sums the always measured `total`.
 Its `final_measure` is `Some(value)` after successful measurement and `None` when measurement was unavailable.
 An initial measurement work limit preserves the initial regions and evaluates no model rows.
 It reports primary `NotRun` and retains `WorkLimit` in `termination_reasons`.
@@ -267,7 +268,7 @@ Both workflows accept the growth, purity, iteration, and evaluation columns:
 `consolidation_purity`, `maximum_iterations`, `maximum_exploration_iterations`, `maximum_consolidation_iterations`,
 `maximum_function_evaluations`, `maximum_exploration_evaluations`, `maximum_consolidation_evaluations`,
 `fixed_exploration_iterations`, `fixed_consolidation_iterations`, `trimming_passes`, `maximum_trimming_passes`,
-`trimming_order`, `save_geometry_change`, `save_evaluated_samples`, `save_evaluation`, `save_design_score`,
+`trimming_order`, `leanness_order`, `save_geometry_change`, `save_evaluated_samples`, `save_evaluation`, `save_design_score`,
 `save_is_good_performance`, `save_is_physically_feasible`, `save_is_acceptable`, `save_is_useful`, and `save_evaluation_metadata`.
 `growth_adaptation` takes the exact, case-sensitive text `linear`, `volume`, or `volume-conservative`.
 DesignOptPy maps these names to `growth_rate_adaptation_linear`, `growth_rate_adaptation_volume`, and
@@ -346,6 +347,9 @@ These two columns accept false or blank. True is an error that names the column.
 Enumerated values compare exactly. `requirement_space` is `Omega0`, `Omega1`, `Omega2`, or `Omega3`.
 `apply_leanness` is `always`, `end-only`, or `never`. `trimming_passes` is `single`, `reduced`, or `full`.
 `trimming_order` is `score-ascending`, `score-descending`, `score-ascending-then-descending`, or `random`.
+`leanness_order` is `score-ascending` (default), `score-descending`, or `random`. It sets `leanness_order` of box options
+and `trimming.leanness_order` of component options. Leanness takes one order, so `score-ascending-then-descending` fails
+with `leanness_order must give one order: score-ascending, score-descending, or random`.
 Component sample and padding schedules accept scalar counts or row/column count vectors.
 Their last entry repeats under the component workflow's normal schedule rules.
 A name-value cell accepts one row of alternating names and values, `{'maximum_batches',5,'maximum_refill_batch_size',100}`,

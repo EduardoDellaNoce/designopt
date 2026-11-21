@@ -747,6 +747,7 @@ fn trim_result(candidate_box: DesignBox, measure: f64, passes_completed: usize) 
         passes_completed,
         search_complete: true,
         residual_exclusions: 0,
+        residual_exclusion_indices: Vec::new(),
     }
 }
 
