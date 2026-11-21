@@ -668,6 +668,38 @@ def test_comparison_final_view_names_every_run() -> None:
     assert labels == ["box 1", "component 1", "component 2"]
 
 
+def test_infinite_total_evaluations_keep_the_comparison_views_drawable() -> None:
+    """An infinite total evaluation count leaves the comparison count axes finite.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The box run of :func:`_metric_fixture` ends at an infinite cumulative evaluation count,
+    beside the component run with 9 evaluations. Only finite counts set the evaluation axes:
+    the ``ComparisonFinal`` axis ends at 1.12 times 9, and the
+    ``EvaluationsPurityNormalizedMeasure`` axis counts in units, not in thousands. Without a
+    finite total, the ``ComparisonFinal`` axis keeps the range 0 to 1.
+
+    Regression: ``ValueError("Axis limits cannot be NaN or Inf")`` from ``ComparisonFinal``
+    for an infinite total beside a finite one, and a "(thousands)" unit that an infinite
+    count selects.
+    """
+    _, box, component = _metric_fixture()
+    unavailable = replace(box, cumulative_evaluations=np.array([4.0, np.inf]))
+    figures = plot_sso_comparison_box_component_metrics((unavailable,), (component,))
+    assert len(figures) == 9
+    np.testing.assert_allclose(figures[-1].axes[2].get_xlim(), (0.0, 1.12 * 9.0))
+    assert figures[-2].axes[-1].get_xlabel() == "total evaluations"
+    alone = plot_sso_comparison_box_component_metrics((unavailable,), ())
+    np.testing.assert_allclose(alone[-1].axes[2].get_xlim(), (0.0, 1.0))
+
+
 def test_comparison_of_runs_without_iterations_has_no_figures() -> None:
     """Runs without a retained iteration give no comparison view, after validation.
 
