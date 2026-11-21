@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import replace
+from pathlib import Path
 from typing import NoReturn
 
 import matplotlib.pyplot as plt
@@ -23,6 +24,7 @@ from matplotlib.colors import to_rgba
 from matplotlib.contour import QuadContourSet
 from matplotlib.figure import Figure
 from matplotlib.lines import Line2D
+from matplotlib.quiver import Quiver
 from mpl_toolkits.mplot3d import proj3d
 from mpl_toolkits.mplot3d.axes3d import Axes3D
 from numpy.random import default_rng
@@ -65,10 +67,12 @@ from designoptpy.point.plotting import (
     PlotOptions,
     PlotResult,
     ProgressStyleOptions,
+    ReferenceGradientOptions,
     plot_bayesian,
     plot_constraint_boundaries_2d,
     plot_gradients,
     plot_line_search,
+    plot_point_design_variable_summaries,
     plot_point_line_search_progress,
     plot_point_multiobjective_optimization_results,
     plot_point_optimization_contour_2d,
@@ -790,6 +794,58 @@ def test_failed_plot_keeps_caller_figure_and_releases_its_own() -> None:
         )
     assert plt.fignum_exists(existing.number)
     assert set(plt.get_fignums()) == previous
+
+
+@pytest.mark.parametrize(
+    ("objective", "expected"),
+    [
+        (lambda points: np.full(points.shape[0], 3.0), "objective"),
+        (lambda points: np.sum(points**2, axis=1), "objective, levels at quantiles"),
+    ],
+    ids=["constant", "quadratic"],
+)
+def test_contour_keys_name_quantiles_only_when_the_quantile_rule_set_the_levels(
+    objective: Callable[[FloatArray], FloatArray], expected: str
+) -> None:
+    """The dashboard and standalone contour keys name quantile levels only when they were used.
+
+    Parameters
+    ----------
+    objective : Callable[[FloatArray], FloatArray]
+        Scalar objective of the 5-by-5 grid on ``[-1, 1]**2``. Cases: the constant 3 and the
+        sum of squares.
+    expected : str
+        Expected label of the colorbar: ``"objective"`` for the constant and
+        ``"objective, levels at quantiles"`` for the quadratic.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    A constant field has no quantile levels, so the quantile rule keeps the count and
+    Matplotlib chooses the levels. The quadratic gives the levels
+    ``[0.25, 0.341, 0.5, 0.864, 1.0, 1.25]``. The key is the y label of the inset colorbar
+    axes of each contour axes.
+
+    Regression: a key that claims quantile levels that Matplotlib did not use, in either
+    function.
+    """
+    dashboard = plot_point_optimization_results(
+        two_step_result(
+            OptimizationProblem.from_bounds(objective, [0.0, 0.0], [-1.0, -1.0], [1.0, 1.0])
+        ),
+        show_surface=False,
+        contour_resolution=5,
+    )
+    standalone = plot_point_optimization_contour_2d(
+        objective, Bounds([-1.0, -1.0], [1.0, 1.0]), grid_relative_step_size=0.25
+    )
+    for contour_axis in (dashboard.axes[2], standalone.axes[0]):
+        (colorbar_axis,) = contour_axis.child_axes
+        assert colorbar_axis.get_ylabel() == expected
 
 
 def test_contour_overlay_on_supplied_axes_keeps_the_existing_contours() -> None:
@@ -1618,6 +1674,69 @@ def test_hidden_pareto_population_keeps_sorted_archive_front() -> None:
     np.testing.assert_allclose(plotted.axes[0].lines[0].get_ydata(), [0.75, 0.25], atol=1e-12)
 
 
+def test_pareto_design_axis_limits_need_finite_displayed_bounds() -> None:
+    """Reject an infinite bound of a displayed design coordinate before any figure exists.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The archive of the Pareto fixture gets two design columns and the bounds ``[0, inf]`` and
+    ``[0, 1]``. The design panel shows both columns, so the infinite upper bound of the first
+    cannot be an axis limit. With three columns and the bounds ``[0, 1]``, ``[0, 1]``, and
+    ``[0, inf]``, the infinite bound belongs to an undisplayed coordinate, so the panel draws
+    with the limits ``(0, 1)`` on both axes. The plot makes no objective call.
+
+    Regression: a late library error for an infinite displayed bound, or a rejected
+    undisplayed infinite bound.
+    """
+    two_columns = replace(
+        _pareto_result(),
+        problem=OptimizationProblem.from_bounds(
+            lambda points: np.column_stack((points[:, 0], 1.0 - points[:, 0])),
+            [0.5, 0.5],
+            [0.0, 0.0],
+            [np.inf, 1.0],
+        ),
+        pareto_designs=np.array([[0.75, 0.1], [0.25, 0.2]]),
+        final_population=np.array([[0.5, 0.5]]),
+        final_population_objectives=np.array([[0.5, 0.5]]),
+        final_population_constraints=ConstraintValues.empty(1),
+    )
+    figures = set(plt.get_fignums())
+    with pytest.raises(ValueError, match="finite bounds of the displayed design coordinates"):
+        plot_point_multiobjective_optimization_results(
+            two_columns, use_design_space_as_axis_limits=True
+        )
+    assert set(plt.get_fignums()) == figures
+    fitted = plot_point_multiobjective_optimization_results(
+        two_columns, use_design_space_as_axis_limits=False
+    )
+    assert len(fitted.axes) == 2
+
+    three_columns = replace(
+        two_columns,
+        problem=OptimizationProblem.from_bounds(
+            lambda points: np.column_stack((points[:, 0], 1.0 - points[:, 0])),
+            [0.5, 0.5, 1.0],
+            [0.0, 0.0, 0.0],
+            [1.0, 1.0, np.inf],
+        ),
+        pareto_designs=np.array([[0.75, 0.1, 2.0], [0.25, 0.2, 3.0]]),
+        final_population=np.array([[0.5, 0.5, 1.0]]),
+    )
+    bounded = plot_point_multiobjective_optimization_results(
+        three_columns, use_design_space_as_axis_limits=True
+    )
+    assert_allclose(bounded.axes[1].get_xlim(), (0.0, 1.0), atol=1e-12)
+    assert_allclose(bounded.axes[1].get_ylim(), (0.0, 1.0), atol=1e-12)
+
+
 def test_public_constraint_boundaries_return_labeled_geometry_in_given_axes() -> None:
     """Return the two inequality lines and one equality diagonal without replacing axes content.
 
@@ -1717,3 +1836,330 @@ def test_legend_style_keeps_explicit_custom_symbol_labels() -> None:
     legend = plotted.axes[0].get_legend()
     assert legend is not None
     assert [text.get_text() for text in legend.get_texts()] == ["Custom evidence"]
+
+
+def _counted_gradient_trace() -> tuple[OptimizationResult, list[int]]:
+    """Return the two-variable gradient trace with an objective that counts its rows.
+
+    This function takes no arguments.
+
+    Returns
+    -------
+    tuple[OptimizationResult, list[int]]
+        The result of ``gradient_trace_result(2)`` whose problem objective appends the row
+        count of each call to the returned list, and that list.
+
+    Notes
+    -----
+    The first record keeps the gradient ``[1.6, 1.6]`` at ``[0.8, 0.8]``. The result records
+    no ``evaluation_options``, so every dashboard background and reference gradient calls the
+    problem objective.
+    """
+    rows: list[int] = []
+    result = gradient_trace_result(2)
+
+    def counted(points: FloatArray) -> FloatArray:
+        """Record the row count, then evaluate the sum of squares.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Design rows, shape (n_rows, 2).
+
+        Returns
+        -------
+        FloatArray
+            The sum of squares of each row, shape (n_rows,).
+        """
+        rows.append(points.shape[0])
+        return np.sum(points**2, axis=1)
+
+    return replace(result, problem=replace(result.problem, objective=counted)), rows
+
+
+def _gradient_arrows(plot: PlotResult) -> list[Quiver]:
+    """Return the schematic gradient arrows of a dashboard.
+
+    Parameters
+    ----------
+    plot : PlotResult
+        Dashboard figure and axes.
+
+    Returns
+    -------
+    list[Quiver]
+        Every quiver with the identifier ``"summary-gradient-arrow"``.
+    """
+    return [
+        artist
+        for axis in plot.axes
+        for artist in axis.collections
+        if isinstance(artist, Quiver) and artist.get_gid() == "summary-gradient-arrow"
+    ]
+
+
+def _legend_texts(plot: PlotResult) -> list[str]:
+    """Return every legend entry text of a figure.
+
+    Parameters
+    ----------
+    plot : PlotResult
+        Figure and axes.
+
+    Returns
+    -------
+    list[str]
+        Entry texts of the legends of all axes, in axes order.
+    """
+    texts: list[str] = []
+    for axis in plot.axes:
+        legend = axis.get_legend()
+        if legend is not None:
+            texts.extend(text.get_text() for text in legend.get_texts())
+    return texts
+
+
+def test_retained_gradient_policy_draws_the_first_saved_gradient_without_callbacks() -> None:
+    """The retained arrow starts at the saved origin and calls no objective beyond the grid.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The first record keeps ``[1.6, 1.6]`` at ``[0.8, 0.8]`` in the grid box ``[-1, 1]**2``.
+    The unshortened displacement is ``0.25 * 2 * g / ||g|| = [0.3536, 0.3536]``; the head
+    would leave the box at 1, so the arrow shortens to ``[0.2, 0.2]``. A 5-by-5 grid costs 25
+    objective rows. The retained and empty policies add none; the reference policy adds its
+    finite-difference probes.
+
+    Regression: a derivative query or a moved origin under the retained policy.
+    """
+    result, rows = _counted_gradient_trace()
+    plotted = plot_point_optimization_results(
+        result, gradient_policy="retained", contour_resolution=5, show_surface=False
+    )
+    (arrow,) = _gradient_arrows(plotted)
+    assert_allclose(np.ravel([arrow.X, arrow.Y]), [0.8, 0.8], atol=1e-12)
+    assert_allclose(np.ravel([arrow.U, arrow.V]), [0.2, 0.2], atol=1e-12)
+    assert "retained gradient, iteration 1 (ascent, schematic)" in _legend_texts(plotted)
+    assert sum(rows) == 25
+
+    rows.clear()
+    hidden = plot_point_optimization_results(
+        result, gradient_policy="none", contour_resolution=5, show_surface=False
+    )
+    assert not _gradient_arrows(hidden)
+    assert sum(rows) == 25
+
+    rows.clear()
+    plot_point_optimization_results(result, contour_resolution=5, show_surface=False)
+    assert sum(rows) > 25
+
+
+def test_retained_policy_skips_unusable_gradients() -> None:
+    """An empty saved gradient draws no retained arrow and no legend entry.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    With ``retain_derivatives=False``, steepest descent stores a gradient of shape ``(0,)``.
+    That array is unavailable evidence, not a zero gradient, so no record qualifies.
+
+    Regression: an empty gradient drawn as zero.
+    """
+    result = steepest_descent(
+        quadratic_problem(2), options=LocalOptions(max_iterations=1, retain_derivatives=False)
+    )
+    plotted = plot_point_optimization_results(
+        result, gradient_policy="retained", contour_resolution=5, show_surface=False
+    )
+    assert not _gradient_arrows(plotted)
+    assert not any("gradient" in text for text in _legend_texts(plotted))
+
+
+def test_gradient_options_require_the_reference_policy() -> None:
+    """Reject derivative controls without the reference policy and an unknown policy name.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Only the reference policy computes a derivative, so controls for another policy would have
+    no effect. Policy names are exact, so a capitalized name is unknown.
+
+    Regression: accepted inputs without effect, or an unknown policy that silently draws.
+    """
+    with pytest.raises(ValueError, match="requires gradient_policy='reference'"):
+        plot_point_optimization_results(
+            gradient_trace_result(),
+            gradient_policy="retained",
+            gradient_options=ReferenceGradientOptions(),
+            show_surface=False,
+        )
+    with pytest.raises(ValueError, match="gradient_policy must be"):
+        plot_point_optimization_results(
+            gradient_trace_result(),
+            gradient_policy="Retained",  # type: ignore[arg-type]
+            show_surface=False,
+        )
+
+
+def test_pairwise_projections_draw_selected_pairs_colored_by_recorded_objective() -> None:
+    """Pairwise panels project the recorded designs on the chosen pairs and color them by value.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The three-variable trace records ``(0.8, 0.8, 0.8)``, ``(0.5, 0.5, 0.5)``, and
+    ``(0.2, 0.2, 0.2)``. The pair ``(0, 2)`` projects them on columns 0 and 2, and the marker
+    colors are the recorded objective values. Without a selection the panels follow the
+    unordered pairs in combination order.
+
+    Regression: wrong projection columns or colors.
+    """
+    result = gradient_trace_result(3)
+    plotted = plot_point_optimization_results(
+        result, pairwise_projections=True, selected_pairs=[(0, 2)]
+    )
+    pairwise = [axis for axis in plotted.axes if str(axis.get_gid()).startswith("pairwise-")]
+    assert [axis.get_gid() for axis in pairwise] == ["pairwise-0-2"]
+    (markers,) = [
+        collection
+        for collection in pairwise[0].collections
+        if collection.get_gid() == "pairwise-projection"
+    ]
+    assert_allclose(markers.get_offsets(), result.point_history[:, [0, 2]], atol=1e-12)
+    assert_allclose(np.asarray(markers.get_array()), result.objective_history, atol=1e-12)
+
+    every_pair = plot_point_optimization_results(result, pairwise_projections=True)
+    assert [
+        axis.get_gid() for axis in every_pair.axes if str(axis.get_gid()).startswith("pairwise-")
+    ] == ["pairwise-0-1", "pairwise-0-2", "pairwise-1-2"]
+
+
+def test_history_tick_cap_keeps_both_end_coordinates() -> None:
+    """A tick cap labels retained iterations only and always keeps the first and the last.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The retained iterations are ``[0, 1, 3, 6]``. Three ticks take the positions 0, 1.5, and 3
+    of the sorted list; 1.5 rounds up to 2, so the ticks are ``[0, 3, 6]``. A cap of ten keeps
+    all four coordinates. The case is also in ``G133-history-ticks.json``.
+
+    Regression: invented iteration labels or a lost endpoint.
+    """
+    for cap, expected in ((3, [0.0, 3.0, 6.0]), (10, [0.0, 1.0, 3.0, 6.0])):
+        plotted = plot_point_optimization_results(
+            sparse_gradient_result(),
+            show_contour=False,
+            show_surface=False,
+            maximum_history_ticks=cap,
+        )
+        objective_axis = plotted.axes[1]
+        assert objective_axis.get_ylabel() == "objective"
+        assert_allclose(objective_axis.get_xticks(), expected, atol=1e-12)
+
+
+@pytest.mark.parametrize(
+    "keywords",
+    [
+        {"selected_pairs": [(0, 1)]},
+        {"pairwise_projections": True, "selected_pairs": [(0, 0)]},
+        {"maximum_history_ticks": 1},
+    ],
+)
+def test_pairwise_and_tick_options_reject_invalid_values(keywords: dict[str, object]) -> None:
+    """Reject pairs without the switch, a repeated index in a pair, and a tick cap below two.
+
+    Parameters
+    ----------
+    keywords : dict[str, object]
+        Invalid dashboard keywords. Cases: ``selected_pairs`` without
+        ``pairwise_projections``; the pair ``(0, 0)``; ``maximum_history_ticks=1``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    A selection without the switch would have no effect, a pair of one coordinate is no
+    projection, and one tick cannot keep both ends of a history.
+
+    Regression: accepted inputs that draw nothing or a misleading axis.
+    """
+    with pytest.raises(ValueError):
+        plot_point_optimization_results(
+            gradient_trace_result(),
+            show_contour=False,
+            show_surface=False,
+            **keywords,  # type: ignore[arg-type]
+        )
+
+
+def test_design_variable_summaries_draw_one_three_panel_figure_per_variable(
+    tmp_path: Path,
+) -> None:
+    """Draw one figure of value, difference, and normalized panels for each variable.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Temporary folder of pytest; the rejected save path lies inside it.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Each coordinate of the trace moves 0.8, 0.5, 0.2, so its final minus current values are
+    ``[-0.6, -0.3, 0]``. A file path cannot hold two figures, so it raises before drawing.
+
+    Regression: a merged figure or a lost per-variable panel.
+    """
+    result = gradient_trace_result(2)
+    summaries = plot_point_design_variable_summaries(result)
+    assert len(summaries) == 2
+    assert len({id(summary.figure) for summary in summaries}) == 2
+    for variable, summary in enumerate(summaries):
+        assert len(summary.axes) == 3
+        history = result.point_history[:, variable]
+        assert_allclose(summary.axes[1].lines[0].get_ydata(), history[-1] - history, atol=1e-12)
+    figures = set(plt.get_fignums())
+    with pytest.raises(ValueError, match="save_path must name a folder"):
+        plot_point_design_variable_summaries(
+            result, plot_options=PlotOptions(save_path=tmp_path / "summary.png")
+        )
+    assert set(plt.get_fignums()) == figures

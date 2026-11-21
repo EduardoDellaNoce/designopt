@@ -6,7 +6,8 @@
 Import public plot functions and option records from ``designoptpy.point.plotting``.
 Each submodule holds one kind of view:
 
-- ``results``: result dashboards, a standalone objective contour, and Pareto fronts.
+- ``results``: result dashboards, a standalone objective contour, Pareto fronts, and
+  scalarized objective views.
 - ``progress``: objective and constraint histories beside the recorded design path.
 - ``gradient``: gradient norms and vectors, search directions, and line searches.
 - ``bayesian``: surrogate predictions, uncertainty, acquisition curves, and run histories.
@@ -39,9 +40,12 @@ from .gradient import (
 from .population import animate_population, plot_population, plot_population_progress
 from .progress import plot_constraint_optimization_progress, plot_objective_value_progress_nd
 from .results import (
+    ReferenceGradientOptions,
+    plot_point_design_variable_summaries,
     plot_point_multiobjective_optimization_results,
     plot_point_optimization_contour_2d,
     plot_point_optimization_results,
+    plot_point_scalarized_objective_results,
     plot_results,
 )
 
@@ -51,6 +55,7 @@ __all__ = [
     "PlotOptions",
     "PlotResult",
     "ProgressStyleOptions",
+    "ReferenceGradientOptions",
     "SliderOptions",
     "animate_population",
     "plot_bayesian",
@@ -62,11 +67,13 @@ __all__ = [
     "plot_gradients",
     "plot_line_search",
     "plot_objective_value_progress_nd",
+    "plot_point_design_variable_summaries",
     "plot_point_gradient_progress",
     "plot_point_line_search_progress",
     "plot_point_multiobjective_optimization_results",
     "plot_point_optimization_contour_2d",
     "plot_point_optimization_results",
+    "plot_point_scalarized_objective_results",
     "plot_population",
     "plot_population_progress",
     "plot_results",

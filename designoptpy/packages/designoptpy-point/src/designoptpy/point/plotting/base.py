@@ -37,12 +37,12 @@ from matplotlib.font_manager import FontProperties
 from matplotlib.legend import Legend
 from matplotlib.lines import Line2D
 from matplotlib.patches import Patch, Rectangle
-from matplotlib.ticker import FuncFormatter, MaxNLocator, MultipleLocator
+from matplotlib.ticker import FixedLocator, FuncFormatter, MaxNLocator, MultipleLocator
 from matplotlib.transforms import blended_transform_factory
 from mpl_toolkits.mplot3d.axes3d import Axes3D
 from numpy.typing import ArrayLike
 
-from designoptpy.core.arrays import ImmutableArrayRecord, as_float_array
+from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
 from designoptpy.core.io.outputs import staged_output_files
 from designoptpy.core.plotting.style import (
     BAD_COLOR,
@@ -1839,22 +1839,79 @@ def _narrower_legend(legend: Legend) -> Legend | None:
     return _build_legend(axis, handles, labels, columns - 1, title, heading, fonts)
 
 
-def _iteration_axis(axis: Axes) -> None:
+def _history_ticks(iterations: ArrayLike, maximum: int) -> FloatArray:
+    """Select at most ``maximum`` retained iteration coordinates as ticks, keeping both ends.
+
+    Parameters
+    ----------
+    iterations : ArrayLike
+        Retained iteration coordinates of a history, any shape and order; a repeated value
+        counts once.
+    maximum : int
+        Largest number of ticks, at least two.
+
+    Returns
+    -------
+    FloatArray
+        The sorted unique coordinates ``u`` when there are at most ``maximum`` of them.
+        Otherwise ``u[floor(k * (u.size - 1) / (maximum - 1) + 0.5)]`` for
+        ``k = 0, ..., maximum - 1``: positions spread evenly over the sorted list, which always
+        keep the first and the last coordinate.
+
+    Notes
+    -----
+    The index rounds halves up. ``numpy.round`` rounds halves to even and would select
+    another coordinate in the half-way case, for example the second of three ticks of
+    ``0, ..., 5`` (index 2.5). The integer form ``(2 k (n - 1) + m - 1) // (2 (m - 1))``, with
+    ``n = u.size`` and ``m = maximum``, equals ``floor(k (n - 1) / (m - 1) + 0.5)`` exactly.
+    Each tick is a retained coordinate, so a sparse history gets no label for an omitted
+    iteration.
+    """
+    unique = np.unique(np.asarray(iterations, dtype=np.float64))
+    if unique.size <= maximum:
+        return unique
+    steps = maximum - 1
+    indices = [(2 * k * (unique.size - 1) + steps) // (2 * steps) for k in range(maximum)]
+    return unique[indices]
+
+
+def _iteration_axis(
+    axis: Axes, maximum_ticks: int | None = None, iterations: ArrayLike | None = None
+) -> None:
     """Label an iteration axis and keep its ticks on whole iterations.
 
     Parameters
     ----------
     axis : Axes
         Axes whose x axis counts iterations.
+    maximum_ticks : int | None
+        None (default) keeps at most six automatic whole-number ticks. An integer of at least
+        two places the ticks at :func:`_history_ticks` of ``iterations`` with that cap.
+    iterations : ArrayLike | None
+        Retained iteration coordinates of the plotted history; required with ``maximum_ticks``
+        and None without it.
 
     Returns
     -------
     None
-        The function sets the label and an integer tick locator in place.
+        The function sets the label and the tick locator in place. Explicit ticks are labeled
+        with their integer coordinates.
+
+    Raises
+    ------
+    ValueError
+        If only one of ``maximum_ticks`` and ``iterations`` is supplied.
     """
+    if (maximum_ticks is None) != (iterations is None):
+        raise ValueError("maximum_ticks and iterations must be supplied together.")
     axis.set_xlabel("iteration")
-    # At most six whole-number ticks, so long histories do not crowd the axis.
-    axis.xaxis.set_major_locator(MaxNLocator(nbins=6, integer=True))
+    if maximum_ticks is None or iterations is None:
+        # At most six whole-number ticks, so long histories do not crowd the axis.
+        axis.xaxis.set_major_locator(MaxNLocator(nbins=6, integer=True))
+        return
+    # Explicit ticks change the axis decoration only; every retained sample stays drawn.
+    axis.xaxis.set_major_locator(FixedLocator(_history_ticks(iterations, maximum_ticks).tolist()))
+    axis.xaxis.set_major_formatter(FuncFormatter(lambda value, _: f"{value:.0f}"))
 
 
 def _log_if_wide(axis: Axes, values: ArrayLike, *, which: Literal["x", "y"] = "y") -> bool:

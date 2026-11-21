@@ -20,6 +20,9 @@ This distribution provides point optimization: the search for one best design. I
   Legends sit above the panels. Default variable names are math text (`$x_{1}$`).
 - Plots: an integer `contour_levels` places the levels at value quantiles of the sampled field, and backgrounds are a light filled field with thin contour lines.
   Before, Matplotlib chose evenly spaced levels, and steep fields showed few levels in their valleys. Colorbars state "levels at quantiles".
+- Plots: the objective colorbars of `plot_point_optimization_results` and `plot_point_optimization_contour_2d` say "levels at quantiles"
+  only when the quantile rule set the levels. Before, they said so also for a constant field or when fewer than two rounded levels
+  remained, where Matplotlib chose the levels.
 - Plots: `plot_constraint_boundaries_2d` draws inequality boundaries dark grey and equality boundaries dashed purple (were red and blue), width 1.6 (was 2), with labels `inequality boundary <k>` and `equality boundary <k>` (were `Inequality Constraint <k>` and `Equality Constraint <k>`).
   The dashboard and the constraint-progress plot shade the inequality-infeasible region with red hatching.
 - Plots: `plot_constraint_optimization_progress` shows three panels for two variables (design space, objective, largest violation) instead of two, and marks feasible designs with green circles and infeasible designs with red crosses (`ConstraintValues.feasible`).
@@ -28,7 +31,30 @@ This distribution provides point optimization: the search for one best design. I
 - Plots: `plot_objective_value_progress_nd` arranges its panels in a grid of up to three columns and colors recorded designs by iteration (light is early), also in the objective history. Before, the colors showed the objective value without a key.
 - Plots: `plot_point_gradient_progress` zooms its left panel to the current step and names the gradient norm, step length, and arrow scale.
 - Plots: the dashboard's schematic gradient arrow starts at the start design and is shortened to stay inside the plotted slice (it started at the lower grid corner). The constraint-progress reference arrow is drawn only when `arrow_scale` is at least 0.03.
+- Plots: `plot_point_optimization_results` takes `gradient_policy` and `gradient_options`. `"reference"` (default) keeps the
+  finite-difference arrow at the start design; the new `ReferenceGradientOptions` sets its relative step, typical magnitudes, stencil, and
+  batch switch. `"retained"` draws the first saved `GradientIteration` gradient whose origin lies inside the plotted slice, with the legend
+  "retained gradient, iteration <k> (ascent, schematic)", and makes no callback. `"none"` draws no arrow and makes no derivative call.
+  The arrow has the artist identifier `"summary-gradient-arrow"`. Before, the dashboard drew only the reference arrow with the default
+  derivative settings. The default dashboard draws the same arrow and makes the same calls.
+- Plots: `plot_point_optimization_results` takes `pairwise_projections`, `selected_pairs`, and `maximum_history_ticks`.
+  `pairwise_projections=True` adds one panel per coordinate pair (every pair `i < j`, or the zero-based `selected_pairs` in their order)
+  with the recorded path and the recorded designs colored by their recorded objective value. `maximum_history_ticks=m` places the ticks
+  of every iteration axis at no more than `m` retained iteration coordinates, always with the first and the last. Before, the dashboard
+  drew no pairwise panels and only automatic ticks. The defaults draw the same dashboard as before.
+- Plots: new `plot_point_design_variable_summaries` draws one figure per design variable with three panels on one iteration axis:
+  the value history, the final minus current values (one y range with the values), and the normalized history. It returns one
+  `PlotResult` per variable. Before, only the single dashboard showed per-variable panels.
 - Plots: the Pareto view rings only final population members that are not Pareto designs, so the front keeps its colors.
+- Plots: `plot_point_multiobjective_optimization_results` with `use_design_space_as_axis_limits=True` raises `ValueError` before drawing
+  when a displayed design coordinate has an infinite bound. Before, Matplotlib raised "Axis limits cannot be NaN or Inf" after the
+  figure was created. Valid calls draw the same figure.
+- Plots: new `plot_point_scalarized_objective_results` draws the raw objective columns of a scalarized run (one scalar built from
+  several objectives): a matrix with each column's history on the diagonal and pairwise objective projections colored by the recorded
+  scalar, the final-minus-current difference of each column, and the normalized columns and their differences. It evaluates the
+  problem objective once on the recorded designs, outside the solver counts, or draws caller rows (`base_objectives`) without a
+  callback. A `+inf` value is unavailable and shows as a gap. A finite value above `1e307` in magnitude is an input error,
+  because Matplotlib cannot place axes near the float64 limit. Before, no view showed the raw columns of a scalarized run.
 - Plots: `plot_population_progress` shows one panel for two variables (it showed both axis orders) and a scatterplot matrix of at most five variables otherwise. Stage figures show at most three coordinate pairs (particle swarm: nine), and the title names the cap.
   Static population figures zoom each variable whose central designs (1 to 99 percent quantiles) span at most 15 percent of its axis, keep the bounds for a population collapsed to a point, and state the zoom and the markers outside the views in the title.
 - Plots: the constraint-progress plot draws the feasibility of the latest shown design on top, names the shared feasibility tolerance, and draws it as a dotted line when it is visible on the violation axis.

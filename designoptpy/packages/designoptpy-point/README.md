@@ -2057,10 +2057,12 @@ Each retained phase result keeps its original identifiers. Capped histories ther
 
 | View | Function | Retained evidence |
 | --- | --- | --- |
-| Design and objective histories with a contour and path | `plot_results` (summary) or `plot_point_optimization_results` (dashboard with surface, constraint, normalized, and per-variable panels) | Point and objective histories |
+| Design and objective histories with a contour and path | `plot_results` (summary) or `plot_point_optimization_results` (dashboard with surface, constraint, normalized, per-variable, and pairwise projection panels) | Point and objective histories |
+| Value, final-minus-current, and normalized history of each design variable, one figure per variable | `plot_point_design_variable_summaries` | Point history |
 | Objective contour of a callback | `plot_point_optimization_contour_2d` | None; it evaluates the callback on the bounds |
 | Constraint boundaries in existing axes | `plot_constraint_boundaries_2d` | Precomputed inequality and equality values on a two-dimensional grid |
 | Pareto front and Pareto designs | `plot_point_multiobjective_optimization_results` | Pareto archive and final population |
+| Raw objective columns of a scalarized run | `plot_point_scalarized_objective_results` | Point and objective histories; the objective is evaluated again on the recorded designs unless `base_objectives` is supplied |
 | Path projections for each variable pair beside the objective history | `plot_objective_value_progress_nd` | Point and objective histories |
 | Constrained path and largest constraint violation | `plot_constraint_optimization_progress` | `ConstrainedIteration` records |
 | Gradient norms and step sizes | `plot_gradients` | `GradientIteration` derivatives |
@@ -2076,7 +2078,7 @@ Figure style:
 
 - A plot that creates its own figure uses the shared DesignOptPy style (`designoptpy.core.plotting.style.figure_style`): the Computer Modern font, Paul Tol's colorblind-safe colors, and the constrained layout. A plot that draws into a supplied `ax` keeps the caller's font and sizes.
 - Green marks only feasible, accepted, or kept designs, and red only infeasible, rejected, or discarded ones, always with a second cue (marker shape, fill, or hatching). Other series take blue, cyan, yellow, and purple.
-- Objective backgrounds are a light field with thin contour lines. A level count places the levels at value quantiles, so steep fields still show their valleys; the colorbar says so.
+- Objective backgrounds are a light field with thin contour lines. A level count places the levels at value quantiles, so steep fields still show their valleys; the colorbar says so when the quantile rule set the levels.
 - Legends sit above the panels. In `plot_objective_value_progress_nd` and in the whole-space panel of `plot_point_gradient_progress`, a dense design path marks about ten landmark designs instead of every design; the other dense histories draw lines without markers. Converged populations in static population figures are zoomed, the title says so, and grey triangles on the edges mark designs outside the zoom.
 - Design-space panels of coordinates with comparable bound spans (within a factor of four) use equal scaling, so distances and angles are true. Animations keep one panel layout in every frame.
 - `plot_point_gradient_progress` draws the gradient and the search direction as long as the step by default (`arrow_scale=None`): the arrows show directions, and the legend states both norms. A number for `arrow_scale` draws both vectors at that multiple, so their lengths stay comparable.
@@ -2131,6 +2133,14 @@ Progress plot layout:
 - Plots draw every requested view. A progress plot of `n` variables shows `n(n-1)/2` coordinate pairs and one objective-history panel by default.
 - To show fewer views, use `selected_pairs` or `panel_budget`. `panel_budget` keeps the objective history.
 - `subplot_structure="grid"` (the default) arranges a two-column dashboard in one figure; `"horizontal"` puts all panels in one row and `"vertical"` in one column.
+- The dashboard arrow defaults to `gradient_policy="reference"`, a finite-difference gradient at the start design with the controls of `ReferenceGradientOptions` (`gradient_options`).
+  `gradient_policy="retained"` draws the first saved gradient inside the plotted slice without a callback; `"none"` omits the arrow.
+- `pairwise_projections=True` adds one dashboard panel per coordinate pair: the recorded path, and each recorded design colored by its recorded objective value.
+  `selected_pairs=[(0, 2)]` chooses the pairs (zero-based, in the given order and orientation); without it, the panels show every pair `i < j`.
+- `maximum_history_ticks=m` labels at most `m` retained iteration coordinates on every iteration axis of the dashboard, always with the first and the last.
+  The default None keeps at most six automatic whole-number ticks. Limiting tick labels changes axis decoration. It does not remove history samples.
+- `plot_point_design_variable_summaries` draws one figure per design variable, with its value, final-minus-current, and normalized histories on one iteration axis.
+  A folder `save_path` receives `design_variable_summary_<k>.png` for each variable `k`.
 - Each objective or constraint background evaluates the model at `contour_resolution**2` grid points for each displayed pair.
   These evaluations are outside the completed solver counts. Disabling both backgrounds avoids model work.
 - For more than two dimensions, unplotted coordinates stay at `initial_point`.
