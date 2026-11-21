@@ -448,12 +448,21 @@ Replacements, swarm memories, the incumbent, the spread and singleton tests, the
 No convergence test waits for a physically feasible population, so `infeasible_spread` is not read.
 The constraints still qualify the returned design: `feasible` and `public_status()` read its physical feasibility.
 `best_merit` keeps the lowest-merit observation and selects `point` in this mode. `objective_value` stays the original objective.
-No penalty, barrier, multiplier, or merit-weight option exists yet, so under `ScalarMerit` the merit is the original objective, or positive infinity for a rejecting residual.
 Tradeoff: scalar-merit can return an infeasible design with a lower objective than every feasible observation, and agreement among infeasible designs can stop it.
 Differential evolution, particle swarm, the genetic algorithm, and CMA-ES support both modes.
 Direct sampling and Pareto search rank feasible first only, so they reject `ScalarMerit` with an input error.
 `ScalarMerit` also rejects `InfeasibleObjectiveEvaluation::Skip`, because it reads every objective.
 A problem without constraints gives the same run in both modes.
+
+The merit terms come from `PopulationFeasibilityOptions::evaluation`, the `EvaluationOptions` merit policy of the `merit` module, as DesignOptPy `PopulationOptions.evaluation` does.
+With the original objective `f`, the inequality residuals `c`, and the equality residuals `h` of a design, the merit is
+`f + sum(lambda_i * c) + sum(w_i * max(c, 0)) + sum(lambda_e * h) + sum(w_e * |h|) + [r > 0] * (r * sum(B(c)) + (sum(P_i(c)) + sum(P_e(h))) / r)`.
+The multipliers `lambda`, the nonnegative merit weights `w`, the penalty constant `r`, the penalties `P`, and the barrier `B` are fields of the policy.
+Without a term the merit is the original objective. A positive-infinite objective or a rejecting residual gives the merit positive infinity, and no penalty or barrier runs for it.
+The terms move the scalar-merit ranking toward the feasible region with weights in objective units. They never decide feasibility; the residual tolerances decide it.
+The policy has effect only under `ScalarMerit`. These combinations are input errors before any draw or callback:
+a merit term under `FeasibleFirst` (also without constraints, as in DesignOptPy), a scalarizer in any domain population method (the domain objective is already scalar), and a merit term or a scalarizer in direct sampling and Pareto search.
+A term is a penalty or barrier callback, or a nonzero penalty constant, multiplier, or merit weight.
 
 For an inequality, the excess is `max(c_i - tolerance_i, 0)`.
 For an equality, the excess is `max(abs(h_i) - tolerance_i, 0)`.

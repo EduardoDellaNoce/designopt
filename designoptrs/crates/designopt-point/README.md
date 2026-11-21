@@ -251,6 +251,8 @@ Policy values may be `+inf` (a saturated penalty or a barrier at its boundary); 
 Under `NonfiniteModelPolicy::Reject`, a rejected design has merit `+inf` and an inactive `-inf` inequality adds no term.
 The evaluator implements `Objective`, so every scalar solver of the crate can minimize the merit.
 `counts()` reports the objective and constraint rows and batches that the evaluator invoked; it enforces no budget.
+The domain population methods read the same policy from `PopulationFeasibilityOptions::evaluation` and apply its
+terms to the residuals that they already observed, so no callback runs twice.
 
 ## Other local and programming methods
 
@@ -310,7 +312,9 @@ A small population spread or a stalled archive does not certify global optimalit
 `PopulationFeasibilityOptions::constraint_selection` chooses how the domain methods compare designs.
 The default `ConstraintSelection::FeasibleFirst` ranks by the largest tolerance-adjusted excess, then by the original objective.
 `ScalarMerit` ranks by `FeasiblePopulationCandidate::merit` only, in differential evolution, particle swarm, the genetic algorithm, and CMA-ES.
-Direct sampling and Pareto search reject `ScalarMerit`. Without constraints both modes give the same run.
+The domain population methods read the merit terms from `PopulationFeasibilityOptions::evaluation` (see "Merit evaluation");
+`FeasibleFirst` rejects a merit term, because its ranking would not read it.
+Direct sampling and Pareto search reject `ScalarMerit` and every merit term. Without constraints both modes give the same run.
 Under `FeasibleFirst` with the default `ContinueSearch`, no convergence test, also no custom convergence callback, stops a population with a physically infeasible member.
 The callback still runs after every generation. Under `ScalarMerit` no such gate applies.
 The constraints qualify the returned design in both modes, so a scalar-merit stop at an infeasible point reports `Infeasible`.

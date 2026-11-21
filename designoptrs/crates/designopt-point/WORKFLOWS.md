@@ -44,7 +44,11 @@ optimization and the gradient methods have no variant yet. A penalty/barrier met
   `solve` owns both (`"{name} options must not carry {field}; solve owns it"`);
 - the `validate` errors of the options of each phase, the refinement phase included;
 - the option values that the domain form of a population solver always rejects, with its messages:
-  `ConstraintSelection::ScalarMerit` for sampling (direct sampling ranks feasible first only),
+  an invalid `PopulationFeasibilityOptions::evaluation` merit policy;
+  `ConstraintSelection::ScalarMerit` for sampling (direct sampling ranks feasible first only), and
+  for sampling also a merit term or a scalarizer of `evaluation`; a scalarizer for DE, PSO, GA,
+  and CMA-ES (their domain objective is already scalar); a merit term under `FeasibleFirst` for DE,
+  PSO, GA, and CMA-ES (feasible-first ranking would not read it);
   `ScalarMerit` together with `InfeasibleObjectiveEvaluation::Skip` for DE, PSO, GA, and CMA-ES
   (scalar-merit ranking reads every objective), `GeneticAlgorithmOptions::reuse_equal_designs`
   (the domain form reads `PopulationFeasibilityOptions::reuse_equal_designs`),
@@ -258,6 +262,10 @@ Adapter rules:
   model rows in noisy mode. Those rows count in `number_of_evaluations` but not in
   `optimization.counts`, because they are not solver callback rows; DesignOptPy counts them as
   constraint rows.
+- A run reads one merit policy, as DesignOptPy does. A population or sampling solver whose
+  `PopulationFeasibilityOptions::evaluation` sets a merit term or a scalarizer would add a second
+  set of terms on the same mapped residuals, so it is an `InvalidInput` error before any model
+  call. Put the terms into the `evaluation` of the workflow options.
 
 Qualification of a scalar mapped run:
 

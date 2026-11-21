@@ -25,6 +25,7 @@ use crate::constrained::{ConstraintResiduals, ConstraintTolerances, NonlinearCon
 use crate::evaluation::{call_objective_rows, objective_channel};
 use crate::hypervolume::pareto_hypervolume_with_options;
 pub use crate::hypervolume::{HypervolumeOptions, HypervolumeTarget};
+use crate::merit::{EvaluationOptions, merit_record};
 use crate::{EvaluationCounts, Objective, OptimizationStatus};
 
 /// Decide how a scalar or vector callback's nonfinite observations affect the search.
@@ -2312,14 +2313,43 @@ pub struct PopulationFeasibilityOptions {
     ///
     /// `FeasibleFirst` ranks two designs by the pair (largest tolerance-adjusted excess, original
     /// objective), and a convergence test stops only a physically feasible population (see
-    /// `infeasible_spread`). `ScalarMerit` ranks by `FeasiblePopulationCandidate::merit` only; every
-    /// incumbent, the spread tests, and the genetic fitness read the merit, and no feasibility gate
-    /// applies. The constraints still qualify the returned design (`feasible`, public status).
+    /// `infeasible_spread`). `ScalarMerit` ranks by `FeasiblePopulationCandidate::merit` only, the
+    /// merit of the policy `evaluation`; every incumbent, the spread tests, and the genetic fitness
+    /// read the merit, and no feasibility gate applies. The constraints still qualify the returned
+    /// design (`feasible`, public status).
     /// Feasible-first needs no weight that mixes objective and constraint units.
     /// Tradeoff of the default: a run can use more evaluations, because agreement among infeasible
     /// designs cannot stop it. Direct sampling and Pareto search reject `ScalarMerit`, and
     /// `ScalarMerit` requires `infeasible_objective = Evaluate`, because it reads every objective.
+    /// `FeasibleFirst` rejects a merit term of `evaluation`, because its ranking would not read it.
     pub constraint_selection: ConstraintSelection,
+    /// Merit policy of the scalar-merit ranking. Default: `EvaluationOptions::default()`, no term.
+    ///
+    /// Behavior: with the original objective `f`, the inequality residuals `c` (feasible when
+    /// `c <= 0`), and the equality residuals `h` of a design, its merit is
+    ///
+    /// ```text
+    /// merit = f + sum(lambda_i * c) + sum(w_i * max(c, 0)) + sum(lambda_e * h) + sum(w_e * |h|)
+    ///           + [r > 0] * (r * sum(B(c)) + (sum(P_i(c)) + sum(P_e(h))) / r)
+    /// ```
+    ///
+    /// with the multipliers `lambda`, the merit weights `w`, the penalty constant `r`, the
+    /// penalties `P`, and the barrier `B` of this policy (see the `merit` module). Under
+    /// `ScalarMerit`, differential evolution, particle swarm, the genetic algorithm, and CMA-ES
+    /// rank this merit (`FeasiblePopulationCandidate::merit`). `objective_value` stays the
+    /// original objective.
+    /// A `+inf` objective or a rejecting residual gives the merit `+inf` without a policy call.
+    ///
+    /// Theory: the terms move the scalar-merit ranking toward the feasible region with weights in
+    /// objective units; they do not decide feasibility, which the residual tolerances decide.
+    ///
+    /// Input errors before any draw or callback (`InvalidInput`): an invalid policy
+    /// (`EvaluationOptions::validate`); a scalarizer, because the domain objective is already
+    /// scalar; any term under `FeasibleFirst`, also without constraints, as in DesignOptPy; and any
+    /// term or a scalarizer in direct sampling and Pareto search, which rank feasible first only.
+    /// A term is a penalty or barrier callback, or a nonzero penalty constant, multiplier, or merit
+    /// weight. DesignOptPy has the same field (`PopulationOptions.evaluation`).
+    pub evaluation: EvaluationOptions,
     /// Whether the objective runs at a design that violates its constraints. Default: `Evaluate`.
     pub infeasible_objective: InfeasibleObjectiveEvaluation,
     /// Reuse the observation of an equal projected design instead of calling the models again.
@@ -2345,6 +2375,7 @@ impl Default for PopulationFeasibilityOptions {
             integer_projection: IntegerProjection::TiesToEven,
             infeasible_spread: InfeasibleSpreadPolicy::ContinueSearch,
             constraint_selection: ConstraintSelection::FeasibleFirst,
+            evaluation: EvaluationOptions::default(),
             infeasible_objective: InfeasibleObjectiveEvaluation::Evaluate,
             reuse_equal_designs: false,
         }
@@ -2359,11 +2390,14 @@ pub struct FeasiblePopulationCandidate {
     /// Original finite scalar. None means an invoked nonfinite objective under the Reject policy,
     /// or an objective that `objective_skipped` reports as not invoked.
     pub objective_value: Option<f64>,
-    /// Merit, the scalar that `ConstraintSelection::ScalarMerit` ranks. None when `objective_value`
-    /// is None. Positive infinity when a residual rejects the design (`violation` is positive
-    /// infinity), so a rejected design cannot win a scalar-merit ranking with a finite objective.
-    /// Equals `objective_value` without merit terms, except that a rejecting residual gives positive
-    /// infinity. `FeasibleFirst` comparisons do not read it.
+    /// Merit, the scalar that `ConstraintSelection::ScalarMerit` ranks: the original objective plus
+    /// the terms of `PopulationFeasibilityOptions::evaluation` at the residuals of this design.
+    /// None when `objective_value` is None. Positive infinity when the objective is positive
+    /// infinity or a residual rejects the design (`violation` is positive infinity), so a rejected
+    /// design cannot win a scalar-merit ranking with a finite objective. Equals `objective_value`
+    /// without merit terms, except that a rejecting residual gives positive infinity.
+    /// `objective_value` stays the original objective in both modes. `FeasibleFirst` comparisons
+    /// do not read the merit.
     pub merit: Option<f64>,
     /// True when `InfeasibleObjectiveEvaluation::Skip` skipped the objective at this design,
     /// because a residual violated its tolerance. False whenever the objective was invoked.
@@ -2701,7 +2735,7 @@ pub fn differential_evolution_with_callbacks(
     if callbacks.velocity_sampling.is_some() {
         return input_error("velocity sampling is supported only by particle swarm");
     }
-    validate_constraint_selection(feasibility, true)?;
+    validate_feasibility_options(feasibility, true)?;
 
     validate_population(problem.bounds, initial, &options.population, 4)?;
     positive(options.mutation_factor, "mutation_factor")?;
@@ -2863,7 +2897,8 @@ pub struct DirectSamplingOptions {
 /// preserve complete-batch stopping and can leave unused budget.
 /// A batch record keeps only the candidates of its own batch in `population`, so the records
 /// together hold every evaluated design once. Its spread and physical checks read every evaluated row.
-/// Direct sampling ranks feasible first only: `ConstraintSelection::ScalarMerit` is an input error.
+/// Direct sampling ranks feasible first only: `ConstraintSelection::ScalarMerit` is an input error,
+/// and so is a merit term or a scalarizer of `feasibility.evaluation`.
 pub fn brute_force_sampling_with_domain(
     problem: &mut PopulationProblem<'_, '_>,
     points: Option<ArrayView2<'_, f64>>,
@@ -2905,7 +2940,7 @@ pub fn brute_force_sampling_with_callbacks(
     if callbacks.velocity_sampling.is_some() {
         return input_error("velocity sampling is supported only by particle swarm");
     }
-    validate_constraint_selection(feasibility, false)?;
+    validate_feasibility_options(feasibility, false)?;
 
     validate_widths(problem.bounds)?;
     validate_history(&options.history)?;
@@ -3184,6 +3219,8 @@ struct PhysicalPopulationRun<'options> {
     reused: usize,
     /// Generator copy taken before the first draw; the entry point sets it.
     initial_rng_state: Option<ChaCha8Rng>,
+    /// True when `feasibility.evaluation` adds a merit term, so a merit needs the merit formula.
+    merit_terms: bool,
 }
 
 impl<'options> PhysicalPopulationRun<'options> {
@@ -3217,6 +3254,7 @@ impl<'options> PhysicalPopulationRun<'options> {
             observations: feasibility.reuse_equal_designs.then(HashMap::new),
             reused: 0,
             initial_rng_state: None,
+            merit_terms: !merit_term_names(&feasibility.evaluation).is_empty(),
         }
     }
 
@@ -3365,6 +3403,7 @@ impl<'options> PhysicalPopulationRun<'options> {
             domain_feasible,
             scalar,
             (residuals, physical, violation),
+            problem.constraints.is_some(),
             key,
         )
     }
@@ -3422,6 +3461,7 @@ impl<'options> PhysicalPopulationRun<'options> {
         )?;
         self.reserved_rows -= fresh.len();
         self.counts = self.ledger.counts();
+        let has_constraints = problem.constraints.is_some();
         let mut built = Vec::with_capacity(fresh.len());
         for (((&row, feasible), scalar), residuals) in fresh
             .iter()
@@ -3434,7 +3474,14 @@ impl<'options> PhysicalPopulationRun<'options> {
                 .observations
                 .as_ref()
                 .map(|_| owned_design_key(point.view()));
-            built.push(self.record_candidate(point, feasible, scalar, residuals, key)?);
+            built.push(self.record_candidate(
+                point,
+                feasible,
+                scalar,
+                residuals,
+                has_constraints,
+                key,
+            )?);
         }
         Ok(assemble_batch_rows(
             sources,
@@ -3446,18 +3493,24 @@ impl<'options> PhysicalPopulationRun<'options> {
 
     /// Classify one new objective value and residual set, store it, and update the incumbents.
     ///
-    /// `residuals` holds the residual record, its physical feasibility, and its violation.
+    /// `residuals` holds the residual record, its physical feasibility, and its violation, and
+    /// `has_constraints` is true when the problem declares a residual callback.
     /// A nonfinite value that the policy does not accept is an evaluation error. Under
     /// `reuse_equal_designs`, `key` stores the candidate for later equal designs.
-    /// The domain options have no merit term (penalty, barrier, multiplier, or weight), so the merit
-    /// is the admitted objective value, positive infinity when a residual rejects the design, and
-    /// None without an objective value.
+    ///
+    /// The merit follows `feasibility.evaluation`. Without a merit term it is the admitted
+    /// objective value, positive infinity when a residual rejects the design, and None without an
+    /// objective value. With a term, `merit_record` computes it from `[objective_value]` and the
+    /// residuals (`None` without a residual callback); a `+inf` objective or a rejecting residual
+    /// gives `+inf` there too. The formula runs only for a term, so a run without a term copies
+    /// nothing and stays bit-identical. A policy error of `merit_record` is an `Evaluation` error.
     fn record_candidate(
         &mut self,
         point: Array1<f64>,
         domain_feasible: bool,
         scalar: Option<f64>,
         residuals: CheckedResiduals,
+        has_constraints: bool,
         key: Option<Vec<u64>>,
     ) -> Result<FeasiblePopulationCandidate> {
         let (residuals, physical, violation) = residuals;
@@ -3480,12 +3533,21 @@ impl<'options> PhysicalPopulationRun<'options> {
                     .then_some(scalar)
             }
         };
-        // A rejecting residual has infinite violation. Its merit is positive infinity, so a finite
-        // objective cannot carry a rejected design to the top of a scalar-merit ranking.
-        let merit = if violation == f64::INFINITY {
-            objective_value.map(|_| f64::INFINITY)
-        } else {
-            objective_value
+        let merit = match objective_value {
+            Some(value) if self.merit_terms => Some(
+                merit_record(
+                    point.view(),
+                    Array1::from_elem(1, value).view(),
+                    has_constraints.then_some(&residuals),
+                    &self.feasibility.evaluation,
+                    false,
+                )?
+                .objective,
+            ),
+            // A rejecting residual has infinite violation. Its merit is positive infinity, so a
+            // finite objective cannot carry a rejected design to the top of a scalar-merit ranking.
+            _ if violation == f64::INFINITY => objective_value.map(|_| f64::INFINITY),
+            _ => objective_value,
         };
         let candidate = FeasiblePopulationCandidate {
             point,
@@ -3969,30 +4031,115 @@ fn convergence_gate(
     }
 }
 
-/// Reject a constraint selection that a domain route cannot apply, before any draw or callback.
+/// Reject feasibility options that a domain route cannot apply, before any draw or callback.
 ///
-/// `ScalarMerit` reads every objective, so it requires `InfeasibleObjectiveEvaluation::Evaluate`.
-/// `scalar_merit_supported` is false for direct sampling and Pareto search, which rank feasible
-/// first only. Errors: `InvalidInput` for either rejected combination.
+/// Inputs: the options and `population_method`, true for differential evolution, particle swarm,
+/// the genetic algorithm, and CMA-ES, and false for direct sampling and Pareto search.
+/// The checks run in this order, and each one returns `InvalidInput`:
+///
+/// 1. `feasibility.evaluation.validate()`, with the messages of the merit policy.
+/// 2. Direct sampling and Pareto search rank feasible first only. They reject `ScalarMerit`, and
+///    then any merit term or a scalarizer of `evaluation`, which they would not read.
+/// 3. The population methods reject a scalarizer, because the domain objective is already
+///    scalar; then `FeasibleFirst` with a merit term, which feasible-first ranking would not
+///    read; then `ScalarMerit` with `InfeasibleObjectiveEvaluation::Skip`, because scalar-merit
+///    ranking reads every objective.
+///
+/// A merit term is a set penalty or barrier callback, or a nonzero penalty constant, multiplier,
+/// or merit weight (`merit_term_names`). The term test needs no problem, so `FeasibleFirst`
+/// rejects a term also for a problem without constraints, as DesignOptPy does.
 /// `workflow::solve` runs the same check for every phase before any callback (`PointSolver::check`).
-pub(crate) fn validate_constraint_selection(
+pub(crate) fn validate_feasibility_options(
     feasibility: &PopulationFeasibilityOptions,
-    scalar_merit_supported: bool,
+    population_method: bool,
 ) -> Result<()> {
-    if feasibility.constraint_selection != ConstraintSelection::ScalarMerit {
+    let evaluation = &feasibility.evaluation;
+    evaluation.validate()?;
+    let terms = merit_term_names(evaluation);
+    let scalar_merit = feasibility.constraint_selection == ConstraintSelection::ScalarMerit;
+    if !population_method {
+        if scalar_merit {
+            return input_error(
+                "constraint_selection scalar-merit is supported by differential evolution, particle swarm, the genetic algorithm, and CMA-ES",
+            );
+        }
+        let names: Vec<&str> = evaluation
+            .scalarizer
+            .as_ref()
+            .map(|_| "scalarizer")
+            .into_iter()
+            .chain(terms)
+            .collect();
+        if !names.is_empty() {
+            return input_error(&format!(
+                "direct sampling and Pareto search do not read {}; remove these terms",
+                names.join(", ")
+            ));
+        }
         return Ok(());
     }
-    if !scalar_merit_supported {
+    if evaluation.scalarizer.is_some() {
         return input_error(
-            "constraint_selection scalar-merit is supported by differential evolution, particle swarm, the genetic algorithm, and CMA-ES",
+            "population merit policies take a scalar objective; remove the scalarizer",
         );
     }
-    if feasibility.infeasible_objective == InfeasibleObjectiveEvaluation::Skip {
+    if !scalar_merit && !terms.is_empty() {
+        return input_error(&format!(
+            "constraint_selection feasible-first does not read {}; use scalar-merit or remove these terms",
+            terms.join(", ")
+        ));
+    }
+    if scalar_merit && feasibility.infeasible_objective == InfeasibleObjectiveEvaluation::Skip {
         return input_error(
             "infeasible_objective skip requires constraint_selection feasible-first",
         );
     }
     Ok(())
+}
+
+/// Return the names of the merit terms that a policy sets, in the order of DesignOptPy.
+///
+/// Input: a merit policy. Output: `inequality_penalty`, `equality_penalty`, and
+/// `inequality_barrier` when the callback is set, then `penalty_constant`, `inequality_lagrange`,
+/// `equality_lagrange`, `inequality_merit_weight`, and `equality_merit_weight` when any value is
+/// nonzero. An empty list means that the merit equals the objective, apart from `+inf` for a
+/// rejected design. For a validated policy, a nonzero penalty constant is a positive one.
+pub(crate) fn merit_term_names(evaluation: &EvaluationOptions) -> Vec<&'static str> {
+    let callbacks = [
+        (
+            "inequality_penalty",
+            evaluation.inequality_penalty.is_some(),
+        ),
+        ("equality_penalty", evaluation.equality_penalty.is_some()),
+        (
+            "inequality_barrier",
+            evaluation.inequality_barrier.is_some(),
+        ),
+    ];
+    let numbers = [
+        ("penalty_constant", evaluation.penalty_constant != 0.0),
+        (
+            "inequality_lagrange",
+            evaluation.inequality_lagrange.iter().any(|v| *v != 0.0),
+        ),
+        (
+            "equality_lagrange",
+            evaluation.equality_lagrange.iter().any(|v| *v != 0.0),
+        ),
+        (
+            "inequality_merit_weight",
+            evaluation.inequality_merit_weight.iter().any(|v| *v != 0.0),
+        ),
+        (
+            "equality_merit_weight",
+            evaluation.equality_merit_weight.iter().any(|v| *v != 0.0),
+        ),
+    ];
+    callbacks
+        .into_iter()
+        .chain(numbers)
+        .filter_map(|(name, set)| set.then_some(name))
+        .collect()
 }
 
 /// Read current and previous original-model observations without changing solver state.
@@ -4262,7 +4409,7 @@ pub fn particle_swarm_with_callbacks(
     callbacks: &mut PopulationCallbacks<'_>,
     mut progress: Option<&mut FeasiblePopulationProgressCallback<'_>>,
 ) -> Result<FeasiblePopulationResult> {
-    validate_constraint_selection(feasibility, true)?;
+    validate_feasibility_options(feasibility, true)?;
     validate_population(problem.bounds, initial, &options.population, 1)?;
     nonnegative(options.inertia, "inertia")?;
     nonnegative(options.cognitive, "cognitive")?;
@@ -4476,7 +4623,7 @@ pub fn genetic_algorithm_with_callbacks(
     if callbacks.velocity_sampling.is_some() {
         return input_error("velocity sampling is supported only by particle swarm");
     }
-    validate_constraint_selection(feasibility, true)?;
+    validate_feasibility_options(feasibility, true)?;
 
     validate_population(problem.bounds, initial, &options.population, 1)?;
     probability(options.crossover_rate, "crossover_rate")?;
@@ -4878,7 +5025,7 @@ pub fn covariance_matrix_adaptation_with_callbacks(
     if callbacks.velocity_sampling.is_some() {
         return input_error("velocity sampling is supported only by particle swarm");
     }
-    validate_constraint_selection(feasibility, true)?;
+    validate_feasibility_options(feasibility, true)?;
 
     if callbacks.sampling.is_some() {
         return input_error(
@@ -6383,7 +6530,8 @@ pub struct FeasibleParetoResult {
 /// Return original vector/residual evidence with separate hard callback caps and optional diagnostics.
 /// Project before both callbacks. By default, recheck every returned archive row's original physical
 /// constraints; `ParetoProblem::verify_final_archive` can skip this final check.
-/// Pareto search ranks feasible first only: `ConstraintSelection::ScalarMerit` is an input error.
+/// Pareto search ranks feasible first only: `ConstraintSelection::ScalarMerit` is an input error,
+/// and so is a merit term or a scalarizer of `feasibility.evaluation`.
 pub fn pareto_search_with_domain(
     problem: &mut ParetoProblem<'_, '_>,
     initial: Option<ArrayView2<'_, f64>>,
@@ -6420,7 +6568,7 @@ pub fn pareto_search_with_callbacks(
     if callbacks.velocity_sampling.is_some() {
         return input_error("velocity sampling is supported only by particle swarm");
     }
-    validate_constraint_selection(feasibility, false)?;
+    validate_feasibility_options(feasibility, false)?;
 
     if callbacks.convergence.is_some() {
         return input_error(

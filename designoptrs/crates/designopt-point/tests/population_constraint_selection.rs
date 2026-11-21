@@ -11,8 +11,9 @@ use designopt_point::OptimizationStatus;
 use designopt_point::constrained::{
     ConstraintResiduals, ConstraintTolerances, NonlinearConstraints,
 };
+use designopt_point::merit::Scalarizer;
 use designopt_point::population::*;
-use ndarray::{Array1, Array2, ArrayView1, array};
+use ndarray::{Array1, Array2, ArrayView1, Axis, array};
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 use serde_json::Value;
@@ -155,6 +156,76 @@ fn assert_close(actual: f64, expected: f64) {
     );
 }
 
+/// Read the DesignOptPy reference vector of the initial constraint selection.
+fn selection_vector() -> Value {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/data/reference-vectors/G118-population-constraint-selection.json");
+    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+}
+
+/// Run differential evolution on the problem of the selection reference vector.
+///
+/// Inputs: the vector and the feasibility options of one case. The problem is `f(x) = x` on the
+/// vector box, with the inequality `2 - x <= 0` at the vector tolerance, the four vector rows as
+/// the initial population, and the vector iteration limit. Output: the result and the number of
+/// objective and constraint callback calls.
+fn run_selection_case(
+    vector: &Value,
+    feasibility: &PopulationFeasibilityOptions,
+) -> (Result<FeasiblePopulationResult>, usize) {
+    let inputs = &vector["inputs"];
+    let lower = Array1::from_iter(inputs["lower"].as_array().unwrap().iter().map(number));
+    let upper = Array1::from_iter(inputs["upper"].as_array().unwrap().iter().map(number));
+    let bounds = DesignBox::new(lower, upper).unwrap();
+    let rows = inputs["initial_design"].as_array().unwrap();
+    let initial = Array2::from_shape_fn((rows.len(), 1), |(i, j)| number(&rows[i][j]));
+    let tolerance = number(&inputs["constraint_tolerance"]);
+    let calls = Cell::new(0usize);
+    let mut objective = |x: ArrayView1<'_, f64>| -> Result<f64> {
+        calls.set(calls.get() + 1);
+        Ok(x[0])
+    };
+    let mut residuals = |x: ArrayView1<'_, f64>| {
+        calls.set(calls.get() + 1);
+        ConstraintResiduals::new(array![2.0 - x[0]], array![])
+    };
+    let mut constraints = NonlinearConstraints::new(
+        &mut residuals,
+        ConstraintTolerances::uniform(1, 0, tolerance).unwrap(),
+    )
+    .unwrap();
+    let mut problem = PopulationProblem::new(&mut objective, &bounds);
+    problem.constraints = Some(&mut constraints);
+    let population = PopulationOptions {
+        population_size: inputs["population_size"].as_u64().unwrap() as usize,
+        max_iterations: inputs["max_iterations"].as_u64().unwrap() as usize,
+        ..PopulationOptions::default()
+    };
+    let result = run_method(
+        0,
+        &mut problem,
+        Some(&initial),
+        array![0.0].view(),
+        None,
+        population,
+        feasibility,
+        &mut ChaCha8Rng::seed_from_u64(0),
+    );
+    (result, calls.get())
+}
+
+/// Return the feasibility options of one case of the selection reference vector: its constraint
+/// selection and, when the case has one, its `inequality_merit_weight` as the merit policy.
+fn vector_case_options(case: &Value) -> PopulationFeasibilityOptions {
+    let selection =
+        ConstraintSelection::from_name(case["constraint_selection"].as_str().unwrap()).unwrap();
+    let mut options = selection_options(selection);
+    if let Some(weight) = case.get("inequality_merit_weight") {
+        options.evaluation.inequality_merit_weight = array![number(weight)];
+    }
+    options
+}
+
 #[test]
 /// The initial incumbent of differential evolution follows the selection mode: feasible-first
 /// returns the best feasible design, scalar-merit the lowest merit, also when it is infeasible.
@@ -164,16 +235,8 @@ fn assert_close(actual: f64, expected: f64) {
 /// Regression: scalar-merit still ranks feasibility first, or feasible-first returns an infeasible
 /// design while a feasible one exists.
 fn initial_selection_follows_the_mode() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/data/reference-vectors/G118-population-constraint-selection.json");
-    let vector: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let vector = selection_vector();
     let inputs = &vector["inputs"];
-    let lower = Array1::from_iter(inputs["lower"].as_array().unwrap().iter().map(number));
-    let upper = Array1::from_iter(inputs["upper"].as_array().unwrap().iter().map(number));
-    let bounds = DesignBox::new(lower, upper).unwrap();
-    let rows = inputs["initial_design"].as_array().unwrap();
-    let initial = Array2::from_shape_fn((rows.len(), 1), |(i, j)| number(&rows[i][j]));
-    let tolerance = number(&inputs["constraint_tolerance"]);
     for (name, selection) in [
         ("feasible-first", ConstraintSelection::FeasibleFirst),
         ("scalar-merit", ConstraintSelection::ScalarMerit),
@@ -187,32 +250,8 @@ fn initial_selection_follows_the_mode() {
             Some(selection)
         );
         let expected = &vector["expected"][name];
-        let mut objective = |x: ArrayView1<'_, f64>| -> Result<f64> { Ok(x[0]) };
-        let mut residuals =
-            |x: ArrayView1<'_, f64>| ConstraintResiduals::new(array![2.0 - x[0]], array![]);
-        let mut constraints = NonlinearConstraints::new(
-            &mut residuals,
-            ConstraintTolerances::uniform(1, 0, tolerance).unwrap(),
-        )
-        .unwrap();
-        let mut problem = PopulationProblem::new(&mut objective, &bounds);
-        problem.constraints = Some(&mut constraints);
-        let population = PopulationOptions {
-            population_size: inputs["population_size"].as_u64().unwrap() as usize,
-            max_iterations: inputs["max_iterations"].as_u64().unwrap() as usize,
-            ..PopulationOptions::default()
-        };
-        let result = run_method(
-            0,
-            &mut problem,
-            Some(&initial),
-            array![0.0].view(),
-            None,
-            population,
-            &selection_options(selection),
-            &mut ChaCha8Rng::seed_from_u64(0),
-        )
-        .unwrap();
+        let (result, _) = run_selection_case(&vector, &selection_options(selection));
+        let result = result.unwrap();
         let point = result.point.clone().unwrap();
         let expected_point: Vec<f64> = expected["point"]
             .as_array()
@@ -236,6 +275,140 @@ fn initial_selection_follows_the_mode() {
         assert_eq!(result.feasible, expected["feasible"].as_bool().unwrap());
         assert_eq!(result.status.as_str(), expected["status"].as_str().unwrap());
     }
+}
+
+#[test]
+/// Under scalar-merit, the merit terms of `PopulationFeasibilityOptions::evaluation` select the
+/// initial incumbent: an inequality merit weight of 10 makes the feasible design at 2.5 win, and a
+/// weight of 0.5 keeps the infeasible design at 0.5, whose merit is `0.5 + 0.5 * 1.5 = 1.25`.
+/// `objective_value` stays the original objective. The cases come from the DesignOptPy reference
+/// vector. Tolerance: the point exactly, the objective and the merit with relative tolerance
+/// `1e-15`, the flag and the status exactly.
+///
+/// Regression: the merit terms do not reach the ranking, or `objective_value` reports the merit.
+fn merit_terms_select_the_initial_design() {
+    let vector = selection_vector();
+    for name in ["scalar-merit-weight-10", "scalar-merit-weight-0.5"] {
+        let options = vector_case_options(&vector["inputs"]["cases"][name]);
+        let expected = &vector["expected"][name];
+        let (result, _) = run_selection_case(&vector, &options);
+        let result = result.unwrap();
+        let point = result.point.clone().unwrap();
+        let expected_point: Vec<f64> = expected["point"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(number)
+            .collect();
+        assert_eq!(point.to_vec(), expected_point, "case {name}");
+        assert_close(
+            result.objective_value.unwrap(),
+            number(&expected["objective"]),
+        );
+        let merit = result.best_merit.as_ref().unwrap();
+        assert_eq!(merit.point, point, "case {name}");
+        assert_close(merit.merit.unwrap(), number(&expected["merit"]));
+        assert_eq!(result.feasible, expected["feasible"].as_bool().unwrap());
+        assert_eq!(result.status.as_str(), expected["status"].as_str().unwrap());
+    }
+}
+
+#[test]
+/// Feasible-first ranking reads no merit term, so a merit term under feasible-first is an input
+/// error before any callback (reference-vector case `feasible-first-with-weight`). The message
+/// names the term and suggests scalar-merit.
+///
+/// Regression: a merit term is silently ignored.
+fn feasible_first_rejects_merit_terms() {
+    let vector = selection_vector();
+    let name = "feasible-first-with-weight";
+    let options = vector_case_options(&vector["inputs"]["cases"][name]);
+    assert_eq!(
+        vector["expected"][name]["error"].as_str(),
+        Some("invalid-input")
+    );
+    let (result, calls) = run_selection_case(&vector, &options);
+    assert!(matches!(
+        &result,
+        Err(DesignOptError::InvalidInput(message))
+            if message == "constraint_selection feasible-first does not read inequality_merit_weight; use scalar-merit or remove these terms"
+    ));
+    assert_eq!(calls, 0);
+}
+
+#[test]
+/// A merit policy that a route cannot read is an input error before any callback. Direct
+/// sampling and Pareto search rank feasible first only, so they reject a scalarizer and a merit
+/// weight, and the message names both, the scalarizer first. Scalar-merit particle swarm rejects
+/// a scalarizer, because its domain objective is already scalar.
+///
+/// Regression: a merit policy without effect is silently accepted.
+fn merit_policies_without_effect_are_rejected() {
+    let bounds = DesignBox::new(array![0.0], array![4.0]).unwrap();
+    let calls = Rc::new(Cell::new(0usize));
+    let objective_calls = Rc::clone(&calls);
+    let mut objective = move |x: ArrayView1<'_, f64>| -> Result<f64> {
+        objective_calls.set(objective_calls.get() + 1);
+        Ok(x[0])
+    };
+    let mut problem = PopulationProblem::new(&mut objective, &bounds);
+    let mut policy = PopulationFeasibilityOptions::default();
+    policy.evaluation.scalarizer = Some(Scalarizer::new(|rows| Ok(rows.sum_axis(Axis(1)))));
+    policy.evaluation.inequality_merit_weight = array![2.0];
+    let expected = "direct sampling and Pareto search do not read scalarizer, inequality_merit_weight; remove these terms";
+    let sampling = brute_force_sampling_with_domain(
+        &mut problem,
+        None,
+        &mut ChaCha8Rng::seed_from_u64(2),
+        &BruteForceOptions {
+            max_evaluations: 10,
+            ..BruteForceOptions::default()
+        },
+        &policy,
+        None,
+    );
+    assert!(matches!(&sampling, Err(DesignOptError::InvalidInput(m)) if m == expected));
+    let scalarizer = PopulationFeasibilityOptions {
+        constraint_selection: ConstraintSelection::ScalarMerit,
+        ..policy.clone()
+    };
+    let swarm = run_method(
+        1,
+        &mut problem,
+        None,
+        array![1.0].view(),
+        None,
+        PopulationOptions {
+            population_size: 4,
+            ..PopulationOptions::default()
+        },
+        &scalarizer,
+        &mut ChaCha8Rng::seed_from_u64(2),
+    );
+    assert!(matches!(
+        &swarm,
+        Err(DesignOptError::InvalidInput(m))
+            if m == "population merit policies take a scalar objective; remove the scalarizer"
+    ));
+    let mut vector = |x: ArrayView1<'_, f64>| -> Result<Array1<f64>> {
+        calls.set(calls.get() + 1);
+        Ok(array![x[0], 4.0 - x[0]])
+    };
+    let mut pareto = ParetoProblem::new(&mut vector, &bounds);
+    let pareto_result = pareto_search_with_domain(
+        &mut pareto,
+        None,
+        &mut ChaCha8Rng::seed_from_u64(2),
+        &ParetoSearchOptions {
+            population_size: 4,
+            max_iterations: 2,
+            ..ParetoSearchOptions::default()
+        },
+        &policy,
+        None,
+    );
+    assert!(matches!(&pareto_result, Err(DesignOptError::InvalidInput(m)) if m == expected));
+    assert_eq!(calls.get(), 0, "no callback ran before a rejection");
 }
 
 #[test]

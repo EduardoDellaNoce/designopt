@@ -8,7 +8,8 @@ use std::cell::RefCell;
 use designopt_core::{DesignEvaluation, DesignOptError, MappingResponse, Result};
 use designopt_point::constrained::SequentialOptions;
 use designopt_point::population::{
-    DifferentialEvolutionOptions, ParetoSearchOptions, PopulationOptions,
+    ConstraintSelection, DifferentialEvolutionOptions, ParetoSearchOptions,
+    PopulationFeasibilityOptions, PopulationOptions,
 };
 use designopt_point::workflow::{
     MappedOptimizationResult, MappedOptions, ParetoQuantityOptions, ParetoSolver,
@@ -536,5 +537,39 @@ fn empty_start_runs_population_solvers_only() {
     let calls = Calls::default();
     let error = run(&PointSolver::default(), &calls).unwrap_err();
     assert!(matches!(error, DesignOptError::InvalidInput(_)), "{error}");
+    assert!(calls.borrow().is_empty());
+}
+
+/// A mapped run minimizes the merit of its own `evaluation` policy, so a population solver whose
+/// feasibility options carry a second merit term is an input error before any model call.
+///
+/// The solver is scalar-merit differential evolution with an inequality merit weight of 10.
+/// Regression: the two policies add their terms on the same mapped residuals without a signal.
+#[test]
+fn mapped_runs_reject_a_second_merit_policy() {
+    let mut feasibility = PopulationFeasibilityOptions {
+        constraint_selection: ConstraintSelection::ScalarMerit,
+        ..Default::default()
+    };
+    feasibility.evaluation.inequality_merit_weight = array![10.0];
+    let solver = PointSolver::DifferentialEvolution(PopulationSolver {
+        feasibility,
+        ..Default::default()
+    });
+    let calls = Calls::default();
+    let mut mapping = three_variable_mapping(&calls, f64::INFINITY, usize::MAX, 0.0);
+    let error = run_fixture(
+        &mut mapping,
+        SolverSelection::Native(&solver),
+        &QuantityOptions {
+            mapped: fixed_middle(),
+            ..Default::default()
+        },
+    )
+    .unwrap_err();
+    assert!(
+        matches!(&error, DesignOptError::InvalidInput(message) if message.contains("inequality_merit_weight")),
+        "{error}"
+    );
     assert!(calls.borrow().is_empty());
 }
