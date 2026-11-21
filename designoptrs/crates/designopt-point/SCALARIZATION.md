@@ -19,7 +19,9 @@ The zero-column rule is deliberate. Python's linear/quadratic `(0,0)` special ca
 - `scalarize(values, options, Aggregation, retain_terms: bool) -> Result<ScalarizationResult>`: scalar rows and optional selected-term diagnostics.
 - `Aggregation::{Linear, Quadratic, WorstCase}` selects the formula.
 - `ScalarizationResult` contains `values` and `selected_terms: Option<Array2<f64>>`.
-- `ObjectiveBaseTerms` contains `raw`, `nominal`, `lower`, and `upper` matrices.
+- `ObjectiveBaseTerms` contains `raw`, `nominal`, `lower`, and `upper` matrices, and the term-definition masks
+  `has_nominal`, `has_lower`, and `has_upper` (`Array1<bool>`, one entry per objective column), as DesignOptPy
+  `ObjectiveBaseTerms` does.
 
 ## Selection and formulas
 
@@ -37,6 +39,13 @@ Otherwise select weighted absolute nominal deviation, or the weighted raw value 
 Zero weights produce legitimate zero selected terms, even when an unweighted deviation would overflow.
 An omitted divisor uses the first positive finite value among width, absolute upper, absolute lower,
 absolute nominal, and one, in that order.
+
+A *term-definition mask* marks, per objective column, whether a target is defined (not NaN):
+`has_nominal`, `has_lower`, and `has_upper` of `ObjectiveBaseTerms`. The masks are the selection rule above,
+stated as data: raw where no mask is set, nominal where only `has_nominal` is set, and the limit terms where
+`has_lower` or `has_upper` is set. A mask depends only on the options, so it also exists for a zero-row batch.
+A NaN target means "undefined", not an observed value. A returned term of a defined target is finite, because an
+overflowing term returns `Numerical` (see below).
 
 Linear aggregation sums signed terms. Quadratic aggregation squares the weighted terms before summation.
 Worst-case aggregation takes their signed maximum. It does not use absolute magnitudes.

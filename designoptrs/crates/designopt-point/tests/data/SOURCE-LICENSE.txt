@@ -6,6 +6,10 @@ DesignOptPy implementation of the same behavior (package designoptpy-point):
 - G077-lagrange-tolerance.json: the release decision of the multiplier-sign
   tolerance of the active-set quadratic program solver. The tests in
   active_set_lagrange_tolerance.rs read it.
+- G109-objective-base-terms.json: the four weighted objective base term
+  matrices, the term-definition masks has_nominal, has_lower, and has_upper,
+  and the linear scalarization (objective_base_terms and scalarize_linear in
+  evaluation.py) for two cases. The tests in scalarization_behavior.rs read it.
 - G115-objective-merit.json: the merit, the scalarized objective, and the
   penalty and barrier totals of the objective evaluator (ObjectiveEvaluator in
   evaluation.py) for four one-row cases. The tests in

@@ -79,8 +79,16 @@ impl ScalarizationOptions {
     }
 }
 
-/// Store four weighted term families with sample rows and response columns.
-/// Missing target terms use NaN. Outward infinite limits produce finite zero violations.
+/// Store four weighted term families with sample rows and response columns, and three
+/// term-definition masks with one entry per response column.
+///
+/// Behavior: missing target terms use NaN. Outward infinite limits produce finite zero
+/// violations. `has_nominal`, `has_lower`, and `has_upper` mark the columns whose nominal target,
+/// lower limit, or upper limit is defined (not NaN).
+///
+/// Theory: a mask marks a declared target. A NaN target means "undefined", not an observed value,
+/// so the masks depend only on the options and not on the response rows. Selection reads them to
+/// pick one term per column (`select_objective_terms`).
 #[derive(Clone, Debug)]
 pub struct ObjectiveBaseTerms {
     /// Weight times the raw response.
@@ -91,6 +99,17 @@ pub struct ObjectiveBaseTerms {
     pub lower: Array2<f64>,
     /// Weighted positive upper violation divided by its normalization.
     pub upper: Array2<f64>,
+    /// True where the nominal target is defined (not NaN), one entry per response column.
+    /// The mask is a property of the options. A returned term of a defined target is finite,
+    /// because an overflowing term returns `Numerical`. The masks also exist for a zero-row batch,
+    /// which has no term.
+    pub has_nominal: Array1<bool>,
+    /// True where the lower limit is defined (not NaN), with the rules of `has_nominal`.
+    /// A defined `-inf` lower limit gives a zero term.
+    pub has_lower: Array1<bool>,
+    /// True where the upper limit is defined (not NaN), with the rules of `has_nominal`.
+    /// A defined `+inf` upper limit gives a zero term.
+    pub has_upper: Array1<bool>,
 }
 
 /// Select an aggregation of weighted terms. All return one finite scalar per input row.
@@ -216,11 +235,17 @@ fn limit_term(value: f64, target: f64, weight: f64, divisor: f64, lower: bool) -
     finite(finite(weight * violation)? / divisor)
 }
 
-/// Return weighted raw, nominal, lower, and upper matrices for finite response rows.
+/// Return weighted raw, nominal, lower, and upper matrices and the term-definition masks for
+/// finite response rows.
 ///
-/// Options default when omitted. Each option broadcasts from length one or matches response width.
-/// Targets use the domains documented in `ScalarizationOptions`; missing terms contain NaN markers.
-/// Every requested present term must fit finite f64 arithmetic, or this function returns `Numerical`.
+/// Input: finite sample-major rows with at least one column (zero rows allowed) and optional
+/// options. Options default when omitted. Each option broadcasts from length one or matches the
+/// response width. Targets use the domains documented in `ScalarizationOptions`; missing terms
+/// contain NaN markers. Output: the four matrices with the input shape, and the masks
+/// `has_nominal`, `has_lower`, and `has_upper` (`!target.is_nan()` of each expanded target).
+/// A defined term of a zero-weight column is exactly `0.0`.
+/// Errors: `InvalidInput` for invalid rows or options. Every requested present term must fit
+/// finite f64 arithmetic, or this function returns `Numerical`.
 /// Scalar aggregation evaluates selected families only, so unused-family overflow cannot change policy.
 pub fn objective_base_terms(
     values: ArrayView2<'_, f64>,
@@ -233,6 +258,9 @@ pub fn objective_base_terms(
         nominal: Array2::from_elem(values.dim(), f64::NAN),
         lower: Array2::from_elem(values.dim(), f64::NAN),
         upper: Array2::from_elem(values.dim(), f64::NAN),
+        has_nominal: p.nominal.mapv(|target| !target.is_nan()),
+        has_lower: p.lower.mapv(|target| !target.is_nan()),
+        has_upper: p.upper.mapv(|target| !target.is_nan()),
     };
     for ((row, col), &value) in values.indexed_iter() {
         terms.raw[(row, col)] = finite(p.weights[col] * value)?;

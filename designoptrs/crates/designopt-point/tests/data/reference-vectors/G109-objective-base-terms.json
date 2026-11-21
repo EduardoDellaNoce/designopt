@@ -1,0 +1,225 @@
+{
+  "description": "Weighted objective base terms (raw, nominal deviation, lower and upper violation) and the term-definition masks has_nominal, has_lower, has_upper: True per objective column where the target is defined (not NaN). Normalization divisors are derived: the first finite nonzero value of upper - lower, abs(upper), abs(lower), abs(nominal), else 1. An undefined target gives NaN terms. A defined term of a zero-weight column is exactly 0.0, also where the unweighted deviation overflows (case-2). linear is the linear scalarization, which selects one term per column with the masks. Terms and linear rtol 1e-15 (NaN matches NaN), masks exact.",
+  "inputs": {
+    "cases": {
+      "case-1": {
+        "values": [
+          [
+            3.0,
+            -1.0,
+            10.0
+          ],
+          [
+            0.5,
+            2.0,
+            4.0
+          ]
+        ],
+        "weights": [
+          1.0,
+          2.0,
+          0.5
+        ],
+        "nominal": [
+          2.0,
+          {
+            "state": "nonfinite",
+            "value": "nan"
+          },
+          {
+            "state": "nonfinite",
+            "value": "nan"
+          }
+        ],
+        "lower": [
+          1.0,
+          {
+            "state": "nonfinite",
+            "value": "nan"
+          },
+          {
+            "state": "nonfinite",
+            "value": "negative_infinity"
+          }
+        ],
+        "upper": [
+          5.0,
+          1.0,
+          {
+            "state": "nonfinite",
+            "value": "nan"
+          }
+        ]
+      },
+      "case-2": {
+        "values": [
+          [
+            1e+308
+          ]
+        ],
+        "weights": [
+          0.0
+        ],
+        "nominal": [
+          -1e+308
+        ],
+        "lower": [
+          {
+            "state": "nonfinite",
+            "value": "nan"
+          }
+        ],
+        "upper": [
+          {
+            "state": "nonfinite",
+            "value": "nan"
+          }
+        ]
+      }
+    }
+  },
+  "expected": {
+    "case-1": {
+      "raw": [
+        [
+          3.0,
+          -2.0,
+          5.0
+        ],
+        [
+          0.5,
+          4.0,
+          2.0
+        ]
+      ],
+      "nominal": [
+        [
+          1.0,
+          {
+            "state": "nonfinite",
+            "value": "nan"
+          },
+          {
+            "state": "nonfinite",
+            "value": "nan"
+          }
+        ],
+        [
+          1.5,
+          {
+            "state": "nonfinite",
+            "value": "nan"
+          },
+          {
+            "state": "nonfinite",
+            "value": "nan"
+          }
+        ]
+      ],
+      "lower": [
+        [
+          0.0,
+          {
+            "state": "nonfinite",
+            "value": "nan"
+          },
+          0.0
+        ],
+        [
+          0.125,
+          {
+            "state": "nonfinite",
+            "value": "nan"
+          },
+          0.0
+        ]
+      ],
+      "upper": [
+        [
+          0.0,
+          0.0,
+          {
+            "state": "nonfinite",
+            "value": "nan"
+          }
+        ],
+        [
+          0.0,
+          2.0,
+          {
+            "state": "nonfinite",
+            "value": "nan"
+          }
+        ]
+      ],
+      "has_nominal": [
+        true,
+        false,
+        false
+      ],
+      "has_lower": [
+        true,
+        false,
+        true
+      ],
+      "has_upper": [
+        true,
+        true,
+        false
+      ],
+      "linear": [
+        0.0,
+        2.125
+      ]
+    },
+    "case-2": {
+      "raw": [
+        [
+          0.0
+        ]
+      ],
+      "nominal": [
+        [
+          0.0
+        ]
+      ],
+      "lower": [
+        [
+          {
+            "state": "nonfinite",
+            "value": "nan"
+          }
+        ]
+      ],
+      "upper": [
+        [
+          {
+            "state": "nonfinite",
+            "value": "nan"
+          }
+        ]
+      ],
+      "has_nominal": [
+        true
+      ],
+      "has_lower": [
+        false
+      ],
+      "has_upper": [
+        false
+      ],
+      "linear": [
+        0.0
+      ]
+    }
+  },
+  "tolerances": {
+    "terms": {
+      "rtol": 1e-15
+    },
+    "masks": "exact",
+    "linear": {
+      "rtol": 1e-15
+    }
+  }
+}
