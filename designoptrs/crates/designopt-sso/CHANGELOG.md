@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+### Comparison data for batch figures
+
+- Add `batch_box_metric_series` and `batch_component_metric_series`, which return the measure before trimming, the
+  sample purity, and the cumulative evaluations of every retained iteration of the selected cases (`case_ids`, exact IDs,
+  case order) as `BatchMetricSeries`, with `MetricAvailability` finite-value masks, a `BatchSeriesStatus` (`available`,
+  `processed-unavailable`, `unavailable`), and the hyphenated termination reason in `run_status`. A run without retained
+  history is `unavailable` with empty vectors, never zeros. DesignOptPy has the same functions and statuses.
+- Add `BoxMeasureStage` (`last_sampled_before_trim`, default; `final_returned`) and `BoxMeasureNormalization`
+  (`stage`, `comparison`), the box measure that divides the measures of a component batch, with the DesignOptPy errors.
+- Add `BatchPlotFamily` (`individual`, `comparison`, `sensitivity`), the figure families of the batch figure workflow.
+- Add `sensitivity_selections(cases, values)` with `OptionValues` (`Declared`, `ExecutedBox`, `ExecutedComponent`),
+  `SensitivitySelection`, and `OptionValueSource` (`executed`, `declared`): the one-option-at-a-time selections of
+  DesignOptPy. With executed options, a name that the column table holds reads its executed value
+  (`maximum_iterations` is the sum of the phase limits that ran), so the case limits that equalize two cases remove the
+  false option effect; `value_source` names the source. Reference IDs match case IDs exactly. `batch.md` lists five
+  known differences from DesignOptPy. Result signal: none; no existing function changes.
+
 ### Run records, timings, and growth options (breaking)
 
 - Add `BoxSsoOptions::minimum_growth_exponent` and `ComponentSsoOptions::minimum_growth_exponent` (default `1.0`, no

@@ -1,0 +1,163 @@
+{
+ "description": "One-option sensitivity selections from executed options (DesignOptPy sensitivity_selections with executed_options). Each case's executed record is built from its 'executed' box batch-table column values over the default BoxSsoOptions (DesignOptPy sso_stochastic_options('box', columns)). A declared name that is a field of the record is held: maximum_iterations reads the sum of the phase iteration limits that run (explicit phase limits take precedence over the maximum_iterations column), the phase limits read their resolved values, and any other field reads its value (growth_rate is the requested rate, not clipped). A held name has value_source 'executed'. The selection rules are those of G043-sensitivity-selections-declared.json. Compare indices, IDs, names, and value sources exactly, and values with relative tolerance 1e-12.",
+ "cases": [
+  {
+   "name": "equalized-maximum-iterations",
+   "inputs": {
+    "cases": [
+     {
+      "id": "s1",
+      "reference_id": "",
+      "options": {
+       "maximum_iterations": 40
+      }
+     },
+     {
+      "id": "s6",
+      "reference_id": "s1",
+      "options": {
+       "maximum_iterations": 20
+      }
+     }
+    ],
+    "executed": [
+     {
+      "maximum_consolidation_iterations": 3,
+      "maximum_exploration_iterations": 3,
+      "maximum_iterations": 40
+     },
+     {
+      "maximum_consolidation_iterations": 3,
+      "maximum_exploration_iterations": 3,
+      "maximum_iterations": 20
+     }
+    ]
+   },
+   "expected": {
+    "selections": []
+   }
+  },
+  {
+   "name": "separated-maximum-iterations",
+   "inputs": {
+    "cases": [
+     {
+      "id": "s1",
+      "reference_id": "",
+      "options": {
+       "maximum_iterations": 40
+      }
+     },
+     {
+      "id": "s6",
+      "reference_id": "s1",
+      "options": {
+       "maximum_iterations": 20
+      }
+     }
+    ],
+    "executed": [
+     {
+      "maximum_consolidation_iterations": 20,
+      "maximum_exploration_iterations": 20,
+      "maximum_iterations": 40
+     },
+     {
+      "maximum_consolidation_iterations": 10,
+      "maximum_exploration_iterations": 10,
+      "maximum_iterations": 20
+     }
+    ]
+   },
+   "expected": {
+    "selections": [
+     {
+      "reference_index": 0,
+      "reference_id": "s1",
+      "option_name": "maximum_iterations",
+      "value_source": "executed",
+      "related_indices": [
+       1,
+       0
+      ],
+      "related_values": [
+       20.0,
+       40.0
+      ],
+      "individual_indices": [
+       1,
+       0
+      ],
+      "individual_values": [
+       20.0,
+       40.0
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "name": "growth-rate-with-equalized-iterations",
+   "inputs": {
+    "cases": [
+     {
+      "id": "base",
+      "reference_id": "",
+      "options": {
+       "growth_rate": 0.1,
+       "maximum_iterations": 40
+      }
+     },
+     {
+      "id": "high",
+      "reference_id": "base",
+      "options": {
+       "growth_rate": 0.3,
+       "maximum_iterations": 20
+      }
+     }
+    ],
+    "executed": [
+     {
+      "growth_rate": 0.1,
+      "maximum_consolidation_iterations": 3,
+      "maximum_exploration_iterations": 3,
+      "maximum_iterations": 40
+     },
+     {
+      "growth_rate": 0.3,
+      "maximum_consolidation_iterations": 3,
+      "maximum_exploration_iterations": 3,
+      "maximum_iterations": 20
+     }
+    ]
+   },
+   "expected": {
+    "selections": [
+     {
+      "reference_index": 0,
+      "reference_id": "base",
+      "option_name": "growth_rate",
+      "value_source": "executed",
+      "related_indices": [
+       0,
+       1
+      ],
+      "related_values": [
+       0.1,
+       0.3
+      ],
+      "individual_indices": [
+       0,
+       1
+      ],
+      "individual_values": [
+       0.1,
+       0.3
+      ]
+     }
+    ]
+   }
+  }
+ ]
+}

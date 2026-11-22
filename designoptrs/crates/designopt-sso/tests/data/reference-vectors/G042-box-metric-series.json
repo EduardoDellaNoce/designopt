@@ -1,0 +1,379 @@
+{
+ "description": "Comparison series of a box batch (DesignOptPy batch_box_metric_series). Per selected case, in case order: measure = measure_before_trim (raw, no normalization), purity, and evaluations = cumulative_evaluations as float64; availability masks are numpy.isfinite of each series; status is 'unavailable' for zero rows, 'processed-unavailable' when no row has all three masks true, else 'available'. case_ids selects exact IDs and keeps the case order; {'state': 'unavailable'} as case_ids means None (every case), and as box_series or normalization means None. The metrics hold no termination reason, so run_status (None in DesignOptPy) is not part of the vector. Compare values with relative tolerance 1e-12 (NaN equals NaN); compare masks, statuses, and IDs exactly.",
+ "cases": [
+  {
+   "name": "every-case",
+   "inputs": {
+    "cases": [
+     {
+      "id": "full",
+      "reference_id": "",
+      "options": {}
+     },
+     {
+      "id": "gap",
+      "reference_id": "",
+      "options": {}
+     },
+     {
+      "id": "empty",
+      "reference_id": "",
+      "options": {}
+     },
+     {
+      "id": "missing",
+      "reference_id": "",
+      "options": {}
+     }
+    ],
+    "metrics": [
+     {
+      "cumulative_evaluations": [
+       4,
+       9
+      ],
+      "purity": [
+       0.5,
+       0.8
+      ],
+      "measure_before_trim": [
+       1.0,
+       1.5
+      ]
+     },
+     {
+      "cumulative_evaluations": [
+       4,
+       9
+      ],
+      "purity": [
+       {
+        "state": "nonfinite",
+        "value": "nan"
+       },
+       0.8
+      ],
+      "measure_before_trim": [
+       1.0,
+       1.5
+      ]
+     },
+     {
+      "cumulative_evaluations": [],
+      "purity": [],
+      "measure_before_trim": []
+     },
+     {
+      "cumulative_evaluations": [
+       4,
+       9
+      ],
+      "purity": [
+       0.5,
+       0.8
+      ],
+      "measure_before_trim": [
+       {
+        "state": "nonfinite",
+        "value": "nan"
+       },
+       {
+        "state": "nonfinite",
+        "value": "nan"
+       }
+      ]
+     }
+    ],
+    "case_ids": {
+     "state": "unavailable"
+    }
+   },
+   "expected": {
+    "series": [
+     {
+      "id": "full",
+      "measure": [
+       1.0,
+       1.5
+      ],
+      "purity": [
+       0.5,
+       0.8
+      ],
+      "evaluations": [
+       4.0,
+       9.0
+      ],
+      "availability": {
+       "measure": [
+        true,
+        true
+       ],
+       "purity": [
+        true,
+        true
+       ],
+       "evaluations": [
+        true,
+        true
+       ]
+      },
+      "status": "available"
+     },
+     {
+      "id": "gap",
+      "measure": [
+       1.0,
+       1.5
+      ],
+      "purity": [
+       {
+        "state": "nonfinite",
+        "value": "nan"
+       },
+       0.8
+      ],
+      "evaluations": [
+       4.0,
+       9.0
+      ],
+      "availability": {
+       "measure": [
+        true,
+        true
+       ],
+       "purity": [
+        false,
+        true
+       ],
+       "evaluations": [
+        true,
+        true
+       ]
+      },
+      "status": "available"
+     },
+     {
+      "id": "empty",
+      "measure": [],
+      "purity": [],
+      "evaluations": [],
+      "availability": {
+       "measure": [],
+       "purity": [],
+       "evaluations": []
+      },
+      "status": "unavailable"
+     },
+     {
+      "id": "missing",
+      "measure": [
+       {
+        "state": "nonfinite",
+        "value": "nan"
+       },
+       {
+        "state": "nonfinite",
+        "value": "nan"
+       }
+      ],
+      "purity": [
+       0.5,
+       0.8
+      ],
+      "evaluations": [
+       4.0,
+       9.0
+      ],
+      "availability": {
+       "measure": [
+        false,
+        false
+       ],
+       "purity": [
+        true,
+        true
+       ],
+       "evaluations": [
+        true,
+        true
+       ]
+      },
+      "status": "processed-unavailable"
+     }
+    ],
+    "box_series": {
+     "state": "unavailable"
+    },
+    "normalization": {
+     "state": "unavailable"
+    }
+   }
+  },
+  {
+   "name": "selected-missing-full",
+   "inputs": {
+    "cases": [
+     {
+      "id": "full",
+      "reference_id": "",
+      "options": {}
+     },
+     {
+      "id": "gap",
+      "reference_id": "",
+      "options": {}
+     },
+     {
+      "id": "empty",
+      "reference_id": "",
+      "options": {}
+     },
+     {
+      "id": "missing",
+      "reference_id": "",
+      "options": {}
+     }
+    ],
+    "metrics": [
+     {
+      "cumulative_evaluations": [
+       4,
+       9
+      ],
+      "purity": [
+       0.5,
+       0.8
+      ],
+      "measure_before_trim": [
+       1.0,
+       1.5
+      ]
+     },
+     {
+      "cumulative_evaluations": [
+       4,
+       9
+      ],
+      "purity": [
+       {
+        "state": "nonfinite",
+        "value": "nan"
+       },
+       0.8
+      ],
+      "measure_before_trim": [
+       1.0,
+       1.5
+      ]
+     },
+     {
+      "cumulative_evaluations": [],
+      "purity": [],
+      "measure_before_trim": []
+     },
+     {
+      "cumulative_evaluations": [
+       4,
+       9
+      ],
+      "purity": [
+       0.5,
+       0.8
+      ],
+      "measure_before_trim": [
+       {
+        "state": "nonfinite",
+        "value": "nan"
+       },
+       {
+        "state": "nonfinite",
+        "value": "nan"
+       }
+      ]
+     }
+    ],
+    "case_ids": [
+     "missing",
+     "full"
+    ]
+   },
+   "expected": {
+    "series": [
+     {
+      "id": "full",
+      "measure": [
+       1.0,
+       1.5
+      ],
+      "purity": [
+       0.5,
+       0.8
+      ],
+      "evaluations": [
+       4.0,
+       9.0
+      ],
+      "availability": {
+       "measure": [
+        true,
+        true
+       ],
+       "purity": [
+        true,
+        true
+       ],
+       "evaluations": [
+        true,
+        true
+       ]
+      },
+      "status": "available"
+     },
+     {
+      "id": "missing",
+      "measure": [
+       {
+        "state": "nonfinite",
+        "value": "nan"
+       },
+       {
+        "state": "nonfinite",
+        "value": "nan"
+       }
+      ],
+      "purity": [
+       0.5,
+       0.8
+      ],
+      "evaluations": [
+       4.0,
+       9.0
+      ],
+      "availability": {
+       "measure": [
+        false,
+        false
+       ],
+       "purity": [
+        true,
+        true
+       ],
+       "evaluations": [
+        true,
+        true
+       ]
+      },
+      "status": "processed-unavailable"
+     }
+    ],
+    "box_series": {
+     "state": "unavailable"
+    },
+    "normalization": {
+     "state": "unavailable"
+    }
+   }
+  }
+ ]
+}

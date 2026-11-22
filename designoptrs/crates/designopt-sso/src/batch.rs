@@ -43,6 +43,9 @@ use std::sync::{Mutex, PoisonError};
 
 mod limits;
 pub use limits::*;
+// Figure-free comparison data: metric series, box measure normalization, and sensitivity selections.
+mod comparison;
+pub use comparison::*;
 
 /// One named comparison case with fully typed options.
 /// A reference identifier links the case to another case in the same batch.

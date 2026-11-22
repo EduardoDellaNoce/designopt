@@ -387,10 +387,73 @@ It writes the union of column names in sorted order and uses blanks for absent o
 Its literal formatter checks shared depth, scalar, and byte limits before opening an output destination.
 This export preserves configuration meanings. It does not preserve workbook formatting or formulas.
 
+## Comparison data for figures
+
+The figure-free functions of `batch` prepare what the batch figures draw. They run no model, draw no random number,
+and return `Ok` when the data was prepared, not when a run converged.
+
+`batch_box_metric_series(cases, metrics, case_ids)` and `batch_component_metric_series(cases, metrics, box_run,
+normalization, case_ids)` return one `BatchMetricSeries` per selected case, in case order: the measure before trimming,
+the sample purity, and the cumulative evaluations (as `f64`) of every retained iteration. `MetricAvailability` holds one
+finite-value mask per series, so a NaN or infinite value is missing evidence, never a zero. `BatchSeriesStatus` is
+`available` (some iteration has three finite values), `processed-unavailable` (iterations exist, none complete), or
+`unavailable` (`history` is `None` or empty; the vectors are then empty). `run_status` is the hyphenated termination
+reason, such as `iteration-limit`. `case_ids: None` selects every case; `Some(ids)` selects exact IDs, keeps the case
+order, and rejects an empty list (`case_ids must name at least one case; pass None to select every case`) and unknown
+IDs (`unknown case_ids: <id>, <id>`). The count check (`cases and metrics must have equal length`) and the exact ID
+check (`cases must have unique IDs`) run on the full batch first. A `reference_id` that names no case is accepted.
+
+`BoxMeasureNormalization { stage, comparison }` divides every component measure, and the box series (ID `box`), by one
+box measure: `comparison` when given, else the last measure before trimming of the box run
+(`BoxMeasureStage::LastSampledBeforeTrim`, `last_sampled_before_trim`, the default) or its `final_measure`
+(`FinalReturned`, `final_returned`). Without box run and `comparison`, the measures stay raw and `normalization` is
+`None`. The purity is never divided. The errors are those of DesignOptPy `plot_batch_component_metrics`:
+`final returned box measure is unavailable; supply box_result`, `box_result has no retained measure history; supply
+box_measure_comparison`, `final returned box measure is unavailable; supply box_measure_comparison`, and
+`box_measure_comparison must be finite and positive`.
+
+`sensitivity_selections(cases, values)` returns the one-option-at-a-time selections of declared cases. A group is a
+`reference_id` that equals a case ID exactly. For each group and each option name with a finite numeric reference
+value, `related_indices` holds the reference and the group cases with a finite numeric value, and `individual_indices`
+holds the reference and the cases that differ from it in this option alone. Both are sorted by value, stable for ties.
+A selection exists only with two or more individual runs, because the related runs alone mix the effects of every
+option that they change. `OptionValues::Declared` reads the case options. `OptionValues::ExecutedBox(&executed)` and
+`ExecutedComponent(&executed)` read the executed options of the runs (`BatchBoxRun::executed_options`,
+`BatchComponentRun::executed_options`), one per case: a name that the column table holds (a field, `number_samples`,
+`growth_adaptation`, or a save group) has its executed value in every case and `value_source = executed`.
+`maximum_iterations` reads the sum of `phase_iterations()`, the two phase limits read its entries, the phase schedules
+read the resolved schedule (one entry reads as its number), `number_samples` reads the common schedule when the two are
+equal, and every other held name reads the record value, so `growth_rate` stays the requested rate before clipping.
+Any other name keeps its declared value and `value_source = declared`. Executed values attribute an effect only to
+settings that ran: two cases that the case limits equalized give no selection for the equalized option.
+
+Known differences from DesignOptPy `sensitivity_selections`:
+
+1. A `save_*` label column is one grouped field in DesignOptRs and one field per flag in DesignOptPy, so two cases that
+   declare different flags of one group can match in Rust and differ in Python.
+2. A box `number_samples` vector together with an explicit phase schedule that differs from it keeps only the first entry
+   in the Rust record, so Rust reads that first entry where Python reads a non-numeric tuple.
+3. `BatchConfiguration` is a `BTreeMap`, so the names of one case come in sorted order; the union order of the names,
+   and thus the order of the selections, can differ from the column order that DesignOptPy keeps.
+4. DesignOptPy compares values through NumPy, so a declared `true` equals `1`; Rust compares variants, so
+   `Boolean(true)` and `Number(1.0)` differ.
+5. Some DesignOptPy record fields are not held in DesignOptRs: the shape columns (`use_shape_samples_exploration`,
+   `use_shape_samples_consolidation`, `shape_type`, `shape_type_exploration`, `shape_type_consolidation`),
+   `save_sampling_box_before_trim`, `save_sampling_box_after_trim`, and names without a Rust column, such as a component
+   `measure_options`. Such a name reads its declared presence and value. It is never numeric, so it forms no selection,
+   but it can change the individual group: when one case declares a default value, such as
+   `use_shape_samples_exploration = true`, and its reference does not, DesignOptPy holds equal executed values, while
+   DesignOptRs sees a missing name, so the case is not an individual run.
+
+The DesignOptPy reference vectors are in `tests/data/reference-vectors` (`G042-*`, `G043-*`), and
+`tests/batch_comparison_data.rs` checks them.
+
 ## Current limits
 
 The module does not resolve executable callbacks from arbitrary text.
 Plotting and measured-result workbook export use their respective native components.
+The batch figures are drawn by `designopt_plotting::batch` from plain records, and `designopt_examples::batch_figures`
+connects the batch cases and runs with them through the comparison data above.
 The plotting route of run metrics is `designopt_plotting::sso_metric_views`, fed by the adapters of
 `designopt_examples::sso_figures`.
 It does not create independent repeated-run seeds automatically.

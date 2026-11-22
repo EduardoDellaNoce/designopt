@@ -188,7 +188,10 @@ pub fn prepare_box_case_limits(
 }
 
 /// Resolve one component phase schedule without modifying the shared options implementation.
-fn resolved_schedule(
+///
+/// Output: the phase schedule, else the sample schedule, else `Fixed(number_samples)`. The sibling
+/// module `comparison` reads it for the executed `exploration_samples` and `consolidation_samples`.
+pub(super) fn resolved_schedule(
     options: &ComponentSsoOptions,
     phase: OptimizationPhase,
 ) -> ComponentCountSchedule {
