@@ -1,0 +1,297 @@
+{
+ "description": "Landscape cap and batch rules of DesignOptPy. Cap: a view that computes grid_count grids of resolution nodes per coordinate needs grid_count * resolution**2 grid points; it is accepted when max_evaluations is unavailable (None, no cap) or needed <= max_evaluations, and rejected before any callback otherwise. Batches: rows are evaluated in consecutive blocks of at most batch_size rows in row order; an unavailable batch_size (None) gives one block. Compare exactly. Generated with Python 3.13.5, NumPy 2.5.2, Matplotlib 3.11.1.",
+ "source": "DesignOptPy designoptpy.point.plotting.base._check_landscape_budget and _landscape_batches (used by objective_landscape and the landscape views), commit 6e91647f3 (branch work/w2a/P25-python, base 612b43c14)",
+ "budget_cases": [
+  {
+   "grid_count": 1,
+   "resolution": 10,
+   "max_evaluations": 100,
+   "needed": 100,
+   "accepted": true
+  },
+  {
+   "grid_count": 1,
+   "resolution": 11,
+   "max_evaluations": 100,
+   "needed": 121,
+   "accepted": false
+  },
+  {
+   "grid_count": 3,
+   "resolution": 5,
+   "max_evaluations": 100,
+   "needed": 75,
+   "accepted": true
+  },
+  {
+   "grid_count": 3,
+   "resolution": 6,
+   "max_evaluations": 100,
+   "needed": 108,
+   "accepted": false
+  },
+  {
+   "grid_count": 1,
+   "resolution": 2,
+   "max_evaluations": 0,
+   "needed": 4,
+   "accepted": false
+  },
+  {
+   "grid_count": 0,
+   "resolution": 100,
+   "max_evaluations": 0,
+   "needed": 0,
+   "accepted": true
+  },
+  {
+   "grid_count": 1,
+   "resolution": 100,
+   "max_evaluations": 1000000,
+   "needed": 10000,
+   "accepted": true
+  },
+  {
+   "grid_count": 100,
+   "resolution": 100,
+   "max_evaluations": 1000000,
+   "needed": 1000000,
+   "accepted": true
+  },
+  {
+   "grid_count": 101,
+   "resolution": 100,
+   "max_evaluations": 1000000,
+   "needed": 1010000,
+   "accepted": false
+  },
+  {
+   "grid_count": 2,
+   "resolution": 1001,
+   "max_evaluations": {
+    "state": "unavailable"
+   },
+   "needed": 2004002,
+   "accepted": true
+  }
+ ],
+ "batch_cases": [
+  {
+   "rows": 25,
+   "batch_size": 1,
+   "batch_rows": [
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1
+   ]
+  },
+  {
+   "rows": 25,
+   "batch_size": 7,
+   "batch_rows": [
+    7,
+    7,
+    7,
+    4
+   ]
+  },
+  {
+   "rows": 25,
+   "batch_size": 25,
+   "batch_rows": [
+    25
+   ]
+  },
+  {
+   "rows": 25,
+   "batch_size": 1000,
+   "batch_rows": [
+    25
+   ]
+  },
+  {
+   "rows": 25,
+   "batch_size": {
+    "state": "unavailable"
+   },
+   "batch_rows": [
+    25
+   ]
+  },
+  {
+   "rows": 100,
+   "batch_size": 1,
+   "batch_rows": [
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1
+   ]
+  },
+  {
+   "rows": 100,
+   "batch_size": 7,
+   "batch_rows": [
+    7,
+    7,
+    7,
+    7,
+    7,
+    7,
+    7,
+    7,
+    7,
+    7,
+    7,
+    7,
+    7,
+    7,
+    2
+   ]
+  },
+  {
+   "rows": 100,
+   "batch_size": 25,
+   "batch_rows": [
+    25,
+    25,
+    25,
+    25
+   ]
+  },
+  {
+   "rows": 100,
+   "batch_size": 1000,
+   "batch_rows": [
+    100
+   ]
+  },
+  {
+   "rows": 100,
+   "batch_size": {
+    "state": "unavailable"
+   },
+   "batch_rows": [
+    100
+   ]
+  }
+ ]
+}

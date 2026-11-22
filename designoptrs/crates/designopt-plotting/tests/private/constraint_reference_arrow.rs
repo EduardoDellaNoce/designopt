@@ -100,14 +100,18 @@ fn constraint_reference_arrow_follows_reference_vectors() {
             .iter()
             .map(|record| number(&record["violation"]))
             .collect();
-        let axis = violation_axis(&violations, case["tolerance"].as_f64());
+        let axis = violation_axis(&violations, case["tolerance"].as_f64()).unwrap();
+        let threshold = match axis.scale {
+            crate::AxisScale::SymmetricLog { linear_threshold } => Some(linear_threshold),
+            _ => None,
+        };
         assert_eq!(
-            axis.wide,
+            threshold.is_some(),
             case["symmetric_log"].as_bool().unwrap(),
             "{name}"
         );
-        if axis.wide {
-            close(axis.threshold.unwrap(), number(&case["threshold"]), name);
+        if let Some(threshold) = threshold {
+            close(threshold, number(&case["threshold"]), name);
         }
         assert_eq!(
             axis.tolerance_line,

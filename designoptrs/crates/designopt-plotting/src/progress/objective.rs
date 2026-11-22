@@ -5,9 +5,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use super::{
-    DENSE_POINTS, Placed, WIDE_HISTORY_NOTE, arrow_svg, at_end, check_contour, check_records,
-    compose, draw_bounds_outline, draw_contour_background, end_result, entry, group,
-    pair_panel_limits, panel_options, ring_svg, shown_frame, variable_names, wide_positive_history,
+    DENSE_POINTS, Placed, arrow_svg, at_end, check_contour, check_records, compose,
+    draw_bounds_outline, draw_contour_background, draw_unavailable_pattern, end_result, entry,
+    group, pair_panel_limits, panel_options, ring_svg, shown_frame, unavailable_entry,
+    variable_names,
 };
 use crate::diagnostic::label_check;
 use crate::field::ContourData;
@@ -15,7 +16,10 @@ use crate::frame::{
     ColorMap, Handle, LegendEntry, OpenShape, Shape, marker_with_edge, number, open_shape_svg,
 };
 use crate::style::{BLUE, NEUTRAL_COLOR, darker_color, hex, item_color};
-use crate::{Axis, Canvas, Decor, HistoryLine, PlotOptions, Result, SvgPlot, invalid};
+use crate::{
+    Axis, AxisScale, Canvas, Decor, HistoryLine, HistoryRenderer, PlotOptions, Result, SvgPlot,
+    invalid,
+};
 use ndarray::{ArrayView1, ArrayView2};
 use std::fmt::Write;
 
@@ -77,9 +81,12 @@ pub struct ObjectiveProgressOptions {
     /// Head width of the step arrow as a fraction of the larger display span, finite and
     /// nonnegative. Default 0.01.
     pub arrow_scale: f64,
-    /// History renderer of the objective panel, the DesignOptPy keyword `line_type`:
-    /// [`HistoryLine::Straight`] (`"line"`, default) or [`HistoryLine::Step`] (`"stairs"`).
-    pub line_type: HistoryLine,
+    /// History renderer of the objective panel, the DesignOptPy keyword `line_type` with its six
+    /// values: `Line` (`"line"`, default) and `Stairs` (`"stairs"`) draw straight segments or steps
+    /// and choose a logarithmic objective axis for a wide positive history; `Stem` (`"stem"`) draws
+    /// a stem from zero to each value on linear axes; `SemilogX`, `SemilogY`, and `LogLog` draw
+    /// straight segments on a fixed logarithmic iteration axis, objective axis, or both.
+    pub line_type: HistoryRenderer,
     /// One name per variable, or `None` for "x1", "x2", ....
     pub variable_names: Option<Vec<String>>,
     /// Use the design limits (true, default) or automatic limits for the pair panels.
@@ -99,7 +106,7 @@ impl Default for ObjectiveProgressOptions {
             include_legend: true,
             include_arrow: true,
             arrow_scale: 0.01,
-            line_type: HistoryLine::Straight,
+            line_type: HistoryRenderer::Line,
             variable_names: None,
             use_design_space_as_axis_limits: true,
             background_label: "objective".into(),
@@ -316,6 +323,24 @@ fn order_color(row: usize, rows: usize) -> [u8; 3] {
 /// Outline of the iteration-colored markers, the same for all, so it keeps their lightness order.
 const ORDER_EDGE: [u8; 3] = [0x33, 0x33, 0x33];
 
+/// Return the horizontal (iteration) and vertical (objective) scales of the objective panel for a
+/// renderer, by the DesignOptPy rules (`_plot_objective_history`): `Line` and `Stairs` take a
+/// logarithmic objective axis when the objective spans more than two decades
+/// ([`AxisScale::log_if_wide`]); `Stem` keeps linear axes, because a stem starts at zero;
+/// `SemilogX`, `SemilogY`, and `LogLog` take their fixed logarithmic axes.
+pub(crate) fn objective_scales(
+    renderer: HistoryRenderer,
+    objective: &[f64],
+) -> (AxisScale, AxisScale) {
+    match renderer {
+        HistoryRenderer::Line | HistoryRenderer::Stairs => (
+            AxisScale::Linear,
+            AxisScale::log_if_wide(objective.iter().copied()),
+        ),
+        _ => (renderer.x_scale(), renderer.y_scale()),
+    }
+}
+
 /// Draw the design path and, for population results, the populations in coordinate-pair panels
 /// beside the objective history.
 ///
@@ -326,7 +351,7 @@ const ORDER_EDGE: [u8; 3] = [0x33, 0x33, 0x33];
 /// size of one panel cell, `plot.max_points` bounds the records, and a nonempty `plot.title`
 /// replaces the generated title. `plot.x_label`, `plot.y_label`, `plot.x_limits`, `plot.y_limits`,
 /// `plot.color_label`, and `plot.equal_aspect` are not used, because each panel names, limits, and
-/// scales itself.
+/// scales itself; for the same reason `plot.x_scale` and `plot.y_scale` must stay linear.
 ///
 /// Output: the pairs of [`objective_progress_pairs`]. All pairs of three to six variables form the
 /// lower triangle of a scatterplot matrix (pair `[a, b]` in row `b - 1` and column `a`), with the
@@ -336,23 +361,37 @@ const ORDER_EDGE: [u8; 3] = [0x33, 0x33, 0x33];
 /// "best-so-far design sequence" for population results), the recorded designs colored by
 /// iteration from light to dark ("recorded design", or "1 of every {stride}" above 40 designs), the
 /// open circle "start", the open diamond "final", and an arrow on the last step whose head width is
-/// `arrow_scale` times the screen length of the axis with the larger display span. The objective
-/// panel draws the objective against the iteration with `line_type` (straight segments, or steps
-/// that hold each value until the next record), the same iteration colors, and the dotted line
-/// "final value, {v}". The static title is the algorithm and, when pairs are left out, "first {k}
-/// of {m} coordinate pairs".
+/// `arrow_scale` times the screen length of the axis with the larger display span. A background
+/// with unavailable values (omitted cells) adds the legend entry "objective unavailable" for its
+/// grey hatch. The objective panel draws the objective against the iteration with the renderer
+/// `line_type`, the same iteration colors, and the dotted line "final value, {v}". The static title
+/// is the algorithm and, when pairs are left out, "first {k} of {m} coordinate pairs".
 ///
 /// Frame `k` reveals path rows `0..=k`, moves the arrow to step `k` (no arrow for `k = 0`), shows the
 /// population of row `k` and the final diamond on the last frame only, rings the current design in
 /// every panel ("current design"), and titles "{algorithm or 'Optimization'}, iteration {i}".
 ///
-/// The axes are linear. Where DesignOptPy draws a logarithmic objective axis (positive values that
-/// span more than two decades), the objective panel writes "positive values span more than two
-/// decades; a linear axis compresses late progress".
+/// Renderers of the objective panel (the six DesignOptPy `line_type` values, chosen once from the
+/// whole record, so the static view and every frame keep one scale and one size):
+/// - `Line` and `Stairs`: straight segments, or steps that hold each value until the next record;
+///   the objective axis is base-10 logarithmic when the finite objectives are at least two, all
+///   positive, and the largest is more than 100 times the smallest ([`AxisScale::log_if_wide`]),
+///   else linear.
+/// - `Stem`: a vertical stem from 0 to the objective of each revealed row and a grey baseline at 0
+///   across the iteration range of the record; no line joins two values, and the markers show them.
+///   Both axes are linear, and the objective axis includes 0.
+/// - `SemilogX`, `SemilogY`, `LogLog`: straight segments on a fixed logarithmic iteration axis,
+///   objective axis, or both; the wide-history rule does not apply.
+///
+/// On a logarithmic iteration axis the start row (iteration 0) has no place, and on a logarithmic
+/// objective axis a row whose objective is not positive has none. The objective panel omits the
+/// line vertex, the marker, and the ring of such a row, breaks the line there, and counts the row in
+/// `skipped` ("omitted as nonpositive on a log axis" in the count note). The final-value line and
+/// its legend entry are omitted when the final value has no place. The pair panels draw every row.
 ///
 /// Counts: each pair panel counts its revealed path rows, its drawn population members, and its
-/// drawn arrow; the objective panel counts its revealed rows. Nonfinite objectives and population
-/// members are omitted and counted in `skipped`.
+/// drawn arrow; the objective panel counts its drawn rows. Nonfinite objectives and population
+/// members, and rows that a logarithmic axis cannot place, are omitted and counted in `skipped`.
 ///
 /// Errors (`InvalidInput`): fewer than two variables; iterations, objectives, bounds, or
 /// populations that do not match the path; a nonfinite design coordinate; the errors of
@@ -360,7 +399,8 @@ const ORDER_EDGE: [u8; 3] = [0x33, 0x33, 0x33];
 /// most 63 fit one figure: set panel_budget or selected_pairs"); a contour of a pair that is not
 /// shown, or two contours of one pair; a names list of the wrong length; an `arrow_scale` that is
 /// not finite and nonnegative; a frame outside the path rows; more records than
-/// `plot.max_points`; and the errors of `plot.validate()`. The pair errors and the bound of 63
+/// `plot.max_points`; the errors of `plot.validate()`; and "this plot draws linear axes only: set
+/// x_scale and y_scale to linear" for a caller scale that is not linear. The pair errors and the bound of 63
 /// pairs depend only on the dimension and the options. They are checked before the bounds, the
 /// coordinates, and the populations are read and before any pair is stored, so they take
 /// precedence over those data errors, and the rejection of a figure with too many pairs costs no
@@ -378,6 +418,8 @@ pub fn objective_progress_svg(
     plot: &PlotOptions,
 ) -> Result<SvgPlot> {
     plot.validate()?;
+    // Each panel chooses its own scales, so a caller scale would be an input without effect.
+    crate::frame::require_linear_scales(plot)?;
     options.validate()?;
     let (rows, n) = data.path.dim();
     if n < 2 {
@@ -485,6 +527,8 @@ pub fn objective_progress_svg(
     } else {
         None
     };
+    // The objective panel chooses its scales once, from the whole record, so every frame keeps them.
+    let scales = objective_scales(options.line_type, data.objective);
     let context = Context {
         data,
         options,
@@ -493,6 +537,12 @@ pub fn objective_progress_svg(
         animated,
         plot,
         marked: marked_rows(rows),
+        scales,
+        unavailable: data
+            .contours
+            .iter()
+            .any(|c| !c.contour.omitted_cells.is_empty()),
+        triangle,
     };
     let mut panels = Vec::with_capacity(pairs.len() + 1);
     // One left margin for every pair panel of the triangle aligns their axes: it holds the widest
@@ -587,6 +637,12 @@ struct Context<'d, 'a> {
     plot: &'d PlotOptions,
     /// Path rows with a recorded-design marker.
     marked: Vec<usize>,
+    /// Horizontal and vertical scales of the objective panel ([`objective_scales`]).
+    scales: (AxisScale, AxisScale),
+    /// Some shown background has cells with an unavailable value; the legend names their hatch.
+    unavailable: bool,
+    /// The pairs form a triangular matrix, whose one legend sits above the objective panel.
+    triangle: bool,
 }
 
 impl Context<'_, '_> {
@@ -594,6 +650,13 @@ impl Context<'_, '_> {
     /// view.
     fn population(&self) -> Option<ArrayView2<'_, f64>> {
         self.data.populations.map(|p| p[self.k])
+    }
+
+    /// Return the value of the final-value line: the last objective when it is finite and the
+    /// objective axis can show it (positive on a logarithmic axis), else `None`.
+    fn final_value(&self) -> Option<f64> {
+        let last = self.data.objective[self.data.objective.len() - 1];
+        (last.is_finite() && self.scales.1.scaled(last).is_some()).then_some(last)
     }
 }
 
@@ -660,16 +723,18 @@ fn pair_entries(context: &Context<'_, '_>) -> Vec<LegendEntry> {
             },
         ));
     }
+    // One entry names the unavailable values of every shown background.
+    if context.unavailable {
+        entries.push(unavailable_entry());
+    }
     entries
 }
 
 /// Return the entries that the objective panel adds: the final-value line and, in a frame, the
 /// current-design ring.
 fn objective_extras(context: &Context<'_, '_>) -> Vec<LegendEntry> {
-    let rows = context.data.path.nrows();
     let mut entries = Vec::new();
-    let last = context.data.objective[rows - 1];
-    if last.is_finite() {
+    if let Some(last) = context.final_value() {
         let text = format!("final value, {}", number(last));
         entries.push(LegendEntry {
             text: if context.animated {
@@ -771,6 +836,7 @@ fn pair_panel(
         labels,
         (Some((x.low, x.high)), Some((y.low, y.high))),
     );
+    let names_unavailable = legend.is_some() && context.unavailable;
     let (entries, note) = legend.unwrap_or_default();
     let decor = Decor {
         legend: entries,
@@ -782,8 +848,16 @@ fn pair_panel(
         ..Decor::default()
     };
     let mut canvas = Canvas::new(&panel, x, y, &decor)?;
-    if let Some(contour) = data.contours.iter().find(|c| c.pair == pair) {
-        draw_contour_background(&mut canvas, contour.contour);
+    let own = data
+        .contours
+        .iter()
+        .find(|c| c.pair == pair)
+        .map(|c| c.contour);
+    if names_unavailable {
+        draw_unavailable_pattern(&mut canvas, own);
+    }
+    if let Some(contour) = own {
+        draw_contour_background(&mut canvas, contour);
     }
     if let Some(outline) = outline {
         draw_bounds_outline(&mut canvas, outline);
@@ -906,7 +980,24 @@ fn pair_panel(
     Ok(canvas.finish(plotted, skipped))
 }
 
+/// Where a path row lies in the objective panel.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum RowPlace {
+    /// Screen position of a drawn row.
+    Drawn(f64, f64),
+    /// The objective is not finite.
+    Nonfinite,
+    /// A logarithmic axis cannot place the row: iteration 0 on a logarithmic iteration axis, or an
+    /// objective at or below zero on a logarithmic objective axis.
+    Nonpositive,
+}
+
 /// Draw the objective panel of `size` pixels with its legend entries and title.
+///
+/// The panel draws the objective of the path rows `0..=k` against their iterations with the
+/// renderer `line_type` on the scales of [`objective_scales`], which the whole record decides. A
+/// row that a logarithmic axis cannot place is omitted from the line, the markers, and the ring,
+/// breaks the line, and counts in `skipped`; the count note names these rows separately.
 fn objective_panel(
     context: &Context<'_, '_>,
     size: (u32, u32),
@@ -915,33 +1006,45 @@ fn objective_panel(
     let data = context.data;
     let rows = data.path.nrows();
     let k = context.k;
-    let x = Axis::from_values(data.iterations.iter().map(|&i| i as f64), None).padded(0.04);
-    let y = Axis::from_values(data.objective.iter().copied(), None).padded(0.04);
-    let panel = panel_options(
-        context.plot,
-        size,
-        ("iteration", "objective"),
-        (Some((x.low, x.high)), Some((y.low, y.high))),
-    );
+    let renderer = context.options.line_type;
+    let line = renderer.line();
+    let (x_scale, y_scale) = context.scales;
+    let iterations: Vec<f64> = data.iterations.iter().map(|&i| i as f64).collect();
+    let x = Axis::from_scaled_values(iterations.iter().copied(), None, x_scale).padded(0.04);
+    // Vertical limits use the rows that the iteration axis can place; a stem starts at zero.
+    let placed = iterations
+        .iter()
+        .zip(data.objective)
+        .filter(|(i, _)| x_scale.scaled(**i).is_some())
+        .map(|(_, &v)| v);
+    let zero = (line == HistoryLine::Stem).then_some(0.0);
+    let y = Axis::from_scaled_values(placed.chain(zero), None, y_scale).padded(0.04);
+    let mut panel = panel_options(context.plot, size, ("iteration", "objective"), (None, None));
+    panel.x_scale = x_scale;
+    panel.y_scale = y_scale;
+    panel.x_limits = Some((x_scale.unscaled(x.low), x_scale.unscaled(x.high)));
+    panel.y_limits = Some((y_scale.unscaled(y.low), y_scale.unscaled(y.high)));
+    // The triangle layout lists the pair entries, with the unavailable-value hatch, here.
+    let names_unavailable = legend.is_some() && context.triangle && context.unavailable;
     let (entries, title) = legend.unwrap_or_default();
     let mut note: Vec<String> = title.into_iter().collect();
-    if context.options.line_type == HistoryLine::Step {
+    if line == HistoryLine::Step {
         note.push("step line: each value holds until the next record".into());
-    }
-    if wide_positive_history(data.objective.iter().copied()) {
-        note.push(WIDE_HISTORY_NOTE.into());
     }
     let decor = Decor {
         legend: entries,
         integer_x: true,
         note: note.join("\n"),
         items: "records",
+        axis_scales: true,
         ..Decor::default()
     };
     let mut canvas = Canvas::new(&panel, x, y, &decor)?;
-    let last = data.objective[rows - 1];
-    if last.is_finite() {
-        let (_, py) = canvas.point(x.low, last);
+    if names_unavailable {
+        draw_unavailable_pattern(&mut canvas, None);
+    }
+    if let Some(last) = context.final_value() {
+        let (_, py) = canvas.screen(x.low, y_scale.scaled(last).expect("checked position"));
         let mut line = String::new();
         write!(
             line,
@@ -953,39 +1056,78 @@ fn objective_panel(
         .unwrap();
         group(&mut canvas.svg, "final-value-line", &line);
     }
-    let step = context.options.line_type == HistoryLine::Step;
-    let mut path = String::new();
-    let mut active = false;
-    let (mut plotted, mut skipped) = (0usize, 0usize);
-    for row in 0..=k {
+    let place = |row: usize| -> RowPlace {
         let value = data.objective[row];
         if !value.is_finite() {
-            skipped += 1;
-            active = false;
-            continue;
-        }
-        plotted += 1;
-        let (px, py) = canvas.point(data.iterations[row] as f64, value);
-        if active && step {
-            write!(path, "H{px:.2}V{py:.2}").unwrap();
+            RowPlace::Nonfinite
         } else {
-            write!(path, "{}{px:.2},{py:.2}", if active { "L" } else { "M" }).unwrap();
+            canvas
+                .try_point(iterations[row], value)
+                .map_or(RowPlace::Nonpositive, |(px, py)| RowPlace::Drawn(px, py))
         }
-        active = true;
+    };
+    let places: Vec<RowPlace> = (0..=k).map(place).collect();
+    let nonfinite = places.iter().filter(|p| **p == RowPlace::Nonfinite).count();
+    let nonpositive = places
+        .iter()
+        .filter(|p| **p == RowPlace::Nonpositive)
+        .count();
+    let plotted = places.len() - nonfinite - nonpositive;
+    let width = if rows > DENSE_POINTS { 1.1 } else { 1.5 };
+    let mut history = String::new();
+    if line == HistoryLine::Stem {
+        // A stem from zero to each drawn value; no line joins two values. The baseline at zero
+        // spans the iteration range of the whole record in every frame.
+        let (_, zero_y) = canvas.point(x.low, 0.0);
+        let (first, last) = iterations
+            .iter()
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), &v| {
+                (a.min(v), b.max(v))
+            });
+        let (left, _) = canvas.point(first, 0.0);
+        let (right, _) = canvas.point(last, 0.0);
+        write!(
+            canvas.svg,
+            "<path d=\"M{left:.2},{zero_y:.2}H{right:.2}\" stroke=\"{}\" stroke-width=\"1\" fill=\"none\"/>",
+            hex(NEUTRAL_COLOR)
+        )
+        .unwrap();
+        for place in &places {
+            if let RowPlace::Drawn(px, py) = *place {
+                write!(
+                    history,
+                    "<path d=\"M{px:.2},{zero_y:.2}V{py:.2}\" stroke=\"{}\" stroke-width=\"{width}\" fill=\"none\"/>",
+                    hex(BLUE)
+                )
+                .unwrap();
+            }
+        }
+    } else {
+        let mut path = String::new();
+        let mut active = false;
+        for place in &places {
+            let RowPlace::Drawn(px, py) = *place else {
+                active = false;
+                continue;
+            };
+            if active && line == HistoryLine::Step {
+                write!(path, "H{px:.2}V{py:.2}").unwrap();
+            } else {
+                write!(path, "{}{px:.2},{py:.2}", if active { "L" } else { "M" }).unwrap();
+            }
+            active = true;
+        }
+        write!(
+            history,
+            "<path d=\"{path}\" stroke=\"{}\" stroke-width=\"{width}\" fill=\"none\" stroke-linejoin=\"round\"/>",
+            hex(BLUE)
+        )
+        .unwrap();
     }
-    let mut line = String::new();
-    write!(
-        line,
-        "<path d=\"{path}\" stroke=\"{}\" stroke-width=\"{}\" fill=\"none\" stroke-linejoin=\"round\"/>",
-        hex(BLUE),
-        if rows > DENSE_POINTS { 1.1 } else { 1.5 }
-    )
-    .unwrap();
-    group(&mut canvas.svg, "objective-history", &line);
+    group(&mut canvas.svg, "objective-history", &history);
     let mut marks = String::new();
     for &row in context.marked.iter().filter(|&&row| row <= k) {
-        if data.objective[row].is_finite() {
-            let (px, py) = canvas.point(data.iterations[row] as f64, data.objective[row]);
+        if let RowPlace::Drawn(px, py) = places[row] {
             marker_with_edge(
                 &mut marks,
                 Shape::Circle,
@@ -999,11 +1141,12 @@ fn objective_panel(
         }
     }
     group(&mut canvas.svg, "recorded-design", &marks);
-    if context.animated && data.objective[k].is_finite() {
-        let (px, py) = canvas.point(data.iterations[k] as f64, data.objective[k]);
+    if context.animated
+        && let RowPlace::Drawn(px, py) = places[k]
+    {
         let mut ring = String::new();
         ring_svg(&mut ring, px, py);
         group(&mut canvas.svg, "current-design", &ring);
     }
-    Ok(canvas.finish(plotted, skipped))
+    Ok(canvas.finish_scaled(plotted, nonfinite, nonpositive))
 }

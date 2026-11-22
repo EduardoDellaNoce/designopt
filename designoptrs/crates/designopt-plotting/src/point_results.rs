@@ -11,9 +11,10 @@
 //! [`scalarized_objectives_svg`] draws the raw objective columns of a scalarized run along its
 //! recorded path. [`pareto_archive_svg`] draws a Pareto archive in objective space next to its
 //! designs. All take plain data: the caller converts solver results (for example with
-//! `designopt_point::trajectory`) and evaluates the landscape and the raw objectives. No function
-//! calls a model. The history panels take the six DesignOptPy renderers (`HistoryRenderer`),
-//! including stems and logarithmic axes.
+//! `designopt_point::trajectory`) and supplies the landscape and the raw objectives. No view calls
+//! a model; [`crate::objective_landscape`] evaluates a caller closure on the grid, and
+//! [`crate::LandscapeGrid::data`] lends the result to the dashboard. The history panels take the
+//! six DesignOptPy renderers (`HistoryRenderer`), including stems and logarithmic axes.
 //!
 //! Theory: the views are ports of the DesignOptPy views `plot_point_optimization_results`,
 //! `plot_point_design_variable_summaries`, `plot_point_scalarized_objective_results`, and
@@ -112,8 +113,10 @@ pub struct LandscapeData<'a> {
     pub x: &'a [f64],
     /// Nodes of design coordinate 1: finite, strictly increasing, at least two.
     pub y: &'a [f64],
-    /// Objective (or merit) values, shape `(y.len(), x.len())`, finite. Required for the contour
-    /// field and the surface.
+    /// Objective (or merit) values, shape `(y.len(), x.len())`. Finite, or `+inf` for an unavailable
+    /// value (for example a design that the model rejects), which the contour and surface panels
+    /// mask; NaN and `-inf` are input errors, and at least one value is finite. Required for the
+    /// contour field and the surface. [`crate::LandscapeGrid::data`] fills it from a prepared grid.
     pub objective: Option<ArrayView2<'a, f64>>,
     /// One finite matrix of shape `(y.len(), x.len())` per inequality residual `c(x) <= 0`.
     pub inequality: Vec<ArrayView2<'a, f64>>,
@@ -368,9 +371,13 @@ pub struct PointResultFigure {
 /// matrices. A hidden matrix is checked, but no panel draws or counts it.
 ///
 /// Contour panel: the field is drawn cell-wise. Each landscape cell takes the shade of the band
-/// that holds the mean of its four corner values; the bands lie between the field minimum, the
-/// levels, and the field maximum, and band `b` of `B` takes the color `b / max(B - 1, 1)` of the
-/// white-to-slate ramp. `Count(c)` places the levels at value quantiles (linear interpolation,
+/// that holds the mean of its four corner values; the bands lie between the finite field minimum,
+/// the levels, and the finite field maximum, and band `b` of `B` takes the color `b / max(B - 1, 1)`
+/// of the white-to-slate ramp. Unavailable values (`+inf`, masking): a cell with an unavailable
+/// corner gets no shade and no contour line; a grey hatch in a group of class
+/// `objective-unavailable` covers exactly those cells, and the legend adds one entry "objective
+/// unavailable". White is the low end of the ramp, so an unmasked blank cell would read as a low
+/// value. The levels, the band limits, and the key use the finite values only. `Count(c)` places the levels at value quantiles (linear interpolation,
 /// rounded to three significant digits, unique, strictly inside the sampled range) when at least two
 /// remain; otherwise it uses `c` evenly spaced levels `low + (high - low) k / (c + 1)`. The color key
 /// reads `"{scalar_name}, levels at quantiles"` only when the quantile rule set the levels, and
@@ -388,7 +395,8 @@ pub struct PointResultFigure {
 /// grid box. The arrow is a schematic direction cue; its displacement is not a recorded solver step.
 ///
 /// Surface panel: two triangles per landscape cell, shaded by the mean height between light and
-/// dark slate, opacity 0.85, under the default camera with normalized axes. The scene spans the
+/// dark slate, opacity 0.85, under the default camera with normalized axes. A cell with an
+/// unavailable corner has no triangles, so the surface has a hole there. The scene spans the
 /// landscape grid; `use_design_space_as_axis_limits` does not change it, because scenes take no
 /// axis limits.
 ///
@@ -417,8 +425,10 @@ pub struct PointResultFigure {
 /// the automatic logarithmic range of all their drawn positive values. DesignOptPy keeps a
 /// positive upper limit such as 1.05 and lets Matplotlib choose the lower one.
 ///
-/// Numerical domain: finite iterations, designs, and landscape values; objective values may be
-/// nonfinite (missing). Bounds may be infinite outward.
+/// Numerical domain: finite iterations, designs, and landscape residual values; landscape
+/// objective values finite or `+inf` (unavailable, masked), with at least one finite value; recorded
+/// objective values may be nonfinite (missing). Bounds may be infinite outward. Unavailable
+/// landscape cells are not records: they add no `plotted` or `skipped` count.
 ///
 /// Result signals: `panels` lists the drawn panels; `figure.plotted` and `figure.skipped` sum the
 /// panel counts (records of the history panels, designs of the contour panel, colored designs of
@@ -441,7 +451,10 @@ pub struct PointResultFigure {
 /// coordinate pairs"); `maximum_history_ticks` below two ("maximum_history_ticks must be at least
 /// two"); a landscape for a result with other than two columns; landscape nodes that are not
 /// finite, strictly increasing, and at least two per axis; more landscape nodes than
-/// `options.max_points`; matrix shapes other than `[y, x]`; nonfinite landscape values; a
+/// `options.max_points`; matrix shapes other than `[y, x]`; nonfinite residual values; NaN or
+/// `-inf` objective values ("objective landscape values must not be NaN or negative infinity;
+/// positive infinity marks an unavailable value") or an objective without a finite value
+/// ("objective landscape has no finite value"); a
 /// two-variable result with `show_contour` or `show_surface` and no landscape objective; a
 /// landscape with neither an objective nor a residual matrix; a gradient arrow
 /// without a drawn contour panel, outside the grid box, or with nonfinite values; a negative or
@@ -955,7 +968,8 @@ fn check_bounds(lower: &[f64], upper: &[f64], columns: usize) -> Result<()> {
     Ok(())
 }
 
-/// Check the nodes, size, matrix shapes, and finiteness of a landscape.
+/// Check the nodes, size, matrix shapes, and values of a landscape: finite residual matrices, and an
+/// objective whose values are finite or `+inf` (unavailable), with at least one finite value.
 fn check_landscape(landscape: &LandscapeData<'_>, options: &PlotOptions) -> Result<()> {
     for nodes in [landscape.x, landscape.y] {
         if nodes.len() < 2
@@ -987,8 +1001,13 @@ fn check_landscape(landscape: &LandscapeData<'_>, options: &PlotOptions) -> Resu
                 "landscape matrices must have shape [y.len(), x.len()]",
             ));
         }
+    }
+    if let Some(objective) = &landscape.objective {
+        crate::landscape::check_landscape_values(objective.iter().copied())?;
+    }
+    for matrix in landscape.inequality.iter().chain(&landscape.equality) {
         if matrix.iter().any(|v| !v.is_finite()) {
-            return Err(invalid("landscape values must be finite"));
+            return Err(invalid("landscape residual values must be finite"));
         }
     }
     Ok(())
@@ -1766,9 +1785,39 @@ fn cell_runs(
     path
 }
 
+/// Return the four corner values of cell `(i, j)` of a `[y, x]` matrix, bottom row first.
+fn cell_corners(values: ArrayView2<'_, f64>, i: usize, j: usize) -> [f64; 4] {
+    [
+        values[[j, i]],
+        values[[j, i + 1]],
+        values[[j + 1, i]],
+        values[[j + 1, i + 1]],
+    ]
+}
+
+/// Return whether cell `(i, j)` of a `[y, x]` objective matrix has an unavailable corner (`+inf`).
+///
+/// The check reads the corners, not their mean, so a cell of large finite values whose corner sum
+/// overflows stays available. DesignOptPy also marks the corners directly (`np.isposinf`).
+fn cell_unavailable(values: ArrayView2<'_, f64>, i: usize, j: usize) -> bool {
+    cell_corners(values, i, j).contains(&f64::INFINITY)
+}
+
 /// Return the mean of the four corner values of cell `(i, j)` of a `[y, x]` matrix.
+///
+/// Domain: finite corners give a finite mean, also when their sum exceeds the float64 range (about
+/// `1.8e308`; four corners above about `4.5e307` reach it). In that case the function sums the
+/// quarters of the corners instead: each quarter is at most a quarter of the largest float64, so
+/// no partial sum overflows. A division by four changes only the exponent of a normal float64, so
+/// both paths round the same three additions. A `+inf` corner gives `+inf`.
 fn cell_mean(values: ArrayView2<'_, f64>, i: usize, j: usize) -> f64 {
-    (values[[j, i]] + values[[j, i + 1]] + values[[j + 1, i]] + values[[j + 1, i + 1]]) / 4.0
+    let corners = cell_corners(values, i, j);
+    let sum: f64 = corners.iter().sum();
+    if sum.is_finite() {
+        sum / 4.0
+    } else {
+        corners.iter().map(|value| value / 4.0).sum()
+    }
 }
 
 /// Return the index of the band `[edges[b], edges[b + 1]]` that holds `value`, clamped to the bands.
@@ -1779,6 +1828,16 @@ fn band_index(edges: &[f64], value: f64) -> usize {
         .take_while(|&&edge| edge <= value)
         .count()
         .min(bands - 1)
+}
+
+/// Return the band of each cell `[j, i]` of a `[y, x]` landscape: the band of [`band_index`] that
+/// holds the mean of its four corner values, or `None` for a cell with an unavailable corner
+/// (`+inf`), so the field leaves it unshaded (masking).
+fn cell_bands(values: ArrayView2<'_, f64>, edges: &[f64]) -> Array2<Option<usize>> {
+    let (rows, columns) = values.dim();
+    Array2::from_shape_fn((rows - 1, columns - 1), |(j, i)| {
+        (!cell_unavailable(values, i, j)).then(|| band_index(edges, cell_mean(values, i, j)))
+    })
 }
 
 /// Return the zero-level boundary polylines of one residual matrix.
@@ -1847,6 +1906,16 @@ fn draw_contour_panel(
     if style.show_contour {
         notes.insert(0, format!("background: {}", escape(&style.scalar_name)));
     }
+    // Cells with an unavailable corner (`+inf`) are masked: no shade, no line, a grey hatch.
+    let unavailable: Option<Array2<bool>> = landscape
+        .objective
+        .filter(|_| style.show_contour)
+        .map(|values| {
+            Array2::from_shape_fn((y_nodes.len() - 1, x_nodes.len() - 1), |(j, i)| {
+                cell_unavailable(values, i, j)
+            })
+        })
+        .filter(|cells| cells.iter().any(|&masked| masked));
     // Constraint boundaries and the infeasible region.
     let mut boundaries: Vec<Boundary> = Vec::new();
     let mut infeasible: Option<Array2<f64>> = None;
@@ -1975,6 +2044,9 @@ fn draw_contour_panel(
         });
     }
     legend.extend(legend_constraints);
+    if unavailable.is_some() {
+        legend.push(crate::progress::unavailable_entry());
+    }
     let colorbar = field.as_ref().map(|(_, edges, resolved)| Colorbar {
         axis: Axis {
             low: edges[0],
@@ -2009,16 +2081,13 @@ fn draw_contour_panel(
     // The field: one path per band, each cell in the band of its corner mean.
     if let Some((values, edges, resolved)) = &field {
         let bands = edges.len() - 1;
-        let mut band_of = Array2::<usize>::zeros((y_nodes.len() - 1, x_nodes.len() - 1));
-        for ((j, i), band) in band_of.indexed_iter_mut() {
-            *band = band_index(edges, cell_mean(*values, i, j));
-        }
+        let band_of = cell_bands(*values, edges);
         for band in 0..bands {
             let cells = cell_runs(
                 &canvas,
                 x_nodes,
                 y_nodes,
-                |i, j| band_of[[j, i]] == band,
+                |i, j| band_of[[j, i]] == Some(band),
                 0.6,
             );
             if cells.is_empty() {
@@ -2059,6 +2128,16 @@ fn draw_contour_panel(
             )
             .unwrap();
         }
+    }
+    // Unavailable values: a grey hatch over exactly the masked cells.
+    if let Some(masked) = &unavailable {
+        crate::chart::missing_pattern(&mut canvas.svg);
+        let cells = cell_runs(&canvas, x_nodes, y_nodes, |i, j| masked[[j, i]], 0.0);
+        write!(
+            canvas.svg,
+            "<g class=\"objective-unavailable\"><path d=\"{cells}\" fill=\"url(#missing)\" stroke=\"none\"/></g>"
+        )
+        .unwrap();
     }
     // The infeasible region: a red hatch over the cells with a positive corner mean.
     if let Some(largest) = &infeasible {
@@ -2501,6 +2580,10 @@ fn draw_surface_panel(
     for j in 0..y.len() - 1 {
         for i in 0..x.len() - 1 {
             let corner = |a: usize, b: usize| [x[a], y[b], values[[b, a]]];
+            // A cell with an unavailable corner (`+inf`) leaves a hole in the surface.
+            if cell_unavailable(values, i, j) {
+                continue;
+            }
             let mean = cell_mean(values, i, j);
             let fraction = if high > low {
                 (mean - low) / (high - low)

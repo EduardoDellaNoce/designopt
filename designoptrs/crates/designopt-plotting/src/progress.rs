@@ -1,5 +1,5 @@
-//! Optimization progress views: gradient steps, line-search trials, constrained progress, and
-//! objective progress of a point optimization.
+//! Optimization progress views: gradient steps, line-search trials, constrained progress,
+//! objective progress, and population progress of a point optimization.
 //!
 //! Behavior: each view takes a plain data record that borrows the arrays of one run, and draws one
 //! SVG figure of several panels. `frame: None` draws the static view; `frame: Some(k)` draws
@@ -13,10 +13,16 @@
 //! such as `feasible-design` or `gradient-arrow`, so readers and tests find the marks without
 //! colors. Legend symbols carry no role class. Every panel ends with the count note of the crate.
 //!
+//! Axis scales: each view chooses the scale of each panel itself, with the DesignOptPy rules, from
+//! the whole record, so the static view and every frame keep one scale and one size. Objective
+//! panels take a logarithmic axis for a wide positive history or a logarithmic renderer, and the
+//! violation panel a symmetric logarithmic axis for a wide range of violations; every other panel
+//! keeps linear axes. A caller scale in `PlotOptions` that is not linear is an input error.
+//!
 //! Theory: the views port the content of the DesignOptPy progress plots (panels, series, color
-//! roles, marker cues, legend texts, titles, notes, and frame semantics), not their Matplotlib
-//! layout. The axes are linear. Where DesignOptPy switches to a logarithmic axis, the panel keeps a
-//! linear axis and writes a note that names the wide range.
+//! roles, marker cues, legend texts, titles, notes, axis scales, and frame semantics), not their
+//! Matplotlib layout. The axis ticks follow the scales of this crate; they need not equal the
+//! Matplotlib tick choice.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -25,6 +31,7 @@ mod constraint;
 mod gradient;
 mod line_search;
 mod objective;
+mod population;
 
 pub use constraint::{
     ConstraintProgressData, ConstraintProgressOptions, ConstraintRecord, ConstraintSlice,
@@ -39,6 +46,10 @@ pub use line_search::{
 pub use objective::{
     ObjectiveProgressData, ObjectiveProgressOptions, PairContour, objective_progress_pairs,
     objective_progress_svg,
+};
+pub use population::{
+    POPULATION_MATRIX_VARIABLES, PopulationFrame, PopulationProgressData,
+    PopulationProgressOptions, population_matrix_pairs, population_progress_svg,
 };
 
 use crate::diagnostic::label_check;
@@ -62,10 +73,6 @@ pub(crate) const DENSE_POINTS: usize = 40;
 
 /// Number of landmark designs of a dense path (DesignOptPy `LANDMARK_COUNT`).
 pub(crate) const LANDMARK_COUNT: usize = 10;
-
-/// Note of an objective panel whose positive values span more than two decades on a linear axis.
-pub(crate) const WIDE_HISTORY_NOTE: &str =
-    "positive values span more than two decades; a linear axis compresses late progress";
 
 /// Return finite display limits of one design coordinate from its bounds and its recorded values.
 ///
@@ -218,24 +225,6 @@ pub(crate) fn pair_panel_limits(
             && y_span > 0.0
             && x_span.max(y_span) <= EQUAL_SCALE_SPAN_RATIO * x_span.min(y_span),
     })
-}
-
-/// Return whether positive values span more than two decades, the rule by which DesignOptPy draws
-/// an objective panel on a logarithmic axis (`_log_if_wide`): at least two finite values, every
-/// finite value positive, and the largest more than 100 times the smallest. Nonfinite values do
-/// not take part. A linear panel that meets the rule writes [`WIDE_HISTORY_NOTE`].
-pub(crate) fn wide_positive_history(values: impl Iterator<Item = f64>) -> bool {
-    let mut count = 0usize;
-    let (mut low, mut high) = (f64::INFINITY, f64::NEG_INFINITY);
-    for value in values.filter(|v| v.is_finite()) {
-        if value <= 0.0 {
-            return false;
-        }
-        count += 1;
-        low = low.min(value);
-        high = high.max(value);
-    }
-    count >= 2 && high / low > 100.0
 }
 
 /// Return the frame index that a view draws: `frame` when it is below `count`, or the last frame
@@ -456,9 +445,33 @@ pub(crate) fn check_contour(data: &ContourData) -> Result<()> {
     Ok(())
 }
 
-/// Draw a contour background into the data group of `canvas`: the omitted source cells as a grey
-/// hatch, then thin lines of each level in the level colors of `contour_svg`. Contours are
-/// references, not records, so they add no count.
+/// Return the legend entry of the grey hatch over unavailable objective values: "objective
+/// unavailable" (the DesignOptPy label). A view adds it once, to the legend that names its
+/// background, when a drawn background has an omitted cell. The panel that draws that legend
+/// defines the hatch pattern ([`draw_contour_background`] or [`draw_unavailable_pattern`]).
+pub(crate) fn unavailable_entry() -> LegendEntry {
+    entry(
+        "objective unavailable",
+        Handle::Patch {
+            fill: "url(#missing)".into(),
+            opacity: 1.0,
+            stroke: Some(PHASE_COLOR),
+        },
+    )
+}
+
+/// Define the grey hatch pattern of [`unavailable_entry`] in a panel that draws that entry, unless
+/// its own background `own` has omitted cells, for which [`draw_contour_background`] defines it.
+pub(crate) fn draw_unavailable_pattern(canvas: &mut Canvas, own: Option<&ContourData>) {
+    if own.is_none_or(|data| data.omitted_cells.is_empty()) {
+        crate::chart::missing_pattern(&mut canvas.svg);
+    }
+}
+
+/// Draw a contour background into the data group of `canvas`: the omitted source cells (cells with
+/// an unavailable or nonfinite corner) as a grey hatch in a group of class `objective-unavailable`,
+/// then thin lines of each level in the level colors of `contour_svg`. Contours are references,
+/// not records, so they add no count.
 pub(crate) fn draw_contour_background(canvas: &mut Canvas, data: &ContourData) {
     if !data.omitted_cells.is_empty() {
         crate::chart::missing_pattern(&mut canvas.svg);
@@ -474,7 +487,7 @@ pub(crate) fn draw_contour_background(canvas: &mut Canvas, data: &ContourData) {
             )
             .unwrap();
         }
-        canvas.svg.push_str(&cells);
+        group(&mut canvas.svg, "objective-unavailable", &cells);
     }
     let mut levels: Vec<f64> = Vec::new();
     for segment in &data.segments {
@@ -519,8 +532,10 @@ pub(crate) type Limits = Option<(f64, f64)>;
 
 /// Return the plot options of one panel of a composed figure: the given size, labels, and limits,
 /// without a title, and the resource limit, axis scales, text sizes, and interpreter of the
-/// figure. The panels draw linear axes, so the panel canvas rejects a scale that is not linear
-/// instead of ignoring it.
+/// figure. A panel with linear axes keeps the caller scales, so its canvas rejects a scale that is
+/// not linear instead of ignoring it; a panel that chooses its own scales sets them on the
+/// returned options and draws with `Decor::axis_scales`, after its view rejected a caller scale
+/// that is not linear.
 pub(crate) fn panel_options(
     plot: &PlotOptions,
     size: (u32, u32),
@@ -561,6 +576,12 @@ pub(crate) struct Placed {
     pub(crate) column: usize,
 }
 
+/// Return the size in pixels of the note lines below the title of a composed figure: 13 pixels
+/// beside the 12-pixel general text, so 13/12 of the general size of `text`.
+pub(crate) fn title_note_size(text: FigureText) -> f64 {
+    text.text * 13.0 / 12.0
+}
+
 /// Compose panels into one figure of `rows` by `columns` cells of `cell` pixels, below a title band
 /// that every figure reserves, so the static view and every frame of a view have one root size
 /// whatever their title. The band is the title size of `text` plus 16 pixels, rounded to whole
@@ -578,18 +599,42 @@ pub(crate) fn compose(
     columns: usize,
     panels: Vec<Placed>,
 ) -> Result<SvgPlot> {
-    let title_band = (text.title + 16.0).round();
+    compose_with_notes(title, &[], text, cell, rows, columns, panels)
+}
+
+/// Compose panels as [`compose`] does, with `notes` as extra lines below the title, at 13/12 of
+/// the general text size of `text` (13 pixels by default). The title band grows by one note line
+/// per note, the note size plus 5 pixels (18 pixels by default), so only a figure with notes (for
+/// example the zoom caption of a static population view) is taller than its frames. The band is
+/// rounded to whole pixels.
+pub(crate) fn compose_with_notes(
+    title: &str,
+    notes: &[String],
+    text: FigureText,
+    cell: (u32, u32),
+    rows: usize,
+    columns: usize,
+    panels: Vec<Placed>,
+) -> Result<SvgPlot> {
+    let note_size = title_note_size(text);
+    let note_line = note_size + 5.0;
+    let band = (text.title + 16.0 + note_line * notes.len() as f64).round();
     let width = cell.0 as usize * columns;
     // The height stays a number until it passes the size check, so a huge title size gives the
     // size error instead of an integer overflow.
-    let height = title_band + (cell.1 as usize * rows) as f64;
+    let height = band + (cell.1 as usize * rows) as f64;
     if width > 32768 || height > 32768.0 {
         return Err(invalid("progress figure exceeds 32768 pixels per side"));
     }
     let height = height as usize;
+    let full: String = std::iter::once(title)
+        .chain(notes.iter().map(String::as_str))
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n");
     let mut svg = format!(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\" viewBox=\"0 0 {width} {height}\" role=\"img\"><title>{}</title><rect width=\"100%\" height=\"100%\" fill=\"{BACKGROUND}\"/>",
-        escape(title)
+        escape(&full)
     );
     if !title.is_empty() {
         write!(
@@ -599,6 +644,16 @@ pub(crate) fn compose(
             text.title + 6.0,
             text.title,
             text.markup(title)
+        )
+        .unwrap();
+    }
+    for (index, note) in notes.iter().enumerate() {
+        write!(
+            svg,
+            "<text x=\"{:.1}\" y=\"{:.1}\" text-anchor=\"middle\" font-family=\"{FONT_FAMILY}\" font-size=\"{note_size}\" fill=\"{TEXT}\">{}</text>",
+            width as f64 / 2.0,
+            text.title + 6.0 + note_line * (index + 1) as f64,
+            escape(note)
         )
         .unwrap();
     }
@@ -621,7 +676,7 @@ pub(crate) fn compose(
             &text[end + 1..text.len() - 6],
             index,
             (placed.column * cell.0 as usize) as f64,
-            title_band + (placed.row * cell.1 as usize) as f64,
+            band + (placed.row * cell.1 as usize) as f64,
             size,
             size,
         );
@@ -645,3 +700,7 @@ pub(crate) fn check_records(records: usize, limit: usize) -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "../tests/private/progress_axis_scales.rs"]
+mod progress_axis_scales_tests;

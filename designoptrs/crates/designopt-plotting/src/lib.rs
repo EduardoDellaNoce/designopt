@@ -3,7 +3,8 @@
 //! Plot functions return SVG text without opening a window. Missing or nonfinite samples
 //! are skipped and counted. Axes are linear unless `PlotOptions::x_scale` or `y_scale`
 //! selects a logarithmic or symmetric logarithmic scale; the SSO run-history views set their own
-//! logarithmic measure axes and axis break. These displays do not imply interpolation
+//! logarithmic measure axes and axis break, and the optimization progress views choose the scale
+//! of each panel with the DesignOptPy rules. These displays do not imply interpolation
 //! accuracy, feasibility outside samples, or convergence of a numerical algorithm.
 //! The separate [`output`] module creates run folders, writes a figure index page, and opens
 //! a file in the default viewer for programs that save and show their figures. The [`animation`]
@@ -29,6 +30,8 @@ mod evolution;
 mod field;
 mod frame;
 mod geometry;
+// Objective landscapes on a grid of two coordinates: evaluation cap, batches, reuse, and masking.
+mod landscape;
 pub mod output;
 // Colorblind-safe categorical palettes: IBM, Okabe-Ito, and Paul Tol.
 pub mod palettes;
@@ -91,6 +94,7 @@ pub(crate) use frame::{Canvas, Decor};
 pub use geometry::{
     BoxSceneStyle, box_scene, convex_hull_scene, convex_hull_svg, ellipse_svg, ellipsoid_scene,
 };
+pub use landscape::{LandscapeGrid, LandscapeOptions, check_landscape_budget, objective_landscape};
 pub use panels::{box_history_svg, scatter_matrix_svg, svg_grid};
 pub use point_results::{
     ContourLevels, DesignHistoryData, DesignVariableSummaryPlotOptions, GradientArrow,
@@ -109,9 +113,11 @@ pub use population_stages::{
 pub use progress::{
     ConstraintProgressData, ConstraintProgressOptions, ConstraintRecord, ConstraintSlice,
     GradientProgressData, GradientProgressOptions, GradientStep, LineSearchSelection,
-    LineSearchTrace, LineSearchTrial, ObjectiveProgressData, ObjectiveProgressOptions, PairContour,
-    constraint_progress_svg, design_limits, gradient_progress_svg, line_search_progress_svg,
-    objective_progress_pairs, objective_progress_svg,
+    LineSearchTrace, LineSearchTrial, ObjectiveProgressData, ObjectiveProgressOptions,
+    POPULATION_MATRIX_VARIABLES, PairContour, PopulationFrame, PopulationProgressData,
+    PopulationProgressOptions, constraint_progress_svg, design_limits, gradient_progress_svg,
+    line_search_progress_svg, objective_progress_pairs, objective_progress_svg,
+    population_matrix_pairs, population_progress_svg,
 };
 pub use projection::{
     LegendOptions, LineOptions, MarkerOptions, ProjectionData, ProjectionStyle, TextOptions,

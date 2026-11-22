@@ -5,16 +5,15 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use super::{
-    ARROW_HEAD, Placed, WIDE_HISTORY_NOTE, arrow_svg, at_end, check_contour, check_records,
-    compose, coordinate_limits, draw_bounds_outline, draw_contour_background, end_result, entry,
-    group, pair_panel_limits, panel_options, ring_svg, shown_frame, variable_names,
-    wide_positive_history,
+    ARROW_HEAD, Placed, arrow_svg, at_end, check_contour, check_records, compose,
+    coordinate_limits, draw_bounds_outline, draw_contour_background, end_result, entry, group,
+    pair_panel_limits, panel_options, ring_svg, shown_frame, unavailable_entry, variable_names,
 };
 use crate::diagnostic::label_check;
 use crate::field::{ContourData, FieldLimits, contours_2d};
 use crate::frame::{Handle, LegendEntry, OpenShape, Shape, marker_svg, number, open_shape_svg};
 use crate::style::{BAD_COLOR, BLUE, GOOD_COLOR, NEUTRAL_COLOR, hex, item_color};
-use crate::{Axis, Canvas, Decor, PlotOptions, Result, SvgPlot, invalid};
+use crate::{Axis, AxisScale, Canvas, Decor, PlotOptions, Result, SvgPlot, invalid};
 use ndarray::{ArrayView1, ArrayView2};
 use std::fmt::Write;
 
@@ -170,23 +169,28 @@ pub(crate) fn reference_arrow(
 /// Axis decision of a violation panel.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ViolationAxis {
-    /// Threshold of the symmetric logarithmic rule: the shared tolerance when positive, else the
-    /// smallest positive violation; `None` without either.
-    pub(crate) threshold: Option<f64>,
-    /// DesignOptPy draws a symmetric logarithmic axis: the largest positive violation exceeds
-    /// 100 times the threshold. The linear axis of this crate then writes a note.
-    pub(crate) wide: bool,
-    /// Upper limit of the linear axis: `1.05 * max(top, tolerance)`, or 1 when every violation is
-    /// zero.
+    /// Vertical scale: `SymmetricLog` whose linear threshold is the threshold `t` of the rule (the
+    /// shared tolerance when positive, else the smallest positive violation) when some violation
+    /// is positive and the largest positive violation exceeds `100 t`, else `Linear` (DesignOptPy
+    /// `set_yscale("symlog", linthresh=t, linscale=0.6)`).
+    pub(crate) scale: AxisScale,
+    /// Upper limit of the axis, which starts at 0: `30 max(top, tolerance)` on the symmetric
+    /// logarithmic axis (1.5 decades of room above the largest value for the scale note),
+    /// `1.05 max(top, tolerance)` on the linear axis, or 1 when every violation is zero.
     pub(crate) top: f64,
-    /// Draw the tolerance line: a positive shared tolerance, and a wide range or a tolerance above
-    /// 1 % of the largest violation.
+    /// Draw the tolerance line: a positive shared tolerance, and a symmetric logarithmic axis or a
+    /// tolerance above 1 % of the largest violation.
     pub(crate) tolerance_line: bool,
 }
 
 /// Return the axis decision of a violation panel from the finite violations and the shared
 /// tolerance (DesignOptPy `_violation_panel`).
-pub(crate) fn violation_axis(violations: &[f64], tolerance: Option<f64>) -> ViolationAxis {
+///
+/// Inputs: the largest raw violation of each record (nonfinite values take no part) and the shared
+/// tolerance, if any. Output: the [`ViolationAxis`]. Errors: "the violation axis limit exceeds the
+/// floating-point range" when the upper limit is not finite (a violation above about `6e306` on
+/// the symmetric logarithmic axis, or about `1.7e308` on the linear axis).
+pub(crate) fn violation_axis(violations: &[f64], tolerance: Option<f64>) -> Result<ViolationAxis> {
     let finite: Vec<f64> = violations
         .iter()
         .copied()
@@ -197,17 +201,127 @@ pub(crate) fn violation_axis(violations: &[f64], tolerance: Option<f64>) -> Viol
     let shared = tolerance.filter(|&t| t > 0.0);
     let threshold = shared.or_else(|| positive.iter().copied().reduce(f64::min));
     let largest = positive.iter().copied().fold(0.0, f64::max);
-    let wide = !positive.is_empty() && threshold.is_some_and(|t| largest > 100.0 * t);
-    ViolationAxis {
-        threshold,
-        wide,
-        top: if top > 0.0 {
-            1.05 * top.max(tolerance.unwrap_or(0.0))
-        } else {
-            1.0
+    let scale = match threshold {
+        Some(t) if !positive.is_empty() && largest > 100.0 * t => AxisScale::SymmetricLog {
+            linear_threshold: t,
         },
-        tolerance_line: shared.is_some_and(|t| wide || t > 0.01 * top),
+        _ => AxisScale::Linear,
+    };
+    let symmetric = scale != AxisScale::Linear;
+    let limit = if top > 0.0 {
+        (if symmetric { 30.0 } else { 1.05 }) * top.max(tolerance.unwrap_or(0.0))
+    } else {
+        1.0
+    };
+    if !limit.is_finite() {
+        return Err(invalid(
+            "the violation axis limit exceeds the floating-point range",
+        ));
     }
+    Ok(ViolationAxis {
+        scale,
+        top: limit,
+        tolerance_line: shared.is_some_and(|t| symmetric || t > 0.01 * top),
+    })
+}
+
+/// Return the vertical scale of the objective panel of the design view: logarithmic when the
+/// objective of the path rows spans more than two decades ([`AxisScale::log_if_wide`], the
+/// DesignOptPy rule `_log_if_wide`), else linear.
+pub(crate) fn objective_scale(objective: &[f64]) -> AxisScale {
+    AxisScale::log_if_wide(objective.iter().copied())
+}
+
+/// Vertical axis of the objective panel of the history-only view.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct HistoryAxis {
+    /// Logarithmic when the record objectives span more than two decades, unless the start
+    /// objective is finite and not positive; else linear.
+    pub(crate) scale: AxisScale,
+    /// On a linear axis, the start lies outside `[low - 3 pad, high + 3 pad]` of the finite record
+    /// range and is drawn at the nearer edge.
+    pub(crate) off_scale: bool,
+    /// Axis range in scaled values: padded by 4 %, or `[low - pad, high + pad]` for an off-scale
+    /// start.
+    pub(crate) range: Axis,
+    /// Vertical value of the start marker: the start, or the nearer edge for an off-scale start.
+    pub(crate) shown_start: f64,
+}
+
+/// Return the objective axis of the history-only view from the record objectives (the values that
+/// its history line draws) and the start objective (DesignOptPy `_constraint_history_plot`).
+///
+/// A logarithmic axis cannot show a finite start at or below zero, so the axis then returns to
+/// linear. The off-scale rule applies to a linear axis only: with `low` and `high` the finite record
+/// range and `pad = 0.1 (high - low)` (or `0.1 max(1, |high|)` for a constant range), a finite
+/// start outside `[low - 3 pad, high + 3 pad]` limits the axis to `[low - pad, high + pad]`. On a
+/// logarithmic axis the start is drawn at its value, and the limits include it.
+pub(crate) fn history_axis(records: &[f64], start: f64) -> HistoryAxis {
+    let finite: Vec<f64> = records.iter().copied().filter(|v| v.is_finite()).collect();
+    let scale = match AxisScale::log_if_wide(finite.iter().copied()) {
+        AxisScale::Log if start.is_finite() && start <= 0.0 => AxisScale::Linear,
+        scale => scale,
+    };
+    let (low, high) = finite
+        .iter()
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), &v| {
+            (a.min(v), b.max(v))
+        });
+    let pad = if high > low {
+        0.1 * (high - low)
+    } else {
+        0.1 * high.abs().max(1.0)
+    };
+    let off_scale = scale == AxisScale::Linear
+        && !finite.is_empty()
+        && start.is_finite()
+        && !(low - 3.0 * pad <= start && start <= high + 3.0 * pad);
+    if off_scale {
+        return HistoryAxis {
+            scale,
+            off_scale,
+            range: Axis {
+                low: low - pad,
+                high: high + pad,
+            },
+            shown_start: if start > high { high + pad } else { low - pad },
+        };
+    }
+    HistoryAxis {
+        scale,
+        off_scale,
+        range: Axis::from_scaled_values(finite.iter().copied().chain([start]), None, scale)
+            .padded(0.04),
+        shown_start: start,
+    }
+}
+
+/// Return the plot options of a panel whose vertical axis has `scale` over the scaled range `y`:
+/// the vertical limits become data values, as `PlotOptions` requires.
+fn scaled_panel(mut panel: PlotOptions, scale: AxisScale, y: Axis) -> PlotOptions {
+    panel.y_scale = scale;
+    panel.y_limits = Some((scale.unscaled(y.low), scale.unscaled(y.high)));
+    panel
+}
+
+/// Draw the scale note of a symmetric logarithmic violation axis at the top right of the data
+/// area: "scale: linear up to {t}," and "logarithmic above" on two lines, with a white halo. The
+/// axis limit leaves 1.5 decades of room above the largest violation for it. The note is 11/12 of
+/// the general text size of the canvas (11 pixels by default), and its lines are 2 pixels more
+/// than that size apart.
+fn symmetric_scale_note(canvas: &mut Canvas, threshold: f64) {
+    let size = canvas.text.text * 11.0 / 12.0;
+    let x = canvas.left + canvas.width - 6.0;
+    let y = canvas.top + size + 3.0;
+    let line = size + 2.0;
+    write!(
+        canvas.svg,
+        "<text x=\"{x:.2}\" y=\"{y:.2}\" text-anchor=\"end\" font-size=\"{size}\" fill=\"{}\" stroke=\"{}\" stroke-width=\"2.5\" stroke-linejoin=\"round\" paint-order=\"stroke\"><tspan x=\"{x:.2}\">scale: linear up to {},</tspan><tspan x=\"{x:.2}\" dy=\"{line}\">logarithmic above</tspan></text>",
+        hex(NEUTRAL_COLOR),
+        crate::style::BACKGROUND,
+        number(threshold)
+    )
+    .unwrap();
 }
 
 /// Return the polygons, in data units, where the largest inequality residual of the
@@ -277,15 +391,6 @@ fn feasibility_note(tolerance: Option<f64>) -> String {
         Some(t) => format!("feasible: largest violation at most {}", number(t)),
         None => "feasible: each constraint within its own tolerance".into(),
     }
-}
-
-/// Return the note of a violation panel whose range DesignOptPy draws on a symmetric logarithmic
-/// axis.
-fn wide_violation_note(threshold: f64) -> String {
-    format!(
-        "violations span more than two decades above {}; small violations lie near zero",
-        number(threshold)
-    )
 }
 
 /// Draw one feasibility marker: a green circle (feasible) or a red cross (infeasible).
@@ -375,7 +480,8 @@ fn boundary_dash(inequality: bool, index: usize) -> Option<&'static str> {
 /// needs two variables. `plot.width` and `plot.height` are the size of each panel,
 /// `plot.max_points` bounds the records, and a nonempty `plot.title` replaces the generated title.
 /// `plot.x_label`, `plot.y_label`, `plot.x_limits`, `plot.y_limits`, `plot.color_label`, and
-/// `plot.equal_aspect` are not used, because each panel names, limits, and scales itself.
+/// `plot.equal_aspect` are not used, because each panel names, limits, and scales itself; for the
+/// same reason `plot.x_scale` and `plot.y_scale` must stay linear.
 ///
 /// Output for two variables, three panels, titled `optimization_method` or "Constrained
 /// optimization" (frames add ", iteration {i}"):
@@ -391,9 +497,10 @@ fn boundary_dash(inequality: bool, index: usize) -> Option<&'static str> {
 /// - Objective panel: the objective of every path row against its iteration, with the dotted line
 ///   "final value, {v}" and feasibility markers at the records.
 /// - Violation panel: the largest violation of each record against its iteration, on `[0, 1.05
-///   max(top, tolerance)]` (`[0, 1]` when every violation is zero), with the dotted "feasibility
-///   tolerance" line when the shared tolerance is positive and the range is wide or the tolerance
-///   exceeds 1 % of the largest violation.
+///   max(top, tolerance)]` (`[0, 1]` when every violation is zero), or on a symmetric logarithmic
+///   axis (below), with the dotted "feasibility tolerance" line when the shared tolerance is
+///   positive and the axis is symmetric logarithmic or the tolerance exceeds 1 % of the largest
+///   violation.
 ///
 /// Frame `k` reveals path rows `0..=k` and the records of those rows, shows the final diamond on
 /// the last frame only, and rings the current design in the design and objective panels and the
@@ -409,17 +516,25 @@ fn boundary_dash(inequality: bool, index: usize) -> Option<&'static str> {
 /// by a dashed line. The tolerance entry reads "feasibility tolerance, {t}"; without a drawn
 /// tolerance line, the legend title states the feasibility test.
 ///
-/// The axes are linear. Where DesignOptPy draws a logarithmic objective axis (positive values that
-/// span more than two decades; in the history-only view not for a finite start that is not
-/// positive), the objective panel writes "positive values span more than two decades; a linear axis
-/// compresses late progress". Where DesignOptPy draws a symmetric logarithmic violation axis (the
-/// largest positive violation above 100 times the shared tolerance, or the smallest positive
-/// violation without one), the violation panel writes "violations span more than two decades above
-/// {t}; small violations lie near zero".
+/// Axis scales (the DesignOptPy rules), chosen once from the whole record, so the static view and
+/// every frame keep one scale and one size:
+/// - Objective panel: a base-10 logarithmic vertical axis when the finite objectives (of every path
+///   row in the design view, of the records in the history-only view) are at least two, all
+///   positive, and the largest is more than 100 times the smallest ([`AxisScale::log_if_wide`]);
+///   otherwise linear. In the history-only view a finite start at or below zero returns the axis to
+///   linear, because a logarithmic axis cannot show it; the off-scale start rule applies to a
+///   linear axis only, and on a logarithmic axis the start is drawn at its value inside the limits.
+/// - Violation panel: with the threshold `t` (the shared tolerance when positive, else the smallest
+///   positive violation), a symmetric logarithmic axis ([`AxisScale::SymmetricLog`], linear from 0
+///   to `t`, logarithmic above, the linear part 2/3 of a decade long) when the largest positive
+///   violation exceeds `100 t`. Its limits are `[0, 30 max(top, tolerance)]`, which leaves 1.5
+///   decades of room for the note "scale: linear up to {t}," / "logarithmic above" at the top
+///   right. Small violations of infeasible designs then stay apart from zero.
 ///
 /// Counts: each panel counts its records once: path rows in the design and objective panels (and
 /// the drawn reference arrow), constraint records in the violation panel. Nonfinite objectives and
-/// violations are omitted and counted in `skipped`.
+/// violations are omitted and counted in `skipped`. The scale rules never put a finite drawn value
+/// at a place that its axis cannot show.
 ///
 /// Errors (`InvalidInput`): "constraint progress needs at least one record"; lengths of the
 /// iterations, objectives, or bounds that do not match the path; record rows that are not strictly
@@ -428,7 +543,10 @@ fn boundary_dash(inequality: bool, index: usize) -> Option<&'static str> {
 /// increasing, or residual grids of another shape or with a nonfinite value; an `arrow_scale` that
 /// is not finite and nonnegative; names that are not two for the design panel, or names for the
 /// history-only view; "animated constrained progress requires exactly two variables"; a frame
-/// outside the path rows; more records than `plot.max_points`; and the errors of `plot.validate()`.
+/// outside the path rows; more records than `plot.max_points`; "the violation axis limit exceeds
+/// the floating-point range" (a violation above about `6e306` on the symmetric logarithmic axis);
+/// the errors of `plot.validate()`; and "this plot draws linear axes only: set x_scale and y_scale
+/// to linear" for a caller scale that is not linear, before any drawing.
 ///
 /// Theory: a design is physically feasible when every constraint holds within its tolerance, so a
 /// small positive raw violation can still be feasible. The boundaries are zero levels of the sampled
@@ -441,10 +559,15 @@ pub fn constraint_progress_svg(
     plot: &PlotOptions,
 ) -> Result<SvgPlot> {
     plot.validate()?;
+    // Each panel chooses its own scales, so a caller scale would be an input without effect.
+    crate::frame::require_linear_scales(plot)?;
     options.validate()?;
     validate(data, options)?;
     let rows = data.path.nrows();
     check_records(2 * rows + data.records.len() + 1, plot.max_points)?;
+    // The scales and limits come from the whole record, so every frame keeps them.
+    let violations: Vec<f64> = data.records.iter().map(|r| r.violation).collect();
+    let axis = violation_axis(&violations, data.tolerance)?;
     let two = data.path.ncols() == 2;
     if frame.is_some() && !two {
         return Err(invalid(
@@ -467,7 +590,7 @@ pub fn constraint_progress_svg(
             plot.title.clone()
         };
         let objective = history_objective_panel(data, options, plot, size)?;
-        let violation = violation_panel(data, options, plot, size, None, None, true)?;
+        let violation = violation_panel(data, options, &axis, plot, size, None, None, true)?;
         return compose(
             &title,
             plot.text(),
@@ -508,6 +631,7 @@ pub fn constraint_progress_svg(
     let violation = violation_panel(
         data,
         options,
+        &axis,
         plot,
         size,
         frame,
@@ -790,6 +914,9 @@ fn design_panel(
                 legend.push(entry(&format!("{kind} boundaries ({count})"), line(0)));
             }
         }
+        if data.contour.is_some_and(|c| !c.omitted_cells.is_empty()) {
+            legend.push(unavailable_entry());
+        }
         if arrow.visible {
             legend.push(entry(
                 "reference direction (schematic)",
@@ -1042,15 +1169,18 @@ fn objective_panel(
 ) -> Result<SvgPlot> {
     let rows = data.path.nrows();
     let final_value = Some(data.objective[rows - 1]).filter(|v| v.is_finite());
-    let y = Axis::from_values(data.objective.iter().copied(), None).padded(0.04);
-    let panel = panel_options(
-        plot,
-        size,
-        ("iteration", "objective"),
-        (
-            Some((iteration_axis.low, iteration_axis.high)),
-            Some((y.low, y.high)),
+    // A wide positive history gets a logarithmic axis, chosen from the whole record.
+    let scale = objective_scale(data.objective);
+    let y = Axis::from_scaled_values(data.objective.iter().copied(), None, scale).padded(0.04);
+    let panel = scaled_panel(
+        panel_options(
+            plot,
+            size,
+            ("iteration", "objective"),
+            (Some((iteration_axis.low, iteration_axis.high)), None),
         ),
+        scale,
+        y,
     );
     let flags = row_flags(data);
     let finite_record = |wanted: bool| {
@@ -1069,16 +1199,11 @@ fn objective_panel(
             legend.push(entry("current design", Handle::Ring));
         }
     }
-    let wide = wide_positive_history(data.objective.iter().copied());
     let decor = Decor {
         legend,
         integer_x: true,
-        note: if wide {
-            WIDE_HISTORY_NOTE.into()
-        } else {
-            String::new()
-        },
         items: "records",
+        axis_scales: true,
         ..Decor::default()
     };
     let mut canvas = Canvas::new(&panel, iteration_axis, y, &decor)?;
@@ -1110,25 +1235,24 @@ fn objective_panel(
     Ok(canvas.finish(plotted, records.len() - plotted))
 }
 
-/// Draw the violation panel. `frame` reveals the records of rows `0..=frame` and rings the newest
-/// one (`None`: the static view with every record and no ring); `iteration_axis` shares the
-/// horizontal axis of the objective panel; `history_only` selects the legend texts of the
-/// history-only view.
+/// Draw the violation panel on the axis decision `axis` of the whole record. `frame` reveals the
+/// records of rows `0..=frame` and rings the newest one (`None`: the static view with every record
+/// and no ring); `iteration_axis` shares the horizontal axis of the objective panel;
+/// `history_only` selects the legend texts of the history-only view.
 #[allow(
     clippy::too_many_arguments,
-    reason = "Data, options, plot options, size, frame, shared axis, and view kind are distinct panel inputs."
+    reason = "Data, options, axis decision, plot options, size, frame, shared axis, and view kind are distinct panel inputs."
 )]
 fn violation_panel(
     data: &ConstraintProgressData<'_>,
     options: &ConstraintProgressOptions,
+    axis: &ViolationAxis,
     plot: &PlotOptions,
     size: (u32, u32),
     frame: Option<usize>,
     iteration_axis: Option<Axis>,
     history_only: bool,
 ) -> Result<SvgPlot> {
-    let violations: Vec<f64> = data.records.iter().map(|r| r.violation).collect();
-    let axis = violation_axis(&violations, data.tolerance);
     let x = iteration_axis.unwrap_or_else(|| {
         Axis::from_values(
             data.records
@@ -1139,11 +1263,23 @@ fn violation_panel(
         )
         .padded(0.04)
     });
-    let panel = panel_options(
-        plot,
-        size,
-        ("iteration", "largest constraint violation"),
-        (Some((x.low, x.high)), Some((0.0, axis.top))),
+    // The axis starts at 0; a symmetric logarithmic axis maps 0 to the scaled value 0.
+    let y = Axis {
+        low: 0.0,
+        high: axis
+            .scale
+            .scaled(axis.top)
+            .expect("a finite limit has a position on a linear or symmetric logarithmic axis"),
+    };
+    let panel = scaled_panel(
+        panel_options(
+            plot,
+            size,
+            ("iteration", "largest constraint violation"),
+            (Some((x.low, x.high)), None),
+        ),
+        axis.scale,
+        y,
     );
     let tolerance_text = match (history_only, data.tolerance) {
         (true, Some(t)) => format!("feasibility tolerance, {}", number(t)),
@@ -1183,27 +1319,18 @@ fn violation_panel(
             note.push(feasibility_note(data.tolerance));
         }
     }
-    if axis.wide
-        && let Some(threshold) = axis.threshold
-    {
-        note.push(wide_violation_note(threshold));
-    }
     let decor = Decor {
         legend,
         integer_x: true,
         note: note.join("\n"),
         items: "records",
+        axis_scales: true,
         ..Decor::default()
     };
-    let mut canvas = Canvas::new(
-        &panel,
-        x,
-        Axis {
-            low: 0.0,
-            high: axis.top,
-        },
-        &decor,
-    )?;
+    let mut canvas = Canvas::new(&panel, x, y, &decor)?;
+    if let AxisScale::SymmetricLog { linear_threshold } = axis.scale {
+        symmetric_scale_note(&mut canvas, linear_threshold);
+    }
     if axis.tolerance_line
         && let Some(t) = data.tolerance
     {
@@ -1286,47 +1413,24 @@ fn history_objective_panel(
         .collect();
     let start = (data.iterations[0] as f64, data.objective[0]);
     let start_record = data.records.iter().find(|r| r.path_row == 0);
-    let finite: Vec<f64> = points
-        .iter()
-        .map(|p| p.1)
-        .filter(|v| v.is_finite())
-        .collect();
-    let (low, high) = finite
-        .iter()
-        .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), &v| {
-            (a.min(v), b.max(v))
-        });
-    let pad = if high > low {
-        0.1 * (high - low)
-    } else {
-        0.1 * high.abs().max(1.0)
-    };
-    let off_scale = !finite.is_empty()
-        && start.1.is_finite()
-        && !(low - 3.0 * pad <= start.1 && start.1 <= high + 3.0 * pad);
-    let shown_start = if off_scale {
-        if start.1 > high {
-            high + pad
-        } else {
-            low - pad
-        }
-    } else {
-        start.1
-    };
-    let y = if off_scale {
-        Axis {
-            low: low - pad,
-            high: high + pad,
-        }
-    } else {
-        Axis::from_values(finite.iter().copied().chain([start.1]), None).padded(0.04)
-    };
+    let values: Vec<f64> = points.iter().map(|p| p.1).collect();
+    let finite = values.iter().filter(|v| v.is_finite()).count();
+    let HistoryAxis {
+        scale,
+        off_scale,
+        range: y,
+        shown_start,
+    } = history_axis(&values, start.1);
     let x = Axis::from_values(points.iter().map(|p| p.0).chain([start.0]), None).padded(0.04);
-    let panel = panel_options(
-        plot,
-        size,
-        ("iteration", "objective"),
-        (Some((x.low, x.high)), Some((y.low, y.high))),
+    let panel = scaled_panel(
+        panel_options(
+            plot,
+            size,
+            ("iteration", "objective"),
+            (Some((x.low, x.high)), None),
+        ),
+        scale,
+        y,
     );
     let final_value = points.last().map(|p| p.1).filter(|v| v.is_finite());
     let start_edge = if start_record.is_some_and(|r| !r.feasible) {
@@ -1336,10 +1440,10 @@ fn history_objective_panel(
     };
     let start_shape = if !off_scale {
         OpenShape::Circle
-    } else if start.1 > high {
-        OpenShape::Up
-    } else {
+    } else if shown_start > start.1 {
         OpenShape::Down
+    } else {
+        OpenShape::Up
     };
     let mut legend = Vec::new();
     if options.include_legend {
@@ -1365,18 +1469,11 @@ fn history_objective_panel(
             },
         });
     }
-    // A logarithmic axis, which DesignOptPy would choose, cannot show a start that is not positive.
-    let wide =
-        wide_positive_history(finite.iter().copied()) && !(start.1.is_finite() && start.1 <= 0.0);
     let decor = Decor {
         legend,
         integer_x: true,
-        note: if wide {
-            WIDE_HISTORY_NOTE.into()
-        } else {
-            String::new()
-        },
         items: "records",
+        axis_scales: true,
         ..Decor::default()
     };
     let mut canvas = Canvas::new(&panel, x, y, &decor)?;
@@ -1395,8 +1492,8 @@ fn history_objective_panel(
         }
         group(&mut canvas.svg, class, &marks);
     }
-    let mut plotted = finite.len();
-    let mut skipped = points.len() - finite.len();
+    let mut plotted = finite;
+    let mut skipped = points.len() - finite;
     if start.1.is_finite() {
         plotted += 1;
         let (sx, sy) = canvas.point(start.0, shown_start);
