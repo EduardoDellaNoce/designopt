@@ -515,6 +515,10 @@ pub(crate) struct Panel {
     /// Keep the data area square: it shrinks to the largest square that fits its place and is
     /// centered there, so equal axis ranges get equal screen lengths.
     pub(crate) square: bool,
+    /// Text size of the axis labels in pixels; `None` keeps [`LABEL_SIZE`].
+    pub(crate) label_size: Option<f64>,
+    /// Text color of the axis labels; `None` keeps the figure text color.
+    pub(crate) label_color: Option<[u8; 3]>,
 }
 
 impl Panel {
@@ -534,8 +538,31 @@ impl Panel {
             right_room: 0.0,
             grid: true,
             square: false,
+            label_size: None,
+            label_color: None,
         }
     }
+
+    /// Return the text size of the axis labels in pixels.
+    fn axis_label_size(&self) -> f64 {
+        self.label_size.unwrap_or(LABEL_SIZE)
+    }
+
+    /// Return the SVG attributes of an axis label: its size and, when set, its color.
+    fn axis_label_attributes(&self) -> String {
+        let mut attributes = format!(" font-size=\"{}\"", size_text(self.axis_label_size()));
+        if let Some(color) = self.label_color {
+            write!(attributes, " fill=\"{}\"", hex(color)).unwrap();
+        }
+        attributes
+    }
+}
+
+/// Return a text size for an SVG attribute: at most two decimals, without trailing zeros, so the
+/// default sizes keep their text (15, not 15.00).
+fn size_text(size: f64) -> String {
+    let text = format!("{size:.2}");
+    text.trim_end_matches('0').trim_end_matches('.').to_string()
 }
 
 /// One row of panels; the panels share the row width in proportion to `weights`.
@@ -633,6 +660,10 @@ pub(crate) struct FigureSpec {
     /// Total figure height in pixels; the data height of the first row grows or shrinks to
     /// reach it (at least 60 pixels). `None` keeps the row heights.
     pub(crate) fixed_height: Option<f64>,
+    /// Text size of the legend entries in pixels; `None` keeps [`FONT_SIZE`]. A legend row is
+    /// 1.5 times this size high (21 pixels at 14), and the entry widths use it. The handles keep
+    /// their size.
+    pub(crate) legend_size: Option<f64>,
 }
 
 /// Screen rectangle of a panel data area.
@@ -673,7 +704,7 @@ fn vertical_count(height: f64) -> usize {
 fn left_margin(panel: &Panel, height: f64) -> f64 {
     let ticks = tick_width(&panel.y, vertical_count(height));
     8.0 + if ticks > 0.0 { ticks + 9.0 } else { 0.0 }
-        + lines(&panel.y.label) as f64 * (LABEL_SIZE + 4.0)
+        + lines(&panel.y.label) as f64 * (panel.axis_label_size() + 4.0)
         + 6.0
 }
 
@@ -682,7 +713,7 @@ fn right_margin(panel: &Panel, height: f64) -> f64 {
     let axis = panel.right.as_ref().map_or(0.0, |right| {
         tick_width(right, vertical_count(height))
             + 9.0
-            + lines(&right.label) as f64 * (LABEL_SIZE + 4.0)
+            + lines(&right.label) as f64 * (panel.axis_label_size() + 4.0)
             + 4.0
     });
     14.0 + axis + panel.right_room
@@ -692,7 +723,7 @@ fn right_margin(panel: &Panel, height: f64) -> f64 {
 fn top_band(panel: &Panel) -> f64 {
     let titles = lines(&panel.title_left).max(panel.title_right.len()) as f64 * (FONT_SIZE + 3.0);
     let top = panel.top.as_ref().map_or(0.0, |top| {
-        8.0 + FONT_SIZE + 4.0 + lines(&top.label) as f64 * (LABEL_SIZE + 4.0)
+        8.0 + FONT_SIZE + 4.0 + lines(&top.label) as f64 * (panel.axis_label_size() + 4.0)
     });
     titles + top + if titles + top > 0.0 { 6.0 } else { 4.0 }
 }
@@ -704,7 +735,7 @@ fn bottom_band(panel: &Panel) -> f64 {
     } else {
         6.0
     };
-    ticks + lines(&panel.x.label) as f64 * (LABEL_SIZE + 4.0) + 4.0
+    ticks + lines(&panel.x.label) as f64 * (panel.axis_label_size() + 4.0) + 4.0
 }
 
 /// Split plain text into lines of at most `limit` pixels at spaces; line breaks stay.
@@ -730,12 +761,12 @@ pub(crate) fn wrap(text: &str, limit: f64, size: f64) -> Vec<String> {
     result
 }
 
-/// Return the width of a legend entry, including the space before the next entry. An entry text
-/// with line breaks is as wide as its widest line.
-fn key_width(key: &Key) -> f64 {
+/// Return the width of a legend entry with text of `size` pixels, including the space before
+/// the next entry. An entry text with line breaks is as wide as its widest line.
+fn key_width(key: &Key, size: f64) -> f64 {
     let text = key.markup().map_or(0.0, |m| {
         m.split('\n')
-            .map(|line| text_width(line, FONT_SIZE))
+            .map(|line| text_width(line, size))
             .fold(0.0, f64::max)
     });
     key.handle_width() + 6.0 + text + 18.0
@@ -746,16 +777,40 @@ fn key_lines(key: &Key) -> usize {
     key.markup().map_or(1, |m| m.split('\n').count())
 }
 
-/// Return the height of the legend rows: each row takes one [`LEGEND_ROW`] per line of its entry
-/// with the most lines, so an entry of two lines takes two rows of height.
-fn legend_height(keys: &[Key], rows: &[Vec<usize>]) -> f64 {
+/// Return the height of the legend rows: each row takes one legend row of `row` pixels
+/// ([`LEGEND_ROW`] at the default size) per line of its entry with the most lines, so an entry of
+/// two lines takes two rows of height.
+fn legend_height(keys: &[Key], rows: &[Vec<usize>], row: f64) -> f64 {
     rows.iter()
-        .map(|row| row.iter().map(|&i| key_lines(&keys[i])).max().unwrap_or(1) as f64 * LEGEND_ROW)
+        .map(|entries| {
+            entries
+                .iter()
+                .map(|&i| key_lines(&keys[i]))
+                .max()
+                .unwrap_or(1) as f64
+                * row
+        })
         .sum()
 }
 
-/// Split legend entries into rows that fit `available` pixels; a [`Key::Break`] starts a row.
-fn legend_rows(keys: &[Key], available: f64) -> Vec<Vec<usize>> {
+/// Return the text size and the row height of legend entries in pixels for a legend size
+/// (`None`: [`FONT_SIZE`] and [`LEGEND_ROW`]). A row is 1.5 times the text size high.
+fn legend_metrics(legend_size: Option<f64>) -> (f64, f64) {
+    legend_size.map_or((FONT_SIZE, LEGEND_ROW), |size| (size, 1.5 * size))
+}
+
+/// Return the height in pixels of the legend rows of a figure `width` pixels wide with the entries
+/// `keys` and the legend size `legend_size` (see [`FigureSpec::legend_size`]), as [`render`] lays
+/// them out: the rows of [`legend_rows`] with the heights of [`legend_height`]. No entry gives
+/// zero.
+pub(crate) fn legend_rows_height(keys: &[Key], width: f64, legend_size: Option<f64>) -> f64 {
+    let (size, row) = legend_metrics(legend_size);
+    legend_height(keys, &legend_rows(keys, width - 32.0, size), row)
+}
+
+/// Split legend entries with text of `size` pixels into rows that fit `available` pixels; a
+/// [`Key::Break`] starts a row.
+fn legend_rows(keys: &[Key], available: f64, size: f64) -> Vec<Vec<usize>> {
     let mut rows: Vec<Vec<usize>> = Vec::new();
     let mut used = f64::INFINITY;
     for (index, key) in keys.iter().enumerate() {
@@ -763,13 +818,13 @@ fn legend_rows(keys: &[Key], available: f64) -> Vec<Vec<usize>> {
             used = f64::INFINITY;
             continue;
         }
-        let size = key_width(key);
-        if used + size > available {
+        let entry = key_width(key, size);
+        if used + entry > available {
             rows.push(Vec::new());
             used = 0.0;
         }
         rows.last_mut().expect("a row exists").push(index);
-        used += size;
+        used += entry;
     }
     rows
 }
@@ -910,8 +965,7 @@ fn total_height(figure: &FigureSpec) -> f64 {
     if !figure.title.is_empty() {
         top += 26.0;
     }
-    let rows = legend_rows(&figure.legend, figure.width - 32.0);
-    top += 2.0 + legend_height(&figure.legend, &rows) + 6.0;
+    top += 2.0 + legend_rows_height(&figure.legend, figure.width, figure.legend_size) + 6.0;
     for row in &figure.rows {
         top += row.gap;
         if !row.heading.is_empty() {
@@ -952,9 +1006,10 @@ pub(crate) fn render(figure: &FigureSpec) -> SvgPlot {
         title_y = Some(top);
         top += 4.0;
     }
-    let rows = legend_rows(&figure.legend, width - 32.0);
+    let (legend_size, legend_row) = legend_metrics(figure.legend_size);
+    let rows = legend_rows(&figure.legend, width - 32.0, legend_size);
     let legend_top = top + 2.0;
-    top = legend_top + legend_height(&figure.legend, &rows) + 6.0;
+    top = legend_top + legend_height(&figure.legend, &rows, legend_row) + 6.0;
     // One left and one right margin for every single-panel row, so stacked axes align.
     let single = |row: &PanelRow| row.panels.len() == 1;
     let shared_left = figure
@@ -1081,11 +1136,16 @@ pub(crate) fn render(figure: &FigureSpec) -> SvgPlot {
         )
         .unwrap();
     }
+    // A set legend size writes its own text size; the default size inherits that of the group.
+    let legend_attribute = figure
+        .legend_size
+        .map(|size| format!(" font-size=\"{}\"", size_text(size)))
+        .unwrap_or_default();
     let mut row_top = legend_top;
     for row in &rows {
         let total: f64 = row
             .iter()
-            .map(|&i| key_width(&figure.legend[i]))
+            .map(|&i| key_width(&figure.legend[i], legend_size))
             .sum::<f64>()
             - 18.0;
         let mut x = ((width - total) / 2.0).max(4.0);
@@ -1093,19 +1153,19 @@ pub(crate) fn render(figure: &FigureSpec) -> SvgPlot {
             let key = &figure.legend[index];
             // The handle sits at the middle of the entry's lines; each line takes one row.
             let lines = key_lines(key) as f64;
-            draw_key(&mut svg, key, x, row_top + lines * LEGEND_ROW / 2.0);
+            draw_key(&mut svg, key, x, row_top + lines * legend_row / 2.0);
             let text_x = x + key.handle_width() + 6.0;
             for (line_index, line) in key.markup().unwrap_or_default().split('\n').enumerate() {
                 write!(
                     svg,
-                    "<text x=\"{text_x:.2}\" y=\"{:.2}\">{line}</text>",
-                    row_top + (line_index as f64 + 0.5) * LEGEND_ROW + FONT_SIZE * 0.35,
+                    "<text x=\"{text_x:.2}\" y=\"{:.2}\"{legend_attribute}>{line}</text>",
+                    row_top + (line_index as f64 + 0.5) * legend_row + legend_size * 0.35,
                 )
                 .unwrap();
             }
-            x += key_width(key);
+            x += key_width(key, legend_size);
         }
-        row_top += legend_height(&figure.legend, std::slice::from_ref(row));
+        row_top += legend_height(&figure.legend, std::slice::from_ref(row), legend_row);
     }
     for (baseline, heading) in headings {
         write!(
@@ -1152,6 +1212,8 @@ fn draw_panel(svg: &mut String, panel: &Panel, rect: Rect, clip: usize) {
             .map(|f| rect.top + rect.height * (1.0 - f))
     };
     let point = |p: [f64; 2]| -> Option<(f64, f64)> { Some((px(p[0])?, py(p[1])?)) };
+    let label_size = panel.axis_label_size();
+    let label_attributes = panel.axis_label_attributes();
     let pos_x = |pos: Pos| match pos {
         Pos::Data(v) => px(v),
         Pos::Frac(f) => Some(rect.left + rect.width * f),
@@ -1513,9 +1575,10 @@ fn draw_panel(svg: &mut String, panel: &Panel, rect: Rect, clip: usize) {
         {
             write!(
                 svg,
-                "<text transform=\"translate({:.2},{:.2}) rotate(90)\" text-anchor=\"middle\" font-size=\"{LABEL_SIZE}\">{}</text>",
-                right + 10.0 + widest + 4.0 + index as f64 * (LABEL_SIZE + 4.0),
+                "<text transform=\"translate({:.2},{:.2}) rotate(90)\" text-anchor=\"middle\"{}>{}</text>",
+                right + 10.0 + widest + 4.0 + index as f64 * (label_size + 4.0),
                 rect.top + rect.height / 2.0,
+                label_attributes,
                 label_markup(line)
             )
             .unwrap();
@@ -1535,9 +1598,10 @@ fn draw_panel(svg: &mut String, panel: &Panel, rect: Rect, clip: usize) {
         }
         write!(
             svg,
-            "<text x=\"{:.2}\" y=\"{:.2}\" text-anchor=\"middle\" font-size=\"{LABEL_SIZE}\">{}</text>",
+            "<text x=\"{:.2}\" y=\"{:.2}\" text-anchor=\"middle\"{}>{}</text>",
             rect.left + rect.width / 2.0,
             rect.top - 9.0 - FONT_SIZE - 6.0,
+            label_attributes,
             label_markup(&axis.label)
         )
         .unwrap();
@@ -1546,12 +1610,17 @@ fn draw_panel(svg: &mut String, panel: &Panel, rect: Rect, clip: usize) {
         for (index, line) in panel.x.label.split('\n').enumerate() {
             write!(
                 svg,
-                "<text x=\"{:.2}\" y=\"{:.2}\" text-anchor=\"middle\" font-size=\"{LABEL_SIZE}\">{}</text>",
+                "<text x=\"{:.2}\" y=\"{:.2}\" text-anchor=\"middle\"{}>{}</text>",
                 rect.left + rect.width / 2.0,
                 bottom
-                    + if panel.x.tick_labels { 8.0 + FONT_SIZE + 4.0 } else { 6.0 }
-                    + LABEL_SIZE
-                    + index as f64 * (LABEL_SIZE + 4.0),
+                    + if panel.x.tick_labels {
+                        8.0 + FONT_SIZE + 4.0
+                    } else {
+                        6.0
+                    }
+                    + label_size
+                    + index as f64 * (label_size + 4.0),
+                label_attributes,
                 label_markup(line)
             )
             .unwrap();
@@ -1561,12 +1630,13 @@ fn draw_panel(svg: &mut String, panel: &Panel, rect: Rect, clip: usize) {
         let label_lines: Vec<&str> = panel.y.label.split('\n').collect();
         let gap = if y_width > 0.0 { y_width + 9.0 } else { 0.0 };
         for (index, line) in label_lines.iter().enumerate() {
-            let offset = (label_lines.len() - 1 - index) as f64 * (LABEL_SIZE + 4.0);
+            let offset = (label_lines.len() - 1 - index) as f64 * (label_size + 4.0);
             write!(
                 svg,
-                "<text transform=\"translate({:.2},{:.2}) rotate(-90)\" text-anchor=\"middle\" font-size=\"{LABEL_SIZE}\">{}</text>",
+                "<text transform=\"translate({:.2},{:.2}) rotate(-90)\" text-anchor=\"middle\"{}>{}</text>",
                 rect.left - 8.0 - gap - 4.0 - offset,
                 rect.top + rect.height / 2.0,
+                label_attributes,
                 label_markup(line)
             )
             .unwrap();
@@ -1575,7 +1645,7 @@ fn draw_panel(svg: &mut String, panel: &Panel, rect: Rect, clip: usize) {
     let title_base = rect.top
         - 6.0
         - panel.top.as_ref().map_or(0.0, |top| {
-            8.0 + FONT_SIZE + 4.0 + lines(&top.label) as f64 * (LABEL_SIZE + 4.0)
+            8.0 + FONT_SIZE + 4.0 + lines(&top.label) as f64 * (label_size + 4.0)
         });
     if !panel.title_left.is_empty() {
         let count = lines(&panel.title_left);

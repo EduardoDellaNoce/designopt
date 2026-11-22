@@ -4,7 +4,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use crate::evaluator::{convert, effective_evaluation};
-use crate::projection::marked_requirement;
+use crate::projection::{marked_requirement, marker_stream};
 use crate::{
     ConfigurationStamp, DesignVariable, EvaluatorMetadata, JobControl, ObservationDigest,
     PanelArrays, PanelRows, Projection, ProjectionResult, QuantityOfInterest, Result, RowLabels,
@@ -774,7 +774,8 @@ impl StoredRows {
 
 /// Classify stored observations once, then give each panel the indices of its eligible rows.
 /// Return zero evaluator and sampler work. Empty panels are valid. Cancellation returns no partial result.
-/// The seed controls only random violation markers; it never generates a design or a response.
+/// The seed controls only random violation markers, which stream 1 of its ChaCha8 generator draws
+/// (the marker stream of a model run); it never generates a design or a response.
 /// The row lists of the work plan are the panel rows, so each pair selects its rows once per request.
 /// The stored values are scanned once by `XRayConfig::validate`. The later steps read the
 /// validated observations directly.
@@ -787,7 +788,8 @@ impl StoredRows {
 /// Theory: the deficits, the labels, and the markers of a stored row do not depend on the pair,
 /// because the conversion and the labels read only the measures of the row and the configuration.
 /// So one evaluation of all rows serves every panel. The Random marker criterion draws one value
-/// per marked row, in stored row order, from the seeded stream.
+/// per marked row, in stored row order, from the marker stream of the seed (stream 1, as in a
+/// model run).
 pub fn compute_stored_projections(
     domain: &XRayDomain,
     seed: u64,
@@ -865,7 +867,8 @@ pub fn compute_stored_projections(
     })
 }
 
-/// Convert and label every stored row of `data` with `config`, and draw the Random markers from `seed`.
+/// Convert and label every stored row of `data` with `config`, and draw the Random markers from
+/// the marker stream of `seed` (stream 1 of its ChaCha8 generator, `marker_stream`).
 ///
 /// Input: observations that passed `XRaySampleData::validate_for_config` for `config`. Output:
 /// the raw deficits, the labels of the effective deficits, the rejection flag of each row (some
@@ -880,7 +883,7 @@ pub(crate) fn evaluate_stored_rows(
     let deficits = stored_deficits(data, config)?;
     let effective = effective_evaluation(&deficits, config)?;
     let labels = label_evaluation(&effective, config.requirement_space)?;
-    let mut rng = ChaCha8Rng::seed_from_u64(seed);
+    let mut markers = marker_stream(seed);
     let rejected: Vec<bool> = (0..data.number_rows())
         .map(|row| {
             deficits
@@ -899,7 +902,7 @@ pub(crate) fn evaluate_stored_rows(
             marked_requirement(
                 effective.performance_deficit().row(row),
                 config.marker_criterion.unwrap_or_default(),
-                &mut rng,
+                &mut markers,
             )
         })
         .collect();

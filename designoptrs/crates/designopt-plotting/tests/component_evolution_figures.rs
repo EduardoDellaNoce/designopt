@@ -223,9 +223,12 @@ fn three_coordinate_scene_writes_the_panel_title() {
 }
 
 /// A one-coordinate panel draws one row per state and per sample group, each named on the
-/// vertical axis. Fixture: [`panel`] with one coordinate.
+/// vertical axis. Its shown legend lists the sample classes and no region key, because the rows
+/// name the region states. Fixture: [`panel`] with one coordinate and the shown [`legend`].
 ///
-/// Regression: overlapping intervals and samples.
+/// Regression: overlapping intervals and samples; and P20-R3-02, a one-coordinate legend that
+/// listed the region keys "region after growth", "region before trimming", and "region after
+/// trimming" next to the rows that already name these states.
 #[test]
 fn one_coordinate_panel_draws_state_and_sample_rows() {
     let plot = component_evolution_svg(
@@ -247,6 +250,62 @@ fn one_coordinate_panel_draws_state_and_sample_rows() {
         "at the start",
     ] {
         assert!(plot.svg.contains(text), "rows lack {text}");
+    }
+    for class in [
+        ">acceptable sample</text>",
+        ">not acceptable, outside the trimmed region</text>",
+    ] {
+        assert!(plot.svg.contains(class), "legend lacks {class}");
+    }
+    // The row names have no "region" prefix, so these texts can only be legend keys.
+    for key in [
+        "region after trimming",
+        "region before trimming",
+        "region after growth",
+    ] {
+        assert!(!plot.svg.contains(key), "legend lists the region key {key}");
+    }
+}
+
+/// A series legend names the region before trimming with one key, "region before trimming", when
+/// it lists the grown state of exploration and the before-trim state of consolidation. Fixture:
+/// [`panel`] with two coordinates and a shown series legend of the states initial, grown, before
+/// trim, and trimmed.
+///
+/// Regression: P20-R3-01, a series legend with the two keys "region after growth\n(before
+/// trimming)" and "region before trimming" for one region.
+#[test]
+fn series_legend_names_the_region_before_trimming_once() {
+    let series = EvolutionLegend {
+        states: Some(vec![
+            RegionState::Initial,
+            RegionState::Grown,
+            RegionState::BeforeTrim,
+            RegionState::Trimmed,
+        ]),
+        ..legend()
+    };
+    let plot = component_evolution_svg(
+        &panel(2),
+        &series,
+        &PlotOptions {
+            width: 660,
+            height: 660,
+            ..PlotOptions::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        plot.svg.matches(">region before trimming</text>").count(),
+        1
+    );
+    assert!(!plot.svg.contains("region after growth"));
+    assert!(!plot.svg.contains("(before trimming)"));
+    for key in [
+        ">region at the start</text>",
+        ">region after trimming</text>",
+    ] {
+        assert!(plot.svg.contains(key), "legend lacks {key}");
     }
 }
 

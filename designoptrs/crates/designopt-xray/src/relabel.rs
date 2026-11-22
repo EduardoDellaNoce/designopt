@@ -4,14 +4,12 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use crate::evaluator::convert;
-use crate::projection::label_panel;
+use crate::projection::{label_panel, marker_stream};
 use crate::{
     JobControl, MarkerCriterion, PanelArrays, PanelRows, Projection, ProjectionResult, Result,
     XRayConfig, XRayDomain, XRayError,
 };
 use designopt_sso::RequirementSpace;
-use rand::SeedableRng;
-use rand_chacha::ChaCha8Rng;
 use serde::{Deserialize, Serialize};
 use std::{sync::Arc, time::Instant};
 
@@ -146,8 +144,10 @@ pub fn relabel_scope(
 /// Theory: the engine keeps the raw deficits before activation, and it computes the labels and
 /// markers from them with the steps of `compute_projections`. With the same raw deficits and the
 /// Worst marker criterion, the relabeled labels equal those of a model run that draws the same
-/// samples. The Random criterion draws its markers from `seed`, so they differ from a model run.
-/// The relabel costs one pass over the retained rows and no model row.
+/// samples. The Random criterion draws its markers from the marker stream of `seed` (stream 1 of
+/// its ChaCha8 generator), in panel order, as a model run does. So a relabel with the seed of the
+/// model run and unchanged effective deficits gives the markers of that run when the run copied no
+/// pair. The relabel costs one pass over the retained rows and no model row.
 pub fn relabel_projections(
     domain: &XRayDomain,
     previous: &ProjectionResult,
@@ -172,7 +172,7 @@ pub fn relabel_projections(
     let convert_performance = limits_changed(&retained.quantities, &config.quantities);
     let convert_physical =
         limits_changed(&retained.physical_quantities, &config.physical_quantities);
-    let mut rng = ChaCha8Rng::seed_from_u64(seed);
+    let mut markers = marker_stream(seed);
     let sources = config.sample_sources();
     let mut projections: Vec<Projection> = Vec::with_capacity(previous.projections.len());
     for (panel, old) in previous.projections.iter().enumerate() {
@@ -218,7 +218,12 @@ pub fn relabel_projections(
             &config.physical_quantities,
             &config.physical_deficit_options,
         )?;
-        let labels = label_panel(&performance_deficit, &physical_deficit, config, &mut rng)?;
+        let labels = label_panel(
+            &performance_deficit,
+            &physical_deficit,
+            config,
+            &mut markers,
+        )?;
         projections.push(Projection {
             pair: old.pair,
             performance_active: config

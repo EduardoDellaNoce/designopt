@@ -220,10 +220,9 @@ impl XRayWorker {
     /// of `compute_projections_with_sampler` on the job thread. With more workers, a later model
     /// projection job with a built-in sampler runs `compute_projections_in_parallel`, which makes one
     /// more model instance per further thread with the registry factory of the model. Its result
-    /// equals the serial result when the factory makes independent instances; see that function for
-    /// the conditions. When its threads run, the Random marker criterion gives an input error.
-    /// That function stays serial for a domain with a live evaluator or sampler input observer.
-    /// A job with a custom sampler always runs the serial loop, because the sampler receives the
+    /// equals the serial result, for both marker criteria, when the factory makes independent
+    /// instances; see that function for the conditions. That function stays serial for a domain
+    /// with a live evaluator or sampler input observer. A job with a custom sampler always runs the serial loop, because the sampler receives the
     /// job control and can cancel the job or use up its deadline between two pairs. Optimization,
     /// relabel, reusing (see `start_reusing`), and stored-data jobs stay serial. A running job
     /// keeps the count that it started with.

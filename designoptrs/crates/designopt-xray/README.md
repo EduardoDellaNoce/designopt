@@ -241,7 +241,10 @@ does not cover it. A custom `XRayEvaluator` that returns deficits owns its conve
 
 The default marker selects the largest violated active performance deficit.
 Ties select the first declared quantity.
-`MarkerCriterion::Random` selects a violated quantity using the run's native random generator.
+`MarkerCriterion::Random` selects a violated quantity with a separate marker stream of the run seed: stream 1 of its
+ChaCha8 generator, while stream 0 draws the samples. So the samples do not depend on the marker criterion, and the
+markers do not depend on the worker count. Model projections (serial and parallel), stored projections, and relabels
+use the same marker stream.
 `marker_criterion` `None` computes exactly as `Some(Worst)`, and the window then merges every violated-requirement class
 into one class "Bad design" with the shared bad color (`designopt_plotting::style::BAD_COLOR`) and the diamond marker;
 the marker-rule sentence of the legend and the class tables is left out. A switch between `None` and `Some(Worst)` keeps
@@ -423,20 +426,20 @@ It takes the model instance of the first thread, a factory for one more instance
 It draws with the built-in sampler, as `compute_projections` does.
 With one worker, it is `compute_projections`. With more workers, it runs three phases:
 
-1. The calling thread draws the samples of every drawn pair, in pair order, from the one seeded stream.
+1. The calling thread draws the samples of every drawn pair, in pair order, from stream 0 of the seed.
 2. Worker threads evaluate the pairs. Each pair is one work item with its own model instance.
    Each worker checks cancellation, the deadline, and the declared inputs before every batch.
    After a pair fails, every pair with a higher index stops before it borrows a model instance and before its next batch.
    Every pair with a lower index runs to its end.
-3. The calling thread replays the pairs in pair order: it joins the batches, labels the pairs, and reports the progress.
+3. The calling thread replays the pairs in pair order: it joins the batches, labels the pairs with the marker stream,
+   and reports the progress.
    Between two changes of the progress counts, it checks cancellation and the deadline wherever the serial loop checks them.
 
 After its samples exist, a pair depends on no other pair. So, with independent model instances, the samples, labels,
 markers, records, and progress counts equal those of one thread, also at the first error.
 Work of later pairs that ran before an error is not counted.
-The Worst marker criterion draws no random value, so the stream keeps its serial order.
-The Random criterion draws markers from the same stream between the samples of two pairs.
-More than one worker with the Random criterion is therefore an input error.
+The Random marker criterion draws from stream 1 of the seed and never advances the sample stream.
+Both streams keep their serial order, so the result is the same for both marker criteria and every worker count.
 The model instances must not share hidden state, depend on earlier calls, or cancel the job control.
 The progress counts advance only in phase 3, so a progress bar stays still while the workers evaluate.
 The gain is largest for a model that dominates the run: the time falls by up to the number of threads or drawn pairs.
@@ -644,8 +647,8 @@ result, so the shown samples stay current.
 | `draggable_line_options` | the current box lines and edges | width `linewidth * 4/3` replaces the base widths (a line under the pointer or in a drag keeps its native extra width); `linestyle` sets the extensions; `color` replaces `draggable_lines_color` in the plots; `alpha`. |
 | `patch_relative_width` | grab tolerance of a bound line | `w` gives the tolerance `max(w * (upper - lower), 6 GUI points)`, with the design-space length of the line's variable converted to GUI points on the plot axis. The minimum keeps a thin line usable on small plots, as the pixel minimum of DesignOptPy does. Without it, the native 6 GUI points. |
 | `patch_alpha`, `patch_options` | selection patches | When either is set, a band surrounds each bound line: fill `facecolor` (default the color of the current box lines) at opacity `patch_alpha` (default 0.01, the DesignOptPy default), and edge `edgecolor` with width `linewidth * 4/3` (default no edge). Its half-width is `w * (upper - lower)` without the minimum, as in DesignOptPy, or 6 GUI points without `patch_relative_width`, so the band shows the grab area. Without either option, no band is drawn. |
-| `axis_labels_options` | axis labels | `fontsize * 4/3` (times the text scale) and `color` replace the native label size and color. |
-| `legend_options` | legend class rows | `fontsize * 4/3` (times the text scale) replaces the native size. |
+| `axis_labels_options` | axis labels | `fontsize * 4/3` (times the text scale) and `color` replace the native label size and color. The styled projection export draws `fontsize * 100/72` pixels without the text scale. |
+| `legend_options` | legend class rows | `fontsize * 4/3` (times the text scale) replaces the native size. The styled projection export draws `fontsize * 100/72` pixels without the text scale. |
 
 Shapes: `o` circle, `s` square, `^` upward triangle, `v` downward triangle, `D` diamond, `X` filled diagonal cross,
 `P` filled upright cross (two filled bars), and the thin strokes `x` and `+`. A thin stroke has the color `edgecolors`,
@@ -712,28 +715,38 @@ draws them. `projection_style(config)` gives the style of the configuration: the
 `violation_text` of each performance quantity in configuration order. With `marker_criterion` `None`, it gives one
 class "Bad design" in `designopt_plotting::style::BAD_COLOR`, and `projection_svg_with_style` draws every violated row
 in that class, as the DesignOptPy X-Ray app merges the classes. The display options of `XRayConfig::display` then
-replace the layer defaults, key by key. Sizes use the Matplotlib point (1/72 inch), as in the window. The figure
-draws 100 pixels per inch, so a width of `w` points draws `w * 100/72` pixels.
+replace the layer defaults, key by key. Sizes use the Matplotlib point (1/72 inch), as in the window, and every size
+of the style is in points. The figure draws 100 pixels per inch, so a width of `w` points draws `w * 100/72` pixels.
+The default guides are 1.2 points wide and the default box 1.8 points on a 3.6-point white under-stroke, as in
+DesignOptPy.
 
 - `plot_options_valid`, `plot_options_bad`, and `plot_options_physically_infeasible` style the valid, the
   requirement and model-rejected, and the physically infeasible layers: `marker` sets the shape; `s` sets the marker
   area in square points, which then does not shrink with the row count; `linewidths` sets the outline width in
-  points; `alpha` sets the opacity of the marks.
+  points, which is also the stroke width of a `+` or `x`; `alpha` sets the opacity of the marks.
 - `facecolors` with a color draws a filled mark of that color; `edgecolors` can then be `none` (no outline, also
   with `linewidths`) or the same color. `facecolors` `none` draws an open mark, in the color of `edgecolors` when
   that key has one; with `edgecolors` `none` too, the class draws no visible mark. An open mark or a `+` or `x`
   mark with `linewidths` zero draws nothing, in the plot and in the legend key, as in Matplotlib.
+- A `+` or `x` has no face area, so Matplotlib draws it in its face color and ignores `edgecolors`. `facecolors`
+  `none` therefore draws no `+` or `x`, also with an `edgecolors` color; `facecolors` with a color draws them in that
+  color with `linewidths`, also with `edgecolors` `none`. Without `facecolors`, they take the class color. The legend
+  text and the counts of a hidden class stay.
 - `plot_options_intervals` and `plot_options_box` style the interval guides and the solution box: `color`,
   `linewidth` in points, `linestyle` (solid, or the Matplotlib dash patterns of `--`, `-.`, and `:`), and `alpha`. A
   `linestyle` of `none` or a zero `linewidth` hides those lines.
+- `axis_labels_options` sets the size (`fontsize`, points) and the `color` of the two axis labels, and
+  `legend_options` sets the size (`fontsize`, points) of the legend entries; a legend row is 1.5 times the entry
+  size high. The export applies no Display text scale of the window. Unset, the axis labels keep 15 pixels and the
+  legend entries 14 pixels.
 
 The default display options keep the style of the classes alone. A set key that the figure cannot draw is an
 `InvalidInput` error that names the key, so the styled export never differs from the requested style without a
 signal. These keys are an `edgecolors` without `facecolors` and an `edgecolors` color that differs from the
-`facecolors` color (the figure draws each mark in one color), the text keys `axis_labels_options` and
-`legend_options` (the figure has fixed text sizes and colors), and the keys of the current box
+`facecolors` color (the figure draws each mark in one color), and the keys of the current box
 (`draggable_lines_color`, `draggable_line_options`) and of the selection patches (`patch_relative_width`,
-`patch_alpha`, `patch_options`). Reset such a key to its default to draw a styled projection of the configuration.
+`patch_alpha`, `patch_options`), which the export does not draw. Reset such a key to its default to draw a styled
+projection of the configuration.
 The default export of `projection_svg`, `export_svg`, and the bundle keeps its output.
 `export_session` writes versioned JSON configuration and current evidence.
 The current portable session schema is version `5`. Other schemas are rejected.

@@ -76,7 +76,8 @@ pub use engineering::{
 };
 pub use evolution::{
     EvolutionLegend, EvolutionPanel, EvolutionRegion, EvolutionSampleClass, RegionState,
-    RegionStyle, component_evolution_scene, component_evolution_svg,
+    RegionStyle, component_evolution_legend_height, component_evolution_scene,
+    component_evolution_svg,
 };
 pub use field::{
     ContourData, ContourSegment, FieldLimits, IsosurfaceData, LevelTriangle, contour_svg,
@@ -106,7 +107,10 @@ pub use progress::{
     constraint_progress_svg, design_limits, gradient_progress_svg, line_search_progress_svg,
     objective_progress_pairs, objective_progress_svg,
 };
-pub use projection::{LineOptions, MarkerOptions, ProjectionData, ProjectionStyle, projection_svg};
+pub use projection::{
+    LegendOptions, LineOptions, MarkerOptions, ProjectionData, ProjectionStyle, TextOptions,
+    projection_svg,
+};
 pub use scene::{
     AzimuthRotationFrame, AzimuthRotationOptions, Camera3d, Label3d, Line3d, LinePattern, Point3d,
     Scene3d, SceneLegendEntry, SceneSymbol, Triangle3d, azimuth_rotation_frame, isosurface_scene,

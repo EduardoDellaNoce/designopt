@@ -518,15 +518,15 @@ fn three_coordinate_series_legend_fits_its_panel() -> Result<()> {
     Ok(())
 }
 
-/// Return the width of the data area (the clip rectangle) of each two-coordinate panel of a series
-/// figure, in grid order.
-fn panel_data_widths(svg: &str) -> Vec<f64> {
+/// Return the `attribute` (`width` or `height`) of the data area (the clip rectangle) of each
+/// panel of a series figure, in grid order.
+fn panel_data_sizes(svg: &str, attribute: &str) -> Vec<f64> {
     (0..)
         .map_while(|index| {
             let rect = svg
                 .split(&format!("<clipPath id=\"panel-{index}-panel-0\"><rect "))
                 .nth(1)?;
-            rect.split("width=\"")
+            rect.split(&format!(" {attribute}=\""))
                 .nth(1)?
                 .split('"')
                 .next()?
@@ -536,9 +536,9 @@ fn panel_data_widths(svg: &str) -> Vec<f64> {
         .collect()
 }
 
-/// In a two-coordinate series, the panel that carries the legend grows by one legend row per
-/// legend line, also for a key of two lines ("region after growth" and "(before trimming)"), so its
-/// square data area equals that of the other panels. Fixture: the run of
+/// In a two-coordinate series, the panel that carries the legend grows by the height of its
+/// legend rows, also for a key of two lines, so its square data area equals that of the other
+/// panels. The legend names the region before trimming with one key. Fixture: the run of
 /// [`evolution_names_each_component_and_iteration`] as a series of three panels; widths compare
 /// within 0.01 pixels (the SVG writes two decimals).
 ///
@@ -549,13 +549,42 @@ fn two_coordinate_series_legend_panel_keeps_the_data_area() -> Result<()> {
     let result = component_run(vec![vec![0, 1]], 2, 1, true)?;
     let series = component_evolution(&result, &coarse(EvolutionLayout::Series))?;
     let svg = &series.plots[0].plot.svg;
-    assert!(svg.contains(">region after growth</text>"));
-    let widths = panel_data_widths(svg);
+    assert!(svg.contains(">region before trimming</text>"));
+    assert!(!svg.contains("region after growth"));
+    let widths = panel_data_sizes(svg, "width");
     assert_eq!(widths.len(), 3);
     assert!(
         widths.iter().all(|width| (width - widths[1]).abs() < 0.01),
         "data area widths {widths:?}"
     );
+    Ok(())
+}
+
+/// In a one-coordinate series, the panel that carries the legend grows by the height of its
+/// packed legend rows, so every panel keeps the same data height. Fixture: a component run with
+/// the layout `[[0], [1]]` (two one-coordinate components), 2 + 1 iterations, as series of three
+/// stacked 760-pixel panels; heights compare within 1 pixel.
+///
+/// Regression: P20-R3-03, the adapter counted one legend row per label line, although the wide
+/// panel packs several keys into one row, so the first data area was much taller than the others.
+#[test]
+fn one_coordinate_series_legend_panel_keeps_the_data_area() -> Result<()> {
+    let result = component_run(vec![vec![0], vec![1]], 2, 1, true)?;
+    let series = component_evolution(&result, &coarse(EvolutionLayout::Series))?;
+    assert_eq!(series.plots.len(), 2);
+    for figure in &series.plots {
+        let svg = &figure.plot.svg;
+        assert!(svg.contains(">acceptable sample</text>"), "{}", figure.name);
+        let heights = panel_data_sizes(svg, "height");
+        assert_eq!(heights.len(), 3, "{}", figure.name);
+        assert!(
+            heights
+                .iter()
+                .all(|height| (height - heights[1]).abs() <= 1.0),
+            "{}: data area heights {heights:?}",
+            figure.name
+        );
+    }
     Ok(())
 }
 

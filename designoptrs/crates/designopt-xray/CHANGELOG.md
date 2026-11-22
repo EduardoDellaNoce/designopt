@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+### Random violation markers draw from their own stream (result signal)
+
+- Result signal: `MarkerCriterion::Random` now draws its markers from stream 1 of the ChaCha8 generator of the seed,
+  and the samples stay on stream 0. This holds for model projections (the serial loop and
+  `compute_projections_in_parallel`), stored projections (`compute_stored_projections`), and relabels
+  (`relabel_projections`, from stream 1 of the relabel seed). Before, the markers came from stream 0: in a model run
+  they advanced the sample stream after each pair, so under the Random criterion the samples of the second and later
+  pairs differed from those of the Worst criterion. Now, for one seed, the samples do not depend on the marker
+  criterion; seeded Random markers differ from earlier runs; the Worst criterion and `None` change nothing.
+- More than one projection worker with the Random marker criterion is no longer an input error: the result and the
+  progress counts equal those of one worker. This supersedes the clause "More than one worker with the Random marker
+  criterion is an input error." of the entry on `compute_projections_in_parallel` below.
+- Session files of earlier runs still load, because the session check reads only whether a random marker names a
+  violated column; it does not replay the draw. Reason: the separate marker stream of DesignOptPy `marker_generator`.
+
 ### Styled projection export
 
 - Add `projection_style(config)` and `XRaySession::projection_svg_with_style(index, style, options)`: a projection
@@ -21,6 +36,22 @@
   `facecolors` or with another color than `facecolors`, `axis_labels_options`, `legend_options`,
   `draggable_lines_color`, `draggable_line_options`, `patch_relative_width`, `patch_alpha`, and `patch_options`.
   Result signal: the new error; no status or flag changes.
+- Visible change: in the styled projection export, a `+` or `x` mark takes its paint from `facecolors`, as Matplotlib
+  draws these markers in the face color and ignores `edgecolors`. `facecolors` `none` draws no `+` or `x`, also with
+  an `edgecolors` color; `facecolors` with a color draws them in that color with `linewidths` as the stroke width,
+  also with `edgecolors` `none`. Before, both combinations showed the opposite visibility: the edge color drew the
+  strokes, and `edgecolors` `none` set the stroke width to zero. A fillable shape with `edgecolors` `none` now keeps
+  its `linewidths` and draws no outline (`MarkerOptions::outline` `Some(false)`). `facecolors` and `edgecolors`
+  `none` together still draw no visible mark, now as a mark without face and outline.
+- Visible change: `projection_style` passes line widths in points (`LineOptions::width` of `designopt-plotting` is
+  now in points), and the figure converts them with 100/72 pixels per point, so configured widths draw as before.
+  The default guides and box now draw the DesignOptPy point widths (1.2 and 1.8 points) at that factor, so they are
+  wider than before.
+- `projection_style` now draws `axis_labels_options` (`fontsize` and `color` of the axis labels) and `legend_options`
+  (`fontsize` of the legend entries) in points, at 100/72 pixels per point and without the Display text scale of the
+  window. This supersedes `axis_labels_options` and `legend_options` in the list of rejected keys above; the error
+  for them goes away. The rejected keys are now the two-color marks, the current-box keys, and the selection-patch
+  keys.
 
 ### Custom strategies for the trim of stored observations
 

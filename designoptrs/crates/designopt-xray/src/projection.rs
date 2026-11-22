@@ -293,6 +293,10 @@ pub struct ProjectionResult {
     pub producing_configuration: ConfigurationStamp,
     pub configuration: XRayConfig,
     pub work_plan: XRayWorkPlan,
+    /// The seed of the run. Stream 0 of its ChaCha8 generator draws the samples, and stream 1
+    /// draws the markers of `MarkerCriterion::Random` (see `random_algorithm`). So the samples do
+    /// not depend on the marker criterion. A stored selection draws no sample. A relabel keeps the
+    /// seed of its model run here and draws its markers from stream 1 of `RelabelRecord::seed`.
     pub seed: u64,
     pub random_algorithm: String,
     pub evaluation_batches: usize,
@@ -580,6 +584,30 @@ impl ProjectionWire {
     }
 }
 
+/// The ChaCha8 stream number of the seed that draws the Random violation markers.
+///
+/// Stream 0 of the seed draws the samples (`ChaCha8Rng::seed_from_u64(seed)`); this stream draws
+/// the markers. See `marker_stream`.
+const MARKER_STREAM: u64 = 1;
+
+/// Return the generator that draws the Random violation markers of a run with `seed`.
+///
+/// Input: `seed`, the seed of the run (any `u64`). Output: stream 1 of the ChaCha8 generator of
+/// `seed`. Every labeling path (model projections, serial and parallel; stored projections; and
+/// relabels) creates this stream before its first label, and only `MarkerCriterion::Random` draws
+/// from it. The samples stay on stream 0 of the same seed.
+///
+/// Theory: ChaCha8 keeps a 64-bit stream number next to its seed. Generators with the same seed
+/// and different stream numbers give unrelated sequences (`designopt_core::parallel::item_stream`).
+/// So a marker draw never advances the sample stream: for one seed, the samples do not depend on
+/// the marker criterion, and the markers do not depend on the order in which the pairs are
+/// evaluated or on the worker count. Unrelated sequences do not prove statistical independence
+/// from the samples. This is the separate marker stream of DesignOptPy `marker_generator`;
+/// native seeds do not reproduce its NumPy draws.
+pub(crate) fn marker_stream(seed: u64) -> ChaCha8Rng {
+    designopt_core::parallel::item_stream(seed, MARKER_STREAM)
+}
+
 /// Compute every configured pair using uniform sampling and bounded evaluator batches.
 /// Projected coordinates span the design space. All other coordinates remain inside the selected solution box.
 /// Return complete copied evidence only. Cancellation, deadline, or model errors return no partial result.
@@ -640,8 +668,9 @@ pub(crate) struct CopiedPairs<'a> {
 /// Run the serial loop of `compute_projections_with_sampler` on a model domain.
 ///
 /// With `copied`, a pair that `copied` marks takes the projection of the retained result by an
-/// `Arc` clone: it calls neither the sampler nor the model and draws nothing from the stream.
-/// The other pairs draw from the seeded stream in pair order, as without `copied`. The work plan
+/// `Arc` clone: it calls neither the sampler nor the model and draws nothing from either stream.
+/// The other pairs draw their samples from stream 0 of the seed and their Random markers from the
+/// marker stream (`marker_stream`), in pair order, as without `copied`. The work plan
 /// then counts only the evaluated pairs. When no pair is evaluated, the numeric channel layout is
 /// that of the retained result; otherwise the new layout must equal it. Without `copied`, the run
 /// is the plain serial loop.
@@ -660,6 +689,7 @@ pub(crate) fn serial_projections<E: XRayEvaluator + ?Sized, S: ProjectionSampler
     let start = Instant::now();
     let producing_configuration = domain.stamp_checked(control)?;
     let mut rng = ChaCha8Rng::seed_from_u64(seed);
+    let mut markers = marker_stream(seed);
     let pairs = config.projection_pairs();
     let sources = config.sample_sources();
     let mut projections: Vec<Projection> = Vec::with_capacity(pairs.len());
@@ -724,7 +754,7 @@ pub(crate) fn serial_projections<E: XRayEvaluator + ?Sized, S: ProjectionSampler
         }
         // The raw deficits come from evaluations, which reject NaN, so a separate NaN check of
         // the raw matrices could never fail.
-        projections.push(arrays.into_projection(pair, Arc::new(samples), config, &mut rng)?);
+        projections.push(arrays.into_projection(pair, Arc::new(samples), config, &mut markers)?);
         control.advance(0, 1, 0)?;
     }
     if let Some(reuse) = copied {
@@ -775,24 +805,23 @@ pub(crate) fn serial_projections<E: XRayEvaluator + ?Sized, S: ProjectionSampler
 /// called, in three cases: one worker, stored observations, and a live evaluator or sampler input
 /// observer on `domain`. In every other case, the run has three phases.
 /// 1. The calling thread makes one model instance per thread, at most one per drawn pair. Then it
-///    draws and checks the samples of every drawn pair, in pair order, from the one seeded stream.
+///    draws and checks the samples of every drawn pair, in pair order, from stream 0 of the seed.
 /// 2. Worker threads evaluate the drawn pairs. Each item is one whole pair, evaluated batch by
 ///    batch with one model instance. Before every batch, a worker checks cancellation, the
 ///    deadline, and the inputs, as the serial loop does. After a pair fails, every pair with a
 ///    higher index stops before it borrows a model instance and before its next batch. A pair with
 ///    a lower index always continues.
-/// 3. The calling thread replays the pairs in pair order: it joins the batches, labels the pairs,
-///    copies the reused pairs, and reports the progress. Between two changes of the progress
-///    counts, it checks cancellation and the deadline wherever the serial loop checks them. It
-///    returns the first error of that order.
+/// 3. The calling thread replays the pairs in pair order: it joins the batches, labels the pairs
+///    with the marker stream (`marker_stream`), copies the reused pairs, and reports the progress.
+///    Between two changes of the progress counts, it checks cancellation and the deadline wherever
+///    the serial loop checks them. It returns the first error of that order.
 ///
 /// Theory: after its samples exist, a drawn pair depends on no other pair. Its model instance gives
-/// outputs that depend only on its input rows, so the pairs are independent work items. The Worst
-/// marker criterion draws no random value, so phase 1 takes the values of the stream in the order
-/// of the serial loop. So the samples, labels, markers, records, and counts equal those of one
-/// worker. The Random criterion draws its markers from the same stream between the samples of two
-/// pairs, so the samples of a later pair depend on the labels of an earlier one. When the three
-/// phases run, the Random criterion is therefore an input error.
+/// outputs that depend only on its input rows, so the pairs are independent work items. The
+/// samples come from stream 0 of the seed and the Random markers from stream 1, and no marker draw
+/// advances stream 0. So phase 1 takes the values of stream 0 in the order of the serial loop,
+/// and phase 3 takes the values of the marker stream in the order of the serial loop. With any
+/// marker criterion, the samples, labels, markers, records, and counts equal those of one worker.
 ///
 /// Stops: phase 3 changes the progress counts in the order of the serial loop, so on an error
 /// `control` holds the counts that the serial loop holds at that error. Every pair below the first
@@ -840,11 +869,6 @@ pub fn compute_projections_in_parallel(
     let config = domain.config();
     config.validate()?;
     let mut plan = config.plan_workload()?;
-    if config.marker_criterion == Some(MarkerCriterion::Random) {
-        return Err(XRayError::InvalidInput(
-            "more than one projection worker needs the worst marker criterion; the random criterion draws its markers from the sample stream between pairs".into(),
-        ));
-    }
     control.check()?;
     let start = Instant::now();
     let producing_configuration = domain.stamp_checked(control)?;
@@ -866,6 +890,7 @@ pub fn compute_projections_in_parallel(
     let instances = Mutex::new(instances);
     let mut sampler = BuiltinProjectionSampler;
     let mut rng = ChaCha8Rng::seed_from_u64(seed);
+    let mut markers = marker_stream(seed);
     let mut sampling = SamplingDiagnostics::default();
     let solution = config.solution_box()?;
     let design = config.design_space()?;
@@ -988,8 +1013,8 @@ pub fn compute_projections_in_parallel(
             }
             return Err(failure.cause.raise());
         }
-        // The Worst criterion draws nothing, so the stream stays as the serial loop leaves it.
-        projections.push(arrays.into_projection(pair, Arc::new(samples), config, &mut rng)?);
+        // The markers come from their own stream in pair order, so they equal the serial markers.
+        projections.push(arrays.into_projection(pair, Arc::new(samples), config, &mut markers)?);
         control.advance(0, 1, 0)?;
     }
     control.check()?;
@@ -1555,8 +1580,8 @@ fn effective_labels(
 /// `Worst` returns the first column with the largest positive deficit: a later column replaces the
 /// kept one only when its deficit is strictly larger. `Random` draws one positive column uniformly
 /// with one call `rng.random_range(0..count)`, where `count` is the number of positive columns.
-/// So both criteria need no list of the violated columns, and the random stream is one draw per
-/// row with a violation, in row order.
+/// So both criteria need no list of the violated columns, and the marker stream (`marker_stream`)
+/// gives one draw per row with a violation, in row order.
 pub(crate) fn marked_requirement(
     deficits: ArrayView1<'_, f64>,
     criterion: MarkerCriterion,

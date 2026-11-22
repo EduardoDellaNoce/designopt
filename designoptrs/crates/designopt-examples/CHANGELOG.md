@@ -24,6 +24,14 @@
   legend title is not cut off.
   `evolution_sample_classes` holds the sample-class rule. The library prints nothing.
 - Add `serde_json` (with `float_roundtrip`) as a development dependency for the reference-vector test.
+- Visible change: in a one- or two-coordinate series of `component_evolution`, the panel that carries the legend now
+  grows by `designopt_plotting::component_evolution_legend_height`, the height of its legend rows as the renderer
+  packs them, rounded up to a whole pixel. Before, it grew by 21 pixels per label line plus three rows, which
+  overestimated a one-coordinate legend: its 760-pixel panel packs several keys into one row, so its data area was
+  taller than that of the other panels (301 against 196 pixels in the test fixture). Now every panel of a series has
+  the same data area. The series legend names the region before trimming with one key, and a one-coordinate legend
+  lists only the sample classes (see `designopt-plotting`). A three-coordinate series keeps its scene rule of 21
+  pixels per legend entry line and counts the one region-before-trimming key once.
 
 ### Population stage views and Bayesian progress frames
 

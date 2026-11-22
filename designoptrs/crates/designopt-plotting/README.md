@@ -217,6 +217,7 @@ below the current folder, write `index.html`, and open it. `--output DIRECTORY` 
 | `sso_metric_views` | One SSO run history (`SsoRunHistory`): the named single-run views of a box or component run (see "SSO run histories"). |
 | `sso_comparison_views` | Several box and component run histories (`SsoComparisonRun`): nine comparison views (see "SSO run histories"). |
 | `component_evolution_svg` | One component in one iteration with one or two coordinates: the region at the start, after growth or before trimming, and after trimming, with the samples by class (see "Region-state evolution"). |
+| `component_evolution_legend_height` | The height in pixels that the legend of `component_evolution_svg` takes from its fixed figure height, so a series panel with the legend can keep the data area of the other panels. |
 | `component_evolution_scene` | The same for three coordinates as a `Scene3d` of the grown and trimmed surfaces. |
 | `box_scene` | A three-dimensional box as a `Scene3d`: twelve edges and, with an opacity above zero, six faces. |
 | `projection_svg` | One projection pair (`ProjectionData`): layered markers of physically infeasible, violated, rejected, and valid rows, interval guides, and the solution box, styled by `ProjectionStyle` (see "Projection figures"). |
@@ -1143,6 +1144,12 @@ DesignOptPy breaks them: `RegionState::Grown.label()` ("region after growth", "(
 `EvolutionSampleClass::ExcludedByOtherComponent` ("not acceptable, inside the trimmed region,", "excluded by another
 component"); the merged keys of a single figure break before "(trimming removed nothing visible)" and "and before
 trimming". On one line, the class label is wider than a series panel (305 pixels for two coordinates, 380 for three).
+A series legend (`EvolutionLegend::states` is `Some`) names the region before trimming one way in every panel, as
+DesignOptPy does: one key "region before trimming" stands for the grown state of exploration iterations and the
+before-trim state of consolidation iterations. A one-coordinate legend lists only the sample classes, because the
+rows of the panel name the region states. `component_evolution_legend_height(panel, legend, options)` returns the
+height of the legend rows of `component_evolution_svg` from the same layout code (zero without a legend); the series
+adapter adds it to the height of the panel that carries the legend, so that panel keeps the data area of the others.
 Render the scene with
 `Camera3d::normalize_axes` for a cube, as the two-coordinate panels are square; the adapter does so. The
 renderers draw supplied geometry and classes only. The
@@ -1161,14 +1168,23 @@ rings), one layer per violated requirement (a cross, then an open triangle, squa
 triangle), model-rejected rows (plus signs), and valid rows (green dots). Markers shrink above 400 rows. Dashed
 guides extend the solution-box bounds, and the solution box is drawn on top. The legend names each drawn layer with
 its count of rows, then the guides and the box. `ProjectionStyle` sets `axes_labels`, `requirement_colors`,
-`requirement_labels`, `rejected_color`, `plot_intervals`, `plot_solution_box`, and the overrides `valid_options`,
-`bad_options`, `infeasible_options` (`MarkerOptions { color, shape, filled, size, area, edge_width, opacity,
-label }`) and `interval_options`, `box_options` (`LineOptions { color, width, dash, opacity }`). The marker records
-use the Matplotlib units of the layer defaults: `area` is the scatter size `s` in square points and replaces the
-density-scaled area, and `edge_width` is the outline width in points (a filled shape then draws an outline in its
-own color). An open shape or a stroke shape (plus, cross) with an `edge_width` of zero draws nothing, in the plot and
-in the legend key, as Matplotlib draws a mark without face color and line width; the legend text and the counts stay.
-The figure draws 100 pixels per inch, so one point is 100/72 pixels. `LineOptions::width` is in pixels.
-`opacity` lies in `[0, 1]` and also fades the legend key. `designopt_xray::projection_style` and
+`requirement_labels`, `rejected_color`, `plot_intervals`, `plot_solution_box`, the overrides `valid_options`,
+`bad_options`, `infeasible_options` (`MarkerOptions { color, shape, filled, outline, size, area, edge_width,
+opacity, label }`) and `interval_options`, `box_options` (`LineOptions { color, width, dash, opacity }`), and the
+text overrides `axis_label_options` (`TextOptions { font_size, color }`, the DesignOptPy keyword) and
+`legend_options` (`LegendOptions { font_size }`). Every size of the style uses the Matplotlib point (1/72 inch):
+`area` is the scatter size `s` in square points and replaces the density-scaled area, `edge_width` is the outline
+width in points (a filled shape then draws an outline in its own color), `LineOptions::width` is the line width in
+points, and `font_size` is the text size in points. The figure draws 100 pixels per inch, so one point is 100/72
+pixels. The default guides are 1.2 points (1.67 pixels) wide, and the default box is 1.8 points (2.5 pixels) on a
+white 3.6-point under-stroke; a replaced box style is 2 points wide. A set axis-label size and color apply to both
+axis labels, and a set legend size applies to the entry texts, with legend rows 1.5 times that size high; unset,
+the axis labels keep 15 pixels and the legend entries 14 pixels. `MarkerOptions::outline` `Some(false)` draws no
+outline around a fillable shape (the Matplotlib `edgecolors="none"`), and `Some(true)` draws one also around a
+filled shape. A stroke shape (plus, cross) has no face, and Matplotlib draws it in its face color only: with
+`filled: Some(false)` it draws nothing, otherwise it draws in the layer color with `edge_width` or the layer width.
+An open shape or a stroke shape with an `edge_width` of zero draws nothing, in the plot and in the legend key, as
+Matplotlib draws a mark without face color and line width; the legend text and the counts stay. `opacity` lies in
+`[0, 1]` and also fades the legend key. `designopt_xray::projection_style` and
 `XRaySession::projection_svg_with_style` draw X-Ray projections with the colors, texts, and display options of the
 configuration.

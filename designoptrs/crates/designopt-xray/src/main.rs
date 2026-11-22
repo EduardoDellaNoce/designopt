@@ -299,7 +299,7 @@ fn parse_arguments() -> Result<Option<Arguments>> {
                 println!(
                     "Thread options:
   --workers N            Threads for model evaluation over projection pairs and for plot meshes (default 1)
-                         More than one needs the worst marker criterion and independent model instances"
+                         More than one needs independent model instances"
                 );
                 return Ok(None);
             }
