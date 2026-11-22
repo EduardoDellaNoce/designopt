@@ -611,6 +611,57 @@ def test_hit_and_run_is_reproducible_and_feasible() -> None:
     assert np.all(criterion(first))
 
 
+def test_hit_and_run_samples_a_region_that_reaches_the_box_face() -> None:
+    """Check that hit-and-run samples a region whose feasible set touches the box faces.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    The region is the part of the box ``[0, 6]^2`` outside the circle of radius 2 about
+    ``[3, 3]``. It touches all four box faces, so chain rays end on the faces. Rounding of
+    ``origin + step * direction`` can put such a face point a few units in the last place
+    outside the unit box. The line search clips each ray point to the box before the
+    criterion call, so the sampler maps it to physical coordinates without a domain error.
+    Every returned row must lie in the box and outside the circle.
+
+    Regression: rounding of a face point stops the chain with the ``ValueError`` "unit_samples
+    must have box width and lie in [0, 1]".
+    """
+    design_box = Box([0.0, 0.0], [6.0, 6.0])
+
+    def outside_circle(points: np.ndarray) -> np.ndarray:
+        """Classify points as outside the circle of radius 2 about ``[3, 3]``.
+
+        Parameters
+        ----------
+        points : numpy.ndarray
+            Finite matrix of two-dimensional design rows.
+
+        Returns
+        -------
+        numpy.ndarray
+            Boolean vector that is true when the Euclidean distance to ``[3, 3]`` is at least 2.
+        """
+        return np.linalg.norm(points - 3.0, axis=1) >= 2.0
+
+    samples = point_hit_and_run_sample(
+        design_box,
+        16,
+        rng=0,
+        region_criterion=outside_circle,
+        options=HitAndRunOptions(burn_in_steps=20, thinning_steps=5),
+    )
+    assert samples.shape == (16, 2)
+    assert np.all(design_box.contains(samples))
+    assert np.all(outside_circle(samples))
+
+
 class _RayMidpointGenerator(np.random.Generator):
     """Draw the lower bound as the random candidate and the positive axis as every direction."""
 

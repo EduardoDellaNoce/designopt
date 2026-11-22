@@ -505,6 +505,10 @@ Distance rankings:
   If a ladder point is not finite, the search falls back to the sequential first search.
 - A distance to a box face, a box-boundary step, or a ray point that is not finite raises `ValueError`.
   An example is a direction of 1e-320.
+- The criterion receives only in-box points. Rounding can place a face point a few units in the last place outside the box,
+  so the search clips each finite ray point to the inclusive box bounds before every criterion call.
+  The clip changes only such rounded points. The hit-and-run sampler maps the points to physical coordinates, which rejects any
+  point outside the box, so without the clip a region that reaches a box face stopped the chain.
 - A nearest-boundary interpretation requires one membership transition along the ray.
   Multiple transitions or narrow intervals can fall between probes.
   No sampled change does not prove that no transition exists.
