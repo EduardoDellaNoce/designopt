@@ -634,6 +634,7 @@ fn contour_scores(inside: &[bool], scores: &[f64]) -> (Vec<f64>, f64) {
 }
 
 /// Interpolate one finite zero crossing with scaled magnitudes to avoid overflow.
+/// At least one value is nonzero. A zero value gives its own endpoint exactly, also next to a subnormal value.
 fn zero_crossing<const K: usize>(a: [f64; K], b: [f64; K], va: f64, vb: f64) -> [f64; K] {
     let scale = va.abs().max(vb.abs());
     let ra = va.abs() / scale;
@@ -642,20 +643,15 @@ fn zero_crossing<const K: usize>(a: [f64; K], b: [f64; K], va: f64, vb: f64) -> 
     std::array::from_fn(|axis| a[axis] * (1.0 - fraction) + b[axis] * fraction)
 }
 
-/// Fill each marching-squares cell. The repeated outside-layer coordinates close the envelope without widening it.
-///
-/// A cell with four accepted corners lies wholly inside the interpolated region.
-/// Consecutive such cells in one grid row form a run. Each run gives one rectangle of two triangles.
-/// The rectangle has the same union as the cell triangles, so the filled area does not change.
-/// Cells with a crossing keep the per-cell marching-squares rule.
+/// Fill the accepted region of a 2D candidate grid with marching squares.
 ///
 /// Inputs: `coordinates` holds the `n` finite, strictly increasing node coordinates of a square
 /// grid, the first axis in column 0 and the second axis in column 1. `inside` and `scores` hold
 /// one entry per node in row order (`index = j * n + i` for node `i` of the first axis and node
 /// `j` of the second); a score is negative or zero inside and positive outside, and a score whose
-/// sign disagrees with `inside` is replaced by a tiny value of the right sign. Output: the
-/// triangles of the region inside, in data coordinates; empty when no node is inside. The
-/// learning-progress maps fill their predicted limit violations with it.
+/// sign disagrees with `inside` is replaced by a tiny value of the right sign (see
+/// [`contour_scores`]). Output: the triangles of the region inside, in data coordinates; empty
+/// when no node is inside.
 pub(crate) fn filled_region(
     coordinates: &Array2<f64>,
     inside: &[bool],
@@ -664,8 +660,63 @@ pub(crate) fn filled_region(
     if !inside.iter().any(|&accepted| accepted) {
         return Vec::new();
     }
-    let n = coordinates.nrows();
     let (prepared, border) = contour_scores(inside, scores);
+    // The prepared scores hold no zero, so their negative nodes are exactly the nodes inside.
+    filled_negative_cells(coordinates, &prepared, border)
+}
+
+/// Fill the region where a signed distance from a limit is negative: the predicted limit
+/// violation of a learning-progress map.
+///
+/// A node whose distance is exactly zero lies on the limit. It is outside the region, and every
+/// crossing on its edges is the node itself, whatever the magnitude of its neighbors. The fill
+/// boundary therefore meets the limit contour at that node. [`filled_region`] cannot keep this
+/// rule: its candidate labels give an accepted zero node an interior side, so it replaces each
+/// zero by a tiny score scaled to the largest score.
+///
+/// Inputs: `coordinates` as for [`filled_region`], and one distance per node in the same row
+/// order; negative inside the violation, zero on the limit, positive outside. Domain: no NaN
+/// distance. An infinite distance (a difference that overflows) becomes `±border`, with
+/// `border = max(1, largest finite magnitude)`, the rule of [`filled_region`]. Output: the
+/// triangles of the region with a negative distance, in data coordinates; empty when no distance
+/// is negative.
+pub(crate) fn filled_negative_region(
+    coordinates: &Array2<f64>,
+    distances: &[f64],
+) -> Vec<[[f64; 2]; 3]> {
+    if !distances.iter().any(|&distance| distance < 0.0) {
+        return Vec::new();
+    }
+    let border = distances
+        .iter()
+        .filter(|value| value.is_finite())
+        .fold(1.0f64, |a, b| a.max(b.abs()));
+    let values: Vec<f64> = distances
+        .iter()
+        .map(|&distance| distance.clamp(-border, border))
+        .collect();
+    filled_negative_cells(coordinates, &values, border)
+}
+
+/// Fill each marching-squares cell. The repeated outside-layer coordinates close the envelope without widening it.
+///
+/// A node is accepted when its value is negative. A zero value lies on the boundary: it is not
+/// accepted, and [`zero_crossing`] places every crossing on its edges at the node itself.
+/// A cell with four accepted corners lies wholly inside the interpolated region.
+/// Consecutive such cells in one grid row form a run. Each run gives one rectangle of two triangles.
+/// The rectangle has the same union as the cell triangles, so the filled area does not change.
+/// Cells with a crossing keep the per-cell marching-squares rule.
+///
+/// Inputs: `coordinates` as for [`filled_region`]; `prepared` holds one finite value per node in
+/// the same row order; `border` is the positive value of the added outside layer, at least the
+/// largest magnitude of `prepared`. Output: the triangles of the region with a negative value, in
+/// data coordinates.
+fn filled_negative_cells(
+    coordinates: &Array2<f64>,
+    prepared: &[f64],
+    border: f64,
+) -> Vec<[[f64; 2]; 3]> {
+    let n = coordinates.nrows();
     let index = |coordinate: usize| coordinate.saturating_sub(1).min(n - 1);
     let point = |x: usize, y: usize| [coordinates[(index(x), 0)], coordinates[(index(y), 1)]];
     let value = |x: usize, y: usize| {
@@ -683,7 +734,7 @@ pub(crate) fn filled_region(
             let xy = [[x, y], [x + 1, y], [x + 1, y + 1], [x, y + 1]];
             let points = xy.map(|[a, b]| point(a, b));
             let values = xy.map(|[a, b]| value(a, b));
-            let accepted = values.map(|score| score <= 0.0);
+            let accepted = values.map(|score| score < 0.0);
             let count = accepted.iter().filter(|&&label| label).count();
             if count == 4 {
                 run_start.get_or_insert(x);

@@ -220,7 +220,9 @@
   one figure (in a slice figure, those that its slabs hold). Result signal: none for existing
   functions.
 - Make the 2D marching-squares fill of `candidate_slice` a crate-private helper, so the progress maps reuse it.
-  Result signal: none.
+  The progress maps fill the region where the signed distance from a limit is negative; a grid node at the limit
+  is a crossing of the fill boundary itself, at every magnitude of the distances. The candidate fill keeps its
+  replacement of accepted zero scores. Result signal: none.
 
 ### Palettes, figure text, axis scales, and rotation frames
 

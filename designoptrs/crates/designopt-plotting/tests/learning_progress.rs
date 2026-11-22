@@ -474,54 +474,71 @@ fn frame_size(svg: &str) -> (f64, f64) {
     (attribute("width"), attribute("height"))
 }
 
-/// The predicted violation fill of a map reaches a grid node where the prediction equals the limit, also
-/// for tiny predictions. Fixture: the unit square, two grid nodes per axis, the prediction `-1e-20 (1 - x1)`,
-/// and the lower limit 0. The prediction lies below the limit for every `x1 < 1`, so the fill covers the whole
-/// box. Tolerance: 0.1 % of the box area (the path coordinates have three decimals).
+/// The predicted violation fill of a map reaches a grid node where the prediction equals the limit, whatever
+/// the magnitude of the distance from the limit. Fixture: the unit square, two grid nodes per axis, and the
+/// prediction `limit + sign * d * (1 - x1)`, which violates the limit for every `x1 < 1` and equals it at
+/// `x1 = 1`, so the fill covers the whole box. Cases: `d = 1e-20` below the lower limit 0; `d` the smallest
+/// subnormal `f64` below the lower limit `L` and above the upper limit `L`, where `L` is the next `f64` above
+/// the smallest normal one (every prediction is a normal number). Tolerance: 0.1 % of the box area (the path
+/// coordinates have three decimals).
 ///
-/// Regression: an exact-limit node whose zero score became a positive value far larger than the tiny
-/// predictions, which moved the fill boundary next to the violating nodes (the fill covered only
-/// `x1 < 0.000045`) while the limit contour stayed at `x1 = 1`.
+/// Regression: an exact-limit node whose zero distance became a positive score. A score scaled to
+/// max(1, largest score) moved the fill boundary next to the violating nodes for `d = 1e-20` (the fill covered
+/// only `x1 < 0.000045`). The smallest subnormal score equals the subnormal violating distance and moved the
+/// boundary to `x1 = 0.5`. The limit contour stayed at `x1 = 1` in both cases.
 #[test]
-fn violation_fill_reaches_exact_limit_nodes_of_tiny_predictions() -> Result<()> {
+fn violation_fill_reaches_exact_limit_nodes_of_tiny_distances() -> Result<()> {
     let space = unit_box(2);
     let training = array![[0.0, 0.0], [1.0, 1.0]];
     let selected = Array2::zeros((0, 2));
-    let mut predict = |query: ArrayView2<'_, f64>| {
-        Ok(query
-            .column(0)
-            .mapv(|x| -1e-20 * (1.0 - x))
-            .insert_axis(ndarray::Axis(1)))
-    };
-    let mut history = ProgressHistory {
-        design_space: &space,
-        lower_limits: &[0.0],
-        upper_limits: &[f64::INFINITY],
-        initial_designs: None,
-        rounds: vec![ProgressRound {
-            iteration: 1,
-            selected_designs: selected.view(),
-            snapshot: Some(ProgressSnapshot {
-                training_designs: training.view(),
-                training_measures: None,
-                predict: &mut predict,
-            }),
-        }],
-    };
-    let options = ProgressPlotOptions {
-        interpolation_points: 2,
-        plot_domain: designopt_plotting::PlotDomain::DesignSpace,
-        ..Default::default()
-    };
-    let figures = top_down_iteration_progress_svg(&mut history, &options)?;
-    let svg = &figures[0].plot.svg;
-    let (width, height) = frame_size(svg);
-    let area = violation_area(svg);
-    assert!(
-        (area - width * height).abs() <= 1e-3 * width * height,
-        "fill {area}, box {}",
-        width * height
-    );
+    let subnormal = f64::from_bits(1);
+    let above_normal = f64::from_bits(f64::MIN_POSITIVE.to_bits() + 1);
+    for (limit, sign, d) in [
+        (0.0, -1.0, 1e-20),
+        (above_normal, -1.0, subnormal),
+        (above_normal, 1.0, subnormal),
+    ] {
+        let mut predict = |query: ArrayView2<'_, f64>| {
+            Ok(query
+                .column(0)
+                .mapv(|x| limit + sign * d * (1.0 - x))
+                .insert_axis(ndarray::Axis(1)))
+        };
+        let (lower, upper) = if sign < 0.0 {
+            (limit, f64::INFINITY)
+        } else {
+            (f64::NEG_INFINITY, limit)
+        };
+        let mut history = ProgressHistory {
+            design_space: &space,
+            lower_limits: &[lower],
+            upper_limits: &[upper],
+            initial_designs: None,
+            rounds: vec![ProgressRound {
+                iteration: 1,
+                selected_designs: selected.view(),
+                snapshot: Some(ProgressSnapshot {
+                    training_designs: training.view(),
+                    training_measures: None,
+                    predict: &mut predict,
+                }),
+            }],
+        };
+        let options = ProgressPlotOptions {
+            interpolation_points: 2,
+            plot_domain: designopt_plotting::PlotDomain::DesignSpace,
+            ..Default::default()
+        };
+        let figures = top_down_iteration_progress_svg(&mut history, &options)?;
+        let svg = &figures[0].plot.svg;
+        let (width, height) = frame_size(svg);
+        let area = violation_area(svg);
+        assert!(
+            (area - width * height).abs() <= 1e-3 * width * height,
+            "limit {limit:e}, d {d:e}: fill {area}, box {}",
+            width * height
+        );
+    }
     Ok(())
 }
 

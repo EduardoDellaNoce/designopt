@@ -19,7 +19,7 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use crate::candidate::filled_region;
+use crate::candidate::filled_negative_region;
 use crate::diagnostic::{label_check, rgb};
 use crate::field::{
     ContourSegment, FieldLimits, contours_2d, isosurfaces_3d, number_text, polylines,
@@ -1222,39 +1222,21 @@ fn draw_map(canvas: &mut Canvas, layers: &MapLayers<'_>) -> Result<()> {
         );
         let low = values.iter().copied().fold(f64::INFINITY, f64::min);
         let high = values.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-        // A node exactly at the limit lies on the boundary, and its score is zero. `filled_region`
-        // would replace that zero by a tiny positive value scaled to max(1, largest score), which
-        // moves the boundary away from the node when the predictions are small. The smallest
-        // positive `f64` (a subnormal number) keeps the interpolated crossing at that node, up to
-        // rounding, for every violating neighbor of normal magnitude.
-        let on_limit = |score: f64| {
-            if score == 0.0 {
-                f64::from_bits(1)
-            } else {
-                score
-            }
-        };
+        // Each band holds the signed distance of every node from one limit, negative where the
+        // prediction violates it. The subnormal numbers fill the gap around zero (gradual
+        // underflow), so the difference of two finite values is zero only when the prediction
+        // equals the limit, and it keeps the sign of the exact difference. A node at the limit is
+        // therefore a crossing of the fill boundary itself, also when the distances are subnormal.
         let mut bands = Vec::new();
         if lower.is_finite() && low < lower {
-            bands.push(
-                values
-                    .iter()
-                    .map(|&v| (v < lower, on_limit(v - lower)))
-                    .collect::<Vec<_>>(),
-            );
+            bands.push(values.iter().map(|&v| v - lower).collect::<Vec<_>>());
         }
         if upper.is_finite() && high > upper {
-            bands.push(
-                values
-                    .iter()
-                    .map(|&v| (v > upper, on_limit(upper - v)))
-                    .collect::<Vec<_>>(),
-            );
+            bands.push(values.iter().map(|&v| upper - v).collect::<Vec<_>>());
         }
-        for band in bands {
-            let (inside, scores): (Vec<bool>, Vec<f64>) = band.into_iter().unzip();
+        for distances in bands {
             let mut path = String::new();
-            for triangle in filled_region(&coordinates, &inside, &scores) {
+            for triangle in filled_negative_region(&coordinates, &distances) {
                 let [a, b, c] = triangle.map(|point| canvas.point(point[0], point[1]));
                 write!(
                     path,
