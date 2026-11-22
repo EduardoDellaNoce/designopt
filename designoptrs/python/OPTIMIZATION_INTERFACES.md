@@ -429,6 +429,13 @@ Penalty, barrier, and augmented-Lagrangian methods retain their explicit transfo
 ```python
 OptimizationStatus: TypeAlias = Literal['converged', 'optimal', 'objective_threshold', 'max_iterations', 'max_evaluations', 'infeasible', 'unbounded', 'no_feasible_step', 'no_representable_progress', 'stalled', 'stopped', 'numerical_error', 'evaluations_completed', 'no_finite_candidate', 'final_objective_threshold_failed', 'rejected_design', 'final_feasibility_failed', 'best_feasible_selected']
 
+class InnerDifferentialEvolutionOptions(TypedDict, total=False):
+    seed: int
+    population: PopulationOptions
+    mutation_factor: float
+    crossover_probability: float
+    crossover: Literal['whole-vector', 'binomial']
+
 class ConstrainedCommonOptions(TypedDict, total=False):
     max_iterations: int
     max_evaluations: int | None
@@ -437,7 +444,7 @@ class ConstrainedCommonOptions(TypedDict, total=False):
     stationarity_tolerance: float
     complementarity_tolerance: float
     inner_solver: Literal['differential-evolution', 'quasi-newton', 'limited-memory-bfgs', 'pattern-search'] | None
-    inner_options: LimitedMemoryBfgsOptions | PatternSearchOptions
+    inner_options: InnerDifferentialEvolutionOptions | LocalOptions | LimitedMemoryBfgsOptions | PatternSearchOptions
     retain_history: bool
     history_stride: int
     history_limit: int | None

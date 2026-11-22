@@ -439,6 +439,8 @@ class ComponentIterationRecord(TypedDict):
     phase: Literal["exploration", "consolidation"]
     number_samples: int
     number_acceptable: int
+    number_good: int
+    number_physically_feasible: int
     number_useful: int
     number_joint: int
     purity: float

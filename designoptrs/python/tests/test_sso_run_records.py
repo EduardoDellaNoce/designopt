@@ -123,9 +123,11 @@ class SsoRunRecords(unittest.TestCase):
         """Component trim and iteration records report `all_requested_exclusions_removed`, and the typed records name it.
 
         A trim that removes the one rejected row reports True. An iteration with a trim reports a Boolean.
-        The typed records declare the signal and the evaluator metadata keys that the runtime returns.
+        The typed records declare the signal, the evaluator metadata keys, and the good and physically feasible
+        sample counts that the runtime returns.
         Regression: the converters forget the native method-based signal, or `ComponentIterationRecord` and
-        `ComponentOptimizationResult` omit `evaluation_metadata` and `evaluator_snapshot`.
+        `ComponentOptimizationResult` omit `evaluation_metadata`, `evaluator_snapshot`, `number_good`, and
+        `number_physically_feasible`.
         """
         domain = DesignBox([0.0], [1.0])
         layout = ComponentLayout([[0]], 1)
@@ -147,7 +149,8 @@ class SsoRunRecords(unittest.TestCase):
         typed = {
             "ComponentTrimResult": (ComponentTrimResult, trim, {"all_requested_exclusions_removed"}),
             "ComponentIterationRecord": (ComponentIterationRecord, record,
-                                         {"all_requested_exclusions_removed", "evaluation_metadata"}),
+                                         {"all_requested_exclusions_removed", "evaluation_metadata",
+                                          "number_good", "number_physically_feasible"}),
             "ComponentOptimizationResult": (ComponentOptimizationResult, result, {"evaluator_snapshot"}),
         }
         for name, (contract, runtime, keys) in typed.items():
