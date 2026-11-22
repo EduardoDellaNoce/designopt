@@ -1,0 +1,275 @@
+{
+  "description": "Positive-class groups and legend texts of plot_classifier_training_data_2d and _3d (designoptpy.surrogate.classifier_plotting). label_kind is boolean, numeric, or text. positive_class null selects the default: true for Boolean labels, the largest numeric label, or the last distinct text label in code-point order; numeric or text labels without rows select none (expected_positive_class null). The accepted group holds the sample rows whose label equals the positive class, the rejected group all other rows, in sample order. Legend texts: 'accepted (label: <p>)'; 'rejected (label: <o>)' with exactly one other label (Boolean labels name the complementary value), 'rejected (other labels)' with two or more, 'rejected (no other label)' with none; no rows: 'accepted (no label)'. A label reads true/false, an integer as its digits, text as itself. Compare exactly.",
+  "cases": [
+    {
+      "name": "Boolean default",
+      "label_kind": "boolean",
+      "labels": [
+        false,
+        true,
+        true
+      ],
+      "positive_class": null,
+      "samples": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0
+        ]
+      ],
+      "expected_positive_class": true,
+      "accepted_rows": [
+        [
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0
+        ]
+      ],
+      "rejected_rows": [
+        [
+          0.0,
+          0.0
+        ]
+      ],
+      "accepted_label": "accepted (label: true)",
+      "rejected_label": "rejected (label: false)"
+    },
+    {
+      "name": "numeric default",
+      "label_kind": "numeric",
+      "labels": [
+        -1,
+        1,
+        1
+      ],
+      "positive_class": null,
+      "samples": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0
+        ]
+      ],
+      "expected_positive_class": 1,
+      "accepted_rows": [
+        [
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0
+        ]
+      ],
+      "rejected_rows": [
+        [
+          0.0,
+          0.0
+        ]
+      ],
+      "accepted_label": "accepted (label: 1)",
+      "rejected_label": "rejected (label: -1)"
+    },
+    {
+      "name": "text default",
+      "label_kind": "text",
+      "labels": [
+        "bad",
+        "good",
+        "good"
+      ],
+      "positive_class": null,
+      "samples": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0
+        ]
+      ],
+      "expected_positive_class": "good",
+      "accepted_rows": [
+        [
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0
+        ]
+      ],
+      "rejected_rows": [
+        [
+          0.0,
+          0.0
+        ]
+      ],
+      "accepted_label": "accepted (label: good)",
+      "rejected_label": "rejected (label: bad)"
+    },
+    {
+      "name": "text explicit",
+      "label_kind": "text",
+      "labels": [
+        "bad",
+        "good",
+        "good"
+      ],
+      "positive_class": "bad",
+      "samples": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0
+        ]
+      ],
+      "expected_positive_class": "bad",
+      "accepted_rows": [
+        [
+          0.0,
+          0.0
+        ]
+      ],
+      "rejected_rows": [
+        [
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0
+        ]
+      ],
+      "accepted_label": "accepted (label: bad)",
+      "rejected_label": "rejected (label: good)"
+    },
+    {
+      "name": "numeric explicit",
+      "label_kind": "numeric",
+      "labels": [
+        0,
+        1,
+        2
+      ],
+      "positive_class": 1,
+      "samples": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0
+        ]
+      ],
+      "expected_positive_class": 1,
+      "accepted_rows": [
+        [
+          1.0,
+          0.0
+        ]
+      ],
+      "rejected_rows": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0
+        ]
+      ],
+      "accepted_label": "accepted (label: 1)",
+      "rejected_label": "rejected (other labels)"
+    },
+    {
+      "name": "Boolean explicit false",
+      "label_kind": "boolean",
+      "labels": [
+        false,
+        true,
+        true
+      ],
+      "positive_class": false,
+      "samples": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0
+        ]
+      ],
+      "expected_positive_class": false,
+      "accepted_rows": [
+        [
+          0.0,
+          0.0
+        ]
+      ],
+      "rejected_rows": [
+        [
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0
+        ]
+      ],
+      "accepted_label": "accepted (label: false)",
+      "rejected_label": "rejected (label: true)"
+    },
+    {
+      "name": "numeric zero rows",
+      "label_kind": "numeric",
+      "labels": [],
+      "positive_class": null,
+      "samples": [],
+      "expected_positive_class": null,
+      "accepted_rows": [],
+      "rejected_rows": [],
+      "accepted_label": "accepted (no label)",
+      "rejected_label": "rejected (no other label)"
+    }
+  ]
+}

@@ -183,12 +183,32 @@ The test progress_axis_scales_match_reference_vectors in
 tests/private/progress_axis_scales.rs reads both files (scales and flags exact,
 numbers relative 1e-12).
 
-Surrogate model sections (package designoptpy-surrogate):
+Surrogate figures and training progress (package designoptpy-surrogate):
 
+- G137-progress-selection.json: the selected figures, the snapshot fallback,
+  and the observed-design counts of plot_top_down_iteration_progress of
+  designoptpy.surrogate. The test
+  progress_selection_matches_the_reference_vector in tests/learning_progress.rs
+  reads it (exact).
 - G149-section-queries.json: the section queries that plot_surrogate_sections
   of designoptpy.surrogate sends to a recording model. The test
   section_queries_match_the_reference_vector in tests/surrogate_views.rs reads
   it (absolute 1e-12, call counts exact).
+- G150-fold-panels.json: the per-fold panels of
+  plot_cross_validation_predictions(panels="per-fold") of
+  designoptpy.surrogate: the rows and the fold metrics of each panel. The test
+  per_fold_panels_match_the_reference_vector in tests/surrogate_views.rs reads
+  it (counts exact; metric texts with three significant digits).
+- G151-prediction-batches.json: the row batches of the grid predictions, from
+  the private helper _in_row_batches of designoptpy.surrogate with a recording
+  compute function. The test progress_predictions_use_bounded_batches in
+  tests/learning_progress.rs reads it for the cases whose row count is the node
+  count of a progress grid (exact call sizes).
+- G152-positive-class.json: the accepted and rejected groups and the legend
+  texts of plot_classifier_training_data_2d and plot_classifier_training_data_3d
+  of designoptpy.surrogate.classifier_plotting. The test
+  positive_class_partition_matches_the_reference_vector in
+  tests/surrogate_views.rs reads it (exact).
 
 Color palettes, figure sizes, azimuth rotation and its GIF timing, and axis
 scales (packages designoptpy-core and designoptpy-point, and the Matplotlib

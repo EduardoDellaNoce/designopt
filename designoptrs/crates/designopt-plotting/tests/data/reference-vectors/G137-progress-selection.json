@@ -1,0 +1,527 @@
+{
+  "description": "Record selection, missing-snapshot fallback, and observed-design reconstruction of plot_top_down_iteration_progress (designoptpy.surrogate.plotting). Design space: the unit square [0, 1]^2. initial_designs holds the initial training designs. Each round stores its one-based iteration number, its selected designs, and, when it keeps a model snapshot, the snapshot training designs and measures (null without a snapshot). The snapshot model predicts the coordinate sum x1 + x2 in every measure column. measure_indices and iterations are the plot selections (null: default). The default selection keeps the rounds with at least one selected design or with a snapshot. A round without a snapshot draws an observation-only figure whose observed designs are initial_designs followed by the selected designs of every earlier round. Expected per figure, in drawing order (measure, then round): measure_index (zero-based), iteration, model_available, and drawn_designs = training or observed designs plus selected designs. warned_iterations lists the sorted iteration numbers named by the one missing-snapshot warning of the call (empty: no warning). Compare exactly.",
+  "design_space": {
+    "lower": [
+      0.0,
+      0.0
+    ],
+    "upper": [
+      1.0,
+      1.0
+    ]
+  },
+  "initial_designs": [
+    [
+      0.0,
+      0.0
+    ],
+    [
+      1.0,
+      1.0
+    ]
+  ],
+  "cases": [
+    {
+      "name": "default selection",
+      "measure_count": 1,
+      "lower_limits": [
+        0.5
+      ],
+      "upper_limits": [
+        1.5
+      ],
+      "measure_indices": null,
+      "iterations": null,
+      "rounds": [
+        {
+          "iteration": 1,
+          "selected_designs": [
+            [
+              0.25,
+              0.5
+            ]
+          ],
+          "snapshot_training_designs": [
+            [
+              0.0,
+              0.0
+            ],
+            [
+              1.0,
+              1.0
+            ]
+          ],
+          "snapshot_training_measures": [
+            [
+              0.0
+            ],
+            [
+              2.0
+            ]
+          ]
+        },
+        {
+          "iteration": 2,
+          "selected_designs": [
+            [
+              0.75,
+              0.5
+            ]
+          ],
+          "snapshot_training_designs": null,
+          "snapshot_training_measures": null
+        },
+        {
+          "iteration": 3,
+          "selected_designs": [],
+          "snapshot_training_designs": null,
+          "snapshot_training_measures": null
+        },
+        {
+          "iteration": 4,
+          "selected_designs": [],
+          "snapshot_training_designs": [
+            [
+              0.0,
+              0.0
+            ],
+            [
+              1.0,
+              1.0
+            ],
+            [
+              0.25,
+              0.5
+            ],
+            [
+              0.75,
+              0.5
+            ]
+          ],
+          "snapshot_training_measures": [
+            [
+              0.0
+            ],
+            [
+              2.0
+            ],
+            [
+              0.75
+            ],
+            [
+              1.25
+            ]
+          ]
+        }
+      ],
+      "figures": [
+        {
+          "measure_index": 0,
+          "iteration": 1,
+          "model_available": true,
+          "drawn_designs": 3
+        },
+        {
+          "measure_index": 0,
+          "iteration": 2,
+          "model_available": false,
+          "drawn_designs": 4
+        },
+        {
+          "measure_index": 0,
+          "iteration": 4,
+          "model_available": true,
+          "drawn_designs": 4
+        }
+      ],
+      "warned_iterations": [
+        2
+      ]
+    },
+    {
+      "name": "explicit iterations",
+      "measure_count": 1,
+      "lower_limits": [
+        0.5
+      ],
+      "upper_limits": [
+        1.5
+      ],
+      "measure_indices": null,
+      "iterations": [
+        3,
+        2
+      ],
+      "rounds": [
+        {
+          "iteration": 1,
+          "selected_designs": [
+            [
+              0.25,
+              0.5
+            ]
+          ],
+          "snapshot_training_designs": [
+            [
+              0.0,
+              0.0
+            ],
+            [
+              1.0,
+              1.0
+            ]
+          ],
+          "snapshot_training_measures": [
+            [
+              0.0
+            ],
+            [
+              2.0
+            ]
+          ]
+        },
+        {
+          "iteration": 2,
+          "selected_designs": [
+            [
+              0.75,
+              0.5
+            ]
+          ],
+          "snapshot_training_designs": null,
+          "snapshot_training_measures": null
+        },
+        {
+          "iteration": 3,
+          "selected_designs": [],
+          "snapshot_training_designs": null,
+          "snapshot_training_measures": null
+        },
+        {
+          "iteration": 4,
+          "selected_designs": [],
+          "snapshot_training_designs": [
+            [
+              0.0,
+              0.0
+            ],
+            [
+              1.0,
+              1.0
+            ],
+            [
+              0.25,
+              0.5
+            ],
+            [
+              0.75,
+              0.5
+            ]
+          ],
+          "snapshot_training_measures": [
+            [
+              0.0
+            ],
+            [
+              2.0
+            ],
+            [
+              0.75
+            ],
+            [
+              1.25
+            ]
+          ]
+        }
+      ],
+      "figures": [
+        {
+          "measure_index": 0,
+          "iteration": 2,
+          "model_available": false,
+          "drawn_designs": 4
+        },
+        {
+          "measure_index": 0,
+          "iteration": 3,
+          "model_available": false,
+          "drawn_designs": 4
+        }
+      ],
+      "warned_iterations": [
+        2,
+        3
+      ]
+    },
+    {
+      "name": "two measures, measure_indices [1]",
+      "measure_count": 2,
+      "lower_limits": [
+        0.5,
+        0.5
+      ],
+      "upper_limits": [
+        1.5,
+        1.5
+      ],
+      "measure_indices": [
+        1
+      ],
+      "iterations": null,
+      "rounds": [
+        {
+          "iteration": 1,
+          "selected_designs": [
+            [
+              0.25,
+              0.5
+            ]
+          ],
+          "snapshot_training_designs": [
+            [
+              0.0,
+              0.0
+            ],
+            [
+              1.0,
+              1.0
+            ]
+          ],
+          "snapshot_training_measures": [
+            [
+              0.0,
+              0.0
+            ],
+            [
+              2.0,
+              2.0
+            ]
+          ]
+        },
+        {
+          "iteration": 2,
+          "selected_designs": [
+            [
+              0.75,
+              0.5
+            ]
+          ],
+          "snapshot_training_designs": null,
+          "snapshot_training_measures": null
+        },
+        {
+          "iteration": 3,
+          "selected_designs": [],
+          "snapshot_training_designs": null,
+          "snapshot_training_measures": null
+        },
+        {
+          "iteration": 4,
+          "selected_designs": [],
+          "snapshot_training_designs": [
+            [
+              0.0,
+              0.0
+            ],
+            [
+              1.0,
+              1.0
+            ],
+            [
+              0.25,
+              0.5
+            ],
+            [
+              0.75,
+              0.5
+            ]
+          ],
+          "snapshot_training_measures": [
+            [
+              0.0,
+              0.0
+            ],
+            [
+              2.0,
+              2.0
+            ],
+            [
+              0.75,
+              0.75
+            ],
+            [
+              1.25,
+              1.25
+            ]
+          ]
+        }
+      ],
+      "figures": [
+        {
+          "measure_index": 1,
+          "iteration": 1,
+          "model_available": true,
+          "drawn_designs": 3
+        },
+        {
+          "measure_index": 1,
+          "iteration": 2,
+          "model_available": false,
+          "drawn_designs": 4
+        },
+        {
+          "measure_index": 1,
+          "iteration": 4,
+          "model_available": true,
+          "drawn_designs": 4
+        }
+      ],
+      "warned_iterations": [
+        2
+      ]
+    },
+    {
+      "name": "two measures, all measures",
+      "measure_count": 2,
+      "lower_limits": [
+        0.5,
+        0.5
+      ],
+      "upper_limits": [
+        1.5,
+        1.5
+      ],
+      "measure_indices": null,
+      "iterations": null,
+      "rounds": [
+        {
+          "iteration": 1,
+          "selected_designs": [
+            [
+              0.25,
+              0.5
+            ]
+          ],
+          "snapshot_training_designs": [
+            [
+              0.0,
+              0.0
+            ],
+            [
+              1.0,
+              1.0
+            ]
+          ],
+          "snapshot_training_measures": [
+            [
+              0.0,
+              0.0
+            ],
+            [
+              2.0,
+              2.0
+            ]
+          ]
+        },
+        {
+          "iteration": 2,
+          "selected_designs": [
+            [
+              0.75,
+              0.5
+            ]
+          ],
+          "snapshot_training_designs": null,
+          "snapshot_training_measures": null
+        },
+        {
+          "iteration": 3,
+          "selected_designs": [],
+          "snapshot_training_designs": null,
+          "snapshot_training_measures": null
+        },
+        {
+          "iteration": 4,
+          "selected_designs": [],
+          "snapshot_training_designs": [
+            [
+              0.0,
+              0.0
+            ],
+            [
+              1.0,
+              1.0
+            ],
+            [
+              0.25,
+              0.5
+            ],
+            [
+              0.75,
+              0.5
+            ]
+          ],
+          "snapshot_training_measures": [
+            [
+              0.0,
+              0.0
+            ],
+            [
+              2.0,
+              2.0
+            ],
+            [
+              0.75,
+              0.75
+            ],
+            [
+              1.25,
+              1.25
+            ]
+          ]
+        }
+      ],
+      "figures": [
+        {
+          "measure_index": 0,
+          "iteration": 1,
+          "model_available": true,
+          "drawn_designs": 3
+        },
+        {
+          "measure_index": 0,
+          "iteration": 2,
+          "model_available": false,
+          "drawn_designs": 4
+        },
+        {
+          "measure_index": 0,
+          "iteration": 4,
+          "model_available": true,
+          "drawn_designs": 4
+        },
+        {
+          "measure_index": 1,
+          "iteration": 1,
+          "model_available": true,
+          "drawn_designs": 3
+        },
+        {
+          "measure_index": 1,
+          "iteration": 2,
+          "model_available": false,
+          "drawn_designs": 4
+        },
+        {
+          "measure_index": 1,
+          "iteration": 4,
+          "model_available": true,
+          "drawn_designs": 4
+        }
+      ],
+      "warned_iterations": [
+        2
+      ]
+    }
+  ]
+}

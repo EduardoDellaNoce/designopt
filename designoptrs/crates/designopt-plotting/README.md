@@ -66,8 +66,9 @@ histogram captions. A text that no longer fits gives an input error before any S
 small" or "figure is too narrow" error of the figure, or the 32768-pixel limit of a composed figure. Each size must
 be finite and positive (`"font sizes must be finite and positive"`). DesignOptPy
 `use_minimum_font_size` has no counterpart: a native figure is drawn new from its options, so no larger earlier size
-exists to keep. `sso_metric_views`, `sso_comparison_views`, and `surrogate_sections_svg` take no `PlotOptions` and
-draw the default sizes.
+exists to keep. `sso_metric_views`, `sso_comparison_views`, the batch views `batch::batch_comparison_svgs` and
+`batch::batch_sensitivity_svg`, `surrogate_sections_svg`, `cross_validation_svg`, and
+`top_down_iteration_progress_svg` take no `PlotOptions` and draw the default sizes.
 
 `PlotOptions::interpreter` (`TextInterpreter`, shared names `tex` and `none`) decides whether markup is processed in
 titles, axis labels, color-key labels, scene axis names, truss key labels, and the unit labels of candidate slices.
@@ -265,6 +266,10 @@ one GIF file.
 | `surrogate_residual_svg` | The same inputs as a residual plot: prediction minus observation against the observation, with ±1 standard deviation bars and a zero line. |
 | `surrogate_calibration_svg` | Observed coverage of Gaussian central intervals (mean ± z standard deviations) against the nominal coverage, with the identity line and the ±2 binomial standard-error band of a calibrated model. |
 | `surrogate_sections_svg` | Training designs and measures, a prediction closure, and `SectionPlotOptions`. One-variable sections through the training mean: one panel per selected measure and design variable with the predicted mean, the ±2 standard-deviation band, and the projected training data. One closure call per selected variable. |
+| `cross_validation_svg` | A cross-validation result as plain views (`CrossValidationData`: observed measures, held-out predictions, zero-based folds, pooled and per-fold metrics) and `CrossValidationPlotOptions`. Observed against predicted values with the identity line, one panel per measure (`pooled`) or per measure and fold (`per-fold`), with the supplied R² and RMSE in the titles and optional residual panels. |
+| `classifier_training_svg` | Two-column classifier training designs, `ClassLabels` (Boolean, numeric, or text labels and an optional positive class), and optional support vectors. The rows of the positive class are the accepted group (green circles), all other rows the rejected group (red crosses); support vectors get grey rings. The legend names the classes, such as "accepted (label: 1)" and "rejected (label: -1)". |
+| `classifier_training_scene` | The same groups for three-column designs as `Scene3d` points with legend entries, for composition with a decision-boundary scene. |
+| `top_down_iteration_progress_svg` | A top-down learning history as plain views (`ProgressHistory`: the design-space box, the limits, the initial designs, and `ProgressRound` records with an optional `ProgressSnapshot` of training data and a prediction closure) and `ProgressPlotOptions`. One figure per selected measure and round: the predicted limit boundaries and violation regions of the model before the update (a map, slice maps, or isosurfaces), or the observed designs of a round without a snapshot. |
 | `truss_svg` | Node rows, zero-based member endpoints, two projection axes, optional member scalars, and optional displacements. Signed scalars use a diverging key named by `PlotOptions::color_label` (default "member value"); the undeformed shape is dashed. |
 | `diagnostic_svg` | Labeled explicit-coordinate curves/scatter, shaded bounds, and horizontal/vertical reference lines, on linear, logarithmic, or symmetric logarithmic axes. |
 | `contour_svg` | Extracted two-dimensional scalar-level segments with per-level legend labels and one inline label per connected curve. Signed levels use the diverging map; negative levels are dashed. |
@@ -498,7 +503,7 @@ Counts sum child counts. Repeated observations count once per displayed panel.
 `scatter_matrix_svg` renders distinct column pairs with supplied names and optional lower-triangle selection.
 Each variable has one range from all its finite values, so panels of one matrix row or column align.
 Its total repeated sample records must fit `max_points`.
-Cross-validation output panels can similarly combine individual `surrogate_svg` results with `svg_grid`.
+`cross_validation_svg` draws a cross-validation result itself (see "Cross-validation panels").
 
 ## Population stage views
 
@@ -587,6 +592,127 @@ assert_eq!((plot.plotted, plot.skipped), (8, 0));
 # Ok::<(), designopt_core::DesignOptError>(())
 ```
 
+## Cross-validation panels
+
+`cross_validation_svg(data, options)` compares held-out predictions with observations. `CrossValidationData` holds
+the observed measures, the held-out predictions, the zero-based fold of each row, the pooled metrics, and one
+optional metric record per fold (`RegressionMetricsView`: R² and RMSE per measure). The figure displays the supplied
+metrics; it does not compute them again.
+
+- `CrossValidationPanels::Pooled` (`"pooled"`, the default) draws one panel per measure with the rows of all folds.
+- `CrossValidationPanels::PerFold` (`"per-fold"`) draws one panel per measure and fold: the folds are the sorted
+  distinct values of `fold_index`, the panel of fold `k` shows its rows, and its title starts with `fold <k + 1>`.
+  At most `max_columns` folds share a row, and each measure starts a new row. With `show_metrics`, `fold_metrics`
+  must hold one record per fold (its length is the largest fold plus one); a `None` record reads "unavailable".
+
+All panels of one measure share one range, so the folds compare directly; both axes of a panel have that range and
+one screen scale, so the distance of a point from the identity line is its error in the units of the measure.
+`show_residuals` adds a residual panel (prediction minus observation) below each panel. `plotted` counts every drawn
+marker over all panels, and `max_points` bounds that count; a nonfinite pair or residual is omitted and counted in
+`skipped`.
+`CrossValidationPlotOptions` holds `panels`, `measure_names`, `show_reference_line`, `show_metrics`,
+`show_residuals`, and `max_columns` with the names and defaults of DesignOptPy `plot_cross_validation_predictions`,
+and `panel_width`, `panel_height`, and `max_points`. A figure holds at most 64 comparison panels.
+Fold metrics show how much the out-of-fold error varies between folds; a pooled metric hides that spread.
+
+## Classifier training data
+
+`classifier_training_svg(samples, labels, support_vectors, options)` draws two-column classifier training designs,
+and `classifier_training_scene(samples, labels, support_vectors)` returns three-column designs as `Scene3d` points.
+`ClassLabels` holds Boolean, numeric, or text labels and an optional positive class. The rows whose label equals the
+positive class (`==`) form the accepted group; all other rows form the rejected group. The default positive class is
+`true`, the largest numeric label, or the last distinct text label in code-point order, as in DesignOptPy
+`plot_classifier_training_data_2d` and `_3d`. A numeric or text class that equals no label and a NaN label are input
+errors. The legend names the classes: "accepted (label: p)", and "rejected (label: o)" for one other label,
+"rejected (other labels)" for more, or "rejected (no other label)" for none. Support vectors are grey rings in 2D and
+grey disks under the class markers in a scene; their legend key appears when at least one support vector is supplied.
+`plotted` counts the training rows. The figure shows training data; it does not evaluate the classifier.
+
+```rust
+use designopt_plotting::{ClassLabels, PlotOptions, classifier_training_svg};
+use ndarray::array;
+
+let samples = array![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]];
+let labels = ClassLabels::Numeric { labels: &[-1.0, 1.0, 1.0], positive_class: None };
+let plot = classifier_training_svg(samples.view(), labels, None, &PlotOptions::default())?;
+// The largest label, 1, is the positive class.
+assert!(plot.svg.contains("accepted (label: 1)") && plot.svg.contains("rejected (label: -1)"));
+# Ok::<(), designopt_core::DesignOptError>(())
+```
+
+## Learning progress
+
+`top_down_iteration_progress_svg(history, options)` draws the progress of top-down active learning: one figure per
+selected measure and round, in measure-major order. `ProgressHistory` holds the design-space box (two or three
+design variables), one lower and one upper limit per measure (infinite for an absent limit), the optional initial
+designs, and the retained rounds. Each `ProgressRound` holds its one-based iteration number, its selected designs,
+and an optional `ProgressSnapshot`: the training designs and measures of the model before the update and a
+prediction closure.
+
+- A round with a snapshot predicts its grid once, in batches of at most `prediction_batch_size` rows (default
+  10000; `None` is one call per grid), and reuses the predictions for every measure. Two design variables give a map
+  with the predicted limit contours (lower dashed, upper solid), the hatched predicted violation region, the training
+  designs with crosses at observed violations, and the selected designs. Three design variables give limit
+  isosurfaces in a scene, or, with `slices: Some(k)`, `k` maps at the centers of equal slabs of the third variable.
+- `PlotDomain::Training` (`"training"`, the default) queries the model inside the training extrema and greys the
+  rest of the box; `PlotDomain::DesignSpace` (`"design_space"`) queries the whole box and outlines the training range.
+- A round without a snapshot gives an observation-only figure, which calls no model: the initial designs and the
+  selected designs of all earlier rounds, over a grey box, with the title `model snapshot unavailable` and
+  `ProgressFigure::model_available` false. Observations locate measured designs but cannot reconstruct a boundary.
+- The default selection holds the rounds that evaluated a design or keep a snapshot. `maximum_figures` (default 512)
+  bounds the figures of a call; the selection, the budget, and every other input are checked before the first
+  prediction.
+
+`ProgressPlotOptions` holds `interpolation_points`, `isosurface_points`, `plot_domain`, `measure_indices`,
+`iterations`, `design_variable_names`, `measure_names`, `equal_aspect`, `slices`, `max_columns`, `maximum_figures`, and
+`prediction_batch_size` with the names and defaults of DesignOptPy `plot_top_down_iteration_progress`, and `width`,
+`height`, and `max_points`. DesignOptPy `figure_options` and the artist style options have no counterpart, and `slices`
+is at most 64. `plotted` counts the drawn designs, and `max_points` bounds them in each figure (in a slice figure,
+those that its slabs hold). The rustdoc of `top_down_iteration_progress_svg` shows the
+conversion from a learning result of `designopt-surrogate`.
+
+```rust
+use designopt_core::DesignBox;
+use designopt_plotting::{
+    ProgressHistory, ProgressPlotOptions, ProgressRound, ProgressSnapshot,
+    top_down_iteration_progress_svg,
+};
+use ndarray::{Array2, ArrayView2, Axis, array};
+
+let space = DesignBox::new(array![0.0, 0.0], array![1.0, 1.0])?;
+let training = array![[0.0, 0.0], [1.0, 1.0], [0.2, 0.9]];
+let measures = array![[0.0], [2.0], [1.1]];
+let (first, second) = (array![[0.25, 0.5]], array![[0.75, 0.5]]);
+// The measure x1 + x2 stands in for the pre-update model of round 1; round 2 keeps no snapshot.
+let mut model = |x: ArrayView2<'_, f64>| -> designopt_core::Result<Array2<f64>> {
+    Ok(x.sum_axis(Axis(1)).insert_axis(Axis(1)))
+};
+let mut history = ProgressHistory {
+    design_space: &space,
+    lower_limits: &[0.5],
+    upper_limits: &[1.5],
+    initial_designs: Some(training.view()),
+    rounds: vec![
+        ProgressRound {
+            iteration: 1,
+            selected_designs: first.view(),
+            snapshot: Some(ProgressSnapshot {
+                training_designs: training.view(),
+                training_measures: Some(measures.view()),
+                predict: &mut model,
+            }),
+        },
+        ProgressRound { iteration: 2, selected_designs: second.view(), snapshot: None },
+    ],
+};
+let options = ProgressPlotOptions { interpolation_points: 21, ..Default::default() };
+let figures = top_down_iteration_progress_svg(&mut history, &options)?;
+assert!(figures[0].model_available && !figures[1].model_available);
+// Round 2 shows the three initial designs and the design of round 1, and its own design.
+assert_eq!(figures[1].plot.plotted, 5);
+# Ok::<(), designopt_core::DesignOptError>(())
+```
+
 ## Sampled boundaries and spatial scenes
 
 `level_crossings_1d`, `contours_2d`, and `isosurfaces_3d` use supplied coordinate nodes and scalar values.
@@ -615,7 +741,8 @@ Use finer caller-supplied sampling when the model needs greater boundary resolut
 It accepts at most one million triangles and 64 levels.
 
 `Scene3d` contains inspectable `Point3d`, `Line3d`, `Triangle3d`, and `Label3d` vectors.
-These primitives support classifier samples/support markers, spatial trajectories, hull facets, and candidate-region boundaries.
+These primitives support classifier samples and support markers (`classifier_training_scene`), spatial trajectories,
+hull facets, and candidate-region boundaries.
 `Camera3d` sets finite azimuth/elevation, original axis labels, and optional independent axis normalization.
 The default retains relative physical lengths. SVG screen axes state dimensionless camera coordinates.
 An orientation triad left of the scene identifies the original axes. Uniform screen scaling preserves projected shape.
@@ -1313,6 +1440,9 @@ The population stage views and the Bayesian progress frames draw retained record
 views and as animation frames of one size, one per retained record. The Bayesian history view draws
 the retained scalars of a run and breaks its lines at retention gaps.
 The point-result views draw supplied trajectories; `designopt_point::trajectory` converts solver results.
+The learning-progress figures reconstruct the observed designs of a round without a model snapshot from the supplied
+rounds (the initial designs and the designs of earlier rounds), but never a model state: such a round shows no
+predicted boundary.
 `azimuth_rotation_frame` renders one full azimuth turn frame by frame; with `gif-export`, `azimuth_rotation_gif`
 also writes the turn as a GIF file.
 No Python runtime is required. The existing record-index history and projected-truss APIs retain their original behavior.

@@ -32,6 +32,8 @@ mod frame;
 mod geometry;
 // Objective landscapes on a grid of two coordinates: evaluation cap, batches, reuse, and masking.
 mod landscape;
+// Progress figures of top-down active learning from retained rounds and model snapshots.
+mod learning_progress;
 pub mod output;
 // Colorblind-safe categorical palettes: IBM, Okabe-Ito, and Paul Tol.
 pub mod palettes;
@@ -56,7 +58,7 @@ mod sso_metrics;
 // Number text of the SSO views.
 mod sso_text;
 pub mod style;
-// Model-driven surrogate figures that query a prediction closure.
+// Surrogate figures: model sections, cross-validation panels, and classifier training data.
 mod surrogate_views;
 mod truss_diagnostic;
 
@@ -95,6 +97,10 @@ pub use geometry::{
     BoxSceneStyle, box_scene, convex_hull_scene, convex_hull_svg, ellipse_svg, ellipsoid_scene,
 };
 pub use landscape::{LandscapeGrid, LandscapeOptions, check_landscape_budget, objective_landscape};
+pub use learning_progress::{
+    PlotDomain, ProgressFigure, ProgressHistory, ProgressPlotOptions, ProgressRound,
+    ProgressSnapshot, top_down_iteration_progress_svg,
+};
 pub use panels::{box_history_svg, scatter_matrix_svg, svg_grid};
 pub use point_results::{
     ContourLevels, DesignHistoryData, DesignVariableSummaryPlotOptions, GradientArrow,
@@ -138,7 +144,11 @@ pub use sso_history::{
 };
 pub use sso_metrics::{SsoMetricOptions, sso_metric_views};
 use std::io::Write as _;
-pub use surrogate_views::{SectionPlotOptions, SectionPrediction, surrogate_sections_svg};
+pub use surrogate_views::{
+    ClassLabels, CrossValidationData, CrossValidationPanels, CrossValidationPlotOptions,
+    RegressionMetricsView, SectionPlotOptions, SectionPrediction, classifier_training_scene,
+    classifier_training_svg, cross_validation_svg, surrogate_sections_svg,
+};
 pub use truss_diagnostic::{
     TrussData, TrussLineStyle, TrussPlotOptions, TrussTextStyle, truss_diagnostic_svg,
 };

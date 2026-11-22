@@ -351,6 +351,46 @@
   `plotted` counts the training points over all panels. Result signal: none for existing functions.
 - Add `serde_json` as a dev-dependency for the reference-vector test `tests/surrogate_views.rs`.
   The source note `tests/data/SOURCE-LICENSE.txt` lists the copied file.
+- Add `cross_validation_svg(data, options)` with `CrossValidationData`, `RegressionMetricsView`,
+  `CrossValidationPanels` (`"pooled"`, `"per-fold"`; `as_str`, exact `from_name`), and
+  `CrossValidationPlotOptions`, the counterpart of DesignOptPy `plot_cross_validation_predictions`. It draws the
+  observed against the held-out predicted values with the identity line: one panel per measure, or one panel per
+  measure and fold with the metrics of that fold in its title (`fold <k>: R² = ..., RMSE = ...`; `unavailable` for a
+  nonfinite value or a missing fold record). All panels of one measure share one range; optional residual panels
+  share one symmetric range. Spans and residuals are computed so that finite values near the `f64` limit give no
+  infinite span; an overflowing residual is omitted and counted. The per-fold layout needs at least one row and,
+  with metric titles, one metric record per fold. `plotted` counts every drawn marker over all panels, and
+  `max_points` bounds that count.
+  Result signal: none for existing functions.
+- Add `classifier_training_svg(samples, labels, support_vectors, options)` and
+  `classifier_training_scene(samples, labels, support_vectors)` with `ClassLabels` (Boolean, numeric, or text
+  labels and an optional positive class), the counterparts of DesignOptPy `plot_classifier_training_data_2d` and
+  `_3d`. The rows of the positive class form the accepted group (green circles or points) and all other rows the
+  rejected group (red crosses); support vectors get grey rings in 2D and grey disks under the class markers in a
+  scene. The default class is `true`, the largest numeric label, or the last text label in code-point order. The
+  legend texts name the classes (`accepted (label: <p>)`, `rejected (label: <o>)`, `rejected (other labels)`,
+  `rejected (no other label)`, `accepted (no label)`), with the DesignOptPy texts and errors. The 2D figure
+  rejects axis scales that are not linear. `plotted` counts the training rows. Result signal: none for existing
+  functions.
+- Add `top_down_iteration_progress_svg(history, options)` with `ProgressHistory`, `ProgressRound`,
+  `ProgressSnapshot` (training data and a prediction closure), `ProgressPlotOptions`, `PlotDomain` (`"training"`,
+  `"design_space"`; `as_str`, exact `from_name`), and `ProgressFigure`, the counterpart of DesignOptPy
+  `plot_top_down_iteration_progress`. It draws one figure per selected measure and round: the predicted limit
+  contours and the hatched violation region of the model before the update (two design variables), slice maps or
+  limit isosurfaces (three), or, for a round without a model snapshot, an observation-only figure of the initial
+  designs and the designs of earlier rounds (`ProgressFigure::model_available` false; DesignOptPy warns with
+  `MissingModelSnapshotWarning`). The default selection holds the rounds that evaluated a design or keep a
+  snapshot. `maximum_figures` (default 512) bounds the figures of a call, and every input is checked before the
+  first prediction. Each grid is predicted once per round in batches of at most `prediction_batch_size` rows
+  (default 10000; `None` is one call per grid), and each batch must have one finite row per query row and one
+  column per measure. Cost: `interpolation_points²` predicted rows per map or slice, `isosurface_points³` per
+  volume. `slices` is at most 64; a grid has at most one million nodes. `max_points` bounds the drawn designs of
+  one figure (in a slice figure, those that its slabs hold). Result signal: none for existing
+  functions.
+- Make the 2D marching-squares fill of `candidate_slice` a crate-private helper, so the progress maps reuse it.
+  The progress maps fill the region where the signed distance from a limit is negative; a grid node at the limit
+  is a crossing of the fill boundary itself, at every magnitude of the distances. The candidate fill keeps its
+  replacement of accepted zero scores. Result signal: none.
 
 ### Palettes, figure text, axis scales, and rotation frames
 
@@ -393,8 +433,9 @@
   the data areas holds the histogram captions). Text sizes that cannot fit are an input error before any SVG is
   written: the "figure is too small" or "figure is too narrow" error of a figure, or its 32768-pixel limit per side.
   `PlotOptions::validate` rejects a size that is not finite and positive ("font sizes must be finite and
-  positive"). `sso_metric_views`, `sso_comparison_views`, and
-  `surrogate_sections_svg` draw the default sizes. The member numbers of `truss_diagnostic_svg`
+  positive"). `sso_metric_views`, `sso_comparison_views`, the batch views `batch_comparison_svgs` and
+  `batch_sensitivity_svg`, `surrogate_sections_svg`, `cross_validation_svg`, and `top_down_iteration_progress_svg`
+  draw the default sizes. The member numbers of `truss_diagnostic_svg`
   (`TrussTextStyle::fontsize: None`) and the scene labels follow `text_font_size`.
 - Add `LengthUnit` (`px`, `pt`, `in`, `cm`, `mm`) and `PlotOptions::set_figure_size` (physical size at 96 pixels per
   inch, rounded to whole pixels; sizes under 240 by 200 pixels are an input error).

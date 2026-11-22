@@ -183,9 +183,12 @@ fn closed_affine_surfaces_preserve_plane_position_and_fixed_intervals() {
 }
 
 /// Tiny affine scores with exact zero nodes follow the documented zero replacement instead of an unconditional affine-exact claim.
+/// The 2D fill and the 3D surface both give the accepted zero node at `x1 = 0.5` the interior score `-spacing(1)`.
+///
+/// Regression: the 2D candidate fill taking the exact-zero rule of the learning-progress maps, which ends the
+/// fill at the zero node instead of one step later.
 #[test]
 fn accepted_zero_replacement_keeps_the_one_step_accuracy_limit_explicit() {
-    let bounds = DesignBox::new(array![0.0, 0.0, 0.0], array![1.0, 1.0, 1.0]).unwrap();
     let mut query = |samples: ArrayView2<'_, f64>| {
         let scores: Vec<_> = samples
             .column(0)
@@ -194,19 +197,21 @@ fn accepted_zero_replacement_keeps_the_one_step_accuracy_limit_explicit() {
             .collect();
         Ok((scores.iter().map(|&score| score <= 0.0).collect(), scores))
     };
+    let options = CandidatePlotOptions {
+        step_size: Some(0.5),
+        ..Default::default()
+    };
+    let expected = 0.5 + 0.5 * f64::EPSILON / (f64::EPSILON + 5e-21);
+    let bounds = DesignBox::new(array![0.0, 0.0, 0.0], array![1.0, 1.0, 1.0]).unwrap();
     let data = candidate_slice(
         &bounds,
         &bounds,
         &[0, 1, 2],
         &[f64::NAN; 3],
         &mut query,
-        &CandidatePlotOptions {
-            step_size: Some(0.5),
-            ..Default::default()
-        },
+        &options,
     )
     .unwrap();
-    let expected = 0.5 + 0.5 * f64::EPSILON / (f64::EPSILON + 5e-21);
     let maximum = data
         .vertices
         .iter()
@@ -214,6 +219,23 @@ fn accepted_zero_replacement_keeps_the_one_step_accuracy_limit_explicit() {
         .fold(0.0f64, f64::max);
     assert!((maximum - expected).abs() < 1e-12);
     assert!(maximum <= 1.0 && maximum > 0.5);
+    let square = DesignBox::new(array![0.0, 0.0], array![1.0, 1.0]).unwrap();
+    let data = candidate_slice(
+        &square,
+        &square,
+        &[0, 1],
+        &[f64::NAN; 2],
+        &mut query,
+        &options,
+    )
+    .unwrap();
+    let maximum = data
+        .filled_triangles
+        .iter()
+        .flatten()
+        .map(|point| point[0])
+        .fold(0.0f64, f64::max);
+    assert!((maximum - expected).abs() < 1e-12, "{maximum}");
 }
 
 /// Coarse-to-fine classification is an option. For a convex region larger than a coarse cell,
