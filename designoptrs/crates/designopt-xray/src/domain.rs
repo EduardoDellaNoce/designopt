@@ -246,7 +246,9 @@ pub enum MarkerCriterion {
     /// Select the largest active deficit; the first tied requirement wins.
     #[default]
     Worst,
-    /// Choose uniformly among the active violated requirements using the run generator.
+    /// Choose uniformly among the active violated requirements with the marker stream of the run
+    /// seed (stream 1 of its ChaCha8 generator). The samples use stream 0, so they do not depend
+    /// on this criterion.
     Random,
 }
 

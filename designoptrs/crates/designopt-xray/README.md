@@ -241,7 +241,10 @@ does not cover it. A custom `XRayEvaluator` that returns deficits owns its conve
 
 The default marker selects the largest violated active performance deficit.
 Ties select the first declared quantity.
-`MarkerCriterion::Random` selects a violated quantity using the run's native random generator.
+`MarkerCriterion::Random` selects a violated quantity with a separate marker stream of the run seed: stream 1 of its
+ChaCha8 generator, while stream 0 draws the samples. So the samples do not depend on the marker criterion, and the
+markers do not depend on the worker count. Model projections (serial and parallel), stored projections, and relabels
+use the same marker stream.
 `marker_criterion` `None` computes exactly as `Some(Worst)`, and the window then merges every violated-requirement class
 into one class "Bad design" with the shared bad color (`designopt_plotting::style::BAD_COLOR`) and the diamond marker;
 the marker-rule sentence of the legend and the class tables is left out. A switch between `None` and `Some(Worst)` keeps
@@ -423,20 +426,20 @@ It takes the model instance of the first thread, a factory for one more instance
 It draws with the built-in sampler, as `compute_projections` does.
 With one worker, it is `compute_projections`. With more workers, it runs three phases:
 
-1. The calling thread draws the samples of every drawn pair, in pair order, from the one seeded stream.
+1. The calling thread draws the samples of every drawn pair, in pair order, from stream 0 of the seed.
 2. Worker threads evaluate the pairs. Each pair is one work item with its own model instance.
    Each worker checks cancellation, the deadline, and the declared inputs before every batch.
    After a pair fails, every pair with a higher index stops before it borrows a model instance and before its next batch.
    Every pair with a lower index runs to its end.
-3. The calling thread replays the pairs in pair order: it joins the batches, labels the pairs, and reports the progress.
+3. The calling thread replays the pairs in pair order: it joins the batches, labels the pairs with the marker stream,
+   and reports the progress.
    Between two changes of the progress counts, it checks cancellation and the deadline wherever the serial loop checks them.
 
 After its samples exist, a pair depends on no other pair. So, with independent model instances, the samples, labels,
 markers, records, and progress counts equal those of one thread, also at the first error.
 Work of later pairs that ran before an error is not counted.
-The Worst marker criterion draws no random value, so the stream keeps its serial order.
-The Random criterion draws markers from the same stream between the samples of two pairs.
-More than one worker with the Random criterion is therefore an input error.
+The Random marker criterion draws from stream 1 of the seed and never advances the sample stream.
+Both streams keep their serial order, so the result is the same for both marker criteria and every worker count.
 The model instances must not share hidden state, depend on earlier calls, or cancel the job control.
 The progress counts advance only in phase 3, so a progress bar stays still while the workers evaluate.
 The gain is largest for a model that dominates the run: the time falls by up to the number of threads or drawn pairs.

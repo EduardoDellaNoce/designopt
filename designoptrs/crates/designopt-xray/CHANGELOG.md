@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+### Random violation markers draw from their own stream (result signal)
+
+- Result signal: `MarkerCriterion::Random` now draws its markers from stream 1 of the ChaCha8 generator of the seed,
+  and the samples stay on stream 0. This holds for model projections (the serial loop and
+  `compute_projections_in_parallel`), stored projections (`compute_stored_projections`), and relabels
+  (`relabel_projections`, from stream 1 of the relabel seed). Before, the markers came from stream 0: in a model run
+  they advanced the sample stream after each pair, so under the Random criterion the samples of the second and later
+  pairs differed from those of the Worst criterion. Now, for one seed, the samples do not depend on the marker
+  criterion; seeded Random markers differ from earlier runs; the Worst criterion and `None` change nothing.
+- More than one projection worker with the Random marker criterion is no longer an input error: the result and the
+  progress counts equal those of one worker. This supersedes the clause "More than one worker with the Random marker
+  criterion is an input error." of the entry on `compute_projections_in_parallel` below.
+- Session files of earlier runs still load, because the session check reads only whether a random marker names a
+  violated column; it does not replay the draw. Reason: the separate marker stream of DesignOptPy `marker_generator`.
+
 ### Styled projection export
 
 - Add `projection_style(config)` and `XRaySession::projection_svg_with_style(index, style, options)`: a projection

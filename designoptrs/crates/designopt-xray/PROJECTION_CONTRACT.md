@@ -128,7 +128,10 @@ and `evaluation_batches` of its model run.
 Its `relabel` record names that run and its elapsed time.
 `elapsed_seconds` is the relabel time.
 With the Worst marker criterion, the labels equal those of a model run that draws the same samples.
-The Random criterion draws its markers from the relabel seed.
+The Random criterion draws its markers from the marker stream of the relabel seed (stream 1 of its ChaCha8 generator),
+as a model run draws them from the marker stream of its seed.
+So a relabel with the seed of the model run and unchanged effective deficits gives the markers of that run
+when the run copied no pair.
 `validate_projections` checks that the recorded model run differs only in the inputs of the recorded scope.
 A result without a relabel writes no `relabel` field, so other session files keep their form.
 

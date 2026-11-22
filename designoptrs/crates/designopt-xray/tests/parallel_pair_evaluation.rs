@@ -174,8 +174,11 @@ fn run_job(
 /// The fixture has six matrix pairs: three drawn pairs of three batches each, and three pairs that
 /// reuse them. This protects the pair-order reduction of `compute_projections_in_parallel`: joining
 /// pairs in finishing order, drawing the samples in another order, or counting the work of pairs
-/// after the first failure or panic changes an output here. The Random marker criterion must give
-/// an input error with more than one worker, because its markers share the sample stream.
+/// after the first failure or panic changes an output here.
+///
+/// Regression: the Random marker criterion with more workers must equal one worker. Its markers
+/// come from their own stream, so three workers give the result and counts of one worker, where
+/// the earlier rule rejected the criterion with an input error.
 #[test]
 fn three_workers_give_the_results_counts_and_first_error_of_one_worker() {
     let mut config = matrix_configuration();
@@ -199,14 +202,12 @@ fn three_workers_give_the_results_counts_and_first_error_of_one_worker() {
 
     config.marker_criterion = Some(MarkerCriterion::Random);
     let random = XRayDomain::new(config).unwrap();
-    assert!(run(&random, 1, Fixture::Measures).0.is_ok());
-    let (error, counts) = run(&random, 3, Fixture::Measures);
-    assert!(
-        error
-            .unwrap_err()
-            .contains("needs the worst marker criterion")
-    );
-    assert_eq!(counts, [0, 0, 0, 0]);
+    let (serial, serial_counts) = run(&random, 1, Fixture::Measures);
+    let (parallel, parallel_counts) = run(&random, 3, Fixture::Measures);
+    assert!(serial.is_ok());
+    assert_eq!(parallel, serial);
+    assert_eq!(serial_counts, [120, 6, 3, 120]);
+    assert_eq!(parallel_counts, serial_counts);
 }
 
 /// With two workers and three drawn pairs, a later pair that panics leaves a model instance for
