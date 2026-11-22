@@ -235,8 +235,8 @@
   `ValueError("metaheuristic needs assignment_search custom")`, and the custom search without a metaheuristic
   raises `ValueError("assignment_search custom needs a metaheuristic")`. These are the bridge texts.
 - `convert_index_base` keeps the column count of an empty position query: a `(0, p)` query gives `(0, p)`
-  positions and a mask with `p` columns, and an empty vector gives empty vectors (before: a `(0, 0)` result
-  or a `PanicException`).
+  positions and a mask with `p` columns, and an empty vector gives empty positions and an all-False mask vector of
+  the destination length (before: a `(0, 0)` result or a `PanicException`).
 - `penalty_function`, `barrier_function`, and `equality_penalty_function` accept None, which keeps the native
   formula of that term, as an omitted key does (before: `ValueError`).
 - A custom `linear_solver` or `quadratic_solver` reply keeps a supplied iteration `tableau` and its
