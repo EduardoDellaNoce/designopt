@@ -305,7 +305,7 @@ pub fn contour_svg(data: &ContourData, options: &PlotOptions) -> Result<SvgPlot>
         } else {
             format!(
                 "contour levels of {}",
-                crate::label_markup(&options.color_label)
+                options.text().markup(&options.color_label)
             )
         },
         equal_aspect: crate::frame::spatial_equal_aspect(options),

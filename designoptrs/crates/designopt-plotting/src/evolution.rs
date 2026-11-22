@@ -466,8 +466,10 @@ fn class_color(panel: &EvolutionPanel, class: EvolutionSampleClass) -> [u8; 3] {
 ///
 /// Inputs: `panel`, the supplied region slices, samples, classes, colors, and texts of one
 /// component in one iteration (see [`EvolutionPanel`]); `legend`, the legend switch, title, and the
-/// states and classes to name; `options`, the figure width and height and the record limit
-/// `max_points` (the axis labels and limits come from the panel).
+/// states and classes to name; `options`, the figure width and height, the record limit
+/// `max_points`, the text sizes, and the interpreter (the axis labels and limits come from the
+/// panel). The note of a first iteration takes `options.text_font_size`, the legend
+/// `options.legend_font_size`, and the panel title 14/16 of `options.label_font_size`.
 ///
 /// Output: two coordinates draw, in a square data area over the panel limits (the largest square
 /// that fits the figure, centered), each region as its filled slice triangles with its outline (the
@@ -489,9 +491,11 @@ fn class_color(panel: &EvolutionPanel, class: EvolutionSampleClass) -> [u8; 3] {
 /// coordinates`), the panel validation (coordinate count 1 to 3 equal to every slice dimension,
 /// label, limit, and sample column count; finite ordered limits; one class and color per sample;
 /// finite positive point size; style opacity in `[0, 1]` and positive edge widths; label checks),
-/// more sample rows than `max_points`, the `PlotOptions::validate` errors, and an
+/// more sample rows than `max_points`, the `PlotOptions::validate` errors, an
 /// `options.x_scale` or `options.y_scale` that is not linear ("this plot draws linear axes only:
-/// set x_scale and y_scale to linear").
+/// set x_scale and y_scale to linear"), and text sizes whose margins leave no data area inside
+/// the figure width or make the figure taller than 4294967295 pixels ("figure is too small for
+/// its text sizes: increase the width or reduce the text sizes").
 pub fn component_evolution_svg(
     panel: &EvolutionPanel,
     legend: &EvolutionLegend,
@@ -504,9 +508,9 @@ pub fn component_evolution_svg(
         .collect();
     let plotted = finite.iter().filter(|&&f| f).count();
     let panel_spec = if k == 2 {
-        two_coordinate_panel(panel, &finite)
+        two_coordinate_panel(panel, &finite, options.text_font_size)
     } else {
-        one_coordinate_panel(panel, &finite)
+        one_coordinate_panel(panel, &finite, options.text_font_size)
     };
     let figure = FigureSpec {
         width: f64::from(options.width),
@@ -518,9 +522,9 @@ pub fn component_evolution_svg(
         plotted,
         skipped: rows - plotted,
         fixed_height: Some(f64::from(options.height)),
-        legend_size: None,
+        text: options.text(),
     };
-    Ok(crate::sso_frame::render(&figure))
+    crate::sso_frame::render(&figure)
 }
 
 /// Return the height in pixels that the legend of [`component_evolution_svg`] takes from a figure
@@ -528,8 +532,8 @@ pub fn component_evolution_svg(
 ///
 /// Inputs: the inputs of `component_evolution_svg(panel, legend, options)`. Output: the height of
 /// the legend rows of that figure, title lines included, from the layout code of the renderer:
-/// each legend row takes 21 pixels per line of its entry with the most lines, and the rows wrap at
-/// the figure width `options.width`. The result is zero when `legend.show` is false. A figure with
+/// each legend row takes 1.5 times `options.legend_font_size` (21 pixels at the default 14) per
+/// line of its entry with the most lines, and the rows wrap at the figure width `options.width`. The result is zero when `legend.show` is false. A figure with
 /// this legend and a height larger by this value has the data height of the same figure without
 /// a legend, within the rounding of the figure height to whole pixels.
 ///
@@ -549,7 +553,7 @@ pub fn component_evolution_legend_height(
     Ok(crate::sso_frame::legend_rows_height(
         &legend_keys(panel, legend, k == 2, options),
         f64::from(options.width),
-        None,
+        options.text(),
     ))
 }
 
@@ -580,8 +584,8 @@ fn validate_svg_inputs(
 /// `legend.show` is false.
 ///
 /// Inputs: the validated panel and legend, `two` (two coordinates), and the options, whose width
-/// wraps the title. Output: the title lines, then the region keys (two coordinates only, see
-/// [`region_keys`]), then the sample classes.
+/// and legend size wrap the title. Output: the title lines, then the region keys (two coordinates
+/// only, see [`region_keys`]), then the sample classes.
 fn legend_keys(
     panel: &EvolutionPanel,
     legend: &EvolutionLegend,
@@ -594,7 +598,11 @@ fn legend_keys(
     }
     if !legend.title.is_empty() {
         // A long title wraps into lines that fit the figure, so no word is cut off.
-        for line in crate::sso_frame::wrap(&legend.title, f64::from(options.width) - 40.0, 14.0) {
+        for line in crate::sso_frame::wrap(
+            &legend.title,
+            f64::from(options.width) - 40.0,
+            options.legend_font_size,
+        ) {
             keys.push(Key::Header { text: line });
             keys.push(Key::Break);
         }
@@ -736,8 +744,9 @@ fn sample_marks(
     marks
 }
 
-/// Return the two-coordinate panel: region fills and outlines, then the samples.
-fn two_coordinate_panel(panel: &EvolutionPanel, finite: &[bool]) -> Panel {
+/// Return the two-coordinate panel: region fills and outlines, then the samples. `note_size` is
+/// the size of the panel note in pixels.
+fn two_coordinate_panel(panel: &EvolutionPanel, finite: &[bool], note_size: f64) -> Panel {
     let mut spec = Panel::new(
         AxisSpec::linear(
             panel.limits[0][0],
@@ -778,15 +787,16 @@ fn two_coordinate_panel(panel: &EvolutionPanel, finite: &[bool]) -> Panel {
             text: "no region before the first iteration".into(),
             anchor: Anchor::Middle,
             color: crate::style::NEUTRAL_COLOR,
-            size: 12.0,
+            size: note_size,
             clip: true,
         });
     }
     spec
 }
 
-/// Return the one-coordinate panel: one row per state and per sample group.
-fn one_coordinate_panel(panel: &EvolutionPanel, finite: &[bool]) -> Panel {
+/// Return the one-coordinate panel: one row per state and per sample group. `note_size` is the
+/// size of the panel note in pixels.
+fn one_coordinate_panel(panel: &EvolutionPanel, finite: &[bool], note_size: f64) -> Panel {
     let retained = panel
         .regions
         .iter()
@@ -886,7 +896,7 @@ fn one_coordinate_panel(panel: &EvolutionPanel, finite: &[bool]) -> Panel {
             text: "no region before the first iteration".into(),
             anchor: Anchor::Middle,
             color: crate::style::NEUTRAL_COLOR,
-            size: 12.0,
+            size: note_size,
             clip: true,
         });
     }

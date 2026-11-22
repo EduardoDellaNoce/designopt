@@ -1,0 +1,114 @@
+{
+  "description": "designoptpy.core.plotting.save_gif_video_3d_azimuth_rotation(figure, filename, duration=duration, frames_per_second=frames_per_second, save_video=False, gif_options=gif_options) on a 1 by 1 inch figure with one 3-D line, read back with Pillow. frame_count = round(duration * frames_per_second) with ties to even (Pillow n_frames); every frame has the delay gif_options['duration'] or round(1000 / frames_per_second) milliseconds, stored as int(delay / 10) hundredths (delays_centiseconds = info['duration'] // 10 per frame); loop is the count of the looping extension (info['loop']; default 0, which repeats forever). A case without gif_options uses the defaults. Compare every value exactly. Generated with Python 3.13.5, Matplotlib 3.11.1, and Pillow 13.0.0.",
+  "cases": [
+    {
+      "duration": 1,
+      "frames_per_second": 2,
+      "frame_count": 2,
+      "delays_centiseconds": [
+        50,
+        50
+      ],
+      "loop": 0
+    },
+    {
+      "duration": 1,
+      "frames_per_second": 30,
+      "frame_count": 30,
+      "delays_centiseconds": [
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3
+      ],
+      "loop": 0
+    },
+    {
+      "duration": 0.25,
+      "frames_per_second": 10,
+      "frame_count": 2,
+      "delays_centiseconds": [
+        10,
+        10
+      ],
+      "loop": 0
+    },
+    {
+      "duration": 0.35,
+      "frames_per_second": 10,
+      "frame_count": 4,
+      "delays_centiseconds": [
+        10,
+        10,
+        10,
+        10
+      ],
+      "loop": 0
+    },
+    {
+      "duration": 0.05,
+      "frames_per_second": 60,
+      "frame_count": 3,
+      "delays_centiseconds": [
+        1,
+        1,
+        1
+      ],
+      "loop": 0
+    },
+    {
+      "duration": 1,
+      "frames_per_second": 4,
+      "gif_options": {
+        "duration": 250
+      },
+      "frame_count": 4,
+      "delays_centiseconds": [
+        25,
+        25,
+        25,
+        25
+      ],
+      "loop": 0
+    },
+    {
+      "duration": 1,
+      "frames_per_second": 2,
+      "gif_options": {
+        "loop": 3
+      },
+      "frame_count": 2,
+      "delays_centiseconds": [
+        50,
+        50
+      ],
+      "loop": 3
+    }
+  ]
+}

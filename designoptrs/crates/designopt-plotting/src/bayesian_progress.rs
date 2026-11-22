@@ -38,10 +38,6 @@ const NUMERICALLY_ZERO: f64 = 1e-12;
 const BAND_LABEL: &str = "95 % interval, mean ± 1.96 σ";
 /// Legend text of the new designs.
 const NEW_LABEL: &str = "new design";
-/// Text size of the acquisition panel title and notes, in pixels.
-const NOTE_SIZE: f64 = 13.0;
-/// Text size of the vertical axis labels, in pixels (the crate label size).
-const LABEL_SIZE: f64 = 16.0;
 /// Lines reserved for the acquisition panel title in every frame: the two lines of an iteration
 /// frame. The initial frame uses one of them.
 const TITLE_LINES: usize = 2;
@@ -197,11 +193,15 @@ fn polyline(path: &mut String, canvas: &Canvas, points: impl Iterator<Item = [f6
 /// `plot.title`, when not empty, replaces `frame.title`. `plot.max_points` bounds the grid points
 /// plus the objective-curve points plus the designs. `plot.x_label`, `plot.y_label`,
 /// `plot.x_limits`, `plot.y_limits`, `plot.color_label`, and `plot.equal_aspect` are not used:
-/// the frame names and limits its own axes.
+/// the frame names and limits its own axes. The text sizes and the interpreter of `plot` apply:
+/// the acquisition title lines and notes are 13/12 of `plot.text_font_size` (13 pixels by
+/// default), and the vertical labels take `plot.label_font_size`.
 ///
 /// Output: the figure. The legend (with `include_legend`) lists the prediction panel only, in the
 /// DesignOptPy order: `95 % interval, mean ± 1.96 σ`, the objective label, `mean_label`,
-/// `earlier_label`, and `new design` (left out without new designs). The vertical labels are
+/// `earlier_label`, and `new design` (left out without new designs). An empty objective label,
+/// `mean_label`, or `earlier_label` gives no legend entry; the curve or designs stay drawn. The
+/// vertical labels are
 /// `objective` and the acquisition name with its last space as a line break (`expected` /
 /// `improvement`); the horizontal label is `x1`. The acquisition panel title is `acquisition` in
 /// the initial frame, otherwise `acquisition: <name> (<abbreviation>) of the previous model` (or
@@ -226,6 +226,9 @@ pub fn bayesian_frame_svg(
     plot: &PlotOptions,
 ) -> Result<SvgPlot> {
     plot.validate()?;
+    let text = plot.text();
+    // The acquisition title lines and notes: 13 pixels beside the 12-pixel general text.
+    let note_size = text.text * 13.0 / 12.0;
     let design = &frame.design;
     let n = design.len();
     if n < 2 || design.iter().any(|v| !v.is_finite()) || design.windows(2).any(|w| w[0] >= w[1]) {
@@ -312,7 +315,12 @@ pub fn bayesian_frame_svg(
                 stroke: None,
             },
         });
-        if let Some(curve) = &frame.objective_curve {
+        // The legend rule: an entry without text names nothing, so it gets no key.
+        if let Some(curve) = frame
+            .objective_curve
+            .as_ref()
+            .filter(|c| !c.label.is_empty())
+        {
             legend.push(LegendEntry {
                 text: escape(&curve.label),
                 handle: Handle::Line {
@@ -323,22 +331,26 @@ pub fn bayesian_frame_svg(
                 },
             });
         }
-        legend.push(LegendEntry {
-            text: escape(&frame.mean_label),
-            handle: Handle::Line {
-                color: item_color(0),
-                width: 2.4,
-                dash: None,
-                marker: None,
-            },
-        });
-        legend.push(LegendEntry {
-            text: escape(&frame.earlier_label),
-            handle: Handle::Marker {
-                color: NEUTRAL_COLOR,
-                shape: Shape::Circle,
-            },
-        });
+        if !frame.mean_label.is_empty() {
+            legend.push(LegendEntry {
+                text: escape(&frame.mean_label),
+                handle: Handle::Line {
+                    color: item_color(0),
+                    width: 2.4,
+                    dash: None,
+                    marker: None,
+                },
+            });
+        }
+        if !frame.earlier_label.is_empty() {
+            legend.push(LegendEntry {
+                text: escape(&frame.earlier_label),
+                handle: Handle::Marker {
+                    color: NEUTRAL_COLOR,
+                    shape: Shape::Circle,
+                },
+            });
+        }
         if !frame.new_designs.is_empty() {
             legend.push(LegendEntry {
                 text: escape(NEW_LABEL),
@@ -389,6 +401,12 @@ pub fn bayesian_frame_svg(
         // The panels draw linear axes; the canvas rejects another scale of `plot`.
         x_scale: plot.x_scale,
         y_scale: plot.y_scale,
+        text_font_size: plot.text_font_size,
+        axes_font_size: plot.axes_font_size,
+        label_font_size: plot.label_font_size,
+        title_font_size: plot.title_font_size,
+        legend_font_size: plot.legend_font_size,
+        interpreter: plot.interpreter,
     };
     let upper_decor = Decor {
         legend,
@@ -507,6 +525,12 @@ pub fn bayesian_frame_svg(
         // The panels draw linear axes; the canvas rejects another scale of `plot`.
         x_scale: plot.x_scale,
         y_scale: plot.y_scale,
+        text_font_size: plot.text_font_size,
+        axes_font_size: plot.axes_font_size,
+        label_font_size: plot.label_font_size,
+        title_font_size: plot.title_font_size,
+        legend_font_size: plot.legend_font_size,
+        interpreter: plot.interpreter,
     };
     let lower_decor = Decor {
         y_tick_labels: curve.is_some(),
@@ -582,10 +606,10 @@ pub fn bayesian_frame_svg(
     if !note.is_empty() {
         let center = lower.left + lower.width / 2.0;
         let middle = lower.top + lower.height / 2.0;
-        let line = NOTE_SIZE + 4.0;
+        let line = note_size + 4.0;
         let box_width = note
             .iter()
-            .map(|t| crate::frame::text_width(&escape(t), NOTE_SIZE))
+            .map(|t| crate::frame::text_width(&escape(t), note_size))
             .fold(0.0, f64::max)
             + 8.0;
         let box_height = line * note.len() as f64 + 4.0;
@@ -599,7 +623,7 @@ pub fn bayesian_frame_svg(
         for (i, text) in note.iter().enumerate() {
             write!(
                 lower.svg,
-                "<text x=\"{center:.2}\" y=\"{:.2}\" text-anchor=\"middle\" font-size=\"{NOTE_SIZE}\" fill=\"{}\">{}</text>",
+                "<text x=\"{center:.2}\" y=\"{:.2}\" text-anchor=\"middle\" font-size=\"{note_size}\" fill=\"{}\">{}</text>",
                 middle - box_height / 2.0 + 2.0 + line * (i as f64 + 0.8),
                 hex(NEUTRAL_COLOR),
                 escape(text)
@@ -630,13 +654,14 @@ pub fn bayesian_frame_svg(
     // Every frame reserves the two lines of an iteration title, so the initial frame and the
     // iteration frames of one run have one size and the acquisition panel keeps its place. A
     // one-line title takes the line next to the acquisition panel.
-    let title_band = 6.0 + (NOTE_SIZE + 4.0) * TITLE_LINES as f64;
+    let title_band = 6.0 + (note_size + 4.0) * TITLE_LINES as f64;
     let first_title_line = TITLE_LINES - title_lines.len();
     let lower_top = upper_height + title_band;
     let height = (lower_top + lower_height + 4.0).round();
     let mut svg = format!(
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{w}\" height=\"{height}\" viewBox=\"0 0 {w} {height}\" role=\"img\"><title>{}</title><rect width=\"100%\" height=\"100%\" fill=\"{BACKGROUND}\"/><g font-family=\"{FONT_FAMILY}\" font-size=\"14\" fill=\"{TEXT}\">",
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{w}\" height=\"{height}\" viewBox=\"0 0 {w} {height}\" role=\"img\"><title>{}</title><rect width=\"100%\" height=\"100%\" fill=\"{BACKGROUND}\"/><g font-family=\"{FONT_FAMILY}\" font-size=\"{}\" fill=\"{TEXT}\">",
         escape(&upper_options.title),
+        text.axes,
         w = plot.width,
     );
     let body = |document: &str| -> Result<String> {
@@ -654,12 +679,12 @@ pub fn bayesian_frame_svg(
         (plot.width, upper_height as u32),
         (plot.width, upper_height as u32),
     );
-    for (i, text) in title_lines.iter().enumerate() {
+    for (i, line) in title_lines.iter().enumerate() {
         write!(
             svg,
-            "<text x=\"{left:.2}\" y=\"{:.2}\" font-size=\"{NOTE_SIZE}\">{}</text>",
-            upper_height + 4.0 + (NOTE_SIZE + 4.0) * ((first_title_line + i) as f64 + 0.8),
-            escape(text)
+            "<text x=\"{left:.2}\" y=\"{:.2}\" font-size=\"{note_size}\">{}</text>",
+            upper_height + 4.0 + (note_size + 4.0) * ((first_title_line + i) as f64 + 0.8),
+            escape(line)
         )
         .unwrap();
     }
@@ -687,21 +712,23 @@ pub fn bayesian_frame_svg(
         (acquisition_label, lower_box, lower_top),
     ] {
         let count = lines.len() as f64;
-        for (i, text) in lines.iter().enumerate() {
+        for (i, line) in lines.iter().enumerate() {
             write!(
                 svg,
-                "<text transform=\"translate({:.2},{:.2}) rotate(-90)\" text-anchor=\"middle\" font-size=\"{LABEL_SIZE}\">{}</text>",
-                label_x + (i as f64 - (count - 1.0) / 2.0) * (LABEL_SIZE + 2.0),
+                "<text transform=\"translate({:.2},{:.2}) rotate(-90)\" text-anchor=\"middle\" font-size=\"{}\">{}</text>",
+                label_x + (i as f64 - (count - 1.0) / 2.0) * (text.label + 2.0),
                 offset + top + data_height / 2.0,
-                escape(text)
+                text.label,
+                escape(line)
             )
             .unwrap();
         }
     }
     write!(
         svg,
-        "<text x=\"8\" y=\"{:.1}\" font-size=\"12\" fill=\"{MUTED_TEXT}\">{}</text></g></svg>",
+        "<text x=\"8\" y=\"{:.1}\" font-size=\"{}\" fill=\"{MUTED_TEXT}\">{}</text></g></svg>",
         height - 7.0,
+        text.text,
         crate::frame::count_note("curve points and designs", plotted, skipped)
     )
     .unwrap();

@@ -26,7 +26,9 @@ pub struct BoxOverlay {
 pub struct ColorCategory {
     /// Red, green, and blue components, equal to the row colors of this category.
     pub color: [u8; 3],
-    /// Legend text, such as "good design". The legend adds the count of finite samples.
+    /// Legend text, such as "good design". The legend adds the count of finite samples. An
+    /// empty label draws no legend entry: the samples keep their color and marker, but the
+    /// legend has no key without text (the legend rule of DesignOptPy `legend_valid`).
     pub label: String,
 }
 
@@ -46,7 +48,8 @@ pub fn scatter_svg_colored(
 ///
 /// Inputs: `points` has two columns; `colors` has one RGB color per row. `categories` names the
 /// colors: when it is not empty, its colors must be distinct, every row color must be listed, and
-/// the legend above the axes shows each label with its count of finite samples. Category `i`
+/// the legend above the axes shows each label with its count of finite samples; a category with
+/// an empty label gets no legend entry, and without labeled entries no legend is drawn. Category `i`
 /// draws marker shape `i mod 4` (circle, square, diamond, triangle), a second cue beside the
 /// color. Without categories, there is no sample legend and all markers are circles.
 /// Rows colored with [`crate::style::BAD_COLOR`] are always crosses, so the bad category also
@@ -138,6 +141,7 @@ pub fn scatter_svg_colored_with_boxes(
     };
     let mut legend: Vec<LegendEntry> = categories
         .iter()
+        .filter(|category| !category.label.is_empty())
         .map(|category| LegendEntry {
             text: format!(
                 "{} ({})",
@@ -299,7 +303,8 @@ pub fn scatter_svg(
     Ok(canvas.finish(finite.len(), points.nrows() - finite.len()))
 }
 
-/// Draw one scatter panel of a matrix with a fixed left margin, so panels align.
+/// Draw one scatter panel of a matrix with a fixed left margin and band above the data area, so
+/// panels align. `margins` holds the left margin and the band above the data area in pixels.
 /// `good` labels the rows as in `scatter_svg` (green circles, red crosses); without it, all
 /// samples are blue circles. `inside` marks the rows inside the box in all variables; each gets a
 /// near-black ring, drawn above all markers. `rect` is an optional box `[lower, upper]` drawn as a
@@ -308,7 +313,7 @@ pub fn scatter_svg(
 /// leftmost scatter panel of a row. A panel without horizontal tick labels reserves no label band.
 #[allow(
     clippy::too_many_arguments,
-    reason = "Samples, classes, box membership, box, options, margin, and tick labels are distinct panel inputs."
+    reason = "Samples, classes, box membership, box, options, margins, and tick labels are distinct panel inputs."
 )]
 pub(crate) fn scatter_panel(
     points: ArrayView2<'_, f64>,
@@ -316,7 +321,7 @@ pub(crate) fn scatter_panel(
     inside: Option<&[bool]>,
     rect: Option<[[f64; 2]; 2]>,
     options: &PlotOptions,
-    left_margin: f64,
+    margins: [f64; 2],
     tick_labels: [bool; 2],
 ) -> Result<SvgPlot> {
     options.validate()?;
@@ -330,7 +335,8 @@ pub(crate) fn scatter_panel(
     let x = Axis::from_values(finite.iter().map(|v| v.1), options.x_limits);
     let y = Axis::from_values(finite.iter().map(|v| v.2), options.y_limits);
     let decor = Decor {
-        left_margin: Some(left_margin),
+        left_margin: Some(margins[0]),
+        top_band: Some(margins[1]),
         items: "samples",
         x_tick_labels: tick_labels[0],
         y_tick_labels: tick_labels[1],
@@ -748,8 +754,9 @@ pub fn intervals_svg(lower: &[f64], upper: &[f64], options: &PlotOptions) -> Res
             let (_, y) = canvas.point(x.low, index as f64 + 1.0);
             write!(
                 canvas.svg,
-                "<text x=\"{middle:.3}\" y=\"{:.3}\" text-anchor=\"middle\" font-size=\"12\" font-style=\"italic\" fill=\"{MUTED_TEXT}\">interval unavailable</text>",
-                y + 4.0
+                "<text x=\"{middle:.3}\" y=\"{:.3}\" text-anchor=\"middle\" font-size=\"{}\" font-style=\"italic\" fill=\"{MUTED_TEXT}\">interval unavailable</text>",
+                y + canvas.text.text / 3.0,
+                canvas.text.text
             )
             .unwrap();
         }

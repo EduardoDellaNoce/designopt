@@ -32,9 +32,11 @@
   100 pixels per inch of the figure. Dash lengths stay multiples of the drawn width.
 - Add `TextOptions { font_size, color }` and `LegendOptions { font_size }`, and the fields
   `ProjectionStyle::axis_label_options` (the DesignOptPy keyword) and `ProjectionStyle::legend_options` (default
-  all `None`, no change). A set size in points draws `font_size * 100/72` pixels: the axis-label size and color
-  apply to both axis labels, and the legend size applies to the entry texts, with legend rows 1.5 times that size
-  high. A size that is not finite and positive is an input error ("font sizes must be finite and positive").
+  all `None`, no change: the axis labels keep 15/16 of `PlotOptions::label_font_size` and the legend entries
+  `PlotOptions::legend_font_size`). A set size in points draws `font_size * 100/72` pixels in place of the
+  `PlotOptions` size: the axis-label size and color apply to both axis labels, and the legend size applies to the
+  entry texts, with legend rows 1.5 times that size high. A size that is not finite and positive is an input error
+  ("font sizes must be finite and positive").
 
 ### SSO, evolution, box, and projection figures
 
@@ -251,6 +253,35 @@
   rule for wide positive values.
 - Add `serde_json` (with `float_roundtrip`) as a dev-dependency, so the tests read the DesignOptPy reference
   vectors in `tests/data/reference-vectors` bit for bit. `tests/data/SOURCE-LICENSE.txt` lists their sources.
+- Add `PlotOptions` text sizes `text_font_size`, `axes_font_size`, `label_font_size`, `title_font_size`, and
+  `legend_font_size` (defaults 12, 14, 16, 18, and 14 pixels: no visible change) and `interpreter`
+  (`TextInterpreter::Tex` default, `None` shows carets literally), with the category names of DesignOptPy
+  `format_figure_text`. Every renderer that takes `PlotOptions` draws these sizes; texts at another size keep their
+  ratio to their category, and layout bands grow with their text (in a full `scatter_matrix_svg`, the band above
+  the data areas holds the histogram captions). Text sizes that cannot fit are an input error before any SVG is
+  written: the "figure is too small" or "figure is too narrow" error of a figure, or its 32768-pixel limit per side.
+  `PlotOptions::validate` rejects a size that is not finite and positive ("font sizes must be finite and
+  positive"). `sso_metric_views`, `sso_comparison_views`, and
+  `surrogate_sections_svg` draw the default sizes. The member numbers of `truss_diagnostic_svg`
+  (`TrussTextStyle::fontsize: None`) and the scene labels follow `text_font_size`.
+- Add `LengthUnit` (`px`, `pt`, `in`, `cm`, `mm`) and `PlotOptions::set_figure_size` (physical size at 96 pixels per
+  inch, rounded to whole pixels; sizes under 240 by 200 pixels are an input error).
+- Legend entry texts carry an explicit `font-size` (the legend size); before, they took the 14-pixel size of the
+  root group. The SSO multi-panel frame writes the size of its panel titles too. Result signal: none.
+- The SSO multi-panel frame (`projection_svg`, `component_evolution_svg`, `sso_metric_views`, and
+  `sso_comparison_views`) returns the input error "figure is too small for its text sizes: increase the width or
+  reduce the text sizes" when its margins would put a data area outside the figure width, or when the layout is not
+  finite or taller than 4294967295 pixels. Before, it returned an SVG with the data area outside the figure or with
+  nonfinite coordinates.
+- Add `azimuth_rotation_gif` (feature `gif-export`): writes one full azimuth turn as a looping GIF through
+  `animation::write_gif`, one frame at a time, without a frame-count limit; by default the frame delay is
+  `round(1000 / frames_per_second)` milliseconds, stored in hundredths, as in DesignOptPy. `GifOptions` gives an
+  explicit delay, the loop count, and the comment. The rotation and plot options are checked before any file work,
+  and a failed export keeps the previous file. The README rotation example now writes the frames with
+  `animation::write_frame_sequence`, so the run-folder index plays them with a slider.
+- Visible change: a `ColorCategory` or `SceneLegendEntry` with an empty label gets no legend entry, as series and
+  boxes already did. The same holds for an empty Bayesian curve, mean, or earlier-design label and for a projection
+  layer with an empty label. The samples and marks stay drawn.
 
 ### Truss figures and component panels
 

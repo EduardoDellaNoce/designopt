@@ -637,8 +637,10 @@ pub(crate) fn diagnostic_layout(
     }
     // Direct labels of reference lines lie where the fewest records are, with a halo. Each
     // candidate place is a box of the label size; the place with the fewest records wins.
+    // Direct labels take the general text size.
+    let size = canvas.text.text;
     let crowding = |x0: f64, y0: f64, anchor: &str, text: &str| {
-        let width = crate::frame::text_width(text, 12.0);
+        let width = crate::frame::text_width(text, size);
         let left = match anchor {
             "end" => x0 - width,
             "middle" => x0 - width / 2.0,
@@ -649,7 +651,7 @@ pub(crate) fn diagnostic_layout(
             .filter(|(px, py)| {
                 *px >= left - 4.0
                     && *px <= left + width + 4.0
-                    && *py >= y0 - 14.0
+                    && *py >= y0 - (size + 2.0)
                     && *py <= y0 + 5.0
             })
             .count()
@@ -666,8 +668,8 @@ pub(crate) fn diagnostic_layout(
                 let (px, _) = canvas.screen(at_x(*value), y.high);
                 (
                     vec![
-                        (px + 5.0, top_edge + 15.0, "start"),
-                        (px - 5.0, top_edge + 15.0, "end"),
+                        (px + 5.0, top_edge + 3.0 + size, "start"),
+                        (px - 5.0, top_edge + 3.0 + size, "end"),
                         (px + 5.0, bottom_edge - 8.0, "start"),
                         (px - 5.0, bottom_edge - 8.0, "end"),
                     ],
@@ -685,10 +687,10 @@ pub(crate) fn diagnostic_layout(
                     vec![
                         (right_edge - 6.0, py - 6.0, "end"),
                         (left_edge + 6.0, py - 6.0, "start"),
-                        (right_edge - 6.0, py + 15.0, "end"),
-                        (left_edge + 6.0, py + 15.0, "start"),
+                        (right_edge - 6.0, py + 3.0 + size, "end"),
+                        (left_edge + 6.0, py + 3.0 + size, "start"),
                         ((left_edge + right_edge) / 2.0, py - 6.0, "middle"),
-                        ((left_edge + right_edge) / 2.0, py + 15.0, "middle"),
+                        ((left_edge + right_edge) / 2.0, py + 3.0 + size, "middle"),
                     ],
                     label,
                     color,
@@ -703,11 +705,11 @@ pub(crate) fn diagnostic_layout(
             .iter()
             .min_by_key(|(px, py, anchor)| crowding(*px, *py, anchor, &text))
             .expect("candidate places exist");
-        halo_text(&mut canvas.svg, best.0, best.1, best.2, &text, *color);
+        halo_text(&mut canvas.svg, best.0, best.1, best.2, &text, *color, size);
     }
     for (point, text, color) in &extras.labels {
         let (px, py) = canvas.point(point[0], point[1]);
-        label_chip(&mut canvas.svg, px, py, &escape(text), *color, 12.0);
+        label_chip(&mut canvas.svg, px, py, &escape(text), *color, size);
     }
     // Unavailable values are marked on the horizontal axis, outside the data area, so the
     // marker cannot be read as a value.
@@ -726,7 +728,8 @@ pub(crate) fn diagnostic_layout(
 }
 
 /// Draw text with a white halo at screen coordinates, in a darker shade of `color`.
-/// `text` is escaped markup.
+/// `text` is escaped markup; `size` is the font size in pixels (the general text size of the
+/// figure).
 pub(crate) fn halo_text(
     svg: &mut String,
     x: f64,
@@ -734,10 +737,11 @@ pub(crate) fn halo_text(
     anchor: &str,
     text: &str,
     color: [u8; 3],
+    size: f64,
 ) {
     write!(
         svg,
-        "<text x=\"{x:.2}\" y=\"{y:.2}\" text-anchor=\"{anchor}\" font-size=\"12\" fill=\"{}\" stroke=\"#ffffff\" stroke-width=\"3\" stroke-linejoin=\"round\" paint-order=\"stroke\">{text}</text>",
+        "<text x=\"{x:.2}\" y=\"{y:.2}\" text-anchor=\"{anchor}\" font-size=\"{size}\" fill=\"{}\" stroke=\"#ffffff\" stroke-width=\"3\" stroke-linejoin=\"round\" paint-order=\"stroke\">{text}</text>",
         rgb(if is_light_color(color) {
             crate::style::darker_color(color, 0.6)
         } else {
@@ -746,9 +750,6 @@ pub(crate) fn halo_text(
     )
     .unwrap();
 }
-
-/// Font size, in pixels, of annotation labels on chips, such as member numbers.
-pub(crate) const LABEL_FONT_SIZE: f64 = 12.0;
 
 /// Draw text centered on a screen point over an opaque white chip (a small rounded box), in a
 /// darker shade of `color` for light colors. The chip hides the line under the text, so a line

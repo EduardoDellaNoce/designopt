@@ -18,17 +18,60 @@
 
 use crate::frame::{GlyphPaint, Ticks, glyph_svg, line_color, scale_by_power_of_ten, text_width};
 use crate::style::{AXIS, BACKGROUND, FONT_FAMILY, GRID, MUTED_TEXT, MarkerShape, TEXT, hex};
-use crate::{Axis, SvgPlot, escape, label_markup};
+use crate::{Axis, FigureText, Result, SvgPlot, TextInterpreter, escape, invalid, label_markup};
 use std::fmt::Write;
 
-/// Text size of tick labels, legend entries, and panel titles, in pixels.
-const FONT_SIZE: f64 = 14.0;
-/// Text size of axis labels, in pixels.
-const LABEL_SIZE: f64 = 15.0;
-/// Text size of caption notes and of the count note, in pixels.
-const NOTE_SIZE: f64 = 12.0;
-/// Height of one legend row, in pixels.
-const LEGEND_ROW: f64 = 21.0;
+/// Text sizes of the frame in pixels, from the categories of a [`FigureText`]: tick labels take
+/// the axes size (the size of the root group), legend entries the legend size, panel titles and
+/// row headings 14/16 of the label size (panel captions), axis labels 15/16 of the label size,
+/// the figure title the title size, and caption notes and the count note the general text size.
+/// At the default sizes these are 14, 14, 14, 15, 18, and 12 pixels.
+#[derive(Clone, Copy, Debug)]
+struct FrameText {
+    /// Tick labels of every axis.
+    ticks: f64,
+    /// Legend entries.
+    legend: f64,
+    /// Height of one legend row: 1.5 legend sizes (21 at the default).
+    legend_row: f64,
+    /// Panel titles and row headings.
+    caption: f64,
+    /// Axis labels.
+    label: f64,
+    /// Figure title.
+    title: f64,
+    /// Caption notes and the count note.
+    note: f64,
+    /// Markup rule of the texts of the caller: titles, labels, legend entries, and notes.
+    interpreter: TextInterpreter,
+}
+
+impl FrameText {
+    /// Return the frame sizes for the text categories of `text`.
+    fn of(text: FigureText) -> Self {
+        Self {
+            ticks: text.axes,
+            legend: text.legend,
+            legend_row: text.legend_row(),
+            caption: text.label * 14.0 / 16.0,
+            label: text.label * 15.0 / 16.0,
+            title: text.title,
+            note: text.text,
+            interpreter: text.interpreter,
+        }
+    }
+
+    /// Escape a text of the caller and apply the markup of the interpreter.
+    fn markup(self, text: &str) -> String {
+        label_markup(text, self.interpreter)
+    }
+}
+
+/// Escape a tick label and write its powers ("10^3") as superscripts. Tick labels are numbers
+/// that the frame writes, so their markup does not depend on the interpreter.
+fn tick_markup(text: &str) -> String {
+    label_markup(text, TextInterpreter::Tex)
+}
 
 /// Tick rule of one axis.
 #[derive(Clone, Debug, Default)]
@@ -515,7 +558,8 @@ pub(crate) struct Panel {
     /// Keep the data area square: it shrinks to the largest square that fits its place and is
     /// centered there, so equal axis ranges get equal screen lengths.
     pub(crate) square: bool,
-    /// Text size of the axis labels in pixels; `None` keeps [`LABEL_SIZE`].
+    /// Text size of the axis labels in pixels; `None` keeps the axis-label size of the figure
+    /// text (see [`FrameText`]: 15/16 of the label size, 15 pixels by default).
     pub(crate) label_size: Option<f64>,
     /// Text color of the axis labels; `None` keeps the figure text color.
     pub(crate) label_color: Option<[u8; 3]>,
@@ -543,14 +587,15 @@ impl Panel {
         }
     }
 
-    /// Return the text size of the axis labels in pixels.
-    fn axis_label_size(&self) -> f64 {
-        self.label_size.unwrap_or(LABEL_SIZE)
+    /// Return the text size of the axis labels in pixels: the panel size, else the axis-label
+    /// size of `text`.
+    fn axis_label_size(&self, text: FrameText) -> f64 {
+        self.label_size.unwrap_or(text.label)
     }
 
     /// Return the SVG attributes of an axis label: its size and, when set, its color.
-    fn axis_label_attributes(&self) -> String {
-        let mut attributes = format!(" font-size=\"{}\"", size_text(self.axis_label_size()));
+    fn axis_label_attributes(&self, text: FrameText) -> String {
+        let mut attributes = format!(" font-size=\"{}\"", size_text(self.axis_label_size(text)));
         if let Some(color) = self.label_color {
             write!(attributes, " fill=\"{}\"", hex(color)).unwrap();
         }
@@ -617,13 +662,14 @@ pub(crate) enum Key {
 }
 
 impl Key {
-    /// Return the escaped markup of the entry text, or `None` for a break.
-    fn markup(&self) -> Option<String> {
+    /// Return the escaped markup of the entry text with the markup rule of `text`, or `None` for
+    /// a break.
+    fn markup(&self, text: FrameText) -> Option<String> {
         match self {
-            Self::Line { text, .. }
-            | Self::Glyph { text, .. }
-            | Self::Patch { text, .. }
-            | Self::Header { text } => Some(label_markup(text)),
+            Self::Line { text: entry, .. }
+            | Self::Glyph { text: entry, .. }
+            | Self::Patch { text: entry, .. }
+            | Self::Header { text: entry } => Some(text.markup(entry)),
             Self::Break => None,
         }
     }
@@ -660,10 +706,9 @@ pub(crate) struct FigureSpec {
     /// Total figure height in pixels; the data height of the first row grows or shrinks to
     /// reach it (at least 60 pixels). `None` keeps the row heights.
     pub(crate) fixed_height: Option<f64>,
-    /// Text size of the legend entries in pixels; `None` keeps [`FONT_SIZE`]. A legend row is
-    /// 1.5 times this size high (21 pixels at 14), and the entry widths use it. The handles keep
-    /// their size.
-    pub(crate) legend_size: Option<f64>,
+    /// Text sizes and interpreter of the figure. Views with [`crate::PlotOptions`] fill it from
+    /// their options; the SSO run-history views use [`FigureText::STANDARD`].
+    pub(crate) text: FigureText,
 }
 
 /// Screen rectangle of a panel data area.
@@ -684,14 +729,14 @@ fn lines(text: &str) -> usize {
     }
 }
 
-/// Return the widest tick label of an axis in pixels.
-fn tick_width(axis: &AxisSpec, count: usize) -> f64 {
+/// Return the widest tick label of an axis in pixels, at the tick-label size of `text`.
+fn tick_width(axis: &AxisSpec, count: usize, text: FrameText) -> f64 {
     if !axis.tick_labels {
         return 0.0;
     }
     axis.ticks(count)
         .iter()
-        .map(|(_, text)| text_width(&label_markup(text), FONT_SIZE))
+        .map(|(_, label)| text_width(&tick_markup(label), text.ticks))
         .fold(0.0, f64::max)
 }
 
@@ -701,41 +746,42 @@ fn vertical_count(height: f64) -> usize {
 }
 
 /// Return the left margin of a panel: tick labels and axis label.
-fn left_margin(panel: &Panel, height: f64) -> f64 {
-    let ticks = tick_width(&panel.y, vertical_count(height));
+fn left_margin(panel: &Panel, height: f64, text: FrameText) -> f64 {
+    let ticks = tick_width(&panel.y, vertical_count(height), text);
     8.0 + if ticks > 0.0 { ticks + 9.0 } else { 0.0 }
-        + lines(&panel.y.label) as f64 * (panel.axis_label_size() + 4.0)
+        + lines(&panel.y.label) as f64 * (panel.axis_label_size(text) + 4.0)
         + 6.0
 }
 
 /// Return the right margin of a panel: right axis and room for direct labels.
-fn right_margin(panel: &Panel, height: f64) -> f64 {
+fn right_margin(panel: &Panel, height: f64, text: FrameText) -> f64 {
     let axis = panel.right.as_ref().map_or(0.0, |right| {
-        tick_width(right, vertical_count(height))
+        tick_width(right, vertical_count(height), text)
             + 9.0
-            + lines(&right.label) as f64 * (panel.axis_label_size() + 4.0)
+            + lines(&right.label) as f64 * (panel.axis_label_size(text) + 4.0)
             + 4.0
     });
     14.0 + axis + panel.right_room
 }
 
 /// Return the band above a panel: titles and top axis.
-fn top_band(panel: &Panel) -> f64 {
-    let titles = lines(&panel.title_left).max(panel.title_right.len()) as f64 * (FONT_SIZE + 3.0);
+fn top_band(panel: &Panel, text: FrameText) -> f64 {
+    let titles =
+        lines(&panel.title_left).max(panel.title_right.len()) as f64 * (text.caption + 3.0);
     let top = panel.top.as_ref().map_or(0.0, |top| {
-        8.0 + FONT_SIZE + 4.0 + lines(&top.label) as f64 * (panel.axis_label_size() + 4.0)
+        8.0 + text.ticks + 4.0 + lines(&top.label) as f64 * (panel.axis_label_size(text) + 4.0)
     });
     titles + top + if titles + top > 0.0 { 6.0 } else { 4.0 }
 }
 
 /// Return the band below a panel: tick labels and axis label.
-fn bottom_band(panel: &Panel) -> f64 {
+fn bottom_band(panel: &Panel, text: FrameText) -> f64 {
     let ticks = if panel.x.tick_labels {
-        8.0 + FONT_SIZE + 4.0
+        8.0 + text.ticks + 4.0
     } else {
         6.0
     };
-    ticks + lines(&panel.x.label) as f64 * (panel.axis_label_size() + 4.0) + 4.0
+    ticks + lines(&panel.x.label) as f64 * (panel.axis_label_size(text) + 4.0) + 4.0
 }
 
 /// Split plain text into lines of at most `limit` pixels at spaces; line breaks stay.
@@ -761,56 +807,47 @@ pub(crate) fn wrap(text: &str, limit: f64, size: f64) -> Vec<String> {
     result
 }
 
-/// Return the width of a legend entry with text of `size` pixels, including the space before
+/// Return the width of a legend entry at the legend size of `text`, including the space before
 /// the next entry. An entry text with line breaks is as wide as its widest line.
-fn key_width(key: &Key, size: f64) -> f64 {
-    let text = key.markup().map_or(0.0, |m| {
+fn key_width(key: &Key, text: FrameText) -> f64 {
+    let width = key.markup(text).map_or(0.0, |m| {
         m.split('\n')
-            .map(|line| text_width(line, size))
+            .map(|line| text_width(line, text.legend))
             .fold(0.0, f64::max)
     });
-    key.handle_width() + 6.0 + text + 18.0
+    key.handle_width() + 6.0 + width + 18.0
 }
 
 /// Return the number of text lines of a legend entry: a line break in its text starts a line.
-fn key_lines(key: &Key) -> usize {
-    key.markup().map_or(1, |m| m.split('\n').count())
+fn key_lines(key: &Key, text: FrameText) -> usize {
+    key.markup(text).map_or(1, |m| m.split('\n').count())
 }
 
-/// Return the height of the legend rows: each row takes one legend row of `row` pixels
-/// ([`LEGEND_ROW`] at the default size) per line of its entry with the most lines, so an entry of
-/// two lines takes two rows of height.
-fn legend_height(keys: &[Key], rows: &[Vec<usize>], row: f64) -> f64 {
+/// Return the height of the legend rows: each row takes one legend row height (1.5 legend sizes,
+/// 21 pixels by default) per line of its entry with the most lines, so an entry of two lines takes
+/// two rows of height.
+fn legend_height(keys: &[Key], rows: &[Vec<usize>], text: FrameText) -> f64 {
     rows.iter()
-        .map(|entries| {
-            entries
-                .iter()
-                .map(|&i| key_lines(&keys[i]))
+        .map(|row| {
+            row.iter()
+                .map(|&i| key_lines(&keys[i], text))
                 .max()
                 .unwrap_or(1) as f64
-                * row
+                * text.legend_row
         })
         .sum()
 }
 
-/// Return the text size and the row height of legend entries in pixels for a legend size
-/// (`None`: [`FONT_SIZE`] and [`LEGEND_ROW`]). A row is 1.5 times the text size high.
-fn legend_metrics(legend_size: Option<f64>) -> (f64, f64) {
-    legend_size.map_or((FONT_SIZE, LEGEND_ROW), |size| (size, 1.5 * size))
-}
-
 /// Return the height in pixels of the legend rows of a figure `width` pixels wide with the entries
-/// `keys` and the legend size `legend_size` (see [`FigureSpec::legend_size`]), as [`render`] lays
-/// them out: the rows of [`legend_rows`] with the heights of [`legend_height`]. No entry gives
-/// zero.
-pub(crate) fn legend_rows_height(keys: &[Key], width: f64, legend_size: Option<f64>) -> f64 {
-    let (size, row) = legend_metrics(legend_size);
-    legend_height(keys, &legend_rows(keys, width - 32.0, size), row)
+/// `keys` and the text sizes `text` (see [`FigureSpec::text`]), as [`render`] lays them out: the
+/// rows of [`legend_rows`] with the heights of [`legend_height`]. No entry gives zero.
+pub(crate) fn legend_rows_height(keys: &[Key], width: f64, text: FigureText) -> f64 {
+    let text = FrameText::of(text);
+    legend_height(keys, &legend_rows(keys, width - 32.0, text), text)
 }
 
-/// Split legend entries with text of `size` pixels into rows that fit `available` pixels; a
-/// [`Key::Break`] starts a row.
-fn legend_rows(keys: &[Key], available: f64, size: f64) -> Vec<Vec<usize>> {
+/// Split legend entries into rows that fit `available` pixels; a [`Key::Break`] starts a row.
+fn legend_rows(keys: &[Key], available: f64, text: FrameText) -> Vec<Vec<usize>> {
     let mut rows: Vec<Vec<usize>> = Vec::new();
     let mut used = f64::INFINITY;
     for (index, key) in keys.iter().enumerate() {
@@ -818,13 +855,13 @@ fn legend_rows(keys: &[Key], available: f64, size: f64) -> Vec<Vec<usize>> {
             used = f64::INFINITY;
             continue;
         }
-        let entry = key_width(key, size);
-        if used + entry > available {
+        let size = key_width(key, text);
+        if used + size > available {
             rows.push(Vec::new());
             used = 0.0;
         }
         rows.last_mut().expect("a row exists").push(index);
-        used += entry;
+        used += size;
     }
     rows
 }
@@ -926,10 +963,11 @@ fn fill_path(svg: &mut String, d: &str, fill: &Fill) {
     }
 }
 
-/// Draw text lines with a white halo; `markup` is escaped, lines are split at line breaks.
+/// Draw text lines with a white halo; the text is escaped with the markup of `interpreter`, and
+/// lines are split at line breaks.
 #[allow(
     clippy::too_many_arguments,
-    reason = "Position, anchor, size, color, and halo are the distinct properties of one text."
+    reason = "Position, anchor, size, color, halo, and markup are the distinct properties of one text."
 )]
 fn text_lines(
     svg: &mut String,
@@ -940,6 +978,7 @@ fn text_lines(
     size: f64,
     color: [u8; 3],
     halo: bool,
+    interpreter: TextInterpreter,
 ) {
     for (index, line) in text.split('\n').enumerate() {
         write!(
@@ -953,7 +992,7 @@ fn text_lines(
             } else {
                 ""
             },
-            label_markup(line)
+            label_markup(line, interpreter)
         )
         .unwrap();
     }
@@ -961,34 +1000,51 @@ fn text_lines(
 
 /// Return the height in pixels that [`render`] gives a figure with its row heights.
 fn total_height(figure: &FigureSpec) -> f64 {
+    let text = FrameText::of(figure.text);
     let mut top = 8.0;
     if !figure.title.is_empty() {
-        top += 26.0;
+        top += text.title + 8.0;
     }
-    top += 2.0 + legend_rows_height(&figure.legend, figure.width, figure.legend_size) + 6.0;
+    let rows = legend_rows(&figure.legend, figure.width - 32.0, text);
+    top += 2.0 + legend_height(&figure.legend, &rows, text) + 6.0;
     for row in &figure.rows {
         top += row.gap;
         if !row.heading.is_empty() {
-            top += FONT_SIZE + 4.0;
+            top += text.caption + 4.0;
         }
-        top += row.panels.iter().map(top_band).fold(0.0, f64::max)
+        top += row
+            .panels
+            .iter()
+            .map(|panel| top_band(panel, text))
+            .fold(0.0, f64::max)
             + row.height
-            + row.panels.iter().map(bottom_band).fold(0.0, f64::max);
+            + row
+                .panels
+                .iter()
+                .map(|panel| bottom_band(panel, text))
+                .fold(0.0, f64::max);
     }
     let notes: usize = figure
         .notes
         .iter()
-        .map(|note| wrap(note, figure.width - 16.0, NOTE_SIZE).len())
+        .map(|note| wrap(note, figure.width - 16.0, text.note).len())
         .sum();
-    (top + 4.0 + notes as f64 * (NOTE_SIZE + 4.0) + 22.0).round()
+    (top + 4.0 + notes as f64 * (text.note + 4.0) + (text.note + 10.0)).round()
 }
 
 /// Lay out and draw a figure on one SVG canvas.
 ///
 /// Input: a figure description; every axis has finite ordered limits (logarithmic ones positive).
+/// Its `text` gives the text sizes (see [`FrameText`]) and the markup rule of the caller's texts.
 /// Output: the SVG document with the counts of the description and the count note
 /// `"{items} shown: N; omitted as nonfinite: M"`.
-pub(crate) fn render(figure: &FigureSpec) -> SvgPlot {
+///
+/// Errors (`InvalidInput`, before any SVG is written): "figure is too small for its text sizes:
+/// increase the width or reduce the text sizes" when the text bands and margins leave a data area
+/// outside the figure width, or make the layout nonfinite or taller than 4294967295 pixels (the
+/// largest [`crate::PlotOptions`] height). A data area keeps at least 20 pixels of width, so tick
+/// and axis labels wider than their panel would otherwise push it past the right edge.
+pub(crate) fn render(figure: &FigureSpec) -> Result<SvgPlot> {
     if let Some(total) = figure.fixed_height
         && !figure.rows.is_empty()
     {
@@ -998,31 +1054,31 @@ pub(crate) fn render(figure: &FigureSpec) -> SvgPlot {
         adjusted.rows[0].height = (adjusted.rows[0].height + total - natural).max(60.0);
         return render(&adjusted);
     }
+    let text = FrameText::of(figure.text);
     let width = figure.width;
     let mut top = 8.0;
     let mut title_y = None;
     if !figure.title.is_empty() {
-        top += 18.0 + 4.0;
+        top += text.title + 4.0;
         title_y = Some(top);
         top += 4.0;
     }
-    let (legend_size, legend_row) = legend_metrics(figure.legend_size);
-    let rows = legend_rows(&figure.legend, width - 32.0, legend_size);
+    let rows = legend_rows(&figure.legend, width - 32.0, text);
     let legend_top = top + 2.0;
-    top = legend_top + legend_height(&figure.legend, &rows, legend_row) + 6.0;
+    top = legend_top + legend_height(&figure.legend, &rows, text) + 6.0;
     // One left and one right margin for every single-panel row, so stacked axes align.
     let single = |row: &PanelRow| row.panels.len() == 1;
     let shared_left = figure
         .rows
         .iter()
         .filter(|row| single(row))
-        .map(|row| left_margin(&row.panels[0], row.height))
+        .map(|row| left_margin(&row.panels[0], row.height, text))
         .fold(0.0, f64::max);
     let shared_right = figure
         .rows
         .iter()
         .filter(|row| single(row))
-        .map(|row| right_margin(&row.panels[0], row.height))
+        .map(|row| right_margin(&row.panels[0], row.height, text))
         .fold(0.0, f64::max);
     // Panel rectangles.
     let mut placed: Vec<(usize, usize, Rect)> = Vec::new();
@@ -1030,11 +1086,19 @@ pub(crate) fn render(figure: &FigureSpec) -> SvgPlot {
     for (row_index, row) in figure.rows.iter().enumerate() {
         top += row.gap;
         if !row.heading.is_empty() {
-            top += FONT_SIZE + 4.0;
+            top += text.caption + 4.0;
             headings.push((top - 3.0, &row.heading));
         }
-        let band_top = row.panels.iter().map(top_band).fold(0.0, f64::max);
-        let band_bottom = row.panels.iter().map(bottom_band).fold(0.0, f64::max);
+        let band_top = row
+            .panels
+            .iter()
+            .map(|panel| top_band(panel, text))
+            .fold(0.0, f64::max);
+        let band_bottom = row
+            .panels
+            .iter()
+            .map(|panel| bottom_band(panel, text))
+            .fold(0.0, f64::max);
         let weights: Vec<f64> = if row.weights.len() == row.panels.len() {
             row.weights.clone()
         } else {
@@ -1048,8 +1112,8 @@ pub(crate) fn render(figure: &FigureSpec) -> SvgPlot {
                 (shared_left, shared_right)
             } else {
                 (
-                    left_margin(panel, row.height),
-                    right_margin(panel, row.height),
+                    left_margin(panel, row.height, text),
+                    right_margin(panel, row.height, text),
                 )
             };
             let mut rect = Rect {
@@ -1073,10 +1137,26 @@ pub(crate) fn render(figure: &FigureSpec) -> SvgPlot {
     let note_lines: Vec<String> = figure
         .notes
         .iter()
-        .flat_map(|note| wrap(note, width - 16.0, NOTE_SIZE))
+        .flat_map(|note| wrap(note, width - 16.0, text.note))
         .collect();
     let notes_top = top + 4.0;
-    let height = (notes_top + note_lines.len() as f64 * (NOTE_SIZE + 4.0) + 22.0).round();
+    // The count note line: 22 pixels for 12-pixel text.
+    let height =
+        (notes_top + note_lines.len() as f64 * (text.note + 4.0) + (text.note + 10.0)).round();
+    // The text sizes set the margins and bands. Margins wider than the figure leave a data area
+    // outside it, and huge sizes give a nonfinite or unbounded layout: the text does not fit.
+    let inside = |rect: &Rect| {
+        rect.left >= 0.0
+            && rect.left + rect.width <= width
+            && rect.top.is_finite()
+            && rect.height.is_finite()
+    };
+    let bounded = height.is_finite() && height <= f64::from(u32::MAX);
+    if !bounded || !placed.iter().all(|(_, _, rect)| inside(rect)) {
+        return Err(invalid(
+            "figure is too small for its text sizes: increase the width or reduce the text sizes",
+        ));
+    }
     let mut svg = format!(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{w}\" height=\"{height}\" viewBox=\"0 0 {w} {height}\" role=\"img\"><title>{}</title><rect width=\"100%\" height=\"100%\" fill=\"{BACKGROUND}\"/>",
         escape(&figure.title),
@@ -1124,86 +1204,87 @@ pub(crate) fn render(figure: &FigureSpec) -> SvgPlot {
     svg.push_str("</defs>");
     write!(
         svg,
-        "<g font-family=\"{FONT_FAMILY}\" font-size=\"{FONT_SIZE}\" fill=\"{TEXT}\">"
+        "<g font-family=\"{FONT_FAMILY}\" font-size=\"{}\" fill=\"{TEXT}\">",
+        text.ticks
     )
     .unwrap();
     if let Some(baseline) = title_y {
         write!(
             svg,
-            "<text x=\"{:.1}\" y=\"{baseline:.1}\" text-anchor=\"middle\" font-size=\"18\">{}</text>",
+            "<text x=\"{:.1}\" y=\"{baseline:.1}\" text-anchor=\"middle\" font-size=\"{}\">{}</text>",
             width / 2.0,
-            label_markup(&figure.title)
+            text.title,
+            text.markup(&figure.title)
         )
         .unwrap();
     }
-    // A set legend size writes its own text size; the default size inherits that of the group.
-    let legend_attribute = figure
-        .legend_size
-        .map(|size| format!(" font-size=\"{}\"", size_text(size)))
-        .unwrap_or_default();
     let mut row_top = legend_top;
     for row in &rows {
         let total: f64 = row
             .iter()
-            .map(|&i| key_width(&figure.legend[i], legend_size))
+            .map(|&i| key_width(&figure.legend[i], text))
             .sum::<f64>()
             - 18.0;
         let mut x = ((width - total) / 2.0).max(4.0);
         for &index in row {
             let key = &figure.legend[index];
             // The handle sits at the middle of the entry's lines; each line takes one row.
-            let lines = key_lines(key) as f64;
-            draw_key(&mut svg, key, x, row_top + lines * legend_row / 2.0);
+            let lines = key_lines(key, text) as f64;
+            draw_key(&mut svg, key, x, row_top + lines * text.legend_row / 2.0);
             let text_x = x + key.handle_width() + 6.0;
-            for (line_index, line) in key.markup().unwrap_or_default().split('\n').enumerate() {
+            for (line_index, line) in key.markup(text).unwrap_or_default().split('\n').enumerate() {
                 write!(
                     svg,
-                    "<text x=\"{text_x:.2}\" y=\"{:.2}\"{legend_attribute}>{line}</text>",
-                    row_top + (line_index as f64 + 0.5) * legend_row + legend_size * 0.35,
+                    "<text x=\"{text_x:.2}\" y=\"{:.2}\" font-size=\"{}\">{line}</text>",
+                    row_top + (line_index as f64 + 0.5) * text.legend_row + text.legend * 0.35,
+                    size_text(text.legend),
                 )
                 .unwrap();
             }
-            x += key_width(key, legend_size);
+            x += key_width(key, text);
         }
-        row_top += legend_height(&figure.legend, std::slice::from_ref(row), legend_row);
+        row_top += legend_height(&figure.legend, std::slice::from_ref(row), text);
     }
     for (baseline, heading) in headings {
         write!(
             svg,
-            "<text x=\"8\" y=\"{baseline:.2}\" font-size=\"{FONT_SIZE}\" font-weight=\"bold\">{}</text>",
-            label_markup(heading)
+            "<text x=\"8\" y=\"{baseline:.2}\" font-size=\"{}\" font-weight=\"bold\">{}</text>",
+            text.caption,
+            text.markup(heading)
         )
         .unwrap();
     }
     for (clip, (row_index, panel_index, rect)) in placed.iter().enumerate() {
         let row = &figure.rows[*row_index];
-        draw_panel(&mut svg, &row.panels[*panel_index], *rect, clip);
+        draw_panel(&mut svg, &row.panels[*panel_index], *rect, clip, text);
     }
     for (index, line) in note_lines.iter().enumerate() {
         write!(
             svg,
-            "<text x=\"8\" y=\"{:.2}\" font-size=\"{NOTE_SIZE}\" fill=\"{MUTED_TEXT}\">{}</text>",
-            notes_top + (index as f64 + 1.0) * (NOTE_SIZE + 4.0),
-            label_markup(line)
+            "<text x=\"8\" y=\"{:.2}\" font-size=\"{}\" fill=\"{MUTED_TEXT}\">{}</text>",
+            notes_top + (index as f64 + 1.0) * (text.note + 4.0),
+            text.note,
+            text.markup(line)
         )
         .unwrap();
     }
     write!(
         svg,
-        "<text x=\"8\" y=\"{:.1}\" font-size=\"{NOTE_SIZE}\" fill=\"{MUTED_TEXT}\">{}</text></g></svg>",
+        "<text x=\"8\" y=\"{:.1}\" font-size=\"{}\" fill=\"{MUTED_TEXT}\">{}</text></g></svg>",
         height - 7.0,
+        text.note,
         crate::frame::count_note(figure.items, figure.plotted, figure.skipped)
     )
     .unwrap();
-    SvgPlot {
+    Ok(SvgPlot {
         svg,
         plotted: figure.plotted,
         skipped: figure.skipped,
-    }
+    })
 }
 
-/// Draw one panel: grid, marks, axes, ticks, labels, and titles.
-fn draw_panel(svg: &mut String, panel: &Panel, rect: Rect, clip: usize) {
+/// Draw one panel: grid, marks, axes, ticks, labels, and titles, with the sizes of `text`.
+fn draw_panel(svg: &mut String, panel: &Panel, rect: Rect, clip: usize, text: FrameText) {
     let px = |value: f64| panel.x.fraction(value).map(|f| rect.left + rect.width * f);
     let py = |value: f64| {
         panel
@@ -1212,8 +1293,8 @@ fn draw_panel(svg: &mut String, panel: &Panel, rect: Rect, clip: usize) {
             .map(|f| rect.top + rect.height * (1.0 - f))
     };
     let point = |p: [f64; 2]| -> Option<(f64, f64)> { Some((px(p[0])?, py(p[1])?)) };
-    let label_size = panel.axis_label_size();
-    let label_attributes = panel.axis_label_attributes();
+    let label_size = panel.axis_label_size(text);
+    let label_attributes = panel.axis_label_attributes(text);
     let pos_x = |pos: Pos| match pos {
         Pos::Data(v) => px(v),
         Pos::Frac(f) => Some(rect.left + rect.width * f),
@@ -1231,7 +1312,7 @@ fn draw_panel(svg: &mut String, panel: &Panel, rect: Rect, clip: usize) {
         while count > 2 {
             let widest = x_ticks
                 .iter()
-                .map(|(_, t)| text_width(&label_markup(t), FONT_SIZE))
+                .map(|(_, t)| text_width(&tick_markup(t), text.ticks))
                 .fold(0.0, f64::max);
             let spacing = if x_ticks.len() > 1 {
                 rect.width / (x_ticks.len() - 1) as f64
@@ -1375,7 +1456,7 @@ fn draw_panel(svg: &mut String, panel: &Panel, rect: Rect, clip: usize) {
                 y,
                 dx,
                 dy,
-                text,
+                text: label,
                 anchor,
                 color,
                 size,
@@ -1383,7 +1464,17 @@ fn draw_panel(svg: &mut String, panel: &Panel, rect: Rect, clip: usize) {
             } => {
                 if let (Some(sx), Some(sy)) = (pos_x(*x), pos_y(*y)) {
                     let target = if *clip { &mut *svg } else { &mut outside };
-                    text_lines(target, sx + dx, sy + dy, text, *anchor, *size, *color, true);
+                    text_lines(
+                        target,
+                        sx + dx,
+                        sy + dy,
+                        label,
+                        *anchor,
+                        *size,
+                        *color,
+                        true,
+                        text.interpreter,
+                    );
                 }
             }
             Mark::Arrow { x, color } => {
@@ -1526,43 +1617,43 @@ fn draw_panel(svg: &mut String, panel: &Panel, rect: Rect, clip: usize) {
         .unwrap();
     }
     if panel.x.tick_labels {
-        for (value, text) in &x_ticks {
+        for (value, label) in &x_ticks {
             if let Some(x) = px(*value) {
                 write!(
                     svg,
                     "<text x=\"{x:.2}\" y=\"{:.2}\" text-anchor=\"middle\">{}</text>",
-                    bottom + 8.0 + FONT_SIZE,
-                    label_markup(text)
+                    bottom + 8.0 + text.ticks,
+                    tick_markup(label)
                 )
                 .unwrap();
             }
         }
     }
-    let y_width = tick_width(&panel.y, vertical_count(rect.height));
+    let y_width = tick_width(&panel.y, vertical_count(rect.height), text);
     if panel.y.tick_labels {
-        for (value, text) in &y_ticks {
+        for (value, label) in &y_ticks {
             if let Some(y) = py(*value) {
                 write!(
                     svg,
                     "<text x=\"{:.2}\" y=\"{:.2}\" text-anchor=\"end\">{}</text>",
                     rect.left - 8.0,
-                    y + FONT_SIZE * 0.35,
-                    label_markup(text)
+                    y + text.ticks * 0.35,
+                    tick_markup(label)
                 )
                 .unwrap();
             }
         }
     }
     if let Some(axis) = &panel.right {
-        let widest = tick_width(axis, vertical_count(rect.height));
-        for (value, text) in &right_ticks {
+        let widest = tick_width(axis, vertical_count(rect.height), text);
+        for (value, label) in &right_ticks {
             if let Some(f) = axis.fraction(*value) {
                 write!(
                     svg,
                     "<text x=\"{:.2}\" y=\"{:.2}\">{}</text>",
                     right + 8.0,
-                    rect.top + rect.height * (1.0 - f) + FONT_SIZE * 0.35,
-                    label_markup(text)
+                    rect.top + rect.height * (1.0 - f) + text.ticks * 0.35,
+                    tick_markup(label)
                 )
                 .unwrap();
             }
@@ -1579,19 +1670,19 @@ fn draw_panel(svg: &mut String, panel: &Panel, rect: Rect, clip: usize) {
                 right + 10.0 + widest + 4.0 + index as f64 * (label_size + 4.0),
                 rect.top + rect.height / 2.0,
                 label_attributes,
-                label_markup(line)
+                text.markup(line)
             )
             .unwrap();
         }
     }
     if let Some(axis) = &panel.top {
-        for (value, text) in &axis.ticks {
+        for (value, label) in &axis.ticks {
             if let Some(x) = px(*value) {
                 write!(
                     svg,
                     "<text x=\"{x:.2}\" y=\"{:.2}\" text-anchor=\"middle\">{}</text>",
                     rect.top - 9.0,
-                    label_markup(text)
+                    tick_markup(label)
                 )
                 .unwrap();
             }
@@ -1600,9 +1691,9 @@ fn draw_panel(svg: &mut String, panel: &Panel, rect: Rect, clip: usize) {
             svg,
             "<text x=\"{:.2}\" y=\"{:.2}\" text-anchor=\"middle\"{}>{}</text>",
             rect.left + rect.width / 2.0,
-            rect.top - 9.0 - FONT_SIZE - 6.0,
+            rect.top - 9.0 - text.ticks - 6.0,
             label_attributes,
-            label_markup(&axis.label)
+            text.markup(&axis.label)
         )
         .unwrap();
     }
@@ -1614,14 +1705,14 @@ fn draw_panel(svg: &mut String, panel: &Panel, rect: Rect, clip: usize) {
                 rect.left + rect.width / 2.0,
                 bottom
                     + if panel.x.tick_labels {
-                        8.0 + FONT_SIZE + 4.0
+                        8.0 + text.ticks + 4.0
                     } else {
                         6.0
                     }
                     + label_size
                     + index as f64 * (label_size + 4.0),
                 label_attributes,
-                label_markup(line)
+                text.markup(line)
             )
             .unwrap();
         }
@@ -1637,7 +1728,7 @@ fn draw_panel(svg: &mut String, panel: &Panel, rect: Rect, clip: usize) {
                 rect.left - 8.0 - gap - 4.0 - offset,
                 rect.top + rect.height / 2.0,
                 label_attributes,
-                label_markup(line)
+                text.markup(line)
             )
             .unwrap();
         }
@@ -1645,17 +1736,18 @@ fn draw_panel(svg: &mut String, panel: &Panel, rect: Rect, clip: usize) {
     let title_base = rect.top
         - 6.0
         - panel.top.as_ref().map_or(0.0, |top| {
-            8.0 + FONT_SIZE + 4.0 + lines(&top.label) as f64 * (label_size + 4.0)
+            8.0 + text.ticks + 4.0 + lines(&top.label) as f64 * (label_size + 4.0)
         });
     if !panel.title_left.is_empty() {
         let count = lines(&panel.title_left);
         for (index, line) in panel.title_left.split('\n').enumerate() {
             write!(
                 svg,
-                "<text x=\"{:.2}\" y=\"{:.2}\">{}</text>",
+                "<text x=\"{:.2}\" y=\"{:.2}\" font-size=\"{}\">{}</text>",
                 rect.left,
-                title_base - (count - 1 - index) as f64 * (FONT_SIZE + 3.0),
-                label_markup(line)
+                title_base - (count - 1 - index) as f64 * (text.caption + 3.0),
+                text.caption,
+                text.markup(line)
             )
             .unwrap();
         }
@@ -1664,10 +1756,11 @@ fn draw_panel(svg: &mut String, panel: &Panel, rect: Rect, clip: usize) {
     for (index, line) in panel.title_right.iter().enumerate() {
         write!(
             svg,
-            "<text x=\"{right:.2}\" y=\"{:.2}\" text-anchor=\"end\" fill=\"{}\">{}</text>",
-            title_base - (count - 1 - index) as f64 * (FONT_SIZE + 3.0),
+            "<text x=\"{right:.2}\" y=\"{:.2}\" text-anchor=\"end\" font-size=\"{}\" fill=\"{}\">{}</text>",
+            title_base - (count - 1 - index) as f64 * (text.caption + 3.0),
+            text.caption,
             hex(panel.title_right_color),
-            label_markup(line)
+            text.markup(line)
         )
         .unwrap();
     }

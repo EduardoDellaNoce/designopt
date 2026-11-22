@@ -63,7 +63,8 @@ pub struct MarkerOptions {
     pub edge_width: Option<f64>,
     /// Opacity of the marks and of their legend key, the Matplotlib `alpha`, in `[0, 1]`.
     pub opacity: Option<f64>,
-    /// Legend label of the layer.
+    /// Legend label of the layer. `None` keeps the default label of the layer; `Some("")` draws
+    /// the marks without a legend entry (the legend rule of DesignOptPy `legend_valid`).
     pub label: Option<String>,
 }
 
@@ -81,22 +82,25 @@ pub struct LineOptions {
     pub opacity: Option<f64>,
 }
 
-/// Text overrides of the axis labels; `None` keeps the frame default.
+/// Text overrides of the axis labels; `None` keeps the default of the figure text.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TextOptions {
     /// Font size in points, the Matplotlib `fontsize`, finite and positive. The figure draws
-    /// `font_size * 100/72` pixels. `None` keeps the 15-pixel axis labels.
+    /// `font_size * 100/72` pixels. `None` keeps the axis-label size of the frame, 15/16 of
+    /// [`PlotOptions::label_font_size`] (15 pixels by default).
     pub font_size: Option<f64>,
     /// Text color. `None` keeps the figure text color.
     pub color: Option<[u8; 3]>,
 }
 
-/// Text overrides of the legend entries; `None` keeps the frame default.
+/// Text overrides of the legend entries; `None` keeps the default of the figure text.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LegendOptions {
     /// Font size of the entry texts in points, the Matplotlib legend `fontsize`, finite and
-    /// positive. The figure draws `font_size * 100/72` pixels, and a legend row is 1.5 times that
-    /// size high. The entry handles keep their size. `None` keeps the 14-pixel entries.
+    /// positive. The figure draws `font_size * 100/72` pixels in place of
+    /// [`PlotOptions::legend_font_size`], and a legend row is 1.5 times that size high. The entry
+    /// handles keep their size. `None` keeps `PlotOptions::legend_font_size` (14 pixels by
+    /// default).
     pub font_size: Option<f64>,
 }
 
@@ -110,7 +114,8 @@ pub struct ProjectionStyle {
     /// last color. At least one color. Default `[BAD_COLOR]`.
     pub requirement_colors: Vec<[u8; 3]>,
     /// Legend label of each violated requirement; a missing label reads "violates requirement
-    /// {k}" with a one-based `k`. Default empty.
+    /// {k}" with a one-based `k`, and an empty label draws the marks without a legend entry.
+    /// Default empty.
     pub requirement_labels: Vec<String>,
     /// Color of model-rejected rows. Default `NEUTRAL_COLOR`.
     pub rejected_color: [u8; 3],
@@ -227,14 +232,18 @@ fn radius_of(area: f64) -> f64 {
 /// bounds), and the row limit `max_points`.
 ///
 /// Output: the SVG with a legend above the axes that names each drawn layer with its count of
-/// rows ("valid design (12)"), then "box intervals" and "solution box" when drawn. `plotted`
+/// rows ("valid design (12)"), then "box intervals" and "solution box" when drawn; a layer with an
+/// empty label gets no legend entry, and without entries no legend is drawn. The text sizes and
+/// the interpreter of `options` apply (see [`PlotOptions`]). `plotted`
 /// counts the rows with finite coordinates once, also when a row carries several marks;
 /// `skipped` counts the rows with a nonfinite coordinate. A plus or cross layer whose caller face
 /// is `none` (`filled: Some(false)`) draws no mark and an empty legend key; its text and count
 /// stay. Line widths, marker sizes, and text sizes of the style are points, drawn at 100/72
 /// pixels per point. The default guides are 1.2 points (1.67 pixels) wide, and the default box is
-/// 1.8 points (2.5 pixels) on a white 3.6-point under-stroke. Unset text options keep the
-/// 15-pixel axis labels and the 14-pixel legend entries of the frame.
+/// 1.8 points (2.5 pixels) on a white 3.6-point under-stroke. The text options replace the
+/// axis-label size and the legend size of `options`; unset, the axis labels keep 15/16 of
+/// `options.label_font_size` and the legend entries `options.legend_font_size` (15 and 14
+/// pixels by default).
 ///
 /// Errors (`InvalidInput`): per-row slices whose lengths differ from `points.nrows()`, points
 /// without two columns, nonfinite or reversed design or box bounds, more rows than `max_points`,
@@ -243,8 +252,11 @@ fn radius_of(area: f64) -> f64 {
 /// nonnegative, an opacity outside `[0, 1]`, a line width that is not finite and positive, dash
 /// entries that are not finite and nonnegative with a positive sum, and a text size that is not
 /// finite and positive (`font sizes must be finite and positive`); the
-/// `PlotOptions::validate` errors; and an `options.x_scale` or `options.y_scale` that is not
-/// linear ("this plot draws linear axes only: set x_scale and y_scale to linear").
+/// `PlotOptions::validate` errors; an `options.x_scale` or `options.y_scale` that is not
+/// linear ("this plot draws linear axes only: set x_scale and y_scale to linear"); and text sizes
+/// whose margins leave no data area inside the figure width or make the figure taller than
+/// 4294967295 pixels ("figure is too small for its text sizes: increase the width or reduce the
+/// text sizes").
 pub fn projection_svg(
     data: &ProjectionData<'_>,
     style: &ProjectionStyle,
@@ -498,7 +510,8 @@ pub fn projection_svg(
                 opacity: layer.opacity,
             }
         };
-        if !layer.rows.is_empty() {
+        // The legend rule: a layer without a label names nothing, so it gets no key.
+        if !layer.rows.is_empty() && !layer.label.is_empty() {
             // The key outline is at least one pixel wide, so a thin outline stays visible. A zero
             // width stays zero: a mark that draws nothing has an empty key, and the text stays.
             legend.push(Key::Glyph {
@@ -600,6 +613,12 @@ pub fn projection_svg(
         });
     }
     let plotted = finite.iter().filter(|&&f| f).count();
+    // A legend size of the style replaces the legend size of the options; the legend rows keep
+    // their height of 1.5 entry sizes.
+    let mut text = options.text();
+    if let Some(points) = style.legend_options.font_size {
+        text.legend = points * PIXELS_PER_POINT;
+    }
     let figure = FigureSpec {
         width: f64::from(options.width),
         title: options.title.clone(),
@@ -610,10 +629,7 @@ pub fn projection_svg(
         plotted,
         skipped: n - plotted,
         fixed_height: Some(f64::from(options.height)),
-        legend_size: style
-            .legend_options
-            .font_size
-            .map(|points| points * PIXELS_PER_POINT),
+        text,
     };
-    Ok(crate::sso_frame::render(&figure))
+    crate::sso_frame::render(&figure)
 }

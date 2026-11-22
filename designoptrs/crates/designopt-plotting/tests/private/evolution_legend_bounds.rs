@@ -81,28 +81,36 @@ fn single_legend() -> EvolutionLegend {
     }
 }
 
-/// Return the start-anchored text elements of the figure font size, `<text x=".." y="..">`
-/// without other attributes (the legend lines and the panel titles), as `(x, markup)`.
-fn start_texts(svg: &str) -> Vec<(f64, String)> {
+/// Return the start-anchored text elements `<text x=".." y="..">`, optionally with a
+/// `font-size`, without other attributes (the legend lines and the panel titles), as
+/// `(x, size, markup)`. A text without its own size has the 14-pixel size of the root group.
+fn start_texts(svg: &str) -> Vec<(f64, f64, String)> {
     svg.split("<text x=\"")
         .skip(1)
         .filter_map(|rest| {
             let (x, rest) = rest.split_once('"')?;
             let rest = rest.strip_prefix(" y=\"")?;
             let (_, rest) = rest.split_once('"')?;
+            let (size, rest) = match rest.strip_prefix(" font-size=\"") {
+                Some(sized) => {
+                    let (size, rest) = sized.split_once('"')?;
+                    (size.parse().ok()?, rest)
+                }
+                None => (14.0, rest),
+            };
             let markup = rest.strip_prefix('>')?.split("</text>").next()?;
-            Some((x.parse().ok()?, markup.to_string()))
+            Some((x.parse().ok()?, size, markup.to_string()))
         })
         .collect()
 }
 
 /// Assert that every start-anchored text of `svg` lies inside `[0, width]` by the crate's text
-/// width estimate at 14 pixels, and that each line of `expected` is one of these texts (a scene
-/// point entry may end with its count, such as " (1)").
+/// width estimate at its drawn size (14 pixels at the default options), and that each line of
+/// `expected` is one of these texts (a scene point entry may end with its count, such as " (1)").
 fn assert_inside(svg: &str, width: f64, expected: &[&str], case: &str) {
     let texts = start_texts(svg);
-    for (x, markup) in &texts {
-        let end = x + text_width(markup, 14.0);
+    for (x, size, markup) in &texts {
+        let end = x + text_width(markup, *size);
         assert!(
             *x >= 0.0 && end <= width,
             "{case}: the line {markup:?} spans [{x:.2}, {end:.2}], outside [0, {width}]"
@@ -111,9 +119,9 @@ fn assert_inside(svg: &str, width: f64, expected: &[&str], case: &str) {
     for label in expected {
         for line in label.split('\n') {
             assert!(
-                texts
-                    .iter()
-                    .any(|(_, markup)| markup == line || markup.starts_with(&format!("{line} ("))),
+                texts.iter().any(
+                    |(_, _, markup)| markup == line || markup.starts_with(&format!("{line} ("))
+                ),
                 "{case}: no legend line {line:?}"
             );
         }

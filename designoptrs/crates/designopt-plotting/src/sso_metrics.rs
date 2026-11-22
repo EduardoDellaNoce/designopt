@@ -22,6 +22,7 @@
 //! parts of an iteration and can overlap or miss work, so the timing views report the time that
 //! no stage covers ("not attributed to a stage") instead of hiding it.
 
+use crate::FigureText;
 use crate::frame::{GlyphPaint, text_width};
 use crate::sso_frame::{
     Anchor, AxisSpec, DASHED, DOTTED, FigureSpec, Fill, Hatch, Key, Mark, Panel, PanelRow, Pos,
@@ -112,8 +113,14 @@ const AXES_HEIGHT: f64 = 320.0;
 /// lie in (0, 1]`; `target_accepted_fraction is given, but the run does not adapt its growth rate
 /// (adaptive_growth=false), so it has no target`; `target_accepted_fraction {value} differs from
 /// the target of the run, {t}; omit it to draw the run's target`; `reference_measure must be
-/// finite and positive`; the label check of `reference_label`; `max_points must be positive`; and
-/// `view records exceed max_points` for a view with more records than `max_points`.
+/// finite and positive`; the label check of `reference_label`; `max_points must be positive`;
+/// `view records exceed max_points` for a view with more records than `max_points`; and `figure is
+/// too small for its text sizes: increase the width or reduce the text sizes` for labels so wide
+/// that a data area would leave the figure.
+///
+/// Text: the views draw the default text sizes of [`crate::PlotOptions`] (12-pixel notes and
+/// direct labels, 14-pixel tick labels, legend entries, and panel titles, 15-pixel axis labels)
+/// with the [`crate::TextInterpreter::Tex`] markup; [`SsoMetricOptions`] has no text-size fields.
 pub fn sso_metric_views(
     history: &SsoRunHistory,
     options: &SsoMetricOptions,
@@ -148,7 +155,7 @@ pub fn sso_metric_views(
             }
             views.push(NamedPlot {
                 name: name.into(),
-                plot: render(&figure),
+                plot: render(&figure)?,
             });
         }
         Ok(())
@@ -363,7 +370,7 @@ impl<'a> Run<'a> {
             let widest = ticks
                 .labels
                 .iter()
-                .map(|t| text_width(t, 14.0))
+                .map(|t| text_width(t, FigureText::STANDARD.axes))
                 .fold(0.0, f64::max);
             let spacing = data_width * ticks.step / (self.x_range[1] - self.x_range[0]);
             if spacing >= widest + 12.0 || count <= 2 {
@@ -445,7 +452,10 @@ impl<'a> Run<'a> {
             .iter()
             .map(|&k| thousands(spent[k as usize - 1] as f64))
             .collect();
-        let used: f64 = labels.iter().map(|l| text_width(l, 14.0)).sum();
+        let used: f64 = labels
+            .iter()
+            .map(|l| text_width(l, FigureText::STANDARD.axes))
+            .sum();
         if used > 0.5 * (self.width - 110.0) {
             let last = labels.len().saturating_sub(1);
             for (position, label) in labels.iter_mut().enumerate() {
@@ -498,7 +508,7 @@ pub(crate) fn figure(width: f64) -> FigureSpec {
         plotted: 0,
         skipped: 0,
         fixed_height: None,
-        legend_size: None,
+        text: FigureText::STANDARD,
     }
 }
 
@@ -655,7 +665,7 @@ fn total_measure(run: &Run<'_>, reference: Option<f64>, reference_label: &str) -
                     text: format!("k = {}: {} (off scale)", *k as usize, math_number(*value)),
                     anchor: Anchor::Start,
                     color: dark_blue,
-                    size: 12.0,
+                    size: FigureText::STANDARD.text,
                     clip: false,
                 });
             }
@@ -910,7 +920,9 @@ fn item_view(run: &Run<'_>) -> Option<FigureSpec> {
             color
         };
         let name = (series.item_name)(*j);
-        room = room.max(text_width(&crate::escape(&name), 13.0) + 12.0);
+        // The series names at the line ends: 13 pixels beside the 12-pixel general text.
+        let size = FigureText::STANDARD.text * 13.0 / 12.0;
+        room = room.max(text_width(&crate::escape(&name), size) + 12.0);
         if (position - value).abs() / per_pixel > 2.0 || *end < run.n as f64 {
             panel.marks.push(Mark::Line {
                 points: vec![[*end, *value], [run.x_range[1], *position]],
@@ -925,7 +937,7 @@ fn item_view(run: &Run<'_>) -> Option<FigureSpec> {
             text: name,
             anchor: Anchor::Start,
             color: text_color,
-            size: 13.0,
+            size,
             clip: false,
         });
     }
@@ -1588,7 +1600,7 @@ fn relative_change(run: &Run<'_>) -> FigureSpec {
             ),
             anchor: Anchor::Start,
             color: darker_color(BLUE, 0.7),
-            size: 12.0,
+            size: FigureText::STANDARD.text,
             clip: false,
         });
         if !run.dense {
@@ -1754,7 +1766,7 @@ fn measure_sample(run: &Run<'_>) -> FigureSpec {
                 Anchor::Start
             },
             color: NEUTRAL_COLOR,
-            size: 12.0,
+            size: FigureText::STANDARD.text,
             clip: false,
         });
     }
@@ -2319,7 +2331,7 @@ fn cumulative_time(run: &Run<'_>, timing: &Timing) -> Option<FigureSpec> {
             text,
             anchor: Anchor::End,
             color: NEUTRAL_COLOR,
-            size: 12.0,
+            size: FigureText::STANDARD.text,
             clip: true,
         });
     }
@@ -2479,7 +2491,7 @@ fn time_panel(rows: &[TimeRow], run_time: f64) -> Panel {
             fill: row.fill.clone(),
         });
         let text = time_text(row.total, run_time);
-        widest = widest.max(text_width(&crate::escape(&text), 12.0));
+        widest = widest.max(text_width(&crate::escape(&text), FigureText::STANDARD.text));
         panel.marks.push(Mark::Text {
             x: Pos::Data(row.total * factor),
             y: Pos::Data(y),
@@ -2488,7 +2500,7 @@ fn time_panel(rows: &[TimeRow], run_time: f64) -> Panel {
             text,
             anchor: Anchor::Start,
             color: [0x22; 3],
-            size: 12.0,
+            size: FigureText::STANDARD.text,
             clip: false,
         });
     }
@@ -2500,7 +2512,12 @@ fn time_panel(rows: &[TimeRow], run_time: f64) -> Panel {
 /// Return the width in pixels of the widest row label of time rows.
 fn label_width(rows: &[TimeRow]) -> f64 {
     rows.iter()
-        .map(|r| text_width(&crate::escape(&r.label.replace('\n', " ")), 14.0))
+        .map(|r| {
+            text_width(
+                &crate::escape(&r.label.replace('\n', " ")),
+                FigureText::STANDARD.axes,
+            )
+        })
         .fold(0.0, f64::max)
 }
 
@@ -2536,7 +2553,9 @@ fn total_time(run: &Run<'_>, timing: &Timing) -> Option<FigureSpec> {
         );
         // The title starts at the left edge of the axes, right of the row labels.
         let room = run.width - 50.0 - label_width(&rows.top).max(label_width(detail));
-        let lines = crate::sso_frame::wrap(&panel.title_left, room.max(120.0), 14.0);
+        // Panel titles are panel captions: 14 pixels beside 16-pixel axis labels.
+        let caption = FigureText::STANDARD.label * 14.0 / 16.0;
+        let lines = crate::sso_frame::wrap(&panel.title_left, room.max(120.0), caption);
         panel.title_left = lines.join("\n");
         figure.rows.push(PanelRow {
             gap: 6.0,

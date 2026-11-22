@@ -173,7 +173,9 @@ pub enum SceneSymbol {
 /// One legend entry of a scene: a label, its color, and the symbol of its primitives.
 #[derive(Clone, Debug)]
 pub struct SceneLegendEntry {
-    /// Plain text, escaped when drawn.
+    /// Plain text, escaped when drawn. An empty label draws no legend entry, so the legend has no
+    /// key without text; the primitives of its color stay drawn. A scene whose entries all have
+    /// empty labels draws no legend (the legend rule of DesignOptPy `legend_valid`).
     pub label: String,
     /// Red, green, and blue components.
     pub color: [u8; 3],
@@ -310,8 +312,11 @@ pub fn isosurface_scene(data: &IsosurfaceData, opacity: f64) -> Result<Scene3d> 
 /// Triangles are shaded by their angle to the viewing direction, so curved surfaces read as 3D.
 /// Points in [`crate::style::BAD_COLOR`] are drawn as crosses. Labels sit on white chips and are
 /// drawn last; a label that would overlap an earlier one is left out, and a note at the lower
-/// right counts these. `scene.legend` entries appear above the scene, at most 64; a surface key
-/// takes the mean opacity of the triangles in its color. The plot title is
+/// right counts these. `scene.legend` entries appear above the scene, at most 64; an entry with
+/// an empty label is not drawn, and a surface key takes the mean opacity of the triangles in its
+/// color. Text sizes come from `options`: labels and notes take `text_font_size`, box tick
+/// numbers `axes_font_size`, axis names `label_font_size`, and the title `title_font_size`;
+/// `options.interpreter` governs the markup of the axis names. The plot title is
 /// [`Scene3d::title`] or `options.title`; a figure has one title line, so setting both is an
 /// input error.
 /// Painter sorting uses the mean depth of a triangle and the midpoint of a segment; a marker at a
@@ -547,6 +552,98 @@ pub fn azimuth_rotation_frame(
     })
 }
 
+/// Write one full azimuth turn of a scene as a looping GIF file, one frame at a time.
+///
+/// Needs the Cargo feature `gif-export`. The function renders the frames of
+/// [`azimuth_rotation_frame`] and streams them through [`crate::animation::write_gif`]: each frame
+/// is rasterized, quantized to at most 256 colors, and written before the next frame is rendered.
+///
+/// Inputs: `scene`, `camera`, `rotation`, and `options` as for [`azimuth_rotation_frame`]; `gif`,
+/// the GIF options, or `None` for [`crate::animation::GifOptions::default`]; and `path`, the file
+/// to write, whose parent folder must exist. The function writes exactly to `path`: it does not
+/// change the suffix, as [`SvgPlot::write`] does not.
+/// Output: the [`crate::animation::GifSummary`] of the published file, with
+/// `rotation.frame_count()` frames.
+///
+/// Timing: the playback rate is `rotation.frames_per_second`. Every frame has the delay
+/// `gif.frame_delay_milliseconds`, or else `round(1000 / frames_per_second)` milliseconds with ties
+/// to even, stored as `floor(delay / 10)` hundredths of a second: 30 frames per second give 3
+/// hundredths and 60 give 1. This is the DesignOptPy rule, where `gif_options["duration"]`
+/// replaces the rate-based delay. Loop: `gif.loop_count` 0 (default) repeats forever, as
+/// DesignOptPy `gif_options["loop"]` 0 does; `n > 0` repeats `n` times after the first play.
+///
+/// Memory: the writer holds one raster frame, and each frame call keeps nothing, so memory does
+/// not grow with the frame count and the frame count has no limit. A long turn takes a long time
+/// and makes a large file.
+///
+/// Errors (`InvalidInput`), before any file work, in this order: the errors of
+/// [`AzimuthRotationOptions::validate`]; the errors of [`PlotOptions::validate`]; the errors of
+/// [`crate::animation::GifOptions::validate`]; a resolved delay above 655350 milliseconds, the
+/// 16-bit GIF field ("GIF delay must be positive, finite, and at most 655350 milliseconds", the
+/// DesignOptPy message), which a rate below about 0.0015 frames per second gives; and a missing
+/// parent folder. Then the frame errors of [`azimuth_rotation_frame`] and the raster, size, and
+/// file errors of the GIF writer. A failed export keeps the previous file at `path` and removes
+/// its temporary file.
+///
+/// ```no_run
+/// use designopt_plotting::animation::GifOptions;
+/// use designopt_plotting::{
+///     AzimuthRotationOptions, Camera3d, Line3d, LinePattern, PlotOptions, Scene3d,
+///     azimuth_rotation_gif,
+/// };
+///
+/// let scene = Scene3d {
+///     lines: vec![Line3d {
+///         points: [[0.0, 0.0, 0.0], [1.0, 1.0, 0.5]],
+///         color: designopt_plotting::style::BLUE,
+///         width: 1.8,
+///         pattern: LinePattern::Solid,
+///     }],
+///     ..Scene3d::default()
+/// };
+/// let rotation = AzimuthRotationOptions { duration: 2.0, frames_per_second: 12.0, ..Default::default() };
+/// let gif = GifOptions { scale: 0.5, ..GifOptions::default() };
+/// let summary = azimuth_rotation_gif(
+///     &scene,
+///     &Camera3d::default(),
+///     &rotation,
+///     &PlotOptions::default(),
+///     Some(&gif),
+///     "rotation.gif",
+/// )?;
+/// assert_eq!(summary.frame_count, 24);
+/// # Ok::<(), designopt_core::DesignOptError>(())
+/// ```
+#[cfg(feature = "gif-export")]
+pub fn azimuth_rotation_gif(
+    scene: &Scene3d,
+    camera: &Camera3d,
+    rotation: &AzimuthRotationOptions,
+    options: &PlotOptions,
+    gif: Option<&crate::animation::GifOptions>,
+    path: impl AsRef<std::path::Path>,
+) -> Result<crate::animation::GifSummary> {
+    // The writer checks the GIF options and the resolved delay before it opens its temporary file;
+    // these two checks would otherwise run only in the first frame, after that file exists.
+    let frame_count = rotation.frame_count()?;
+    options.validate()?;
+    let defaults;
+    let gif = match gif {
+        Some(gif) => gif,
+        None => {
+            defaults = crate::animation::GifOptions::default();
+            &defaults
+        }
+    };
+    crate::animation::write_gif(
+        path,
+        frame_count,
+        rotation.frames_per_second,
+        gif,
+        |frame| Ok(azimuth_rotation_frame(scene, camera, rotation, options, frame)?.plot),
+    )
+}
+
 /// Widest camera-note text of an azimuth in [0, 360): three significant digits and a three-digit
 /// exponent, such as 1.11×10⁻¹⁰⁰. Every other azimuth text of [`crate::frame::number`] is shorter.
 const WIDEST_AZIMUTH: f64 = 1.11e-100;
@@ -565,8 +662,9 @@ pub(crate) struct SceneRenderExtras {
     /// Count note that replaces the note of the scene primitives. Default: none, which keeps it.
     pub(crate) count_note: Option<String>,
     /// Font size of the scene labels in pixels, finite within (0,64]. The label overlap test
-    /// uses it. Default: [`crate::diagnostic::LABEL_FONT_SIZE`] (12 pixels).
-    pub(crate) label_font_size: f64,
+    /// uses it. Default: `None`, which is [`PlotOptions::text_font_size`], the size of annotation
+    /// chips (12 pixels by default).
+    pub(crate) label_font_size: Option<f64>,
     /// Text color of the scene labels. A light color is drawn with its channels scaled by 0.6.
     /// Default: [`crate::style::NEUTRAL_COLOR`].
     pub(crate) label_color: [u8; 3],
@@ -580,15 +678,15 @@ pub(crate) struct SceneRenderExtras {
 }
 
 impl Default for SceneRenderExtras {
-    /// Add no legend, color key, or note, draw 12-pixel neutral grey labels on white chips, and
-    /// fit the window to the view.
+    /// Add no legend, color key, or note, draw neutral grey labels of the general text size on
+    /// white chips, and fit the window to the view.
     fn default() -> Self {
         Self {
             legend: Vec::new(),
             colorbar: None,
             extra_note: String::new(),
             count_note: None,
-            label_font_size: crate::diagnostic::LABEL_FONT_SIZE,
+            label_font_size: None,
             label_color: crate::style::NEUTRAL_COLOR,
             label_chip: true,
             turn_frame: false,
@@ -634,6 +732,7 @@ pub(crate) fn render_scene(
         &titled
     };
     options.validate()?;
+    let label_font_size = label_font_size.unwrap_or(options.text_font_size);
     if !camera.azimuth.is_finite() || !camera.elevation.is_finite() || camera.elevation.abs() > 90.0
     {
         return Err(invalid(
@@ -685,6 +784,10 @@ pub(crate) fn render_scene(
     let mut legend = legend;
     for entry in &scene.legend {
         label_check(&entry.label)?;
+        // The legend rule: an entry without text names nothing, so it gets no key.
+        if entry.label.is_empty() {
+            continue;
+        }
         let handle = match entry.symbol {
             // A surface key copies the mean opacity of the triangles in its color, so it
             // looks like the drawn surface; 0.6 when no triangle has that color.
@@ -851,14 +954,17 @@ pub(crate) fn render_scene(
         .unwrap_or_else(|| fitted(1));
     let span = (x.high - x.low).max(y.high - y.low);
     // Room for the tick labels and axis names of the box. Labels sit below the box and beside
-    // it, so the bottom and the sides get about 58 pixels and the top 16 pixels.
+    // it, so the bottom and the sides get a tick label, an axis name, and 28 pixels of gaps (58
+    // pixels at the default sizes), and the top one axis name (16 pixels).
     if span > 0.0 {
+        let side = options.axes_font_size + options.label_font_size + 28.0;
+        let top = options.label_font_size;
         let available_width =
             options.width as f64 - 80.0 - if colorbar.is_some() { 110.0 } else { 0.0 };
         let available_height = (options.height as f64 - 160.0).max(100.0);
-        let per_pixel = ((x.high - x.low) / (available_width - 116.0).max(80.0))
-            .max((y.high - y.low) / (available_height - 74.0).max(60.0));
-        let (room, top_room) = (58.0 * per_pixel, 16.0 * per_pixel);
+        let per_pixel = ((x.high - x.low) / (available_width - 2.0 * side).max(80.0))
+            .max((y.high - y.low) / (available_height - (side + top)).max(60.0));
+        let (room, top_room) = (side * per_pixel, top * per_pixel);
         if options.x_limits.is_none() {
             x = Axis {
                 low: x.low - room,
@@ -1115,7 +1221,7 @@ pub(crate) fn render_scene(
                     crate::frame::text_width(&escape(&label.text), label_font_size) / 2.0 + 4.0;
                 // A label at a point marker moves beside it, so it does not cover it: to the
                 // diagonal place (upper right, upper left, lower right, lower left) that the
-                // fewest segment samples cross.
+                // fewest segment samples cross, one label size above or below the marker.
                 if scene
                     .points
                     .iter()
@@ -1124,15 +1230,19 @@ pub(crate) fn render_scene(
                     let crossings = |cx: f64, cy: f64| {
                         line_samples
                             .iter()
-                            .filter(|(sx, sy)| (sx - cx).abs() < half && (sy - cy).abs() < 9.0)
+                            .filter(|(sx, sy)| {
+                                (sx - cx).abs() < half && (sy - cy).abs() < 0.75 * label_font_size
+                            })
                             .count()
                     };
                     let (dx, dy) = [(1.0, -1.0), (-1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
                         .into_iter()
-                        .min_by_key(|(sx, sy)| crossings(px + sx * (half + 5.0), py + sy * 12.0))
+                        .min_by_key(|(sx, sy)| {
+                            crossings(px + sx * (half + 5.0), py + sy * label_font_size)
+                        })
                         .expect("four places");
                     px += dx * (half + 5.0);
-                    py += dy * 12.0;
+                    py += dy * label_font_size;
                 }
                 // A label that would overlap an earlier label is left out and counted. The test
                 // uses the label font size: a label box is about one font size high.
@@ -1170,9 +1280,10 @@ pub(crate) fn render_scene(
     if hidden > 0 {
         write!(
             canvas.svg,
-            "</g><text x=\"{:.1}\" y=\"{:.1}\" font-size=\"12\" text-anchor=\"end\" fill=\"{}\">labels left out because they overlap: {hidden}</text><g>",
+            "</g><text x=\"{:.1}\" y=\"{:.1}\" font-size=\"{}\" text-anchor=\"end\" fill=\"{}\">labels left out because they overlap: {hidden}</text><g>",
             options.width as f64 - 8.0,
             canvas.figure_height - 7.0,
+            options.text_font_size,
             crate::style::MUTED_TEXT
         )
         .unwrap();
@@ -1254,6 +1365,8 @@ fn draw_box_axes(
     if axes.iter().all(|a| a.low == a.high) {
         return;
     }
+    // Tick numbers take the axes size (the root group size) and axis names the label size.
+    let sizes = canvas.text;
     let corner = |c: usize| -> [f64; 3] {
         std::array::from_fn(|i| {
             if c >> i & 1 == 1 {
@@ -1376,7 +1489,7 @@ fn draw_box_axes(
         zero: bool,
     }
     let touches = |a: &TickLabel, b: &TickLabel| {
-        (a.center - b.center).abs() < a.half + b.half + 6.0 && (a.y - b.y).abs() < 16.0
+        (a.center - b.center).abs() < a.half + b.half + 6.0 && (a.y - b.y).abs() < sizes.axes + 2.0
     };
     let labels_of = |chosen: &Chosen, ticks: &Ticks| -> Vec<TickLabel> {
         let i = chosen.axis;
@@ -1395,7 +1508,7 @@ fn draw_box_axes(
                 p[i] = *value;
                 let (px, py) = screen(p);
                 let (x, y) = (px + ox * 9.0, py + oy * 9.0 + 4.0 + oy.max(0.0) * 4.0);
-                let half = text_width(label, 14.0) / 2.0 + 2.0;
+                let half = text_width(label, sizes.axes) / 2.0 + 2.0;
                 let center = match chosen.anchor {
                     "start" => x + half,
                     "end" => x - half,
@@ -1540,18 +1653,19 @@ fn draw_box_axes(
             label.x, label.y, label.text
         )
         .unwrap();
-        widest[label.axis] = widest[label.axis].max(text_width(&label.text, 14.0));
+        widest[label.axis] = widest[label.axis].max(text_width(&label.text, sizes.axes));
     }
     for chosen in &chosen_edges {
         let i = chosen.axis;
         let (ox, oy) = chosen.out;
         let anchor = chosen.anchor;
-        let mut name = crate::label_markup(&camera.axis_labels[i]);
+        let mut name = sizes.markup(&camera.axis_labels[i]);
         if let Some(factor) = &factors[i] {
             name = format!("{name} {factor}");
         }
         // The axis name sits beyond the tick labels: further out for labels beside the edge.
-        let reach = 28.0
+        let reach = 14.0
+            + sizes.axes
             + if anchor == "middle" {
                 4.0
             } else {
@@ -1559,9 +1673,10 @@ fn draw_box_axes(
             };
         write!(
             text,
-            "<text x=\"{:.2}\" y=\"{:.2}\" font-size=\"16\" text-anchor=\"{anchor}\">{name}</text>",
+            "<text x=\"{:.2}\" y=\"{:.2}\" font-size=\"{}\" text-anchor=\"{anchor}\">{name}</text>",
             chosen.middle.0 + ox * reach,
-            chosen.middle.1 + oy * reach + 5.0 + oy.max(0.0) * 6.0
+            chosen.middle.1 + oy * reach + 5.0 + oy.max(0.0) * 6.0,
+            sizes.label
         )
         .unwrap();
         let (p, q) = (chosen.edge.1, chosen.edge.2);

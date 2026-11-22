@@ -45,12 +45,68 @@ signed quantity to blue (negative), the mid grey `SIGNED_ZERO_COLOR` (#949494, z
 A diverging key keeps zero grey also for asymmetric limits such as [-1, 3]: each sign has its own arm.
 `darker_color` and `is_light_color` give outlines for the light colors.
 
+Text sizes and markup:
+
+`PlotOptions` holds five text sizes in pixels, the SVG user unit (1 pixel = 1/96 inch = 0.75 point). The
+categories have the names of DesignOptPy `format_figure_text`:
+
+| Field | Default | Texts |
+| --- | --- | --- |
+| `text_font_size` | 12 | Method and count notes, direct line labels, annotation chips (truss member numbers, scene labels), "interval unavailable" marks, scene notes, and every other text without a category. |
+| `axes_font_size` | 14 | Tick labels of axes and color keys, numbers on scene box edges; the root `<g font-size>` of a figure. |
+| `label_font_size` | 16 | Axis labels, color-key titles, scene axis names, and panel captions. |
+| `title_font_size` | 18 | Figure and grid titles. |
+| `legend_font_size` | 14 | Legend entries; a legend row is 1.5 times this size high. |
+
+The defaults are the former fixed sizes, so a figure with default options does not change. A text that a figure
+draws at another size keeps its ratio to its category: the 13-pixel histogram caption of `scatter_matrix_svg` is
+13/16 of `label_font_size`. The layout bands (title, notes, legend rows, tick labels, axis labels) grow with their
+text, so larger text leaves a smaller data area; in a full scatter matrix, the band above the data areas holds the
+histogram captions. A text that no longer fits gives an input error before any SVG is written: the "figure is too
+small" or "figure is too narrow" error of the figure, or the 32768-pixel limit of a composed figure. Each size must
+be finite and positive (`"font sizes must be finite and positive"`). DesignOptPy
+`use_minimum_font_size` has no counterpart: a native figure is drawn new from its options, so no larger earlier size
+exists to keep. `sso_metric_views`, `sso_comparison_views`, and `surrogate_sections_svg` take no `PlotOptions` and
+draw the default sizes.
+
+`PlotOptions::interpreter` (`TextInterpreter`, shared names `tex` and `none`) decides whether markup is processed in
+titles, axis labels, color-key labels, scene axis names, truss key labels, and the unit labels of candidate slices.
+The styled projection and the region-evolution figures also apply it to their panel titles, legend entries, and
+notes. `TextInterpreter::Tex`, the default, draws a power such as "^3" or "^-2" as a superscript, so "volume (m^3)"
+reads m³; `TextInterpreter::None` shows every character as written. Tick labels are numbers that the figure writes,
+so their powers of ten stay superscripts. DesignOptPy also accepts `"latex"`, which typesets text with an external
+LaTeX installation; an SVG writer has no typesetting engine, so `TextInterpreter::from_name("latex")` is `None`.
+
+`PlotOptions::set_figure_size(size, units)` sets `width` and `height` from a physical size in a `LengthUnit`
+(`px`, `pt`, `in`, `cm`, `mm`) at 96 pixels per inch, rounded to whole pixels. SVG and CSS define the pixel as
+1/96 inch, so the figure has this size when it is printed or embedded at its natural size. The text sizes keep
+their pixel values, so a smaller figure shows relatively larger text. Units relative to the screen or the system
+font do not exist: an SVG file has neither.
+
+```rust
+use designopt_plotting::{LengthUnit, PlotOptions, TextInterpreter};
+
+let mut options = PlotOptions {
+    label_font_size: 20.0,
+    interpreter: TextInterpreter::None,
+    ..PlotOptions::default()
+};
+// 8 cm by 6 cm: 302 by 227 pixels at 96 pixels per inch.
+options.set_figure_size([8.0, 6.0], LengthUnit::Centimeters)?;
+assert_eq!((options.width, options.height), (302, 227));
+# Ok::<(), designopt_core::DesignOptError>(())
+```
+
 Layout rules:
 
 - The title, an optional method note, and the legend sit above the data area, so a legend never
   covers data. A legend that leaves less than 60 pixels of data height returns an error. A line break
   in a legend label starts a new line of that entry; its row grows by one legend row per line, and
   the key sits at the middle of the lines. An abbreviated label stays on one line.
+- A legend entry whose text the caller gives (a `Series2d`, `Band2d`, `BoxOverlay`, `ColorCategory`, or
+  `SceneLegendEntry` label, a Bayesian curve, mean, or earlier-design label, or a projection layer label) is drawn
+  only when the label is not empty, and a figure without entries draws no legend, as DesignOptPy `legend_valid`
+  does. The marks of an unlabeled entry stay drawn: a key without text would name nothing.
 - Ticks are 1, 2, or 5 times a power of ten. Values from 10^-3 to below 10^5 are written plainly;
   others share one ×10^k factor at the axis end. Minus signs are typographic. Logarithmic axes label
   their decades `10^k` instead (see "Axis scales").
@@ -209,6 +265,7 @@ below the current folder, write `index.html`, and open it. `--output DIRECTORY` 
 | `contour_svg` | Extracted two-dimensional scalar-level segments with per-level legend labels and one inline label per connected curve. Signed levels use the diverging map; negative levels are dashed. |
 | `scene3d_svg` | Inspectable points, lines, triangles, and labels under an orthographic camera, with tick values on the edges of the data bounding box. |
 | `azimuth_rotation_frame` | Frame k of one full azimuth turn of a 3D scene; every frame has one scale and size. |
+| `azimuth_rotation_gif` | One full azimuth turn of a 3D scene as a looping GIF file, written one frame at a time (feature `gif-export`). |
 | `truss_diagnostic_svg` | Undeformed/deformed overlays, area widths with smallest and largest area keys, member response colors, scalar key, and optional member numbers. Optional layer line styles and a member-number text style override the defaults in a fixed precedence. A plane truss without a camera uses Cartesian axes like `truss_svg`; other trusses are 3D scenes. |
 | `scatter_matrix_svg` | Pairwise sample-column projections in a bounded panel grid; optional good/bad classes and a projected box in every pair panel; the full matrix shows a histogram of each variable on its diagonal. |
 | `svg_grid` | A grid of generated numerical SVG panels with independent clipping and summed counts. |
@@ -237,15 +294,18 @@ Overlays retain caller-defined geometric meaning. They do not classify samples.
 Automatic axes include these rectangles.
 
 `PlotOptions` exposes `title`, `x_label`, `y_label`, `width`, `height`, `x_limits`, `y_limits`, `max_points`,
-`color_label`, `equal_aspect`, `x_scale`, and `y_scale`. `color_label` names the color key of `heatmap_svg` and `truss_svg`.
+`color_label`, `equal_aspect`, `x_scale`, `y_scale`, the text sizes `text_font_size`, `axes_font_size`,
+`label_font_size`, `title_font_size`, and `legend_font_size`, and `interpreter` (see "Text sizes and markup").
+`set_figure_size` sets `width` and `height` from a physical size. `color_label` names the color key of `heatmap_svg` and `truss_svg`.
 `x_scale` and `y_scale` (default `AxisScale::Linear`) select the axis scales of `history_svg`, `history_xy_svg`,
 and `diagnostic_svg`; every other plot function rejects a scale that is not linear (see "Axis scales").
 `equal_aspect` set to `Some(true)` or `Some(false)` overrides the shared-unit rule of the spatial views and
 the one-scale default of `surrogate_svg`, and sets the scales of `diagnostic_svg`; `None` keeps the rule of
 each function, which is independent scales for `diagnostic_svg`.
-Use `PlotOptions::default()` for a 640 by 480 pixel plot on white and 100000-item input limit.
-The default gives 14-pixel text on a 640-pixel width, the ratio of the Matplotlib defaults.
-For a figure scaled to one journal column, a smaller `width` and `height` give larger text.
+Use `PlotOptions::default()` for a 640 by 480 pixel plot on white and 100000-item input limit, with 12-, 14-, 16-,
+18-, and 14-pixel text (general text, tick labels, axis labels, titles, legend entries) and `TextInterpreter::Tex`.
+The default gives 14-pixel tick labels on a 640-pixel width, the ratio of the Matplotlib defaults.
+For a figure scaled to one journal column, larger text sizes, or a smaller `width` and `height`, give larger text.
 The SSO views (`sso_metric_views`, `sso_comparison_views`) take `style::FigureColumn` instead.
 Image width must be at least 240 pixels. Height must be at least 200 pixels.
 There is no fixed upper image-size cap; dimensions must remain representable.
@@ -596,9 +656,18 @@ into [0, 360), so the last frame stops one step before the start view and a loop
 Every frame uses one fixed window: the sphere through the corners of the data bounding box, which no
 orthographic view leaves, with the tick-label room of `scene3d_svg`. So all frames of one turn have
 one scale and one root size. Each call renders one frame and keeps nothing, so memory does not depend
-on the frame count. The run-folder index lists the frames as separate files.
+on the frame count. `animation::write_frame_sequence` writes the frames with their manifest, and the run-folder
+index plays the folder with a frame slider.
+
+With the `gif-export` feature, `azimuth_rotation_gif(scene, camera, rotation, options, gif, path)` writes the whole
+turn as a looping GIF file through `animation::write_gif`, one frame at a time, so the frame count has no limit. The
+playback rate is `rotation.frames_per_second`; by default every frame has the delay `round(1000 / frames_per_second)`
+milliseconds, stored in hundredths of a second, and the animation repeats forever, as in DesignOptPy.
+`GifOptions::frame_delay_milliseconds` and `loop_count` replace them. The rustdoc of `azimuth_rotation_gif` has an
+example.
 
 ```rust,no_run
+use designopt_plotting::animation::{AnimationOptions, write_frame_sequence};
 use designopt_plotting::output::{create_run_folder, write_gallery_index};
 use designopt_plotting::{
     AzimuthRotationOptions, Camera3d, Line3d, LinePattern, PlotOptions, Scene3d,
@@ -616,13 +685,15 @@ let scene = Scene3d {
 };
 let camera = Camera3d::default();
 let rotation = AzimuthRotationOptions { duration: 2.0, frames_per_second: 12.0, ..Default::default() };
+let plot = PlotOptions::default();
 let folder = create_run_folder("RESULTS", "rotation_study")?;
-std::fs::create_dir_all(folder.join("rotation"))
-    .map_err(|error| designopt_core::DesignOptError::Io(error.to_string()))?;
-for k in 0..rotation.frame_count()? {
-    let frame = azimuth_rotation_frame(&scene, &camera, &rotation, &PlotOptions::default(), k)?;
-    frame.plot.write(folder.join("rotation").join(format!("frame_{k:04}.svg")))?;
-}
+let animation = AnimationOptions {
+    frames_per_second: rotation.frames_per_second,
+    ..Default::default()
+};
+write_frame_sequence(&folder, "rotation", rotation.frame_count()?, &animation, |k| {
+    Ok(azimuth_rotation_frame(&scene, &camera, &rotation, &plot, k)?.plot)
+})?;
 write_gallery_index(&folder, "Rotation study")?;
 # Ok::<(), designopt_core::DesignOptError>(())
 ```
@@ -662,7 +733,8 @@ Layer and label styles change the look of the diagram, not its data. The default
 - A light style color is drawn darker (channels scaled by 0.8), as the other native lines are.
 - The legend keys copy the effective styles. Without an explicit width, they keep 1.6 pixels (reference) and 3 pixels.
 - `bar_number_options: TrussTextStyle { fontsize, color, bbox }` styles the member numbers in 2D and 3D.
-  The defaults are 12 pixels, `NEUTRAL_COLOR`, and a white chip (`bbox: true`). The font size must lie in (0,64].
+  The defaults are `PlotOptions::text_font_size` (12 pixels by default), `NEUTRAL_COLOR`, and a white chip
+  (`bbox: true`). An explicit font size must lie in (0,64].
   Without the chip, the text has no box and no halo. A light text color is drawn darker (channels scaled by 0.6).
   In a 3D scene, the test that leaves out overlapping labels uses this font size.
 - DesignOptPy `plot_truss_deformation` uses the same option names and the same precedence. It takes open Matplotlib
@@ -1001,7 +1073,8 @@ sequences that the figure index plays with a slider, and, with the `gif-export` 
 The population stage views and the Bayesian progress frames draw retained records as static SVG
 views and as animation frames of one size, one per retained record.
 The point-result views draw supplied trajectories; `designopt_point::trajectory` converts solver results.
-`azimuth_rotation_frame` renders one full azimuth turn frame by frame.
+`azimuth_rotation_frame` renders one full azimuth turn frame by frame; with `gif-export`, `azimuth_rotation_gif`
+also writes the turn as a GIF file.
 No Python runtime is required. The existing record-index history and projected-truss APIs retain their original behavior.
 
 ## Numerical interpretation
@@ -1178,9 +1251,10 @@ width in points (a filled shape then draws an outline in its own color), `LineOp
 points, and `font_size` is the text size in points. The figure draws 100 pixels per inch, so one point is 100/72
 pixels. The default guides are 1.2 points (1.67 pixels) wide, and the default box is 1.8 points (2.5 pixels) on a
 white 3.6-point under-stroke; a replaced box style is 2 points wide. A set axis-label size and color apply to both
-axis labels, and a set legend size applies to the entry texts, with legend rows 1.5 times that size high; unset,
-the axis labels keep 15 pixels and the legend entries 14 pixels. `MarkerOptions::outline` `Some(false)` draws no
-outline around a fillable shape (the Matplotlib `edgecolors="none"`), and `Some(true)` draws one also around a
+axis labels, and a set legend size applies to the entry texts in place of `PlotOptions::legend_font_size`, with
+legend rows 1.5 times that size high; unset, the axis labels keep 15/16 of `PlotOptions::label_font_size` and the
+legend entries `PlotOptions::legend_font_size` (15 and 14 pixels by default). `MarkerOptions::outline` `Some(false)`
+draws no outline around a fillable shape (the Matplotlib `edgecolors="none"`), and `Some(true)` draws one also around a
 filled shape. A stroke shape (plus, cross) has no face, and Matplotlib draws it in its face color only: with
 `filled: Some(false)` it draws nothing, otherwise it draws in the layer color with `edge_width` or the layer width.
 An open shape or a stroke shape with an `edge_width` of zero draws nothing, in the plot and in the legend key, as
