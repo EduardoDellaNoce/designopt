@@ -117,6 +117,11 @@ Surrogate figures and training progress (package designoptpy-surrogate):
   of designoptpy.surrogate sends to a recording model. The test
   section_queries_match_the_reference_vector in tests/surrogate_views.rs reads
   it (absolute 1e-12, call counts exact).
+- G150-fold-panels.json: the per-fold panels of
+  plot_cross_validation_predictions(panels="per-fold") of
+  designoptpy.surrogate: the rows and the fold metrics of each panel. The test
+  per_fold_panels_match_the_reference_vector in tests/surrogate_views.rs reads
+  it (counts exact; metric texts with three significant digits).
 - G152-positive-class.json: the accepted and rejected groups and the legend
   texts of plot_classifier_training_data_2d and plot_classifier_training_data_3d
   of designoptpy.surrogate.classifier_plotting. The test

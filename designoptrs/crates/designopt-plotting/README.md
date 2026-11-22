@@ -204,6 +204,7 @@ below the current folder, write `index.html`, and open it. `--output DIRECTORY` 
 | `surrogate_residual_svg` | The same inputs as a residual plot: prediction minus observation against the observation, with ±1 standard deviation bars and a zero line. |
 | `surrogate_calibration_svg` | Observed coverage of Gaussian central intervals (mean ± z standard deviations) against the nominal coverage, with the identity line and the ±2 binomial standard-error band of a calibrated model. |
 | `surrogate_sections_svg` | Training designs and measures, a prediction closure, and `SectionPlotOptions`. One-variable sections through the training mean: one panel per selected measure and design variable with the predicted mean, the ±2 standard-deviation band, and the projected training data. One closure call per selected variable. |
+| `cross_validation_svg` | A cross-validation result as plain views (`CrossValidationData`: observed measures, held-out predictions, zero-based folds, pooled and per-fold metrics) and `CrossValidationPlotOptions`. Observed against predicted values with the identity line, one panel per measure (`pooled`) or per measure and fold (`per-fold`), with the supplied R² and RMSE in the titles and optional residual panels. |
 | `classifier_training_svg` | Two-column classifier training designs, `ClassLabels` (Boolean, numeric, or text labels and an optional positive class), and optional support vectors. The rows of the positive class are the accepted group (green circles), all other rows the rejected group (red crosses); support vectors get grey rings. The legend names the classes, such as "accepted (label: 1)" and "rejected (label: -1)". |
 | `classifier_training_scene` | The same groups for three-column designs as `Scene3d` points with legend entries, for composition with a decision-boundary scene. |
 | `truss_svg` | Node rows, zero-based member endpoints, two projection axes, optional member scalars, and optional displacements. Signed scalars use a diverging key named by `PlotOptions::color_label` (default "member value"); the undeformed shape is dashed. |
@@ -424,7 +425,7 @@ Counts sum child counts. Repeated observations count once per displayed panel.
 `scatter_matrix_svg` renders distinct column pairs with supplied names and optional lower-triangle selection.
 Each variable has one range from all its finite values, so panels of one matrix row or column align.
 Its total repeated sample records must fit `max_points`.
-Cross-validation output panels can similarly combine individual `surrogate_svg` results with `svg_grid`.
+`cross_validation_svg` draws a cross-validation result itself (see "Cross-validation panels").
 
 ## Population stage views
 
@@ -510,6 +511,28 @@ let plot = surrogate_sections_svg(designs.view(), measures.view(), &mut predict,
 assert_eq!((plot.plotted, plot.skipped), (8, 0));
 # Ok::<(), designopt_core::DesignOptError>(())
 ```
+
+## Cross-validation panels
+
+`cross_validation_svg(data, options)` compares held-out predictions with observations. `CrossValidationData` holds
+the observed measures, the held-out predictions, the zero-based fold of each row, the pooled metrics, and one
+optional metric record per fold (`RegressionMetricsView`: R² and RMSE per measure). The figure displays the supplied
+metrics; it does not compute them again.
+
+- `CrossValidationPanels::Pooled` (`"pooled"`, the default) draws one panel per measure with the rows of all folds.
+- `CrossValidationPanels::PerFold` (`"per-fold"`) draws one panel per measure and fold: the folds are the sorted
+  distinct values of `fold_index`, the panel of fold `k` shows its rows, and its title starts with `fold <k + 1>`.
+  At most `max_columns` folds share a row, and each measure starts a new row. With `show_metrics`, `fold_metrics`
+  must hold one record per fold (its length is the largest fold plus one); a `None` record reads "unavailable".
+
+All panels of one measure share one range, so the folds compare directly; both axes of a panel have that range and
+one screen scale, so the distance of a point from the identity line is its error in the units of the measure.
+`show_residuals` adds a residual panel (prediction minus observation) below each panel. `plotted` counts every drawn
+marker over all panels; a nonfinite pair or residual is omitted and counted in `skipped`.
+`CrossValidationPlotOptions` holds `panels`, `measure_names`, `show_reference_line`, `show_metrics`,
+`show_residuals`, and `max_columns` with the names and defaults of DesignOptPy `plot_cross_validation_predictions`,
+and `panel_width`, `panel_height`, and `max_points`. A figure holds at most 64 comparison panels.
+Fold metrics show how much the out-of-fold error varies between folds; a pooled metric hides that spread.
 
 ## Classifier training data
 

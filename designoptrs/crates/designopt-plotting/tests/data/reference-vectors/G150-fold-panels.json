@@ -1,0 +1,135 @@
+{
+  "description": "Per-fold panels of plot_cross_validation_predictions(panels='per-fold') (designoptpy.surrogate.plotting). Inputs: true_measures and predictions (9 rows, 1 measure), the zero-based fold_index of each row, the pooled metrics, and one metric record per fold (indexed by fold; the second has an unavailable r_squared). The folds are the sorted distinct values of fold_index; panel of fold k shows the rows with fold_index == k, titled 'fold <k + 1>' with the r_squared and rmse of fold_metrics[k] (a nonfinite value reads 'unavailable'). Expected per panel, in drawing order: measure_index, fold (zero-based), points (rows drawn), r_squared, rmse. Nonfinite numbers use the tag {state: nonfinite, value: nan}. Compare counts exactly; floats read back exactly (Python repr precision).",
+  "true_measures": [
+    [
+      1.0
+    ],
+    [
+      0.5625
+    ],
+    [
+      0.25
+    ],
+    [
+      0.0625
+    ],
+    [
+      0.0
+    ],
+    [
+      0.0625
+    ],
+    [
+      0.25
+    ],
+    [
+      0.5625
+    ],
+    [
+      1.0
+    ]
+  ],
+  "predictions": [
+    [
+      0.17055084745762758
+    ],
+    [
+      0.54222972972973
+    ],
+    [
+      0.4729729729729733
+    ],
+    [
+      0.3421610169491529
+    ],
+    [
+      0.49464980544747095
+    ],
+    [
+      0.4565677966101698
+    ],
+    [
+      0.5068093385214009
+    ],
+    [
+      0.5128891050583658
+    ],
+    [
+      0.05743243243243251
+    ]
+  ],
+  "fold_index": [
+    1,
+    2,
+    2,
+    1,
+    0,
+    1,
+    0,
+    0,
+    2
+  ],
+  "metrics": {
+    "r_squared": [
+      -0.8062443774511336
+    ],
+    "rmse": [
+      0.4913855429769644
+    ]
+  },
+  "fold_metrics": [
+    {
+      "r_squared": [
+        -0.9709316654872984
+      ],
+      "rmse": [
+        0.32305350809524325
+      ]
+    },
+    {
+      "r_squared": [
+        {
+          "state": "nonfinite",
+          "value": "nan"
+        }
+      ],
+      "rmse": [
+        0.5542218597215043
+      ]
+    },
+    {
+      "r_squared": [
+        -2.3064917136328003
+      ],
+      "rmse": [
+        0.5593333680860568
+      ]
+    }
+  ],
+  "panels": [
+    {
+      "measure_index": 0,
+      "fold": 0,
+      "points": 3,
+      "r_squared": -0.9709316654872984,
+      "rmse": 0.32305350809524325
+    },
+    {
+      "measure_index": 0,
+      "fold": 1,
+      "points": 3,
+      "r_squared": {
+        "state": "nonfinite",
+        "value": "nan"
+      },
+      "rmse": 0.5542218597215043
+    },
+    {
+      "measure_index": 0,
+      "fold": 2,
+      "points": 3,
+      "r_squared": -2.3064917136328003,
+      "rmse": 0.5593333680860568
+    }
+  ]
+}

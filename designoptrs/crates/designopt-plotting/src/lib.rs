@@ -120,8 +120,9 @@ pub use sso_history::{
 pub use sso_metrics::{SsoMetricOptions, sso_metric_views};
 use std::io::Write as _;
 pub use surrogate_views::{
-    ClassLabels, SectionPlotOptions, SectionPrediction, classifier_training_scene,
-    classifier_training_svg, surrogate_sections_svg,
+    ClassLabels, CrossValidationData, CrossValidationPanels, CrossValidationPlotOptions,
+    RegressionMetricsView, SectionPlotOptions, SectionPrediction, classifier_training_scene,
+    classifier_training_svg, cross_validation_svg, surrogate_sections_svg,
 };
 pub use truss_diagnostic::{
     TrussData, TrussLineStyle, TrussPlotOptions, TrussTextStyle, truss_diagnostic_svg,

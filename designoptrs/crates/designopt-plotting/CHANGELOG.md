@@ -183,6 +183,16 @@
   `plotted` counts the training points over all panels. Result signal: none for existing functions.
 - Add `serde_json` as a dev-dependency for the reference-vector test `tests/surrogate_views.rs`.
   The source note `tests/data/SOURCE-LICENSE.txt` lists the copied file.
+- Add `cross_validation_svg(data, options)` with `CrossValidationData`, `RegressionMetricsView`,
+  `CrossValidationPanels` (`"pooled"`, `"per-fold"`; `as_str`, exact `from_name`), and
+  `CrossValidationPlotOptions`, the counterpart of DesignOptPy `plot_cross_validation_predictions`. It draws the
+  observed against the held-out predicted values with the identity line: one panel per measure, or one panel per
+  measure and fold with the metrics of that fold in its title (`fold <k>: R² = ..., RMSE = ...`; `unavailable` for a
+  nonfinite value or a missing fold record). All panels of one measure share one range; optional residual panels
+  share one symmetric range. Spans and residuals are computed so that finite values near the `f64` limit give no
+  infinite span; an overflowing residual is omitted and counted. The per-fold layout needs at least one row and,
+  with metric titles, one metric record per fold. `plotted` counts every drawn marker over all panels.
+  Result signal: none for existing functions.
 - Add `classifier_training_svg(samples, labels, support_vectors, options)` and
   `classifier_training_scene(samples, labels, support_vectors)` with `ClassLabels` (Boolean, numeric, or text
   labels and an optional positive class), the counterparts of DesignOptPy `plot_classifier_training_data_2d` and

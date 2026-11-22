@@ -905,10 +905,19 @@ pub(crate) fn wrap_note(note: &str, available: f64) -> Vec<String> {
 // Figures of supplied surrogate results. These items use the imports at the top of the module and
 // the names below.
 
-use crate::frame::{open_marker_svg, require_linear_scales, spatial_equal_aspect};
-use crate::style::{BAD_COLOR, DENSE_SUPPORT_RING_COLOR, GOOD_COLOR};
+use crate::frame::{
+    data_range, legend_height, open_marker_svg, require_linear_scales, spatial_equal_aspect,
+};
+use crate::style::{BAD_COLOR, DENSE_SUPPORT_RING_COLOR, GOOD_COLOR, item_color};
 use crate::{Point3d, Scene3d, SceneLegendEntry, SceneSymbol, escape};
 use ndarray::ArrayView1;
+
+/// Text size of the notes and count notes of a composed panel figure, in pixels.
+const TEXT_FONT_SIZE: f64 = 12.0;
+/// Text size of the legend entries of a composed panel figure, in pixels.
+const LEGEND_FONT_SIZE: f64 = 14.0;
+/// Text size of the title of a composed panel figure, in pixels.
+const TITLE_FONT_SIZE: f64 = 18.0;
 
 /// Training labels of a classifier and the class that the training figures draw as the accepted
 /// group.
@@ -1369,4 +1378,829 @@ pub fn classifier_training_scene(
         });
     }
     Ok(scene)
+}
+
+/// One value per measure of the two regression metrics that a cross-validation figure displays.
+#[derive(Clone, Copy, Debug)]
+pub struct RegressionMetricsView<'a> {
+    /// Coefficient of determination of each measure; any value. A nonfinite value reads
+    /// `unavailable`.
+    pub r_squared: ArrayView1<'a, f64>,
+    /// Root mean squared error of each measure; any value. A nonfinite value reads `unavailable`.
+    pub rmse: ArrayView1<'a, f64>,
+}
+
+/// A cross-validation result as plain views: the held-out predictions, their folds, and the
+/// metrics that the figure displays.
+#[derive(Clone, Copy, Debug)]
+pub struct CrossValidationData<'a> {
+    /// Observed measures, one row per held-out design and one column per measure. A row whose
+    /// observation or prediction is not finite is omitted from its panel and counted.
+    pub true_measures: ArrayView2<'a, f64>,
+    /// Held-out predictions with the shape of `true_measures`: each row predicted by a model fitted
+    /// without the fold of that row.
+    pub predictions: ArrayView2<'a, f64>,
+    /// Zero-based fold of each row.
+    pub fold_index: &'a [usize],
+    /// Pooled out-of-fold metrics of every measure.
+    pub metrics: RegressionMetricsView<'a>,
+    /// Metrics of each fold, indexed by the zero-based fold; `None` reads `unavailable`.
+    pub fold_metrics: &'a [Option<RegressionMetricsView<'a>>],
+}
+
+/// Panel layout of a cross-validation figure.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CrossValidationPanels {
+    /// One panel per measure with the held-out rows of all folds. This is the default.
+    #[default]
+    Pooled,
+    /// One panel per measure and fold with the held-out rows of that fold.
+    PerFold,
+}
+
+impl CrossValidationPanels {
+    /// Return the shared name: `"pooled"` or `"per-fold"`.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Pooled => "pooled",
+            Self::PerFold => "per-fold",
+        }
+    }
+
+    /// Return the layout of an exact shared name, or `None` for any other text (no case folding,
+    /// no alias). DesignOptPy rejects another name with `panels must be pooled or per-fold`.
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "pooled" => Some(Self::Pooled),
+            "per-fold" => Some(Self::PerFold),
+            _ => None,
+        }
+    }
+}
+
+/// Layout, names, metrics, residual panels, and size of a cross-validation figure.
+#[derive(Clone, Debug)]
+pub struct CrossValidationPlotOptions {
+    /// Panel layout: one panel per measure (`Pooled`, the default) or one per measure and fold.
+    pub panels: CrossValidationPanels,
+    /// Display names of the measures, one per column. `None` gives "f1", "f2", and so on.
+    /// DesignOptPy writes math text instead.
+    pub measure_names: Option<Vec<String>>,
+    /// Draw the dotted identity line (exact prediction) across each panel and the zero line of
+    /// each residual panel. Default true.
+    pub show_reference_line: bool,
+    /// Write the coefficient of determination and the root mean squared error above each panel:
+    /// the pooled metrics, or with `PerFold` the metrics of the panel's fold. Default true.
+    pub show_metrics: bool,
+    /// Add a residual panel below each comparison panel: the held-out prediction minus the
+    /// observation against the observation. Default false.
+    pub show_residuals: bool,
+    /// Largest number of panels per row, at least 1: measures with `Pooled`, folds with `PerFold`,
+    /// where each measure starts a new row. Default 3.
+    pub max_columns: usize,
+    /// Width in pixels of one panel, at least 240. The data area is the largest square that fits
+    /// the panel. Default 360.
+    pub panel_width: u32,
+    /// Height in pixels of one comparison panel, at least 200; a residual panel adds about half of
+    /// the data height below it. Default 360.
+    pub panel_height: u32,
+    /// Maximum number of markers over all panels: the rows times the measures, twice that with
+    /// residual panels; positive. A larger figure is an input error. Default 100000.
+    pub max_points: usize,
+}
+
+impl Default for CrossValidationPlotOptions {
+    /// Return the DesignOptPy defaults: pooled panels with the identity line and the metrics, no
+    /// residual panels, at most three panels per row, and default names; with 360 by 360 pixel
+    /// panels and a 100000-marker limit.
+    fn default() -> Self {
+        Self {
+            panels: CrossValidationPanels::Pooled,
+            measure_names: None,
+            show_reference_line: true,
+            show_metrics: true,
+            show_residuals: false,
+            max_columns: 3,
+            panel_width: 360,
+            panel_height: 360,
+            max_points: 100_000,
+        }
+    }
+}
+
+impl CrossValidationPlotOptions {
+    /// Validate the column limit, the panel size, the marker limit, and the name texts.
+    ///
+    /// Errors: `InvalidInput` for a zero column limit (`max_columns must be positive`), a panel
+    /// narrower than 240 or lower than 200 pixels, a zero marker limit, or a name longer than 4096
+    /// bytes or with a character that XML forbids. The checks that need the data run in
+    /// [`cross_validation_svg`].
+    pub fn validate(&self) -> Result<()> {
+        if self.max_columns == 0 {
+            return Err(invalid("max_columns must be positive"));
+        }
+        if self.panel_width < 240 || self.panel_height < 200 {
+            return Err(invalid(
+                "panel_width must be at least 240 and panel_height at least 200",
+            ));
+        }
+        if self.max_points == 0 {
+            return Err(invalid("max_points must be positive"));
+        }
+        for name in self.measure_names.iter().flatten() {
+            label_check(name)?;
+        }
+        Ok(())
+    }
+}
+
+/// One comparison panel of a cross-validation figure: its measure, its fold, and its grid place.
+struct FoldCell {
+    /// Zero-based measure column.
+    measure: usize,
+    /// Zero-based fold of the shown rows, or `None` for all rows (pooled layout).
+    fold: Option<usize>,
+    /// Zero-based grid row.
+    row: usize,
+    /// Zero-based grid column.
+    column: usize,
+    /// The panel labels the vertical axis (left edge of its block).
+    left: bool,
+    /// The panel labels the horizontal axis (no panel of its measure below it).
+    bottom: bool,
+}
+
+/// Compare held-out predictions with observations: one panel per measure, or one panel per
+/// measure and fold.
+///
+/// Inputs: `data` holds the observed measures and the held-out predictions (equal shapes, one row
+/// per held-out design), the zero-based fold of each row, the pooled metrics, and the metrics of
+/// each fold; see [`CrossValidationData`]. `options` sets the layout, the names, the reference
+/// lines, the metric titles, the residual panels, and the size.
+///
+/// Output: an [`SvgPlot`] with one legend above the panels and one count note under them.
+///
+/// - `Pooled`: one panel per measure with all rows, at most `max_columns` per row.
+/// - `PerFold`: one block of panels per measure, in column order. The folds are the sorted distinct
+///   values of `fold_index`; the panel of fold `k` shows the rows with `fold_index == k`. Folds run
+///   left to right, at most `max_columns` per row, and each measure starts a new row.
+///
+/// Each panel plots the predicted against the observed values with points in the first item
+/// color, on a square data area whose two axes have one shared range, so both axes have one screen
+/// scale. All panels of one measure share this range: the finite observed and predicted values of
+/// the measure over all rows, padded by 5 % of their span (5 % of `max(|value|, 1)` for a constant
+/// value). With `show_reference_line`, a dotted grey identity line crosses each panel. With
+/// `show_metrics`, the panel title holds `R² = <value>, RMSE = <value>` (with `PerFold` after
+/// `fold <k + 1>: `), with three significant digits; `R² = 1 − <gap>` for `0.995 <= R² < 1`, so the
+/// digits of a near-perfect fit stay visible; a nonfinite value or a `None` fold record reads
+/// `unavailable`. Without `show_metrics`, a `PerFold` panel title is `fold <k + 1>` and a `Pooled`
+/// panel has none. The metrics are displayed as supplied, never recomputed. The vertical axis of
+/// the left panels reads `predicted <name>`, the horizontal axis of the bottom panels of each
+/// measure reads `observed <name>`. The legend reads `held-out prediction (<n> samples, <K> folds)`
+/// (singular for one) and, when the first panel draws it, `predicted = observed`.
+///
+/// With `show_residuals`, each comparison panel has a residual panel below it, on the same
+/// horizontal axis: the error, the held-out prediction minus the observation, against the
+/// observation, with the zero line as reference line. The residual panels of one measure share
+/// one symmetric vertical range, `±1.1` times the largest finite error (`±1` when that is zero).
+/// Their vertical axis reads `error in <name>`, and a note under the panels reads
+/// `error = held-out prediction − observation`.
+///
+/// Result signals: `plotted` counts every drawn marker over all panels, so with `show_residuals`
+/// a row counts once in its comparison panel and once in its residual panel. `skipped` counts the
+/// omitted markers in the same way: a row whose observation or prediction is not finite, and a
+/// residual that is not finite (also when the difference overflows `f64`). The figure ends with the
+/// note `held-out predictions shown: N; omitted as nonfinite: M`.
+///
+/// Errors: `InvalidInput` for invalid options (see [`CrossValidationPlotOptions::validate`]);
+/// arrays of different shapes or without columns; a `fold_index` length other than the row count;
+/// a name count other than the measure count (`measure names must match the number of columns`);
+/// a metric view without one value per measure; with `PerFold`, data without rows
+/// (`per-fold panels need at least one held-out row`) and, with `show_metrics`, a fold-metric count
+/// other than the largest fold plus one (`fold_metrics must hold one record per fold`); more than 64
+/// comparison panels (`cross-validation figures hold at most 64 panels`); and more markers than
+/// `max_points`. A panel too small for its tick labels returns an input error from the layout.
+///
+/// Theory: a held-out prediction comes from a model fitted without the fold of its row, so the
+/// distance of a point from the identity line is an out-of-fold prediction error in the units of
+/// the measure. Fold metrics show how much this error varies between folds: a fold whose rows lie
+/// in a region that the other folds do not cover can have a much larger error. A pooled metric
+/// averages over all folds and hides that spread. The residual panel enlarges the vertical scale of
+/// the errors, so it shows a trend with the observed value (a bias at high or low responses) or a
+/// spread that grows with the response. DesignOptPy draws the same figure with
+/// `plot_cross_validation_predictions` (`panels="pooled"` or `"per-fold"`).
+///
+/// Conversion from a `designopt_surrogate` cross-validation result (`designopt-plotting` does not
+/// depend on it):
+///
+/// ```text
+/// let view = |m: &RegressionMetrics| RegressionMetricsView {
+///     r_squared: m.r_squared.view(),
+///     rmse: m.rmse.view(),
+/// };
+/// let folds: Vec<Option<RegressionMetricsView>> =
+///     result.fold_metrics.iter().map(|m| m.as_ref().map(view)).collect();
+/// let data = CrossValidationData {
+///     true_measures: result.true_measures.view(),
+///     predictions: result.predictions.view(),
+///     fold_index: &result.fold_index,
+///     metrics: view(&result.metrics),
+///     fold_metrics: &folds,
+/// };
+/// let plot = cross_validation_svg(&data, &CrossValidationPlotOptions::default())?;
+/// ```
+pub fn cross_validation_svg(
+    data: &CrossValidationData<'_>,
+    options: &CrossValidationPlotOptions,
+) -> Result<SvgPlot> {
+    // 1. Validate the options and the data.
+    options.validate()?;
+    let (rows, measures) = data.true_measures.dim();
+    if measures == 0 || data.predictions.dim() != (rows, measures) {
+        return Err(invalid(
+            "true measures and predictions must have equal shapes with at least one measure column",
+        ));
+    }
+    if data.fold_index.len() != rows {
+        return Err(invalid("fold_index must hold one fold per row"));
+    }
+    let names = column_names(options.measure_names.as_deref(), measures, "f", "measure")?;
+    let complete = |metrics: &RegressionMetricsView<'_>| {
+        metrics.r_squared.len() == measures && metrics.rmse.len() == measures
+    };
+    if !complete(&data.metrics) || data.fold_metrics.iter().flatten().any(|m| !complete(m)) {
+        return Err(invalid(
+            "regression metrics must hold one value per measure",
+        ));
+    }
+    let folds: Vec<usize> = data
+        .fold_index
+        .iter()
+        .copied()
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let per_fold = options.panels == CrossValidationPanels::PerFold;
+    if per_fold {
+        if rows == 0 {
+            return Err(invalid("per-fold panels need at least one held-out row"));
+        }
+        // The fold metrics are indexed by the zero-based fold.
+        let needed = folds.last().and_then(|last| last.checked_add(1));
+        if options.show_metrics && needed != Some(data.fold_metrics.len()) {
+            return Err(invalid("fold_metrics must hold one record per fold"));
+        }
+    }
+
+    // 2. Grid cells: one block of rows per measure (per fold) or one panel per measure (pooled).
+    let mut cells = Vec::new();
+    if per_fold {
+        let columns = folds.len().min(options.max_columns);
+        let block_rows = folds.len().div_ceil(columns);
+        for measure in 0..measures {
+            for (position, &fold) in folds.iter().enumerate() {
+                cells.push(FoldCell {
+                    measure,
+                    fold: Some(fold),
+                    row: measure * block_rows + position / columns,
+                    column: position % columns,
+                    left: position % columns == 0,
+                    bottom: position + columns >= folds.len(),
+                });
+                if cells.len() > 64 {
+                    return Err(invalid("cross-validation figures hold at most 64 panels"));
+                }
+            }
+        }
+    } else {
+        if measures > 64 {
+            return Err(invalid("cross-validation figures hold at most 64 panels"));
+        }
+        let columns = measures.min(options.max_columns);
+        cells.extend((0..measures).map(|measure| FoldCell {
+            measure,
+            fold: None,
+            row: measure / columns,
+            column: measure % columns,
+            left: true,
+            bottom: true,
+        }));
+    }
+    let residuals = options.show_residuals;
+    if rows
+        .checked_mul(measures)
+        .and_then(|markers| markers.checked_mul(if residuals { 2 } else { 1 }))
+        .is_none_or(|markers| markers > options.max_points)
+    {
+        return Err(invalid(
+            "cross-validation markers over all panels exceed max_points",
+        ));
+    }
+
+    // 3. One shared range per measure, and one symmetric residual range per measure.
+    let truth = data.true_measures;
+    let predicted = data.predictions;
+    let ranges: Vec<Option<Axis>> = (0..measures)
+        .map(|measure| {
+            shared_range(
+                truth
+                    .column(measure)
+                    .iter()
+                    .chain(predicted.column(measure))
+                    .copied(),
+            )
+        })
+        .collect();
+    let reaches: Vec<f64> = (0..measures)
+        .map(|measure| {
+            residual_reach(
+                truth
+                    .column(measure)
+                    .iter()
+                    .zip(predicted.column(measure))
+                    .map(|(t, p)| p - t),
+            )
+        })
+        .collect();
+
+    // 4. Layout: every panel has the vertical tick labels and the label band, and a square data area.
+    let unit = Axis {
+        low: 0.0,
+        high: 1.0,
+    };
+    let residual_axes: Vec<Axis> = reaches
+        .iter()
+        .map(|&reach| Axis {
+            low: -reach,
+            high: reach,
+        })
+        .collect();
+    let gutter = (ranges
+        .iter()
+        .map(|range| range.unwrap_or(unit))
+        .chain(residual_axes.iter().copied().filter(|_| residuals))
+        .map(|axis| Ticks::new(axis, TICKS, false).max_width())
+        .fold(0.0, f64::max)
+        + 14.0
+        + 26.0
+        + 10.0)
+        .ceil();
+    let titled = per_fold || options.show_metrics;
+    let top_band = f64::from(TOP_BAND) + if titled { NOTE_SIZE + 4.0 } else { 0.0 };
+    let bottom_band = f64::from(if residuals { INNER_BAND } else { BOTTOM_BAND });
+    let side = (f64::from(options.panel_width) - gutter - RIGHT_MARGIN)
+        .min(f64::from(options.panel_height) - top_band - bottom_band)
+        .floor();
+    let residual_height = (side / 2.0).max(60.0).floor();
+    let cell_width = (gutter + side + RIGHT_MARGIN).max(0.0) as u32;
+    let (radius, opacity) = scatter_marker(rows);
+    let blue = item_color(0);
+    let neutral = rgb(NEUTRAL_COLOR);
+    let reference = |canvas: &mut Canvas, from: (f64, f64), to: (f64, f64)| {
+        let (x0, y0) = canvas.point(from.0, from.1);
+        let (x1, y1) = canvas.point(to.0, to.1);
+        write!(
+            canvas.svg,
+            "<path d=\"M{x0:.3},{y0:.3}L{x1:.3},{y1:.3}\" fill=\"none\" stroke=\"{neutral}\" stroke-width=\"1.4\" stroke-dasharray=\"1.5 3\"/>"
+        )
+        .unwrap();
+    };
+
+    // 5. Draw each comparison panel and its residual panel as documents of their own.
+    let items = "held-out predictions";
+    // Grid row, grid column, and the panels of each stack, with tops relative to the stack.
+    let mut stacks: Vec<(usize, usize, Vec<GridCell>)> = Vec::new();
+    let (mut plotted, mut skipped) = (0_usize, 0_usize);
+    let mut first_line = false;
+    for (index, cell) in cells.iter().enumerate() {
+        let measure = cell.measure;
+        let name = &names[measure];
+        let shown: Vec<usize> = (0..rows)
+            .filter(|&row| cell.fold.is_none_or(|fold| data.fold_index[row] == fold))
+            .collect();
+        let axis = ranges[measure].unwrap_or(unit);
+        let fit = |metrics: Option<&RegressionMetricsView<'_>>| {
+            fit_text(metrics.map(|m| (m.r_squared[measure], m.rmse[measure])))
+        };
+        let note = match (cell.fold, options.show_metrics) {
+            (None, true) => fit(Some(&data.metrics)),
+            (None, false) => String::new(),
+            (Some(fold), true) => format!(
+                "fold {}: {}",
+                fold + 1,
+                fit(data.fold_metrics[fold].as_ref())
+            ),
+            (Some(fold), false) => format!("fold {}", fold + 1),
+        };
+        let panel = PlotOptions {
+            title: String::new(),
+            x_label: if cell.bottom && !residuals {
+                format!("observed {name}")
+            } else {
+                String::new()
+            },
+            y_label: if cell.left {
+                format!("predicted {name}")
+            } else {
+                String::new()
+            },
+            width: cell_width,
+            height: (top_band + side + bottom_band) as u32,
+            x_limits: Some((axis.low, axis.high)),
+            y_limits: Some((axis.low, axis.high)),
+            ..PlotOptions::default()
+        };
+        let decor = Decor {
+            left_margin: Some(gutter),
+            x_tick_labels: !residuals,
+            reserve_x_label: !residuals,
+            tick_count: Some(TICKS),
+            note,
+            items,
+            ..Decor::default()
+        };
+        let mut canvas = Canvas::new(&panel, axis, axis, &decor)?;
+        let line = options.show_reference_line && ranges[measure].is_some();
+        if index == 0 {
+            first_line = line;
+        }
+        if line {
+            reference(&mut canvas, (axis.low, axis.low), (axis.high, axis.high));
+        }
+        let (mut drawn, mut omitted) = (0, 0);
+        for &row in &shown {
+            let (observed, prediction) = (truth[[row, measure]], predicted[[row, measure]]);
+            if observed.is_finite() && prediction.is_finite() {
+                let (px, py) = canvas.point(observed, prediction);
+                marker_svg(
+                    &mut canvas.svg,
+                    Shape::Circle,
+                    px,
+                    py,
+                    radius,
+                    blue,
+                    opacity,
+                );
+                drawn += 1;
+            } else {
+                omitted += 1;
+            }
+        }
+        let height = canvas.figure_height - NOTE_LINE;
+        let plot = canvas.finish(drawn, omitted);
+        let mut stack = vec![GridCell {
+            content: panel_content(&plot, &count_note(items, drawn, omitted)),
+            left: 0.0,
+            top: 0.0,
+            width: panel.width,
+            height: height as u32,
+        }];
+        plotted += drawn;
+        skipped += omitted;
+        if residuals {
+            let errors = residual_axes[measure];
+            let panel = PlotOptions {
+                title: String::new(),
+                x_label: if cell.bottom {
+                    format!("observed {name}")
+                } else {
+                    String::new()
+                },
+                y_label: if cell.left {
+                    format!("error in {name}")
+                } else {
+                    String::new()
+                },
+                width: cell_width,
+                height: TOP_BAND + residual_height as u32 + BOTTOM_BAND,
+                x_limits: Some((axis.low, axis.high)),
+                y_limits: Some((errors.low, errors.high)),
+                ..PlotOptions::default()
+            };
+            let decor = Decor {
+                left_margin: Some(gutter),
+                reserve_x_label: true,
+                tick_count: Some(TICKS),
+                items,
+                ..Decor::default()
+            };
+            let mut canvas = Canvas::new(&panel, axis, errors, &decor)?;
+            if options.show_reference_line {
+                reference(&mut canvas, (axis.low, 0.0), (axis.high, 0.0));
+            }
+            let (mut drawn, mut omitted) = (0, 0);
+            for &row in &shown {
+                let (observed, prediction) = (truth[[row, measure]], predicted[[row, measure]]);
+                let error = prediction - observed;
+                if observed.is_finite() && prediction.is_finite() && error.is_finite() {
+                    let (px, py) = canvas.point(observed, error);
+                    marker_svg(
+                        &mut canvas.svg,
+                        Shape::Circle,
+                        px,
+                        py,
+                        radius,
+                        blue,
+                        opacity,
+                    );
+                    drawn += 1;
+                } else {
+                    omitted += 1;
+                }
+            }
+            let height = canvas.figure_height - NOTE_LINE;
+            let plot = canvas.finish(drawn, omitted);
+            stack.push(GridCell {
+                content: panel_content(&plot, &count_note(items, drawn, omitted)),
+                left: 0.0,
+                top: f64::from(stack[0].height),
+                width: panel.width,
+                height: height as u32,
+            });
+            plotted += drawn;
+            skipped += omitted;
+        }
+        stacks.push((cell.row, cell.column, stack));
+    }
+
+    // 6. Place the stacks: one row height for each grid row, one width for every column.
+    let grid_rows = stacks.iter().map(|(row, _, _)| row + 1).max().unwrap_or(0);
+    let mut row_heights = vec![0.0_f64; grid_rows];
+    for (row, _, stack) in &stacks {
+        let height = stack
+            .iter()
+            .map(|cell| cell.top + f64::from(cell.height))
+            .fold(0.0, f64::max);
+        row_heights[*row] = row_heights[*row].max(height);
+    }
+    let mut grid = Vec::new();
+    for (row, column, stack) in stacks {
+        let top: f64 = row_heights[..row].iter().sum();
+        for cell in stack {
+            grid.push(GridCell {
+                left: column as f64 * f64::from(cell_width),
+                top: top + cell.top,
+                ..cell
+            });
+        }
+    }
+
+    // 7. The legend above the panels, the residual note and the count note under them.
+    let mut legend = vec![LegendEntry {
+        text: format!(
+            "held-out prediction ({}, {})",
+            counted(rows, "sample"),
+            counted(folds.len(), "fold")
+        ),
+        handle: Handle::Marker {
+            color: blue,
+            shape: Shape::Circle,
+        },
+    }];
+    if first_line {
+        legend.push(LegendEntry {
+            text: "predicted = observed".into(),
+            handle: Handle::Line {
+                color: NEUTRAL_COLOR,
+                width: 1.4,
+                dash: Some("1.5 3"),
+                marker: None,
+            },
+        });
+    }
+    let svg = compose_figure(ComposedFigure {
+        name: "Cross-validation predictions",
+        title: String::new(),
+        header_notes: Vec::new(),
+        legend,
+        legend_marker: Some((radius, opacity)),
+        definitions: String::new(),
+        cells: grid,
+        footer_notes: if residuals {
+            vec!["error = held-out prediction − observation".into()]
+        } else {
+            Vec::new()
+        },
+        count_note: count_note(items, plotted, skipped),
+    });
+    Ok(SvgPlot {
+        svg,
+        plotted,
+        skipped,
+    })
+}
+
+/// Return the fit text of a cross-validation panel title: `R² = <value>, RMSE = <value>` with
+/// three significant digits, or `R² = 1 − <gap>, RMSE = <value>` for `0.995 <= R² < 1`.
+///
+/// Input: the coefficient of determination and the root mean squared error, any values, or `None`
+/// for a missing record. A nonfinite value and a missing record read `unavailable`.
+fn fit_text(metrics: Option<(f64, f64)>) -> String {
+    let (r_squared, rmse) = metrics.unwrap_or((f64::NAN, f64::NAN));
+    // Near a perfect fit, R² rounds to 1; one minus the gap keeps the digits of the gap.
+    let fit = if (0.995..1.0).contains(&r_squared) {
+        format!("R² = 1 − {}", number(1.0 - r_squared))
+    } else {
+        format!("R² = {}", number(r_squared))
+    };
+    format!("{fit}, RMSE = {}", number(rmse))
+}
+
+/// Return the shared axis range of one measure of a cross-validation figure, or `None` when no
+/// value is finite.
+///
+/// Input: the observed and predicted values of the measure; nonfinite values are ignored.
+/// Output: the finite extrema padded by 5 % of their span on both ends, or by 5 % of
+/// `max(|value|, 1)` for a constant value. Numeric domain: every finite value. The span comes from
+/// halved ends, so finite extrema near the `f64` limit never give an infinite span; a padded end
+/// that leaves the `f64` range keeps the unpadded end.
+fn shared_range(values: impl Iterator<Item = f64>) -> Option<Axis> {
+    let (low, high) = data_range(values)?;
+    let half_span = 0.5 * high - 0.5 * low;
+    let pad = if half_span > 0.0 {
+        0.1 * half_span
+    } else {
+        0.05 * low.abs().max(1.0)
+    };
+    let (lower, upper) = (low - pad, high + pad);
+    Some(Axis {
+        low: if lower.is_finite() { lower } else { low },
+        high: if upper.is_finite() { upper } else { high },
+    })
+}
+
+/// Return the half range of the symmetric residual axis of one measure.
+///
+/// Input: the errors (prediction minus observation) of the measure; nonfinite errors, also those
+/// that overflow, are ignored. Output: 1.1 times the largest finite magnitude, 1 when that
+/// magnitude is zero or no error is finite, and the largest magnitude itself when 1.1 times it
+/// overflows `f64`.
+fn residual_reach(errors: impl Iterator<Item = f64>) -> f64 {
+    let largest = errors
+        .filter(|error| error.is_finite())
+        .fold(0.0_f64, |largest, error| largest.max(error.abs()));
+    let reach = 1.1 * largest;
+    if largest == 0.0 {
+        1.0
+    } else if reach.is_finite() {
+        reach
+    } else {
+        largest
+    }
+}
+
+/// Return a count with its noun in the singular or the plural form, such as `1 sample` or
+/// `400 samples`. The noun takes a plain `s` plural.
+pub(crate) fn counted(number: usize, noun: &str) -> String {
+    if number == 1 {
+        format!("1 {noun}")
+    } else {
+        format!("{number} {noun}s")
+    }
+}
+
+/// Return the content of a finished panel document without its root element and without its
+/// count note `note`, for a [`GridCell`].
+pub(crate) fn panel_content(plot: &SvgPlot, note: &str) -> String {
+    let body = plot.svg.replace(note, "");
+    let start = body.find('>').expect("a canvas document has a root") + 1;
+    body[start..body.len() - 6].to_string()
+}
+
+/// One panel document of a composed figure and its place in the panel grid.
+pub(crate) struct GridCell {
+    /// Panel document content without its root element and without its count note.
+    pub(crate) content: String,
+    /// Left edge in the grid, in pixels.
+    pub(crate) left: f64,
+    /// Top edge in the grid, in pixels.
+    pub(crate) top: f64,
+    /// Drawn width in pixels.
+    pub(crate) width: u32,
+    /// Drawn height in pixels; the panel below this height (its count-note line) is cropped.
+    pub(crate) height: u32,
+}
+
+/// The parts of a figure composed from panel documents, from top to bottom.
+pub(crate) struct ComposedFigure {
+    /// Plain name of the document, written into its `<title>` element.
+    pub(crate) name: &'static str,
+    /// Escaped title markup at the title size; empty draws none.
+    pub(crate) title: String,
+    /// Escaped note lines between the title and the legend; each wraps at its "; " and ", "
+    /// separators to the figure width.
+    pub(crate) header_notes: Vec<String>,
+    /// Legend entries above the panels.
+    pub(crate) legend: Vec<LegendEntry>,
+    /// Radius and opacity of the plotted markers, which marker keys copy (see `Decor`).
+    pub(crate) legend_marker: Option<(f64, f64)>,
+    /// SVG definitions of the whole document, such as a hatch pattern that a legend key uses.
+    pub(crate) definitions: String,
+    /// The placed panels.
+    pub(crate) cells: Vec<GridCell>,
+    /// Escaped note lines under the panels, wrapped as the header notes.
+    pub(crate) footer_notes: Vec<String>,
+    /// Escaped count note of all panels, on the last line.
+    pub(crate) count_note: String,
+}
+
+/// Write a composed figure: the title, the header notes, and the legend above the panel grid, and
+/// the footer notes and the count note under it.
+///
+/// Input: the parts of the figure. Output: the SVG document. The figure is as wide as the grid, or
+/// wider when the longest legend entry, the title, or the count note needs more room; the grid is
+/// then centered. Text sizes are the module constants of the title, notes, and legend.
+pub(crate) fn compose_figure(figure: ComposedFigure) -> String {
+    let grid_width = figure
+        .cells
+        .iter()
+        .map(|cell| cell.left + f64::from(cell.width))
+        .fold(0.0, f64::max);
+    let grid_height = figure
+        .cells
+        .iter()
+        .map(|cell| cell.top + f64::from(cell.height))
+        .fold(0.0, f64::max);
+    let width = figure
+        .legend
+        .iter()
+        .map(|entry| text_width(&entry.text, LEGEND_FONT_SIZE) + 76.0)
+        .fold(
+            text_width(&figure.count_note, TEXT_FONT_SIZE) + 16.0,
+            f64::max,
+        )
+        .max(text_width(&figure.title, TITLE_FONT_SIZE) + 24.0)
+        .max(grid_width)
+        .ceil();
+    let grid_left = ((width - grid_width) / 2.0).floor();
+    let legend_layout = legend_rows(&figure.legend, width - 40.0);
+    let wrap = |notes: &[String]| -> Vec<String> {
+        notes
+            .iter()
+            .flat_map(|note| wrap_note(note, width - 24.0))
+            .collect()
+    };
+    let line_step = TEXT_FONT_SIZE + 4.0;
+    let mut body = String::new();
+    let mut top = 8.0;
+    if !figure.title.is_empty() {
+        top += TITLE_FONT_SIZE + 4.0;
+        write!(
+            body,
+            "<text x=\"{:.1}\" y=\"{top:.1}\" text-anchor=\"middle\" font-size=\"{TITLE_FONT_SIZE}\">{}</text>",
+            width / 2.0,
+            figure.title
+        )
+        .unwrap();
+        top += 4.0;
+    }
+    let note_line = |body: &mut String, baseline: f64, line: &str| {
+        write!(
+            body,
+            "<text x=\"{:.1}\" y=\"{baseline:.1}\" text-anchor=\"middle\" font-size=\"{TEXT_FONT_SIZE}\" fill=\"{MUTED_TEXT}\">{line}</text>",
+            width / 2.0
+        )
+        .unwrap();
+    };
+    for line in wrap(&figure.header_notes) {
+        top += line_step;
+        note_line(&mut body, top, &line);
+    }
+    let legend_top = top + 6.0;
+    write!(body, "<g font-size=\"{LEGEND_FONT_SIZE}\">").unwrap();
+    draw_legend(
+        &mut body,
+        &figure.legend,
+        &legend_layout,
+        width,
+        legend_top,
+        figure.legend_marker,
+    );
+    body.push_str("</g>");
+    let grid_top = legend_top + legend_height(&figure.legend, &legend_layout) + 6.0;
+    for (index, cell) in figure.cells.iter().enumerate() {
+        let size = (cell.width, cell.height);
+        nest(
+            &mut body,
+            &cell.content,
+            index,
+            grid_left + cell.left,
+            grid_top + cell.top,
+            size,
+            size,
+        );
+    }
+    top = grid_top + grid_height;
+    for line in wrap(&figure.footer_notes) {
+        top += line_step;
+        note_line(&mut body, top, &line);
+    }
+    let height = (top + 22.0).ceil();
+    format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\" viewBox=\"0 0 {width} {height}\" role=\"img\"><title>{}</title><rect width=\"100%\" height=\"100%\" fill=\"{BACKGROUND}\"/>{}<g font-family=\"{FONT_FAMILY}\" fill=\"{TEXT}\">{body}<text x=\"8\" y=\"{:.1}\" font-size=\"{TEXT_FONT_SIZE}\" fill=\"{MUTED_TEXT}\">{}</text></g></svg>",
+        escape(figure.name),
+        figure.definitions,
+        height - 7.0,
+        figure.count_note
+    )
 }

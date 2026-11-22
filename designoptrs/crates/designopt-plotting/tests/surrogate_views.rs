@@ -1,6 +1,6 @@
 //! Protect the section figure of a model: its queries, its validation, its band, and its prediction check.
 //! Protect the classifier training figures: the positive-class groups, their legend texts, and the support
-//! vectors.
+//! vectors. Protect the cross-validation figure: its fold partition, its metric titles, and its counts.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -10,8 +10,13 @@ use designopt_plotting::{
     ClassLabels, PlotOptions, classifier_training_scene, classifier_training_svg,
 };
 use designopt_plotting::{
+    CrossValidationData, CrossValidationPanels, CrossValidationPlotOptions, RegressionMetricsView,
+    cross_validation_svg,
+};
+use designopt_plotting::{
     DesignOptError, Result, SectionPlotOptions, SectionPrediction, surrogate_sections_svg,
 };
+use ndarray::Array1;
 use ndarray::{Array2, ArrayView2, array};
 use serde_json::Value;
 use std::path::Path;
@@ -459,4 +464,248 @@ fn positive_class_errors_use_the_shared_texts() {
             "{text}: {result:?}"
         );
     }
+}
+
+/// Decode one number of a reference vector, including the tag `{"state": "nonfinite", "value": "nan"}`.
+fn tagged_number(value: &Value) -> f64 {
+    match value.as_f64() {
+        Some(number) => number,
+        None => match value["value"].as_str() {
+            Some("nan") => f64::NAN,
+            Some("positive_infinity") => f64::INFINITY,
+            Some("negative_infinity") => f64::NEG_INFINITY,
+            _ => panic!("unknown number {value}"),
+        },
+    }
+}
+
+/// Decode one list of tagged numbers of a reference vector.
+fn tagged_vector(value: &Value) -> Array1<f64> {
+    value
+        .as_array()
+        .expect("list")
+        .iter()
+        .map(tagged_number)
+        .collect()
+}
+
+/// Return the view of an owned pair of metric vectors: the coefficients of determination and the errors.
+fn metric_view((r_squared, rmse): &(Array1<f64>, Array1<f64>)) -> RegressionMetricsView<'_> {
+    RegressionMetricsView {
+        r_squared: r_squared.view(),
+        rmse: rmse.view(),
+    }
+}
+
+/// Return the nested panel documents of a composed figure, in drawing order.
+fn panels(svg: &str) -> Vec<&str> {
+    svg.split("<svg x=\"")
+        .skip(1)
+        .map(|panel| &panel[..panel.find("</svg>").expect("closed panel")])
+        .collect()
+}
+
+/// Write a value with three significant digits, as the panel titles do for the values of the fixtures
+/// (magnitudes from 0.001 to below 100000; a minus sign is U+2212).
+fn three_digits(value: f64) -> String {
+    let decimals = (2 - value.abs().log10().floor() as i32).max(0) as usize;
+    let text = format!("{value:.decimals$}");
+    let text = if text.contains('.') {
+        text.trim_end_matches('0').trim_end_matches('.')
+    } else {
+        &text
+    };
+    text.replace('-', "\u{2212}")
+}
+
+/// The per-fold figure of the reference vector draws one panel per fold, in fold order, with the rows of that
+/// fold and the metrics of that fold in its title: `fold k: R² = <r>, RMSE = <e>`, where the NaN coefficient of
+/// fold 2 reads `unavailable`. A missing fold record reads `unavailable` for both metrics.
+/// Tolerance: exact counts; the metric texts are the file values with three significant digits.
+///
+/// Regression: folds pooled into one panel, rows of another fold in a panel, or a title with the metrics of
+/// another fold or of the pooled result.
+#[test]
+fn per_fold_panels_match_the_reference_vector() -> Result<()> {
+    let vector = reference_vector("G150-fold-panels.json");
+    let truth = matrix(&vector["true_measures"]);
+    let predictions = matrix(&vector["predictions"]);
+    let fold_index: Vec<usize> = vector["fold_index"]
+        .as_array()
+        .expect("folds")
+        .iter()
+        .map(|fold| fold.as_u64().expect("fold") as usize)
+        .collect();
+    let metric = |value: &Value| {
+        (
+            tagged_vector(&value["r_squared"]),
+            tagged_vector(&value["rmse"]),
+        )
+    };
+    let pooled = metric(&vector["metrics"]);
+    let folds: Vec<(Array1<f64>, Array1<f64>)> = vector["fold_metrics"]
+        .as_array()
+        .expect("fold metrics")
+        .iter()
+        .map(metric)
+        .collect();
+    let fold_views: Vec<Option<RegressionMetricsView<'_>>> =
+        folds.iter().map(metric_view).map(Some).collect();
+    let data = CrossValidationData {
+        true_measures: truth.view(),
+        predictions: predictions.view(),
+        fold_index: &fold_index,
+        metrics: metric_view(&pooled),
+        fold_metrics: &fold_views,
+    };
+    let options = CrossValidationPlotOptions {
+        panels: CrossValidationPanels::PerFold,
+        ..Default::default()
+    };
+    let plot = cross_validation_svg(&data, &options)?;
+    parse(&plot.svg);
+    let expected = vector["panels"].as_array().expect("panels");
+    let points: usize = expected
+        .iter()
+        .map(|panel| panel["points"].as_u64().expect("points") as usize)
+        .sum();
+    assert_eq!((plot.plotted, plot.skipped), (points, 0));
+    let drawn = panels(&plot.svg);
+    assert_eq!(drawn.len(), expected.len());
+    for (panel, wanted) in drawn.iter().zip(expected) {
+        let fold = wanted["fold"].as_u64().expect("fold") as usize;
+        let r_squared = tagged_number(&wanted["r_squared"]);
+        let r_text = if r_squared.is_finite() {
+            three_digits(r_squared)
+        } else {
+            "unavailable".into()
+        };
+        let title = format!(
+            "fold {}: R² = {r_text}, RMSE = {}",
+            fold + 1,
+            three_digits(tagged_number(&wanted["rmse"]))
+        );
+        assert!(panel.contains(&title), "missing title {title}");
+        let markers = panel.matches("<circle").count();
+        assert_eq!(
+            markers,
+            wanted["points"].as_u64().expect("points") as usize,
+            "fold {fold}"
+        );
+    }
+    // A fold without a metric record reads unavailable for both metrics.
+    let missing = [fold_views[0], None, fold_views[2]];
+    let plot = cross_validation_svg(
+        &CrossValidationData {
+            fold_metrics: &missing,
+            ..data
+        },
+        &options,
+    )?;
+    assert!(
+        plot.svg
+            .contains("fold 2: R² = unavailable, RMSE = unavailable")
+    );
+    Ok(())
+}
+
+/// With metric titles, the per-fold layout needs one metric record per fold: two records for three folds are
+/// an input error with the shared text. Without metric titles, the same data draw.
+///
+/// Regression: titles indexed past the fold metrics, or a title with the metrics of another fold.
+#[test]
+fn fold_metric_count_must_match_folds() -> Result<()> {
+    let truth = array![[0.0], [1.0], [2.0]];
+    let predictions = array![[0.1], [0.9], [2.2]];
+    let fold_index = [0, 1, 2];
+    let (r_squared, rmse) = (array![0.9], array![0.1]);
+    let metrics = RegressionMetricsView {
+        r_squared: r_squared.view(),
+        rmse: rmse.view(),
+    };
+    let data = CrossValidationData {
+        true_measures: truth.view(),
+        predictions: predictions.view(),
+        fold_index: &fold_index,
+        metrics,
+        fold_metrics: &[Some(metrics), Some(metrics)],
+    };
+    let options = CrossValidationPlotOptions {
+        panels: CrossValidationPanels::PerFold,
+        ..Default::default()
+    };
+    let result = cross_validation_svg(&data, &options);
+    assert!(
+        matches!(&result, Err(DesignOptError::InvalidInput(message)) if message == "fold_metrics must hold one record per fold"),
+        "{result:?}"
+    );
+    let plot = cross_validation_svg(
+        &data,
+        &CrossValidationPlotOptions {
+            show_metrics: false,
+            ..options
+        },
+    )?;
+    assert_eq!(panels(&plot.svg).len(), 3);
+    assert!(plot.svg.contains("fold 3"));
+    Ok(())
+}
+
+/// The default pooled layout draws one panel per measure with all rows and the pooled metrics in its title.
+/// With residual panels, each row counts once in its comparison panel and once in its residual panel, and a
+/// residual that overflows `f64` (prediction `-1e308` against observation `1e308`) is omitted and counted.
+///
+/// Regression: a changed default layout, fold metrics in a pooled title, residual markers left out of the
+/// counts, or an overflowing residual drawn at an infinite position.
+#[test]
+fn pooled_layout_draws_one_panel_per_measure() -> Result<()> {
+    let truth = array![[0.0, 1.0], [1.0, 2.0], [2.0, 1e308]];
+    let predictions = array![[0.1, 1.1], [0.9, 2.1], [2.2, -1e308]];
+    let fold_index = [0, 1, 0];
+    let (r_squared, rmse) = (array![0.75, 0.25], array![0.5, 2.0]);
+    let (fold_r_squared, fold_rmse) = (array![0.125, 0.125], array![0.125, 0.125]);
+    let fold = RegressionMetricsView {
+        r_squared: fold_r_squared.view(),
+        rmse: fold_rmse.view(),
+    };
+    let data = CrossValidationData {
+        true_measures: truth.view(),
+        predictions: predictions.view(),
+        fold_index: &fold_index,
+        metrics: RegressionMetricsView {
+            r_squared: r_squared.view(),
+            rmse: rmse.view(),
+        },
+        fold_metrics: &[Some(fold), Some(fold)],
+    };
+    let plot = cross_validation_svg(&data, &CrossValidationPlotOptions::default())?;
+    parse(&plot.svg);
+    assert_eq!((plot.plotted, plot.skipped), (2 * 3, 0));
+    let drawn = panels(&plot.svg);
+    assert_eq!(drawn.len(), 2);
+    assert!(drawn[0].contains("R² = 0.75, RMSE = 0.5"));
+    assert!(drawn[1].contains("R² = 0.25, RMSE = 2"));
+    assert!(!plot.svg.contains("0.125"));
+    assert!(
+        plot.svg
+            .contains("held-out prediction (3 samples, 2 folds)")
+    );
+    let plot = cross_validation_svg(
+        &data,
+        &CrossValidationPlotOptions {
+            show_residuals: true,
+            ..Default::default()
+        },
+    )?;
+    parse(&plot.svg);
+    assert_eq!((plot.plotted, plot.skipped), (2 * 3 * 2 - 1, 1));
+    assert!(
+        plot.svg
+            .contains("error = held-out prediction − observation")
+    );
+    assert!(
+        plot.svg
+            .contains("held-out predictions shown: 11; omitted as nonfinite: 1")
+    );
+    Ok(())
 }
