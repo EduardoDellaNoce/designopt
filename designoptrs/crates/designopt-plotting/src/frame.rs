@@ -1667,13 +1667,13 @@ pub(crate) fn legend_rows(entries: &[LegendEntry], available: f64, size: f64) ->
         let mut rows: Vec<Vec<usize>> = Vec::new();
         let mut used = f64::INFINITY;
         for (index, entry) in entries.iter().enumerate() {
-            let size = width(entry);
-            if used + size > limit {
+            let entry_width = width(entry);
+            if used + entry_width > limit {
                 rows.push(Vec::new());
                 used = 0.0;
             }
             rows.last_mut().expect("a row exists").push(index);
-            used += size;
+            used += entry_width;
         }
         rows
     };

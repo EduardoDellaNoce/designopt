@@ -954,14 +954,17 @@ pub(crate) fn render_scene(
         .unwrap_or_else(|| fitted(1));
     let span = (x.high - x.low).max(y.high - y.low);
     // Room for the tick labels and axis names of the box. Labels sit below the box and beside
-    // it, so the bottom and the sides get about 58 pixels and the top 16 pixels.
+    // it, so the bottom and the sides get a tick label, an axis name, and 28 pixels of gaps (58
+    // pixels at the default sizes), and the top one axis name (16 pixels).
     if span > 0.0 {
+        let side = options.axes_font_size + options.label_font_size + 28.0;
+        let top = options.label_font_size;
         let available_width =
             options.width as f64 - 80.0 - if colorbar.is_some() { 110.0 } else { 0.0 };
         let available_height = (options.height as f64 - 160.0).max(100.0);
-        let per_pixel = ((x.high - x.low) / (available_width - 116.0).max(80.0))
-            .max((y.high - y.low) / (available_height - 74.0).max(60.0));
-        let (room, top_room) = (58.0 * per_pixel, 16.0 * per_pixel);
+        let per_pixel = ((x.high - x.low) / (available_width - 2.0 * side).max(80.0))
+            .max((y.high - y.low) / (available_height - (side + top)).max(60.0));
+        let (room, top_room) = (side * per_pixel, top * per_pixel);
         if options.x_limits.is_none() {
             x = Axis {
                 low: x.low - room,
@@ -1218,7 +1221,7 @@ pub(crate) fn render_scene(
                     crate::frame::text_width(&escape(&label.text), label_font_size) / 2.0 + 4.0;
                 // A label at a point marker moves beside it, so it does not cover it: to the
                 // diagonal place (upper right, upper left, lower right, lower left) that the
-                // fewest segment samples cross.
+                // fewest segment samples cross, one label size above or below the marker.
                 if scene
                     .points
                     .iter()
@@ -1227,15 +1230,19 @@ pub(crate) fn render_scene(
                     let crossings = |cx: f64, cy: f64| {
                         line_samples
                             .iter()
-                            .filter(|(sx, sy)| (sx - cx).abs() < half && (sy - cy).abs() < 9.0)
+                            .filter(|(sx, sy)| {
+                                (sx - cx).abs() < half && (sy - cy).abs() < 0.75 * label_font_size
+                            })
                             .count()
                     };
                     let (dx, dy) = [(1.0, -1.0), (-1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
                         .into_iter()
-                        .min_by_key(|(sx, sy)| crossings(px + sx * (half + 5.0), py + sy * 12.0))
+                        .min_by_key(|(sx, sy)| {
+                            crossings(px + sx * (half + 5.0), py + sy * label_font_size)
+                        })
                         .expect("four places");
                     px += dx * (half + 5.0);
-                    py += dy * 12.0;
+                    py += dy * label_font_size;
                 }
                 // A label that would overlap an earlier label is left out and counted. The test
                 // uses the label font size: a label box is about one font size high.
