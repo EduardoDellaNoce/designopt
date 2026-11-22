@@ -418,6 +418,60 @@ fn malformed_opendocument_xml_gives_the_shared_message() {
     }
 }
 
+/// A part of ASCII bytes may declare an ASCII-compatible encoding that DesignOptPy knows, such as `UTF8`, `US-ASCII`,
+/// `latin1`, or `Windows-1252`, because it reads as the same text in both readers. A part with a byte above 127 must
+/// declare `UTF-8`: DesignOptPy rejects it under `UTF8` or `US-ASCII` and decodes it to other characters under
+/// `ISO-8859-1`. An encoding that DesignOptPy does not know or cannot read (`foo`, EBCDIC `cp037`) fails.
+/// Regression: the preflight rejects an ASCII part with a `UTF8` or `US-ASCII` declaration, which DesignOptPy reads.
+#[test]
+fn ascii_parts_may_declare_an_ascii_compatible_encoding() {
+    let folder = tempfile::tempdir().unwrap();
+    let limits = WorkbookLimits::default();
+    let mimetype = "application/vnd.oasis.opendocument.spreadsheet";
+    let content = content(&sheet("Data", &row(&number_cell(""), "")));
+    let declared = |encoding: &str, body: &str| {
+        format!("<?xml version=\"1.0\" encoding=\"{encoding}\"?>{body}")
+    };
+    let ascii = "<manifest:manifest/>";
+    let accented = "<manifest:manifest a=\"\u{e9}\"/>";
+    let read = |index: usize, manifest: &str| {
+        let path = folder.path().join(format!("encoding-{index}.ods"));
+        std::fs::write(&path, archive(mimetype, Some(manifest), &content, None)).unwrap();
+        read_workbook(&path, &limits)
+    };
+    let accepted = [
+        "UTF8",
+        "US-ASCII",
+        "ascii",
+        "ISO-8859-1",
+        "latin1",
+        "Windows-1252",
+        "utf-8",
+    ]
+    .map(|encoding| declared(encoding, ascii))
+    .into_iter()
+    .chain([declared("UTF-8", accented)]);
+    let rejected = [
+        declared("UTF8", accented),
+        declared("US-ASCII", accented),
+        declared("ISO-8859-1", accented),
+        declared("foo", ascii),
+        declared("cp037", ascii),
+    ];
+    for (index, manifest) in accepted.enumerate() {
+        assert!(read(index, &manifest).is_ok(), "{manifest}");
+    }
+    for (index, manifest) in rejected.iter().enumerate() {
+        match read(100 + index, manifest) {
+            Err(DesignOptError::InvalidInput(text)) => assert_eq!(
+                text, "the .ods workbook member META-INF/manifest.xml is not well-formed XML",
+                "{manifest}"
+            ),
+            other => panic!("{manifest}: unexpected result {other:?}"),
+        }
+    }
+}
+
 /// Error cells (`calcext:value-type="error"`) that do not hold text read as `CellValue::Error` with the text that
 /// DesignOptPy writes for the parser value with Python `str`: the numbers `1.0`, `1e+16`, and `1e-05`; the Booleans
 /// `True` and `False`; the date `2024-01-02`; the date and time `2024-01-02T03:04:05` as `2024-01-02 03:04:05`; the

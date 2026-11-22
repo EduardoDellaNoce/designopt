@@ -190,6 +190,7 @@ So the reader runs a bounded preflight first, on the same bytes that calamine th
    characters, names, attributes, references, character data, comments, and processing instructions.
    Names use the character classes of XML 1.0 Appendix B (fourth edition), and prefixes are not resolved,
    as in the XML parser of DesignOptPy. The reader reads every part as UTF-8, so a declared encoding must be UTF-8.
+   A part of ASCII bytes only may also declare an ASCII-compatible encoding, such as `UTF8`, `US-ASCII`, or `ISO-8859-1`.
 2. Sheets. Each `table:table` is one sheet, in document order. A sheet needs a unique, nonempty `table:name`.
    A table inside a table, more than `max_sheets` sheets, and a file without a sheet are errors.
 3. Positions and extent. Rows and cells advance by their repeat counts, also inside row groups.
@@ -204,7 +205,8 @@ So the reader runs a bounded preflight first, on the same bytes that calamine th
 
 The messages of the format checks are shared with DesignOptPy, which applies the same preflight.
 DesignOptPy counts text in characters. This reader counts UTF-8 bytes.
-DesignOptPy can also decode a part in another encoding, such as UTF-16. This reader rejects such a part.
+DesignOptPy can also decode a part in another encoding, such as UTF-16, or a part with bytes above 127 that declares
+ISO-8859-1. This reader rejects such a part.
 After the preflight, calamine parses the bytes. Its sheet names must equal the preflight names.
 A parser failure gives `Io("parse ODS workbook: ...")`. White space between the cells of a row is such a failure.
 

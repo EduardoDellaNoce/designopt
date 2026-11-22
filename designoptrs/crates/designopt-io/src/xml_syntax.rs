@@ -22,8 +22,9 @@
 //!   has a name other than `xml` in any letter case, then white space before its data, if any.
 //! - The XML declaration holds `version`, then optionally `encoding`, then optionally `standalone`, in this
 //!   order, each after white space, with optional white space at the end. The version value holds only ASCII
-//!   letters, digits, `.`, `_`, and `-`. The encoding is `UTF-8` in any letter case, because the reader reads
-//!   every part as UTF-8 text. The standalone value is `yes` or `no`.
+//!   letters, digits, `.`, `_`, and `-`. The encoding is an XML encoding name: `UTF-8` in any letter case, or,
+//!   for a part of ASCII bytes only, an ASCII-compatible encoding that DesignOptPy knows (`reads_ascii_unchanged`),
+//!   because the reader reads every part as UTF-8 text. The standalone value is `yes` or `no`.
 //! - A document type declaration starts with `<!DOCTYPE`, white space, a name, an optional external identifier
 //!   (`SYSTEM` and a literal, or `PUBLIC`, a public identifier literal, and a literal), optional white space, and
 //!   then `[` or `>`. The reader rejects every document type declaration; this check only decides whether the
@@ -35,9 +36,10 @@
 //! the fifth edition, and it accepts any version value of the listed characters. With the same rules, both readers
 //! reject the same UTF-8 parts. A parser with namespace processing would differ: it rejects a prefix without a
 //! namespace declaration, which both readers accept. The checks need no document tree, so the preflight still
-//! streams each part. The reader reads every part as UTF-8, so a part in another encoding, or one that declares
-//! another encoding, fails here; DesignOptPy can decode some other encodings, such as UTF-16 or a declared
-//! ISO-8859-1.
+//! streams each part. The reader reads every part as UTF-8, so a part in another encoding, or a part with bytes
+//! above 127 that declares another encoding, fails here; DesignOptPy can decode some of these, such as UTF-16 or a
+//! declared ISO-8859-1. A part of ASCII bytes gives the same text in both readers, so it may declare an
+//! ASCII-compatible encoding.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -350,12 +352,89 @@ pub(crate) fn processing_instruction_is_well_formed(markup: &str) -> bool {
         && (cursor.rest.is_empty() || cursor.space())
 }
 
+/// Return whether `name` is an encoding name of XML 1.0 (production `EncName`): an ASCII letter, then ASCII letters,
+/// digits, `.`, `_`, and `-`.
+fn is_encoding_name(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    bytes
+        .next()
+        .is_some_and(|first| first.is_ascii_alphabetic())
+        && bytes.all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+}
+
+/// Return whether DesignOptPy reads a part of ASCII bytes that declares the encoding `name` as the same text.
+///
+/// Input: a valid encoding name. Output: true for the UTF-8, ASCII, and Latin-1 names that Python knows, and for
+/// the common single-byte encodings whose first 128 code points are ASCII: ISO-8859-1 to ISO-8859-16 (no 12),
+/// Windows-1250 to Windows-1258, KOI8-R, KOI8-U, and Mac Roman. The comparison ignores letter case and treats `-`
+/// as `_`, as the codec lookup of Python does.
+///
+/// Theory: Expat decodes a part that declares another encoding than UTF-8 through a Python codec, one byte at a
+/// time. Each of these codecs maps the bytes 0 to 127 to the same ASCII characters, so a part of ASCII bytes gives
+/// the same text as when it is read as UTF-8. Python rejects a declared UTF-8 alias (such as `UTF8`) or ASCII for
+/// any byte above 127, and decodes a single-byte encoding to other characters than UTF-8 does, so this reader
+/// accepts these names only for ASCII parts. A name that Python does not know raises an error there, and an
+/// encoding outside this list, such as EBCDIC `cp037`, is rejected by both readers or is rare.
+fn reads_ascii_unchanged(name: &str) -> bool {
+    const NAMES: &[&str] = &[
+        "utf_8",
+        "utf8",
+        "u8",
+        "utf",
+        "cp65001",
+        "utf8_ucs2",
+        "utf8_ucs4",
+        "ascii",
+        "us_ascii",
+        "us",
+        "ansi_x3.4_1968",
+        "ansi_x3_4_1968",
+        "ansi_x3.4_1986",
+        "cp367",
+        "csascii",
+        "ibm367",
+        "iso646_us",
+        "iso_646.irv_1991",
+        "iso_ir_6",
+        "latin",
+        "latin_1",
+        "cp819",
+        "ibm819",
+        "iso_ir_100",
+        "iso_8859_1_1987",
+        "csisolatin1",
+        "koi8_r",
+        "koi8_u",
+        "mac_roman",
+        "macroman",
+    ];
+    let key = name.to_ascii_lowercase().replace('-', "_");
+    let number = |prefix: &str| {
+        key.strip_prefix(prefix)
+            .and_then(|rest| rest.parse::<u32>().ok())
+    };
+    NAMES.contains(&key.as_str())
+        || [number("iso_8859_"), number("iso8859_")]
+            .into_iter()
+            .flatten()
+            .any(|n| (1..=16).contains(&n) && n != 12)
+        || [number("latin"), number("l")]
+            .into_iter()
+            .flatten()
+            .any(|n| (1..=10).contains(&n))
+        || [number("cp"), number("windows_")]
+            .into_iter()
+            .flatten()
+            .any(|n| (1250..=1258).contains(&n))
+}
+
 /// Return whether the XML declaration, such as `<?xml version="1.0" encoding="UTF-8"?>`, is well-formed for
 /// this reader.
 ///
-/// Output: true for `version`, then the optional `encoding` and `standalone`, in this order, with the values of
-/// the module documentation, and optional white space at the end.
-pub(crate) fn declaration_is_well_formed(markup: &str) -> bool {
+/// Inputs: the declaration text, and whether every byte of the part is ASCII. Output: true for `version`, then the
+/// optional `encoding` and `standalone`, in this order, with the values of the module documentation, and optional
+/// white space at the end.
+pub(crate) fn declaration_is_well_formed(markup: &str, ascii_part: bool) -> bool {
     let Some(content) = markup
         .strip_prefix("<?xml")
         .and_then(|rest| rest.strip_suffix("?>"))
@@ -368,9 +447,10 @@ pub(crate) fn declaration_is_well_formed(markup: &str) -> bool {
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
     });
-    let encoding = cursor
-        .pseudo_attribute("encoding")
-        .is_none_or(|value| value.eq_ignore_ascii_case("UTF-8"));
+    let encoding = cursor.pseudo_attribute("encoding").is_none_or(|value| {
+        is_encoding_name(value)
+            && (value.eq_ignore_ascii_case("UTF-8") || (ascii_part && reads_ascii_unchanged(value)))
+    });
     let standalone = cursor
         .pseudo_attribute("standalone")
         .is_none_or(|value| value == "yes" || value == "no");

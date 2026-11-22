@@ -22,7 +22,7 @@
 //!    outside it, the XML declaration only at the start, matching end tags, and every piece of markup, also one
 //!    that the scan does not read, within the syntax rules of `crate::xml_syntax`: characters, names, attributes,
 //!    references, character data, comments, processing instructions, and the XML declaration, whose encoding
-//!    may only be UTF-8.
+//!    is UTF-8, or, for a part of ASCII bytes only, another ASCII-compatible encoding that DesignOptPy knows.
 //! 3. Sheets. Each `table:table` element of `content.xml` is one sheet, in document order, named by
 //!    `table:name`. A sheet without a name or with an empty name, two sheets with one name, a table inside a
 //!    table, more than `max_sheets` sheets, and a file without a sheet are errors.
@@ -73,8 +73,9 @@
 //! The scan compares qualified names, such as `table:table-row` and `table:name`, because calamine compares the
 //! raw names too. DesignOptPy applies the same rules with the same messages to the same files. It counts text in
 //! characters, where this reader counts UTF-8 bytes. Its XML parser (Expat) can also decode a part in another
-//! encoding, such as UTF-16 or a declared ISO-8859-1; this reader reads every part as UTF-8 and rejects such a
-//! part as not well-formed.
+//! encoding, such as UTF-16, or a part with bytes above 127 that declares ISO-8859-1; this reader reads every part
+//! as UTF-8 and rejects such a part as not well-formed. A part of ASCII bytes reads as the same text in every
+//! ASCII-compatible encoding, so such a part may declare one of them, such as `UTF8`, `US-ASCII`, or `ISO-8859-1`.
 //!
 //! Theory: the repeat attributes compress a grid, so a short file can describe a very large one, and a `text:s`
 //! element can describe a very long text. Only a scan of the XML can bound what the parser builds. The set of
@@ -387,7 +388,9 @@ impl<'a> Part<'a> {
         let first = !std::mem::replace(&mut self.started, true);
         let outside = self.depth == 0;
         let well_formed = match &event {
-            Event::Decl(_) => first && xml_syntax::declaration_is_well_formed(raw),
+            Event::Decl(_) => {
+                first && xml_syntax::declaration_is_well_formed(raw, self.bytes.is_ascii())
+            }
             Event::PI(_) => xml_syntax::processing_instruction_is_well_formed(raw),
             Event::Comment(_) => xml_syntax::comment_is_well_formed(raw),
             Event::Start(_) | Event::Empty(_) => {

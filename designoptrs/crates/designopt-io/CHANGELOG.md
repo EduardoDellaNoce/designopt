@@ -22,7 +22,8 @@
   entry, the exact `mimetype`, the manifest and content members, no encryption, no document type, well-formed
   XML 1.0 (one root element, the declaration at the start, and the syntax of every piece of markup, with the name
   classes of XML 1.0 Appendix B and without namespace processing, as the XML parser of DesignOptPy; every part must
-  be UTF-8 text, and a declared encoding must be UTF-8), a scan of `content.xml` that counts repeated rows and
+  be UTF-8 text, and a declared encoding must be UTF-8, or, for a part of ASCII bytes only, an ASCII-compatible
+  encoding that DesignOptPy knows, such as `UTF8`, `US-ASCII`, or `ISO-8859-1`), a scan of `content.xml` that counts repeated rows and
   cells, the grid rule (no occupied position at row 1,048,576 or column 16,384 or later, because calamine would
   drop it silently), `max_rows` and `max_columns` per sheet, the sum of the sheet rectangles against `max_cells`,
   and the cell text and the total text, formula copies included. The format messages are shared with DesignOptPy.
