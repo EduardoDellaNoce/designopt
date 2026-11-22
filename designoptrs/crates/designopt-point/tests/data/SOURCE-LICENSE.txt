@@ -69,6 +69,12 @@ DesignOptPy implementation of the same behavior (package designoptpy-point):
   nonlinear_constraint_violation (workflow_wrappers.py) for five residual
   records and weights. The test violation_measure_matches_the_reference_vectors
   in constraint_violation_measure.rs reads it.
+- G132-retained-gradient-selection.json: the retained gradient policy of
+  plot_point_optimization_results (_retained_gradient in
+  plotting/results.py): the selected record iteration, origin, and gradient in
+  a grid box, or no usable record. The test
+  retained_policy_matches_the_selection_vectors in summary_gradient.rs reads it
+  (iteration exact, numbers 1e-12).
 - G180-probe-geometry.json: the resolved probe geometry (center, scale, free
   coordinates, and declared bounds) and the probe row counts of affine and
   quadratic coefficient recovery. The tests in coefficient_recovery_behavior.rs

@@ -622,14 +622,37 @@ pub fn finite_difference_gradient(
     typical_x: &CoordinateControl,
     value_at_point: Option<f64>,
 ) -> Result<Array1<f64>> {
-    let stencils = prepare_stencils(
+    counted_stencil_gradient(
+        objective,
         point,
         bounds,
         relative_step,
         typical_x,
         FirstDerivativeStencil::Central,
-        true,
-    )?;
+        value_at_point,
+    )
+    .map(|(gradient, _)| gradient)
+}
+
+/// Approximate a scalar gradient with a nominal first-derivative stencil and count its rows.
+///
+/// Inputs follow [`finite_difference_gradient`], plus the stencil: `Central` (two probes per free
+/// coordinate inside the interval) or `Forward` (one probe per free coordinate and the center).
+/// The step is relative. Output: one finite derivative per coordinate (fixed coordinates give zero)
+/// and the number of objective rows evaluated. An omitted center value is evaluated only when the
+/// stencil weights it, as [`finite_difference_gradient`] states; the probe rows go to the objective
+/// as one batch, in one `evaluate_rows` call when the objective accepts row batches.
+/// Errors: those of [`finite_difference_gradient`].
+pub(crate) fn counted_stencil_gradient(
+    objective: &mut dyn Objective,
+    point: ArrayView1<'_, f64>,
+    bounds: Option<&PointBounds>,
+    relative_step: &CoordinateControl,
+    typical_x: &CoordinateControl,
+    stencil: FirstDerivativeStencil,
+    value_at_point: Option<f64>,
+) -> Result<(Array1<f64>, usize)> {
+    let stencils = prepare_stencils(point, bounds, relative_step, typical_x, stencil, true)?;
     let mut calls = CountedObjective::new(objective, None);
     let point = point.to_owned();
     let value = if value_at_point.is_some() || center_is_weighted(&point, &stencils) {
@@ -638,17 +661,14 @@ pub fn finite_difference_gradient(
         0.0
     };
     let controls = DerivativeControls::nominal(relative_step, typical_x);
-    gradient_sweep(
-        &mut calls,
-        &point,
-        value,
-        bounds,
-        &stencils,
-        &controls,
-        FirstDerivativeStencil::Central,
+    let gradient = gradient_sweep(
+        &mut calls, &point, value, bounds, &stencils, &controls, stencil,
     )?
     .map(|gradient| gradient.value)
-    .ok_or_else(|| DesignOptError::Numerical("unexpected unlimited derivative budget stop".into()))
+    .ok_or_else(|| {
+        DesignOptError::Numerical("unexpected unlimited derivative budget stop".into())
+    })?;
+    Ok((gradient, calls.refresh_counts().objective))
 }
 
 /// Report whether a first-derivative sum needs the center value.

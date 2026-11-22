@@ -686,7 +686,8 @@ It is the port of the DesignOptPy dashboard `plot_point_optimization_results`. I
 - `LandscapeData` (two design variables only): the grid nodes `x` and `y` and the objective and residual matrices, indexed `[y, x]`.
 - `GradientArrow`: an optional gradient at its origin, drawn as a schematic arrow on the contour panel.
 
-The crate calls no model. The caller evaluates the landscape and the gradient, and converts a solver result,
+The crate calls no model. The caller evaluates the landscape, resolves the gradient arrow (for example with
+`designopt_point::trajectory::summary_gradient` and its retained, reference, or none policy), and converts a solver result,
 for example with `designopt_point::trajectory` (see the `designopt-point` README, "Trajectories for result figures").
 `PointResultPlotOptions` holds the DesignOptPy choices: names, `scalar_name` (`"objective"`, or `"merit"` for a merit
 landscape), `show_contour`, `show_surface`, `show_surface_scatter`, `show_constraints`, `contour_levels`

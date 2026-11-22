@@ -5,6 +5,17 @@
 ### Trajectories for result figures
 
 - Add the module `trajectory` with `PointTrajectory` (iteration numbers, designs, recorded scalars as `Option<f64>`, retained gradients with their origins, and feasibility verdicts), `RetainedGradient`, and the trait `RetainedTrajectory`. `trajectory()` returns the initial design at iteration 0 followed by every retained record, with the record iteration numbers unchanged, so sparse history keeps its gaps. It is implemented for `GradientOptimizationResult`, `OptimizationResult`, `TrustRegionResult`, `LeastSquaresResult`, `NelderMeadResult`, `PatternSearchResult`, and `ConstrainedPatternSearchResult`. It copies values and makes no model call. The figures of `designopt-plotting` read these arrays. Result signal: none.
+- Add `summary_gradient(trajectory, policy, region, objective, options) -> Result<Option<SummaryGradient>>` with
+  `GradientPolicy` (`Retained`, `Reference` the default, `None`; `as_str` and `from_name` with the DesignOptPy names
+  `"retained"`, `"reference"`, `"none"`), `ReferenceGradientOptions` (`relative_step`, `typical_x`, `stencil`; DesignOptPy
+  field names and defaults, `validate()`), and `SummaryGradient` (policy, record iteration, origin, gradient, `evaluations`,
+  `legend_label()`): the gradient arrow policy of the DesignOptPy result dashboard. `Retained` selects the first usable saved
+  gradient inside the plotted region without an objective call; `Reference` differentiates the passed scalar at the clipped
+  start design with the requested stencil and counts its rows; `None` gives no arrow. Options or an objective with the
+  retained or none policy are input errors, so no input goes without effect. DesignOptPy `batched` has no field: the probe
+  rows go to `evaluate_rows` when the objective accepts row batches. Result signal: none; this is a new function.
+- `finite_difference_gradient` now delegates to a crate-private stencil sweep that also counts rows; its signature, its
+  probes, and its values are unchanged.
 
 ### Solver derivative controls and finite-difference records (breaking for struct literals)
 
