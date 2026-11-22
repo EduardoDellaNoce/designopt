@@ -1,0 +1,505 @@
+{
+  "description": "movable_node_positions(designs, definition): row i of the result is definition.node_positions with its NaN entries replaced by designs[i] in C (row-major) order, node rows first, then coordinate columns; fixed entries are copied. Each case stores the complete TrussApplicationDefinition: node_positions (NaN tagged as {state: nonfinite, value: nan}), prescribed_displacements as numbers (0.0 for a prescribed coordinate, tagged NaN for a free one), node_forces, and zero-based connectivity. designs has design_columns columns (an empty row list does not fix the column count). expected has shape (n_samples, n_nodes, n_dimensions). Compare exactly.",
+  "cases": [
+    {
+      "name": "A: partial and full NaN rows",
+      "node_positions": [
+        [
+          0.0,
+          {
+            "state": "nonfinite",
+            "value": "nan"
+          }
+        ],
+        [
+          {
+            "state": "nonfinite",
+            "value": "nan"
+          },
+          2.0
+        ],
+        [
+          {
+            "state": "nonfinite",
+            "value": "nan"
+          },
+          {
+            "state": "nonfinite",
+            "value": "nan"
+          }
+        ]
+      ],
+      "prescribed_displacements": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          {
+            "state": "nonfinite",
+            "value": "nan"
+          },
+          {
+            "state": "nonfinite",
+            "value": "nan"
+          }
+        ],
+        [
+          {
+            "state": "nonfinite",
+            "value": "nan"
+          },
+          {
+            "state": "nonfinite",
+            "value": "nan"
+          }
+        ]
+      ],
+      "node_forces": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0
+        ]
+      ],
+      "connectivity": [
+        [
+          0,
+          1
+        ],
+        [
+          1,
+          2
+        ]
+      ],
+      "designs": [
+        [
+          1.0,
+          3.0,
+          4.0,
+          5.0
+        ],
+        [
+          6.0,
+          7.0,
+          8.0,
+          9.0
+        ]
+      ],
+      "design_columns": 4,
+      "expected": [
+        [
+          [
+            0.0,
+            1.0
+          ],
+          [
+            3.0,
+            2.0
+          ],
+          [
+            4.0,
+            5.0
+          ]
+        ],
+        [
+          [
+            0.0,
+            6.0
+          ],
+          [
+            7.0,
+            2.0
+          ],
+          [
+            8.0,
+            9.0
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "B: 12-bar spatial truss at its initial design",
+      "node_positions": [
+        [
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.5,
+          1.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          {
+            "state": "nonfinite",
+            "value": "nan"
+          },
+          {
+            "state": "nonfinite",
+            "value": "nan"
+          },
+          {
+            "state": "nonfinite",
+            "value": "nan"
+          }
+        ],
+        [
+          {
+            "state": "nonfinite",
+            "value": "nan"
+          },
+          {
+            "state": "nonfinite",
+            "value": "nan"
+          },
+          {
+            "state": "nonfinite",
+            "value": "nan"
+          }
+        ],
+        [
+          {
+            "state": "nonfinite",
+            "value": "nan"
+          },
+          {
+            "state": "nonfinite",
+            "value": "nan"
+          },
+          {
+            "state": "nonfinite",
+            "value": "nan"
+          }
+        ],
+        [
+          2.0,
+          0.5,
+          0.5
+        ]
+      ],
+      "prescribed_displacements": [
+        [
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          {
+            "state": "nonfinite",
+            "value": "nan"
+          },
+          {
+            "state": "nonfinite",
+            "value": "nan"
+          },
+          {
+            "state": "nonfinite",
+            "value": "nan"
+          }
+        ],
+        [
+          {
+            "state": "nonfinite",
+            "value": "nan"
+          },
+          {
+            "state": "nonfinite",
+            "value": "nan"
+          },
+          {
+            "state": "nonfinite",
+            "value": "nan"
+          }
+        ],
+        [
+          {
+            "state": "nonfinite",
+            "value": "nan"
+          },
+          {
+            "state": "nonfinite",
+            "value": "nan"
+          },
+          {
+            "state": "nonfinite",
+            "value": "nan"
+          }
+        ],
+        [
+          {
+            "state": "nonfinite",
+            "value": "nan"
+          },
+          {
+            "state": "nonfinite",
+            "value": "nan"
+          },
+          {
+            "state": "nonfinite",
+            "value": "nan"
+          }
+        ]
+      ],
+      "node_forces": [
+        [
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          -60000.0
+        ]
+      ],
+      "connectivity": [
+        [
+          0,
+          3
+        ],
+        [
+          1,
+          4
+        ],
+        [
+          2,
+          5
+        ],
+        [
+          0,
+          4
+        ],
+        [
+          2,
+          3
+        ],
+        [
+          2,
+          4
+        ],
+        [
+          3,
+          4
+        ],
+        [
+          4,
+          5
+        ],
+        [
+          3,
+          5
+        ],
+        [
+          3,
+          6
+        ],
+        [
+          4,
+          6
+        ],
+        [
+          5,
+          6
+        ]
+      ],
+      "designs": [
+        [
+          1.0,
+          0.0,
+          0.0,
+          1.0,
+          0.5,
+          1.0,
+          1.0,
+          1.0,
+          0.0
+        ]
+      ],
+      "design_columns": 9,
+      "expected": [
+        [
+          [
+            0.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.5,
+            1.0
+          ],
+          [
+            0.0,
+            1.0,
+            0.0
+          ],
+          [
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            1.0,
+            0.5,
+            1.0
+          ],
+          [
+            1.0,
+            1.0,
+            0.0
+          ],
+          [
+            2.0,
+            0.5,
+            0.5
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "C: base without movable coordinates, two empty designs",
+      "node_positions": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0
+        ],
+        [
+          1.0,
+          0.5
+        ]
+      ],
+      "prescribed_displacements": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          {
+            "state": "nonfinite",
+            "value": "nan"
+          },
+          {
+            "state": "nonfinite",
+            "value": "nan"
+          }
+        ]
+      ],
+      "node_forces": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          -60000.0
+        ]
+      ],
+      "connectivity": [
+        [
+          0,
+          2
+        ],
+        [
+          1,
+          2
+        ]
+      ],
+      "designs": [
+        [],
+        []
+      ],
+      "design_columns": 0,
+      "expected": [
+        [
+          [
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            1.0
+          ],
+          [
+            1.0,
+            0.5
+          ]
+        ],
+        [
+          [
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            1.0
+          ],
+          [
+            1.0,
+            0.5
+          ]
+        ]
+      ]
+    }
+  ]
+}

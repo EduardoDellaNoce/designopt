@@ -138,6 +138,26 @@ The fixed-material evaluator accepts `SampleElementValues` as scalars, element v
 Movable-node properties use `MovableNodeProperties`. Optional density enables mass; optional second moments enable buckling ratios.
 Their Euler-load numerator `pi*pi*E*I` is prepared once per batch because the material properties do not change.
 Each accepted geometry supplies its lengths. Positive finite Euler-load checks remain after the structural solve.
+
+`movable_node_positions(designs, definition)` returns the complete node coordinates of each design row,
+shape `(n_samples, n_nodes, n_dimensions)`. Row `i` is the base geometry with its NaN entries replaced by
+`designs[i]` in row-major order: node rows first, then coordinate columns within a row. Fixed coordinates
+are copied. Both movable-node evaluators fill their rows with the same rule, so a figure of these
+geometries shows the geometry that a model evaluates. A wrong column count or a nonfinite value is an
+input error. DesignOptPy `movable_node_positions` has the same rule.
+
+```rust
+use designopt_truss::{TrussTopologyName, movable_node_positions, truss_topology};
+use ndarray::Axis;
+
+// The 4-bar topology has one movable node (node 1) with two movable coordinates.
+let topology = truss_topology(TrussTopologyName::FourBarPlanar);
+let designs = topology.initial_design.clone().insert_axis(Axis(0));
+let positions = movable_node_positions(designs.view(), &topology.definition)?;
+assert_eq!(positions.dim(), (1, 4, 2));
+assert_eq!(positions.index_axis(Axis(0), 0).row(1), topology.initial_design);
+# Ok::<(), designopt_truss::TrussError>(())
+```
 Each function has a `_with_options` variant accepting `TrussEvaluationOptions { keep_diagnostics: true }`.
 `TrussEvaluationOptions::workers` (default `WorkerCount::ONE`) solves the design rows on several threads.
 Rows share only read-only data, so every measure, rejection, and error is the same for any worker count.
@@ -310,7 +330,7 @@ Movable geometry failure rejects its own row.
 Use ordinary engineering magnitudes in double precision.
 Derived area, stiffness, inertia, Euler load, and responses must remain representable in their required domains.
 No automatic unit conversion or material nonlinearities are included.
-Plotting from the Python component is outside this numerical crate.
+Truss figures are in `designopt-plotting` (`truss_diagnostic_svg`, `truss_structure_svg`). This crate draws nothing.
 The Rust API has no compatibility aliases for older interfaces.
 
 ## Native examples and local checks

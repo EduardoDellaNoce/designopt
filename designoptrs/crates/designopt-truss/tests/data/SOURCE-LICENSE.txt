@@ -15,6 +15,9 @@ sources of the same repository:
 - G282-movable-node-bar-properties.json:
   evaluate_truss_bar_properties_movable_nodes of designoptpy.truss.
 - G283-truss-topologies.json: truss_topology of designoptpy.truss.
+- G284-movable-node-positions.json: movable_node_positions of
+  designoptpy.truss. The test movable_node_positions_match_reference_vectors in
+  tests/movable_node_positions.rs reads it (exact).
 
 Each file states its tolerance in its description field or in the test that
 reads it. The native tests read these files, so DesignOptRs keeps the
