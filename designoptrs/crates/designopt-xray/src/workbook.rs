@@ -1,4 +1,5 @@
-//! Read the five-sheet Box X-Ray schema and optional stored observations through the bounded XLSX reader.
+//! Read the five-sheet Box X-Ray schema and optional stored observations through the bounded XLSX and ODS reader.
+//! The file suffix selects the format: `.ods` in any letter case is an OpenDocument spreadsheet, every other path XLSX.
 //! Native workbooks add a configuration sheet for settings absent from the shared five-sheet schema.
 //! A blank violation color reads the fill of its cell, because the fill is the author's data.
 
@@ -16,7 +17,7 @@ use designopt_io::literals::{
     LiteralLimits, SpreadsheetValue, format_spreadsheet_value, parse_spreadsheet_value,
 };
 use designopt_io::workbook::{
-    CellValue, Sheet, WorkbookData, WorkbookLimits, read_xlsx_with_cell_fills, write_xlsx,
+    CellValue, Sheet, WorkbookData, WorkbookLimits, read_workbook_with_cell_fills, write_xlsx,
 };
 use designopt_sso::batch::{
     BatchOptionValue, BatchTableOptions, name_value_configuration, parse_batch_option,
@@ -82,7 +83,7 @@ const LEGEND_KEYS: [&str; 1] = ["fontsize"];
 /// The portable keys of `patch_options` (`Patch`), in the order of `PatchStyleOptions`.
 const PATCH_KEYS: [&str; 3] = ["facecolor", "edgecolor", "linewidth"];
 
-/// A workbook source with explicit compiled model identity and independent XLSX structural limits.
+/// A workbook source with explicit compiled model identity and independent XLSX and ODS structural limits.
 pub struct WorkbookSource {
     pub path: PathBuf,
     pub evaluator_id: String,
@@ -110,7 +111,9 @@ pub fn has_stored_samples(data: &WorkbookData) -> bool {
         .any(|sheet| sheet.name == STORED_SAMPLES_SHEET)
 }
 
-/// Read a workbook and bind it to a registered Rust evaluator or its Stored Samples sheet.
+/// Read an XLSX or ODS workbook and bind it to a registered Rust evaluator or its Stored Samples sheet.
+/// A path whose suffix is `.ods` in any letter case is an OpenDocument spreadsheet, which passes the bounded
+/// OpenDocument preflight of `designopt_io::workbook`; every other path is an Office Open XML workbook.
 /// A blank evaluator ID selects stored rows. Supplying both a model ID and stored rows fails.
 /// Sheet names are exact. Column headings match after removing ASCII punctuation and case.
 /// Other Options names in the Description column are exact, such as `monitor` and `initial_view`.
@@ -121,7 +124,8 @@ pub fn has_stored_samples(data: &WorkbookData) -> bool {
 /// `{'trimming_slack',0.25;'maximum_trimming_passes',Inf}`, over the defaults of the source.
 /// Number text in the numeric sheets is one number token after each comma becomes a period. The text `nan` means not given.
 /// Formula evaluation and Python literals are unavailable.
-/// A blank `Color of points where violated` cell uses its cell fill, and red when it has no fill.
+/// A blank `Color of points where violated` cell uses its cell fill, and red when it has no fill. An `.ods` cell gives
+/// the background color of its cell style chain; it has no theme or tint.
 pub fn read_xray_workbook(
     path: impl AsRef<Path>,
     evaluator_id: &str,
@@ -152,7 +156,8 @@ pub fn read_xray_workbook_choosing_evaluator<'a>(
     limits: &XRayResourceLimits,
     workbook_limits: &WorkbookLimits,
 ) -> Result<XRayConfig> {
-    let (data, fills) = read_xlsx_with_cell_fills(&path, workbook_limits, &[], QUANTITIES_SHEET)?;
+    let (data, fills) =
+        read_workbook_with_cell_fills(&path, workbook_limits, &[], QUANTITIES_SHEET)?;
     let evaluator_id = choose_evaluator(has_stored_samples(&data));
     configuration_with_fills(&data, evaluator_id, evaluator_version, limits, None, &fills)
 }
@@ -160,14 +165,14 @@ pub fn read_xray_workbook_choosing_evaluator<'a>(
 /// Read a workbook and use `sample_data` as the stored observations, without reading its Stored Samples sheet.
 /// The sheet may be large or malformed. The `physical_feasibility_columns` value is not parsed, so a malformed value does not fail.
 /// The configuration sheets must still be valid. The evaluator ID must be blank.
-/// The file-level structural preflight of the XLSX reader still counts every sheet.
+/// The file-level structural preflight of the XLSX or ODS reader still counts every sheet.
 pub fn read_xray_workbook_with_samples(
     path: impl AsRef<Path>,
     limits: &XRayResourceLimits,
     workbook_limits: &WorkbookLimits,
     sample_data: crate::XRaySampleData,
 ) -> Result<XRayConfig> {
-    let (data, fills) = read_xlsx_with_cell_fills(
+    let (data, fills) = read_workbook_with_cell_fills(
         &path,
         workbook_limits,
         &[STORED_SAMPLES_SHEET],

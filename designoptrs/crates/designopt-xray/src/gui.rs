@@ -1422,7 +1422,7 @@ impl FileBrowser {
             let accepted = folder
                 || match self.target {
                     BrowseTarget::Input => {
-                        matches!(extension.as_deref(), Some("xlsx" | "json"))
+                        matches!(extension.as_deref(), Some("xlsx" | "ods" | "json"))
                     }
                     BrowseTarget::Workbook => extension.as_deref() == Some("xlsx"),
                     BrowseTarget::Diagnostic => extension.as_deref() == Some("zip"),
@@ -2285,7 +2285,9 @@ impl XRayApp {
             BrowseTarget::Diagnostic => "Save the diagnostic archive as a new file",
         };
         let filter = match browser.target {
-            BrowseTarget::Input => "Showing folders, workbooks (.xlsx), and sessions (.json).",
+            BrowseTarget::Input => {
+                "Showing folders, workbooks (.xlsx, .ods), and sessions (.json)."
+            }
             BrowseTarget::Workbook => "Showing folders and workbooks (.xlsx).",
             BrowseTarget::SaveRoot => "Showing folders.",
             BrowseTarget::Diagnostic => "Showing folders and archives (.zip).",
@@ -4741,7 +4743,7 @@ impl XRayApp {
             }
         });
         section(ui, "Configuration files", |ui| {
-            ui.label(RichText::new("Open a workbook (.xlsx) or session (.json)").strong());
+            ui.label(RichText::new("Open a workbook (.xlsx or .ods) or session (.json)").strong());
             if path_row(
                 ui,
                 &mut self.input_path,

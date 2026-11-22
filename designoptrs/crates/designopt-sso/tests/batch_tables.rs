@@ -714,3 +714,103 @@ fn generic_batch_preparation_checks_all_cases_and_can_resolve_caller_options() -
     assert_eq!(prepared[0].options, 3);
     Ok(())
 }
+
+/// Return the parsed reference-vector file `name` of this crate.
+fn reference_vector(name: &str) -> serde_json::Value {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/data/reference-vectors")
+        .join(name);
+    serde_json::from_str(&std::fs::read_to_string(path).expect("vector file")).expect("vector JSON")
+}
+
+/// Convert one vector option value into the native literal: `null` is blank, a number, text, or a Boolean.
+fn vector_option(value: &serde_json::Value) -> BatchOptionValue {
+    match value {
+        serde_json::Value::Null => BatchOptionValue::Blank,
+        serde_json::Value::Bool(value) => BatchOptionValue::Boolean(*value),
+        serde_json::Value::Number(value) => BatchOptionValue::Number(value.as_f64().unwrap()),
+        serde_json::Value::String(value) => BatchOptionValue::Text(value.clone()),
+        other => panic!("unsupported vector option {other}"),
+    }
+}
+
+/// Assert that `cases` equal the expected cases of the G044 layout. A vector `reference_id` of `""` is `None`.
+fn assert_vector_cases(
+    cases: &[BatchCase<BatchConfiguration>],
+    expected: &serde_json::Value,
+    name: &str,
+) {
+    let expected = expected.as_array().unwrap();
+    assert_eq!(cases.len(), expected.len(), "{name}");
+    for (case, expected) in cases.iter().zip(expected) {
+        assert_eq!(case.id, expected["id"].as_str().unwrap(), "{name}");
+        let reference = expected["reference_id"].as_str().unwrap();
+        assert_eq!(
+            case.reference_id.as_deref(),
+            (!reference.is_empty()).then_some(reference),
+            "{name}"
+        );
+        let options = expected["options"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .map(|(key, value)| (key.clone(), vector_option(value)))
+            .collect::<BatchConfiguration>();
+        assert_eq!(case.options, options, "{name}");
+    }
+}
+
+/// Write the OpenDocument archive of one G332 vector case: `mimetype` first and stored, then the other members with
+/// deflate. A `null` member text writes no member.
+fn write_opendocument_case(path: &std::path::Path, case: &serde_json::Value) {
+    use std::io::Write;
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let stored =
+        zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    let deflated = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated);
+    zip.start_file("mimetype", stored).unwrap();
+    zip.write_all(case["mimetype"].as_str().unwrap().as_bytes())
+        .unwrap();
+    for (member, key) in [
+        ("META-INF/manifest.xml", "manifest_xml"),
+        ("content.xml", "content_xml"),
+        ("styles.xml", "styles_xml"),
+    ] {
+        if let Some(text) = case[key].as_str() {
+            zip.start_file(member, deflated).unwrap();
+            zip.write_all(text.as_bytes()).unwrap();
+        }
+    }
+    std::fs::write(path, zip.finish().unwrap().into_inner()).unwrap();
+}
+
+/// The `batch-table` case of `G332-opendocument-readers.json` read from an `.ods` file gives the cases of
+/// DesignOptPy: the first sheet in document order, a blank reference as `None`, `100` as the number `100.0`, and a
+/// blank cell as `Blank`; the second sheet is not read. The `batch-error-cell` case, with one error result
+/// (`calcext:value-type="error"`) in an option cell, returns `InvalidInput`. Comparison: exact.
+/// Regression: an `.ods` batch table is rejected, or an error result reads as option text.
+#[test]
+fn opendocument_batch_tables_follow_the_python_reference_vector()
+-> std::result::Result<(), Box<dyn std::error::Error>> {
+    let directory = TableDirectory::new()?;
+    let vector = reference_vector("G332-opendocument-readers.json");
+    for case in vector["cases"].as_array().unwrap() {
+        if case["reader"] != "read_batch_cases" {
+            continue;
+        }
+        let name = case["name"].as_str().unwrap();
+        let path = directory.0.join(format!("{name}.ods"));
+        write_opendocument_case(&path, case);
+        let result = read_batch_cases(&path, &BatchTableOptions::default());
+        if case.get("error").is_some() {
+            assert!(
+                matches!(result, Err(designopt_core::DesignOptError::InvalidInput(_))),
+                "{name}"
+            );
+        } else {
+            assert_vector_cases(&result?, &case["expected"], name);
+        }
+    }
+    Ok(())
+}

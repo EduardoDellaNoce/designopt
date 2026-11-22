@@ -1,0 +1,159 @@
+{
+ "description": "The three DesignOptPy readers on OpenDocument (.ods) input: read_batch_cases (designoptpy.sso.batch; 'expected' in the G044 layout, numbers as parsed floats, 'error': true for ValueError), read_workbook_model_data (designoptpy.core.io; NaN as the nonfinite tag), and parse_xray_workbook (designoptpy.sso.xray; no evaluator and no Stored Samples sheet; zero-based desired pairs; infinity as the nonfinite tag; violation colors as floats, which Rust compares as round(255 * rgb)). The archive fields follow G332-opendocument-cells.json. Compare exactly. Generated with Python 3.13.5 and python-calamine 0.9.1 (calamine 0.37.0).",
+ "cases": [
+  {
+   "name": "batch-table",
+   "mimetype": "application/vnd.oasis.opendocument.spreadsheet",
+   "manifest_xml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><manifest:manifest xmlns:manifest=\"urn:oasis:names:tc:opendocument:xmlns:manifest:1.0\"><manifest:file-entry manifest:full-path=\"/\" manifest:media-type=\"application/vnd.oasis.opendocument.spreadsheet\"/><manifest:file-entry manifest:full-path=\"content.xml\" manifest:media-type=\"text/xml\"></manifest:file-entry></manifest:manifest>",
+   "content_xml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><office:document-content xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:style=\"urn:oasis:names:tc:opendocument:xmlns:style:1.0\" xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\" xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\" xmlns:fo=\"urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0\" xmlns:calcext=\"urn:org:documentfoundation:names:experimental:calc:xmlns:calcext:1.0\"><office:automatic-styles></office:automatic-styles><office:body><office:spreadsheet><table:table table:name=\"Cases\"><table:table-row><table:table-cell office:value-type=\"string\"><text:p>id</text:p></table:table-cell><table:table-cell office:value-type=\"string\"><text:p>reference_id</text:p></table:table-cell><table:table-cell office:value-type=\"string\"><text:p>number_samples</text:p></table:table-cell><table:table-cell office:value-type=\"string\"><text:p>trimming_slack</text:p></table:table-cell></table:table-row><table:table-row><table:table-cell office:value-type=\"string\"><text:p>A</text:p></table:table-cell><table:table-cell/><table:table-cell office:value-type=\"float\" office:value=\"100\"/><table:table-cell office:value-type=\"float\" office:value=\"0.25\"/></table:table-row><table:table-row><table:table-cell office:value-type=\"string\"><text:p>B</text:p></table:table-cell><table:table-cell office:value-type=\"string\"><text:p>A</text:p></table:table-cell><table:table-cell/><table:table-cell office:value-type=\"float\" office:value=\"0.5\"/></table:table-row></table:table><table:table table:name=\"Notes\"><table:table-row><table:table-cell office:value-type=\"string\"><text:p>not read</text:p></table:table-cell></table:table-row></table:table></office:spreadsheet></office:body></office:document-content>",
+   "styles_xml": null,
+   "encrypted": false,
+   "reader": "read_batch_cases",
+   "expected": [
+    {
+     "id": "A",
+     "reference_id": "",
+     "options": {
+      "number_samples": 100.0,
+      "trimming_slack": 0.25
+     }
+    },
+    {
+     "id": "B",
+     "reference_id": "A",
+     "options": {
+      "number_samples": null,
+      "trimming_slack": 0.5
+     }
+    }
+   ]
+  },
+  {
+   "name": "batch-error-cell",
+   "mimetype": "application/vnd.oasis.opendocument.spreadsheet",
+   "manifest_xml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><manifest:manifest xmlns:manifest=\"urn:oasis:names:tc:opendocument:xmlns:manifest:1.0\"><manifest:file-entry manifest:full-path=\"/\" manifest:media-type=\"application/vnd.oasis.opendocument.spreadsheet\"/><manifest:file-entry manifest:full-path=\"content.xml\" manifest:media-type=\"text/xml\"></manifest:file-entry></manifest:manifest>",
+   "content_xml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><office:document-content xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:style=\"urn:oasis:names:tc:opendocument:xmlns:style:1.0\" xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\" xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\" xmlns:fo=\"urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0\" xmlns:calcext=\"urn:org:documentfoundation:names:experimental:calc:xmlns:calcext:1.0\"><office:automatic-styles></office:automatic-styles><office:body><office:spreadsheet><table:table table:name=\"Cases\"><table:table-row><table:table-cell office:value-type=\"string\"><text:p>id</text:p></table:table-cell><table:table-cell office:value-type=\"string\"><text:p>reference_id</text:p></table:table-cell><table:table-cell office:value-type=\"string\"><text:p>number_samples</text:p></table:table-cell><table:table-cell office:value-type=\"string\"><text:p>trimming_slack</text:p></table:table-cell></table:table-row><table:table-row><table:table-cell office:value-type=\"string\"><text:p>A</text:p></table:table-cell><table:table-cell/><table:table-cell office:value-type=\"float\" office:value=\"100\"/><table:table-cell office:value-type=\"float\" office:value=\"0.25\"/></table:table-row><table:table-row><table:table-cell office:value-type=\"string\"><text:p>B</text:p></table:table-cell><table:table-cell office:value-type=\"string\"><text:p>A</text:p></table:table-cell><table:table-cell/><table:table-cell office:value-type=\"string\" office:string-value=\"#DIV/0!\" calcext:value-type=\"error\"><text:p>#DIV/0!</text:p></table:table-cell></table:table-row></table:table><table:table table:name=\"Notes\"><table:table-row><table:table-cell office:value-type=\"string\"><text:p>not read</text:p></table:table-cell></table:table-row></table:table></office:spreadsheet></office:body></office:document-content>",
+   "styles_xml": null,
+   "encrypted": false,
+   "reader": "read_batch_cases",
+   "error": true
+  },
+  {
+   "name": "model-data",
+   "mimetype": "application/vnd.oasis.opendocument.spreadsheet",
+   "manifest_xml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><manifest:manifest xmlns:manifest=\"urn:oasis:names:tc:opendocument:xmlns:manifest:1.0\"><manifest:file-entry manifest:full-path=\"/\" manifest:media-type=\"application/vnd.oasis.opendocument.spreadsheet\"/><manifest:file-entry manifest:full-path=\"content.xml\" manifest:media-type=\"text/xml\"></manifest:file-entry></manifest:manifest>",
+   "content_xml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><office:document-content xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:style=\"urn:oasis:names:tc:opendocument:xmlns:style:1.0\" xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\" xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\" xmlns:fo=\"urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0\" xmlns:calcext=\"urn:org:documentfoundation:names:experimental:calc:xmlns:calcext:1.0\"><office:automatic-styles></office:automatic-styles><office:body><office:spreadsheet><table:table table:name=\"Samples\"><table:table-row ><table:table-cell office:value-type=\"string\" ><text:p>x1</text:p></table:table-cell><table:table-cell office:value-type=\"string\" ><text:p>q</text:p></table:table-cell><table:table-cell office:value-type=\"string\" ><text:p>x2</text:p></table:table-cell></table:table-row><table:table-row ><table:table-cell office:value-type=\"float\" office:value=\"1\" /><table:table-cell office:value-type=\"float\" office:value=\"10\" /><table:table-cell office:value-type=\"float\" office:value=\"0.5\" /></table:table-row><table:table-row ><table:table-cell office:value-type=\"float\" office:value=\"2\" /><table:table-cell office:value-type=\"float\" office:value=\"20\" /><table:table-cell office:value-type=\"string\" ><text:p>abc</text:p></table:table-cell></table:table-row><table:table-row ><table:table-cell office:value-type=\"float\" office:value=\"3\" /><table:table-cell/><table:table-cell office:value-type=\"float\" office:value=\"1.5\" /></table:table-row><table:table-row ><table:table-cell office:value-type=\"float\" office:value=\"4\" /><table:table-cell office:value-type=\"float\" office:value=\"40\" /><table:table-cell office:value-type=\"float\" office:value=\"2.5\" /></table:table-row></table:table></office:spreadsheet></office:body></office:document-content>",
+   "styles_xml": null,
+   "encrypted": false,
+   "reader": "read_workbook_model_data",
+   "quantity_columns": [
+    1
+   ],
+   "has_header": true,
+   "expected": {
+    "design_samples": [
+     [
+      1.0,
+      0.5
+     ],
+     [
+      2.0,
+      {
+       "state": "nonfinite",
+       "value": "nan"
+      }
+     ],
+     [
+      3.0,
+      1.5
+     ],
+     [
+      4.0,
+      2.5
+     ]
+    ],
+    "measure_samples": [
+     [
+      10.0
+     ],
+     [
+      20.0
+     ],
+     [
+      {
+       "state": "nonfinite",
+       "value": "nan"
+      }
+     ],
+     [
+      40.0
+     ]
+    ],
+    "design_variable_names": [
+     "x1",
+     "x2"
+    ],
+    "measure_names": [
+     "q"
+    ]
+   }
+  },
+  {
+   "name": "xray-workbook",
+   "mimetype": "application/vnd.oasis.opendocument.spreadsheet",
+   "manifest_xml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><manifest:manifest xmlns:manifest=\"urn:oasis:names:tc:opendocument:xmlns:manifest:1.0\"><manifest:file-entry manifest:full-path=\"/\" manifest:media-type=\"application/vnd.oasis.opendocument.spreadsheet\"/><manifest:file-entry manifest:full-path=\"content.xml\" manifest:media-type=\"text/xml\"></manifest:file-entry></manifest:manifest>",
+   "content_xml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><office:document-content xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:style=\"urn:oasis:names:tc:opendocument:xmlns:style:1.0\" xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\" xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\" xmlns:fo=\"urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0\" xmlns:calcext=\"urn:org:documentfoundation:names:experimental:calc:xmlns:calcext:1.0\"><office:automatic-styles><style:style style:name=\"ce1\" style:family=\"table-cell\" style:parent-style-name=\"Accent\"/></office:automatic-styles><office:body><office:spreadsheet><table:table table:name=\"Design Variables\"><table:table-row><table:table-cell office:value-type=\"string\" ><text:p>Variable Name</text:p></table:table-cell><table:table-cell office:value-type=\"string\" ><text:p>Display Name</text:p></table:table-cell><table:table-cell office:value-type=\"string\" ><text:p>Description</text:p></table:table-cell><table:table-cell office:value-type=\"string\" ><text:p>Unit</text:p></table:table-cell><table:table-cell office:value-type=\"string\" ><text:p>Design Space Lower Bound</text:p></table:table-cell><table:table-cell office:value-type=\"string\" ><text:p>Design Space Upper Bound</text:p></table:table-cell><table:table-cell office:value-type=\"string\" ><text:p>Solution Box Lower Bound</text:p></table:table-cell><table:table-cell office:value-type=\"string\" ><text:p>Solution Box Upper Bound</text:p></table:table-cell></table:table-row><table:table-row><table:table-cell office:value-type=\"string\" ><text:p>x</text:p></table:table-cell><table:table-cell /><table:table-cell /><table:table-cell office:value-type=\"string\" ><text:p>m</text:p></table:table-cell><table:table-cell office:value-type=\"float\" office:value=\"0.0\" /><table:table-cell office:value-type=\"float\" office:value=\"10.0\" /><table:table-cell office:value-type=\"float\" office:value=\"2.0\" /><table:table-cell office:value-type=\"float\" office:value=\"8.0\" /></table:table-row><table:table-row><table:table-cell office:value-type=\"string\" ><text:p>y</text:p></table:table-cell><table:table-cell office:value-type=\"string\" ><text:p>Y</text:p></table:table-cell><table:table-cell /><table:table-cell /><table:table-cell office:value-type=\"float\" office:value=\"-1.0\" /><table:table-cell office:value-type=\"float\" office:value=\"1.0\" /><table:table-cell office:value-type=\"float\" office:value=\"-0.5\" /><table:table-cell office:value-type=\"float\" office:value=\"0.5\" /></table:table-row></table:table><table:table table:name=\"Constant Parameters\"><table:table-row><table:table-cell office:value-type=\"string\" ><text:p>Variable Name</text:p></table:table-cell><table:table-cell office:value-type=\"string\" ><text:p>Display Name</text:p></table:table-cell><table:table-cell office:value-type=\"string\" ><text:p>Description</text:p></table:table-cell><table:table-cell office:value-type=\"string\" ><text:p>Unit</text:p></table:table-cell><table:table-cell office:value-type=\"string\" ><text:p>Value</text:p></table:table-cell></table:table-row><table:table-row><table:table-cell office:value-type=\"string\" ><text:p>p</text:p></table:table-cell><table:table-cell /><table:table-cell /><table:table-cell /><table:table-cell office:value-type=\"float\" office:value=\"2.5\" /></table:table-row></table:table><table:table table:name=\"Quantities of Interest\"><table:table-row><table:table-cell office:value-type=\"string\" ><text:p>Variable Name</text:p></table:table-cell><table:table-cell office:value-type=\"string\" ><text:p>Display Name</text:p></table:table-cell><table:table-cell office:value-type=\"string\" ><text:p>Description</text:p></table:table-cell><table:table-cell office:value-type=\"string\" ><text:p>Unit</text:p></table:table-cell><table:table-cell office:value-type=\"string\" ><text:p>Critical Lower Value</text:p></table:table-cell><table:table-cell office:value-type=\"string\" ><text:p>Critical Upper Value</text:p></table:table-cell><table:table-cell office:value-type=\"string\" ><text:p>Text when violated</text:p></table:table-cell><table:table-cell office:value-type=\"string\" ><text:p>Color of points where violated</text:p></table:table-cell></table:table-row><table:table-row><table:table-cell office:value-type=\"string\" ><text:p>q</text:p></table:table-cell><table:table-cell /><table:table-cell /><table:table-cell office:value-type=\"string\" ><text:p>N</text:p></table:table-cell><table:table-cell /><table:table-cell office:value-type=\"float\" office:value=\"1.0\" /><table:table-cell office:value-type=\"string\" ><text:p>too high</text:p></table:table-cell><table:table-cell table:style-name=\"ce1\"/></table:table-row></table:table><table:table table:name=\"Desired Plots\"><table:table-row><table:table-cell office:value-type=\"string\" ><text:p>Design Variable x-axis</text:p></table:table-cell><table:table-cell office:value-type=\"string\" ><text:p>Design Variable y-axis</text:p></table:table-cell></table:table-row><table:table-row><table:table-cell office:value-type=\"string\" ><text:p>x</text:p></table:table-cell><table:table-cell office:value-type=\"string\" ><text:p>y</text:p></table:table-cell></table:table-row></table:table><table:table table:name=\"Other Options\"><table:table-row><table:table-cell office:value-type=\"string\" ><text:p>Description</text:p></table:table-cell><table:table-cell office:value-type=\"string\" ><text:p>Value</text:p></table:table-cell></table:table-row><table:table-row><table:table-cell office:value-type=\"string\" ><text:p>number_samples_per_plot</text:p></table:table-cell><table:table-cell office:value-type=\"float\" office:value=\"100.0\" /></table:table-row></table:table></office:spreadsheet></office:body></office:document-content>",
+   "styles_xml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><office:document-styles xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:style=\"urn:oasis:names:tc:opendocument:xmlns:style:1.0\" xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\" xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\" xmlns:fo=\"urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0\" xmlns:calcext=\"urn:org:documentfoundation:names:experimental:calc:xmlns:calcext:1.0\"><office:styles><style:style style:name=\"Accent\" style:family=\"table-cell\"><style:table-cell-properties fo:background-color=\"#4477aa\"/></style:style></office:styles></office:document-styles>",
+   "encrypted": false,
+   "reader": "parse_xray_workbook",
+   "expected": {
+    "variable_names": [
+     "x",
+     "y"
+    ],
+    "design_lower": [
+     0.0,
+     -1.0
+    ],
+    "design_upper": [
+     10.0,
+     1.0
+    ],
+    "solution_lower": [
+     2.0,
+     -0.5
+    ],
+    "solution_upper": [
+     8.0,
+     0.5
+    ],
+    "quantity_names": [
+     "q"
+    ],
+    "quantity_lower": [
+     {
+      "state": "nonfinite",
+      "value": "negative_infinity"
+     }
+    ],
+    "quantity_upper": [
+     1.0
+    ],
+    "violation_colors": [
+     [
+      0.26666666666666666,
+      0.4666666666666667,
+      0.6666666666666666
+     ]
+    ],
+    "desired_pairs": [
+     [
+      0,
+      1
+     ]
+    ],
+    "number_samples_per_plot": 100
+   }
+  }
+ ]
+}

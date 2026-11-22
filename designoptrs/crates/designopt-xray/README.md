@@ -95,7 +95,7 @@ A blank value, `[]`, and `{}` mean no physical columns. Each name must match a `
 Missing measures fail instead of becoming satisfying evidence.
 `read_xray_workbook_with_samples` reads a file and uses explicit replacement data. It leaves the Stored Samples sheet unread.
 A large or malformed stored sheet cannot block the replacement, and its physical-column option is not parsed.
-The file-level ZIP preflight still counts every worksheet entry, so the byte and total cell limits apply to the whole file.
+The file-level preflight still counts every worksheet entry (XLSX) or every sheet (ODS), so the byte and total cell limits apply to the whole file.
 `configuration_from_workbook_with_samples` does the same for a workbook that the caller already read.
 `has_stored_samples` tells whether a workbook needs a model. The command line uses it, so a stored workbook runs without `--evaluator`.
 `read_xray_workbook_choosing_evaluator` passes `has_stored_samples` of the workbook to a caller function that returns the evaluator ID.
@@ -773,7 +773,12 @@ Closing the window waits for a running save to end.
 Current projections are required for tables and SVG.
 Combined sessions also require any retained optimization evidence to be current.
 
-The native workbook adapter reads these shared sheets:
+The native workbook adapter reads XLSX and OpenDocument (`.ods`) workbooks, as DesignOptPy does. The file suffix
+selects the format: `.ods` in any letter case is an OpenDocument spreadsheet, and every other path is an Office Open
+XML workbook. An `.ods` file passes the bounded OpenDocument preflight of `designopt-io` first, which checks every
+sheet, because the parser builds every sheet when it opens the file. The window file browser lists `.xlsx`, `.ods`,
+and `.json` files for an input; it saves workbooks as `.xlsx`, because the writer writes XLSX only.
+It reads these shared sheets:
 
 - `Design Variables`.
 - `Constant Parameters`.
@@ -954,7 +959,7 @@ Any other name fails, even with a blank value, because the reader cannot honor i
 A repeated name fails too.
 A row whose name cell is empty or only white space is ignored. A blank value, `[]`, or `[ ]` keeps the default.
 Only for `retain_raw_measures` is the default the value of the `Native Configuration` sheet when it exists.
-`read_xray_workbook` reads a blank `Color of points where violated` cell from its fill, including `rgb`, `indexed`, and tinted `theme` colors. A cell without a fill gives red, as in DesignOptPy.
+`read_xray_workbook` reads a blank `Color of points where violated` cell from its fill, including `rgb`, `indexed`, and tinted `theme` colors. An OpenDocument cell gives the background color of its cell style chain (`fo:background-color`), without a theme or tint. A cell without a fill gives red, as in DesignOptPy.
 The value-tree route `configuration_from_workbook` has no fills, so a blank color is red. The reader does not import
 Python literals, and it reads only the portable keys of the plotting options.
 It reads cached formula results and never calculates workbook formulas.

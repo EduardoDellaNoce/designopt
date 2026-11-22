@@ -437,3 +437,177 @@ fn color_none_is_rejected() {
         );
     }
 }
+
+/// A unique temporary folder that a test owns and removes when it ends.
+struct TemporaryFolder(std::path::PathBuf);
+
+impl TemporaryFolder {
+    /// Create an empty folder below the operating system temporary folder, named after `label`.
+    fn new(label: &str) -> Self {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "designopt-xray-{label}-{}-{stamp}",
+            std::process::id()
+        ));
+        std::fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+}
+
+impl Drop for TemporaryFolder {
+    /// Remove only this folder and the files that the test wrote into it.
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Write the OpenDocument archive of one G332 vector case: `mimetype` first and stored, then the other members with
+/// deflate. A `null` member text writes no member.
+fn write_opendocument_case(path: &std::path::Path, case: &serde_json::Value) {
+    use std::io::Write;
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let stored =
+        zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    let deflated = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated);
+    zip.start_file("mimetype", stored).unwrap();
+    zip.write_all(case["mimetype"].as_str().unwrap().as_bytes())
+        .unwrap();
+    for (member, key) in [
+        ("META-INF/manifest.xml", "manifest_xml"),
+        ("content.xml", "content_xml"),
+        ("styles.xml", "styles_xml"),
+    ] {
+        if let Some(text) = case[key].as_str() {
+            zip.start_file(member, deflated).unwrap();
+            zip.write_all(text.as_bytes()).unwrap();
+        }
+    }
+    std::fs::write(path, zip.finish().unwrap().into_inner()).unwrap();
+}
+
+/// Decode a vector number: a JSON number, or the nonfinite tag.
+fn vector_number(value: &serde_json::Value) -> f64 {
+    match value.get("state") {
+        None => value.as_f64().unwrap(),
+        Some(_) => match value["value"].as_str().unwrap() {
+            "nan" => f64::NAN,
+            "positive_infinity" => f64::INFINITY,
+            "negative_infinity" => f64::NEG_INFINITY,
+            other => panic!("unknown nonfinite tag {other}"),
+        },
+    }
+}
+
+/// The `xray-workbook` case of `G332-opendocument-readers.json`, read from an `.ods` file with `read_xray_workbook`,
+/// gives the configuration of DesignOptPy: the variable names, design and solution bounds, quantity names and
+/// limits (a blank lower limit is `-inf`), the desired pair, `number_samples_per_plot`, and the violation color of
+/// the blank color cell from the background of the parent common style of its automatic style. The case has no
+/// Stored Samples sheet, so the reader records the evaluator ID `examples.constant_force_crash` and binds no model.
+/// Comparison: numbers exact; the color as the bytes `round(255 * rgb)` of the Python channels.
+/// Regression: an `.ods` X-Ray workbook is rejected, or its fill colors become the default red.
+#[test]
+fn opendocument_workbook_follows_the_python_reference_vector() {
+    let folder = TemporaryFolder::new("opendocument");
+    let vector = reference_vector("G332-opendocument-readers.json");
+    let case = vector["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| case["name"] == "xray-workbook")
+        .unwrap();
+    let path = folder.0.join("xray-workbook.ods");
+    write_opendocument_case(&path, case);
+    let config = designopt_xray::workbook::read_xray_workbook(
+        &path,
+        "examples.constant_force_crash",
+        "1",
+        &XRayResourceLimits::default(),
+        &designopt_io::workbook::WorkbookLimits::default(),
+    )
+    .unwrap();
+    let expected = &case["expected"];
+    let numbers = |key: &str| -> Vec<f64> {
+        expected[key]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(vector_number)
+            .collect()
+    };
+    let texts = |key: &str| -> Vec<String> {
+        expected[key]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|value| value.as_str().unwrap().to_owned())
+            .collect()
+    };
+    let variables = &config.variables;
+    assert_eq!(
+        variables.iter().map(|v| v.name.clone()).collect::<Vec<_>>(),
+        texts("variable_names")
+    );
+    assert_eq!(
+        variables.iter().map(|v| v.lower).collect::<Vec<_>>(),
+        numbers("design_lower")
+    );
+    assert_eq!(
+        variables.iter().map(|v| v.upper).collect::<Vec<_>>(),
+        numbers("design_upper")
+    );
+    assert_eq!(
+        variables.iter().map(|v| v.box_lower).collect::<Vec<_>>(),
+        numbers("solution_lower")
+    );
+    assert_eq!(
+        variables.iter().map(|v| v.box_upper).collect::<Vec<_>>(),
+        numbers("solution_upper")
+    );
+    let quantities = &config.quantities;
+    assert_eq!(
+        quantities
+            .iter()
+            .map(|q| q.name.clone())
+            .collect::<Vec<_>>(),
+        texts("quantity_names")
+    );
+    assert_eq!(
+        quantities.iter().map(|q| q.lower).collect::<Vec<_>>(),
+        numbers("quantity_lower")
+    );
+    assert_eq!(
+        quantities.iter().map(|q| q.upper).collect::<Vec<_>>(),
+        numbers("quantity_upper")
+    );
+    let colors = expected["violation_colors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|rgb| {
+            let channels = rgb.as_array().unwrap();
+            [0, 1, 2].map(|index| (255.0 * channels[index].as_f64().unwrap()).round() as u8)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        quantities
+            .iter()
+            .map(|q| q.violation_color)
+            .collect::<Vec<_>>(),
+        colors
+    );
+    let pairs = expected["desired_pairs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|pair| [0, 1].map(|index| pair[index].as_u64().unwrap() as usize))
+        .collect::<Vec<_>>();
+    assert_eq!(config.desired_pairs, pairs);
+    assert_eq!(
+        config.samples_per_pair as u64,
+        expected["number_samples_per_plot"].as_u64().unwrap()
+    );
+}

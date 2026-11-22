@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Batch tables in more text and template formats (breaking)
+
+- `read_batch_cases` reads OpenDocument batch tables (`.ods`) through `designopt_io::workbook::read_workbook_sheet`,
+  after the bounded OpenDocument preflight: `BatchTableOptions::sheet` or the first sheet in document order. The batch
+  rules after the cell values are those of XLSX; an error result (`calcext:value-type="error"`) is an error cell and
+  fails. Add the test `opendocument_batch_tables_follow_the_python_reference_vector` with the file
+  `G332-opendocument-readers.json`, and the dev-dependency `zip` 9 (no new crate in `Cargo.lock`) for the test archives.
+
 ### Run records, timings, and growth options (breaking)
 
 - Add `BoxSsoOptions::minimum_growth_exponent` and `ComponentSsoOptions::minimum_growth_exponent` (default `1.0`, no

@@ -29,6 +29,14 @@ DesignOptPy sources of the same repository:
   stored_conversion_applies_factors_and_weights_like_python in
   tests/stored_observations.rs reads it and compares the deficits within
   relative 1e-12 (absolute 1e-15 near zero) and the signed infinities exactly.
+- G332-opendocument-readers.json: the xray-workbook case of parse_xray_workbook
+  of designoptpy.sso.xray on a hand-written OpenDocument archive, with Python
+  3.13.5 and python-calamine 0.9.1 (calamine 0.37.0). The test
+  opendocument_workbook_follows_the_python_reference_vector in
+  tests/workbook_values.rs reads it; numbers compare exactly and the violation
+  color as the bytes round(255 * rgb). The other cases of the file belong to
+  designopt-io and designopt-sso. The archive is a technical fixture without
+  third-party data.
 
 Each file states its tolerance in its description field and in the test that
 reads it. The native tests read these files, so DesignOptRs keeps the

@@ -18,5 +18,8 @@ rand_chacha.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 
+[dev-dependencies]
+zip = { version = "9", default-features = false, features = ["deflate"] }
+
 [lints]
 workspace = true

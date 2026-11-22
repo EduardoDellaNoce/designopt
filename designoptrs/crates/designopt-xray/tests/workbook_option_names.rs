@@ -3,7 +3,7 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use designopt_io::workbook::{CellValue, WorkbookData, WorkbookLimits, read_xlsx};
+use designopt_io::workbook::{CellValue, WorkbookData, WorkbookLimits, read_workbook};
 use designopt_sso::{RequirementSpace, TrimmingOrderMode};
 use designopt_xray::workbook::{configuration_from_workbook, configuration_workbook};
 use designopt_xray::{ProjectionView, XRayConfig, XRayResourceLimits};
@@ -12,7 +12,7 @@ use designopt_xray::{ProjectionView, XRayConfig, XRayResourceLimits};
 fn crash_workbook() -> WorkbookData {
     let path =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/XRayInputCarCrash.xlsx");
-    read_xlsx(path, &WorkbookLimits::default()).unwrap()
+    read_workbook(path, &WorkbookLimits::default()).unwrap()
 }
 
 /// Return a copy of `workbook` with one more Other Options row.

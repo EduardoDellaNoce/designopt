@@ -658,6 +658,7 @@ dependencies = [
  "rand_chacha",
  "serde",
  "serde_json",
+ "zip",
 ]
 
 [[package]]
@@ -704,6 +705,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+ "zip",
 ]
 
 [[package]]

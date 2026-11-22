@@ -36,6 +36,10 @@ sources of the same repository:
   designoptpy.sso.family with an undecided linear-program test.
 - G326-canonicalize-gapped-labels.json: canonicalize_assignment_with_arrays of
   designoptpy.sso.family with gapped labels.
+- G332-opendocument-readers.json: the batch-table cases of read_batch_cases of
+  designoptpy.sso.batch on hand-written OpenDocument archives. The test
+  batch_tables.rs reads them. Tolerance: exact. The other cases of the file
+  belong to designopt-io and designopt-xray.
 
 Each file states its tolerance in its description field or in the test that
 reads it. The native tests read these files, so DesignOptRs keeps the

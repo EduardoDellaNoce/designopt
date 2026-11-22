@@ -2,8 +2,8 @@
 
 use designopt_io::csv::{CsvOptions, read_csv, read_numeric_csv, write_csv, write_numeric_csv};
 use designopt_io::workbook::{
-    CellValue, Sheet, SheetSelection, WorkbookData, WorkbookLimits, read_xlsx, read_xlsx_sheet,
-    write_xlsx,
+    CellValue, Sheet, SheetSelection, WorkbookData, WorkbookLimits, read_workbook,
+    read_workbook_sheet, write_xlsx,
 };
 use std::io::{Cursor, Read, Write};
 
@@ -119,13 +119,13 @@ fn workbook_write_and_read_agree_at_the_cell_limit() {
         ..WorkbookLimits::default()
     };
     write_xlsx(&path, &data, &at_limit).unwrap();
-    assert_eq!(read_xlsx(&path, &at_limit).unwrap().sheets.len(), 2);
+    assert_eq!(read_workbook(&path, &at_limit).unwrap().sheets.len(), 2);
     let below = WorkbookLimits {
         max_cells: 1,
         ..WorkbookLimits::default()
     };
     assert!(write_xlsx(folder.path().join("below.xlsx"), &data, &below).is_err());
-    assert!(read_xlsx(&path, &below).is_err());
+    assert!(read_workbook(&path, &below).is_err());
 }
 
 /// The one-sheet reader decodes only the selected sheet, by position or by exact name.
@@ -152,13 +152,13 @@ fn selected_sheet_reader_ignores_decode_limits_of_other_sheets() {
         max_text_bytes: 8,
         ..WorkbookLimits::default()
     };
-    assert!(read_xlsx(&path, &short_text).is_err());
-    let first = read_xlsx_sheet(&path, &short_text, SheetSelection::First).unwrap();
+    assert!(read_workbook(&path, &short_text).is_err());
+    let first = read_workbook_sheet(&path, &short_text, SheetSelection::First).unwrap();
     assert_eq!(first, Some(data.sheets[0].clone()));
-    let named = read_xlsx_sheet(&path, &short_text, SheetSelection::Named("Cases")).unwrap();
+    let named = read_workbook_sheet(&path, &short_text, SheetSelection::Named("Cases")).unwrap();
     assert_eq!(named, Some(data.sheets[0].clone()));
-    assert!(read_xlsx_sheet(&path, &short_text, SheetSelection::Named("Notes")).is_err());
-    let missing = read_xlsx_sheet(&path, &short_text, SheetSelection::Named("Other")).unwrap();
+    assert!(read_workbook_sheet(&path, &short_text, SheetSelection::Named("Notes")).is_err());
+    let missing = read_workbook_sheet(&path, &short_text, SheetSelection::Named("Other")).unwrap();
     assert_eq!(missing, None);
 }
 
@@ -195,7 +195,7 @@ fn workbook_retains_types_positions_and_escaped_markers() {
     let folder = tempfile::tempdir().unwrap();
     let path = folder.path().join("cells.xlsx");
     write_xlsx(&path, &data, &WorkbookLimits::default()).unwrap();
-    let restored = read_xlsx(&path, &WorkbookLimits::default()).unwrap();
+    let restored = read_workbook(&path, &WorkbookLimits::default()).unwrap();
     let rows = &restored.sheets[0].rows;
     assert_eq!(rows[0][0], CellValue::Empty);
     assert_eq!(rows[1][1], data.sheets[0].rows[1][1]);
@@ -207,7 +207,7 @@ fn workbook_retains_types_positions_and_escaped_markers() {
         max_cells: 2,
         ..WorkbookLimits::default()
     };
-    assert!(read_xlsx(&path, &limits).is_err());
+    assert!(read_workbook(&path, &limits).is_err());
 }
 
 /// Replace one ZIP XML entry in a small workbook. The temporary fixture remains owned by its test.
@@ -245,10 +245,10 @@ fn workbook_rejects_oversized_xml_allocation_hints() {
     };
     write_xlsx(&path, &data, &WorkbookLimits::default()).unwrap();
     replace_entry(&path,"xl/sharedStrings.xml",br#"<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" uniqueCount="9999999999999999"><si><t>x</t></si></sst>"#);
-    assert!(read_xlsx(&path, &WorkbookLimits::default()).is_err());
+    assert!(read_workbook(&path, &WorkbookLimits::default()).is_err());
     write_xlsx(&path, &data, &WorkbookLimits::default()).unwrap();
     replace_entry(&path,"xl/worksheets/sheet1.xml",br#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1048576"><c><v>1</v></c></row></sheetData></worksheet>"#);
-    assert!(read_xlsx(&path, &WorkbookLimits::default()).is_err());
+    assert!(read_workbook(&path, &WorkbookLimits::default()).is_err());
 
     let repeated = WorkbookData {
         sheets: vec![Sheet {
@@ -259,5 +259,5 @@ fn workbook_rejects_oversized_xml_allocation_hints() {
     write_xlsx(&path, &repeated, &WorkbookLimits::default()).unwrap();
     let mut limited = WorkbookLimits::default();
     limited.zip.max_total_bytes = 50_000;
-    assert!(read_xlsx(&path, &limited).is_err());
+    assert!(read_workbook(&path, &limited).is_err());
 }

@@ -13,6 +13,8 @@ mod bounded_zip;
 pub mod csv;
 pub mod literals;
 pub mod model_data;
+// Bounded OpenDocument spreadsheet input, reached through the format-neutral readers of `workbook`.
+mod opendocument;
 pub mod outputs;
 pub mod workbook;
 

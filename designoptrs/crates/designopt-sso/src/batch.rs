@@ -26,7 +26,7 @@ use designopt_core::{DesignBox, DesignEvaluator, DesignOptError, Result};
 use designopt_io::csv::{CsvOptions, read_csv, write_csv};
 use designopt_io::literals::{LiteralLimits, SpreadsheetValue, parse_spreadsheet_value};
 use designopt_io::workbook::{
-    CellValue, Sheet, SheetSelection, WorkbookData, WorkbookLimits, read_xlsx_sheet, write_xlsx,
+    CellValue, Sheet, SheetSelection, WorkbookData, WorkbookLimits, read_workbook_sheet, write_xlsx,
 };
 use designopt_regions::{
     BoundingBoxRegion, ConvexHullRegion, CornerRemovalRegion, GeometryStatus, MeasureEstimate,
@@ -161,7 +161,7 @@ fn batch_literal_value(value: SpreadsheetValue) -> BatchOptionValue {
     }
 }
 
-/// Read literal batch configurations from native CSV or XLSX/XLSM tables.
+/// Read literal batch configurations from native CSV, XLSX/XLSM, or ODS tables.
 /// Require unique exact `id` and `reference_id` headers. Trim identifiers and retain source-row order.
 /// A blank or repeated `id` fails. A nonblank `reference_id` must name an `id` of the same table.
 /// Workbook selection is explicit or uses the first sheet. Only the selected sheet is decoded; the file-level
@@ -190,13 +190,13 @@ pub fn read_batch_cases(
                 .map(|row| row.into_iter().map(CellValue::Text).collect())
                 .collect::<Vec<Vec<CellValue>>>()
         }
-        "xlsx" | "xlsm" => {
+        "xlsx" | "xlsm" | "ods" => {
             // Decode only the selected sheet. The file-level preflight still checks the whole workbook.
             let selection = match &options.sheet {
                 Some(name) => SheetSelection::Named(name),
                 None => SheetSelection::First,
             };
-            read_xlsx_sheet(path, &options.workbook, selection)?
+            read_workbook_sheet(path, &options.workbook, selection)?
                 .ok_or_else(|| {
                     DesignOptError::InvalidInput("batch workbook has no selected sheet".into())
                 })?

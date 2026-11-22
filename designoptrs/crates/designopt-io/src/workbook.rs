@@ -1,13 +1,19 @@
-//! Bounded native XLSX cell tables.
+//! Bounded native XLSX and ODS cell tables.
 //!
+//! Format rule: every reader selects the format from the file suffix. A path whose suffix is `.ods` in any
+//! letter case is an OpenDocument spreadsheet; every other path is an Office Open XML workbook (`.xlsx`,
+//! `.xlsm`, `.xltx`, `.xltm`). `.ots` templates and `.fods` flat files are not read. The writer writes XLSX only.
 //! Read numbers, text, Booleans, errors, and dates without evaluating formulas.
 //! A formula cell exposes its saved result. Formatting, macros, links, and formulas are not retained.
 //! `read_cell_fills` reads cell fill colors separately, because a fill is data in some workbook schemas.
-//! `read_xlsx_with_cell_fills` reads the values and the fills of one sheet from one read of the file.
+//! `read_workbook_with_cell_fills` reads the values and the fills of one sheet from one read of the file.
 //! Rows and columns use zero-based positions. Trailing blank rows and columns are omitted on reading.
 //! Reserved text markers preserve nonfinite numbers and typed dates/errors when this crate writes them.
+//! An OpenDocument file passes the bounded preflight of the private `opendocument` module before calamine
+//! parses it: the archive checks, a streaming scan of `content.xml` that bounds every sheet, and the grid rule.
 
 use crate::bounded_zip::{ZipLimits, checked_zip, read_bounded};
+use crate::opendocument;
 use crate::{Result, invalid, io_error};
 use calamine::{DataRef, Reader, ReaderRef, Xlsx};
 use quick_xml::events::Event;
@@ -28,7 +34,7 @@ pub enum CellValue {
     Text(String),
     /// A Boolean value.
     Bool(bool),
-    /// An Excel error represented as text, such as `#DIV/0!`.
+    /// An Excel error, or an OpenDocument cell that holds an error result, represented as text, such as `#DIV/0!`.
     Error(String),
     /// A date/time representation supplied by the reader, retained as typed text on writing.
     DateTime(String),
@@ -312,7 +318,7 @@ fn preflight(bytes: &[u8], limits: &WorkbookLimits) -> Result<()> {
 
 /// Decode an escaped typed cell marker, or retain ordinary text literally.
 /// Unknown marker tags are rejected when marker decoding is enabled.
-fn decode_text(text: String, limits: &WorkbookLimits) -> Result<CellValue> {
+pub(crate) fn decode_text(text: String, limits: &WorkbookLimits) -> Result<CellValue> {
     if text.len() > limits.max_text_bytes {
         return Err(invalid("workbook text exceeds its byte limit"));
     }
@@ -333,48 +339,77 @@ fn decode_text(text: String, limits: &WorkbookLimits) -> Result<CellValue> {
     })
 }
 
-/// Read a bounded XLSX file into native typed cells, preserving leading blank positions.
-/// Formula cells return cached results. No formula, macro, or external link is executed.
-pub fn read_xlsx(path: impl AsRef<Path>, limits: &WorkbookLimits) -> Result<WorkbookData> {
-    read_xlsx_without_sheets(path, limits, &[])
+/// Return whether `path` names an OpenDocument spreadsheet: its suffix is `.ods` in any ASCII letter case.
+fn is_opendocument(path: &Path) -> bool {
+    path.extension()
+        .and_then(|suffix| suffix.to_str())
+        .is_some_and(|suffix| suffix.eq_ignore_ascii_case("ods"))
 }
 
-/// Read a bounded XLSX file like `read_xlsx`, but leave the sheets named in `skip` unread.
+/// Read a bounded XLSX or ODS file into native typed cells, preserving leading blank positions.
+///
+/// Inputs: the file path and the resource limits. Output: every sheet in workbook or document order.
+/// A path whose suffix is `.ods` in any letter case is an OpenDocument spreadsheet; every other path is an
+/// Office Open XML workbook. Formula cells return cached results. No formula, macro, or external link is executed.
+/// An `.ods` file passes the OpenDocument preflight first, which bounds every sheet (see the module documentation
+/// and `designopt-io/README.md`). Its error results read as `CellValue::Error`, and its empty text as `Empty`.
+pub fn read_workbook(path: impl AsRef<Path>, limits: &WorkbookLimits) -> Result<WorkbookData> {
+    read_workbook_without_sheets(path, limits, &[])
+}
+
+/// Read a bounded XLSX or ODS file like `read_workbook`, but leave the sheets named in `skip` unread.
 /// A skipped sheet is absent from the result and its cells are neither decoded nor counted against the
 /// per-sheet dimension, total cell, or retained-text limits. Names match exactly.
-/// The file-level ZIP preflight still inspects every worksheet entry, so the byte limits and the
-/// cell count of the preflight still apply to the whole file. That preflight is the security bound.
-pub fn read_xlsx_without_sheets(
+/// The file-level preflight still inspects every worksheet entry (XLSX) or every sheet (ODS), so the byte
+/// limits and the cell count of the preflight still apply to the whole file. That preflight is the security bound.
+/// The ODS parser builds every sheet when it opens the file, so a skipped `.ods` sheet still costs its parse.
+pub fn read_workbook_without_sheets(
     path: impl AsRef<Path>,
     limits: &WorkbookLimits,
     skip: &[&str],
 ) -> Result<WorkbookData> {
+    let path = path.as_ref();
+    if is_opendocument(path) {
+        let (bytes, scan) = opendocument::read_checked(path, limits, None)?;
+        let sheets =
+            opendocument::decode_sheets(&bytes, &scan, limits, |_, name| !skip.contains(&name))?;
+        return Ok(WorkbookData { sheets });
+    }
     let bytes = read_checked_bytes(path, limits)?;
     decode_workbook(&bytes, limits, skip)
 }
 
-/// Read a bounded XLSX file like `read_xlsx_without_sheets`, and the fill colors of the sheet
+/// Read a bounded XLSX or ODS file like `read_workbook_without_sheets`, and the fill colors of the sheet
 /// named `fill_sheet` like `read_cell_fills`, from one read of the file.
 ///
 /// Inputs: the file path, the resource limits, the sheets to leave unread, and the sheet whose
 /// fills to read. `fill_sheet` can be a skipped sheet. Output: the values and the fill map.
-/// The errors and their order are those of `read_xlsx_without_sheets`, then those of
-/// `read_cell_fills`. A reader that needs both, such as a schema whose fills are data, therefore
+/// The errors and their order are those of `read_workbook_without_sheets`, then those of
+/// `read_cell_fills`. Exception for `.ods`: the preflight also checks `styles.xml` when `fill_sheet` exists,
+/// as DesignOptPy does, so a malformed `styles.xml` fails before the values are decoded.
+/// A reader that needs both, such as a schema whose fills are data, therefore
 /// opens, reads, and bounds the file once instead of twice.
-pub fn read_xlsx_with_cell_fills(
+pub fn read_workbook_with_cell_fills(
     path: impl AsRef<Path>,
     limits: &WorkbookLimits,
     skip: &[&str],
     fill_sheet: &str,
 ) -> Result<(WorkbookData, CellFills)> {
+    let path = path.as_ref();
+    if is_opendocument(path) {
+        let (bytes, scan) = opendocument::read_checked(path, limits, Some(fill_sheet))?;
+        let sheets =
+            opendocument::decode_sheets(&bytes, &scan, limits, |_, name| !skip.contains(&name))?;
+        return Ok((WorkbookData { sheets }, scan.into_fills(fill_sheet)?));
+    }
     let bytes = read_checked_bytes(path, limits)?;
     let data = decode_workbook(&bytes, limits, skip)?;
     let fills = cell_fills_of(&bytes, fill_sheet, limits)?;
     Ok((data, fills))
 }
 
-/// Decode every sheet of checked workbook bytes except the sheets named in `skip`, in workbook order.
-/// Input: bytes that passed `read_checked_bytes`. Output: the values of `read_xlsx_without_sheets`.
+/// Decode every sheet of checked XLSX bytes except the sheets named in `skip`, in workbook order.
+/// Input: bytes that passed `read_checked_bytes`. Output: the values of `read_workbook_without_sheets`.
 fn decode_workbook(bytes: &[u8], limits: &WorkbookLimits, skip: &[&str]) -> Result<WorkbookData> {
     let (mut workbook, names) = parse_checked_workbook(bytes, limits)?;
     let mut sheets = Vec::with_capacity(names.len());
@@ -388,29 +423,41 @@ fn decode_workbook(bytes: &[u8], limits: &WorkbookLimits, skip: &[&str]) -> Resu
     Ok(WorkbookData { sheets })
 }
 
-/// Choice of the one sheet that `read_xlsx_sheet` decodes.
+/// Choice of the one sheet that `read_workbook_sheet` decodes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SheetSelection<'a> {
-    /// The first sheet in workbook order.
+    /// The first sheet in workbook order (XLSX) or document order (ODS).
     First,
     /// The sheet whose name matches exactly.
     Named(&'a str),
 }
 
-/// Read one sheet of a bounded XLSX file, chosen by position or exact name, and leave the others undecoded.
+/// Read one sheet of a bounded XLSX or ODS file, chosen by position or exact name, and leave the others undecoded.
 ///
 /// Inputs: the file path, the resource limits, and the sheet selection.
-/// Output: the selected sheet with the cells of `read_xlsx`, or `None` when the workbook has no such sheet.
-/// The file-level ZIP preflight and the sheet count check still inspect the whole file, as in `read_xlsx`.
+/// Output: the selected sheet with the cells of `read_workbook`, or `None` when the workbook has no such sheet.
+/// The file-level preflight and the sheet count check still inspect the whole file, as in `read_workbook`.
 /// That preflight is the security bound. Only the selected sheet is decoded, so only its cells count
 /// against the per-sheet dimension, total cell, and retained-text limits.
 /// An unused sheet that would fail only in the decode stage therefore does not block this read.
-/// This saves the decode and the dense cell grid of every other sheet.
-pub fn read_xlsx_sheet(
+/// This saves the decode and the dense cell grid of every other sheet. The ODS parser still builds every
+/// sheet when it opens the file; the OpenDocument preflight bounds them all.
+pub fn read_workbook_sheet(
     path: impl AsRef<Path>,
     limits: &WorkbookLimits,
     selection: SheetSelection<'_>,
 ) -> Result<Option<Sheet>> {
+    let path = path.as_ref();
+    if is_opendocument(path) {
+        let (bytes, scan) = opendocument::read_checked(path, limits, None)?;
+        let wanted = match selection {
+            SheetSelection::First => (!scan.sheets.is_empty()).then_some(0),
+            SheetSelection::Named(name) => scan.sheets.iter().position(|sheet| sheet.name == name),
+        };
+        let mut sheets =
+            opendocument::decode_sheets(&bytes, &scan, limits, |index, _| Some(index) == wanted)?;
+        return Ok(sheets.pop());
+    }
     let bytes = read_checked_bytes(path, limits)?;
     let (mut workbook, names) = parse_checked_workbook(&bytes, limits)?;
     let selected = match selection {
@@ -451,9 +498,53 @@ fn parse_checked_workbook<'a>(
 
 /// Running dense-cell and retained-text totals over the sheets that one read decodes.
 #[derive(Default)]
-struct DecodedTotals {
+pub(crate) struct DecodedTotals {
+    /// Sum of the dense rectangles of the decoded sheets, including blank cells.
     cells: usize,
+    /// Sum of the UTF-8 lengths of the retained text cells.
     text_bytes: usize,
+}
+
+/// Add the dense `height` by `width` grid of one decoded sheet to `totals`, and check the decode limits.
+///
+/// Errors: `workbook grid size overflow` or `workbook cell count overflow` for arithmetic overflow, and
+/// `workbook dimensions exceed their limits` for `max_rows`, `max_columns`, or the running `max_cells` total.
+pub(crate) fn add_decoded_grid(
+    totals: &mut DecodedTotals,
+    height: usize,
+    width: usize,
+    limits: &WorkbookLimits,
+) -> Result<()> {
+    let count = height
+        .checked_mul(width)
+        .ok_or_else(|| invalid("workbook grid size overflow"))?;
+    totals.cells = totals
+        .cells
+        .checked_add(count)
+        .ok_or_else(|| invalid("workbook cell count overflow"))?;
+    if height > limits.max_rows || width > limits.max_columns || totals.cells > limits.max_cells {
+        return Err(invalid("workbook dimensions exceed their limits"));
+    }
+    Ok(())
+}
+
+/// Add the UTF-8 length of one retained text cell to `totals`, and check the per-cell and total text limits.
+///
+/// Errors: `retained workbook text length overflow`, or `retained workbook text exceeds its byte limit` when
+/// the cell exceeds `max_text_bytes` or the running total exceeds `zip.max_total_bytes`.
+pub(crate) fn add_decoded_text(
+    totals: &mut DecodedTotals,
+    text_len: usize,
+    limits: &WorkbookLimits,
+) -> Result<()> {
+    totals.text_bytes = totals
+        .text_bytes
+        .checked_add(text_len)
+        .ok_or_else(|| invalid("retained workbook text length overflow"))?;
+    if text_len > limits.max_text_bytes || totals.text_bytes > limits.zip.max_total_bytes {
+        return Err(invalid("retained workbook text exceeds its byte limit"));
+    }
+    Ok(())
 }
 
 /// Decode one named sheet into a dense typed grid that preserves leading blank positions.
@@ -471,17 +562,7 @@ fn decode_sheet(
     if let Some((last_row, last_col)) = range.end() {
         let height = last_row as usize + 1;
         let width = last_col as usize + 1;
-        let count = height
-            .checked_mul(width)
-            .ok_or_else(|| invalid("workbook grid size overflow"))?;
-        totals.cells = totals
-            .cells
-            .checked_add(count)
-            .ok_or_else(|| invalid("workbook cell count overflow"))?;
-        if height > limits.max_rows || width > limits.max_columns || totals.cells > limits.max_cells
-        {
-            return Err(invalid("workbook dimensions exceed their limits"));
-        }
+        add_decoded_grid(totals, height, width, limits)?;
         rows = vec![vec![CellValue::Empty; width]; height];
         for (row, col, cell) in range.cells() {
             let (start_row, start_col) = range.start().unwrap_or((0, 0));
@@ -492,13 +573,7 @@ fn decode_sheet(
                 DataRef::SharedString(value) => value.len(),
                 _ => 0,
             };
-            totals.text_bytes = totals
-                .text_bytes
-                .checked_add(text_len)
-                .ok_or_else(|| invalid("retained workbook text length overflow"))?;
-            if text_len > limits.max_text_bytes || totals.text_bytes > limits.zip.max_total_bytes {
-                return Err(invalid("retained workbook text exceeds its byte limit"));
-            }
+            add_decoded_text(totals, text_len, limits)?;
             let value = match cell {
                 DataRef::Empty => CellValue::Empty,
                 DataRef::Int(value) => CellValue::Number(*value as f64),
@@ -586,11 +661,17 @@ const INDEXED_COLORS: [[u8; 3]; 64] = [
     [0x33, 0x33, 0x33],
 ];
 
-/// Read the fill color of each cell of one named worksheet as red, green, and blue bytes.
+/// Read the fill color of each cell of one named worksheet of an XLSX or ODS file as red, green, and blue bytes.
 /// The map key is the zero-based `(row, column)` position. A cell without a resolved fill has no entry.
 /// A missing style part gives an empty map, and a missing sheet name is an error.
 ///
-/// A cell names a row of the `cellXfs` style table, and this row names a `fills` entry.
+/// ODS (suffix `.ods` in any letter case): the file passes the OpenDocument preflight, and a cell with
+/// `table:style-name` follows the `style:parent-style-name` chain of its table-cell styles until one holds
+/// `fo:background-color` with `#` and six hexadecimal digits; `transparent` or another value is no fill. A name
+/// of `content.xml` wins over `styles.xml`. A missing name, a cycle, or more than 16 styles give no fill. A
+/// position gets a fill only inside the sheet extent, the rectangle from A1 to the last occupied cell.
+///
+/// XLSX: a cell names a row of the `cellXfs` style table, and this row names a `fills` entry.
 /// The foreground color of a pattern fill is an `rgb` value, an `indexed` palette entry, or a `theme` entry.
 /// Excel numbers the first four theme colors in swapped pairs, because the theme lists dark 1, light 1,
 /// dark 2, and light 2, and a cell counts light 1, dark 1, light 2, and dark 2. A theme color also applies its `tint`.
@@ -600,6 +681,11 @@ pub fn read_cell_fills(
     sheet: &str,
     limits: &WorkbookLimits,
 ) -> Result<CellFills> {
+    let path = path.as_ref();
+    if is_opendocument(path) {
+        let (_, scan) = opendocument::read_checked(path, limits, Some(sheet))?;
+        return scan.into_fills(sheet);
+    }
     limits.validate()?;
     let file = std::fs::File::open(path).map_err(|e| io_error("open XLSX workbook", e))?;
     let bytes = read_bounded(file, limits.zip.max_file_bytes)?;

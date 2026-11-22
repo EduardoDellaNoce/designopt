@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+### OpenDocument workbook input
+
+- `read_xray_workbook`, `read_xray_workbook_choosing_evaluator`, and `read_xray_workbook_with_samples` read
+  OpenDocument spreadsheets (`.ods`, in any letter case) through the renamed `designopt_io::workbook` readers, after the
+  bounded OpenDocument preflight. A blank `Color of points where violated` cell of an `.ods` workbook gives the
+  background color of its cell style chain, as in DesignOptPy. Every other path stays an XLSX workbook, so an `.xlsx`
+  read does not change. Result signal: none for XLSX files.
+- The window file browser lists `.ods` files for an input, and its hints name both formats. Saving a workbook stays
+  `.xlsx`, because the writer writes XLSX only.
+- Add the test `opendocument_workbook_follows_the_python_reference_vector` with the file
+  `G332-opendocument-readers.json`, and the dev-dependency `zip` 9 (the version and features of `designopt-io`, no new
+  crate in `Cargo.lock`), which builds the test archives.
+
 ### Styled projection export
 
 - Add `projection_style(config)` and `XRaySession::projection_svg_with_style(index, style, options)`: a projection
