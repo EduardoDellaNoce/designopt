@@ -75,6 +75,16 @@ designoptpy.point.plotting.results and designoptpy.point.plotting.base):
   gradient arrow of plot_point_optimization_results. The test
   arrow_displacements_match_the_reference_vectors in the same file reads it
   (absolute 1e-12).
+- G124-scalarized-objective-views.json: the masked raw objectives, their
+  final-minus-current differences, the scaled normalization, and the
+  normalized differences of plot_point_scalarized_objective_results
+  (_scalarized_columns). The test scalarized_columns_match_the_reference_vectors
+  in the same file reads it (absolute 1e-12; a NaN expectation requires NaN).
+- G132-retained-gradient-selection.json: the retained gradient policy of
+  plot_point_optimization_results (_retained_gradient and
+  _arrow_displacement). The test
+  retained_arrow_displacement_matches_the_reference_vectors in the same file
+  reads its displacement (absolute 1e-12); designopt-point tests the selection.
 - G125-pareto-archive-order.json: the archive order, the ringed population
   rows, the value range, and the magnification note of
   plot_point_multiobjective_optimization_results. The test

@@ -202,6 +202,83 @@ fn arrow_displacements_match_the_reference_vectors() {
     }
 }
 
+/// Assert that two matrices agree within an absolute tolerance, where a NaN expectation requires
+/// NaN.
+fn assert_matrix_close(actual: &Array2<f64>, expected: &Array2<f64>, context: &str) {
+    assert_eq!(actual.dim(), expected.dim(), "{context}");
+    for (a, e) in actual.iter().zip(expected.iter()) {
+        if e.is_nan() {
+            assert!(a.is_nan(), "{context}: {a} differs from NaN");
+        } else {
+            assert_close(*a, *e, 1e-12, context);
+        }
+    }
+}
+
+/// The scalarized-objective columns match DesignOptPy `_scalarized_columns`: masked `+inf`,
+/// final-minus-current differences, scaled normalization, and normalized differences.
+///
+/// Fixture: `G124-scalarized-objective-views.json` (a constant column and a masked entry, a final
+/// row with an unavailable value, a column without a finite value, and a range below the smallest
+/// normal double next to a range at the `1e307` magnitude limit). Tolerance: absolute `1e-12`; a
+/// NaN expectation requires NaN.
+/// Regression: overflow or a lost range in normalization, an infinite difference from an
+/// unavailable final value, or a masked value drawn.
+#[test]
+fn scalarized_columns_match_the_reference_vectors() {
+    let vectors = reference_vectors("G124-scalarized-objective-views.json");
+    for case in vectors["cases"].as_array().unwrap() {
+        let name = case["name"].as_str().unwrap();
+        let rows = matrix(&case["base_objectives"]);
+        let columns = scalarized_columns(rows.view());
+        let expected = &case["expected"];
+        for (key, actual) in [
+            ("masked", &columns.masked),
+            ("differences", &columns.differences),
+            ("normalized", &columns.normalized),
+            ("normalized_differences", &columns.normalized_differences),
+        ] {
+            assert_matrix_close(actual, &matrix(&expected[key]), &format!("{name}: {key}"));
+        }
+    }
+}
+
+/// The arrow of the retained gradient policy has the DesignOptPy displacement.
+///
+/// Fixture: the selected record of `G132-retained-gradient-selection.json` (origin `[0.2, -0.4]`,
+/// gradient `[3, 4]`, grid box `[-1, 1]^2`, scale 0.25). The case without a usable record has no
+/// displacement and is skipped here (the selection is tested in `designopt-point`). Tolerance:
+/// absolute `1e-12`.
+/// Regression: a retained arrow drawn with another length or direction than DesignOptPy draws.
+#[test]
+fn retained_arrow_displacement_matches_the_reference_vectors() {
+    let vectors = reference_vectors("G132-retained-gradient-selection.json");
+    let mut checked = 0;
+    for case in vectors["cases"].as_array().unwrap() {
+        let expected = &case["expected"];
+        if expected["displacement"]["state"] == "unavailable" {
+            continue;
+        }
+        let pair = |item: &Value| {
+            let v = vector(item);
+            [v[0], v[1]]
+        };
+        let (low, high) = (pair(&case["grid_low"]), pair(&case["grid_high"]));
+        let displacement = arrow_displacement(
+            pair(&expected["origin"]),
+            pair(&expected["gradient"]),
+            low,
+            [high[0] - low[0], high[1] - low[1]],
+            value(&case["scale"]),
+        );
+        for (actual, wanted) in displacement.iter().zip(vector(&expected["displacement"])) {
+            assert_close(*actual, wanted, 1e-12, case["name"].as_str().unwrap());
+        }
+        checked += 1;
+    }
+    assert_eq!(checked, 1);
+}
+
 /// The history tick rule matches DesignOptPy `_history_ticks`: every unique coordinate up to the
 /// cap, otherwise evenly spread positions that keep both ends, with halves rounded up.
 ///

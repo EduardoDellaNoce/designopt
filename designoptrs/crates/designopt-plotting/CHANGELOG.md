@@ -146,6 +146,17 @@
   default true, `line_type`, `maximum_history_ticks`): one figure per design variable with the value, final-minus-current,
   and normalized histories stacked on one iteration axis, the value and difference panels on one shared range (port of
   DesignOptPy `plot_point_design_variable_summaries`). Result signal: none; this is a new figure.
+- Add `scalarized_objectives_svg(data, style, options)` with `ScalarizedObjectiveData` (iterations, raw objective rows,
+  recorded scalars) and `ScalarizedObjectivePlotOptions` (`objective_value_names`, `scalar_name` default
+  `"scalar objective"`, `line_type`, `fit_objective_axis_limits` default false): the raw objective columns of a scalarized
+  run (port of DesignOptPy `plot_point_scalarized_objective_results`). A `k` by `k` matrix of raw histories and projections
+  colored by the recorded scalar (one key per projection on one shared range), the final-minus-current panels ("final value
+  unavailable" without a final value), and the normalized columns. `+inf` is an unavailable value (a gap); NaN, `-inf`, a
+  finite magnitude above `1e307` (the DesignOptPy limit, which keeps the differences finite), fewer than two or more than
+  seven columns (the 64-panel grid limit), and a name count other than the column count are input errors. Normalization
+  uses an exact power-of-two pre-scaling (scaled normalization), so wide and sub-normal ranges keep their values. A
+  projection marks only designs with a finite recorded scalar and two available values, its end markers included.
+  Result signal: none; this is a new figure.
 - Add `serde_json` (with `float_roundtrip`) as a dev-dependency for the reference vectors in
   `tests/data/reference-vectors`, generated from DesignOptPy and listed in `tests/data/SOURCE-LICENSE.txt`.
 - Result signal: none for the existing figures. The new style constants and the banded color key are crate-private.

@@ -7,7 +7,8 @@ use designopt_plotting::{
     AxisScale, ContourLevels, DesignHistoryData, DesignOptError, DesignVariableSummaryPlotOptions,
     HistoryRenderer, LandscapeData, ParetoArchiveData, ParetoArchivePlotOptions, PlotOptions,
     PointHistoryData, PointResultData, PointResultPlotOptions, ResultPanel,
-    design_variable_summaries_svg, pareto_archive_svg, point_optimization_results_svg,
+    ScalarizedObjectiveData, ScalarizedObjectivePlotOptions, design_variable_summaries_svg,
+    pareto_archive_svg, point_optimization_results_svg, scalarized_objectives_svg,
 };
 use ndarray::{Array2, array};
 use std::collections::BTreeSet;
@@ -790,4 +791,95 @@ fn design_variable_summaries_return_one_figure_per_variable() {
     )
     .unwrap();
     assert!(logarithmic.iter().all(|figure| figure.skipped == 3));
+}
+
+/// Draw the scalarized views of three recorded designs with two objective columns and the given
+/// recorded scalars, with the default options.
+fn scalarized(
+    base: &Array2<f64>,
+    scalars: &[f64],
+) -> designopt_plotting::Result<designopt_plotting::SvgPlot> {
+    scalarized_objectives_svg(
+        &ScalarizedObjectiveData {
+            iterations: &[0.0, 1.0, 3.0],
+            base_objectives: base.view(),
+            scalar_objectives: scalars,
+        },
+        &ScalarizedObjectivePlotOptions::default(),
+        &PlotOptions::default(),
+    )
+}
+
+/// The scalarized views skip and count an unavailable (`+inf`) objective value, and reject one
+/// objective column, a NaN, and a finite magnitude above `1e307`.
+///
+/// Fixture: the DesignOptPy test rows `f1 = [0, 0.25, 1]`, `f2 = [1, 0.25, 0]` at iterations
+/// `[0, 1, 3]` with recorded scalars `0.5 (f1 + f2)`; then `f2` of row 1 set to `+inf`; then one
+/// column, a NaN, `1.1e307` (rejected), and `1e307` (drawn).
+/// Regression: a masked value drawn or not counted, a silent one-objective view, or a difference
+/// that overflows.
+#[test]
+fn scalarized_views_count_unavailable_values_and_reject_one_column() {
+    let base = array![[0.0, 1.0], [0.25, 0.25], [1.0, 0.0]];
+    let scalars = [0.5, 0.25, 0.5];
+    let complete = scalarized(&base, &scalars).unwrap();
+    assert_eq!(complete.skipped, 0);
+    assert!(complete.svg.contains("recorded scalar objective"));
+    parse(&complete.svg);
+    let mut masked = base.clone();
+    masked[[1, 1]] = f64::INFINITY;
+    let gap = scalarized(&masked, &scalars).unwrap();
+    assert!(gap.skipped >= 1);
+    assert!(gap.plotted < complete.plotted);
+    parse(&gap.svg);
+    let one = base.column(0).to_owned().insert_axis(ndarray::Axis(1));
+    let mut nan = base.clone();
+    nan[[0, 0]] = f64::NAN;
+    let mut huge = base.clone();
+    huge[[2, 0]] = 1.1e307;
+    for rows in [one, nan, huge] {
+        assert!(matches!(
+            scalarized(&rows, &scalars),
+            Err(DesignOptError::InvalidInput(_))
+        ));
+    }
+    let mut limit = base.clone();
+    limit[[2, 0]] = -1e307;
+    assert!(scalarized(&limit, &scalars).is_ok());
+}
+
+/// A projection draws a design, its start marker, and its final marker only with a finite
+/// recorded scalar and two available objective values; without any finite scalar it draws no
+/// marker, no end marker, no legend entry for them, and no color key.
+///
+/// Fixture: the rows of `scalarized_views_count_unavailable_values_and_reject_one_column` with
+/// every recorded scalar `+inf`, then with finite scalars (the markers, the end-marker legend
+/// entries, and the key appear).
+/// Regression: end markers at designs that the projection does not draw, or a key without colored
+/// designs.
+#[test]
+fn scalarized_projections_mark_only_designs_with_a_recorded_scalar() {
+    let base = array![[0.0, 1.0], [0.25, 0.25], [1.0, 0.0]];
+    let start_marker = "r=\"5.5\"";
+    let unavailable = scalarized(&base, &[f64::INFINITY; 3]).unwrap();
+    for text in [
+        start_marker,
+        ">start</text>",
+        ">final</text>",
+        "recorded scalar objective",
+    ] {
+        assert!(!unavailable.svg.contains(text), "{text}");
+    }
+    parse(&unavailable.svg);
+    let drawn = scalarized(&base, &[0.5, 0.25, 0.5]).unwrap();
+    for text in [
+        start_marker,
+        ">start</text>",
+        ">final</text>",
+        "recorded scalar objective",
+    ] {
+        assert!(drawn.svg.contains(text), "{text}");
+    }
+    // The two projections draw three colored designs each.
+    assert_eq!(drawn.plotted, unavailable.plotted + 6);
 }

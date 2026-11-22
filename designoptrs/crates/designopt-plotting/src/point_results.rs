@@ -1,16 +1,22 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Result views of point optimization: the dashboard of one run and the Pareto archive view.
+//! Result views of point optimization: the dashboard of one run, the per-variable summaries, the
+//! scalarized-objective views, and the Pareto archive view.
 //!
 //! Behavior: [`point_optimization_results_svg`] composes the histories of one run (design
-//! variables, objective, optional normalized and per-variable panels) and, for two design
-//! variables, the objective contour and surface of a caller-supplied landscape into one figure.
-//! [`pareto_archive_svg`] draws a Pareto archive in objective space next to its designs. Both take
-//! plain data: the caller converts solver results (for example with
-//! `designopt_point::trajectory`) and evaluates the landscape. No function calls a model.
+//! variables, objective, optional normalized, per-variable, and pairwise projection panels) and,
+//! for two design variables, the objective contour and surface of a caller-supplied landscape into
+//! one figure. [`design_variable_summaries_svg`] draws one three-panel figure per design variable.
+//! [`scalarized_objectives_svg`] draws the raw objective columns of a scalarized run along its
+//! recorded path. [`pareto_archive_svg`] draws a Pareto archive in objective space next to its
+//! designs. All take plain data: the caller converts solver results (for example with
+//! `designopt_point::trajectory`) and evaluates the landscape and the raw objectives. No function
+//! calls a model. The history panels take the six DesignOptPy renderers (`HistoryRenderer`),
+//! including stems and logarithmic axes.
 //!
-//! Theory: the views are ports of the DesignOptPy views `plot_point_optimization_results` and
+//! Theory: the views are ports of the DesignOptPy views `plot_point_optimization_results`,
+//! `plot_point_design_variable_summaries`, `plot_point_scalarized_objective_results`, and
 //! `plot_point_multiobjective_optimization_results`. A history shows recorded values against the
 //! retained iteration numbers, so sparse retention keeps its gaps. Differences "final minus
 //! current" measure the change that remained to the final design; they are not errors relative to
@@ -3038,6 +3044,449 @@ pub fn pareto_archive_svg(
     }
     let design_panel = canvas.finish(plotted, 0);
     svg_grid(&[objective_panel, design_panel], 2)
+}
+
+/// Largest finite base-objective magnitude that [`scalarized_objectives_svg`] draws (DesignOptPy
+/// `SCALARIZED_MAGNITUDE_LIMIT`).
+///
+/// The difference panels show `final - value`, which reaches twice the largest magnitude and
+/// overflows for magnitudes above half the largest `f64`. The limit `1e307` keeps every
+/// difference finite with a margin, and it is the DesignOptPy limit, so both implementations
+/// accept the same rows.
+const SCALARIZED_MAGNITUDE_LIMIT: f64 = 1e307;
+
+/// Largest objective count of [`scalarized_objectives_svg`]: `k^2 + k + 2` panels must fit the 64
+/// panels of [`svg_grid`].
+const MAX_SCALARIZED_OBJECTIVES: usize = 7;
+
+/// Raw objective rows and recorded scalars of a scalarized run, borrowed from the caller: the
+/// inputs of [`scalarized_objectives_svg`].
+///
+/// A caller of `designopt_point` evaluates the raw rows once on the recorded designs, for example
+/// `objective.evaluate_rows(trajectory.points.view())` of a `MultiObjective`
+/// (`designopt_point::population::MultiObjective`), and passes the recorded scalars converted with
+/// `trajectory.objective_values.iter().map(|v| v.unwrap_or(f64::NAN))`. These evaluations are
+/// outside the solver counts.
+#[derive(Clone, Debug)]
+pub struct ScalarizedObjectiveData<'a> {
+    /// Iteration number of each row: finite and strictly increasing; row 0 is usually the initial
+    /// design at 0. Retained numbers keep their gaps.
+    pub iterations: &'a [f64],
+    /// Raw objective values, one row per iteration and `k >= 2` columns. Entries are finite with a
+    /// magnitude of at most `1e307`, or `+inf`, an unavailable value that shows as a gap. NaN and
+    /// `-inf` are rejected.
+    pub base_objectives: ArrayView2<'a, f64>,
+    /// Recorded scalar of each row (the optimized scalarized objective or merit), which colors the
+    /// projection markers. A nonfinite value is not drawn in the projections and counts as skipped.
+    pub scalar_objectives: &'a [f64],
+}
+
+/// Drawing choices of [`scalarized_objectives_svg`].
+#[derive(Clone, Debug)]
+pub struct ScalarizedObjectivePlotOptions {
+    /// Name of each objective column; empty gives `f1`, `f2`, and so on.
+    pub objective_value_names: Vec<String>,
+    /// Name of the recorded scalar in the color key `"recorded {scalar_name}"`. Default
+    /// `"scalar objective"`; write `"merit"` for a merit with constraint terms.
+    pub scalar_name: String,
+    /// Renderer of the history panels (default `Line`): the DesignOptPy `line_type` values, with
+    /// the rules of `PointResultPlotOptions::line_type` for history panels. The projection panels
+    /// keep linear axes.
+    pub line_type: HistoryRenderer,
+    /// Set every axis that shows objective `i` (the vertical axis of its history, and the axes of
+    /// its projections) to the finite range of column `i`, widened when constant, or `(0, 1)`
+    /// without a finite value (default false: automatic ranges).
+    pub fit_objective_axis_limits: bool,
+}
+
+impl Default for ScalarizedObjectivePlotOptions {
+    /// Return the DesignOptPy defaults: generated names, the key "recorded scalar objective", the
+    /// `line` renderer, and automatic objective ranges.
+    fn default() -> Self {
+        Self {
+            objective_value_names: Vec::new(),
+            scalar_name: "scalar objective".into(),
+            line_type: HistoryRenderer::Line,
+            fit_objective_axis_limits: false,
+        }
+    }
+}
+
+/// Return the binary exponent `e` of a finite value, with `|value| = m 2^e` and `m` in
+/// `[0.5, 1)` (the C and NumPy `frexp`), read from the bits; zero gives 0.
+fn binary_exponent(value: f64) -> i32 {
+    let bits = value.abs().to_bits();
+    let biased = (bits >> 52) as i32;
+    if biased != 0 {
+        return biased - 1022;
+    }
+    let mantissa = bits & ((1_u64 << 52) - 1);
+    if mantissa == 0 {
+        return 0;
+    }
+    // A subnormal value is mantissa * 2^-1074; its highest set bit p gives e = p - 1073.
+    (63 - mantissa.leading_zeros() as i32) - 1073
+}
+
+/// Return the normal double `2^power` for `power` in `[-1022, 1023]`, built from its bits.
+fn normal_power_of_two(power: i32) -> f64 {
+    f64::from_bits(((power + 1023) as u64) << 52)
+}
+
+/// Return `value * 2^power` for `power` in `[-1024, 1074]` (the C and NumPy `ldexp`).
+///
+/// A power of two changes only the exponent of a double, so the product is exact while it stays
+/// in the normal range. When `2^power` is not a normal double, two multiplications by normal
+/// powers of two give the product: up-scaling is exact, and down-scaling rounds at most once more
+/// for a result below the normal range, an error under `2^-1074`.
+fn scale_by_power_of_two(value: f64, power: i32) -> f64 {
+    if power > 1023 {
+        value * normal_power_of_two(power - 1023) * normal_power_of_two(1023)
+    } else if power < -1022 {
+        value * normal_power_of_two(power + 1022) * normal_power_of_two(-1022)
+    } else {
+        value * normal_power_of_two(power)
+    }
+}
+
+/// The display columns of a scalarized-objective view: masked values, final-minus-current
+/// differences, normalized values, and their final-minus-current differences.
+struct ScalarizedColumns {
+    /// The raw rows with every `+inf` replaced by NaN.
+    masked: Array2<f64>,
+    /// `masked[last] - masked` per column; a column whose final value is NaN is all NaN.
+    differences: Array2<f64>,
+    /// Each column mapped affinely onto `[0, 1]` by its finite range; NaN stays NaN; a constant
+    /// column maps to zero; a column without a finite value is all NaN.
+    normalized: Array2<f64>,
+    /// `normalized[last] - normalized` per column, in `[-1, 1]` or NaN.
+    normalized_differences: Array2<f64>,
+}
+
+/// Mask unavailable objective values, then derive the differences and the normalized columns
+/// (DesignOptPy `_scalarized_columns`).
+///
+/// Input: raw rows, one per recorded design, with finite or `+inf` entries. Output: the columns of
+/// [`ScalarizedColumns`]. The display copy is masked first, so an unavailable final value gives
+/// unavailable differences, not infinite ones.
+///
+/// Normalization is `(y - low) / max(high - low, tiny)` per column over its finite values, where
+/// `tiny` is the smallest positive normal double (about `2.2251e-308`). Each column is first scaled
+/// by `2^-e`, where `e` is the binary exponent of its largest finite magnitude, so the scaled
+/// values lie in `(-1, 1)` and no difference overflows. This technique is called scaled
+/// normalization. A power-of-two factor changes only the exponent, so the scaling is exact and the
+/// quotient keeps its value. Without it, `high - low` overflows for a finite range above about
+/// `1.8e308`, and a range below `tiny` would be divided by the floor and not reach 1. After the
+/// scaling, a nonzero range is at least `2^-53`, so the floor acts only on a constant column. The
+/// differences use the unscaled values, `final - value`, which stay finite for magnitudes up to
+/// half the largest double.
+fn scalarized_columns(rows: ArrayView2<'_, f64>) -> ScalarizedColumns {
+    let masked = rows.mapv(|v| if v == f64::INFINITY { f64::NAN } else { v });
+    let mut normalized = Array2::from_elem(masked.dim(), f64::NAN);
+    for (c, column) in masked.columns().into_iter().enumerate() {
+        let largest = column
+            .iter()
+            .filter(|v| v.is_finite())
+            .fold(None, |largest: Option<f64>, v| {
+                Some(largest.map_or(v.abs(), |m| m.max(v.abs())))
+            });
+        let Some(largest) = largest else {
+            continue;
+        };
+        // Exact power-of-two scaling into (-1, 1), so no difference below overflows.
+        let power = -binary_exponent(largest);
+        let scaled: Vec<f64> = column
+            .iter()
+            .map(|&v| scale_by_power_of_two(v, power))
+            .collect();
+        let (low, high) = crate::frame::data_range(scaled.iter().copied())
+            .expect("a column with a finite value has a finite scaled value");
+        let range = (high - low).max(f64::MIN_POSITIVE);
+        for (row, value) in scaled.iter().enumerate() {
+            normalized[[row, c]] = (value - low) / range;
+        }
+    }
+    ScalarizedColumns {
+        differences: final_minus_current(masked.view()),
+        normalized_differences: final_minus_current(normalized.view()),
+        masked,
+        normalized,
+    }
+}
+
+/// Draw the raw objective columns of a scalarized run along its recorded path.
+///
+/// A scalarized run optimizes one scalar built from several objective columns, for example a
+/// weighted sum. The figure shows each raw column over the recorded designs: the initial design,
+/// then each retained record. It is the port of DesignOptPy
+/// `plot_point_scalarized_objective_results`.
+///
+/// Inputs: `data` holds the iterations, the raw objective rows, and the recorded scalars; `style`
+/// holds the names and the drawing choices; `options` sets the size (`width`, `height`) and the
+/// item limit (`max_points`) of each panel, and its `title`, when not empty, titles the first
+/// panel. Output: one figure grid of `max(k, 2)` columns for `k` objectives; the empty cells of
+/// the last row stay empty.
+///
+/// | Panels | Content |
+/// | --- | --- |
+/// | `k` by `k` matrix, diagonal `(i, i)` | raw objective `i` against the iteration, in the item color, marker, and dash of column `i`; vertical label its name |
+/// | matrix `(i, j)`, `i != j` | the recorded designs at `(f_j, f_i)` colored by their recorded scalar on the order ramp (dark navy edge), over a thin grey line in recorded order ("recorded order") with the start (open circle) and final (open diamond) markers; a color key `"recorded {scalar_name}"` on one shared range per panel; the panel `(0, 1)` has the legend |
+/// | next row, `k` panels | `f_i(final) - f_i` with a dotted zero line, label `"final minus current {name}"`; without a final value, no curve and the centered text "final value unavailable" |
+/// | last row, 2 panels | the normalized values of all objectives (range `[0, 1.05]`, legend, label "normalized objective"), and `normalized[last] - normalized` with a dotted zero line for the columns with a final value (label "final minus current, normalized") |
+///
+/// Masking: a display copy replaces each `+inf` (an unavailable value) with NaN, so every panel
+/// shows it as a gap and the projections leave it out. A design is drawn in a projection only
+/// when its recorded scalar is finite and both of its objective values are available; the start
+/// and final markers follow the same rule, and an undrawn end has no marker and no legend entry.
+/// Without any finite scalar, the projections draw no markers and no key. Normalization maps each
+/// column affinely onto `[0, 1]` with its finite range (scaled normalization, exact for every
+/// finite column); a constant column maps to zero.
+///
+/// Renderers: `line_type` acts on the history panels (the diagonal, the differences, and the two
+/// normalized panels) with the rules of [`point_optimization_results_svg`]: stems, logarithmic
+/// axes, values without a position omitted and counted, and fixed ranges with a limit at or below
+/// zero (`[0, 1.05]`, fitted ranges, the iteration range of a panel without a final value) replaced
+/// by the automatic logarithmic range of the drawn positive values. The projections keep linear
+/// axes, as in DesignOptPy.
+///
+/// Theory: scalarization combines several objective columns into one scalar, so a decrease of the
+/// scalar can hide an increase of one column; each raw column shows which objective the scalar
+/// traded. These views describe the recorded path. They do not establish a Pareto front or a known
+/// optimum. A Pareto front contains objective vectors that cannot improve one objective without
+/// worsening another.
+///
+/// Numerical domain: finite iterations; base objectives finite with a magnitude of at most `1e307`
+/// or `+inf`; the differences then stay finite. DesignOptPy has the same limit (a Matplotlib axis
+/// limit there). Recorded scalars may be nonfinite.
+///
+/// Result signals: the counts sum the panel counts. History panels count drawn values and skip
+/// unavailable ones; a projection counts its colored markers and skips the other designs.
+///
+/// Limits: the projections keep independent scales unless `options.equal_aspect` is `Some(b)`;
+/// the history panels keep independent scales. Unlike DesignOptPy, which draws one colorbar for
+/// all projections, each projection draws its own key with the same range. At most 7 objectives
+/// (the 64-panel limit of [`svg_grid`]); DesignOptPy has no such limit. `options.color_label` is
+/// not drawn. The panels choose their own scales, so `options.x_scale` and `options.y_scale` must
+/// stay linear.
+///
+/// Errors (`InvalidInput`): set `options.x_limits` or `y_limits`; an `options.x_scale` or
+/// `options.y_scale` that is not linear; row counts of `iterations`, `base_objectives`, and
+/// `scalar_objectives` that disagree; no row; nonfinite or nonincreasing iterations; fewer than
+/// two objective columns ("scalarized objective views require at least two objective columns");
+/// more than 7 ("scalarized objective views support at most 7 objectives"); a NaN or `-inf` base
+/// objective ("base objectives must not contain NaN or negative infinity"); a finite base objective
+/// above `1e307` in magnitude ("finite base objectives must not exceed 1e307 in magnitude"); more
+/// base objective values than `options.max_points`; a name count other than the objective count
+/// ("objective_value_names must match the objective count"); label texts with invalid XML
+/// characters or above 4096 bytes.
+pub fn scalarized_objectives_svg(
+    data: &ScalarizedObjectiveData<'_>,
+    style: &ScalarizedObjectivePlotOptions,
+    options: &PlotOptions,
+) -> Result<SvgPlot> {
+    options.validate()?;
+    // Each panel chooses its own scales, so a caller scale would have no effect.
+    require_linear_scales(options)?;
+    if options.x_limits.is_some() || options.y_limits.is_some() {
+        return Err(invalid(
+            "the scalarized objective views set their own axis limits: leave x_limits and y_limits unset",
+        ));
+    }
+    let (iterations, base, scalars) = (
+        data.iterations,
+        data.base_objectives,
+        data.scalar_objectives,
+    );
+    let rows = iterations.len();
+    if base.nrows() != rows || scalars.len() != rows {
+        return Err(invalid(
+            "scalarized objective data needs one base objective row and one recorded scalar per iteration",
+        ));
+    }
+    if rows == 0 {
+        return Err(invalid("scalarized objective data needs at least one row"));
+    }
+    if iterations.iter().any(|v| !v.is_finite()) || iterations.windows(2).any(|w| w[1] <= w[0]) {
+        return Err(invalid("iterations must be finite and strictly increasing"));
+    }
+    let k = base.ncols();
+    if k < 2 {
+        return Err(invalid(
+            "scalarized objective views require at least two objective columns",
+        ));
+    }
+    if k > MAX_SCALARIZED_OBJECTIVES {
+        return Err(invalid(
+            "scalarized objective views support at most 7 objectives",
+        ));
+    }
+    if base.iter().any(|v| v.is_nan() || *v == f64::NEG_INFINITY) {
+        return Err(invalid(
+            "base objectives must not contain NaN or negative infinity",
+        ));
+    }
+    if base
+        .iter()
+        .any(|v| v.is_finite() && v.abs() > SCALARIZED_MAGNITUDE_LIMIT)
+    {
+        return Err(invalid(
+            "finite base objectives must not exceed 1e307 in magnitude",
+        ));
+    }
+    if rows
+        .checked_mul(k)
+        .is_none_or(|values| values > options.max_points)
+    {
+        return Err(invalid("base objective values exceed options.max_points"));
+    }
+    let names = variable_names(&style.objective_value_names, k, "f")
+        .ok_or_else(|| invalid("objective_value_names must match the objective count"))?;
+    for name in names.iter().chain([&style.scalar_name]) {
+        label_check(name)?;
+    }
+
+    let columns = scalarized_columns(base);
+    let scales = HistoryScales::of(style.line_type);
+    let dense = rows > DENSE_POINTS;
+    let fitted: Vec<(f64, f64)> = columns
+        .masked
+        .columns()
+        .into_iter()
+        .map(|column| {
+            crate::frame::data_range(column.iter().copied())
+                .map_or((0.0, 1.0), |(low, high)| finite_limits(low, high))
+        })
+        .collect();
+    // One color range for every projection, so a color means the same scalar in each panel.
+    let key = scalar_key_range(scalars);
+    let finite_scalars: Vec<bool> = scalars.iter().map(|v| v.is_finite()).collect();
+    let curve = |column: usize, values: Vec<f64>| Curve {
+        label: names[column].clone(),
+        values,
+        color: item_color(column),
+        shape: Shape::of_series(column),
+        dash: series_dash(column, dense),
+    };
+    let history_options = |index: usize| PlotOptions {
+        title: if index == 0 {
+            options.title.clone()
+        } else {
+            String::new()
+        },
+        x_label: "iteration".into(),
+        x_limits: None,
+        y_limits: None,
+        color_label: String::new(),
+        ..options.clone()
+    };
+    let mut plots = Vec::with_capacity(k * k + k + 2);
+    for i in 0..k {
+        for j in 0..k {
+            let index = i * k + j;
+            if i == j {
+                let panel = HistoryPanel {
+                    y_limits: style.fit_objective_axis_limits.then(|| fitted[i]),
+                    ..HistoryPanel::new(
+                        iterations,
+                        vec![curve(i, columns.masked.column(i).to_vec())],
+                        names[i].clone(),
+                        scales,
+                    )
+                };
+                plots.push(draw_history_panel(&panel, &history_options(index))?);
+                continue;
+            }
+            let points: Vec<[f64; 2]> = columns
+                .masked
+                .rows()
+                .into_iter()
+                .map(|row| [row[j], row[i]])
+                .collect();
+            // A design is drawn only with a finite scalar and two available values.
+            let shown: Vec<bool> = points
+                .iter()
+                .zip(&finite_scalars)
+                .map(|(p, &finite)| finite && p[0].is_finite() && p[1].is_finite())
+                .collect();
+            let panel = ProjectionPanel {
+                ends: [shown[0], shown[rows - 1]],
+                points,
+                scalars,
+                shown,
+                key,
+                key_label: format!("recorded {}", style.scalar_name),
+                line: (PHASE_COLOR, 0.8, "recorded order"),
+                // The first projection explains its symbols; the others repeat them.
+                legend: i == 0 && j == 1,
+                labels: [names[j].clone(), names[i].clone()],
+                axes: DesignAxes {
+                    x: style.fit_objective_axis_limits.then(|| fitted[j]),
+                    y: style.fit_objective_axis_limits.then(|| fitted[i]),
+                    equal: options.equal_aspect == Some(true),
+                    outline: None,
+                },
+            };
+            // The first panel is the diagonal (0, 0), so a projection has no title.
+            let projection_options = PlotOptions {
+                title: String::new(),
+                ..options.clone()
+            };
+            plots.push(draw_projection_panel(&panel, &projection_options)?);
+        }
+    }
+    for (i, name) in names.iter().enumerate() {
+        let available = columns.masked[[rows - 1, i]].is_finite();
+        // Without a final value, final minus current is unavailable, not zero.
+        let panel = HistoryPanel {
+            references: if available {
+                vec![(0.0, String::new())]
+            } else {
+                Vec::new()
+            },
+            x_limits: (!available).then(|| finite_limits(iterations[0], iterations[rows - 1])),
+            message: (!available).then_some("final value unavailable"),
+            ..HistoryPanel::new(
+                iterations,
+                vec![curve(i, columns.differences.column(i).to_vec())],
+                format!("final minus current {name}"),
+                scales,
+            )
+        };
+        plots.push(draw_history_panel(&panel, &history_options(plots.len()))?);
+    }
+    let normalized = HistoryPanel {
+        legend: true,
+        y_limits: Some((0.0, 1.05)),
+        ..HistoryPanel::new(
+            iterations,
+            (0..k)
+                .map(|c| curve(c, columns.normalized.column(c).to_vec()))
+                .collect(),
+            "normalized objective".into(),
+            scales,
+        )
+    };
+    plots.push(draw_history_panel(
+        &normalized,
+        &history_options(plots.len()),
+    )?);
+    let normalized_differences = HistoryPanel {
+        references: vec![(0.0, String::new())],
+        ..HistoryPanel::new(
+            iterations,
+            (0..k)
+                .filter(|&c| columns.masked[[rows - 1, c]].is_finite())
+                .map(|c| curve(c, columns.normalized_differences.column(c).to_vec()))
+                .collect(),
+            "final minus current, normalized".into(),
+            scales,
+        )
+    };
+    plots.push(draw_history_panel(
+        &normalized_differences,
+        &history_options(plots.len()),
+    )?);
+    svg_grid(&plots, k.max(2))
 }
 
 /// Recorded designs of one point-optimization run, borrowed from the caller: the input of

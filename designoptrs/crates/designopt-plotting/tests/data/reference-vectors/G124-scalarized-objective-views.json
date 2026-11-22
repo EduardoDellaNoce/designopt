@@ -1,0 +1,384 @@
+{
+ "description": "Raw objective columns of plot_point_scalarized_objective_results (package designoptpy-point). base_objectives has one row per recorded design and one column per objective; +inf is an unavailable value. masked replaces +inf with NaN. differences = masked[-1] - masked (final minus current; a NaN final value gives a NaN column). normalized = (masked - low) / (high - low) per column, with low and high the smallest and largest finite values of the column, computed by scaled normalization: the column, low, and high are first multiplied by 2**-e, where e is the binary exponent of the largest finite magnitude of the column (numpy.frexp), so the exact scaling avoids overflow and keeps a range below the smallest normal float64 at full size; the scaled range is floored at tiny = 2.2250738585072014e-308, which acts only on a constant column. NaN stays NaN, a constant column maps to zero, and a column without a finite value is all NaN. The public view rejects finite values above 1e307 in magnitude before drawing; the arithmetic below holds for every finite value. normalized_differences = normalized[-1] - normalized. Compare with absolute tolerance 1e-12; a NaN expectation requires NaN. Generated with Python 3.13.5, NumPy 2.5.2, and Matplotlib 3.11.1 from DesignOptPy (package designoptpy-point) at commit 22f5ab96b5978c1ab09d41f30f13f967232512ba.",
+ "tolerance": {
+  "absolute": 1e-12
+ },
+ "cases": [
+  {
+   "name": "constant column and a masked entry",
+   "base_objectives": [
+    [
+     1.0,
+     5.0,
+     2.0
+    ],
+    [
+     3.0,
+     5.0,
+     {
+      "state": "nonfinite",
+      "value": "positive_infinity"
+     }
+    ],
+    [
+     2.0,
+     5.0,
+     4.0
+    ]
+   ],
+   "expected": {
+    "masked": [
+     [
+      1.0,
+      5.0,
+      2.0
+     ],
+     [
+      3.0,
+      5.0,
+      {
+       "state": "nonfinite",
+       "value": "nan"
+      }
+     ],
+     [
+      2.0,
+      5.0,
+      4.0
+     ]
+    ],
+    "differences": [
+     [
+      1.0,
+      0.0,
+      2.0
+     ],
+     [
+      -1.0,
+      0.0,
+      {
+       "state": "nonfinite",
+       "value": "nan"
+      }
+     ],
+     [
+      0.0,
+      0.0,
+      0.0
+     ]
+    ],
+    "normalized": [
+     [
+      0.0,
+      0.0,
+      0.0
+     ],
+     [
+      1.0,
+      0.0,
+      {
+       "state": "nonfinite",
+       "value": "nan"
+      }
+     ],
+     [
+      0.5,
+      0.0,
+      1.0
+     ]
+    ],
+    "normalized_differences": [
+     [
+      0.5,
+      0.0,
+      1.0
+     ],
+     [
+      -0.5,
+      0.0,
+      {
+       "state": "nonfinite",
+       "value": "nan"
+      }
+     ],
+     [
+      0.0,
+      0.0,
+      0.0
+     ]
+    ]
+   }
+  },
+  {
+   "name": "final row with an unavailable value",
+   "base_objectives": [
+    [
+     1.0,
+     2.0
+    ],
+    [
+     3.0,
+     {
+      "state": "nonfinite",
+      "value": "positive_infinity"
+     }
+    ],
+    [
+     2.0,
+     {
+      "state": "nonfinite",
+      "value": "positive_infinity"
+     }
+    ]
+   ],
+   "expected": {
+    "masked": [
+     [
+      1.0,
+      2.0
+     ],
+     [
+      3.0,
+      {
+       "state": "nonfinite",
+       "value": "nan"
+      }
+     ],
+     [
+      2.0,
+      {
+       "state": "nonfinite",
+       "value": "nan"
+      }
+     ]
+    ],
+    "differences": [
+     [
+      1.0,
+      {
+       "state": "nonfinite",
+       "value": "nan"
+      }
+     ],
+     [
+      -1.0,
+      {
+       "state": "nonfinite",
+       "value": "nan"
+      }
+     ],
+     [
+      0.0,
+      {
+       "state": "nonfinite",
+       "value": "nan"
+      }
+     ]
+    ],
+    "normalized": [
+     [
+      0.0,
+      0.0
+     ],
+     [
+      1.0,
+      {
+       "state": "nonfinite",
+       "value": "nan"
+      }
+     ],
+     [
+      0.5,
+      {
+       "state": "nonfinite",
+       "value": "nan"
+      }
+     ]
+    ],
+    "normalized_differences": [
+     [
+      0.5,
+      {
+       "state": "nonfinite",
+       "value": "nan"
+      }
+     ],
+     [
+      -0.5,
+      {
+       "state": "nonfinite",
+       "value": "nan"
+      }
+     ],
+     [
+      0.0,
+      {
+       "state": "nonfinite",
+       "value": "nan"
+      }
+     ]
+    ]
+   }
+  },
+  {
+   "name": "column without a finite value",
+   "base_objectives": [
+    [
+     0.0,
+     {
+      "state": "nonfinite",
+      "value": "positive_infinity"
+     }
+    ],
+    [
+     1.0,
+     {
+      "state": "nonfinite",
+      "value": "positive_infinity"
+     }
+    ]
+   ],
+   "expected": {
+    "masked": [
+     [
+      0.0,
+      {
+       "state": "nonfinite",
+       "value": "nan"
+      }
+     ],
+     [
+      1.0,
+      {
+       "state": "nonfinite",
+       "value": "nan"
+      }
+     ]
+    ],
+    "differences": [
+     [
+      1.0,
+      {
+       "state": "nonfinite",
+       "value": "nan"
+      }
+     ],
+     [
+      0.0,
+      {
+       "state": "nonfinite",
+       "value": "nan"
+      }
+     ]
+    ],
+    "normalized": [
+     [
+      0.0,
+      {
+       "state": "nonfinite",
+       "value": "nan"
+      }
+     ],
+     [
+      1.0,
+      {
+       "state": "nonfinite",
+       "value": "nan"
+      }
+     ]
+    ],
+    "normalized_differences": [
+     [
+      1.0,
+      {
+       "state": "nonfinite",
+       "value": "nan"
+      }
+     ],
+     [
+      0.0,
+      {
+       "state": "nonfinite",
+       "value": "nan"
+      }
+     ]
+    ]
+   }
+  },
+  {
+   "name": "range below the smallest normal float64 and a range at the magnitude limit",
+   "base_objectives": [
+    [
+     0.0,
+     -1e+307
+    ],
+    [
+     5e-324,
+     0.0
+    ],
+    [
+     0.0,
+     1e+307
+    ]
+   ],
+   "expected": {
+    "masked": [
+     [
+      0.0,
+      -1e+307
+     ],
+     [
+      5e-324,
+      0.0
+     ],
+     [
+      0.0,
+      1e+307
+     ]
+    ],
+    "differences": [
+     [
+      0.0,
+      2e+307
+     ],
+     [
+      -5e-324,
+      1e+307
+     ],
+     [
+      0.0,
+      0.0
+     ]
+    ],
+    "normalized": [
+     [
+      0.0,
+      0.0
+     ],
+     [
+      1.0,
+      0.5
+     ],
+     [
+      0.0,
+      1.0
+     ]
+    ],
+    "normalized_differences": [
+     [
+      0.0,
+      1.0
+     ],
+     [
+      -1.0,
+      0.5
+     ],
+     [
+      0.0,
+      0.0
+     ]
+    ]
+   }
+  }
+ ]
+}
