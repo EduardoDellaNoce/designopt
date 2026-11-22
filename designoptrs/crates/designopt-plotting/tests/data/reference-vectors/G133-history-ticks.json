@@ -1,0 +1,83 @@
+{
+ "description": "History tick rule of maximum_history_ticks in plot_point_optimization_results and plot_point_design_variable_summaries (package designoptpy-point). u is the sorted unique iteration coordinates. With u.size <= maximum the ticks are u; otherwise u[floor(k * (u.size - 1) / (maximum - 1) + 0.5)] for k = 0 .. maximum - 1, with halves rounded up (not to even), computed exactly as (2 k (n - 1) + m - 1) // (2 (m - 1)). Both ends are always kept. Compare exactly. Generated with Python 3.13.5, NumPy 2.5.2, and Matplotlib 3.11.1 from DesignOptPy (package designoptpy-point) at commit a544071f60ea9de3669ac82125a7611bc8313dcb.",
+ "tolerance": {
+  "absolute": 0.0
+ },
+ "cases": [
+  {
+   "name": "sparse history",
+   "iterations": [
+    0.0,
+    1.0,
+    3.0,
+    6.0
+   ],
+   "maximum": 3,
+   "expected": [
+    0.0,
+    3.0,
+    6.0
+   ]
+  },
+  {
+   "name": "half-way index rounds up",
+   "iterations": [
+    0.0,
+    1.0,
+    2.0,
+    3.0,
+    4.0,
+    5.0
+   ],
+   "maximum": 3,
+   "expected": [
+    0.0,
+    3.0,
+    5.0
+   ]
+  },
+  {
+   "name": "cap above the count keeps all",
+   "iterations": [
+    0.0,
+    1.0,
+    2.0
+   ],
+   "maximum": 5,
+   "expected": [
+    0.0,
+    1.0,
+    2.0
+   ]
+  },
+  {
+   "name": "even steps",
+   "iterations": [
+    0.0,
+    2.0,
+    4.0,
+    6.0,
+    8.0,
+    10.0,
+    12.0
+   ],
+   "maximum": 4,
+   "expected": [
+    0.0,
+    4.0,
+    8.0,
+    12.0
+   ]
+  },
+  {
+   "name": "single coordinate",
+   "iterations": [
+    0.0
+   ],
+   "maximum": 2,
+   "expected": [
+    0.0
+   ]
+  }
+ ]
+}

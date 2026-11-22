@@ -70,8 +70,10 @@ Layout rules:
   coordinates, `surrogate_svg`, 3D scenes, and spatial views whose two axis labels end with the same unit in parentheses, such as
   "(mm)", or set by `PlotOptions::equal_aspect`, and `diagnostic_svg` with `equal_aspect: Some(true)`) share one tick step. Wide content makes such a figure shorter than `height`; tall content
   is centered at the full `width`. Thus `height` is an upper bound for these figures.
-  The contour panel of `point_optimization_results_svg` uses one scale when its two design spans differ by at most a factor of four,
-  and the two-variable design panel of `pareto_archive_svg` keeps independent scales; `equal_aspect` set to `Some` overrides both rules.
+  The contour and pairwise panels of `point_optimization_results_svg` use one scale when their two design spans differ by at most a
+  factor of four (with `use_design_space_as_axis_limits`; otherwise independent scales), and the two-variable design panel of
+  `pareto_archive_svg` keeps independent scales; `equal_aspect` set to `Some` overrides these rules. The history panels of the
+  point-result views, including the per-variable figures of `design_variable_summaries_svg`, keep independent scales.
 
 ## Color palettes
 
@@ -223,7 +225,8 @@ below the current folder, write `index.html`, and open it. `--output DIRECTORY` 
 | `population_stage_data` | A `PopulationStageHistory` of retained differential-evolution, genetic-algorithm, or particle-swarm records (borrowed arrays), a frame (`None` static, `Some(k)` animation frame), an optional `ObjectiveGrid`, and `PopulationStageOptions`. Returns the inspectable panels: layers, connectors, arrows, highlight rings and names, stack notes, legends, limits, title lines, and the static zoom. |
 | `population_stage_svg` | The same inputs and `PlotOptions` (the size of each panel): draws the stage view of `population_stage_data`. Every frame of one history has the same size. |
 | `bayesian_frame_svg` | A `BayesianFrame` of a one-variable Bayesian run (design grid, surrogate mean and standard deviation, optional objective curve, earlier and new designs, and a `BayesianAcquisitionPanel`), `BayesianFigureOptions`, and `PlotOptions`. Draws the prediction with its 95 % band (mean ± 1.96 standard deviations) above and the acquisition of the previous model below, on one design axis; an acquisition at most `1e-12` times the scale of its `AcquisitionZeroTest` shows a note instead of a curve. `interval_95`, `is_numerically_zero`, and `upper_limit` return the drawn decisions. |
-| `point_optimization_results_svg` | The recorded designs and scalars of one point-optimization run, with an optional evaluated landscape and gradient arrow of a two-variable result: design and objective histories, optional normalized and per-variable panels, objective contour, and surface, in one figure grid. See "Point-optimization result views". |
+| `point_optimization_results_svg` | The recorded designs and scalars of one point-optimization run, with an optional evaluated landscape and gradient arrow of a two-variable result: design and objective histories, optional normalized, per-variable, and pairwise projection panels, objective contour, and surface, in one figure grid. See "Point-optimization result views". |
+| `design_variable_summaries_svg` | The recorded designs and bounds of one point-optimization run (`DesignHistoryData`): one figure per design variable with its value, final-minus-current, and normalized histories stacked on one iteration axis. See "Point-optimization result views". |
 | `pareto_archive_svg` | A Pareto archive (designs and objectives), an optional final population, and the bounds: the sorted front in objective space with ringed non-archive members, and the archive designs, linked by first-objective colors. See "Point-optimization result views". |
 | `gradient_progress_svg` | Retained gradient steps of a two- or three-variable run (`GradientProgressData`): a local view of one step with the gradient and search-direction arrows, beside the accepted path in the whole design space. One frame per step. |
 | `line_search_progress_svg` | The trials of one line search (`LineSearchTrace`): step size against objective, by phase, with the selected step, its kind (`LineSearchSelection`), and an optional caller-evaluated curve. One frame per trial. |
@@ -686,7 +689,9 @@ for example with `designopt_point::trajectory` (see the `designopt-point` README
 `PointResultPlotOptions` holds the DesignOptPy choices: names, `scalar_name` (`"objective"`, or `"merit"` for a merit
 landscape), `show_contour`, `show_surface`, `show_surface_scatter`, `show_constraints`, `contour_levels`
 (`ContourLevels::Count(10)` by default), `use_design_space_as_axis_limits`, `line_type` (a `HistoryRenderer`, default `Line`),
-`subplot_structure` (`Grid`, `Horizontal`, `Vertical`), `gradient_arrow_scale` (0.25), and the two `make_*` switches.
+`subplot_structure` (`Grid`, `Horizontal`, `Vertical`), `gradient_arrow_scale` (0.25), the two `make_*` switches,
+`pairwise_projections` (false), `selected_pairs` (`None`, or zero-based `[x_index, y_index]` pairs), and
+`maximum_history_ticks` (`None`, or a cap of at least two).
 The `show_*` switches hide supplied landscape matrices: a hidden matrix is checked, but it is not drawn or counted.
 `PlotOptions` sets the size and the item limit of each panel; its title titles the first panel. Axis limits are input errors,
 because the dashboard sets them itself.
@@ -697,6 +702,7 @@ because the dashboard sets them itself.
 | `ObjectiveHistory` | always | the recorded scalar, a dotted line at its final value, green circles at feasible records, red crosses at infeasible designs (the start only when infeasible) |
 | `Normalized`, `NormalizedError` | `make_normalized_design_variable_plots` | values normalized by two finite bounds or by the history range (legend suffix "(history range)"), then final minus current |
 | `Individual(i)`, `IndividualError(i)` | `make_individual_design_variable_plots` | values of one variable, then final minus current; the difference panels share one range |
+| `Pairwise([i, j])` | `pairwise_projections`, per pair | the recorded path in coordinates `i` and `j` with start and final markers, and the designs colored by their recorded scalar (key "recorded objective" or "recorded merit"); no background field |
 | `Contour` | two variables and (`show_contour` or drawn constraints) | light objective field and contour lines with a banded key, hatched infeasible region, constraint boundaries, gradient arrow, and the design path with start and final markers |
 | `Surface` | two variables and `show_surface` | the objective surface over the grid |
 
@@ -704,6 +710,24 @@ The contour levels sit at value quantiles of the sampled field, rounded to three
 otherwise the panel uses evenly spaced levels. The key reads "objective, levels at quantiles" only when the quantile rule set
 the levels. The field is drawn cell by cell: each grid cell takes the shade of the band that holds the mean of its corner values.
 The result returns `panels` in drawing order; the counts sum the panel counts.
+
+The pairwise panels come after the per-variable panels and before the contour panel: `selected_pairs` in its order and
+orientation, or every pair `[i, j]` with `i < j`. A selection needs `pairwise_projections` and at least one pair of two distinct
+indices below the dimension (the message of the population stage views, "selected_pairs must contain distinct valid zero-based
+coordinate pairs"). One color range of the finite recorded scalars serves every pairwise panel; a design without a finite scalar
+has no marker and counts in `skipped`. A projection maps designs that differ only in the other coordinates onto one point. The
+dashboard composes at most 64 panels, so `selected_pairs` keeps a design of 12 or more variables within the limit; DesignOptPy
+has no panel limit. `maximum_history_ticks: Some(m)` places the iteration ticks of every history panel at retained iteration
+numbers: all of them up to `m`, otherwise `m` evenly spread ones with both ends (the index `floor(k (n - 1) / (m - 1) + 1/2)`
+rounds halves up). The ticks change the axis decoration only; a sparse history gets no label for an omitted iteration.
+
+`design_variable_summaries_svg(history, style, options)` draws one figure per design variable, the port of DesignOptPy
+`plot_point_design_variable_summaries`. `DesignHistoryData` holds the iterations, the designs, and the bounds (the record has no
+scalars, which these figures do not draw). Each figure stacks the value history, `x[last] - x` with a dotted zero line, and the
+normalized history (`[0, 1.05]`, "(history range)" in the label for an infinite bound) on one iteration axis; only the bottom
+panel shows the iteration label and ticks. The value and difference panels share one vertical range: the display limits (with
+`use_design_space_as_axis_limits`, the default) or the value range, joined with the difference range. `line_type` and
+`maximum_history_ticks` act as in the dashboard. A lesson saves figure `k` as `design_variable_summary_<k>.svg`.
 
 `line_type` takes the six DesignOptPy renderers (`HistoryRenderer`): `Line` (`"line"`), `Stairs` (`"stairs"`),
 `Stem` (`"stem"`, one stem from zero per record, so the automatic range includes zero), and `SemilogX`, `SemilogY`, and

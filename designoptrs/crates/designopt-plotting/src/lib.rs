@@ -88,9 +88,10 @@ pub use geometry::{
 };
 pub use panels::{box_history_svg, scatter_matrix_svg, svg_grid};
 pub use point_results::{
-    ContourLevels, GradientArrow, LandscapeData, ParetoArchiveData, ParetoArchivePlotOptions,
-    PointHistoryData, PointResultData, PointResultFigure, PointResultPlotOptions, ResultPanel,
-    SubplotStructure, pareto_archive_svg, point_optimization_results_svg,
+    ContourLevels, DesignHistoryData, DesignVariableSummaryPlotOptions, GradientArrow,
+    LandscapeData, ParetoArchiveData, ParetoArchivePlotOptions, PointHistoryData, PointResultData,
+    PointResultFigure, PointResultPlotOptions, ResultPanel, SubplotStructure,
+    design_variable_summaries_svg, pareto_archive_svg, point_optimization_results_svg,
 };
 pub use population_stages::{
     HighlightRing, MAX_CONNECTED_GROUPS, MAX_STAGE_PAIR_ROWS, MAX_SWARM_PANELS, ObjectiveGrid,
@@ -157,10 +158,12 @@ pub struct PlotOptions {
     /// labels end with the same unit in parentheses, such as "(mm)". `Some(true)` or `Some(false)`
     /// sets it for the spatial views, for the surrogate parity plot, and for [`diagnostic_svg`];
     /// with `None`, `diagnostic_svg` keeps independent scales. Truss, ellipse,
-    /// two-coordinate convex hull, and 3D views keep one scale. The contour panel of
-    /// [`point_optimization_results_svg`] uses one scale when its two design spans differ by at
-    /// most a factor of four, and the two-variable design panel of [`pareto_archive_svg`] keeps
-    /// independent scales; `Some(b)` sets one scale to `b` for both.
+    /// two-coordinate convex hull, and 3D views keep one scale. The contour and pairwise panels of
+    /// [`point_optimization_results_svg`] use one scale when their two design spans differ by at
+    /// most a factor of four (with bounds as design limits; otherwise independent scales), and the
+    /// two-variable design panel of [`pareto_archive_svg`] keeps independent scales; `Some(b)` sets
+    /// one scale to `b` for these panels. The history panels of the point-result views, including
+    /// the per-variable figures of [`design_variable_summaries_svg`], keep independent scales.
     /// With explicit `x_limits` and `y_limits`, no range can grow, so the data area shrinks and is
     /// centered instead; limits that would leave a data area under one pixel are an input error.
     /// `Some(true)` needs linear axes: one data unit has no fixed length on a logarithmic axis.

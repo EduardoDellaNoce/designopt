@@ -229,6 +229,11 @@ pub(crate) const SURFACE_HIGH: [u8; 3] = [0x3F, 0x53, 0x68];
 /// Open ring of a final population member that is not in the Pareto archive (DesignOptPy: the
 /// edge color of that ring in `plot_point_multiobjective_optimization_results`).
 pub(crate) const POPULATION_RING_COLOR: [u8; 3] = [0x8C, 0x8C, 0x8C];
+/// Dark navy edge of the markers that the order ramp colors by a recorded value: the pairwise
+/// projections of the result dashboard and the projections of the scalarized-objective view
+/// (DesignOptPy `ORDER_EDGE_COLOR`). One edge for every marker keeps the light ramp end visible
+/// on white without changing the perceived order.
+pub(crate) const ORDER_EDGE_COLOR: [u8; 3] = [0x1B, 0x33, 0x50];
 
 /// Return the color at `fraction` of the straight sRGB line from `low` to `high`.
 ///

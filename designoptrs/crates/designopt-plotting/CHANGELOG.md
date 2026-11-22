@@ -128,6 +128,24 @@
   `PlotOptions::x_scale` or `y_scale` that is not linear, because each panel chooses its own scale. Result signal: with
   the default `line` renderer, a positive objective history that spans more than two decades now has a logarithmic
   axis instead of the note; the counts of the other existing figures are unchanged.
+- Interface change: `PointResultPlotOptions` gains `pairwise_projections` (default false), `selected_pairs` (default
+  `None`), and `maximum_history_ticks` (default `None`), and `ResultPanel` gains `Pairwise([usize; 2])` (`as_str`
+  `"pairwise"`); an exhaustive `match` on `ResultPanel` needs the new arm. The defaults draw the dashboard as before.
+  `pairwise_projections` adds one projection panel per pair (`selected_pairs` in its order and orientation, or every
+  `[i, j]` with `i < j`) after the per-variable panels: the recorded path with start and final markers and the designs
+  colored by their recorded scalar on one shared range, with a key "recorded {scalar_name}" per panel. Messages:
+  "selected_pairs requires pairwise_projections", "pairwise projections require at least two design variables", and the
+  shared "selected_pairs must contain distinct valid zero-based coordinate pairs" (also for an empty selection). The
+  population stage views and the dashboard now call one crate-private pair check. `maximum_history_ticks: Some(m)`
+  (`m >= 2`, else "maximum_history_ticks must be at least two") places the iteration ticks of every history panel at
+  retained iteration numbers, the DesignOptPy `_history_ticks` rule (both ends kept, halves rounded up), drawn without
+  thinning; a tick at 0 has no position on a logarithmic iteration axis. DesignOptPy counterparts: the keywords of
+  `plot_point_optimization_results` with the same names. Result signal: none with the defaults.
+- Add `design_variable_summaries_svg(history, style, options) -> Vec<SvgPlot>` with `DesignHistoryData` (iterations,
+  designs, and bounds) and `DesignVariableSummaryPlotOptions` (`design_variable_names`, `use_design_space_as_axis_limits`
+  default true, `line_type`, `maximum_history_ticks`): one figure per design variable with the value, final-minus-current,
+  and normalized histories stacked on one iteration axis, the value and difference panels on one shared range (port of
+  DesignOptPy `plot_point_design_variable_summaries`). Result signal: none; this is a new figure.
 - Add `serde_json` (with `float_roundtrip`) as a dev-dependency for the reference vectors in
   `tests/data/reference-vectors`, generated from DesignOptPy and listed in `tests/data/SOURCE-LICENSE.txt`.
 - Result signal: none for the existing figures. The new style constants and the banded color key are crate-private.

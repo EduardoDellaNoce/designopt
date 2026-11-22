@@ -202,6 +202,26 @@ fn arrow_displacements_match_the_reference_vectors() {
     }
 }
 
+/// The history tick rule matches DesignOptPy `_history_ticks`: every unique coordinate up to the
+/// cap, otherwise evenly spread positions that keep both ends, with halves rounded up.
+///
+/// Fixture: `G133-history-ticks.json` (sparse history, the half-way case `0..5` with cap 3, a cap
+/// above the count, even steps, one coordinate). Comparison: exact.
+/// Regression: invented iteration labels, a lost endpoint, or halves rounded to even.
+#[test]
+fn history_ticks_match_the_reference_vectors() {
+    let vectors = reference_vectors("G133-history-ticks.json");
+    for case in vectors["cases"].as_array().unwrap() {
+        let name = case["name"].as_str().unwrap();
+        let maximum = case["maximum"].as_u64().unwrap() as usize;
+        assert_eq!(
+            history_ticks(&vector(&case["iterations"]), maximum),
+            vector(&case["expected"]),
+            "{name}"
+        );
+    }
+}
+
 /// The Pareto view orders the archive stably by the first objective, rings exactly the population
 /// rows that equal no archive row, colors over the DesignOptPy value range, and states the
 /// magnification of fitted axes with the DesignOptPy panel heading.

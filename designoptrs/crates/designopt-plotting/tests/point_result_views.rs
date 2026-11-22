@@ -4,11 +4,13 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use designopt_plotting::{
-    AxisScale, ContourLevels, DesignOptError, HistoryRenderer, LandscapeData, ParetoArchiveData,
-    ParetoArchivePlotOptions, PlotOptions, PointHistoryData, PointResultData,
-    PointResultPlotOptions, ResultPanel, pareto_archive_svg, point_optimization_results_svg,
+    AxisScale, ContourLevels, DesignHistoryData, DesignOptError, DesignVariableSummaryPlotOptions,
+    HistoryRenderer, LandscapeData, ParetoArchiveData, ParetoArchivePlotOptions, PlotOptions,
+    PointHistoryData, PointResultData, PointResultPlotOptions, ResultPanel,
+    design_variable_summaries_svg, pareto_archive_svg, point_optimization_results_svg,
 };
 use ndarray::{Array2, array};
+use std::collections::BTreeSet;
 
 /// Parse an SVG document completely and fail on malformed XML.
 fn parse(svg: &str) {
@@ -18,6 +20,18 @@ fn parse(svg: &str) {
             break;
         }
     }
+}
+
+/// Return the texts of the horizontal tick labels of an SVG figure: the centered text elements
+/// without their own font size (titles, notes, and axis labels set one).
+fn horizontal_tick_labels(svg: &str) -> BTreeSet<String> {
+    let marker = "text-anchor=\"middle\">";
+    svg.match_indices(marker)
+        .map(|(start, _)| {
+            let text = &svg[start + marker.len()..];
+            text[..text.find('<').unwrap()].to_string()
+        })
+        .collect()
 }
 
 /// Return `x^2 + y^2` on the nodes, indexed `[y, x]`.
@@ -572,4 +586,208 @@ fn visibility_switches_hide_supplied_data() {
     assert_eq!((plot.plotted, plot.skipped), (4, 0));
     assert!(!plot.svg.contains("final member not in the archive"));
     parse(&plot.svg);
+}
+
+/// Return the three-variable dashboard input of `three_variable_dashboard_has_no_spatial_panels`.
+fn three_variable_history<'a>(designs: &'a Array2<f64>) -> PointResultData<'a> {
+    PointResultData {
+        history: PointHistoryData {
+            iterations: &[0.0, 1.0, 3.0],
+            designs: designs.view(),
+            objective_values: &[3.0, 2.0, 1.0],
+            lower_bounds: &[-1.0, -1.0, f64::NEG_INFINITY],
+            upper_bounds: &[1.0, 1.0, f64::INFINITY],
+            feasible: None,
+        },
+        landscape: None,
+        gradient: None,
+    }
+}
+
+/// The pairwise projection panels follow the selected pairs in the given order, or every pair
+/// `[i, j]` with `i < j`; their designs are colored by the recorded scalar with a key. A selection
+/// without the switch, an empty or invalid selection, and the switch with one variable are input
+/// errors.
+///
+/// Fixture: the three-variable history with `pairwise_projections` and `selected_pairs`
+/// `[[0, 2]]`; then without a selection; then the invalid requests.
+/// Regression: wrong projection columns, a lost or added pair, or a silent invalid selection.
+#[test]
+fn pairwise_panels_follow_selected_pairs() {
+    let designs = array![[0.8, 0.6, 0.1], [0.4, 0.3, 0.2], [0.1, 0.0, 0.3]];
+    let data = three_variable_history(&designs);
+    let draw = |switch: bool, pairs: Option<Vec<[usize; 2]>>| {
+        let style = PointResultPlotOptions {
+            pairwise_projections: switch,
+            selected_pairs: pairs,
+            ..PointResultPlotOptions::default()
+        };
+        point_optimization_results_svg(&data, &style, &PlotOptions::default())
+    };
+    let selected = draw(true, Some(vec![[0, 2]])).unwrap();
+    assert_eq!(
+        selected.panels,
+        [
+            ResultPanel::DesignHistory,
+            ResultPanel::ObjectiveHistory,
+            ResultPanel::Pairwise([0, 2])
+        ]
+    );
+    assert!(selected.figure.svg.contains("recorded objective"));
+    parse(&selected.figure.svg);
+    let all = draw(true, None).unwrap();
+    assert_eq!(
+        all.panels[2..],
+        [
+            ResultPanel::Pairwise([0, 1]),
+            ResultPanel::Pairwise([0, 2]),
+            ResultPanel::Pairwise([1, 2])
+        ]
+    );
+    for result in [
+        draw(false, Some(vec![[0, 2]])),
+        draw(true, Some(Vec::new())),
+        draw(true, Some(vec![[1, 1]])),
+        draw(true, Some(vec![[0, 3]])),
+    ] {
+        assert!(matches!(result, Err(DesignOptError::InvalidInput(_))));
+    }
+    let one = array![[0.5], [0.25], [0.0]];
+    let one_variable = PointResultData {
+        history: PointHistoryData {
+            iterations: &[0.0, 1.0, 2.0],
+            designs: one.view(),
+            objective_values: &[3.0, 2.0, 1.0],
+            lower_bounds: &[-1.0],
+            upper_bounds: &[1.0],
+            feasible: None,
+        },
+        landscape: None,
+        gradient: None,
+    };
+    let style = PointResultPlotOptions {
+        pairwise_projections: true,
+        ..PointResultPlotOptions::default()
+    };
+    assert!(matches!(
+        point_optimization_results_svg(&one_variable, &style, &PlotOptions::default()),
+        Err(DesignOptError::InvalidInput(message))
+            if message == "pairwise projections require at least two design variables"
+    ));
+}
+
+/// A history tick cap labels retained iteration numbers only, keeps both ends, and leaves out a
+/// tick at 0 on a logarithmic iteration axis; a cap below two is an input error in the dashboard
+/// and in the per-variable figures.
+///
+/// Fixture: a one-variable history at the sparse iterations `[0, 1, 3, 6]` with
+/// `maximum_history_ticks` 3 (ticks `0, 3, 6`), then with `semilogx` (ticks `3, 6`), then caps 1
+/// and 0. The horizontal tick labels of both history panels are compared exactly.
+/// Regression: invented iteration labels, a lost endpoint, a tick at a position the axis cannot
+/// show, or a cap that cannot select two ends.
+#[test]
+fn history_tick_cap_labels_retained_iterations_and_rejects_values_below_two() {
+    let designs = array![[0.5], [0.4], [0.2], [0.1]];
+    let iterations = [0.0, 1.0, 3.0, 6.0];
+    let data = PointResultData {
+        history: PointHistoryData {
+            iterations: &iterations,
+            designs: designs.view(),
+            objective_values: &[4.0, 3.0, 2.0, 1.0],
+            lower_bounds: &[0.0],
+            upper_bounds: &[1.0],
+            feasible: None,
+        },
+        landscape: None,
+        gradient: None,
+    };
+    let draw = |cap: usize, renderer: HistoryRenderer| {
+        let style = PointResultPlotOptions {
+            maximum_history_ticks: Some(cap),
+            line_type: renderer,
+            ..PointResultPlotOptions::default()
+        };
+        point_optimization_results_svg(&data, &style, &PlotOptions::default())
+    };
+    let labels = |names: &[&str]| names.iter().map(|s| s.to_string()).collect::<BTreeSet<_>>();
+    let capped = draw(3, HistoryRenderer::Line).unwrap();
+    assert_eq!(
+        horizontal_tick_labels(&capped.figure.svg),
+        labels(&["0", "3", "6"])
+    );
+    let logarithmic = draw(3, HistoryRenderer::SemilogX).unwrap();
+    assert_eq!(
+        horizontal_tick_labels(&logarithmic.figure.svg),
+        labels(&["3", "6"])
+    );
+    parse(&logarithmic.figure.svg);
+    for cap in [1, 0] {
+        assert!(matches!(
+            draw(cap, HistoryRenderer::Line),
+            Err(DesignOptError::InvalidInput(message))
+                if message == "maximum_history_ticks must be at least two"
+        ));
+        let summaries = design_variable_summaries_svg(
+            &DesignHistoryData {
+                iterations: &iterations,
+                designs: designs.view(),
+                lower_bounds: &[0.0],
+                upper_bounds: &[1.0],
+            },
+            &DesignVariableSummaryPlotOptions {
+                maximum_history_ticks: Some(cap),
+                ..DesignVariableSummaryPlotOptions::default()
+            },
+            &PlotOptions::default(),
+        );
+        assert!(matches!(summaries, Err(DesignOptError::InvalidInput(_))));
+    }
+}
+
+/// The per-variable summaries return one composed three-panel figure per design variable, in
+/// variable order, with the value, difference, and normalized panels of that variable.
+///
+/// Fixture: the three-variable designs of `three_variable_dashboard_has_no_spatial_panels` (the
+/// third variable unbounded). Expect three figures; each draws its 3 records in each of its 3
+/// panels (`plotted == 9`); figure `k` names variable `k` in its difference panel; the unbounded
+/// variable is normalized by its history range. With `semilogx`, each panel omits and counts the
+/// initial row (`skipped == 3`).
+/// Regression: a merged figure, a lost per-variable panel, or a panel of another variable.
+#[test]
+fn design_variable_summaries_return_one_figure_per_variable() {
+    let designs = array![[0.8, 0.6, 0.1], [0.4, 0.3, 0.2], [0.1, 0.0, 0.3]];
+    let history = DesignHistoryData {
+        iterations: &[0.0, 1.0, 3.0],
+        designs: designs.view(),
+        lower_bounds: &[-1.0, -1.0, f64::NEG_INFINITY],
+        upper_bounds: &[1.0, 1.0, f64::INFINITY],
+    };
+    let figures = design_variable_summaries_svg(
+        &history,
+        &DesignVariableSummaryPlotOptions::default(),
+        &PlotOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(figures.len(), 3);
+    for (k, figure) in figures.iter().enumerate() {
+        assert_eq!((figure.plotted, figure.skipped), (9, 0), "figure {k}");
+        assert!(
+            figure
+                .svg
+                .contains(&format!("final minus current x{}", k + 1))
+        );
+        parse(&figure.svg);
+    }
+    assert!(figures[2].svg.contains("normalized x3 (history range)"));
+    assert!(!figures[0].svg.contains("final minus current x2"));
+    let logarithmic = design_variable_summaries_svg(
+        &history,
+        &DesignVariableSummaryPlotOptions {
+            line_type: HistoryRenderer::SemilogX,
+            ..DesignVariableSummaryPlotOptions::default()
+        },
+        &PlotOptions::default(),
+    )
+    .unwrap();
+    assert!(logarithmic.iter().all(|figure| figure.skipped == 3));
 }

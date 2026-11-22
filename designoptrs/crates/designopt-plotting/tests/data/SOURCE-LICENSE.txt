@@ -80,6 +80,10 @@ designoptpy.point.plotting.results and designoptpy.point.plotting.base):
   plot_point_multiobjective_optimization_results. The test
   pareto_archive_rules_match_the_reference_vectors in the same file reads it
   (order and membership exact; the test states the value tolerance).
+- G133-history-ticks.json: the capped history ticks of maximum_history_ticks
+  in plot_point_optimization_results and plot_point_design_variable_summaries,
+  _history_ticks of designoptpy.point.plotting.base. The test
+  history_ticks_match_the_reference_vectors in the same file reads it (exact).
 
 Optimization progress views (package designoptpy-point, modules
 designoptpy.point.plotting.gradient, designoptpy.point.plotting.progress, and
