@@ -383,6 +383,10 @@ pub(crate) struct Decor {
     pub(crate) max_data_height: Option<f64>,
     /// Fixed left margin in pixels, so that panels of a matrix align their axes.
     pub(crate) left_margin: Option<f64>,
+    /// Smallest band above the data area in pixels. The panels of a scatter matrix share one band
+    /// that holds the histogram captions, so the data areas of a matrix row align. `None` keeps
+    /// the band of the title, note, and legend (26 pixels above axes without them).
+    pub(crate) top_band: Option<f64>,
     /// Plural noun of the counted items in the count note, such as "samples" or "members".
     pub(crate) items: &'static str,
     /// Reserve the band of the horizontal-axis label also when the label is empty, so panels
@@ -419,6 +423,7 @@ impl Default for Decor {
             note_wrap_text: None,
             max_data_height: None,
             left_margin: None,
+            top_band: None,
             items: "items",
             reserve_x_label: false,
             colorbar_max_height: None,
@@ -613,6 +618,9 @@ impl Canvas {
         top = legend_top
             + legend_height(&decor.legend, &rows, text.legend)
             + if decor.axes { 12.0 } else { 6.0 };
+        if let Some(band) = decor.top_band {
+            top = top.max(band);
+        }
         let has_x_label = decor.axes && !options.x_label.is_empty();
         let has_y_label = decor.axes && decor.vertical_axis && !options.y_label.is_empty();
         let bottom = if decor.axes {

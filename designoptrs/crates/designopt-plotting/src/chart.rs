@@ -303,7 +303,8 @@ pub fn scatter_svg(
     Ok(canvas.finish(finite.len(), points.nrows() - finite.len()))
 }
 
-/// Draw one scatter panel of a matrix with a fixed left margin, so panels align.
+/// Draw one scatter panel of a matrix with a fixed left margin and band above the data area, so
+/// panels align. `margins` holds the left margin and the band above the data area in pixels.
 /// `good` labels the rows as in `scatter_svg` (green circles, red crosses); without it, all
 /// samples are blue circles. `inside` marks the rows inside the box in all variables; each gets a
 /// near-black ring, drawn above all markers. `rect` is an optional box `[lower, upper]` drawn as a
@@ -312,7 +313,7 @@ pub fn scatter_svg(
 /// leftmost scatter panel of a row. A panel without horizontal tick labels reserves no label band.
 #[allow(
     clippy::too_many_arguments,
-    reason = "Samples, classes, box membership, box, options, margin, and tick labels are distinct panel inputs."
+    reason = "Samples, classes, box membership, box, options, margins, and tick labels are distinct panel inputs."
 )]
 pub(crate) fn scatter_panel(
     points: ArrayView2<'_, f64>,
@@ -320,7 +321,7 @@ pub(crate) fn scatter_panel(
     inside: Option<&[bool]>,
     rect: Option<[[f64; 2]; 2]>,
     options: &PlotOptions,
-    left_margin: f64,
+    margins: [f64; 2],
     tick_labels: [bool; 2],
 ) -> Result<SvgPlot> {
     options.validate()?;
@@ -334,7 +335,8 @@ pub(crate) fn scatter_panel(
     let x = Axis::from_values(finite.iter().map(|v| v.1), options.x_limits);
     let y = Axis::from_values(finite.iter().map(|v| v.2), options.y_limits);
     let decor = Decor {
-        left_margin: Some(left_margin),
+        left_margin: Some(margins[0]),
+        top_band: Some(margins[1]),
         items: "samples",
         x_tick_labels: tick_labels[0],
         y_tick_labels: tick_labels[1],

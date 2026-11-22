@@ -198,8 +198,11 @@ fn radius_of(area: f64) -> f64 {
 /// marker size or area that is not finite and positive, a marker edge width that is not finite and
 /// nonnegative, an opacity outside `[0, 1]`, a line width that is not finite and positive, and
 /// dash entries that are not finite and nonnegative with a positive sum; the
-/// `PlotOptions::validate` errors; and an `options.x_scale` or `options.y_scale` that is not
-/// linear ("this plot draws linear axes only: set x_scale and y_scale to linear").
+/// `PlotOptions::validate` errors; an `options.x_scale` or `options.y_scale` that is not
+/// linear ("this plot draws linear axes only: set x_scale and y_scale to linear"); and text sizes
+/// whose margins leave no data area inside the figure width or make the figure taller than
+/// 4294967295 pixels ("figure is too small for its text sizes: increase the width or reduce the
+/// text sizes").
 pub fn projection_svg(
     data: &ProjectionData<'_>,
     style: &ProjectionStyle,
@@ -541,5 +544,5 @@ pub fn projection_svg(
         fixed_height: Some(f64::from(options.height)),
         text: options.text(),
     };
-    Ok(crate::sso_frame::render(&figure))
+    crate::sso_frame::render(&figure)
 }

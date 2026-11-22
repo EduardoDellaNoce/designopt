@@ -135,8 +135,9 @@ pub use truss_diagnostic::{
 /// `format_figure_text`. A text that the figures draw smaller or larger than its category, such as
 /// a 13-pixel histogram caption among 16-pixel labels, keeps its ratio to the category size. Layout
 /// bands (title, notes, legend rows, tick labels, axis labels) grow with their text, so a larger
-/// size leaves a smaller data area; a text that no longer fits gives the "figure is too small"
-/// input error of the figure.
+/// size leaves a smaller data area; a text that no longer fits gives an input error before any
+/// SVG is written, such as the "figure is too small" or "figure is too narrow" error of the
+/// figure or the 32768-pixel limit of a composed figure.
 #[derive(Clone, Debug)]
 pub struct PlotOptions {
     /// Text above the plot. Text is escaped. With the default [`TextInterpreter::Tex`], a power

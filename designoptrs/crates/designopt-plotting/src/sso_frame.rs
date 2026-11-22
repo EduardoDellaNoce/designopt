@@ -18,7 +18,7 @@
 
 use crate::frame::{GlyphPaint, Ticks, glyph_svg, line_color, scale_by_power_of_ten, text_width};
 use crate::style::{AXIS, BACKGROUND, FONT_FAMILY, GRID, MUTED_TEXT, MarkerShape, TEXT, hex};
-use crate::{Axis, FigureText, SvgPlot, TextInterpreter, escape, label_markup};
+use crate::{Axis, FigureText, Result, SvgPlot, TextInterpreter, escape, invalid, label_markup};
 use std::fmt::Write;
 
 /// Text sizes of the frame in pixels, from the categories of a [`FigureText`]: tick labels take
@@ -1001,7 +1001,13 @@ fn total_height(figure: &FigureSpec) -> f64 {
 /// Its `text` gives the text sizes (see [`FrameText`]) and the markup rule of the caller's texts.
 /// Output: the SVG document with the counts of the description and the count note
 /// `"{items} shown: N; omitted as nonfinite: M"`.
-pub(crate) fn render(figure: &FigureSpec) -> SvgPlot {
+///
+/// Errors (`InvalidInput`, before any SVG is written): "figure is too small for its text sizes:
+/// increase the width or reduce the text sizes" when the text bands and margins leave a data area
+/// outside the figure width, or make the layout nonfinite or taller than 4294967295 pixels (the
+/// largest [`crate::PlotOptions`] height). A data area keeps at least 20 pixels of width, so tick
+/// and axis labels wider than their panel would otherwise push it past the right edge.
+pub(crate) fn render(figure: &FigureSpec) -> Result<SvgPlot> {
     if let Some(total) = figure.fixed_height
         && !figure.rows.is_empty()
     {
@@ -1100,6 +1106,20 @@ pub(crate) fn render(figure: &FigureSpec) -> SvgPlot {
     // The count note line: 22 pixels for 12-pixel text.
     let height =
         (notes_top + note_lines.len() as f64 * (text.note + 4.0) + (text.note + 10.0)).round();
+    // The text sizes set the margins and bands. Margins wider than the figure leave a data area
+    // outside it, and huge sizes give a nonfinite or unbounded layout: the text does not fit.
+    let inside = |rect: &Rect| {
+        rect.left >= 0.0
+            && rect.left + rect.width <= width
+            && rect.top.is_finite()
+            && rect.height.is_finite()
+    };
+    let bounded = height.is_finite() && height <= f64::from(u32::MAX);
+    if !bounded || !placed.iter().all(|(_, _, rect)| inside(rect)) {
+        return Err(invalid(
+            "figure is too small for its text sizes: increase the width or reduce the text sizes",
+        ));
+    }
     let mut svg = format!(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{w}\" height=\"{height}\" viewBox=\"0 0 {w} {height}\" role=\"img\"><title>{}</title><rect width=\"100%\" height=\"100%\" fill=\"{BACKGROUND}\"/>",
         escape(&figure.title),
@@ -1219,11 +1239,11 @@ pub(crate) fn render(figure: &FigureSpec) -> SvgPlot {
         crate::frame::count_note(figure.items, figure.plotted, figure.skipped)
     )
     .unwrap();
-    SvgPlot {
+    Ok(SvgPlot {
         svg,
         plotted: figure.plotted,
         skipped: figure.skipped,
-    }
+    })
 }
 
 /// Draw one panel: grid, marks, axes, ticks, labels, and titles, with the sizes of `text`.

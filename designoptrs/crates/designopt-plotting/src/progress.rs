@@ -580,10 +580,13 @@ pub(crate) fn compose(
 ) -> Result<SvgPlot> {
     let title_band = (text.title + 16.0).round();
     let width = cell.0 as usize * columns;
-    let height = title_band as usize + cell.1 as usize * rows;
-    if width > 32768 || height > 32768 {
+    // The height stays a number until it passes the size check, so a huge title size gives the
+    // size error instead of an integer overflow.
+    let height = title_band + (cell.1 as usize * rows) as f64;
+    if width > 32768 || height > 32768.0 {
         return Err(invalid("progress figure exceeds 32768 pixels per side"));
     }
+    let height = height as usize;
     let mut svg = format!(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\" viewBox=\"0 0 {width} {height}\" role=\"img\"><title>{}</title><rect width=\"100%\" height=\"100%\" fill=\"{BACKGROUND}\"/>",
         escape(title)

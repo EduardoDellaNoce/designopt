@@ -61,8 +61,10 @@ categories have the names of DesignOptPy `format_figure_text`:
 The defaults are the former fixed sizes, so a figure with default options does not change. A text that a figure
 draws at another size keeps its ratio to its category: the 13-pixel histogram caption of `scatter_matrix_svg` is
 13/16 of `label_font_size`. The layout bands (title, notes, legend rows, tick labels, axis labels) grow with their
-text, so larger text leaves a smaller data area; a text that no longer fits gives the "figure is too small" input
-error. Each size must be finite and positive (`"font sizes must be finite and positive"`). DesignOptPy
+text, so larger text leaves a smaller data area; in a full scatter matrix, the band above the data areas holds the
+histogram captions. A text that no longer fits gives an input error before any SVG is written: the "figure is too
+small" or "figure is too narrow" error of the figure, or the 32768-pixel limit of a composed figure. Each size must
+be finite and positive (`"font sizes must be finite and positive"`). DesignOptPy
 `use_minimum_font_size` has no counterpart: a native figure is drawn new from its options, so no larger earlier size
 exists to keep. `sso_metric_views`, `sso_comparison_views`, and `surrogate_sections_svg` take no `PlotOptions` and
 draw the default sizes.

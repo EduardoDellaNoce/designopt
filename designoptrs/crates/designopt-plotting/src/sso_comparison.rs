@@ -193,8 +193,9 @@ struct Ctx<'a> {
 /// Errors (`InvalidInput`): `at least one box or component result is required`; `box_runs must
 /// hold box histories and component_runs component histories`; `line_dash must hold nonnegative
 /// finite lengths with a positive sum`; the label check of each label; the history validation of
-/// [`crate::sso_metric_views`]; `max_points must be positive`; and `view records exceed
-/// max_points`.
+/// [`crate::sso_metric_views`]; `max_points must be positive`; `view records exceed
+/// max_points`; and `figure is too small for its text sizes: increase the width or reduce the text
+/// sizes` for labels so wide that a data area would leave the figure.
 ///
 /// Text: the views draw the default text sizes of [`crate::PlotOptions`], as
 /// [`crate::sso_metric_views`] does, with the [`crate::TextInterpreter::Tex`] markup;
@@ -251,7 +252,7 @@ pub fn sso_comparison_views(
         }
         views.push(NamedPlot {
             name: name.into(),
-            plot: render(&figure),
+            plot: render(&figure)?,
         });
         Ok(())
     };

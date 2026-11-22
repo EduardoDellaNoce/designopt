@@ -462,9 +462,11 @@ fn class_color(panel: &EvolutionPanel, class: EvolutionSampleClass) -> [u8; 3] {
 /// coordinates`), the panel validation (coordinate count 1 to 3 equal to every slice dimension,
 /// label, limit, and sample column count; finite ordered limits; one class and color per sample;
 /// finite positive point size; style opacity in `[0, 1]` and positive edge widths; label checks),
-/// more sample rows than `max_points`, the `PlotOptions::validate` errors, and an
+/// more sample rows than `max_points`, the `PlotOptions::validate` errors, an
 /// `options.x_scale` or `options.y_scale` that is not linear ("this plot draws linear axes only:
-/// set x_scale and y_scale to linear").
+/// set x_scale and y_scale to linear"), and text sizes whose margins leave no data area inside
+/// the figure width or make the figure taller than 4294967295 pixels ("figure is too small for
+/// its text sizes: increase the width or reduce the text sizes").
 pub fn component_evolution_svg(
     panel: &EvolutionPanel,
     legend: &EvolutionLegend,
@@ -539,7 +541,7 @@ pub fn component_evolution_svg(
         fixed_height: Some(f64::from(options.height)),
         text: options.text(),
     };
-    Ok(crate::sso_frame::render(&figure))
+    crate::sso_frame::render(&figure)
 }
 
 /// Return the edge stroke of a region style.

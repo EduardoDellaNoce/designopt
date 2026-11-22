@@ -1,5 +1,6 @@
-//! Protects the figure text sizes, the text interpreter, the physical figure size, and the rule
-//! that an empty legend label gives no legend entry.
+//! Protects the figure text sizes, the text interpreter, the physical figure size, the rule that
+//! an empty legend label gives no legend entry, and the rule that text sizes that cannot fit give
+//! an input error.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -9,10 +10,10 @@ use designopt_plotting::{
     MarkerOptions, ObjectiveProgressData, ObjectiveProgressOptions, PlotOptions,
     PopulationStageHistory, PopulationStageOptions, PopulationStageRecord, ProjectionData,
     ProjectionStyle, Scene3d, SceneLegendEntry, SceneSymbol, Series2d, SeriesStyle,
-    TextInterpreter, diagnostic_svg, history_svg, objective_progress_svg, population_stage_svg,
-    projection_svg, scatter_matrix_svg, scatter_svg_colored, scene3d_svg,
+    TextInterpreter, box_history_svg, diagnostic_svg, history_svg, objective_progress_svg,
+    population_stage_svg, projection_svg, scatter_matrix_svg, scatter_svg_colored, scene3d_svg,
 };
-use ndarray::{Array1, array};
+use ndarray::{Array1, Array2, array};
 use quick_xml::events::{BytesStart, Event};
 use serde_json::Value;
 use std::path::Path;
@@ -85,6 +86,38 @@ fn size_of(drawn: &[DrawnText], text: &str) -> Option<f64> {
         .find(|item| item.text == text)
         .unwrap_or_else(|| panic!("no text {text:?}"))
         .size
+}
+
+/// Return the numeric attribute `name` of the first tag of `svg` that starts with `start`.
+fn number_after(svg: &str, start: &str, name: &str) -> f64 {
+    let at = svg.find(start).unwrap_or_else(|| panic!("no {start:?}"));
+    let tag = &svg[at..at + svg[at..].find('>').expect("a closed tag")];
+    let key = format!(" {name}=\"");
+    let value = &tag[tag.find(&key).expect("the attribute") + key.len()..];
+    value[..value.find('"').expect("a closing quote")]
+        .parse()
+        .expect("a number")
+}
+
+/// Return the nested panels of a scatter matrix in document order: the top of the data area in
+/// panel coordinates (the clip rectangle) and the panel content.
+fn matrix_panels(svg: &str) -> Vec<(f64, &str)> {
+    svg.split("<svg x=\"")
+        .skip(1)
+        .map(|panel| {
+            let panel = &panel[..panel.find("</svg>").expect("a panel end")];
+            let clip = &panel[panel.find("<clipPath").expect("a data clip")..];
+            (number_after(clip, "<rect", "y"), panel)
+        })
+        .collect()
+}
+
+/// Return the `<text ...>` element of `svg` whose content is `text`, from its opening tag on.
+fn text_element<'s>(svg: &'s str, text: &str) -> &'s str {
+    let end = svg
+        .find(&format!(">{text}</text>"))
+        .unwrap_or_else(|| panic!("no text {text:?}"));
+    &svg[svg[..end].rfind("<text").expect("a text tag")..]
 }
 
 /// Read one reference-vector file of this crate as JSON.
@@ -474,5 +507,187 @@ fn invalid_text_sizes_are_rejected() {
                 "{value}"
             );
         }
+    }
+}
+
+/// The histogram captions of a full scatter matrix fit in the band above their data areas, and
+/// the panels of one matrix row keep one data-area top. Fixture: two variables on a 1200 by 900
+/// figure with `label_font_size` 16 (13-pixel captions) and 48 (39-pixel captions). Each caption
+/// has the size `label_font_size * 13 / 16`, its baseline lies at least one caption size below
+/// the panel top, its descenders (a quarter of the size) stay above the data area, and its data
+/// area starts where that of the scatter panel in its row starts.
+///
+/// Regression: a fixed 26-pixel band that cut larger captions off at the panel top.
+#[test]
+fn histogram_captions_fit_above_the_data_area() {
+    let samples = array![[0.0, 1.0], [1.0, 0.5], [2.0, 2.0], [0.5, 1.5]];
+    let names = ["a".to_string(), "b".to_string()];
+    for label in [16.0, 48.0] {
+        let options = PlotOptions {
+            width: 1200,
+            height: 900,
+            label_font_size: label,
+            ..PlotOptions::default()
+        };
+        let svg = scatter_matrix_svg(samples.view(), &names, None, None, false, &options)
+            .unwrap()
+            .svg;
+        // Scatter panels first, one per matrix row (a against b in the first row, b against a in
+        // the second), then the histograms of a and b on the diagonal.
+        let panels = matrix_panels(&svg);
+        assert_eq!(panels.len(), 4);
+        for (row, name) in ["a", "b"].into_iter().enumerate() {
+            let (data_top, content) = panels[2 + row];
+            let caption = text_element(content, &format!("histogram of {name}"));
+            let baseline = number_after(caption, "<text", "y");
+            let size = number_after(caption, "<text", "font-size");
+            assert_eq!(size, label * 13.0 / 16.0, "{name}");
+            assert!(baseline >= size, "{name}: baseline {baseline}, size {size}");
+            assert!(
+                baseline + 0.25 * size <= data_top,
+                "{name}: data top {data_top}"
+            );
+            assert_eq!(data_top, panels[row].0, "{name}: data top of the row");
+        }
+    }
+}
+
+/// The count axis of a matrix histogram takes the axis text sizes. With `axes_font_size` 28 and
+/// `label_font_size` 32, its numbers are 24 pixels (12/14 of the tick-label size) and its name
+/// "count" 24 pixels (12/16 of the axis-label size); with the default sizes both stay 12 pixels.
+/// The count texts are the nonempty muted texts of the histogram panels. Fixture: 40 samples of
+/// two variables that take each value 0 to 9 four times, so the largest bin count is above 5.
+///
+/// Regression: count-axis numbers and name that followed `text_font_size` instead of their axis
+/// categories.
+#[test]
+fn histogram_count_axis_follows_the_axis_text_sizes() {
+    let samples = Array2::from_shape_fn((40, 2), |(r, c)| ((r * 7 + c * 3) % 10) as f64);
+    let names = ["a".to_string(), "b".to_string()];
+    for (axes, label, expected) in [(14.0, 16.0, 12.0), (28.0, 32.0, 24.0)] {
+        let options = PlotOptions {
+            axes_font_size: axes,
+            label_font_size: label,
+            ..PlotOptions::default()
+        };
+        let svg = scatter_matrix_svg(samples.view(), &names, None, None, false, &options)
+            .unwrap()
+            .svg;
+        for (_, histogram) in &matrix_panels(&svg)[2..] {
+            let muted: Vec<(f64, &str)> = histogram
+                .split("<text ")
+                .skip(1)
+                .filter(|text| text.contains("fill=\"#555555\""))
+                .map(|text| {
+                    let tag = &text[..text.find('>').expect("a closed tag")];
+                    let content = &text[tag.len() + 1..text.find("</text>").expect("an end tag")];
+                    (
+                        number_after(&format!("<text {tag}>"), "<text", "font-size"),
+                        content,
+                    )
+                })
+                // The emptied count note of the panel is not a count text.
+                .filter(|(_, content)| !content.is_empty())
+                .collect();
+            let numbers = muted
+                .iter()
+                .filter(|(_, content)| content.parse::<u32>().is_ok())
+                .count();
+            assert!(numbers >= 2, "count numbers: {muted:?}");
+            assert!(muted.iter().any(|(_, content)| *content == "count"));
+            for (size, content) in muted {
+                assert_eq!(size, expected, "{axes}, {label}: {content}");
+            }
+        }
+    }
+}
+
+/// Text sizes that cannot fit give an input error before any SVG is written. Cases: a scatter
+/// matrix with `text_font_size` 1e10 (bands beyond the 32768-pixel limit); a box history and an
+/// objective progress figure with `title_font_size` 1e300 (title bands beyond the limit); and a
+/// styled projection on the default 640 by 480 figure with `axes_font_size` 1000 (its data area
+/// would start right of the figure) and `f64::MAX` (a nonfinite layout).
+///
+/// Regression: an integer overflow panic in the band arithmetic, or an SVG whose data area lies
+/// outside the figure or has nonfinite coordinates.
+#[test]
+fn text_sizes_that_cannot_fit_are_input_errors() {
+    let samples = array![[0.0, 1.0], [1.0, 0.5]];
+    let names = ["a".to_string(), "b".to_string()];
+    let matrix = scatter_matrix_svg(
+        samples.view(),
+        &names,
+        None,
+        None,
+        false,
+        &PlotOptions {
+            text_font_size: 1e10,
+            ..PlotOptions::default()
+        },
+    );
+    assert!(
+        matches!(&matrix, Err(DesignOptError::InvalidInput(m)) if m == "scatter matrix exceeds 32768 pixels per side"),
+        "{matrix:?}"
+    );
+
+    let huge_title = PlotOptions {
+        title: "Title".into(),
+        title_font_size: 1e300,
+        ..PlotOptions::default()
+    };
+    let (lower, upper) = (
+        array![[0.0, 1.0], [0.5, 1.5]],
+        array![[2.0, 3.0], [1.5, 2.5]],
+    );
+    let boxes = box_history_svg(lower.view(), upper.view(), &names, None, &huge_title);
+    assert!(
+        matches!(&boxes, Err(DesignOptError::InvalidInput(m)) if m == "box history exceeds 32768 pixels in height"),
+        "{boxes:?}"
+    );
+    let path = array![[0.0, 0.0], [0.5, 0.2], [0.8, 0.6]];
+    let (low, high) = (Array1::from_elem(2, -1.0), Array1::from_elem(2, 1.0));
+    let progress = ObjectiveProgressData {
+        path: path.view(),
+        iterations: &[0, 1, 2],
+        objective: &[4.0, 2.0, 1.0],
+        lower: low.view(),
+        upper: high.view(),
+        populations: None,
+        contours: &[],
+    };
+    let figure = objective_progress_svg(
+        &progress,
+        None,
+        &ObjectiveProgressOptions::default(),
+        &huge_title,
+    );
+    assert!(
+        matches!(&figure, Err(DesignOptError::InvalidInput(m)) if m == "progress figure exceeds 32768 pixels per side"),
+        "{figure:?}"
+    );
+
+    let points = array![[0.1, 0.2], [0.5, 0.6]];
+    let data = ProjectionData {
+        points: points.view(),
+        is_good: &[true, false],
+        is_physically_feasible: &[true, true],
+        model_rejected: &[false, false],
+        violated_requirement: &[None, Some(0)],
+        design_lower: [0.0, 0.0],
+        design_upper: [1.0, 1.0],
+        box_lower: [0.2, 0.2],
+        box_upper: [0.7, 0.7],
+        physical_feasibility_required: true,
+    };
+    for axes in [1000.0, f64::MAX] {
+        let options = PlotOptions {
+            axes_font_size: axes,
+            ..PlotOptions::default()
+        };
+        let projection = projection_svg(&data, &ProjectionStyle::default(), &options);
+        assert!(
+            matches!(&projection, Err(DesignOptError::InvalidInput(m)) if m.starts_with("figure is too small for its text sizes")),
+            "{axes}: {projection:?}"
+        );
     }
 }

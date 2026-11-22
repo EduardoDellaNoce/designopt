@@ -113,8 +113,10 @@ const AXES_HEIGHT: f64 = 320.0;
 /// lie in (0, 1]`; `target_accepted_fraction is given, but the run does not adapt its growth rate
 /// (adaptive_growth=false), so it has no target`; `target_accepted_fraction {value} differs from
 /// the target of the run, {t}; omit it to draw the run's target`; `reference_measure must be
-/// finite and positive`; the label check of `reference_label`; `max_points must be positive`; and
-/// `view records exceed max_points` for a view with more records than `max_points`.
+/// finite and positive`; the label check of `reference_label`; `max_points must be positive`;
+/// `view records exceed max_points` for a view with more records than `max_points`; and `figure is
+/// too small for its text sizes: increase the width or reduce the text sizes` for labels so wide
+/// that a data area would leave the figure.
 ///
 /// Text: the views draw the default text sizes of [`crate::PlotOptions`] (12-pixel notes and
 /// direct labels, 14-pixel tick labels, legend entries, and panel titles, 15-pixel axis labels)
@@ -153,7 +155,7 @@ pub fn sso_metric_views(
             }
             views.push(NamedPlot {
                 name: name.into(),
-                plot: render(&figure),
+                plot: render(&figure)?,
             });
         }
         Ok(())

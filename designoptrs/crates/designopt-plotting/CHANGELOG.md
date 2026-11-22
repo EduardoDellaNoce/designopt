@@ -221,14 +221,22 @@
   `legend_font_size` (defaults 12, 14, 16, 18, and 14 pixels: no visible change) and `interpreter`
   (`TextInterpreter::Tex` default, `None` shows carets literally), with the category names of DesignOptPy
   `format_figure_text`. Every renderer that takes `PlotOptions` draws these sizes; texts at another size keep their
-  ratio to their category, and layout bands grow with their text. `PlotOptions::validate` rejects a size that is not
-  finite and positive ("font sizes must be finite and positive"). `sso_metric_views`, `sso_comparison_views`, and
+  ratio to their category, and layout bands grow with their text (in a full `scatter_matrix_svg`, the band above
+  the data areas holds the histogram captions). Text sizes that cannot fit are an input error before any SVG is
+  written: the "figure is too small" or "figure is too narrow" error of a figure, or its 32768-pixel limit per side.
+  `PlotOptions::validate` rejects a size that is not finite and positive ("font sizes must be finite and
+  positive"). `sso_metric_views`, `sso_comparison_views`, and
   `surrogate_sections_svg` draw the default sizes. The member numbers of `truss_diagnostic_svg`
   (`TrussTextStyle::fontsize: None`) and the scene labels follow `text_font_size`.
 - Add `LengthUnit` (`px`, `pt`, `in`, `cm`, `mm`) and `PlotOptions::set_figure_size` (physical size at 96 pixels per
   inch, rounded to whole pixels; sizes under 240 by 200 pixels are an input error).
 - Legend entry texts carry an explicit `font-size` (the legend size); before, they took the 14-pixel size of the
   root group. The SSO multi-panel frame writes the size of its panel titles too. Result signal: none.
+- The SSO multi-panel frame (`projection_svg`, `component_evolution_svg`, `sso_metric_views`, and
+  `sso_comparison_views`) returns the input error "figure is too small for its text sizes: increase the width or
+  reduce the text sizes" when its margins would put a data area outside the figure width, or when the layout is not
+  finite or taller than 4294967295 pixels. Before, it returned an SVG with the data area outside the figure or with
+  nonfinite coordinates.
 - Add `azimuth_rotation_gif` (feature `gif-export`): writes one full azimuth turn as a looping GIF through
   `animation::write_gif`, one frame at a time, without a frame-count limit; by default the frame delay is
   `round(1000 / frames_per_second)` milliseconds, stored in hundredths, as in DesignOptPy. `GifOptions` gives an
