@@ -190,7 +190,9 @@ So the reader runs a bounded preflight first, on the same bytes that calamine th
    characters, names, attributes, references, character data, comments, and processing instructions.
    Names use the character classes of XML 1.0 Appendix B (fourth edition), and prefixes are not resolved,
    as in the XML parser of DesignOptPy. The reader reads every part as UTF-8, so a declared encoding must be UTF-8.
-   A part of ASCII bytes only may also declare an ASCII-compatible encoding, such as `UTF8`, `US-ASCII`, or `ISO-8859-1`.
+   A part of ASCII bytes only may also declare an ASCII-compatible encoding that Python knows, under any of its Python
+   aliases, such as `UTF8`, `US-ASCII`, `ISO-8859-1`, `cp437`, or `macintosh`. The Windows-only codecs `mbcs` and `oem`,
+   and `hz`, `unicode_escape`, and `raw_unicode_escape`, which read `~` or `\` as escapes, are rejected.
 2. Sheets. Each `table:table` is one sheet, in document order. A sheet needs a unique, nonempty `table:name`.
    A table inside a table, more than `max_sheets` sheets, and a file without a sheet are errors.
 3. Positions and extent. Rows and cells advance by their repeat counts, also inside row groups.
