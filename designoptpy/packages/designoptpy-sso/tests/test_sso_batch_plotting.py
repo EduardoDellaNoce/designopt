@@ -1111,3 +1111,33 @@ def test_one_tolerance_decides_the_line_and_the_mark_of_a_clipped_growth_rate() 
     (figure,) = plot_batch_box_metrics(cases, (box, near), plot_families=("sensitivity",))
     assert "clipped rate" in _caption_text(figure)
     assert figure.axes[-1].get_xlabel().endswith("(declared, before clipping)")
+
+
+def test_end_labels_keep_case_ids_that_contain_parentheses() -> None:
+    """The end labels of the comparison views name each run by its full case ID.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The case IDs ``base (fast)`` and ``variant (slow)`` contain ``" ("``. The legend labels
+    add the role suffix ``" (reference)"`` to the reference run. The end labels remove only
+    that suffix, so each label is the full case ID followed by the degree sign, because the
+    last sample purity of :func:`_metric_fixture` is 0.8, below 1.
+
+    Regression: The end labels cut a case ID at its first ``" ("``, so they read ``base`` and
+    ``variant``.
+    """
+    _, box, _ = _metric_fixture()
+    cases = (
+        BatchCase("base (fast)", "base (fast)", {"growth": 0.1}),
+        BatchCase("variant (slow)", "base (fast)", {"growth": 0.2}),
+    )
+    figures = plot_batch_box_metrics(cases, (box, box), plot_families=("comparison",))
+    texts = {text.get_text() for figure in figures for axes in figure.axes for text in axes.texts}
+    assert {r"base (fast)$^{\circ}$", r"variant (slow)$^{\circ}$"} <= texts

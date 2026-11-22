@@ -295,6 +295,9 @@
 - The batch views match reference IDs exactly: a `reference_id` names a case only when it equals the case ID, as the
   batch runner compares IDs. This holds for the Sensitivity groups, the reference roles, and the reference families
   of the final-value view. Before, the views compared the IDs after `str.casefold`, so `BASE` named the case `base`.
+- The end labels of the batch history views name each run by its full case ID. They remove only the role suffix that
+  the legend label adds, ` (reference)` or ` (non-dominated)`, and put the degree sign after the whole ID. Before, they
+  cut the label at its first ` (`, so the case `base (fast)` read `base`. Figures only; no result signal changes.
 - The batch views draw runs whose total evaluations are unavailable (NaN or infinite): such a total draws no point
   and no text, and the evaluation axes take their range from the finite totals (0 to 1, or 0 to 1.15 in the
   Sensitivity view, without one). Before, the final-value and Sensitivity views raised `ValueError` ("Axis limits
