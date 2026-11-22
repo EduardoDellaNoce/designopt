@@ -324,7 +324,7 @@ Use an explicit evaluator version and declare all numerical inputs in the config
 Both texts are shared, read-only strings (`Arc<str>`). Their serialized form is plain JSON text.
 In both texts, stored observations appear as their `ObservationDigest` record, not as values:
 the row count, the three column counts, and the SHA-256 digest of the exact bits of every stored value.
-The crate computes SHA-256 itself (FIPS 180-4), and a unit test checks it against published test vectors.
+The digest comes from `designopt_core::Sha256` (FIPS 180-4), whose test checks it against published test vectors.
 Equal digests identify equal observations: an accidental collision has a probability of about `2^-256` per pair of data sets, which is negligible.
 The digest is not a signature. Session import computes it again from the imported observations, so a stamp cannot claim other rows than the file holds.
 `XRayDomain::new` computes the digest once. Clones of the observations share it, so a stamp, a bound edit, and a commit check of stored data serialize no stored value.

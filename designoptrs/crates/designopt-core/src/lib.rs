@@ -59,6 +59,9 @@ pub use classification_membership::{
 pub use function_evaluation::{
     FunctionEvaluation, SampleEvaluationMode, evaluate_samples, evaluate_samples_per_row,
 };
+// SHA-256 digests of byte messages.
+mod digest;
+pub use digest::{Sha256, sha256_hex};
 mod derivative_reuse;
 pub use derivative_reuse::gradient_from_function_values;
 mod differentiation;
