@@ -248,7 +248,9 @@ pub struct BayesianProgressFigure {
 ///   retain a surrogate for this frame; rerun the optimization with
 ///   BayesianOptions::retain_surrogates set and retained iteration history"); a frame with more
 ///   grid points, curve points, and designs than `plot.max_points`; and the errors of
-///   `bayesian_frame_svg`, such as an overflowing 95 % band.
+///   `bayesian_frame_svg`, such as an overflowing 95 % band, or an objective range that
+///   overflows to infinity (objective values near the largest `f64`), which leaves the
+///   expected-improvement zero test without a finite scale.
 /// - `Evaluation`: a failing objective, model, or acquisition (propagated); an objective that
 ///   does not return one finite value per grid point ("objective must return one finite scalar
 ///   per evaluation point"); a model that does not predict one value per grid point; and an
