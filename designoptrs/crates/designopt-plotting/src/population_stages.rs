@@ -32,6 +32,7 @@
 
 mod render;
 
+pub(crate) use render::edge_glyphs_svg;
 pub use render::population_stage_svg;
 
 use crate::{Result, invalid, invalid_xml_character};
@@ -2003,10 +2004,103 @@ fn quantile(sorted: &[f64], q: f64) -> f64 {
     }
 }
 
-/// Zoom the axes of a static view to its designs. Return the zoomed variables, the count of
-/// markers outside the windows, and the title line, or `None` when no variable zooms.
+/// Zoom the axes of a static stage view to its designs with the rule of [`zoom_panels`]: the
+/// markers of every layer and the highlighted rings, which the windows keep. Return the zoomed
+/// variables, the count of markers outside the windows, and the title line, or `None` when no
+/// variable zooms.
 fn zoom(
     panels: &mut [StagePanel],
+    limits: &[(f64, f64)],
+    names: &[String],
+) -> Option<(Vec<usize>, usize, String)> {
+    let mut zoomed: Vec<ZoomPanel> = panels
+        .iter()
+        .map(|panel| {
+            let rings: Vec<[f64; 2]> = panel.highlight.rings.iter().map(|r| r.point).collect();
+            ZoomPanel {
+                pair: panel.pair,
+                points: panel
+                    .layers
+                    .iter()
+                    .flat_map(|layer| layer.points.iter().copied())
+                    .chain(rings.iter().copied())
+                    .collect(),
+                traced: rings,
+                x_limits: panel.x_limits,
+                y_limits: panel.y_limits,
+                equal_aspect: panel.equal_aspect,
+                outside: Vec::new(),
+            }
+        })
+        .collect();
+    let result = zoom_panels(&mut zoomed, limits, names)?;
+    for (panel, zoom) in panels.iter_mut().zip(zoomed) {
+        panel.x_limits = zoom.x_limits;
+        panel.y_limits = zoom.y_limits;
+        panel.equal_aspect = zoom.equal_aspect;
+        panel.outside.extend(zoom.outside);
+    }
+    Some(result)
+}
+
+/// One panel of a static population view, as the zoom rule of [`zoom_panels`] sees it.
+#[derive(Clone, Debug)]
+pub(crate) struct ZoomPanel {
+    /// Zero-based coordinate pair `[across, up]`.
+    pub(crate) pair: [usize; 2],
+    /// Every marker position of the panel, highlighted designs included; nonfinite positions take
+    /// no part.
+    pub(crate) points: Vec<[f64; 2]>,
+    /// Positions of highlighted designs, which a window keeps inside (empty for a view without
+    /// highlighted designs).
+    pub(crate) traced: Vec<[f64; 2]>,
+    /// Horizontal limits in data units; the zoom window replaces them.
+    pub(crate) x_limits: (f64, f64),
+    /// Vertical limits in data units; the zoom window replaces them.
+    pub(crate) y_limits: (f64, f64),
+    /// One screen scale on both axes; a panel that zooms one variable only loses it.
+    pub(crate) equal_aspect: bool,
+    /// Marker positions outside the zoom windows (output; empty without zoom). The drawing marks
+    /// each with an edge glyph.
+    pub(crate) outside: Vec<[f64; 2]>,
+}
+
+/// Return the marker area, in square points, of a population view with `rows` members in the
+/// initial population: 30 for up to 40 members, else `max(8, 30 sqrt(40 / rows))`, so dense
+/// populations stay readable (DesignOptPy `_marker_area`). The stage views and the generic
+/// population view share this rule; a circle of area `a` has the radius `0.5 sqrt(a)` points, or
+/// `2/3 sqrt(a)` pixels at 4/3 pixels per point.
+pub(crate) fn marker_area(rows: usize) -> f64 {
+    if rows <= 40 {
+        30.0
+    } else {
+        (30.0 * (40.0 / rows as f64).sqrt()).max(8.0)
+    }
+}
+
+/// Zoom the axes of a static population view to its designs (DesignOptPy `_zoom_to_designs`).
+///
+/// Inputs: the panels, the display limits of every design variable (`limits[v]`, the same in every
+/// panel that shows `v`), and the variable names. Behavior: a variable whose central designs (the
+/// 1 % and 99 % quantiles of the finite marker coordinates of every panel that shows it, with the
+/// NumPy linear rule, widened to keep every highlighted design) span at most 15 % of its display
+/// range and at least `1e-5` of it gets the window `center ± 0.6 ×` that span in every panel. When
+/// some panel has one screen scale, the zoom applies only when every shown variable zooms, with one
+/// common half-width (the largest); a panel with one zoomed and one full variable loses equal
+/// scaling. Markers outside a window are recorded in `outside`.
+///
+/// Output: the zoomed variables (ascending), the count of markers outside the windows, and the
+/// title line "axes zoomed to the designs in {sorted names} (not the bounds)", followed by ", {m}
+/// markers outside the views in total (grey triangles at the edges)" for `m > 0` and ", some
+/// panels not to scale" when a panel lost equal scaling; `None` when no variable zooms (the
+/// panels are then unchanged).
+///
+/// Theory: a converged population fills a tiny part of the design space, so on the full bounds
+/// every panel shows one dot. Zooming each variable, not each panel, keeps one scale per variable,
+/// so panels that share a variable stay comparable. The quantiles keep a few far outliers from
+/// blocking the zoom; a population collapsed below `1e-5` of the range keeps the full view.
+pub(crate) fn zoom_panels(
+    panels: &mut [ZoomPanel],
     limits: &[(f64, f64)],
     names: &[String],
 ) -> Option<(Vec<usize>, usize, String)> {
@@ -2017,13 +2111,8 @@ fn zoom(
         let [a, b] = panel.pair;
         for (axis, v) in [(0, a), (1, b)] {
             let list = values[v].get_or_insert_with(Vec::new);
-            for layer in &panel.layers {
-                list.extend(layer.points.iter().map(|p| p[axis]));
-            }
-            for ring in &panel.highlight.rings {
-                list.push(ring.point[axis]);
-                traced[v].push(ring.point[axis]);
-            }
+            list.extend(panel.points.iter().map(|p| p[axis]));
+            traced[v].extend(panel.traced.iter().map(|p| p[axis]));
         }
     }
     let mut windows: Vec<Option<(f64, f64)>> = vec![None; d];
@@ -2085,10 +2174,8 @@ fn zoom(
                 p[0] < x_window.0 || p[0] > x_window.1 || p[1] < y_window.0 || p[1] > y_window.1
             };
             let mut found: Vec<[f64; 2]> = panel
-                .layers
+                .points
                 .iter()
-                .flat_map(|layer| layer.points.iter())
-                .chain(panel.highlight.rings.iter().map(|ring| &ring.point))
                 .filter(|p| beyond(p))
                 .copied()
                 .collect();
@@ -2162,12 +2249,7 @@ pub(crate) fn build(
     );
     // Marker area in square points (30 up to 40 members, smaller for large populations); the
     // radius in pixels of a circle of that area, at 4/3 pixels per point.
-    let area = if rows <= 40 {
-        30.0
-    } else {
-        (30.0 * (40.0 / rows as f64).sqrt()).max(8.0)
-    };
-    let base_radius = 0.5 * area.sqrt() * 4.0 / 3.0;
+    let base_radius = 0.5 * marker_area(rows).sqrt() * 4.0 / 3.0;
     let design = options.use_design_space_as_axis_limits;
     let (limits, spans) = variable_limits(history, d, design);
     let bounds: Vec<(f64, f64)> = (0..d)

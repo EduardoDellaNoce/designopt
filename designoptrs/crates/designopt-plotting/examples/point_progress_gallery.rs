@@ -1,14 +1,17 @@
-//! Run two point optimizations, draw their progress views, and open the figure index.
+//! Run three point optimizations, draw their progress views, and open the figure index.
 //!
 //! Run `cargo run -p designopt-plotting --example point_progress_gallery` from any folder.
 //! The example runs conjugate gradients on `f(x) = (x1 - 1)^2 + 10 (x2 + 0.5)^2` in `[-2, 2]^2`
-//! from `(-1.5, 1.5)`, and sequential quadratic programming on the same objective with the
-//! inequality `x1 + x2 - 0.5 <= 0`. It converts the retained solver records into the plain data
-//! records of the plotting crate, which is the step that every caller makes. It writes each view as
-//! a static SVG file and as a frame sequence into the new run folder
-//! `RESULTS/point_progress_gallery/YYYY-MM-DD_HH-MM-SS` below the current folder (UTC). It then
-//! writes `index.html`, which plays each frame sequence with a slider, and opens it in the default
-//! viewer. With `--features gif-export`, it also writes `gradient_progress.gif`.
+//! from `(-1.5, 1.5)`, sequential quadratic programming on the same objective with the inequality
+//! `x1 + x2 - 0.5 <= 0`, and differential evolution on the Himmelblau function
+//! `(x1^2 + x2 - 11)^2 + (x1 + x2^2 - 7)^2` in `[-5, 5]^2` (generator `ChaCha8Rng`, seed 0). It
+//! evaluates each objective background once with `objective_landscape`, which checks the grid size
+//! before the first call, and reuses the prepared grid in every view. It converts the retained
+//! solver records into the plain data records of the plotting crate, which is the step that every
+//! caller makes. It writes each view as a static SVG file and as a frame sequence into the new run
+//! folder `RESULTS/point_progress_gallery/YYYY-MM-DD_HH-MM-SS` below the current folder (UTC). It
+//! then writes `index.html`, which plays each frame sequence with a slider, and opens it in the
+//! default viewer. With `--features gif-export`, it also writes `gradient_progress.gif`.
 //!
 //! Options: `--output DIRECTORY` uses DIRECTORY instead of `RESULTS` as the parent of the run folder.
 //! `--no-show` saves the figures and the index without opening the viewer.
@@ -23,10 +26,12 @@ use designopt_plotting::animation::{AnimationOptions, write_frame_sequence};
 use designopt_plotting::output::{create_run_folder, open_in_default_viewer, write_gallery_index};
 use designopt_plotting::{
     ConstraintProgressData, ConstraintProgressOptions, ConstraintRecord, ConstraintSlice,
-    ContourData, DesignOptError, FieldLimits, GradientProgressData, GradientProgressOptions,
-    GradientStep, LineSearchTrace, LineSearchTrial, ObjectiveProgressData,
-    ObjectiveProgressOptions, PairContour, PlotOptions, Result, constraint_progress_svg,
-    contours_2d, gradient_progress_svg, line_search_progress_svg, objective_progress_svg,
+    DesignOptError, FieldLimits, GradientProgressData, GradientProgressOptions, GradientStep,
+    LandscapeOptions, LineSearchTrace, LineSearchTrial, ObjectiveProgressData,
+    ObjectiveProgressOptions, PairContour, PlotOptions, PopulationFrame, PopulationProgressData,
+    PopulationProgressOptions, Result, check_landscape_budget, constraint_progress_svg,
+    design_limits, gradient_progress_svg, line_search_progress_svg, objective_landscape,
+    objective_progress_svg, population_progress_svg,
 };
 use designopt_point::PointBounds;
 use designopt_point::constrained::{
@@ -34,7 +39,12 @@ use designopt_point::constrained::{
     sequential_quadratic_programming,
 };
 use designopt_point::gradient_methods::{GradientCallbacks, LocalOptions, conjugate_gradient};
-use ndarray::{Array2, ArrayView1, array};
+use designopt_point::population::{
+    DifferentialEvolutionOptions, PopulationDetails, PopulationOptions, differential_evolution,
+};
+use ndarray::{Array1, Array2, ArrayView1, ArrayView2, array};
+use rand::SeedableRng;
+use rand_chacha::ChaCha8Rng;
 
 /// Read `--output DIRECTORY` and `--no-show` from `arguments` (the process arguments without the
 /// program name). Return the parent of the run folder (default `RESULTS`) and whether to open the
@@ -71,11 +81,16 @@ fn quadratic(x: ArrayView1<'_, f64>) -> f64 {
     (x[0] - 1.0).powi(2) + 10.0 * (x[1] + 0.5).powi(2)
 }
 
-/// Return `count` equally spaced nodes from `low` to `high`.
-fn nodes(low: f64, high: f64, count: usize) -> Vec<f64> {
-    (0..count)
-        .map(|i| low + (high - low) * i as f64 / (count - 1) as f64)
-        .collect()
+/// Return the Himmelblau function `(x1^2 + x2 - 11)^2 + (x1 + x2^2 - 7)^2` of one design; it has
+/// four minima of value 0 in `[-5, 5]^2`.
+fn himmelblau(x: ArrayView1<'_, f64>) -> f64 {
+    (x[0].powi(2) + x[1] - 11.0).powi(2) + (x[0] + x[1].powi(2) - 7.0).powi(2)
+}
+
+/// Return one value of `scalar` per row of `designs`: the batch form that `objective_landscape`
+/// calls.
+fn batch_values(designs: ArrayView2<'_, f64>, scalar: fn(ArrayView1<'_, f64>) -> f64) -> Array1<f64> {
+    designs.rows().into_iter().map(scalar).collect()
 }
 
 /// Return a scalar field `values[row, column] = field(x[column], y[row])` on the grid.
@@ -94,17 +109,31 @@ fn main() -> Result<()> {
     let plot = PlotOptions::default();
     let animation = AnimationOptions::default();
 
-    // Background: the objective on a grid of the bounds, contoured at a few levels.
-    let x = nodes(-2.0, 2.0, 41);
-    let y = nodes(-2.0, 2.0, 41);
-    let objective_grid = grid(&x, &y, |a, b| quadratic(array![a, b].view()));
-    let contour: ContourData = contours_2d(
-        &x,
-        &y,
-        objective_grid.view(),
-        &[0.5, 2.0, 5.0, 10.0, 20.0, 40.0],
-        &FieldLimits::default(),
+    // Background: the objective on a grid of the display limits of the bounds, evaluated once and
+    // reused by the gradient, objective, and constraint views. objective_landscape checks the grid
+    // size against the cap before its first call; the levels sit at ten value quantiles, as in
+    // DesignOptPy.
+    let landscape = LandscapeOptions {
+        resolution: 41,
+        ..LandscapeOptions::default()
+    };
+    let limits = |k: usize| design_limits(bounds.lower()[k], bounds.upper()[k], &[start[k]], true);
+    let quadratic_grid = objective_landscape(
+        start.view(),
+        0,
+        1,
+        limits(0)?,
+        limits(1)?,
+        bounds.lower().view(),
+        bounds.upper().view(),
+        &landscape,
+        |designs| Ok(batch_values(designs, quadratic)),
     )?;
+    let levels = quadratic_grid
+        .quantile_levels(10)
+        .unwrap_or_else(|| vec![0.5, 2.0, 5.0, 10.0, 20.0, 40.0]);
+    let contour = quadratic_grid.contours(&levels, &FieldLimits::default())?;
+    let (x, y) = (&quadratic_grid.x, &quadratic_grid.y);
 
     // Conjugate gradients with retained steps, derivatives, and line searches.
     let mut objective = |point: ArrayView1<'_, f64>| Ok(quadratic(point));
@@ -317,11 +346,14 @@ fn main() -> Result<()> {
         });
     }
     let path = Array2::from_shape_fn((points.len(), 2), |(r, c)| points[r][c]);
-    let inequality = [grid(&x, &y, |a, b| a + b - 0.5)];
+    // The constraint boundaries evaluate the constraints on the grid points of the prepared
+    // landscape: one more grid, checked against the cap before its evaluation.
+    check_landscape_budget(1, &landscape)?;
+    let inequality = [grid(x, y, |a, b| a + b - 0.5)];
     let inequality_views = [inequality[0].view()];
     let slice = ConstraintSlice {
-        x: &x,
-        y: &y,
+        x,
+        y,
         inequality: &inequality_views,
         equality: &[],
     };
@@ -348,6 +380,121 @@ fn main() -> Result<()> {
         constraint_data.frame_count(),
         &animation,
         |k| constraint_progress_svg(&constraint_data, Some(k), &constraint_options, &plot),
+    )?;
+
+    // Differential evolution on the Himmelblau function, with retained populations and the
+    // default history (every generation with its population and its starting population).
+    let wide = PointBounds::new(array![-5.0, -5.0], array![5.0, 5.0])?;
+    let mut objective = |point: ArrayView1<'_, f64>| Ok(himmelblau(point));
+    let evolution_options = DifferentialEvolutionOptions {
+        population: PopulationOptions {
+            retain_populations: true,
+            ..PopulationOptions::default()
+        },
+        ..DifferentialEvolutionOptions::default()
+    };
+    let population_run = differential_evolution(
+        &mut objective,
+        &wide.finite_box()?,
+        None,
+        &mut ChaCha8Rng::seed_from_u64(0),
+        &evolution_options,
+        None,
+    )?;
+    println!(
+        "Differential evolution: {} generations, status {}",
+        population_run.n_iterations,
+        population_run.status.as_str()
+    );
+    // Conversion with the DesignOptPy start rule: the starting population of the record, else the
+    // initial population for generation 1, else the population of the preceding retained record
+    // when it is the previous generation; a sparse transition without either cannot be drawn.
+    let initial = population_run.initial_population.as_ref().ok_or_else(|| {
+        DesignOptError::InvalidInput(
+            "the run did not retain its initial population: set retain_populations".into(),
+        )
+    })?;
+    let mut frames: Vec<PopulationFrame<'_>> = Vec::new();
+    for (index, record) in population_run.history.iter().enumerate() {
+        let next = record.population.as_ref().ok_or_else(|| {
+            DesignOptError::InvalidInput("generation populations were not retained".into())
+        })?;
+        let current = match &record.details {
+            Some(
+                PopulationDetails::DifferentialEvolution {
+                    starting_population,
+                    ..
+                }
+                | PopulationDetails::ParticleSwarm {
+                    starting_population,
+                    ..
+                }
+                | PopulationDetails::Genetic {
+                    starting_population,
+                    ..
+                },
+            ) => starting_population.view(),
+            _ if record.iteration == 1 => initial.points.view(),
+            _ => match index.checked_sub(1).map(|i| &population_run.history[i]) {
+                Some(previous) if previous.iteration + 1 == record.iteration => previous
+                    .population
+                    .as_ref()
+                    .map(|p| p.points.view())
+                    .ok_or_else(|| {
+                        DesignOptError::InvalidInput(
+                            "generation populations were not retained".into(),
+                        )
+                    })?,
+                _ => {
+                    return Err(DesignOptError::InvalidInput(
+                        "starting_population is required to plot a sparse population transition"
+                            .into(),
+                    ));
+                }
+            },
+        };
+        frames.push(PopulationFrame {
+            iteration: record.iteration,
+            current,
+            next: next.points.view(),
+        });
+    }
+    // Background of the one panel of a two-variable problem, with six quantile levels.
+    let himmelblau_grid = objective_landscape(
+        initial.points.row(0),
+        0,
+        1,
+        (-5.0, 5.0),
+        (-5.0, 5.0),
+        wide.lower().view(),
+        wide.upper().view(),
+        &landscape,
+        |designs| Ok(batch_values(designs, himmelblau)),
+    )?;
+    let levels = himmelblau_grid
+        .quantile_levels(6)
+        .unwrap_or_else(|| vec![10.0, 50.0, 100.0, 200.0]);
+    let population_contour = himmelblau_grid.contours(&levels, &FieldLimits::default())?;
+    let population_data = PopulationProgressData {
+        frames: &frames,
+        initial_population: initial.points.view(),
+        lower: wide.lower().view(),
+        upper: wide.upper().view(),
+        method: "Differential evolution",
+        contour: Some(&population_contour),
+    };
+    let population_options = PopulationProgressOptions::default();
+    population_progress_svg(&population_data, None, &population_options, &plot)?
+        .write(output.join("population_progress.svg"))?;
+    write_frame_sequence(
+        &output,
+        "population_progress",
+        population_data.frame_count(),
+        &AnimationOptions {
+            slider_label: "generation".into(),
+            ..animation.clone()
+        },
+        |k| population_progress_svg(&population_data, Some(k), &population_options, &plot),
     )?;
 
     // The index page shows the static views and plays each frame sequence with a slider.

@@ -585,6 +585,8 @@ dependencies = [
  "gif",
  "ndarray",
  "quick-xml 0.39.4",
+ "rand",
+ "rand_chacha",
  "resvg",
  "serde",
  "serde_json",

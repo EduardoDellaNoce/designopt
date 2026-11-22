@@ -6,8 +6,9 @@
 
 use designopt_plotting::{
     DesignOptError, FieldLimits, LandscapeGrid, LandscapeOptions, PlotOptions, PointHistoryData,
-    PointResultData, PointResultPlotOptions, ResultPanel, check_landscape_budget, design_limits,
-    objective_landscape, point_optimization_results_svg,
+    PointResultData, PointResultPlotOptions, PopulationFrame, PopulationProgressData,
+    PopulationProgressOptions, ResultPanel, check_landscape_budget, design_limits,
+    objective_landscape, point_optimization_results_svg, population_progress_svg,
 };
 use ndarray::{Array1, Array2, ArrayView2, array};
 use serde_json::Value;
@@ -451,4 +452,46 @@ fn prepared_landscape_feeds_the_dashboard_and_masks_unavailable_values() {
         ),
         Err(DesignOptError::InvalidInput(_))
     ));
+}
+
+/// A population view whose background comes from a prepared grid with one unavailable value
+/// hatches the omitted cells in one `objective-unavailable` group and names them once in its
+/// legend, "objective unavailable", as DesignOptPy does.
+///
+/// Fixture: nodes `0, 1, 2` in both coordinates, values `x + y` with `+inf` at the center node,
+/// levels from `quantile_levels(6)`; one generation of three members in `[0, 2]^2`.
+/// Regression: a hatched area without a legend entry, which a reader takes for a low value.
+#[test]
+fn population_progress_names_unavailable_objective_values() {
+    let nodes = vec![0.0, 1.0, 2.0];
+    let mut values = Array2::from_shape_fn((3, 3), |(j, i)| (i + j) as f64);
+    values[[1, 1]] = f64::INFINITY;
+    let grid = LandscapeGrid::from_values(0, 1, nodes.clone(), nodes, values).unwrap();
+    let levels = grid.quantile_levels(6).unwrap_or_else(|| vec![1.5, 2.5]);
+    let contour = grid.contours(&levels, &FieldLimits::default()).unwrap();
+    let current = array![[0.2, 0.3], [1.7, 0.4], [1.2, 1.8]];
+    let next = current.mapv(|v| 0.5 * v + 0.5);
+    let frames = [PopulationFrame {
+        iteration: 1,
+        current: current.view(),
+        next: next.view(),
+    }];
+    let (lower, upper) = (array![0.0, 0.0], array![2.0, 2.0]);
+    let data = PopulationProgressData {
+        frames: &frames,
+        initial_population: current.view(),
+        lower: lower.view(),
+        upper: upper.view(),
+        method: "Differential evolution",
+        contour: Some(&contour),
+    };
+    let plot = population_progress_svg(
+        &data,
+        Some(0),
+        &PopulationProgressOptions::default(),
+        &PlotOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(class_groups(&plot.svg, "objective-unavailable"), 1);
+    assert_eq!(plot.svg.matches(">objective unavailable<").count(), 1);
 }

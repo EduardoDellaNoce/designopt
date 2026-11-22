@@ -6,10 +6,11 @@
 use designopt_plotting::{
     ConstraintProgressData, ConstraintProgressOptions, ConstraintRecord, DesignOptError,
     GradientProgressData, GradientProgressOptions, GradientStep, HistoryRenderer, LineSearchTrace,
-    LineSearchTrial,
-    ObjectiveProgressData, ObjectiveProgressOptions, PlotOptions, SvgPlot, constraint_progress_svg,
-    design_limits, gradient_progress_svg, line_search_progress_svg, objective_progress_pairs,
-    objective_progress_svg,
+    LineSearchTrial, ObjectiveProgressData, ObjectiveProgressOptions, POPULATION_MATRIX_VARIABLES,
+    PlotOptions, PopulationFrame, PopulationProgressData, PopulationProgressOptions, SvgPlot,
+    constraint_progress_svg, design_limits, gradient_progress_svg, line_search_progress_svg,
+    objective_progress_pairs, objective_progress_svg, population_matrix_pairs,
+    population_progress_svg,
 };
 use ndarray::{Array1, Array2, array};
 use quick_xml::events::{BytesStart, Event};
@@ -951,4 +952,170 @@ fn objective_progress_line_types_follow_the_designoptpy_renderers() {
     let semilogx = draw(HistoryRenderer::SemilogX);
     assert_eq!(semilogx.skipped, line.skipped + 1);
     assert_eq!(marker_centers(&parse(&semilogx)).len(), 3);
+}
+
+/// Owned populations of a population fixture: the initial population and one generation.
+struct PopulationFixture {
+    initial: Array2<f64>,
+    current: Array2<f64>,
+    next: Array2<f64>,
+    lower: Array1<f64>,
+    upper: Array1<f64>,
+}
+
+impl PopulationFixture {
+    /// Return four current and four next members of `dimension` variables in `[-1, 1]`, spread
+    /// over the bounds, and the current members as the initial population.
+    fn new(dimension: usize) -> Self {
+        let current = Array2::from_shape_fn((4, dimension), |(r, c)| {
+            -0.75 + 0.5 * r as f64 + 0.05 * c as f64
+        });
+        let next = current.mapv(|v| 0.6 * v);
+        Self {
+            initial: current.clone(),
+            current,
+            next,
+            lower: Array1::from_elem(dimension, -1.0),
+            upper: Array1::from_elem(dimension, 1.0),
+        }
+    }
+
+    /// Return the one generation, iteration 1.
+    fn frames(&self) -> Vec<PopulationFrame<'_>> {
+        vec![PopulationFrame {
+            iteration: 1,
+            current: self.current.view(),
+            next: self.next.view(),
+        }]
+    }
+}
+
+/// Every case of `G129-population-matrix-pairs.json` gives the recorded `[across, up]` pairs in
+/// panel order, `POPULATION_MATRIX_VARIABLES` equals the recorded matrix cap, and the SVG title of
+/// the population view holds the recorded title note for the capped default case (8 variables)
+/// and for the selection `[0, 3, 7]` of 8 variables.
+///
+/// Fixture: the cases of the file; for the titles, one generation of four members. Exact
+/// comparison.
+/// Regression: a matrix that swaps axes, repeats panels, or hides that it leaves variables out.
+#[test]
+fn population_matrix_pairs_match_reference_vectors() {
+    let file = vectors("G129-population-matrix-pairs.json");
+    assert_eq!(
+        POPULATION_MATRIX_VARIABLES as u64,
+        file["matrix_cap"].as_u64().unwrap()
+    );
+    let fixture = PopulationFixture::new(8);
+    let frames = fixture.frames();
+    for case in file["cases"].as_array().unwrap() {
+        let dimension = case["dimension"].as_u64().unwrap() as usize;
+        let selection: Option<Vec<usize>> = case["selected_variables"].as_array().map(|list| {
+            list.iter()
+                .map(|v| v.as_u64().unwrap() as usize)
+                .collect()
+        });
+        let pairs = population_matrix_pairs(dimension, selection.as_deref()).unwrap();
+        let expected: Vec<[usize; 2]> = case["pairs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| [p[0].as_u64().unwrap() as usize, p[1].as_u64().unwrap() as usize])
+            .collect();
+        assert_eq!(pairs, expected, "{case}");
+        if dimension == 8 {
+            let data = PopulationProgressData {
+                frames: &frames,
+                initial_population: fixture.initial.view(),
+                lower: fixture.lower.view(),
+                upper: fixture.upper.view(),
+                method: "Differential evolution",
+                contour: None,
+            };
+            let options = PopulationProgressOptions {
+                selected_variables: selection,
+                ..PopulationProgressOptions::default()
+            };
+            let plot =
+                population_progress_svg(&data, Some(0), &options, &PlotOptions::default()).unwrap();
+            let title = parse(&plot)
+                .children
+                .iter()
+                .find(|c| c.name == "title")
+                .unwrap()
+                .text
+                .clone();
+            let note = case["title_note"].as_str().unwrap();
+            assert!(title.ends_with(note), "{title} lacks {note}");
+        }
+    }
+}
+
+/// Three variables and one generation of four current and four next members give the three
+/// panels of the lower triangle, each with four markers in its `current-population` group and
+/// four in its `next-population` group, and 24 drawn members in total.
+///
+/// Fixture: members spread over `[-1, 1]^3`, the next population at 0.6 of the current one.
+/// Regression: lost, swapped, or repeated populations.
+#[test]
+fn population_progress_draws_current_and_next_members_per_panel() {
+    let fixture = PopulationFixture::new(3);
+    let frames = fixture.frames();
+    let data = PopulationProgressData {
+        frames: &frames,
+        initial_population: fixture.initial.view(),
+        lower: fixture.lower.view(),
+        upper: fixture.upper.view(),
+        method: "Population",
+        contour: None,
+    };
+    let plot = population_progress_svg(
+        &data,
+        None,
+        &PopulationProgressOptions::default(),
+        &PlotOptions::default(),
+    )
+    .unwrap();
+    assert_eq!((plot.plotted, plot.skipped), (24, 0));
+    let root = parse(&plot);
+    let panels = root.panels();
+    assert_eq!(panels.len(), 3);
+    for panel in panels {
+        assert_eq!(panel.marks("current-population"), 4);
+        assert_eq!(panel.marks("next-population"), 4);
+    }
+}
+
+/// A selection of 12 variables needs 66 panels, more than a figure holds: the view returns the
+/// panel-bound error before it reads the data, so a population of the wrong width does not change
+/// the error.
+///
+/// Fixture: 12 bounds and a generation whose populations have 3 columns (inconsistent data).
+/// Regression: an oversized figure, or a bound that is checked only after work that grows with the
+/// selection.
+#[test]
+fn population_progress_rejects_selection_beyond_the_panel_bound() {
+    let fixture = PopulationFixture::new(3);
+    let frames = fixture.frames();
+    let (lower, upper) = (Array1::from_elem(12, -1.0), Array1::from_elem(12, 1.0));
+    let data = PopulationProgressData {
+        frames: &frames,
+        initial_population: fixture.initial.view(),
+        lower: lower.view(),
+        upper: upper.view(),
+        method: "Population",
+        contour: None,
+    };
+    let options = PopulationProgressOptions {
+        selected_variables: Some((0..12).collect()),
+        ..PopulationProgressOptions::default()
+    };
+    let Err(DesignOptError::InvalidInput(message)) =
+        population_progress_svg(&data, None, &options, &PlotOptions::default())
+    else {
+        panic!("12 variables must be rejected");
+    };
+    assert_eq!(
+        message,
+        "population matrix of 12 variables needs 66 panels; select at most 11 variables"
+    );
 }

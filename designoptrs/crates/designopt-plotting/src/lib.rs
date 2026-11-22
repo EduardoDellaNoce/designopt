@@ -105,9 +105,11 @@ pub use population_stages::{
 pub use progress::{
     ConstraintProgressData, ConstraintProgressOptions, ConstraintRecord, ConstraintSlice,
     GradientProgressData, GradientProgressOptions, GradientStep, LineSearchSelection,
-    LineSearchTrace, LineSearchTrial, ObjectiveProgressData, ObjectiveProgressOptions, PairContour,
-    constraint_progress_svg, design_limits, gradient_progress_svg, line_search_progress_svg,
-    objective_progress_pairs, objective_progress_svg,
+    LineSearchTrace, LineSearchTrial, ObjectiveProgressData, ObjectiveProgressOptions,
+    POPULATION_MATRIX_VARIABLES, PairContour, PopulationFrame, PopulationProgressData,
+    PopulationProgressOptions, constraint_progress_svg, design_limits, gradient_progress_svg,
+    line_search_progress_svg, objective_progress_pairs, objective_progress_svg,
+    population_matrix_pairs, population_progress_svg,
 };
 pub use projection::{LineOptions, MarkerOptions, ProjectionData, ProjectionStyle, projection_svg};
 pub use scene::{

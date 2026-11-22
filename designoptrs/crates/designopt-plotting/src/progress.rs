@@ -1,5 +1,5 @@
-//! Optimization progress views: gradient steps, line-search trials, constrained progress, and
-//! objective progress of a point optimization.
+//! Optimization progress views: gradient steps, line-search trials, constrained progress,
+//! objective progress, and population progress of a point optimization.
 //!
 //! Behavior: each view takes a plain data record that borrows the arrays of one run, and draws one
 //! SVG figure of several panels. `frame: None` draws the static view; `frame: Some(k)` draws
@@ -31,6 +31,7 @@ mod constraint;
 mod gradient;
 mod line_search;
 mod objective;
+mod population;
 
 pub use constraint::{
     ConstraintProgressData, ConstraintProgressOptions, ConstraintRecord, ConstraintSlice,
@@ -45,6 +46,10 @@ pub use line_search::{
 pub use objective::{
     ObjectiveProgressData, ObjectiveProgressOptions, PairContour, objective_progress_pairs,
     objective_progress_svg,
+};
+pub use population::{
+    POPULATION_MATRIX_VARIABLES, PopulationFrame, PopulationProgressData,
+    PopulationProgressOptions, population_matrix_pairs, population_progress_svg,
 };
 
 use crate::diagnostic::label_check;
@@ -580,14 +585,37 @@ pub(crate) fn compose(
     columns: usize,
     panels: Vec<Placed>,
 ) -> Result<SvgPlot> {
+    compose_with_notes(title, &[], cell, rows, columns, panels)
+}
+
+/// Height of one note line below the title of a composed progress figure, in pixels.
+const TITLE_NOTE_LINE: f64 = 18.0;
+
+/// Compose panels as [`compose`] does, with `notes` as extra lines of 13-pixel text below the
+/// title. The title band grows by 18 pixels per note line, so only a figure with notes (for
+/// example the zoom caption of a static population view) is taller than its frames.
+pub(crate) fn compose_with_notes(
+    title: &str,
+    notes: &[String],
+    cell: (u32, u32),
+    rows: usize,
+    columns: usize,
+    panels: Vec<Placed>,
+) -> Result<SvgPlot> {
+    let band = TITLE_BAND + TITLE_NOTE_LINE * notes.len() as f64;
     let width = cell.0 as usize * columns;
-    let height = TITLE_BAND as usize + cell.1 as usize * rows;
+    let height = band as usize + cell.1 as usize * rows;
     if width > 32768 || height > 32768 {
         return Err(invalid("progress figure exceeds 32768 pixels per side"));
     }
+    let full: String = std::iter::once(title)
+        .chain(notes.iter().map(String::as_str))
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n");
     let mut svg = format!(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\" viewBox=\"0 0 {width} {height}\" role=\"img\"><title>{}</title><rect width=\"100%\" height=\"100%\" fill=\"{BACKGROUND}\"/>",
-        escape(title)
+        escape(&full)
     );
     if !title.is_empty() {
         write!(
@@ -595,6 +623,16 @@ pub(crate) fn compose(
             "<text x=\"{:.1}\" y=\"24\" text-anchor=\"middle\" font-family=\"{FONT_FAMILY}\" font-size=\"18\" fill=\"{TEXT}\">{}</text>",
             width as f64 / 2.0,
             crate::label_markup(title)
+        )
+        .unwrap();
+    }
+    for (index, note) in notes.iter().enumerate() {
+        write!(
+            svg,
+            "<text x=\"{:.1}\" y=\"{:.1}\" text-anchor=\"middle\" font-family=\"{FONT_FAMILY}\" font-size=\"13\" fill=\"{TEXT}\">{}</text>",
+            width as f64 / 2.0,
+            24.0 + TITLE_NOTE_LINE * (index + 1) as f64,
+            escape(note)
         )
         .unwrap();
     }
@@ -617,7 +655,7 @@ pub(crate) fn compose(
             &text[end + 1..text.len() - 6],
             index,
             (placed.column * cell.0 as usize) as f64,
-            TITLE_BAND + (placed.row * cell.1 as usize) as f64,
+            band + (placed.row * cell.1 as usize) as f64,
             size,
             size,
         );

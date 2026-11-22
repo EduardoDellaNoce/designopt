@@ -896,39 +896,13 @@ fn draw_panel(
         )
         .unwrap();
     }
-    if !panel.outside.is_empty() {
-        // Each design outside the zoom window gets a small grey triangle on the nearest window
-        // edge, pointing outward: left or right when x is outside, otherwise down or up.
-        let (x0, x1) = panel.x_limits;
-        let (y0, y1) = panel.y_limits;
-        svg.push_str("<g class=\"edge-glyph\">");
-        for p in panel.outside.iter().filter(|p| finite(p)) {
-            let (x, y) = canvas.point(p[0].clamp(x0, x1), p[1].clamp(y0, y1));
-            let (dx, dy) = if p[0] < x0 {
-                (-1.0, 0.0)
-            } else if p[0] > x1 {
-                (1.0, 0.0)
-            } else if p[1] < y0 {
-                (0.0, 1.0)
-            } else {
-                (0.0, -1.0)
-            };
-            let (h, w) = (5.0, 3.5);
-            write!(
-                svg,
-                "<path d=\"M{:.2},{:.2}L{:.2},{:.2}L{:.2},{:.2}Z\" fill=\"{}\"/>",
-                x + dx * h,
-                y + dy * h,
-                x - dy * w,
-                y + dx * w,
-                x + dy * w,
-                y - dx * w,
-                hex(NEUTRAL_COLOR)
-            )
-            .unwrap();
-        }
-        svg.push_str("</g>");
-    }
+    edge_glyphs_svg(
+        &mut svg,
+        &canvas,
+        &panel.outside,
+        panel.x_limits,
+        panel.y_limits,
+    );
     canvas.svg.push_str(&svg);
     let height = canvas.figure_height;
     let finished = canvas.finish_with_note("", plotted, skipped);
@@ -942,4 +916,50 @@ fn draw_panel(
         plotted,
         skipped,
     })
+}
+
+/// Draw one group of class `edge-glyph`: for each finite design of `outside`, a small grey
+/// triangle on the nearest edge of the zoom window `x_limits` by `y_limits`, pointing outward (left
+/// or right when x is outside, otherwise down or up). Nothing is drawn without such a design.
+/// Glyphs are not records and add no count; the stage views and the generic population view share
+/// this drawing.
+pub(crate) fn edge_glyphs_svg(
+    svg: &mut String,
+    canvas: &Canvas,
+    outside: &[[f64; 2]],
+    x_limits: (f64, f64),
+    y_limits: (f64, f64),
+) {
+    if outside.is_empty() {
+        return;
+    }
+    let (x0, x1) = x_limits;
+    let (y0, y1) = y_limits;
+    svg.push_str("<g class=\"edge-glyph\">");
+    for p in outside.iter().filter(|p| p[0].is_finite() && p[1].is_finite()) {
+        let (x, y) = canvas.point(p[0].clamp(x0, x1), p[1].clamp(y0, y1));
+        let (dx, dy) = if p[0] < x0 {
+            (-1.0, 0.0)
+        } else if p[0] > x1 {
+            (1.0, 0.0)
+        } else if p[1] < y0 {
+            (0.0, 1.0)
+        } else {
+            (0.0, -1.0)
+        };
+        let (h, w) = (5.0, 3.5);
+        write!(
+            svg,
+            "<path d=\"M{:.2},{:.2}L{:.2},{:.2}L{:.2},{:.2}Z\" fill=\"{}\"/>",
+            x + dx * h,
+            y + dy * h,
+            x - dy * w,
+            y + dx * w,
+            x + dy * w,
+            y - dx * w,
+            hex(NEUTRAL_COLOR)
+        )
+        .unwrap();
+    }
+    svg.push_str("</g>");
 }
