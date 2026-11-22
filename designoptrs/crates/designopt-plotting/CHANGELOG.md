@@ -217,6 +217,21 @@
   rule for wide positive values.
 - Add `serde_json` (with `float_roundtrip`) as a dev-dependency, so the tests read the DesignOptPy reference
   vectors in `tests/data/reference-vectors` bit for bit. `tests/data/SOURCE-LICENSE.txt` lists their sources.
+- Add `PlotOptions` text sizes `text_font_size`, `axes_font_size`, `label_font_size`, `title_font_size`, and
+  `legend_font_size` (defaults 12, 14, 16, 18, and 14 pixels: no visible change) and `interpreter`
+  (`TextInterpreter::Tex` default, `None` shows carets literally), with the category names of DesignOptPy
+  `format_figure_text`. Every renderer that takes `PlotOptions` draws these sizes; texts at another size keep their
+  ratio to their category, and layout bands grow with their text. `PlotOptions::validate` rejects a size that is not
+  finite and positive ("font sizes must be finite and positive"). `sso_metric_views`, `sso_comparison_views`, and
+  `surrogate_sections_svg` draw the default sizes. The member numbers of `truss_diagnostic_svg`
+  (`TrussTextStyle::fontsize: None`) and the scene labels follow `text_font_size`.
+- Add `LengthUnit` (`px`, `pt`, `in`, `cm`, `mm`) and `PlotOptions::set_figure_size` (physical size at 96 pixels per
+  inch, rounded to whole pixels; sizes under 240 by 200 pixels are an input error).
+- Legend entry texts carry an explicit `font-size` (the legend size); before, they took the 14-pixel size of the
+  root group. The SSO multi-panel frame writes the size of its panel titles too. Result signal: none.
+- Visible change: a `ColorCategory` or `SceneLegendEntry` with an empty label gets no legend entry, as series and
+  boxes already did. The same holds for an empty Bayesian curve, mean, or earlier-design label and for a projection
+  layer with an empty label. The samples and marks stay drawn.
 
 ### Truss figures and component panels
 

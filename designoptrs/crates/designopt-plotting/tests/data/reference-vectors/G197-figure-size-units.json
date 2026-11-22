@@ -1,0 +1,71 @@
+{
+  "description": "designoptpy.core.plotting.set_figure_size(figure, size, units=units) on a figure with dpi=100, read back with figure.get_size_inches(). Physical units convert at 1 in = 2.54 cm = 25.4 mm = 72 pt: size_inches = size / units_per_inch. Pixels convert through the figure resolution (size / dpi); the case marked python_only does not apply to DesignOptRs, whose pixel is the CSS reference pixel of 1/96 inch. Compare size_inches with relative tolerance 1e-12. Generated with Python 3.13.5, Matplotlib 3.11.1, and Pillow 13.0.0.",
+  "cases": [
+    {
+      "name": "inches",
+      "dpi": 100,
+      "size": [
+        4,
+        3
+      ],
+      "units": "in",
+      "size_inches": [
+        4.0,
+        3.0
+      ]
+    },
+    {
+      "name": "centimeters",
+      "dpi": 100,
+      "size": [
+        8,
+        6
+      ],
+      "units": "cm",
+      "size_inches": [
+        3.149606299212598,
+        2.3622047244094486
+      ]
+    },
+    {
+      "name": "millimeters",
+      "dpi": 100,
+      "size": [
+        80,
+        60
+      ],
+      "units": "mm",
+      "size_inches": [
+        3.1496062992125986,
+        2.362204724409449
+      ]
+    },
+    {
+      "name": "points",
+      "dpi": 100,
+      "size": [
+        288,
+        216
+      ],
+      "units": "pt",
+      "size_inches": [
+        4.0,
+        3.0
+      ]
+    },
+    {
+      "name": "pixels",
+      "dpi": 100,
+      "size": [
+        640,
+        480
+      ],
+      "units": "px",
+      "size_inches": [
+        6.4,
+        4.8
+      ],
+      "python_only": true
+    }
+  ]
+}

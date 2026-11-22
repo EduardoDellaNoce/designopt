@@ -45,12 +45,66 @@ signed quantity to blue (negative), the mid grey `SIGNED_ZERO_COLOR` (#949494, z
 A diverging key keeps zero grey also for asymmetric limits such as [-1, 3]: each sign has its own arm.
 `darker_color` and `is_light_color` give outlines for the light colors.
 
+Text sizes and markup:
+
+`PlotOptions` holds five text sizes in pixels, the SVG user unit (1 pixel = 1/96 inch = 0.75 point). The
+categories have the names of DesignOptPy `format_figure_text`:
+
+| Field | Default | Texts |
+| --- | --- | --- |
+| `text_font_size` | 12 | Method and count notes, direct line labels, annotation chips (truss member numbers, scene labels), "interval unavailable" marks, scene notes, and every other text without a category. |
+| `axes_font_size` | 14 | Tick labels of axes and color keys, numbers on scene box edges; the root `<g font-size>` of a figure. |
+| `label_font_size` | 16 | Axis labels, color-key titles, scene axis names, and panel captions. |
+| `title_font_size` | 18 | Figure and grid titles. |
+| `legend_font_size` | 14 | Legend entries; a legend row is 1.5 times this size high. |
+
+The defaults are the former fixed sizes, so a figure with default options does not change. A text that a figure
+draws at another size keeps its ratio to its category: the 13-pixel histogram caption of `scatter_matrix_svg` is
+13/16 of `label_font_size`. The layout bands (title, notes, legend rows, tick labels, axis labels) grow with their
+text, so larger text leaves a smaller data area; a text that no longer fits gives the "figure is too small" input
+error. Each size must be finite and positive (`"font sizes must be finite and positive"`). DesignOptPy
+`use_minimum_font_size` has no counterpart: a native figure is drawn new from its options, so no larger earlier size
+exists to keep. `sso_metric_views`, `sso_comparison_views`, and `surrogate_sections_svg` take no `PlotOptions` and
+draw the default sizes.
+
+`PlotOptions::interpreter` (`TextInterpreter`, shared names `tex` and `none`) decides whether markup is processed in
+titles, axis labels, color-key labels, scene axis names, truss key labels, and the unit labels of candidate slices.
+The styled projection and the region-evolution figures also apply it to their panel titles, legend entries, and
+notes. `TextInterpreter::Tex`, the default, draws a power such as "^3" or "^-2" as a superscript, so "volume (m^3)"
+reads m³; `TextInterpreter::None` shows every character as written. Tick labels are numbers that the figure writes,
+so their powers of ten stay superscripts. DesignOptPy also accepts `"latex"`, which typesets text with an external
+LaTeX installation; an SVG writer has no typesetting engine, so `TextInterpreter::from_name("latex")` is `None`.
+
+`PlotOptions::set_figure_size(size, units)` sets `width` and `height` from a physical size in a `LengthUnit`
+(`px`, `pt`, `in`, `cm`, `mm`) at 96 pixels per inch, rounded to whole pixels. SVG and CSS define the pixel as
+1/96 inch, so the figure has this size when it is printed or embedded at its natural size. The text sizes keep
+their pixel values, so a smaller figure shows relatively larger text. Units relative to the screen or the system
+font do not exist: an SVG file has neither.
+
+```rust
+use designopt_plotting::{LengthUnit, PlotOptions, TextInterpreter};
+
+let mut options = PlotOptions {
+    label_font_size: 20.0,
+    interpreter: TextInterpreter::None,
+    ..PlotOptions::default()
+};
+// 8 cm by 6 cm: 302 by 227 pixels at 96 pixels per inch.
+options.set_figure_size([8.0, 6.0], LengthUnit::Centimeters)?;
+assert_eq!((options.width, options.height), (302, 227));
+# Ok::<(), designopt_core::DesignOptError>(())
+```
+
 Layout rules:
 
 - The title, an optional method note, and the legend sit above the data area, so a legend never
   covers data. A legend that leaves less than 60 pixels of data height returns an error. A line break
   in a legend label starts a new line of that entry; its row grows by one legend row per line, and
   the key sits at the middle of the lines. An abbreviated label stays on one line.
+- A legend entry whose text the caller gives (a `Series2d`, `Band2d`, `BoxOverlay`, `ColorCategory`, or
+  `SceneLegendEntry` label, a Bayesian curve, mean, or earlier-design label, or a projection layer label) is drawn
+  only when the label is not empty, and a figure without entries draws no legend, as DesignOptPy `legend_valid`
+  does. The marks of an unlabeled entry stay drawn: a key without text would name nothing.
 - Ticks are 1, 2, or 5 times a power of ten. Values from 10^-3 to below 10^5 are written plainly;
   others share one ×10^k factor at the axis end. Minus signs are typographic. Logarithmic axes label
   their decades `10^k` instead (see "Axis scales").
@@ -236,15 +290,18 @@ Overlays retain caller-defined geometric meaning. They do not classify samples.
 Automatic axes include these rectangles.
 
 `PlotOptions` exposes `title`, `x_label`, `y_label`, `width`, `height`, `x_limits`, `y_limits`, `max_points`,
-`color_label`, `equal_aspect`, `x_scale`, and `y_scale`. `color_label` names the color key of `heatmap_svg` and `truss_svg`.
+`color_label`, `equal_aspect`, `x_scale`, `y_scale`, the text sizes `text_font_size`, `axes_font_size`,
+`label_font_size`, `title_font_size`, and `legend_font_size`, and `interpreter` (see "Text sizes and markup").
+`set_figure_size` sets `width` and `height` from a physical size. `color_label` names the color key of `heatmap_svg` and `truss_svg`.
 `x_scale` and `y_scale` (default `AxisScale::Linear`) select the axis scales of `history_svg`, `history_xy_svg`,
 and `diagnostic_svg`; every other plot function rejects a scale that is not linear (see "Axis scales").
 `equal_aspect` set to `Some(true)` or `Some(false)` overrides the shared-unit rule of the spatial views and
 the one-scale default of `surrogate_svg`, and sets the scales of `diagnostic_svg`; `None` keeps the rule of
 each function, which is independent scales for `diagnostic_svg`.
-Use `PlotOptions::default()` for a 640 by 480 pixel plot on white and 100000-item input limit.
-The default gives 14-pixel text on a 640-pixel width, the ratio of the Matplotlib defaults.
-For a figure scaled to one journal column, a smaller `width` and `height` give larger text.
+Use `PlotOptions::default()` for a 640 by 480 pixel plot on white and 100000-item input limit, with 12-, 14-, 16-,
+18-, and 14-pixel text (general text, tick labels, axis labels, titles, legend entries) and `TextInterpreter::Tex`.
+The default gives 14-pixel tick labels on a 640-pixel width, the ratio of the Matplotlib defaults.
+For a figure scaled to one journal column, larger text sizes, or a smaller `width` and `height`, give larger text.
 The SSO views (`sso_metric_views`, `sso_comparison_views`) take `style::FigureColumn` instead.
 Image width must be at least 240 pixels. Height must be at least 200 pixels.
 There is no fixed upper image-size cap; dimensions must remain representable.

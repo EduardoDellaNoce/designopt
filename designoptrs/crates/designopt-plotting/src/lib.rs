@@ -204,8 +204,11 @@ pub struct PlotOptions {
     /// times this size high. DesignOptPy `legend_font_size`.
     pub legend_font_size: f64,
     /// Whether markup in titles, axis labels, color-key labels, scene axis names, truss key labels,
-    /// and candidate-slice unit labels is processed. Default [`TextInterpreter::Tex`]. Legend
-    /// entries and notes are always literal. DesignOptPy `interpreter`.
+    /// and candidate-slice unit labels is processed. Default [`TextInterpreter::Tex`]. The styled
+    /// projection ([`projection_svg`]) and the region-evolution figure
+    /// ([`component_evolution_svg`]) also apply it to their panel titles, legend entries, and
+    /// notes; other legend entries and notes are always literal. Tick labels are numbers that the
+    /// figure writes, so their powers of ten stay superscripts. DesignOptPy `interpreter`.
     pub interpreter: TextInterpreter,
 }
 
@@ -382,8 +385,8 @@ impl PlotOptions {
 ///
 /// Behavior: [`PlotOptions::interpreter`] selects it. It governs the texts that carry markup:
 /// titles, axis labels, color-key labels, scene axis names, truss key labels, and the unit labels
-/// of candidate slices. Legend entries and notes are always literal. Every text is XML-escaped in
-/// both cases.
+/// of candidate slices, and in [`projection_svg`] and [`component_evolution_svg`] also the panel
+/// titles, legend entries, and notes. Every text is XML-escaped in both cases.
 ///
 /// The names are those of DesignOptPy `format_figure_text(interpreter=...)`: `"tex"` and `"none"`.
 /// DesignOptPy also accepts `"latex"`, which typesets text with an external LaTeX installation;

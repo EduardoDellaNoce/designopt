@@ -49,7 +49,8 @@ pub struct MarkerOptions {
     pub edge_width: Option<f64>,
     /// Opacity of the marks and of their legend key, the Matplotlib `alpha`, in `[0, 1]`.
     pub opacity: Option<f64>,
-    /// Legend label of the layer.
+    /// Legend label of the layer. `None` keeps the default label of the layer; `Some("")` draws
+    /// the marks without a legend entry (the legend rule of DesignOptPy `legend_valid`).
     pub label: Option<String>,
 }
 
@@ -76,7 +77,8 @@ pub struct ProjectionStyle {
     /// last color. At least one color. Default `[BAD_COLOR]`.
     pub requirement_colors: Vec<[u8; 3]>,
     /// Legend label of each violated requirement; a missing label reads "violates requirement
-    /// {k}" with a one-based `k`. Default empty.
+    /// {k}" with a one-based `k`, and an empty label draws the marks without a legend entry.
+    /// Default empty.
     pub requirement_labels: Vec<String>,
     /// Color of model-rejected rows. Default `NEUTRAL_COLOR`.
     pub rejected_color: [u8; 3],
@@ -184,7 +186,9 @@ fn radius_of(area: f64) -> f64 {
 /// bounds), and the row limit `max_points`.
 ///
 /// Output: the SVG with a legend above the axes that names each drawn layer with its count of
-/// rows ("valid design (12)"), then "box intervals" and "solution box" when drawn. `plotted`
+/// rows ("valid design (12)"), then "box intervals" and "solution box" when drawn; a layer with an
+/// empty label gets no legend entry, and without entries no legend is drawn. The text sizes and
+/// the interpreter of `options` apply (see [`PlotOptions`]). `plotted`
 /// counts the rows with finite coordinates once, also when a row carries several marks;
 /// `skipped` counts the rows with a nonfinite coordinate.
 ///
@@ -422,7 +426,8 @@ pub fn projection_svg(
                 opacity: layer.opacity,
             }
         };
-        if !layer.rows.is_empty() {
+        // The legend rule: a layer without a label names nothing, so it gets no key.
+        if !layer.rows.is_empty() && !layer.label.is_empty() {
             // The key outline is at least one pixel wide, so a thin outline stays visible. A zero
             // width stays zero: a mark that draws nothing has an empty key, and the text stays.
             legend.push(Key::Glyph {

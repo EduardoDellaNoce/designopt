@@ -118,8 +118,9 @@ Surrogate model sections (package designoptpy-surrogate):
   section_queries_match_the_reference_vector in tests/surrogate_views.rs reads
   it (absolute 1e-12, call counts exact).
 
-Color palettes, azimuth rotation, and axis scales (packages designoptpy-core
-and designoptpy-point, and the Matplotlib 3.11.1 scales that DesignOptPy uses):
+Color palettes, figure sizes, azimuth rotation, and axis scales (packages
+designoptpy-core and designoptpy-point, and the Matplotlib 3.11.1 scales that
+DesignOptPy uses):
 
 - G190-palette-tables.json: color_palette_ibm, color_palette_okabe_ito, and
   color_palette_tol of designoptpy.core.plotting.colors, with the color names of
@@ -129,6 +130,11 @@ and designoptpy-point, and the Matplotlib 3.11.1 scales that DesignOptPy uses):
   color_palette_tol of designoptpy.core.plotting.colors with index and name
   requests. The test palette_selection_matches_the_reference_vector in
   tests/palettes.rs reads it (exact).
+- G197-figure-size-units.json: set_figure_size of
+  designoptpy.core.plotting.figures (Matplotlib 3.11.1), read back as inches.
+  The test physical_figure_sizes_convert_at_96_pixels_per_inch in
+  tests/figure_text_and_size.rs reads its physical-unit cases (exact pixel
+  counts at 96 pixels per inch) and skips the case marked python_only.
 - G198-azimuth-rotation-schedule.json: save_gif_video_3d_azimuth_rotation of
   designoptpy.core.plotting.figures (Matplotlib 3.11.1), recorded at the
   view_init calls of the axes. The test

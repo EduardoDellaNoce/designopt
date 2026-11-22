@@ -441,8 +441,10 @@ fn class_color(panel: &EvolutionPanel, class: EvolutionSampleClass) -> [u8; 3] {
 ///
 /// Inputs: `panel`, the supplied region slices, samples, classes, colors, and texts of one
 /// component in one iteration (see [`EvolutionPanel`]); `legend`, the legend switch, title, and the
-/// states and classes to name; `options`, the figure width and height and the record limit
-/// `max_points` (the axis labels and limits come from the panel).
+/// states and classes to name; `options`, the figure width and height, the record limit
+/// `max_points`, the text sizes, and the interpreter (the axis labels and limits come from the
+/// panel). The note of a first iteration takes `options.text_font_size`, the legend
+/// `options.legend_font_size`, and the panel title 14/16 of `options.label_font_size`.
 ///
 /// Output: two coordinates draw, in a square data area over the panel limits (the largest square
 /// that fits the figure, centered), each region as its filled slice triangles with its outline (the
