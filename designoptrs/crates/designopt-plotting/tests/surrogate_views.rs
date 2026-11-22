@@ -1,6 +1,7 @@
 //! Protect the section figure of a model: its queries, its validation, its band, and its prediction check.
 //! Protect the classifier training figures: the positive-class groups, their legend texts, and the support
-//! vectors. Protect the cross-validation figure: its fold partition, its metric titles, and its counts.
+//! vectors. Protect the cross-validation figure: its fold partition, its metric titles, its counts, and its
+//! marker budget.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -706,6 +707,44 @@ fn pooled_layout_draws_one_panel_per_measure() -> Result<()> {
     assert!(
         plot.svg
             .contains("held-out predictions shown: 11; omitted as nonfinite: 1")
+    );
+    Ok(())
+}
+
+/// `max_points` bounds the drawn markers, the count that `plotted` reports. Fixture: one measure with residual
+/// panels and two rows; the first row (observation `1e308`, prediction `-1e308`) draws its comparison marker
+/// but omits its residual, because the error overflows `f64`, and the second row draws both markers. So
+/// `max_points = 3` draws the figure and `max_points = 2` is an input error with the shared text.
+///
+/// Regression: a budget that counted the omitted residual marker and rejected a figure within `max_points`.
+#[test]
+fn cross_validation_budget_counts_drawn_markers() -> Result<()> {
+    let truth = array![[1e308], [0.0]];
+    let predictions = array![[-1e308], [0.5]];
+    let fold_index = [0, 1];
+    let (r_squared, rmse) = (array![0.5], array![1.0]);
+    let metrics = RegressionMetricsView {
+        r_squared: r_squared.view(),
+        rmse: rmse.view(),
+    };
+    let data = CrossValidationData {
+        true_measures: truth.view(),
+        predictions: predictions.view(),
+        fold_index: &fold_index,
+        metrics,
+        fold_metrics: &[],
+    };
+    let options = |max_points: usize| CrossValidationPlotOptions {
+        show_residuals: true,
+        max_points,
+        ..Default::default()
+    };
+    let plot = cross_validation_svg(&data, &options(3))?;
+    assert_eq!((plot.plotted, plot.skipped), (3, 1));
+    let result = cross_validation_svg(&data, &options(2));
+    assert!(
+        matches!(&result, Err(DesignOptError::InvalidInput(message)) if message == "cross-validation markers over all panels exceed max_points"),
+        "{result:?}"
     );
     Ok(())
 }

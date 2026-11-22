@@ -198,7 +198,8 @@ pub struct ProgressPlotOptions {
     /// that its panels need. Default 690.
     pub height: u32,
     /// Largest number of drawn designs (training or observed designs plus selected designs) of one
-    /// figure; positive. Default 100000.
+    /// figure, the count that `plotted` reports; positive. A slice figure counts only the designs
+    /// that its slabs hold. Default 100000.
     pub max_points: usize,
 }
 
@@ -706,12 +707,38 @@ pub fn top_down_iteration_progress_svg(
                 .map(|round| round.selected_designs.nrows())
                 .sum::<usize>()
     };
+    // The designs that a figure draws: every row, except that a slice figure draws only the rows
+    // that a slab holds, with the rule of `slice_figure`.
+    let edges = match route {
+        Route::Slices { count, low, high } => Some(slab_edges(low, high, count).0),
+        _ => None,
+    };
+    let drawn = |designs: ArrayView2<'_, f64>| match &edges {
+        Some(edges) => (0..designs.nrows())
+            .filter(|&row| {
+                (0..edges.len() - 1).any(|slab| slab_holds(edges, slab, designs[[row, 2]]))
+            })
+            .count(),
+        None => designs.nrows(),
+    };
+    let observed_drawn = |position: usize| {
+        history
+            .initial_designs
+            .into_iter()
+            .chain(
+                history.rounds[..position]
+                    .iter()
+                    .map(|round| round.selected_designs),
+            )
+            .map(drawn)
+            .sum::<usize>()
+    };
     for &position in &positions {
         let round = &history.rounds[position];
         let shown = round.snapshot.as_ref().map_or_else(
-            || observed_rows(position),
-            |snapshot| snapshot.training_designs.nrows(),
-        ) + round.selected_designs.nrows();
+            || observed_drawn(position),
+            |snapshot| drawn(snapshot.training_designs),
+        ) + drawn(round.selected_designs);
         if shown > options.max_points {
             return Err(invalid(
                 "a progress figure draws more designs than max_points",
@@ -955,6 +982,21 @@ fn slab_edges(low: f64, high: f64, count: usize) -> (Vec<f64>, Vec<f64>) {
     (edges, centers)
 }
 
+/// Return whether slab `index` holds a design whose third coordinate is `x3`.
+///
+/// Inputs: the `count + 1` nondecreasing slab edges of [`slab_edges`], a slab index below `count`,
+/// and a finite third coordinate. Output: `edges[index] <= x3 < edges[index + 1]`; the last slab
+/// has no upper bound, so it also holds designs above the box. No slab holds a design below the
+/// box. The slice figures draw and the design budget counts the designs with this rule.
+fn slab_holds(edges: &[f64], index: usize, x3: f64) -> bool {
+    let upper = if index + 2 < edges.len() {
+        edges[index + 1]
+    } else {
+        f64::INFINITY
+    };
+    edges[index] <= x3 && x3 < upper
+}
+
 /// Predict the grid or grids of one round for every measure.
 ///
 /// Inputs: the snapshot, the route, the query box (one coordinate range per design variable), the
@@ -1180,12 +1222,24 @@ fn draw_map(canvas: &mut Canvas, layers: &MapLayers<'_>) -> Result<()> {
         );
         let low = values.iter().copied().fold(f64::INFINITY, f64::min);
         let high = values.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        // A node exactly at the limit lies on the boundary, and its score is zero. `filled_region`
+        // would replace that zero by a tiny positive value scaled to max(1, largest score), which
+        // moves the boundary away from the node when the predictions are small. The smallest
+        // positive `f64` (a subnormal number) keeps the interpolated crossing at that node, up to
+        // rounding, for every violating neighbor of normal magnitude.
+        let on_limit = |score: f64| {
+            if score == 0.0 {
+                f64::from_bits(1)
+            } else {
+                score
+            }
+        };
         let mut bands = Vec::new();
         if lower.is_finite() && low < lower {
             bands.push(
                 values
                     .iter()
-                    .map(|&v| (v < lower, v - lower))
+                    .map(|&v| (v < lower, on_limit(v - lower)))
                     .collect::<Vec<_>>(),
             );
         }
@@ -1193,7 +1247,7 @@ fn draw_map(canvas: &mut Canvas, layers: &MapLayers<'_>) -> Result<()> {
             bands.push(
                 values
                     .iter()
-                    .map(|&v| (v > upper, upper - v))
+                    .map(|&v| (v > upper, on_limit(upper - v)))
                     .collect::<Vec<_>>(),
             );
         }
@@ -1586,15 +1640,9 @@ fn slice_figure(
         let (row, column) = (index / columns, index % columns);
         let bottom = row + 1 == rows || index + columns >= count;
         let first = column == 0;
-        // A slab holds the designs with edge_i <= x3 < edge_i+1; the last slab has no upper bound.
-        let upper_edge = if index + 1 < count {
-            edges[index + 1]
-        } else {
-            f64::INFINITY
-        };
         let in_slab = |designs: ArrayView2<'_, f64>| {
             (0..designs.nrows())
-                .filter(|&row| designs[[row, 2]] >= edges[index] && designs[[row, 2]] < upper_edge)
+                .filter(|&row| slab_holds(&edges, index, designs[[row, 2]]))
                 .collect::<Vec<usize>>()
         };
         let training_rows = in_slab(spec.designs.view());

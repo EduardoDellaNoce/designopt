@@ -529,7 +529,8 @@ metrics; it does not compute them again.
 All panels of one measure share one range, so the folds compare directly; both axes of a panel have that range and
 one screen scale, so the distance of a point from the identity line is its error in the units of the measure.
 `show_residuals` adds a residual panel (prediction minus observation) below each panel. `plotted` counts every drawn
-marker over all panels; a nonfinite pair or residual is omitted and counted in `skipped`.
+marker over all panels, and `max_points` bounds that count; a nonfinite pair or residual is omitted and counted in
+`skipped`.
 `CrossValidationPlotOptions` holds `panels`, `measure_names`, `show_reference_line`, `show_metrics`,
 `show_residuals`, and `max_columns` with the names and defaults of DesignOptPy `plot_cross_validation_predictions`,
 and `panel_width`, `panel_height`, and `max_points`. A figure holds at most 64 comparison panels.
@@ -587,7 +588,8 @@ prediction closure.
 `iterations`, `design_variable_names`, `measure_names`, `equal_aspect`, `slices`, `max_columns`, `maximum_figures`, and
 `prediction_batch_size` with the names and defaults of DesignOptPy `plot_top_down_iteration_progress`, and `width`,
 `height`, and `max_points`. DesignOptPy `figure_options` and the artist style options have no counterpart, and `slices`
-is at most 64. `plotted` counts the drawn designs. The rustdoc of `top_down_iteration_progress_svg` shows the
+is at most 64. `plotted` counts the drawn designs, and `max_points` bounds them in each figure (in a slice figure,
+those that its slabs hold). The rustdoc of `top_down_iteration_progress_svg` shows the
 conversion from a learning result of `designopt-surrogate`.
 
 ```rust

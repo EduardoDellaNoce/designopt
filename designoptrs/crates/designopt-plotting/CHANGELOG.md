@@ -191,7 +191,8 @@
   nonfinite value or a missing fold record). All panels of one measure share one range; optional residual panels
   share one symmetric range. Spans and residuals are computed so that finite values near the `f64` limit give no
   infinite span; an overflowing residual is omitted and counted. The per-fold layout needs at least one row and,
-  with metric titles, one metric record per fold. `plotted` counts every drawn marker over all panels.
+  with metric titles, one metric record per fold. `plotted` counts every drawn marker over all panels, and
+  `max_points` bounds that count.
   Result signal: none for existing functions.
 - Add `classifier_training_svg(samples, labels, support_vectors, options)` and
   `classifier_training_scene(samples, labels, support_vectors)` with `ClassLabels` (Boolean, numeric, or text
@@ -215,7 +216,8 @@
   first prediction. Each grid is predicted once per round in batches of at most `prediction_batch_size` rows
   (default 10000; `None` is one call per grid), and each batch must have one finite row per query row and one
   column per measure. Cost: `interpolation_points²` predicted rows per map or slice, `isosurface_points³` per
-  volume. `slices` is at most 64; a grid has at most one million nodes. Result signal: none for existing
+  volume. `slices` is at most 64; a grid has at most one million nodes. `max_points` bounds the drawn designs of
+  one figure (in a slice figure, those that its slabs hold). Result signal: none for existing
   functions.
 - Make the 2D marching-squares fill of `candidate_slice` a crate-private helper, so the progress maps reuse it.
   Result signal: none.

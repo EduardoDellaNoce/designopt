@@ -1,5 +1,6 @@
 //! Protect the progress figures of top-down learning: the round selection, the missing-snapshot fallback, the
-//! figure budget, the prediction batches, and the limit and snapshot signals of the figures.
+//! figure and design budgets, the prediction batches, the violation fill, and the limit and snapshot signals of
+//! the figures.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -429,5 +430,155 @@ fn three_variable_progress_draws_volumes_and_slices() -> Result<()> {
     assert!(svg.contains("designs shown: 3; omitted as nonfinite: 0"));
     let (_, svg) = draw(None, false)?;
     assert!(svg.contains("no model snapshot: no predicted boundary"));
+    Ok(())
+}
+
+/// Return the area in square pixels of the predicted violation fill of a map: the triangles of its
+/// `fill="url(#violation)"` paths.
+fn violation_area(svg: &str) -> f64 {
+    let mut area = 0.0;
+    for part in svg.split("<path d=\"").skip(1) {
+        let (path, rest) = part.split_once('"').expect("closed path data");
+        if !rest.starts_with(" fill=\"url(#violation)\"") {
+            continue;
+        }
+        for triangle in path.split('Z').filter(|item| !item.is_empty()) {
+            let corners: Vec<[f64; 2]> = triangle
+                .trim_start_matches('M')
+                .split('L')
+                .map(|corner| {
+                    let (x, y) = corner.split_once(',').expect("corner");
+                    [x.parse().expect("x"), y.parse().expect("y")]
+                })
+                .collect();
+            let [a, b, c] = [corners[0], corners[1], corners[2]];
+            area += 0.5 * ((b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])).abs();
+        }
+    }
+    area
+}
+
+/// Return the width and the height in pixels of the closed frame of a map: the unfilled rectangle in
+/// the axis color.
+fn frame_size(svg: &str) -> (f64, f64) {
+    let end = svg
+        .find(" fill=\"none\" stroke=\"#444444\" stroke-width=\"1\"/>")
+        .expect("closed map frame");
+    let start = svg[..end].rfind("<rect").expect("frame rectangle");
+    let attribute = |name: &str| -> f64 {
+        let key = format!(" {name}=\"");
+        let from = svg[start..end].find(&key).expect("attribute") + start + key.len();
+        let to = from + svg[from..].find('"').expect("closed attribute");
+        svg[from..to].parse().expect("number")
+    };
+    (attribute("width"), attribute("height"))
+}
+
+/// The predicted violation fill of a map reaches a grid node where the prediction equals the limit, also
+/// for tiny predictions. Fixture: the unit square, two grid nodes per axis, the prediction `-1e-20 (1 - x1)`,
+/// and the lower limit 0. The prediction lies below the limit for every `x1 < 1`, so the fill covers the whole
+/// box. Tolerance: 0.1 % of the box area (the path coordinates have three decimals).
+///
+/// Regression: an exact-limit node whose zero score became a positive value far larger than the tiny
+/// predictions, which moved the fill boundary next to the violating nodes (the fill covered only
+/// `x1 < 0.000045`) while the limit contour stayed at `x1 = 1`.
+#[test]
+fn violation_fill_reaches_exact_limit_nodes_of_tiny_predictions() -> Result<()> {
+    let space = unit_box(2);
+    let training = array![[0.0, 0.0], [1.0, 1.0]];
+    let selected = Array2::zeros((0, 2));
+    let mut predict = |query: ArrayView2<'_, f64>| {
+        Ok(query
+            .column(0)
+            .mapv(|x| -1e-20 * (1.0 - x))
+            .insert_axis(ndarray::Axis(1)))
+    };
+    let mut history = ProgressHistory {
+        design_space: &space,
+        lower_limits: &[0.0],
+        upper_limits: &[f64::INFINITY],
+        initial_designs: None,
+        rounds: vec![ProgressRound {
+            iteration: 1,
+            selected_designs: selected.view(),
+            snapshot: Some(ProgressSnapshot {
+                training_designs: training.view(),
+                training_measures: None,
+                predict: &mut predict,
+            }),
+        }],
+    };
+    let options = ProgressPlotOptions {
+        interpolation_points: 2,
+        plot_domain: designopt_plotting::PlotDomain::DesignSpace,
+        ..Default::default()
+    };
+    let figures = top_down_iteration_progress_svg(&mut history, &options)?;
+    let svg = &figures[0].plot.svg;
+    let (width, height) = frame_size(svg);
+    let area = violation_area(svg);
+    assert!(
+        (area - width * height).abs() <= 1e-3 * width * height,
+        "fill {area}, box {}",
+        width * height
+    );
+    Ok(())
+}
+
+/// The design budget of a slice figure counts the designs that its slabs hold, the count that `plotted`
+/// reports, and it is still checked before any prediction. Fixture: the unit cube, two slices, three training
+/// designs of which one lies below the box in the third variable, and one selected design, so the figure draws
+/// three designs.
+///
+/// Regression: a budget that counted the design below the box, so `max_points = 3` rejected a figure of three
+/// drawn designs, or a budget checked after a prediction.
+#[test]
+fn slice_budget_counts_the_designs_in_slabs() -> Result<()> {
+    let space = unit_box(3);
+    let training = array![[0.0, 0.0, 0.0], [1.0, 1.0, 1.0], [0.5, 0.5, -0.5]];
+    let selected = array![[0.25, 0.5, 0.75]];
+    let draw = |max_points: usize| -> (Result<Vec<usize>>, usize) {
+        let calls = Cell::new(0);
+        let mut predict = |query: ArrayView2<'_, f64>| {
+            calls.set(calls.get() + 1);
+            Ok(query
+                .sum_axis(ndarray::Axis(1))
+                .insert_axis(ndarray::Axis(1)))
+        };
+        let mut history = ProgressHistory {
+            design_space: &space,
+            lower_limits: &[0.5],
+            upper_limits: &[1.5],
+            initial_designs: None,
+            rounds: vec![ProgressRound {
+                iteration: 1,
+                selected_designs: selected.view(),
+                snapshot: Some(ProgressSnapshot {
+                    training_designs: training.view(),
+                    training_measures: None,
+                    predict: &mut predict,
+                }),
+            }],
+        };
+        let options = ProgressPlotOptions {
+            slices: Some(2),
+            interpolation_points: 4,
+            plot_domain: designopt_plotting::PlotDomain::DesignSpace,
+            max_points,
+            ..Default::default()
+        };
+        let plotted = top_down_iteration_progress_svg(&mut history, &options)
+            .map(|figures| figures.iter().map(|figure| figure.plot.plotted).collect());
+        drop(history);
+        (plotted, calls.get())
+    };
+    let (plotted, _) = draw(3);
+    assert_eq!(plotted?, [3]);
+    let (result, calls) = draw(2);
+    assert!(
+        matches!(&result, Err(DesignOptError::InvalidInput(message)) if message == "a progress figure draws more designs than max_points"),
+        "{result:?}"
+    );
+    assert_eq!(calls, 0);
     Ok(())
 }

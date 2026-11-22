@@ -1464,8 +1464,9 @@ pub struct CrossValidationPlotOptions {
     /// Height in pixels of one comparison panel, at least 200; a residual panel adds about half of
     /// the data height below it. Default 360.
     pub panel_height: u32,
-    /// Maximum number of markers over all panels: the rows times the measures, twice that with
-    /// residual panels; positive. A larger figure is an input error. Default 100000.
+    /// Maximum number of drawn markers over all panels, the count that `plotted` reports: one per
+    /// finite pair of observation and prediction, and with residual panels one more per finite
+    /// residual; positive. A larger figure is an input error. Default 100000.
     pub max_points: usize,
 }
 
@@ -1578,8 +1579,9 @@ struct FoldCell {
 /// a metric view without one value per measure; with `PerFold`, data without rows
 /// (`per-fold panels need at least one held-out row`) and, with `show_metrics`, a fold-metric count
 /// other than the largest fold plus one (`fold_metrics must hold one record per fold`); more than 64
-/// comparison panels (`cross-validation figures hold at most 64 panels`); and more markers than
-/// `max_points`. A panel too small for its tick labels returns an input error from the layout.
+/// comparison panels (`cross-validation figures hold at most 64 panels`); and more drawn markers
+/// (the `plotted` count) than `max_points`. A panel too small for its tick labels returns an input
+/// error from the layout.
 ///
 /// Theory: a held-out prediction comes from a model fitted without the fold of its row, so the
 /// distance of a point from the identity line is an out-of-fold prediction error in the units of
@@ -1686,12 +1688,19 @@ pub fn cross_validation_svg(
             bottom: true,
         }));
     }
+    // The budget counts the markers that step 5 draws, with its admission rule. Each row lies in
+    // one panel of each measure.
     let residuals = options.show_residuals;
-    if rows
-        .checked_mul(measures)
-        .and_then(|markers| markers.checked_mul(if residuals { 2 } else { 1 }))
-        .is_none_or(|markers| markers > options.max_points)
-    {
+    let markers: usize = data
+        .true_measures
+        .iter()
+        .zip(data.predictions.iter())
+        .map(|(&observed, &prediction)| {
+            let (comparison, residual) = drawn_markers(observed, prediction);
+            usize::from(comparison) + usize::from(residuals && residual)
+        })
+        .sum();
+    if markers > options.max_points {
         return Err(invalid(
             "cross-validation markers over all panels exceed max_points",
         ));
@@ -1830,7 +1839,7 @@ pub fn cross_validation_svg(
         let (mut drawn, mut omitted) = (0, 0);
         for &row in &shown {
             let (observed, prediction) = (truth[[row, measure]], predicted[[row, measure]]);
-            if observed.is_finite() && prediction.is_finite() {
+            if drawn_markers(observed, prediction).0 {
                 let (px, py) = canvas.point(observed, prediction);
                 marker_svg(
                     &mut canvas.svg,
@@ -1891,9 +1900,8 @@ pub fn cross_validation_svg(
             let (mut drawn, mut omitted) = (0, 0);
             for &row in &shown {
                 let (observed, prediction) = (truth[[row, measure]], predicted[[row, measure]]);
-                let error = prediction - observed;
-                if observed.is_finite() && prediction.is_finite() && error.is_finite() {
-                    let (px, py) = canvas.point(observed, error);
+                if drawn_markers(observed, prediction).1 {
+                    let (px, py) = canvas.point(observed, prediction - observed);
                     marker_svg(
                         &mut canvas.svg,
                         Shape::Circle,
@@ -2004,6 +2012,22 @@ fn fit_text(metrics: Option<(f64, f64)>) -> String {
         format!("R² = {}", number(r_squared))
     };
     format!("{fit}, RMSE = {}", number(rmse))
+}
+
+/// Return whether one row and measure of a cross-validation figure draws its comparison marker and
+/// its residual marker.
+///
+/// Inputs: the observation and the held-out prediction, any values. Output:
+/// `(comparison, residual)`. The comparison marker needs a finite observation and a finite
+/// prediction. The residual marker also needs a finite error, the prediction minus the
+/// observation, which overflows `f64` for finite values of opposite sign near the limit. The
+/// drawing loops and the `max_points` budget use this one rule.
+fn drawn_markers(observed: f64, prediction: f64) -> (bool, bool) {
+    let comparison = observed.is_finite() && prediction.is_finite();
+    (
+        comparison,
+        comparison && (prediction - observed).is_finite(),
+    )
 }
 
 /// Return the shared axis range of one measure of a cross-validation figure, or `None` when no
