@@ -328,10 +328,8 @@ impl PopulationStageOptions {
         if self.number_of_columns == Some(0) {
             return Err(invalid("number_of_columns must be positive"));
         }
-        if let Some(pairs) = &self.selected_pairs
-            && (pairs.is_empty() || pairs.iter().any(|[a, b]| a == b))
-        {
-            return Err(invalid(PAIR_MESSAGE));
+        if let Some(pairs) = &self.selected_pairs {
+            check_selected_pairs(pairs, None)?;
         }
         if self
             .variable_names
@@ -348,6 +346,21 @@ impl PopulationStageOptions {
 
 /// Message of an invalid pair selection, shared with DesignOptPy (without the period).
 const PAIR_MESSAGE: &str = "selected_pairs must contain distinct valid zero-based coordinate pairs";
+
+/// Check a selection of zero-based coordinate pairs, the one pair check of the crate.
+///
+/// Inputs: the pairs and, when known, the number of design variables. Output: `Ok` when the
+/// selection is not empty and each pair holds two distinct indices below `dimension` (no range
+/// check for `None`). Otherwise the input error [`PAIR_MESSAGE`], the DesignOptPy message. An empty
+/// selection is an error, because a selection asks for at least one panel. The population stage
+/// views and the point-result dashboard call it.
+pub(crate) fn check_selected_pairs(pairs: &[[usize; 2]], dimension: Option<usize>) -> Result<()> {
+    let below = |index: usize| dimension.is_none_or(|d| index < d);
+    if pairs.is_empty() || pairs.iter().any(|&[a, b]| a == b || !below(a) || !below(b)) {
+        return Err(invalid(PAIR_MESSAGE));
+    }
+    Ok(())
+}
 
 /// Role of a ring of the highlighted decision. The role sets the ring shape and edge style.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1776,9 +1789,7 @@ pub(crate) fn resolve_pairs(
             (pairs, note)
         }
         Some(selected) => {
-            if selected.is_empty() || selected.iter().any(|&[a, b]| a == b || a >= d || b >= d) {
-                return Err(invalid(PAIR_MESSAGE));
-            }
+            check_selected_pairs(selected, Some(d))?;
             let note = if selected.len() == all.len() {
                 String::new()
             } else {

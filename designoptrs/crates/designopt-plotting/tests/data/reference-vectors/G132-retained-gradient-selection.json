@@ -1,0 +1,136 @@
+{
+ "description": "Retained gradient policy of plot_point_optimization_results (package designoptpy-point). Scan the GradientIteration records in order and take the first whose gradient has exactly two finite entries with a nonzero norm and whose starting_point has two finite entries with grid_low <= starting_point <= grid_high (inclusive, both coordinates). An empty gradient is unavailable evidence, not zero. expected holds the record iteration (exact), its starting_point as origin, its gradient, and the arrow displacement d = scale * span * g / ||g|| with span = grid_high - grid_low, shortened so origin + d stays in the grid box. No usable record gives unavailable values. Compare numbers with absolute tolerance 1e-12. Generated with Python 3.13.5, NumPy 2.5.2, and Matplotlib 3.11.1 from DesignOptPy (package designoptpy-point) at commit a544071f60ea9de3669ac82125a7611bc8313dcb.",
+ "tolerance": {
+  "absolute": 1e-12
+ },
+ "cases": [
+  {
+   "name": "empty, zero, and outside gradients are skipped",
+   "history": [
+    {
+     "iteration": 1,
+     "starting_point": [
+      0.5,
+      0.5
+     ],
+     "gradient": []
+    },
+    {
+     "iteration": 2,
+     "starting_point": [
+      0.1,
+      0.1
+     ],
+     "gradient": [
+      0.0,
+      0.0
+     ]
+    },
+    {
+     "iteration": 3,
+     "starting_point": [
+      2.0,
+      0.0
+     ],
+     "gradient": [
+      1.0,
+      1.0
+     ]
+    },
+    {
+     "iteration": 4,
+     "starting_point": [
+      0.2,
+      -0.4
+     ],
+     "gradient": [
+      3.0,
+      4.0
+     ]
+    }
+   ],
+   "grid_low": [
+    -1.0,
+    -1.0
+   ],
+   "grid_high": [
+    1.0,
+    1.0
+   ],
+   "scale": 0.25,
+   "expected": {
+    "iteration": 4,
+    "origin": [
+     0.2,
+     -0.4
+    ],
+    "gradient": [
+     3.0,
+     4.0
+    ],
+    "displacement": [
+     0.3,
+     0.4
+    ]
+   }
+  },
+  {
+   "name": "no usable record",
+   "history": [
+    {
+     "iteration": 1,
+     "starting_point": [
+      0.5,
+      0.5
+     ],
+     "gradient": []
+    },
+    {
+     "iteration": 2,
+     "starting_point": [
+      0.1,
+      0.1
+     ],
+     "gradient": [
+      0.0,
+      0.0
+     ]
+    },
+    {
+     "iteration": 3,
+     "starting_point": [
+      2.0,
+      0.0
+     ],
+     "gradient": [
+      1.0,
+      1.0
+     ]
+    }
+   ],
+   "grid_low": [
+    -1.0,
+    -1.0
+   ],
+   "grid_high": [
+    1.0,
+    1.0
+   ],
+   "scale": 0.25,
+   "expected": {
+    "iteration": {
+     "state": "unavailable"
+    },
+    "origin": {
+     "state": "unavailable"
+    },
+    "gradient": {
+     "state": "unavailable"
+    },
+    "displacement": {
+     "state": "unavailable"
+    }
+   }
+  }
+ ]
+}

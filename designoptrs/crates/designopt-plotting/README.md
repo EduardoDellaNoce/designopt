@@ -126,8 +126,11 @@ Layout rules:
   coordinates, `surrogate_svg`, 3D scenes, and spatial views whose two axis labels end with the same unit in parentheses, such as
   "(mm)", or set by `PlotOptions::equal_aspect`, and `diagnostic_svg` with `equal_aspect: Some(true)`) share one tick step. Wide content makes such a figure shorter than `height`; tall content
   is centered at the full `width`. Thus `height` is an upper bound for these figures.
-  The contour panel of `point_optimization_results_svg` uses one scale when its two design spans differ by at most a factor of four,
-  and the two-variable design panel of `pareto_archive_svg` keeps independent scales; `equal_aspect` set to `Some` overrides both rules.
+  The contour and pairwise panels of `point_optimization_results_svg` use one scale when their two design spans differ by at most a
+  factor of four (with `use_design_space_as_axis_limits`; otherwise independent scales), and the two-variable design panel of
+  `pareto_archive_svg` and the projections of `scalarized_objectives_svg` keep independent scales; `equal_aspect` set to `Some`
+  overrides these rules. The history panels of the
+  point-result views, including the per-variable figures of `design_variable_summaries_svg`, keep independent scales.
 
 ## Color palettes
 
@@ -284,7 +287,9 @@ below the current folder, write `index.html`, and open it. `--output DIRECTORY` 
 | `population_stage_svg` | The same inputs and `PlotOptions` (the size of each panel): draws the stage view of `population_stage_data`. Every frame of one history has the same size. |
 | `bayesian_frame_svg` | A `BayesianFrame` of a one-variable Bayesian run (design grid, surrogate mean and standard deviation, optional objective curve, earlier and new designs, and a `BayesianAcquisitionPanel`), `BayesianFigureOptions`, and `PlotOptions`. Draws the prediction with its 95 % band (mean ± 1.96 standard deviations) above and the acquisition of the previous model below, on one design axis; an acquisition at most `1e-12` times the scale of its `AcquisitionZeroTest` shows a note instead of a curve. `interval_95`, `is_numerically_zero`, and `upper_limit` return the drawn decisions. |
 | `bayesian_history_svg` | A `BayesianHistory` of a Bayesian run of any dimension (initial incumbent, `BayesianHistoryRecord` values with iteration, best objective, and candidate scores, and the completed iteration count), `BayesianFigureOptions`, and `PlotOptions` (the size of each panel). Draws the best objective as a step line above, on a logarithmic axis when its positive values span more than two decades (`objective_axis_is_logarithmic`), and the largest acquisition value of each record from 0 below; gaps in the retained iteration numbers break both lines, and a record without candidate scores breaks only the acquisition line (`segments`). Needs no model. |
-| `point_optimization_results_svg` | The recorded designs and scalars of one point-optimization run, with an optional evaluated landscape and gradient arrow of a two-variable result: design and objective histories, optional normalized and per-variable panels, objective contour, and surface, in one figure grid. See "Point-optimization result views". |
+| `point_optimization_results_svg` | The recorded designs and scalars of one point-optimization run, with an optional evaluated landscape and gradient arrow of a two-variable result: design and objective histories, optional normalized, per-variable, and pairwise projection panels, objective contour, and surface, in one figure grid. See "Point-optimization result views". |
+| `design_variable_summaries_svg` | The recorded designs and bounds of one point-optimization run (`DesignHistoryData`): one figure per design variable with its value, final-minus-current, and normalized histories stacked on one iteration axis. See "Point-optimization result views". |
+| `scalarized_objectives_svg` | The raw objective rows (`k >= 2` columns, `+inf` unavailable) and recorded scalars of a scalarized run (`ScalarizedObjectiveData`): raw histories and projections colored by the recorded scalar in a `k` by `k` matrix, final-minus-current panels, and the normalized columns. See "Point-optimization result views". |
 | `pareto_archive_svg` | A Pareto archive (designs and objectives), an optional final population, and the bounds: the sorted front in objective space with ringed non-archive members, and the archive designs, linked by first-objective colors. See "Point-optimization result views". |
 | `gradient_progress_svg` | Retained gradient steps of a two- or three-variable run (`GradientProgressData`): a local view of one step with the gradient and search-direction arrows, beside the accepted path in the whole design space. One frame per step. |
 | `line_search_progress_svg` | The trials of one line search (`LineSearchTrace`): step size against objective, by phase, with the selected step, its kind (`LineSearchSelection`), and an optional caller-evaluated curve. One frame per trial. |
@@ -396,7 +401,9 @@ the linear map of its scaled value `s(v)`:
   Every finite value has a finite position, so zero, small values, and large values share one axis. When `|v| / t`
   exceeds the `f64` range (for example `1e300 / 1e-300`), the logarithm is computed as `log10(|v|) - log10(t)`.
 
-`history_svg`, `history_xy_svg`, and `diagnostic_svg` honor the scales. Every other plot function returns the
+`history_svg`, `history_xy_svg`, and `diagnostic_svg` honor the scales. The point-result views
+(`point_optimization_results_svg`, `design_variable_summaries_svg`, `scalarized_objectives_svg`, `pareto_archive_svg`)
+choose the scales of their history panels from their `line_type` renderer and reject a caller scale. Every other plot function returns the
 input error "this plot draws linear axes only: set x_scale and y_scale to linear", so no scale is silently ignored.
 On a logarithmic axis, a record whose value on that axis is zero or negative is omitted as a nonfinite record is:
 it breaks the line, gets no marker, stem, or gap mark, and takes no part in the automatic range. It counts in
@@ -758,12 +765,15 @@ It is the port of the DesignOptPy dashboard `plot_point_optimization_results`. I
 - `LandscapeData` (two design variables only): the grid nodes `x` and `y` and the objective and residual matrices, indexed `[y, x]`.
 - `GradientArrow`: an optional gradient at its origin, drawn as a schematic arrow on the contour panel.
 
-The crate calls no model. The caller evaluates the landscape and the gradient, and converts a solver result,
+The crate calls no model. The caller evaluates the landscape, resolves the gradient arrow (for example with
+`designopt_point::trajectory::summary_gradient` and its retained, reference, or none policy), and converts a solver result,
 for example with `designopt_point::trajectory` (see the `designopt-point` README, "Trajectories for result figures").
 `PointResultPlotOptions` holds the DesignOptPy choices: names, `scalar_name` (`"objective"`, or `"merit"` for a merit
 landscape), `show_contour`, `show_surface`, `show_surface_scatter`, `show_constraints`, `contour_levels`
-(`ContourLevels::Count(10)` by default), `use_design_space_as_axis_limits`, `line_type` (`HistoryLine::Straight` or `Step`),
-`subplot_structure` (`Grid`, `Horizontal`, `Vertical`), `gradient_arrow_scale` (0.25), and the two `make_*` switches.
+(`ContourLevels::Count(10)` by default), `use_design_space_as_axis_limits`, `line_type` (a `HistoryRenderer`, default `Line`),
+`subplot_structure` (`Grid`, `Horizontal`, `Vertical`), `gradient_arrow_scale` (0.25), the two `make_*` switches,
+`pairwise_projections` (false), `selected_pairs` (`None`, or zero-based `[x_index, y_index]` pairs), and
+`maximum_history_ticks` (`None`, or a cap of at least two).
 The `show_*` switches hide supplied landscape matrices: a hidden matrix is checked, but it is not drawn or counted.
 `PlotOptions` sets the size and the item limit of each panel; its title titles the first panel. Axis limits are input errors,
 because the dashboard sets them itself.
@@ -774,6 +784,7 @@ because the dashboard sets them itself.
 | `ObjectiveHistory` | always | the recorded scalar, a dotted line at its final value, green circles at feasible records, red crosses at infeasible designs (the start only when infeasible) |
 | `Normalized`, `NormalizedError` | `make_normalized_design_variable_plots` | values normalized by two finite bounds or by the history range (legend suffix "(history range)"), then final minus current |
 | `Individual(i)`, `IndividualError(i)` | `make_individual_design_variable_plots` | values of one variable, then final minus current; the difference panels share one range |
+| `Pairwise([i, j])` | `pairwise_projections`, per pair | the recorded path in coordinates `i` and `j` with start and final markers, and the designs colored by their recorded scalar (key "recorded objective" or "recorded merit"); no background field |
 | `Contour` | two variables and (`show_contour` or drawn constraints) | light objective field and contour lines with a banded key, hatched infeasible region, constraint boundaries, gradient arrow, and the design path with start and final markers |
 | `Surface` | two variables and `show_surface` | the objective surface over the grid |
 
@@ -782,10 +793,54 @@ otherwise the panel uses evenly spaced levels. The key reads "objective, levels 
 the levels. The field is drawn cell by cell: each grid cell takes the shade of the band that holds the mean of its corner values.
 The result returns `panels` in drawing order; the counts sum the panel counts.
 
-The views have linear axes. Where DesignOptPy switches the objective panel to a logarithmic axis (finite values all positive,
-the largest more than 100 times the smallest), the panel keeps its linear axis and notes
-"positive values span more than two decades; a linear axis compresses late progress".
-Stems and logarithmic history renderers are not available yet.
+The pairwise panels come after the per-variable panels and before the contour panel: `selected_pairs` in its order and
+orientation, or every pair `[i, j]` with `i < j`. A selection needs `pairwise_projections` and at least one pair of two distinct
+indices below the dimension (the message of the population stage views, "selected_pairs must contain distinct valid zero-based
+coordinate pairs"). One color range of the finite recorded scalars serves every pairwise panel; a design without a finite scalar
+has no marker and counts in `skipped`. A projection maps designs that differ only in the other coordinates onto one point. The
+dashboard composes at most 64 panels, so `selected_pairs` keeps a design of 12 or more variables within the limit; DesignOptPy
+has no panel limit. `maximum_history_ticks: Some(m)` places the iteration ticks of every history panel at retained iteration
+numbers: all of them up to `m`, otherwise `m` evenly spread ones with both ends (the index `floor(k (n - 1) / (m - 1) + 1/2)`
+rounds halves up). The ticks change the axis decoration only; a sparse history gets no label for an omitted iteration.
+
+`design_variable_summaries_svg(history, style, options)` draws one figure per design variable, the port of DesignOptPy
+`plot_point_design_variable_summaries`. `DesignHistoryData` holds the iterations, the designs, and the bounds (the record has no
+scalars, which these figures do not draw). Each figure stacks the value history, `x[last] - x` with a dotted zero line, and the
+normalized history (`[0, 1.05]`, "(history range)" in the label for an infinite bound) on one iteration axis; only the bottom
+panel shows the iteration label and ticks. The value and difference panels share one vertical range: the display limits (with
+`use_design_space_as_axis_limits`, the default) or the value range, joined with the difference range. With a title on the
+first panel, the two lower panels keep an empty band of the title height, so both panels keep one screen scale and one tick
+set. `line_type` and `maximum_history_ticks` act as in the dashboard. A lesson saves figure `k` as
+`design_variable_summary_<k>.svg`.
+
+`scalarized_objectives_svg(data, style, options)` draws the raw objective columns of a scalarized run, the port of DesignOptPy
+`plot_point_scalarized_objective_results`. A scalarized run optimizes one scalar built from several objective columns, so a
+decrease of the scalar can hide an increase of one column; the raw columns show which objective the scalar traded.
+`ScalarizedObjectiveData` holds the iterations, the raw rows (`base_objectives`, one row per recorded design, `2 <= k <= 7`
+columns), and the recorded scalars. A caller of `designopt-point` evaluates the raw rows once on the recorded designs, for
+example `objective.evaluate_rows(trajectory.points.view())` of a `MultiObjective`; these evaluations are outside the solver
+counts. A `+inf` entry is an unavailable value and shows as a gap; NaN and `-inf` are input errors, and so is a finite magnitude
+above `1e307`, the DesignOptPy limit, which keeps every final-minus-current difference finite. The figure has `max(k, 2)`
+columns: a `k` by `k` matrix with the raw histories on the diagonal and, off the diagonal, the designs at `(f_j, f_i)` colored
+by their recorded scalar over a thin line in recorded order (one key "recorded {scalar_name}" per panel, on one shared range);
+then the `k` final-minus-current panels ("final value unavailable" without a final value); then the normalized columns and
+their final-minus-current values. A projection draws a design, and its start or final marker, only with a finite recorded
+scalar and two available values. Normalization maps each column onto `[0, 1]` by its finite range with an exact power-of-two
+pre-scaling, so wide and tiny ranges keep their values. `ScalarizedObjectivePlotOptions` holds `objective_value_names` (empty
+gives `f1`, `f2`, ...), `scalar_name` (`"scalar objective"`, or `"merit"`), `line_type` for the history panels, and
+`fit_objective_axis_limits` (false). These views describe the recorded path; they do not establish a Pareto front.
+
+`line_type` takes the six DesignOptPy renderers (`HistoryRenderer`): `Line` (`"line"`), `Stairs` (`"stairs"`),
+`Stem` (`"stem"`, one stem from zero per record, so the automatic range includes zero), and `SemilogX`, `SemilogY`, and
+`LogLog` (`"semilogx"`, `"semilogy"`, `"loglog"`: straight lines on a logarithmic iteration axis, value axis, or both).
+The renderer sets the scales of the history panels only; the contour, surface, and pairwise panels keep linear axes.
+With `Line` or `Stairs`, the objective panel switches to a logarithmic axis when its finite values are at least two, all
+positive, and the largest is more than 100 times the smallest (`AxisScale::log_if_wide`, the DesignOptPy rule).
+On a logarithmic iteration axis the initial row (iteration 0) has no position, and on a logarithmic value axis a value at
+or below zero has none: the panel omits that record, breaks the line, and counts it in `skipped` ("omitted as nonpositive
+on a log axis"); a final-value or zero line, a feasibility mark, and a legend entry without a position are left out.
+A fixed range with a limit at or below zero, such as the normalized range `[0, 1.05]`, gives way to the automatic
+logarithmic range of the drawn positive values. The caller's `PlotOptions::x_scale` and `y_scale` must stay linear.
 
 ```rust
 use designopt_plotting::{
@@ -831,6 +886,9 @@ objective over a single variable. One first-objective color scale links each fro
 `ParetoArchivePlotOptions::use_design_space_as_axis_limits` (default false) sets the design axes to the bounds of the displayed
 coordinates; an infinite bound of such a coordinate is an input error. Without it, the axes fit the designs, and the panel says
 how much a narrow axis is magnified when the two spans differ by more than a factor of four.
+`ParetoArchivePlotOptions::line_type` (a `HistoryRenderer`) draws the front line of the objective panel: steps, stems from
+zero, or logarithmic objective axes; an archive marker or a ring that a logarithmic axis cannot place is omitted and counted
+in `skipped`. The design panel keeps linear axes.
 
 ## Optimization progress views
 

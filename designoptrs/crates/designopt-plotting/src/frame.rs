@@ -392,6 +392,9 @@ pub(crate) struct Decor {
     /// Reserve the band of the horizontal-axis label also when the label is empty, so panels
     /// of one matrix row get the same data height.
     pub(crate) reserve_x_label: bool,
+    /// Reserve the band of the title also when the title is empty, so the panels of one stack,
+    /// of which only the first carries the title, get the same data height.
+    pub(crate) reserve_title: bool,
     /// Upper bound of the color-key height in pixels; a shorter key is centered beside the data
     /// area. For 3D scenes, whose data area is much taller than the drawn structure.
     pub(crate) colorbar_max_height: Option<f64>,
@@ -402,6 +405,12 @@ pub(crate) struct Decor {
     /// axes in scaled values and omits values without a position. False rejects a scale that is
     /// not linear, so a plot that draws linear axes only never ignores a scale silently.
     pub(crate) axis_scales: bool,
+    /// Explicit horizontal tick values in data units, or `None` for automatic ticks. Each value
+    /// with a position inside the horizontal range gets a tick, a grid line, and its whole-number
+    /// label, without thinning; a value outside the range or without a position (zero on a
+    /// logarithmic axis) is left out. The history views use it for a capped set of retained
+    /// iteration numbers (DesignOptPy `FixedLocator`).
+    pub(crate) x_ticks: Option<Vec<f64>>,
 }
 
 impl Default for Decor {
@@ -426,9 +435,11 @@ impl Default for Decor {
             top_band: None,
             items: "items",
             reserve_x_label: false,
+            reserve_title: false,
             colorbar_max_height: None,
             grid: true,
             axis_scales: false,
+            x_ticks: None,
         }
     }
 }
@@ -536,6 +547,28 @@ pub(crate) fn require_linear_scales(options: &PlotOptions) -> Result<()> {
     }
 }
 
+/// Return a left margin that holds the vertical tick labels and the axis label of a panel.
+///
+/// Inputs: the vertical range `y` in scaled values of `scale`, whether the range is explicit
+/// (otherwise it is padded by 4 %, as [`Canvas::new`] pads an automatic axis), whether the
+/// panel has a vertical-axis label, and the text sizes of the panel (tick labels at the axes
+/// size, the axis label at the label size). Output: the margin in pixels that [`Canvas::new`]
+/// computes for the largest automatic tick count, 10. Finer ticks need at least as many decimals,
+/// so their labels are at least as wide as those of fewer ticks. Stacked panels that pass the
+/// largest margin of the stack as `Decor::left_margin` therefore align their data areas and keep
+/// room for every tick label.
+pub(crate) fn vertical_axis_margin(
+    y: Axis,
+    explicit: bool,
+    scale: AxisScale,
+    labeled: bool,
+    text: FigureText,
+) -> f64 {
+    let axis = if explicit { y } else { y.padded(0.04) };
+    let label = if labeled { text.label + 10.0 } else { 0.0 };
+    14.0 + label + Ticks::for_scale(scale, axis, 10, false).max_width(text.axes) + 10.0
+}
+
 impl Canvas {
     /// Lay out and draw the frame, then open the clipped data group.
     /// Return an input error when the title, legend, color key, and axes leave a data area
@@ -563,9 +596,9 @@ impl Canvas {
         // Vertical layout of the header.
         let mut top = 8.0;
         let mut title_y = None;
-        if !options.title.is_empty() {
+        if !options.title.is_empty() || decor.reserve_title {
             top += text.title + 4.0;
-            title_y = Some(top);
+            title_y = (!options.title.is_empty()).then_some(top);
             top += 4.0;
         }
         // The method note wraps at its "; " separators into lines that fit the figure width; the
@@ -789,17 +822,21 @@ impl Canvas {
                 }
             }
         }
-        let mut x_ticks = Ticks::for_scale(
-            x_scale,
-            x,
-            decor
-                .tick_count
-                .unwrap_or(((width / 70.0).floor() as usize).clamp(2, 10)),
-            decor.integer_x,
-        );
+        let mut x_ticks = match &decor.x_ticks {
+            Some(values) => explicit_ticks(x_scale, x, values),
+            None => Ticks::for_scale(
+                x_scale,
+                x,
+                decor
+                    .tick_count
+                    .unwrap_or(((width / 70.0).floor() as usize).clamp(2, 10)),
+                decor.integer_x,
+            ),
+        };
         // Reduce the tick count until the horizontal labels leave a gap of at least 16 pixels.
         // On a logarithmic axis, fewer ticks means a larger stride between labeled decades.
-        while x_ticks.values.len() > 2 {
+        // Explicit ticks stay as given.
+        while decor.x_ticks.is_none() && x_ticks.values.len() > 2 {
             let spacing = width / (x.high - x.low) * x_ticks.step;
             if spacing >= x_ticks.max_width(text.axes) + 16.0 {
                 break;
@@ -816,8 +853,8 @@ impl Canvas {
         // horizontal labels do not collide, so the shorter axis keeps several ticks. A step that
         // gives each axis at least three labeled ticks is preferred; it may come down to 28
         // pixels apart, still clear of label collisions. Without such a step, the 40-pixel rule
-        // alone decides.
-        if decor.equal_aspect && decor.axes {
+        // alone decides. Explicit horizontal ticks keep their values.
+        if decor.equal_aspect && decor.axes && decor.x_ticks.is_none() {
             let pixels_per_unit = width / (x.high - x.low);
             let finest = x_ticks.step.min(y_ticks.step) / 10.0;
             let coarsest = x_ticks.step.max(y_ticks.step);
@@ -1556,6 +1593,26 @@ fn logarithmic_ticks(scale: AxisScale, axis: Axis, count: usize, integer: bool) 
         })
         .collect();
     scaled_ticks(ticks, linear.factor, Vec::new())
+}
+
+/// Return explicit ticks of an axis (see `Decor::x_ticks`).
+///
+/// Inputs: the axis scale, the axis range in scaled values, and tick values in data units.
+/// Output: one tick per value with a position inside the range (with a tolerance of `1e-9` of the
+/// span, so a tick at an end stays), at its scaled position, labeled with its whole number
+/// (DesignOptPy formats explicit iteration ticks as `f"{value:.0f}"`). A value without a position,
+/// such as zero on a logarithmic axis, has no tick.
+fn explicit_ticks(scale: AxisScale, axis: Axis, values: &[f64]) -> Ticks {
+    let tolerance = 1e-9 * (axis.high - axis.low).abs();
+    let ticks = values
+        .iter()
+        .filter_map(|&value| {
+            let position = scale.scaled(value).filter(|s| s.is_finite())?;
+            (position >= axis.low - tolerance && position <= axis.high + tolerance)
+                .then(|| (position, signed(value, 0)))
+        })
+        .collect();
+    scaled_ticks(ticks, None, Vec::new())
 }
 
 /// Sort ticks at scaled positions and give them the smallest distance between neighbors as

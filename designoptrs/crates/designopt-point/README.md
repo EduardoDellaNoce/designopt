@@ -345,8 +345,30 @@ A caller of another result type, such as a population, constrained, or programmi
 To draw the result dashboard `designopt_plotting::point_optimization_results_svg`, pass `iterations`, `points.view()`,
 and the objective values converted to `f64`, with NaN for an unavailable value:
 `trajectory.objective_values.iter().map(|v| v.unwrap_or(f64::NAN)).collect::<Vec<f64>>()`.
-The caller evaluates the objective landscape and any gradient arrow, because the plotting crate calls no model.
+The caller evaluates the objective landscape, because the plotting crate calls no model, and resolves the gradient arrow
+with `summary_gradient` (below). The per-variable figures `design_variable_summaries_svg` take `iterations`,
+`points.view()`, and the bounds. For the scalarized-objective views `scalarized_objectives_svg`, the caller evaluates the raw
+objective rows once on the recorded designs, for example with `MultiObjective::evaluate_rows(trajectory.points.view())`,
+outside the solver counts.
 Lesson `tutorial_06_point_optimization` in `designopt-examples` shows the complete conversion.
+
+`summary_gradient(trajectory, policy, region, objective, options)` resolves the schematic gradient arrow of a figure under a
+`GradientPolicy` (`"retained"`, `"reference"` the default, `"none"`; the DesignOptPy `gradient_policy` values, exact):
+
+| Policy | Arrow | Objective calls |
+| --- | --- | --- |
+| `Retained` | the first retained gradient after the initial row whose gradient and origin have two finite entries, whose gradient is not zero, and whose origin lies in the plotted region (bounds included); an empty gradient is unavailable evidence and is skipped | none; pass no objective |
+| `Reference` | a finite-difference gradient of the passed scalar (the objective, or the merit of a merit background) at the start design clipped to the region, with the region as bounds | the rows of the stencil, reported in `evaluations`: 4 for two free coordinates with the central stencil, 3 with the forward stencil |
+| `None` | no arrow (`Ok(None)`) | none; pass no objective |
+
+`ReferenceGradientOptions` holds `relative_step` (`Scalar(DEFAULT_GRADIENT_STEP)`), `typical_x` (`Scalar(1.0)`), and `stencil`
+(`Central`; `Forward` halves the probe rows at an `O(h)` truncation error, with the matching step
+`DEFAULT_FORWARD_GRADIENT_STEP`). It applies only to the reference policy; options or an objective with another policy are input
+errors, so no input goes without effect. A probe batch goes to `evaluate_rows` in one call when the objective accepts row
+batches. The returned `SummaryGradient` holds the policy, the record iteration (retained), the origin, the gradient, and
+`evaluations`; `legend_label()` gives the shared legend text. Convert it to `designopt_plotting::GradientArrow` with its origin,
+its gradient, and `legend_label()`. A retained gradient is the derivative of the solver's evaluator scalar at the design where
+the solver evaluated it, so it matches a background that shows that scalar.
 
 ## Other local and programming methods
 

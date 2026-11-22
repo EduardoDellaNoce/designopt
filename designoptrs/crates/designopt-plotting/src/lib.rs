@@ -33,7 +33,8 @@ pub mod output;
 // Colorblind-safe categorical palettes: IBM, Okabe-Ito, and Paul Tol.
 pub mod palettes;
 mod panels;
-// Result dashboards and Pareto archive views of point optimization, from plain data.
+// Result dashboards, per-variable summaries, scalarized-objective views, and Pareto archive views
+// of point optimization, from plain data.
 mod point_results;
 // Stage views of differential evolution, genetic algorithms, and particle swarms.
 mod population_stages;
@@ -92,9 +93,11 @@ pub use geometry::{
 };
 pub use panels::{box_history_svg, scatter_matrix_svg, svg_grid};
 pub use point_results::{
-    ContourLevels, GradientArrow, LandscapeData, ParetoArchiveData, ParetoArchivePlotOptions,
-    PointHistoryData, PointResultData, PointResultFigure, PointResultPlotOptions, ResultPanel,
-    SubplotStructure, pareto_archive_svg, point_optimization_results_svg,
+    ContourLevels, DesignHistoryData, DesignVariableSummaryPlotOptions, GradientArrow,
+    LandscapeData, ParetoArchiveData, ParetoArchivePlotOptions, PointHistoryData, PointResultData,
+    PointResultFigure, PointResultPlotOptions, ResultPanel, ScalarizedObjectiveData,
+    ScalarizedObjectivePlotOptions, SubplotStructure, design_variable_summaries_svg,
+    pareto_archive_svg, point_optimization_results_svg, scalarized_objectives_svg,
 };
 pub use population_stages::{
     HighlightRing, MAX_CONNECTED_GROUPS, MAX_STAGE_PAIR_ROWS, MAX_SWARM_PANELS, ObjectiveGrid,
@@ -178,18 +181,24 @@ pub struct PlotOptions {
     /// labels end with the same unit in parentheses, such as "(mm)". `Some(true)` or `Some(false)`
     /// sets it for the spatial views, for the surrogate parity plot, and for [`diagnostic_svg`];
     /// with `None`, `diagnostic_svg` keeps independent scales. Truss, ellipse,
-    /// two-coordinate convex hull, and 3D views keep one scale. The contour panel of
-    /// [`point_optimization_results_svg`] uses one scale when its two design spans differ by at
-    /// most a factor of four, and the two-variable design panel of [`pareto_archive_svg`] keeps
-    /// independent scales; `Some(b)` sets one scale to `b` for both.
+    /// two-coordinate convex hull, and 3D views keep one scale. The contour and pairwise panels of
+    /// [`point_optimization_results_svg`] use one scale when their two design spans differ by at
+    /// most a factor of four (with bounds as design limits; otherwise independent scales), and the
+    /// two-variable design panel of [`pareto_archive_svg`] and the projections of
+    /// [`scalarized_objectives_svg`] keep independent scales; `Some(b)` sets one scale to `b` for
+    /// these panels. The history panels of the point-result views, including
+    /// the per-variable figures of [`design_variable_summaries_svg`], keep independent scales.
     /// With explicit `x_limits` and `y_limits`, no range can grow, so the data area shrinks and is
     /// centered instead; limits that would leave a data area under one pixel are an input error.
     /// `Some(true)` needs linear axes: one data unit has no fixed length on a logarithmic axis.
     pub equal_aspect: Option<bool>,
     /// Scale of the horizontal axis. Default [`AxisScale::Linear`].
-    /// [`history_svg`], [`history_xy_svg`], and [`diagnostic_svg`] honor it. Every other plot
-    /// function returns an input error for a scale that is not linear, so no scale is silently
-    /// ignored. A record whose horizontal value is zero or negative on an [`AxisScale::Log`] axis
+    /// [`history_svg`], [`history_xy_svg`], and [`diagnostic_svg`] honor it. The point-result
+    /// views ([`point_optimization_results_svg`], [`design_variable_summaries_svg`],
+    /// [`scalarized_objectives_svg`], [`pareto_archive_svg`]) choose the scales of their panels
+    /// from their `line_type` renderer instead. Every plot function other than the
+    /// three honoring ones returns an input error for a scale that is not linear, so no scale is
+    /// silently ignored. A record whose horizontal value is zero or negative on an [`AxisScale::Log`] axis
     /// has no position: it is omitted, counted in [`SvgPlot::skipped`], and named in the count note.
     /// `AxisScale::Log` with explicit `x_limits` needs a positive lower limit.
     pub x_scale: AxisScale,
