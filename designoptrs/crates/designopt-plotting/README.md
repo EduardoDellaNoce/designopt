@@ -688,6 +688,9 @@ DesignOptPy `plot_truss_structure`. It shows the initial structure, the optimize
   `minimum_linewidth`, `maximum_linewidth` (default 4.2 pixels), the layer styles of `truss_diagnostic_svg`,
   `show_bar_numbers`, `bar_number_options`, and `node_markers`. With displacements, the undeformed layer is a light grey
   reference at half the widths, dashed for at most 60 members. Widths follow the areas without a display floor.
+  Each truss writes its member numbers in its own `bar_number_options`, also in 3D. As in DesignOptPy, style fields
+  that the drawing does not use (`deformed_options` without displacements, `bar_number_options` without
+  `show_bar_numbers`) are not checked.
 - `TrussStructureOptions` holds the three truss options (the initial truss defaults to `PHASE_COLOR`), `sample_colors`
   (default: cyan, yellow, purple; blue stays for the optimized truss), `show_wall`, `wall_position`,
   `wall_margin_fraction`, `show_loads`, `load_length`, `show_supports`, `show_axes`, `show_legend`, and `camera`

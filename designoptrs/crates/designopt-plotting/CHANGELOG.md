@@ -253,10 +253,13 @@
   load is an input; an arrow that would lie along a bar pulls instead of pushes, so the bar does not hide it; the wall
   extent follows the supported nodes, so it fits trusses of any size; a camera is an input error for a plane truss,
   whose wall, support, and load rules in a 3D view are not defined. Every input is checked before drawing, including
-  the nothing-to-draw rule, linear axis scales, displacements of trusses that are not drawn, and `max_points`.
+  the nothing-to-draw rule, linear axis scales, displacements of trusses that are not drawn, and `max_points`. Style
+  fields that the drawing does not use (`deformed_options` without displacements, `bar_number_options` without
+  `show_bar_numbers`) are not checked, as in DesignOptPy. Each truss keeps its own member-number style, also in 3D.
   `plotted` counts the displayed member segments.
-- The crate-private scene renderer gains support triangles (depth-sorted with the node markers) and a switch for the
-  box axes, both off by default. Result signal: none; every existing figure draws the same SVG text as before.
+- The crate-private scene renderer gains support triangles (depth-sorted with the node markers), a switch for the box
+  axes, and one optional text style per label; the defaults draw no supports, keep the box axes, and give every label
+  the shared style. Result signal: none; every existing figure draws the same SVG text as before.
 - Add `component_boxes_svg(lower, upper, component_indices, variable_names, style, options)`,
   `component_regions_svg(slices, variable_names, style, options)`, and `ComponentPlotOptions { overlay, columns, titles,
   camera }`, the ports of DesignOptPy `plot_component_boxes` and `plot_component_regions`. They draw the box or the

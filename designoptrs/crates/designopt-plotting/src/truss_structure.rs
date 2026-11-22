@@ -22,7 +22,7 @@ use crate::diagnostic::{LABEL_FONT_SIZE, centered_label, label_chip};
 use crate::frame::{
     Handle, LegendEntry, Shape, line_color, marker_svg, number, require_linear_scales, support_svg,
 };
-use crate::scene::{SceneRenderExtras, SceneSupport, render_scene};
+use crate::scene::{SceneLabelStyle, SceneRenderExtras, SceneSupport, render_scene};
 use crate::style::{BLUE, ITEM_COLORS, NEUTRAL_COLOR, PHASE_COLOR, hex};
 use crate::truss_diagnostic::dash_attribute;
 use crate::{
@@ -175,14 +175,13 @@ pub struct TrussDeformationOptions {
     /// Line style of the undeformed layer, over `truss_options`. Default: every field `None`.
     pub undeformed_options: TrussLineStyle,
     /// Line style of the deformed layer, over `truss_options`. Default: every field `None`. Used
-    /// only with displacements.
+    /// and checked only with displacements.
     pub deformed_options: TrussLineStyle,
     /// Write the one-based member numbers at the midpoints of the displayed geometry (the deformed
     /// geometry with displacements). Default false.
     pub show_bar_numbers: bool,
-    /// Text style of the member numbers. Default: `TrussTextStyle::default()`. Used only with
-    /// `show_bar_numbers`. In a 3D scene all member numbers share one text style (see
-    /// [`truss_structure_svg`]).
+    /// Text style of the member numbers of this truss, in 2D and in 3D. Default:
+    /// `TrussTextStyle::default()`. Used and checked only with `show_bar_numbers`.
     pub bar_number_options: TrussTextStyle,
     /// Draw node markers in the layer color: radius 2.8 pixels on the displayed layer and 2.0
     /// pixels on the reference. Default true. Markers are drawn only for at most 60 members.
@@ -344,8 +343,7 @@ impl Default for TrussStructureOptions {
 /// truss, and the optimized truss; member numbers. So supports and arrows never hide a result
 /// bar, and the light reference lines do not cross the arrowheads. 3D (three columns) is a scene
 /// with `style.camera`; the scene renderer draws the dashed references first and depth-sorts the
-/// rest. In a 3D scene all member numbers share one text style: the `bar_number_options` of the
-/// optimized truss when it shows numbers, else of the initial truss, else of the samples.
+/// rest. Each truss writes its member numbers with its own `bar_number_options`, in 2D and in 3D.
 /// `show_axes: false` hides the axes in 2D and the box axes in 3D.
 ///
 /// Legend (`show_legend`), only drawn groups, in this order: "initial truss", "initial truss,
@@ -371,8 +369,9 @@ impl Default for TrussStructureOptions {
 /// ("initial_displacements need a drawn initial truss"), of another shape, or not finite;
 /// `sample_colors` that is neither empty nor one color per sample; for a drawn truss, a
 /// nonfinite `deformation_scale`, `maximum_linewidth` outside (0,32], `minimum_linewidth` outside
-/// (0, `maximum_linewidth`], a style width outside (0,32] ("truss line width must lie in (0,32]"),
-/// or a member-number font size outside (0,64] ("truss label font size must lie in (0,64]");
+/// (0, `maximum_linewidth`], a used style width outside (0,32] ("truss line width must lie in
+/// (0,32]"; `deformed_options` is used only with displacements), or with `show_bar_numbers` a
+/// member-number font size outside (0,64] ("truss label font size must lie in (0,64]");
 /// nothing to draw ("nothing to draw: supply initial_design, optimized_design, or sample_designs,
 /// or a base geometry without movable coordinates"); a nonfinite `wall_position`; a negative or
 /// nonfinite `wall_margin_fraction`; a `load_length` that is not positive and finite; more drawn
@@ -589,13 +588,25 @@ impl<'s> StructurePlan<'s> {
             ));
         }
         // Only the options of a drawn truss are used, so only those are checked.
-        for (drawn, truss_options) in [
-            (samples > 0, &style.sample_options),
-            (initial_drawn, &style.initial_options),
-            (optimized_drawn, &style.optimized_options),
+        for (drawn, displaced, truss_options) in [
+            (
+                samples > 0,
+                data.sample_displacements.is_some(),
+                &style.sample_options,
+            ),
+            (
+                initial_drawn,
+                data.initial_displacements.is_some(),
+                &style.initial_options,
+            ),
+            (
+                optimized_drawn,
+                data.optimized_displacements.is_some(),
+                &style.optimized_options,
+            ),
         ] {
             if drawn {
-                validate_deformation_options(truss_options)?;
+                validate_deformation_options(truss_options, displaced)?;
             }
         }
         if !initial_drawn && !optimized_drawn && samples == 0 {
@@ -831,14 +842,16 @@ impl<'s> StructurePlan<'s> {
     }
 }
 
-/// Check the options of one drawn truss.
+/// Check the options of one drawn truss that the drawing uses.
 ///
-/// Input: the options. Output: `Ok(())`, or the input error of the first field outside its
-/// domain: a nonfinite `deformation_scale`, `maximum_linewidth` outside (0,32],
-/// `minimum_linewidth` outside (0, `maximum_linewidth`], a style width outside (0,32], or a
-/// member-number font size outside (0,64]. The last two messages are those of
-/// [`crate::truss_diagnostic_svg`].
-fn validate_deformation_options(options: &TrussDeformationOptions) -> Result<()> {
+/// Inputs: the options and whether the truss has displacements. Output: `Ok(())`, or the input
+/// error of the first used field outside its domain: a nonfinite `deformation_scale`,
+/// `maximum_linewidth` outside (0,32], `minimum_linewidth` outside (0, `maximum_linewidth`], a
+/// width of `truss_options`, `undeformed_options`, or (only with displacements)
+/// `deformed_options` outside (0,32], or (only with `show_bar_numbers`) a member-number font
+/// size outside (0,64]. The last two messages are those of [`crate::truss_diagnostic_svg`].
+/// Unused style fields are not checked, as in DesignOptPy, so they add no input error.
+fn validate_deformation_options(options: &TrussDeformationOptions, displaced: bool) -> Result<()> {
     if !options.deformation_scale.is_finite() {
         return Err(invalid("deformation_scale must be finite"));
     }
@@ -854,23 +867,23 @@ fn validate_deformation_options(options: &TrussDeformationOptions) -> Result<()>
             "minimum_linewidth must lie in (0,maximum_linewidth]",
         ));
     }
-    if [
-        &options.truss_options,
-        &options.undeformed_options,
-        &options.deformed_options,
-    ]
-    .iter()
-    .any(|layer| {
+    let used_layers = [
+        Some(&options.truss_options),
+        Some(&options.undeformed_options),
+        displaced.then_some(&options.deformed_options),
+    ];
+    if used_layers.iter().flatten().any(|layer| {
         layer
             .linewidth
             .is_some_and(|v| !v.is_finite() || v <= 0.0 || v > 32.0)
     }) {
         return Err(invalid("truss line width must lie in (0,32]"));
     }
-    if options
-        .bar_number_options
-        .fontsize
-        .is_some_and(|v| !v.is_finite() || v <= 0.0 || v > 64.0)
+    if options.show_bar_numbers
+        && options
+            .bar_number_options
+            .fontsize
+            .is_some_and(|v| !v.is_finite() || v <= 0.0 || v > 64.0)
     {
         return Err(invalid("truss label font size must lie in (0,64]"));
     }
@@ -1283,6 +1296,8 @@ fn draw_spatial(
     let members = data.connectivity.len();
     let point = |c: &Array2<f64>, node: usize| [c[[node, 0]], c[[node, 1]], c[[node, 2]]];
     let mut scene = Scene3d::default();
+    // One text style per scene label, so each truss keeps its own member-number style.
+    let mut label_styles = Vec::new();
     for truss in &plan.trusses {
         let (back, front) = truss_layers(truss, data.cross_section_areas, members);
         for layer in back.iter().chain([&front]) {
@@ -1305,12 +1320,19 @@ fn draw_spatial(
             }
         }
         if truss.options.show_bar_numbers {
+            let text_style = &truss.options.bar_number_options;
+            let label_style = SceneLabelStyle {
+                font_size: text_style.fontsize.unwrap_or(LABEL_FONT_SIZE),
+                color: text_style.color.unwrap_or(NEUTRAL_COLOR),
+                chip: text_style.bbox,
+            };
             for (i, &[a, b]) in data.connectivity.iter().enumerate() {
                 let (p, q) = (point(front.coordinates, a), point(front.coordinates, b));
                 scene.labels.push(Label3d {
                     position: std::array::from_fn(|j| p[j] * 0.5 + q[j] * 0.5),
                     text: (i + 1).to_string(),
                 });
+                label_styles.push(label_style);
             }
         }
     }
@@ -1361,14 +1383,6 @@ fn draw_spatial(
             filled,
         })
         .collect();
-    // One text style serves all member numbers of a scene: the topmost truss that shows them.
-    let text_style = plan
-        .trusses
-        .iter()
-        .rev()
-        .find(|t| t.options.show_bar_numbers)
-        .map(|t| t.options.bar_number_options.clone())
-        .unwrap_or_default();
     let legend = if style.show_legend {
         legend_entries(
             plan,
@@ -1391,11 +1405,9 @@ fn draw_spatial(
         SceneRenderExtras {
             legend,
             count_note: Some(note),
-            label_font_size: text_style.fontsize.unwrap_or(LABEL_FONT_SIZE),
-            label_color: text_style.color.unwrap_or(NEUTRAL_COLOR),
-            label_chip: text_style.bbox,
             supports,
             box_axes: style.show_axes,
+            label_styles,
             ..SceneRenderExtras::default()
         },
     )?;

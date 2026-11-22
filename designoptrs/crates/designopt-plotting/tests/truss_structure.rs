@@ -270,6 +270,92 @@ fn three_dimensional_structure_draws_wall_and_arrow_heads() {
     );
 }
 
+/// Each truss of a 3D scene writes its member numbers in its own text style.
+///
+/// Fixture: a two-node spatial truss, node 0 at the origin and node 1 movable along x, with the
+/// initial design `[1]` and the optimized design `[-1]`, so the two member numbers lie apart.
+/// The initial numbers are 10-pixel purple text without a chip; the optimized numbers are
+/// 20-pixel blue text on a chip. Wall and loads are off. Expected: one 10-pixel purple "1", one
+/// 20-pixel blue "1", and exactly one chip. Regression: every truss of a scene drawn with the
+/// member-number style of the last truss that shows numbers.
+#[test]
+fn three_dimensional_member_numbers_keep_each_truss_style() {
+    let nodes = array![[0.0, 0.0, 0.0], [f64::NAN, 0.0, 0.0]];
+    let data = TrussStructureData {
+        initial_design: Some(&[1.0]),
+        optimized_design: Some(&[-1.0]),
+        ..TrussStructureData::new(nodes.view(), &[[0, 1]])
+    };
+    let mut style = TrussStructureOptions {
+        show_wall: false,
+        show_loads: false,
+        ..TrussStructureOptions::default()
+    };
+    style.initial_options.show_bar_numbers = true;
+    style.initial_options.bar_number_options = TrussTextStyle {
+        fontsize: Some(10.0),
+        color: Some(designopt_plotting::style::PURPLE),
+        bbox: false,
+    };
+    style.optimized_options.show_bar_numbers = true;
+    style.optimized_options.bar_number_options = TrussTextStyle {
+        fontsize: Some(20.0),
+        color: Some(designopt_plotting::style::BLUE),
+        bbox: true,
+    };
+    let plot = truss_structure_svg(&data, &style, &PlotOptions::default()).unwrap();
+    check_xml(&plot);
+    assert_eq!(
+        plot.svg
+            .matches("font-size=\"10\" fill=\"#aa3377\">1</text>")
+            .count(),
+        1
+    );
+    assert_eq!(
+        plot.svg
+            .matches("font-size=\"20\" fill=\"#4477aa\">1</text>")
+            .count(),
+        1
+    );
+    assert_eq!(plot.svg.matches("fill-opacity=\"0.92\"").count(), 1);
+}
+
+/// Style fields that the drawing does not use add no input error; used fields stay checked.
+///
+/// Fixture: the 4-bar truss with the initial design and without displacements or member
+/// numbers. A zero `deformed_options.linewidth` and a zero `bar_number_options.fontsize` of the
+/// initial truss are accepted, as in DesignOptPy. With initial displacements (so the deformed
+/// layer is drawn) the zero width is an input error, and with `show_bar_numbers` the zero font
+/// size is an input error. Regression: unused style inputs that reject a drawable truss.
+#[test]
+fn unused_style_inputs_add_no_input_error() {
+    let truss = FourBar::new();
+    let motion = Array2::zeros((4, 2));
+    let data = TrussStructureData {
+        initial_design: Some(&[1.0, 0.5]),
+        ..truss.data()
+    };
+    let mut unused = TrussStructureOptions::default();
+    unused.initial_options.deformed_options.linewidth = Some(0.0);
+    unused.initial_options.bar_number_options.fontsize = Some(0.0);
+    let plot = truss_structure_svg(&data, &unused, &PlotOptions::default()).unwrap();
+    check_xml(&plot);
+    let displaced = TrussStructureData {
+        initial_displacements: Some(motion.view()),
+        ..data
+    };
+    assert!(matches!(
+        truss_structure_svg(&displaced, &unused, &PlotOptions::default()),
+        Err(DesignOptError::InvalidInput(message)) if message.contains("line width")
+    ));
+    let mut numbered = unused.clone();
+    numbered.initial_options.show_bar_numbers = true;
+    assert!(matches!(
+        truss_structure_svg(&data, &numbered, &PlotOptions::default()),
+        Err(DesignOptError::InvalidInput(message)) if message.contains("font size")
+    ));
+}
+
 /// Every invalid input is an input error before drawing.
 ///
 /// Fixture: the 4-bar truss with the initial design, changed one input at a time: a three-value

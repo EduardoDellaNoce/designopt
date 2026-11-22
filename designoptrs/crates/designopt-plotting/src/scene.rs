@@ -586,6 +586,23 @@ pub(crate) struct SceneRenderExtras {
     /// Draw the bounding-box axes with their ticks and axis names. False leaves them out, for
     /// figures that hide their axes; the camera note stays. Default: true.
     pub(crate) box_axes: bool,
+    /// Text style of each scene label, in the order of `Scene3d::labels`, so labels of several
+    /// sources (such as the member numbers of several trusses) keep their own styles. A label
+    /// without an entry uses `label_font_size`, `label_color`, and `label_chip`. The overlap test
+    /// of two labels uses the mean of their font sizes as the box height, which is the shared
+    /// size when both sizes are equal. Default: empty, so every label uses the shared style.
+    pub(crate) label_styles: Vec<SceneLabelStyle>,
+}
+
+/// Text style of one scene label, for [`SceneRenderExtras::label_styles`].
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SceneLabelStyle {
+    /// Font size in pixels, finite within (0,64].
+    pub(crate) font_size: f64,
+    /// Text color. A light color is drawn with its channels scaled by 0.6.
+    pub(crate) color: [u8; 3],
+    /// Draw a white chip (rounded box, opacity 0.92) behind the label.
+    pub(crate) chip: bool,
 }
 
 /// One support triangle of a scene, for [`SceneRenderExtras::supports`].
@@ -598,8 +615,8 @@ pub(crate) struct SceneSupport {
 }
 
 impl Default for SceneRenderExtras {
-    /// Add no legend, color key, note, or supports, draw 12-pixel neutral grey labels on white
-    /// chips, draw the box axes, and fit the window to the view.
+    /// Add no legend, color key, note, or supports, draw every label as 12-pixel neutral grey
+    /// text on a white chip, draw the box axes, and fit the window to the view.
     fn default() -> Self {
         Self {
             legend: Vec::new(),
@@ -612,14 +629,16 @@ impl Default for SceneRenderExtras {
             turn_frame: false,
             supports: Vec::new(),
             box_axes: true,
+            label_styles: Vec::new(),
         }
     }
 }
 
 /// Draw a scene with the additions of `extras`: extra legend entries, an optional color key, an
 /// optional escaped note that follows the camera note, an optional count note that replaces the
-/// note of the scene primitives, the label text style, the frame rule of an azimuth turn, support
-/// triangles, and the switch of the box axes. See [`scene3d_svg`] for the drawing rules.
+/// note of the scene primitives, the shared and the per-label text styles, the frame rule of an
+/// azimuth turn, support triangles, and the switch of the box axes. See [`scene3d_svg`] for the
+/// drawing rules.
 /// Support triangles do not enter the counts or the primitive limit; the caller counts them.
 pub(crate) fn render_scene(
     scene: &Scene3d,
@@ -638,6 +657,7 @@ pub(crate) fn render_scene(
         turn_frame,
         supports,
         box_axes,
+        label_styles,
     } = extras;
     // The scene title is the plot title. A figure has one title line, so only one of the two
     // titles may be set.
@@ -1057,14 +1077,21 @@ pub(crate) fn render_scene(
             Primitive::Surface(faces, color, f64::from_bits(opacity)),
         ));
     }
-    for label in &scene.labels {
+    let shared_label = SceneLabelStyle {
+        font_size: label_font_size,
+        color: label_color,
+        chip: label_chip,
+    };
+    for (index, label) in scene.labels.iter().enumerate() {
         if finite(&label.position) {
             let q = project(label.position);
-            draw.push((q[2], Primitive::Label(q, label)));
+            let style = label_styles.get(index).copied().unwrap_or(shared_label);
+            draw.push((q[2], Primitive::Label(q, label, style)));
         }
     }
     draw.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let mut placed: Vec<(f64, f64, f64)> = Vec::new();
+    // Screen center, half width, and font size of each placed label.
+    let mut placed: Vec<(f64, f64, f64, f64)> = Vec::new();
     let mut hidden = 0usize;
     // Screen samples along every segment, so labels can avoid lines.
     let line_samples: Vec<(f64, f64)> = scene
@@ -1158,10 +1185,10 @@ pub(crate) fn render_scene(
                 }
                 canvas.svg.push_str("</g>");
             }
-            Primitive::Label(p, label) => {
+            Primitive::Label(p, label, style) => {
                 let (mut px, mut py) = canvas.point(p[0], p[1]);
-                let half =
-                    crate::frame::text_width(&escape(&label.text), label_font_size) / 2.0 + 4.0;
+                let size = style.font_size;
+                let half = crate::frame::text_width(&escape(&label.text), size) / 2.0 + 4.0;
                 // A label at a point marker moves beside it, so it does not cover it: to the
                 // diagonal place (upper right, upper left, lower right, lower left) that the
                 // fewest segment samples cross.
@@ -1184,22 +1211,23 @@ pub(crate) fn render_scene(
                     py += dy * 12.0;
                 }
                 // A label that would overlap an earlier label is left out and counted. The test
-                // uses the label font size: a label box is about one font size high.
-                if placed.iter().any(|&(x, y, w): &(f64, f64, f64)| {
-                    (x - px).abs() < w + half && (y - py).abs() < label_font_size + 1.0
+                // uses the label font sizes: a label box is about one font size high, so two
+                // centers closer than the mean of their sizes (plus one pixel) overlap.
+                if placed.iter().any(|&(x, y, w, h)| {
+                    (x - px).abs() < w + half && (y - py).abs() < (h + size) / 2.0 + 1.0
                 }) {
                     hidden += 1;
                     continue;
                 }
-                placed.push((px, py, half));
-                if label_chip {
+                placed.push((px, py, half, size));
+                if style.chip {
                     crate::diagnostic::label_chip(
                         &mut canvas.svg,
                         px,
                         py,
                         &escape(&label.text),
-                        label_color,
-                        label_font_size,
+                        style.color,
+                        size,
                     );
                 } else {
                     crate::diagnostic::centered_label(
@@ -1207,8 +1235,8 @@ pub(crate) fn render_scene(
                         px,
                         py,
                         &escape(&label.text),
-                        label_color,
-                        label_font_size,
+                        style.color,
+                        size,
                     );
                 }
             }
@@ -1753,7 +1781,8 @@ enum Primitive<'a> {
     /// Its depth is that of its nearest point, so a nested inner surface is drawn before the
     /// outer surface that encloses it.
     Surface(Vec<([[f64; 3]; 3], f64)>, [u8; 3], f64),
-    Label([f64; 3], &'a Label3d),
+    /// A label at its projected position, with its resolved text style.
+    Label([f64; 3], &'a Label3d, SceneLabelStyle),
     /// A support triangle in screen space: the projected node and whether it is filled (pinned).
     Support([f64; 3], bool),
 }
