@@ -1125,19 +1125,27 @@ def test_end_labels_keep_case_ids_that_contain_parentheses() -> None:
 
     Notes
     -----
-    The case IDs ``base (fast)`` and ``variant (slow)`` contain ``" ("``. The legend labels
-    add the role suffix ``" (reference)"`` to the reference run. The end labels remove only
-    that suffix, so each label is the full case ID followed by the degree sign, because the
-    last sample purity of :func:`_metric_fixture` is 0.8, below 1.
+    The case IDs contain ``" ("``, and some end in a role suffix themselves, such as
+    ``variant (reference)`` for a run that is not the reference. The legend labels add the role
+    suffix ``" (reference)"`` to the reference run. Each end label is the full case ID followed
+    by the degree sign, because the last sample purity of :func:`_metric_fixture` is 0.8,
+    below 1.
 
-    Regression: The end labels cut a case ID at its first ``" ("``, so they read ``base`` and
-    ``variant``.
+    Regression: The end labels cut a case ID at its first ``" ("``, or removed a role suffix
+    that belongs to the case ID, so they read ``base`` and ``variant``.
     """
     _, box, _ = _metric_fixture()
-    cases = (
-        BatchCase("base (fast)", "base (fast)", {"growth": 0.1}),
-        BatchCase("variant (slow)", "base (fast)", {"growth": 0.2}),
-    )
-    figures = plot_batch_box_metrics(cases, (box, box), plot_families=("comparison",))
-    texts = {text.get_text() for figure in figures for axes in figure.axes for text in axes.texts}
-    assert {r"base (fast)$^{\circ}$", r"variant (slow)$^{\circ}$"} <= texts
+    for reference_id, other_id in (
+        ("base (fast)", "variant (slow)"),
+        ("base (non-dominated)", "variant (reference)"),
+        ("base (reference)", "variant (non-dominated)"),
+    ):
+        cases = (
+            BatchCase(reference_id, reference_id, {"growth": 0.1}),
+            BatchCase(other_id, reference_id, {"growth": 0.2}),
+        )
+        figures = plot_batch_box_metrics(cases, (box, box), plot_families=("comparison",))
+        texts = {
+            text.get_text() for figure in figures for axes in figure.axes for text in axes.texts
+        }
+        assert {reference_id + r"$^{\circ}$", other_id + r"$^{\circ}$"} <= texts

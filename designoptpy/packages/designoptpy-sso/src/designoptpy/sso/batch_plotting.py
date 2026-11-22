@@ -3380,14 +3380,20 @@ def _comparison_figures(
     bottom.set_xlim(left=0.0)
     # The named runs (references, highlighted runs, and the box run) are named again at
     # their ends, where their end markers often coincide.
+    # The end label names a run by its full case ID: the legend label adds a role suffix,
+    # such as " (reference)", which the case ID itself may also contain. The box run keeps
+    # its legend label.
+    run_names = [str(style["label"]) for _, style in runs[: len(runs) - len(cases)]] + [
+        _identifier(case.id) for case in cases
+    ]
     named = [
-        (item, style)
-        for item, style in runs
+        (item, style, name)
+        for (item, style), name in zip(runs, run_names, strict=True)
         if not str(style.get("label", "_")).startswith("_") and item.purity.size
     ]
     # A degree sign after a name marks a last sample purity below 1, also when the open end
     # marker hides under another marker.
-    marked_names = len(named) <= 8 and any(float(item.purity[-1]) < 1.0 for item, _ in named)
+    marked_names = len(named) <= 8 and any(float(item.purity[-1]) < 1.0 for item, _, _ in named)
     if len(named) <= 8:
         _end_labels(
             top,
@@ -3395,18 +3401,10 @@ def _comparison_figures(
                 (
                     float(item.cumulative_evaluations[-1]),
                     float(measure(item)[-1]),
-                    # Remove only the role suffix that the legend label added; the case
-                    # ID keeps its full name, also when it contains " (".
-                    _open_name(
-                        str(style["label"])
-                        .removesuffix(_REFERENCE_SUFFIX)
-                        .removesuffix(_NON_DOMINATED_SUFFIX),
-                        item.purity,
-                        method_tag=False,
-                    ),
+                    _open_name(name, item.purity, method_tag=False),
                     style["color"],
                 )
-                for item, style in named
+                for item, style, name in named
             ],
         )
     # The unit rule reads the finite counts only: an unavailable count draws nothing.
