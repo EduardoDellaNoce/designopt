@@ -498,6 +498,7 @@ pub(crate) fn figure(width: f64) -> FigureSpec {
         plotted: 0,
         skipped: 0,
         fixed_height: None,
+        legend_size: None,
     }
 }
 

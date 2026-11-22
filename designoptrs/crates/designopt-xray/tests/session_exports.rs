@@ -131,11 +131,12 @@ fn styled_session(edit: impl FnOnce(&mut designopt_xray::XRayConfig)) -> XRaySes
 
 /// The display options of the configuration reach the styled projection export, and the default
 /// display options keep the style of the quantity classes alone. Fixture: the demo configuration
-/// with `plot_options_bad` set to filled squares of one color and the interval guides hidden by
-/// `linestyle` `none`.
+/// with `plot_options_bad` set to filled squares of one color, the interval guides hidden by
+/// `linestyle` `none`, axis labels of 18 points in `#654321`, and legend entries of 12 points.
 ///
-/// Regression: the workbook style rows style the window but not the SVG export, or the default
-/// display options change the styled export.
+/// Regression: the workbook style rows style the window but not the SVG export, a drawable text
+/// key is rejected or loses its mapping, or the default display options change the styled
+/// export.
 #[test]
 fn styled_projection_export_applies_the_display_options() {
     use designopt_xray::{LineStyleCode, MarkerCode, PaintColor};
@@ -160,6 +161,9 @@ fn styled_projection_export_applies_the_display_options() {
         config.display.plot_options_bad.marker = Some(MarkerCode::Square);
         config.display.plot_options_bad.facecolors = Some(PaintColor::Rgb([0x12, 0x34, 0x56]));
         config.display.plot_options_intervals.linestyle = Some(LineStyleCode::None);
+        config.display.axis_labels_options.fontsize = Some(18.0);
+        config.display.axis_labels_options.color = Some([0x65, 0x43, 0x21]);
+        config.display.legend_options.fontsize = Some(12.0);
     });
     let style = designopt_xray::projection_style(session.domain.config()).unwrap();
     assert_eq!(
@@ -169,11 +173,24 @@ fn styled_projection_export_applies_the_display_options() {
     assert_eq!(style.bad_options.color, Some([0x12, 0x34, 0x56]));
     assert_eq!(style.bad_options.filled, Some(true));
     assert!(!style.plot_intervals);
+    assert_eq!(
+        style.axis_label_options,
+        designopt_plotting::TextOptions {
+            font_size: Some(18.0),
+            color: Some([0x65, 0x43, 0x21]),
+        }
+    );
+    assert_eq!(style.legend_options.font_size, Some(12.0));
     let svg = session
         .projection_svg_with_style(0, &style, &designopt_plotting::PlotOptions::default())
         .unwrap();
     assert!(svg.svg.contains("#123456"));
     assert!(!svg.svg.contains("box intervals"));
+    assert!(
+        svg.svg
+            .contains("font-size=\"25\" fill=\"#654321\">x</text>")
+    );
+    assert!(svg.svg.contains("font-size=\"16.67\">"));
 }
 
 /// Without a marker criterion, the styled export draws every violated row in one class "Bad
@@ -250,8 +267,9 @@ fn styled_projection_export_applies_marker_sizes_edge_widths_and_opacities() {
 }
 
 /// A set display key that the projection figure cannot draw is an input error that names it,
-/// not a silent omission. Fixture: the demo configuration with one such key each: the legend
-/// font size, the color of the current box, and an edge color without a face color.
+/// not a silent omission. Fixture: the demo configuration with one such key each: the edge color
+/// of the selection patches, the color of the current box, and an edge color without a face
+/// color.
 ///
 /// Regression: the styled export ignores a window-only key or an edge color, so the figure
 /// differs from the requested style without a signal.
@@ -268,8 +286,8 @@ fn styled_projection_rejects_display_keys_without_a_figure_control() {
         );
     };
     rejection(
-        &|config| config.display.legend_options.fontsize = Some(12.0),
-        "legend_options",
+        &|config| config.display.patch_options.edgecolor = Some(PaintColor::Rgb([0; 3])),
+        "patch_options",
     );
     rejection(
         &|config| config.display.draggable_lines_color = Some([0, 0, 255]),
@@ -282,11 +300,12 @@ fn styled_projection_rejects_display_keys_without_a_figure_control() {
 }
 
 /// Line widths in points become pixels with the factor 100/72 of the projection figure, as the
-/// window converts points to its own unit. Fixture: the demo configuration with
-/// `plot_options_intervals` and `plot_options_box` set to `linewidth` 7.2 points.
+/// window converts points to its own unit. The style keeps the points, the unit of
+/// `LineOptions::width`. Fixture: the demo configuration with `plot_options_intervals` and
+/// `plot_options_box` set to `linewidth` 7.2 points.
 ///
-/// Regression: the conversion copies the width in points into the pixel field, so 7.2 points
-/// draw 7.2 pixels instead of 10.
+/// Regression: the figure draws the width in points as pixels, so 7.2 points draw 7.2 pixels
+/// instead of 10.
 #[test]
 fn styled_projection_export_converts_line_widths_from_points_to_pixels() {
     let session = styled_session(|config| {
@@ -294,14 +313,82 @@ fn styled_projection_export_converts_line_widths_from_points_to_pixels() {
         config.display.plot_options_box.linewidth = Some(7.2);
     });
     let style = designopt_xray::projection_style(session.domain.config()).unwrap();
-    for width in [style.interval_options.width, style.box_options.width] {
-        assert!((width.unwrap() - 10.0).abs() < 1e-12, "{width:?}");
-    }
+    assert_eq!(style.interval_options.width, Some(7.2));
+    assert_eq!(style.box_options.width, Some(7.2));
     let svg = session
         .projection_svg_with_style(0, &style, &designopt_plotting::PlotOptions::default())
         .unwrap();
     assert!(svg.svg.contains("stroke-width=\"10.00\""));
     assert!(!svg.svg.contains("stroke-width=\"7.20\""));
+}
+
+/// A `+` or `x` takes its paint from `facecolors`, as Matplotlib draws these markers in the face
+/// color and ignores `edgecolors`; `linewidths` stays their stroke width. With `facecolors`
+/// `none` and `edgecolors` `#ff0000`, no stroke in that color is drawn, in the plot or in the
+/// legend keys; the legend texts and counts stay. With `facecolors` `#ff0000` and `edgecolors`
+/// `none`, every violated row and every legend key of the two requirement classes draws a stroke
+/// of `linewidths` 2 points (2.78 pixels) in that color. Fixture: [`styled_session`] (its first
+/// projection violates both quantities) with distinct violation texts, `plot_options_bad.marker`
+/// `x` and then `+`, and `linewidths` 2; no default layer uses `#ff0000`.
+///
+/// Regression: INT2A-R3-01, the reversed visibility of `+` and `x` for both red and `none`
+/// combinations: the edge color drew the strokes, and `edgecolors` `none` set the stroke width to
+/// zero.
+#[test]
+fn styled_projection_draws_plus_and_cross_marks_in_the_face_color() {
+    use designopt_xray::{MarkerCode, PaintColor};
+    let red = PaintColor::Rgb([0xff, 0, 0]);
+    for marker in [MarkerCode::Cross, MarkerCode::Plus] {
+        for (facecolors, edgecolors, drawn) in [
+            (PaintColor::None, red, false),
+            (red, PaintColor::None, true),
+        ] {
+            let session = styled_session(|config| {
+                config.quantities[0].violation_text = "radius too large".into();
+                config.quantities[1].violation_text = "sum outside its range".into();
+                let bad = &mut config.display.plot_options_bad;
+                bad.marker = Some(marker);
+                bad.linewidths = Some(2.0);
+                bad.facecolors = Some(facecolors);
+                bad.edgecolors = Some(edgecolors);
+            });
+            let config = session.domain.config();
+            let style = designopt_xray::projection_style(config).unwrap();
+            let svg = session
+                .projection_svg_with_style(0, &style, &designopt_plotting::PlotOptions::default())
+                .unwrap()
+                .svg;
+            let projection = &session.projection_result().unwrap().projections[0];
+            let mut counts = [0usize; 2];
+            for row in 0..projection.len() {
+                let labels = projection.row_labels(row);
+                assert!(!labels.model_rejected, "the fixture rejects no row");
+                if let Some(k) = labels.violated_requirement {
+                    counts[k] += 1;
+                }
+            }
+            assert!(counts.iter().all(|&count| count > 0), "{counts:?}");
+            for (quantity, count) in config.quantities.iter().zip(counts) {
+                let label = format!("{} ({count})", quantity.violation_text);
+                assert!(svg.contains(&label), "{marker:?}: no {label}");
+            }
+            let strokes = svg
+                .matches("stroke=\"#ff0000\" stroke-width=\"2.78\" stroke-linecap=\"round\"")
+                .count();
+            if drawn {
+                assert_eq!(
+                    strokes,
+                    counts[0] + counts[1] + 2,
+                    "{marker:?}: rows and keys"
+                );
+            } else {
+                assert!(
+                    !svg.contains("#ff0000"),
+                    "{marker:?}: a stroke in the edge color"
+                );
+            }
+        }
+    }
 }
 
 /// Native workbook values retain all computational inputs while overriding evaluator identity explicitly.

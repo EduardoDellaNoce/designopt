@@ -93,7 +93,8 @@ pub struct LineStyleOptions {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct TextStyleOptions {
-    /// Key `fontsize`: the font size in points. Domain: finite and positive. The Display text scale still applies.
+    /// Key `fontsize`: the font size in points. Domain: finite and positive. The Display text scale still applies
+    /// in the window; the styled projection export draws the size without it.
     pub fontsize: Option<f64>,
     /// Key `color`: the text color.
     pub color: Option<[u8; 3]>,
@@ -104,7 +105,7 @@ pub struct TextStyleOptions {
 #[serde(default, deny_unknown_fields)]
 pub struct LegendStyleOptions {
     /// Key `fontsize`: the font size of the entry labels in points. Domain: finite and positive. The Display text
-    /// scale still applies.
+    /// scale still applies in the window; the styled projection export draws the size without it.
     pub fontsize: Option<f64>,
 }
 

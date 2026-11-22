@@ -17,6 +17,24 @@
   `component_evolution_svg`, title lines included, from the layout code of the renderer; zero without a legend. A
   figure that is higher by this value keeps the data height of the same figure without a legend. It returns the
   input errors of `component_evolution_svg`. Result signal: none.
+- Visible change: a plus or cross of `projection_svg` takes the face paint, as Matplotlib draws these markers in the
+  face color only. With `MarkerOptions::filled` `Some(false)` (no face), it draws nothing, in the plot and in the
+  legend key, also when the layer has a color; the legend text and the counts stay. Otherwise it draws in the layer
+  color with `edge_width` or the layer width. Before, it drew its strokes in the layer color as the outline of an
+  open mark. The open default layers keep visible strokes when a caller sets only `shape`.
+- Add `MarkerOptions::outline: Option<bool>` (default `None`, no change). `Some(false)` draws no outline around a
+  fillable shape for any `edge_width`, as the Matplotlib `edgecolors="none"`; `Some(true)` draws an outline in the
+  layer color, of `edge_width` or the layer width, also around a filled shape. Stroke shapes ignore it.
+- **Breaking:** `LineOptions::width` is now in points, as `MarkerOptions::area` and `edge_width` already are;
+  `projection_svg` draws `width * 100/72` pixels. Visible change: the default guides are 1.2 points (1.67 pixels,
+  before 1.2 pixels), the default solution box 1.8 points (2.5 pixels, before 1.8) on a 3.6-point (5-pixel, before
+  3.6) white under-stroke, and a replaced box style 2 points (2.78 pixels, before 2), the DesignOptPy widths at the
+  100 pixels per inch of the figure. Dash lengths stay multiples of the drawn width.
+- Add `TextOptions { font_size, color }` and `LegendOptions { font_size }`, and the fields
+  `ProjectionStyle::axis_label_options` (the DesignOptPy keyword) and `ProjectionStyle::legend_options` (default
+  all `None`, no change). A set size in points draws `font_size * 100/72` pixels: the axis-label size and color
+  apply to both axis labels, and the legend size applies to the entry texts, with legend rows 1.5 times that size
+  high. A size that is not finite and positive is an input error ("font sizes must be finite and positive").
 
 ### SSO, evolution, box, and projection figures
 

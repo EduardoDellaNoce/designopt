@@ -518,6 +518,7 @@ pub fn component_evolution_svg(
         plotted,
         skipped: rows - plotted,
         fixed_height: Some(f64::from(options.height)),
+        legend_size: None,
     };
     Ok(crate::sso_frame::render(&figure))
 }
@@ -548,6 +549,7 @@ pub fn component_evolution_legend_height(
     Ok(crate::sso_frame::legend_rows_height(
         &legend_keys(panel, legend, k == 2, options),
         f64::from(options.width),
+        None,
     ))
 }
 

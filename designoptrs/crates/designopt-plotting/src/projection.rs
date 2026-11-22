@@ -8,7 +8,9 @@
 //! requirement (a cross, then an open triangle, square, diamond, and downward triangle, repeated),
 //! model-rejected rows (plus signs), and valid rows (green dots). A row can carry several marks.
 //! Dashed guides extend the solution-box bounds across the plot, and the solution box is drawn on
-//! top. [`ProjectionStyle`] sets every marker, color, label, line, and switch.
+//! top. [`ProjectionStyle`] sets every marker, color, label, line, text size, and switch. Every
+//! size of the style is in typographic points (1/72 inch), as in Matplotlib; the figure draws 100
+//! pixels per inch, so one point is 100/72 pixels.
 //!
 //! Theory: the layers are separate diagnostics, not the acceptance set of a requirement space.
 //! Physical feasibility and performance are labeled independently, so a physically infeasible row
@@ -32,8 +34,19 @@ pub struct MarkerOptions {
     pub color: Option<[u8; 3]>,
     /// Marker shape.
     pub shape: Option<MarkerShape>,
-    /// `Some(false)` draws an open shape (white inside), `Some(true)` a filled one.
+    /// `Some(false)` draws an open shape (white inside), `Some(true)` a filled one. A stroke shape
+    /// (plus, cross) has no face area, and Matplotlib draws its strokes in the face color only:
+    /// with `Some(false)` (the Matplotlib `facecolors="none"`) it draws nothing, in the plot and in
+    /// the legend key, whatever the other fields hold. Otherwise it draws its strokes in the layer
+    /// color. The legend text and the row counts stay.
     pub filled: Option<bool>,
+    /// Outline of a fillable shape. `Some(false)` draws no outline, for any `edge_width`, as the
+    /// Matplotlib `edgecolors="none"`; an open shape then draws nothing. `Some(true)` draws an
+    /// outline in the layer color, of `edge_width` or the layer default width, also around a
+    /// filled shape, as Matplotlib draws an edge in the face color. `None` keeps the layer rule: an
+    /// open shape has an outline, and a filled shape has one only with `edge_width`. Stroke shapes
+    /// ignore it, because their strokes are the mark.
+    pub outline: Option<bool>,
     /// Area factor relative to the layer area (the default area or `area`), finite and positive.
     pub size: Option<f64>,
     /// Marker area in square points, the Matplotlib scatter size `s`, finite and positive. It
@@ -41,11 +54,12 @@ pub struct MarkerOptions {
     /// rows. A mark of area `s` has the area of a circle of diameter `sqrt(s)` points.
     pub area: Option<f64>,
     /// Outline width in points, the Matplotlib scatter `linewidths`, finite and nonnegative. It
-    /// replaces the layer width without the 0.6 pixel minimum of the default outline. A filled
-    /// shape then draws an outline of this width in its own color, as Matplotlib draws the edge
-    /// color `"face"`; zero draws no outline. An open shape or a stroke shape (plus, cross) of
-    /// zero width draws nothing, in the plot and in the legend key, as Matplotlib draws a mark
-    /// without face color and line width. The legend text and the row counts stay.
+    /// replaces the layer width without the 0.6 pixel minimum of the default outline, and it is
+    /// the stroke width of a plus or cross. A filled shape then draws an outline of this width in
+    /// its own color, as Matplotlib draws the edge color `"face"`, unless `outline` is
+    /// `Some(false)`; zero draws no outline. An open shape or a stroke shape (plus, cross) of zero
+    /// width draws nothing, in the plot and in the legend key, as Matplotlib draws a mark without
+    /// face color and line width. The legend text and the row counts stay.
     pub edge_width: Option<f64>,
     /// Opacity of the marks and of their legend key, the Matplotlib `alpha`, in `[0, 1]`.
     pub opacity: Option<f64>,
@@ -58,7 +72,8 @@ pub struct MarkerOptions {
 pub struct LineOptions {
     /// Line color.
     pub color: Option<[u8; 3]>,
-    /// Line width in pixels, finite and positive.
+    /// Line width in points, the Matplotlib `linewidth`, finite and positive. The figure draws
+    /// `width * 100/72` pixels.
     pub width: Option<f64>,
     /// Dash and gap lengths in multiples of the width; `Some(vec![])` is solid.
     pub dash: Option<Vec<f64>>,
@@ -66,8 +81,27 @@ pub struct LineOptions {
     pub opacity: Option<f64>,
 }
 
+/// Text overrides of the axis labels; `None` keeps the frame default.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TextOptions {
+    /// Font size in points, the Matplotlib `fontsize`, finite and positive. The figure draws
+    /// `font_size * 100/72` pixels. `None` keeps the 15-pixel axis labels.
+    pub font_size: Option<f64>,
+    /// Text color. `None` keeps the figure text color.
+    pub color: Option<[u8; 3]>,
+}
+
+/// Text overrides of the legend entries; `None` keeps the frame default.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LegendOptions {
+    /// Font size of the entry texts in points, the Matplotlib legend `fontsize`, finite and
+    /// positive. The figure draws `font_size * 100/72` pixels, and a legend row is 1.5 times that
+    /// size high. The entry handles keep their size. `None` keeps the 14-pixel entries.
+    pub font_size: Option<f64>,
+}
+
 /// Appearance of a projection figure. The field names equal the DesignOptPy `plot_projection`
-/// keywords.
+/// keywords, except `legend_options`, which is the X-Ray display option of the legend.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ProjectionStyle {
     /// Horizontal and vertical axis labels; `None` uses `PlotOptions::x_label` and `y_label`.
@@ -92,12 +126,16 @@ pub struct ProjectionStyle {
     pub bad_options: MarkerOptions,
     /// Overrides of the physically infeasible layer (open rings).
     pub infeasible_options: MarkerOptions,
-    /// Overrides of the interval guides: dashed `#888888`, width 1.2.
+    /// Overrides of the interval guides: dashed `#888888`, width 1.2 points.
     pub interval_options: LineOptions,
-    /// Style of the solution box. All `None` draws `darker_color(BLUE, 0.7)` at width 1.8 on a
-    /// white under-stroke of width 3.6; any field set replaces that whole style (blue, width 2,
-    /// solid, without the under-stroke, for the fields left `None`).
+    /// Style of the solution box. All `None` draws `darker_color(BLUE, 0.7)` at width 1.8 points
+    /// on a white under-stroke of width 3.6 points; any field set replaces that whole style (blue,
+    /// width 2 points, solid, without the under-stroke, for the fields left `None`).
     pub box_options: LineOptions,
+    /// Size and color of the two axis labels, the DesignOptPy `axis_label_options`.
+    pub axis_label_options: TextOptions,
+    /// Size of the legend entries.
+    pub legend_options: LegendOptions,
 }
 
 impl Default for ProjectionStyle {
@@ -115,6 +153,8 @@ impl Default for ProjectionStyle {
             infeasible_options: MarkerOptions::default(),
             interval_options: LineOptions::default(),
             box_options: LineOptions::default(),
+            axis_label_options: TextOptions::default(),
+            legend_options: LegendOptions::default(),
         }
     }
 }
@@ -157,14 +197,17 @@ const REQUIREMENT_SHAPES: [MarkerShape; 5] = [
 /// Pixels per typographic point at 100 pixels per inch.
 const PIXELS_PER_POINT: f64 = 100.0 / 72.0;
 
-/// One drawn layer: rows, label, shape, color, open flag, radius, default edge width, the caller
-/// edge width (both in pixels), and opacity.
+/// One drawn layer: rows, label, shape, color, open flag, whether the caller removed the face
+/// (`MarkerOptions::filled` is `Some(false)`), the caller outline switch, radius, default edge
+/// width, the caller edge width (both in pixels), and opacity.
 struct Layer {
     rows: Vec<usize>,
     label: String,
     shape: MarkerShape,
     color: [u8; 3],
     open: bool,
+    faceless: bool,
+    outline: Option<bool>,
     radius: f64,
     width: f64,
     edge_width: Option<f64>,
@@ -186,14 +229,20 @@ fn radius_of(area: f64) -> f64 {
 /// Output: the SVG with a legend above the axes that names each drawn layer with its count of
 /// rows ("valid design (12)"), then "box intervals" and "solution box" when drawn. `plotted`
 /// counts the rows with finite coordinates once, also when a row carries several marks;
-/// `skipped` counts the rows with a nonfinite coordinate.
+/// `skipped` counts the rows with a nonfinite coordinate. A plus or cross layer whose caller face
+/// is `none` (`filled: Some(false)`) draws no mark and an empty legend key; its text and count
+/// stay. Line widths, marker sizes, and text sizes of the style are points, drawn at 100/72
+/// pixels per point. The default guides are 1.2 points (1.67 pixels) wide, and the default box is
+/// 1.8 points (2.5 pixels) on a white 3.6-point under-stroke. Unset text options keep the
+/// 15-pixel axis labels and the 14-pixel legend entries of the frame.
 ///
 /// Errors (`InvalidInput`): per-row slices whose lengths differ from `points.nrows()`, points
 /// without two columns, nonfinite or reversed design or box bounds, more rows than `max_points`,
 /// `requirement_colors must contain at least one color`, a label that fails the label check, a
 /// marker size or area that is not finite and positive, a marker edge width that is not finite and
-/// nonnegative, an opacity outside `[0, 1]`, a line width that is not finite and positive, and
-/// dash entries that are not finite and nonnegative with a positive sum; the
+/// nonnegative, an opacity outside `[0, 1]`, a line width that is not finite and positive, dash
+/// entries that are not finite and nonnegative with a positive sum, and a text size that is not
+/// finite and positive (`font sizes must be finite and positive`); the
 /// `PlotOptions::validate` errors; and an `options.x_scale` or `options.y_scale` that is not
 /// linear ("this plot draws linear axes only: set x_scale and y_scale to linear").
 pub fn projection_svg(
@@ -283,6 +332,16 @@ pub fn projection_svg(
             ));
         }
     }
+    if [
+        style.axis_label_options.font_size,
+        style.legend_options.font_size,
+    ]
+    .into_iter()
+    .flatten()
+    .any(|size| !(size.is_finite() && size > 0.0))
+    {
+        return Err(invalid("font sizes must be finite and positive"));
+    }
     let d = (400.0 / n.max(1) as f64).clamp(0.3, 1.0);
     let finite: Vec<bool> = (0..n)
         .map(|r| data.points[[r, 0]].is_finite() && data.points[[r, 1]].is_finite())
@@ -297,6 +356,8 @@ pub fn projection_svg(
             shape: options.shape.unwrap_or(shape),
             color: options.color.unwrap_or(color),
             open: options.filled.map_or(open, |filled| !filled),
+            faceless: options.filled == Some(false),
+            outline: options.outline,
             radius: radius_of(options.area.unwrap_or(area) * options.size.unwrap_or(1.0)),
             width: width * PIXELS_PER_POINT,
             edge_width: options.edge_width.map(|w| w * PIXELS_PER_POINT),
@@ -393,6 +454,11 @@ pub fn projection_svg(
         AxisSpec::linear(y0, y1, &y_label),
     );
     panel.grid = false;
+    panel.label_size = style
+        .axis_label_options
+        .font_size
+        .map(|points| points * PIXELS_PER_POINT);
+    panel.label_color = style.axis_label_options.color;
     let mut legend = Vec::new();
     for layer in &layers {
         let points: Vec<[f64; 2]> = layer
@@ -401,22 +467,32 @@ pub fn projection_svg(
             .filter(|&&r| finite[r])
             .map(|&r| [data.points[[r, 0]], data.points[[r, 1]]])
             .collect();
-        // Strokes (cross, plus) and open shapes draw their outline in the layer color. A filled
-        // shape draws an outline only with a caller edge width, in its own color.
-        let paint = if layer.shape.is_stroke() || layer.open {
+        // The caller width, else the layer default width with a 0.6 pixel minimum.
+        let outline_width = layer.edge_width.unwrap_or(layer.width.max(0.6));
+        let paint = if layer.shape.is_stroke() {
+            // A stroke shape (cross, plus) has no face area. Matplotlib draws its strokes in the
+            // face color and ignores the edge color, so a caller face of `none` draws nothing; a
+            // zero width also draws nothing. Otherwise the strokes take the layer color.
             GlyphPaint {
                 fill: None,
                 edge: Some((
                     layer.color,
-                    layer.edge_width.unwrap_or(layer.width.max(0.6)),
+                    if layer.faceless { 0.0 } else { outline_width },
                 )),
                 opacity: layer.opacity,
             }
         } else {
+            // An open shape has an outline, and a filled shape has one only with a caller edge
+            // width, in its own color. A caller outline switch replaces that rule.
+            let edge = match layer.outline {
+                Some(false) => None,
+                Some(true) => Some(outline_width),
+                None if layer.open => Some(outline_width),
+                None => layer.edge_width,
+            };
             GlyphPaint {
-                fill: Some(layer.color),
-                edge: layer
-                    .edge_width
+                fill: (!layer.open).then_some(layer.color),
+                edge: edge
                     .filter(|width| *width > 0.0)
                     .map(|width| (layer.color, width)),
                 opacity: layer.opacity,
@@ -445,7 +521,7 @@ pub fn projection_svg(
     }
     if style.plot_intervals {
         let line = &style.interval_options;
-        let width = line.width.unwrap_or(1.2);
+        let width = line.width.unwrap_or(1.2) * PIXELS_PER_POINT;
         let dash = line.dash.clone().unwrap_or_else(|| vec![3.7, 1.6]);
         let stroke = Stroke::solid(line.color.unwrap_or(GUIDE_COLOR), width)
             .dashed(&dash.iter().map(|v| v * width).collect::<Vec<_>>())
@@ -472,7 +548,7 @@ pub fn projection_svg(
     if style.plot_solution_box {
         let line = &style.box_options;
         let default_style = *line == LineOptions::default();
-        let width = line.width.unwrap_or(if default_style { 1.8 } else { 2.0 });
+        let width = line.width.unwrap_or(if default_style { 1.8 } else { 2.0 }) * PIXELS_PER_POINT;
         let color = line.color.unwrap_or(if default_style {
             darker_color(BLUE, 0.7)
         } else {
@@ -500,7 +576,7 @@ pub fn projection_svg(
                     opacity: 0.0,
                     hatch: None,
                     hatch_color: color,
-                    edge: Some(Stroke::exact([0xFF; 3], 3.6)),
+                    edge: Some(Stroke::exact([0xFF; 3], 3.6 * PIXELS_PER_POINT)),
                 },
             });
         }
@@ -534,6 +610,10 @@ pub fn projection_svg(
         plotted,
         skipped: n - plotted,
         fixed_height: Some(f64::from(options.height)),
+        legend_size: style
+            .legend_options
+            .font_size
+            .map(|points| points * PIXELS_PER_POINT),
     };
     Ok(crate::sso_frame::render(&figure))
 }

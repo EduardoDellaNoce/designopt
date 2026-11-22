@@ -103,9 +103,12 @@ fn projection_layers_follow_the_reference_order() {
     }
 }
 
-/// `plot_intervals` draws the four dashed guides and names them; without it, none.
+/// `plot_intervals` draws the four dashed guides and names them; without it, none. The default
+/// widths are points, as in DesignOptPy, drawn at 100/72 pixels per point: guides of 1.2 points
+/// (1.67 pixels) and a box of 1.8 points (2.50 pixels) on a white 3.6-point (5-pixel) under-stroke.
 ///
-/// Regression: guides drawn although switched off, or lost.
+/// Regression: guides drawn although switched off, or lost; and default widths drawn in pixels
+/// (guides 1.20, box 1.80 pixels), 0.72 times the DesignOptPy widths.
 #[test]
 fn interval_guides_follow_plot_intervals() {
     let with = draw(&fixture(), &two_colors()).unwrap();
@@ -114,6 +117,28 @@ fn interval_guides_follow_plot_intervals() {
         with.svg.matches("stroke=\"#888888\"").count(),
         5,
         "four guides and one key"
+    );
+    assert_eq!(
+        with.svg
+            .matches("stroke=\"#888888\" stroke-width=\"1.67\"")
+            .count(),
+        5,
+        "guides of 1.2 points"
+    );
+    let box_color = hex(darker_color(designopt_plotting::style::BLUE, 0.7));
+    assert_eq!(
+        with.svg
+            .matches(&format!("stroke=\"{box_color}\" stroke-width=\"2.50\""))
+            .count(),
+        2,
+        "the box of 1.8 points and its key"
+    );
+    assert_eq!(
+        with.svg
+            .matches("stroke=\"#ffffff\" stroke-width=\"5.00\"")
+            .count(),
+        1,
+        "the under-stroke of 3.6 points"
     );
     let without = draw(
         &fixture(),
@@ -209,6 +234,106 @@ fn zero_width_open_and_stroke_marks_draw_nothing() {
         assert!(!plot.svg.contains(&hex(color)), "a mark in {}", hex(color));
     }
     assert!(plot.svg.contains(&hex(GOOD_COLOR)), "the valid dot stays");
+}
+
+/// A plus or cross takes the face paint: with the caller face `none` (`filled: Some(false)`), the
+/// cross of requirement 1 and the plus of the rejected row draw no stroke, in the plot and in the
+/// legend key, while the fillable shapes draw open outlines in the caller color. The legend texts
+/// and counts stay. Fixture: [`fixture`] with `bad_options` of color `#0099cc` and
+/// `filled: Some(false)`.
+///
+/// Regression: a stroke drawn in the edge color of an open mark, where Matplotlib draws a stroke
+/// marker in its face color only and so draws nothing.
+#[test]
+fn stroke_marks_take_the_face_paint() {
+    use designopt_plotting::MarkerOptions;
+    let color = [0x00, 0x99, 0xcc];
+    let style = ProjectionStyle {
+        bad_options: MarkerOptions {
+            color: Some(color),
+            filled: Some(false),
+            ..MarkerOptions::default()
+        },
+        ..two_colors()
+    };
+    let plot = draw(&fixture(), &style).unwrap();
+    assert_eq!((plot.plotted, plot.skipped), (6, 0));
+    for label in [
+        "violates requirement 1 (1)",
+        "violates requirement 2 (1)",
+        "model rejected (1)",
+    ] {
+        assert!(plot.svg.contains(label), "no {label}");
+    }
+    assert!(
+        !plot.svg.contains("stroke-linecap=\"round\""),
+        "a cross or plus stroke"
+    );
+    // The open triangle of requirement 2 and the open square of requirement 3, each in the plot
+    // and in its legend key.
+    let open = format!("fill=\"#ffffff\" stroke=\"{}\"", hex(color));
+    assert_eq!(plot.svg.matches(&open).count(), 4, "open shapes");
+}
+
+/// The text options set the axis-label size and color and the legend entry size in points, at
+/// 100/72 pixels per point: axis labels of 18 points in `#123456` are 25 pixels, and legend
+/// entries of 12 points are 16.67 pixels. Without them, the axis labels keep 15 pixels in the
+/// figure text color and the legend entries keep the 14 pixels of the frame. Fixture: [`fixture`]
+/// with the axis labels "first" and "second".
+///
+/// Regression: style text keys without effect, or a default that changes the figure text.
+#[test]
+fn text_options_set_the_axis_label_and_legend_sizes() {
+    use designopt_plotting::{LegendOptions, TextOptions};
+    let labeled = ProjectionStyle {
+        axes_labels: Some(["first".into(), "second".into()]),
+        ..two_colors()
+    };
+    let styled = draw(
+        &fixture(),
+        &ProjectionStyle {
+            axis_label_options: TextOptions {
+                font_size: Some(18.0),
+                color: Some([0x12, 0x34, 0x56]),
+            },
+            legend_options: LegendOptions {
+                font_size: Some(12.0),
+            },
+            ..labeled.clone()
+        },
+    )
+    .unwrap();
+    for label in ["first", "second"] {
+        let text = format!("font-size=\"25\" fill=\"#123456\">{label}</text>");
+        assert!(styled.svg.contains(&text), "no {text}");
+    }
+    assert!(
+        styled
+            .svg
+            .contains("font-size=\"16.67\">valid design (1)</text>"),
+        "legend entry of 12 points"
+    );
+    let plain = draw(&fixture(), &labeled).unwrap();
+    for label in ["first", "second"] {
+        let text = format!("font-size=\"15\">{label}</text>");
+        assert!(plain.svg.contains(&text), "no {text}");
+    }
+    assert!(plain.svg.contains("\">valid design (1)</text>"));
+    assert!(!plain.svg.contains("font-size=\"16.67\""));
+    let error = draw(
+        &fixture(),
+        &ProjectionStyle {
+            legend_options: LegendOptions {
+                font_size: Some(0.0),
+            },
+            ..labeled
+        },
+    )
+    .unwrap_err();
+    assert!(
+        matches!(&error, DesignOptError::InvalidInput(message) if message == "font sizes must be finite and positive"),
+        "{error}"
+    );
 }
 
 /// An empty requirement palette is an input error.
