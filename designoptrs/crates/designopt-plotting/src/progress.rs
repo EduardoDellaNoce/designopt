@@ -13,10 +13,16 @@
 //! such as `feasible-design` or `gradient-arrow`, so readers and tests find the marks without
 //! colors. Legend symbols carry no role class. Every panel ends with the count note of the crate.
 //!
+//! Axis scales: each view chooses the scale of each panel itself, with the DesignOptPy rules, from
+//! the whole record, so the static view and every frame keep one scale and one size. Objective
+//! panels take a logarithmic axis for a wide positive history or a logarithmic renderer, and the
+//! violation panel a symmetric logarithmic axis for a wide range of violations; every other panel
+//! keeps linear axes. A caller scale in `PlotOptions` that is not linear is an input error.
+//!
 //! Theory: the views port the content of the DesignOptPy progress plots (panels, series, color
-//! roles, marker cues, legend texts, titles, notes, and frame semantics), not their Matplotlib
-//! layout. The axes are linear. Where DesignOptPy switches to a logarithmic axis, the panel keeps a
-//! linear axis and writes a note that names the wide range.
+//! roles, marker cues, legend texts, titles, notes, axis scales, and frame semantics), not their
+//! Matplotlib layout. The axis ticks follow the scales of this crate; they need not equal the
+//! Matplotlib tick choice.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -62,10 +68,6 @@ pub(crate) const DENSE_POINTS: usize = 40;
 
 /// Number of landmark designs of a dense path (DesignOptPy `LANDMARK_COUNT`).
 pub(crate) const LANDMARK_COUNT: usize = 10;
-
-/// Note of an objective panel whose positive values span more than two decades on a linear axis.
-pub(crate) const WIDE_HISTORY_NOTE: &str =
-    "positive values span more than two decades; a linear axis compresses late progress";
 
 /// Height of the figure title band of a composed progress figure, in pixels.
 const TITLE_BAND: f64 = 34.0;
@@ -221,24 +223,6 @@ pub(crate) fn pair_panel_limits(
             && y_span > 0.0
             && x_span.max(y_span) <= EQUAL_SCALE_SPAN_RATIO * x_span.min(y_span),
     })
-}
-
-/// Return whether positive values span more than two decades, the rule by which DesignOptPy draws
-/// an objective panel on a logarithmic axis (`_log_if_wide`): at least two finite values, every
-/// finite value positive, and the largest more than 100 times the smallest. Nonfinite values do
-/// not take part. A linear panel that meets the rule writes [`WIDE_HISTORY_NOTE`].
-pub(crate) fn wide_positive_history(values: impl Iterator<Item = f64>) -> bool {
-    let mut count = 0usize;
-    let (mut low, mut high) = (f64::INFINITY, f64::NEG_INFINITY);
-    for value in values.filter(|v| v.is_finite()) {
-        if value <= 0.0 {
-            return false;
-        }
-        count += 1;
-        low = low.min(value);
-        high = high.max(value);
-    }
-    count >= 2 && high / low > 100.0
 }
 
 /// Return the frame index that a view draws: `frame` when it is below `count`, or the last frame
@@ -545,8 +529,10 @@ pub(crate) fn draw_bounds_outline(canvas: &mut Canvas, outline: [[f64; 2]; 2]) {
 pub(crate) type Limits = Option<(f64, f64)>;
 
 /// Return the plot options of one panel of a composed figure: the given size, labels, and limits,
-/// without a title, and the resource limit and axis scales of the figure. The panels draw linear
-/// axes, so the panel canvas rejects a scale that is not linear instead of ignoring it.
+/// without a title, and the resource limit and axis scales of the figure. A panel with linear axes
+/// keeps the caller scales, so its canvas rejects a scale that is not linear instead of ignoring
+/// it; a panel that chooses its own scales sets them on the returned options and draws with
+/// `Decor::axis_scales`, after its view rejected a caller scale that is not linear.
 pub(crate) fn panel_options(
     plot: &PlotOptions,
     size: (u32, u32),
@@ -655,3 +641,7 @@ pub(crate) fn check_records(records: usize, limit: usize) -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "../tests/private/progress_axis_scales.rs"]
+mod progress_axis_scales_tests;

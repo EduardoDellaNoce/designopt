@@ -5,7 +5,8 @@
 
 use designopt_plotting::{
     ConstraintProgressData, ConstraintProgressOptions, ConstraintRecord, DesignOptError,
-    GradientProgressData, GradientProgressOptions, GradientStep, LineSearchTrace, LineSearchTrial,
+    GradientProgressData, GradientProgressOptions, GradientStep, HistoryRenderer, LineSearchTrace,
+    LineSearchTrial,
     ObjectiveProgressData, ObjectiveProgressOptions, PlotOptions, SvgPlot, constraint_progress_svg,
     design_limits, gradient_progress_svg, line_search_progress_svg, objective_progress_pairs,
     objective_progress_svg,
@@ -764,4 +765,190 @@ fn objective_progress_frames_reveal_designs_and_move_the_arrow() {
             );
         }
     }
+}
+
+/// Return the marks (child elements) of the groups of one role class in one panel.
+fn class_marks<'n>(panel: &'n Node, class: &str) -> Vec<&'n Node> {
+    let mut found = Vec::new();
+    panel.groups(class, &mut found);
+    found.iter().flat_map(|group| group.children.iter()).collect()
+}
+
+/// Return the vertical screen coordinate of the first point of a path mark (`d="M{x},{y}..."`).
+fn path_start_y(mark: &Node) -> f64 {
+    let d = mark.attribute("d").unwrap();
+    let start = d.trim_start_matches('M');
+    let end = start.find(['l', 'L', 'V', 'H', 'M']).unwrap();
+    start[..end].split(',').nth(1).unwrap().parse().unwrap()
+}
+
+/// Assert that consecutive values are equally spaced within `tolerance`.
+fn equally_spaced(values: &[f64], tolerance: f64) -> bool {
+    values
+        .windows(3)
+        .all(|w| ((w[1] - w[0]) - (w[2] - w[1])).abs() <= tolerance)
+}
+
+/// A wide positive objective history and a wide range of violations get logarithmic axes: the
+/// centers of the three infeasible crosses of the objective panel (objective `1e3`, `1e2`, `10`) and
+/// of the violation panel (violations `1e-2`, `1e-3`, `1e-4`, all above the tolerance `1e-6`) are
+/// equally spaced in the vertical screen direction. The violation panel names its symmetric
+/// logarithmic scale, and neither linear-axis note of sub-wave 2a remains.
+///
+/// Fixture: five rows `(0, 0)` to `(0.8, 0.4)` in `[-1, 1]^2`, iterations `0..=4`, objective `1e4,
+/// 1e3, 1e2, 10, 1`, records on rows 1 to 4 with violations `1e-2, 1e-3, 1e-4, 0`; no background.
+/// Spacing tolerance 0.05 px (on linear axes the spacings differ by a factor of about 10).
+/// Regression: wide objective or violation histories drawn on linear axes, which hides late
+/// progress and small infeasible violations.
+#[test]
+fn constraint_progress_draws_wide_values_on_logarithmic_axes() {
+    let path = array![[0.0, 0.0], [0.2, 0.1], [0.4, 0.2], [0.6, 0.3], [0.8, 0.4]];
+    let violations = [1e-2, 1e-3, 1e-4, 0.0];
+    let records: Vec<ConstraintRecord> = violations
+        .iter()
+        .enumerate()
+        .map(|(k, &violation)| ConstraintRecord {
+            path_row: k + 1,
+            violation,
+            feasible: violation <= 1e-6,
+        })
+        .collect();
+    let (lower, upper) = (array![-1.0, -1.0], array![1.0, 1.0]);
+    let data = ConstraintProgressData {
+        path: path.view(),
+        iterations: &[0, 1, 2, 3, 4],
+        objective: &[1e4, 1e3, 1e2, 10.0, 1.0],
+        records: &records,
+        lower: lower.view(),
+        upper: upper.view(),
+        tolerance: Some(1e-6),
+        contour: None,
+        constraints: None,
+    };
+    let plot = constraint_progress_svg(
+        &data,
+        None,
+        &ConstraintProgressOptions::default(),
+        &PlotOptions::default(),
+    )
+    .unwrap();
+    let root = parse(&plot);
+    let panels = root.panels();
+    for panel in &panels[1..] {
+        let centers: Vec<f64> = class_marks(panel, "infeasible-design")
+            .into_iter()
+            .map(path_start_y)
+            .collect();
+        assert_eq!(centers.len(), 3);
+        assert!(equally_spaced(&centers, 0.05), "{centers:?}");
+    }
+    let text = root.all_text();
+    assert!(text.contains("scale: linear up to") && text.contains("logarithmic above"));
+    assert!(!text.contains("violations span more than two decades"));
+    assert!(!text.contains("a linear axis compresses late progress"));
+}
+
+/// A violation whose symmetric logarithmic axis limit `30 max(top, tolerance)` leaves the
+/// floating-point range is an input error, not an infinite limit.
+///
+/// Fixture: two rows, one record with violation `1e307`, tolerance `1e-6`.
+/// Regression: an infinite axis limit passed to the drawing.
+#[test]
+fn constraint_progress_rejects_a_violation_axis_beyond_the_floating_point_range() {
+    let path = array![[0.0, 0.0], [0.5, 0.5]];
+    let records = [ConstraintRecord {
+        path_row: 1,
+        violation: 1e307,
+        feasible: false,
+    }];
+    let (lower, upper) = (array![-1.0, -1.0], array![1.0, 1.0]);
+    let data = ConstraintProgressData {
+        path: path.view(),
+        iterations: &[0, 1],
+        objective: &[1.0, 0.5],
+        records: &records,
+        lower: lower.view(),
+        upper: upper.view(),
+        tolerance: Some(1e-6),
+        contour: None,
+        constraints: None,
+    };
+    let result = constraint_progress_svg(
+        &data,
+        None,
+        &ConstraintProgressOptions::default(),
+        &PlotOptions::default(),
+    );
+    let Err(DesignOptError::InvalidInput(message)) = result else {
+        panic!("an infinite violation axis limit must be rejected");
+    };
+    assert_eq!(
+        message,
+        "the violation axis limit exceeds the floating-point range"
+    );
+}
+
+/// The objective panel follows the DesignOptPy renderers: with `line`, the wide history `1000, 100,
+/// 10, 1` gets a logarithmic axis, so its four recorded-design markers are equally spaced; with
+/// `stem`, the `objective-history` group holds four vertical stems that end at the four markers,
+/// which are not equally spaced (linear axis); with `semilogx`, the start row at iteration 0 has
+/// no place, so `skipped` grows by one and the panel shows three markers.
+///
+/// Fixture: four rows in `[-1, 1]^2`, iterations `0..=3`, no background. Spacing and endpoint
+/// tolerance 0.05 px.
+/// Regression: a renderer choice that is ignored, or a start row drawn at a false place on a
+/// logarithmic iteration axis.
+#[test]
+fn objective_progress_line_types_follow_the_designoptpy_renderers() {
+    let path = array![[0.8, 0.6], [0.4, 0.3], [0.1, 0.05], [0.0, 0.0]];
+    let (lower, upper) = (array![-1.0, -1.0], array![1.0, 1.0]);
+    let data = ObjectiveProgressData {
+        path: path.view(),
+        iterations: &[0, 1, 2, 3],
+        objective: &[1000.0, 100.0, 10.0, 1.0],
+        lower: lower.view(),
+        upper: upper.view(),
+        populations: None,
+        contours: &[],
+    };
+    let draw = |line_type: HistoryRenderer| {
+        let options = ObjectiveProgressOptions {
+            line_type,
+            ..ObjectiveProgressOptions::default()
+        };
+        objective_progress_svg(&data, None, &options, &PlotOptions::default()).unwrap()
+    };
+    let marker_centers = |root: &Node| -> Vec<f64> {
+        let panel = root
+            .panels()
+            .into_iter()
+            .find(|panel| panel.group_count("objective-history") == 1)
+            .unwrap();
+        class_marks(panel, "recorded-design")
+            .into_iter()
+            .map(|mark| mark.attribute("cy").unwrap().parse().unwrap())
+            .collect()
+    };
+    let line = draw(HistoryRenderer::Line);
+    let centers = marker_centers(&parse(&line));
+    assert_eq!(centers.len(), 4);
+    assert!(equally_spaced(&centers, 0.05), "{centers:?}");
+    let stem = parse(&draw(HistoryRenderer::Stem));
+    let centers = marker_centers(&stem);
+    assert!(!equally_spaced(&centers, 0.05), "{centers:?}");
+    let panel = stem
+        .panels()
+        .into_iter()
+        .find(|panel| panel.group_count("objective-history") == 1)
+        .unwrap();
+    let stems = class_marks(panel, "objective-history");
+    assert_eq!(stems.len(), 4);
+    for (stem, center) in stems.iter().zip(&centers) {
+        let d = stem.attribute("d").unwrap();
+        let (_, end) = d.split_once('V').unwrap();
+        assert!((end.parse::<f64>().unwrap() - center).abs() <= 0.05, "{d}");
+    }
+    let semilogx = draw(HistoryRenderer::SemilogX);
+    assert_eq!(semilogx.skipped, line.skipped + 1);
+    assert_eq!(marker_centers(&parse(&semilogx)).len(), 3);
 }

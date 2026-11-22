@@ -773,6 +773,11 @@ fn whole_panel(
             },
         ),
     ];
+    // The background of this panel defines the hatch of its unavailable values.
+    let mut legend = legend;
+    if data.contour.is_some_and(|c| !c.omitted_cells.is_empty()) {
+        legend.push(super::unavailable_entry());
+    }
     let decor = Decor {
         legend,
         equal_aspect: equal,

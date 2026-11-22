@@ -136,6 +136,21 @@ and designoptpy.point.plotting.base; commit 6e91647f3, Python 3.13.5, Matplotlib
   quantile_levels_follow_reference_vectors in tests/objective_landscape.rs reads
   it (relative 1e-12).
 
+Axis scales of the progress views (package designoptpy-point, module
+designoptpy.point.plotting.progress, read from the Matplotlib axes; commit
+2627f95ce, Python 3.13.5, Matplotlib 3.11.1, NumPy 2.5.2):
+
+- G128-progress-axis-scales.json: the objective-axis scales, the off-scale
+  start flag, the violation-axis scale, threshold, and upper limit, and the
+  tolerance-line flag of plot_constraint_optimization_progress.
+- G130-objective-axis-scales.json: the horizontal and vertical scales of the
+  objective panel of plot_objective_value_progress_nd for the six line_type
+  renderers.
+
+The test progress_axis_scales_match_reference_vectors in
+tests/private/progress_axis_scales.rs reads both files (scales and flags exact,
+numbers relative 1e-12).
+
 Surrogate model sections (package designoptpy-surrogate):
 
 - G149-section-queries.json: the section queries that plot_surrogate_sections

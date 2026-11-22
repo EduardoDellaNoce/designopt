@@ -1,0 +1,438 @@
+{
+ "description": "Axis scales of the objective panel of the DesignOptPy objective progress view: the Matplotlib scale names of the horizontal (iteration) axis and the vertical (objective) axis (get_xscale, get_yscale) for each of the six line_type renderers, on four histories of path rows 0..3 at iterations 0..3. Compare exactly. Generated with Python 3.13.5, NumPy 2.5.2, Matplotlib 3.11.1.",
+ "source": "DesignOptPy designoptpy.point.plotting.progress.plot_objective_value_progress_nd(show_contour=False, line_type=...), commit 2627f95ce",
+ "cases": [
+  {
+   "name": "narrow positive",
+   "line_type": "line",
+   "iterations": [
+    0,
+    1,
+    2,
+    3
+   ],
+   "objective": [
+    4.0,
+    3.0,
+    2.0,
+    1.0
+   ],
+   "x_scale": "linear",
+   "y_scale": "linear"
+  },
+  {
+   "name": "narrow positive",
+   "line_type": "stairs",
+   "iterations": [
+    0,
+    1,
+    2,
+    3
+   ],
+   "objective": [
+    4.0,
+    3.0,
+    2.0,
+    1.0
+   ],
+   "x_scale": "linear",
+   "y_scale": "linear"
+  },
+  {
+   "name": "narrow positive",
+   "line_type": "stem",
+   "iterations": [
+    0,
+    1,
+    2,
+    3
+   ],
+   "objective": [
+    4.0,
+    3.0,
+    2.0,
+    1.0
+   ],
+   "x_scale": "linear",
+   "y_scale": "linear"
+  },
+  {
+   "name": "narrow positive",
+   "line_type": "semilogx",
+   "iterations": [
+    0,
+    1,
+    2,
+    3
+   ],
+   "objective": [
+    4.0,
+    3.0,
+    2.0,
+    1.0
+   ],
+   "x_scale": "log",
+   "y_scale": "linear"
+  },
+  {
+   "name": "narrow positive",
+   "line_type": "semilogy",
+   "iterations": [
+    0,
+    1,
+    2,
+    3
+   ],
+   "objective": [
+    4.0,
+    3.0,
+    2.0,
+    1.0
+   ],
+   "x_scale": "linear",
+   "y_scale": "log"
+  },
+  {
+   "name": "narrow positive",
+   "line_type": "loglog",
+   "iterations": [
+    0,
+    1,
+    2,
+    3
+   ],
+   "objective": [
+    4.0,
+    3.0,
+    2.0,
+    1.0
+   ],
+   "x_scale": "log",
+   "y_scale": "log"
+  },
+  {
+   "name": "wide positive",
+   "line_type": "line",
+   "iterations": [
+    0,
+    1,
+    2,
+    3
+   ],
+   "objective": [
+    1000.0,
+    100.0,
+    10.0,
+    1.0
+   ],
+   "x_scale": "linear",
+   "y_scale": "log"
+  },
+  {
+   "name": "wide positive",
+   "line_type": "stairs",
+   "iterations": [
+    0,
+    1,
+    2,
+    3
+   ],
+   "objective": [
+    1000.0,
+    100.0,
+    10.0,
+    1.0
+   ],
+   "x_scale": "linear",
+   "y_scale": "log"
+  },
+  {
+   "name": "wide positive",
+   "line_type": "stem",
+   "iterations": [
+    0,
+    1,
+    2,
+    3
+   ],
+   "objective": [
+    1000.0,
+    100.0,
+    10.0,
+    1.0
+   ],
+   "x_scale": "linear",
+   "y_scale": "linear"
+  },
+  {
+   "name": "wide positive",
+   "line_type": "semilogx",
+   "iterations": [
+    0,
+    1,
+    2,
+    3
+   ],
+   "objective": [
+    1000.0,
+    100.0,
+    10.0,
+    1.0
+   ],
+   "x_scale": "log",
+   "y_scale": "linear"
+  },
+  {
+   "name": "wide positive",
+   "line_type": "semilogy",
+   "iterations": [
+    0,
+    1,
+    2,
+    3
+   ],
+   "objective": [
+    1000.0,
+    100.0,
+    10.0,
+    1.0
+   ],
+   "x_scale": "linear",
+   "y_scale": "log"
+  },
+  {
+   "name": "wide positive",
+   "line_type": "loglog",
+   "iterations": [
+    0,
+    1,
+    2,
+    3
+   ],
+   "objective": [
+    1000.0,
+    100.0,
+    10.0,
+    1.0
+   ],
+   "x_scale": "log",
+   "y_scale": "log"
+  },
+  {
+   "name": "wide with one zero",
+   "line_type": "line",
+   "iterations": [
+    0,
+    1,
+    2,
+    3
+   ],
+   "objective": [
+    1000.0,
+    100.0,
+    0.0,
+    1.0
+   ],
+   "x_scale": "linear",
+   "y_scale": "linear"
+  },
+  {
+   "name": "wide with one zero",
+   "line_type": "stairs",
+   "iterations": [
+    0,
+    1,
+    2,
+    3
+   ],
+   "objective": [
+    1000.0,
+    100.0,
+    0.0,
+    1.0
+   ],
+   "x_scale": "linear",
+   "y_scale": "linear"
+  },
+  {
+   "name": "wide with one zero",
+   "line_type": "stem",
+   "iterations": [
+    0,
+    1,
+    2,
+    3
+   ],
+   "objective": [
+    1000.0,
+    100.0,
+    0.0,
+    1.0
+   ],
+   "x_scale": "linear",
+   "y_scale": "linear"
+  },
+  {
+   "name": "wide with one zero",
+   "line_type": "semilogx",
+   "iterations": [
+    0,
+    1,
+    2,
+    3
+   ],
+   "objective": [
+    1000.0,
+    100.0,
+    0.0,
+    1.0
+   ],
+   "x_scale": "log",
+   "y_scale": "linear"
+  },
+  {
+   "name": "wide with one zero",
+   "line_type": "semilogy",
+   "iterations": [
+    0,
+    1,
+    2,
+    3
+   ],
+   "objective": [
+    1000.0,
+    100.0,
+    0.0,
+    1.0
+   ],
+   "x_scale": "linear",
+   "y_scale": "log"
+  },
+  {
+   "name": "wide with one zero",
+   "line_type": "loglog",
+   "iterations": [
+    0,
+    1,
+    2,
+    3
+   ],
+   "objective": [
+    1000.0,
+    100.0,
+    0.0,
+    1.0
+   ],
+   "x_scale": "log",
+   "y_scale": "log"
+  },
+  {
+   "name": "negative value",
+   "line_type": "line",
+   "iterations": [
+    0,
+    1,
+    2,
+    3
+   ],
+   "objective": [
+    1000.0,
+    100.0,
+    -1.0,
+    1.0
+   ],
+   "x_scale": "linear",
+   "y_scale": "linear"
+  },
+  {
+   "name": "negative value",
+   "line_type": "stairs",
+   "iterations": [
+    0,
+    1,
+    2,
+    3
+   ],
+   "objective": [
+    1000.0,
+    100.0,
+    -1.0,
+    1.0
+   ],
+   "x_scale": "linear",
+   "y_scale": "linear"
+  },
+  {
+   "name": "negative value",
+   "line_type": "stem",
+   "iterations": [
+    0,
+    1,
+    2,
+    3
+   ],
+   "objective": [
+    1000.0,
+    100.0,
+    -1.0,
+    1.0
+   ],
+   "x_scale": "linear",
+   "y_scale": "linear"
+  },
+  {
+   "name": "negative value",
+   "line_type": "semilogx",
+   "iterations": [
+    0,
+    1,
+    2,
+    3
+   ],
+   "objective": [
+    1000.0,
+    100.0,
+    -1.0,
+    1.0
+   ],
+   "x_scale": "log",
+   "y_scale": "linear"
+  },
+  {
+   "name": "negative value",
+   "line_type": "semilogy",
+   "iterations": [
+    0,
+    1,
+    2,
+    3
+   ],
+   "objective": [
+    1000.0,
+    100.0,
+    -1.0,
+    1.0
+   ],
+   "x_scale": "linear",
+   "y_scale": "log"
+  },
+  {
+   "name": "negative value",
+   "line_type": "loglog",
+   "iterations": [
+    0,
+    1,
+    2,
+    3
+   ],
+   "objective": [
+    1000.0,
+    100.0,
+    -1.0,
+    1.0
+   ],
+   "x_scale": "log",
+   "y_scale": "log"
+  }
+ ]
+}
