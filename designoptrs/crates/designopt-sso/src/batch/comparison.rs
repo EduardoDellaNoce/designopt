@@ -646,6 +646,20 @@ fn component_schedule_value(schedule: &ComponentCountSchedule) -> Value {
     }
 }
 
+/// Return a component count schedule in the form of the DesignOptPy `Schedule` value: the JSON of
+/// `ComponentCountSchedule::Fixed(n)` (`{"fixed": n}`) gives the number `n`, and the JSON of
+/// `Values(v)` (`{"values": v}`) gives the array `v`, as a DesignOptPy integer or tuple. Any other
+/// value is returned unchanged. The padding schedules of component options are such fields.
+fn plain_schedule(value: Value) -> Value {
+    if let Value::Object(entries) = &value
+        && entries.len() == 1
+        && let Some(inner) = entries.get("fixed").or_else(|| entries.get("values"))
+    {
+        return inner.clone();
+    }
+    value
+}
+
 /// Return the value at a dotted path of a JSON record, or `Null` when the path is missing.
 fn json_at(record: &Value, path: &str) -> Value {
     path.split('.')
@@ -705,7 +719,7 @@ fn executed_value(
                 json_at(record, "number_samples")
             }
         }
-        (_, TableColumn::Field(path)) => json_at(record, path),
+        (_, TableColumn::Field(path)) => plain_schedule(json_at(record, path)),
         (_, TableColumn::SaveGroup(field)) => json_at(record, field),
         (_, TableColumn::GrowthAdaptation) => json_at(record, "growth_adaptation"),
         (
@@ -828,7 +842,8 @@ fn executed_records(values: OptionValues<'_>) -> Result<Option<Vec<ExecutedRecor
 ///   sample schedule, or `number_samples`);
 /// - `number_samples`: the common resolved schedule when the two are equal, else its value;
 /// - any other held name: the JSON value of the record at the column path, so `growth_rate` is
-///   the requested rate before clipping.
+///   the requested rate before clipping; a component count schedule (such as `minimum_padding`)
+///   reads as its count (`Fixed`) or its entry array (`Values`), as the DesignOptPy `Schedule`.
 ///
 /// A one-entry schedule reads as its number, also before the `number_samples` comparison.
 /// Executed values compare as JSON values. Example: cases with a declared `maximum_iterations` of

@@ -311,32 +311,45 @@ fn clipped(started: f64, value: f64) -> bool {
     (started - value).abs() > CLIPPED_RATE_ATOL + CLIPPED_RATE_RTOL * value.abs()
 }
 
+/// Return round integer ticks from 0 to `top` with about `bins` intervals.
+///
+/// Rule (Matplotlib `MaxNLocator(nbins, steps=[1, 2, 2.5, 5, 10], integer=True)`, as DesignOptPy
+/// `_thousands_axis` uses it): the step is the smallest of 1, 2, 2.5, 5, or 10 times a power of
+/// ten that is at least `top / bins` and an integer; the ticks are its multiples up to `top`.
+/// Input: a finite positive `top`. Output: at least the tick 0.
+fn count_ticks(top: f64, bins: usize) -> Vec<f64> {
+    let raw = top / bins.max(1) as f64;
+    if !(raw.is_finite() && raw > 0.0) {
+        return vec![0.0];
+    }
+    let magnitude = 10f64.powf(raw.log10().floor());
+    let step = [1.0, 2.0, 2.5, 5.0, 10.0]
+        .iter()
+        .map(|m| m * magnitude)
+        .find(|s| *s >= raw * (1.0 - 1e-9) && s.fract() == 0.0)
+        .unwrap_or(10.0 * magnitude)
+        .max(1.0);
+    let count = (top / step * (1.0 + 1e-9)).floor() as usize;
+    (0..=count.min(1000)).map(|k| k as f64 * step).collect()
+}
+
 /// Return the label of a count axis and its fixed ticks, with the thousands rule.
 ///
 /// Inputs: the axis top (the axis starts at 0), the largest plotted count, the label, the number of
-/// tick intervals (about), and whether the unit goes on a second label line. Output: ticks at round
-/// integers; from 10 000 on, the ticks are thousands (`{value / 1000:g}`, `10`, `20`) and the label
-/// adds `(thousands)` (DesignOptPy `_thousands_axis`).
+/// tick intervals (about; see [`count_ticks`]), and whether the unit goes on a second label line.
+/// Output: ticks at round integers; from 10 000 on, the ticks are thousands (`{value / 1000:g}`,
+/// `10`, `20`) and the label adds `(thousands)` (DesignOptPy `_thousands_axis`).
 fn count_axis(top: f64, largest: f64, label: &str, bins: usize, narrow: bool) -> AxisSpec {
     let thousands = largest >= 1e4;
-    let ticks = Ticks::new(
-        Axis {
-            low: 0.0,
-            high: top,
-        },
-        bins.max(1),
-        true,
-    )
-    .values
-    .into_iter()
-    .filter(|value| *value >= 0.0 && *value <= top * (1.0 + 1e-12))
-    .map(|value| {
-        (
-            value,
-            general(if thousands { value / 1000.0 } else { value }),
-        )
-    })
-    .collect();
+    let ticks = count_ticks(top, bins)
+        .into_iter()
+        .map(|value| {
+            (
+                value,
+                general(if thousands { value / 1000.0 } else { value }),
+            )
+        })
+        .collect();
     let text = match (thousands, narrow) {
         (true, true) => format!("{label}\n(thousands)"),
         (true, false) => format!("{label} (thousands)"),
