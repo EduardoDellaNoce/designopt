@@ -88,7 +88,10 @@ pub(crate) use frame::{Canvas, Decor};
 pub use geometry::{
     BoxSceneStyle, box_scene, convex_hull_scene, convex_hull_svg, ellipse_svg, ellipsoid_scene,
 };
-pub use panels::{box_history_svg, scatter_matrix_svg, svg_grid};
+pub use panels::{
+    ComponentPlotOptions, box_history_svg, component_boxes_svg, component_regions_svg,
+    scatter_matrix_svg, svg_grid,
+};
 pub use point_results::{
     ContourLevels, GradientArrow, LandscapeData, ParetoArchiveData, ParetoArchivePlotOptions,
     PointHistoryData, PointResultData, PointResultFigure, PointResultPlotOptions, ResultPanel,

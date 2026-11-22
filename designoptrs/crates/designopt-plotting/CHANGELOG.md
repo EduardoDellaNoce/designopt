@@ -257,6 +257,18 @@
   `plotted` counts the displayed member segments.
 - The crate-private scene renderer gains support triangles (depth-sorted with the node markers) and a switch for the
   box axes, both off by default. Result signal: none; every existing figure draws the same SVG text as before.
+- Add `component_boxes_svg(lower, upper, component_indices, variable_names, style, options)`,
+  `component_regions_svg(slices, variable_names, style, options)`, and `ComponentPlotOptions { overlay, columns, titles,
+  camera }`, the ports of DesignOptPy `plot_component_boxes` and `plot_component_regions`. They draw the box or the
+  precomputed candidate slice of each component (for example of each truss element or movable node) in the
+  component's own variables: one panel per component composed with `svg_grid` (default), or one overlay of components
+  with one coordinate count, two or three. Box panels are interval rows, blue 2-pixel outlines, or the twelve edges of
+  `box_scene`; region panels are `candidate_slice_svg` or the scene of `candidate_slice_scene` at opacity 0.25. Axis
+  names come from the variable names, or "x1", "x2", .... Tradeoffs: the component indices are explicit, so a box whose
+  width is not a multiple of a block size is an input error instead of a silent truncation; zero components are an
+  input error, because a figure without panels has no content; `columns` and `titles` with an overlay, and a camera
+  without a three-coordinate component, are input errors, because they would have no effect. Every layout check runs
+  before the first panel. Tiles sum the panel counts; an overlay counts boxes or region triangles.
 
 ### Convex hull figures
 

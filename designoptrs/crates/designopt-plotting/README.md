@@ -213,6 +213,8 @@ below the current folder, write `index.html`, and open it. `--output DIRECTORY` 
 | `truss_structure_svg` | A movable-node truss (`TrussStructureData`: base nodes with NaN at the movable coordinates, members, loads, supports, areas, designs, and displacements) and `TrussStructureOptions`: the initial, optimized, and sampled trusses with their magnified deformed copies, the support wall, load arrows, optional support triangles, and a legend. Two-column nodes use 2D axes with one scale; three-column nodes are 3D scenes. See "Truss structure figure". |
 | `scatter_matrix_svg` | Pairwise sample-column projections in a bounded panel grid; optional good/bad classes and a projected box in every pair panel; the full matrix shows a histogram of each variable on its diagonal. |
 | `svg_grid` | A grid of generated numerical SVG panels with independent clipping and summed counts. |
+| `component_boxes_svg` | Box bounds of a full design, zero-based design-variable indices per component (for example `ComponentLayout::indices()` of `designopt-sso`), optional variable names, and `ComponentPlotOptions`: the box of each component in its own variables, one panel per component (an interval row, a blue outline box, or the twelve edges of a 3D box) or all components on one pair of axes or in one scene. |
+| `component_regions_svg` | Precomputed `CandidateSliceData`, one slice per component in its own coordinates, optional names, and `ComponentPlotOptions`: the candidate region of each component as tiles or one overlay. |
 | `ellipse_svg` | Rotated ellipse or circle from center, radii, and explicit chord count. |
 | `convex_hull_svg` | Points with one or two columns and supplied zero-based hull facets (one row per facet, one index per column). One coordinate: a horizontal segment at `y = 0` between the smallest and the largest indexed value. Two coordinates: one separate segment per edge, on one scale. |
 | `sso_metric_views` | One SSO run history (`SsoRunHistory`): the named single-run views of a box or component run (see "SSO run histories"). |
@@ -1114,6 +1116,19 @@ The renderer does not widen fixed geometry.
 `CandidateSliceData` retains detached geometry, actual node/batch counts, the queried `envelope`, and the `fixed_variables` row.
 `candidate_slice_svg` spans the queried envelope by default, draws it as a dashed frame, colors the accepted region green
 with a dark-green boundary, and names fixed coordinates of a slice through more dimensions in a note.
+
+`component_boxes_svg` and `component_regions_svg` show a component solution space component by component.
+A component is a group of design variables, such as the thickness and the modulus of one truss element or the
+coordinates of one movable node. A component solution space is a Cartesian product of component regions, so each
+component can be shown in its own variables without a slice through the others.
+`ComponentPlotOptions` selects tiles (default; `columns`, default `ceil(sqrt(n))`, and `titles`, default
+"component i") or one `overlay` of components with one coordinate count, two or three, and holds the `camera` of
+three-coordinate components. Tiles compose one panel per component with `svg_grid` (at most 64) and take their axis
+names from the variable names, or "x1", "x2", ...; `PlotOptions::title` must then be empty. Box panels are interval
+rows (one coordinate), blue 2-pixel outlines (two), or `box_scene` edges (three). Region panels are
+`candidate_slice_svg` (one or two coordinates) or `candidate_slice_scene` at opacity 0.25 (three). The caller runs
+`candidate_slice` per component; the figures query no model. Tiles sum the panel counts; an overlay counts boxes or
+region triangles. DesignOptPy `plot_component_boxes` and `plot_component_regions` split a design the same way.
 Existing data-only contour and isosurface APIs keep their separate interpolation and `FieldLimits` contracts.
 
 ## SSO run histories
