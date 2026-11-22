@@ -1049,7 +1049,7 @@ pub(crate) fn validate_data(data: &WorkbookData, limits: &WorkbookLimits) -> Res
     Ok(())
 }
 
-/// Return the cell count that the reader preflight assigns to a workbook that `write_xlsx` encodes.
+/// Return the cell count that the reader preflight assigns to a workbook that `encode_xlsx` encodes.
 ///
 /// The writer, rust_xlsxwriter 0.101, records each sheet dimension from A1 to its last written cell.
 /// An `Empty` cell and empty text are not written. A sheet without a written cell has dimension A1,
@@ -1085,11 +1085,30 @@ fn preflight_cell_count(data: &WorkbookData) -> usize {
 /// Before the file is written, the encoded bytes pass the same ZIP limits as the reader.
 /// The cell checks of `validate_data` and `preflight_cell_count` match the reader preflight
 /// for this writer, so the bytes are not inflated and scanned again. The reader still checks every file.
+/// The function is `encode_xlsx` followed by one write of the encoded bytes, which replaces an existing file.
 pub fn write_xlsx(
     path: impl AsRef<Path>,
     data: &WorkbookData,
     limits: &WorkbookLimits,
 ) -> Result<()> {
+    let bytes = encode_xlsx(data, limits)?;
+    std::fs::write(path, bytes).map_err(|e| io_error("write XLSX workbook", e))
+}
+
+/// Encode a fresh XLSX workbook from typed cells within `limits`, and return the archive bytes.
+///
+/// Inputs: the sheets and the limits. Output: the bytes of the file that `write_xlsx` writes, so a caller can choose
+/// how and where to store them, for example in a new file that must not replace another one.
+/// A finite number is a numeric cell, a Boolean a Boolean cell, and text a text cell, written with
+/// `rust_xlsxwriter` `write_string`, so text is never a formula or an error value. `Empty` and empty text write no
+/// cell. Nonfinite numbers, errors, dates, and text that starts with the reserved marker `__designopt_io_v1__:`
+/// use escaped text markers, as `write_xlsx` documents.
+/// Errors: the dimension, sheet-name, and text checks of the limits before encoding; an `Io` error when
+/// `rust_xlsxwriter` rejects a value, such as a text of more than 32,767 characters; and the ZIP limits and the
+/// reader cell count of the encoded bytes.
+/// Memory: `rust_xlsxwriter` builds the whole archive in memory, so the call needs memory for the cells and for
+/// the archive.
+pub fn encode_xlsx(data: &WorkbookData, limits: &WorkbookLimits) -> Result<Vec<u8>> {
     validate_data(data, limits)?;
     let mut workbook = rust_xlsxwriter::Workbook::new();
     for sheet in &data.sheets {
@@ -1149,5 +1168,5 @@ pub fn write_xlsx(
     if preflight_cell_count(data) > limits.max_cells {
         return Err(invalid("workbook sheet or cell count exceeds its limit"));
     }
-    std::fs::write(path, bytes).map_err(|e| io_error("write XLSX workbook", e))
+    Ok(bytes)
 }

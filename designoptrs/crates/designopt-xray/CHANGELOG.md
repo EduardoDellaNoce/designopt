@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+### Results workbook export
+
+- Add `XRaySession::results_workbook() -> Result<Vec<u8>>` and `XRaySession::export_results_workbook(path)`, the XLSX
+  results workbook of DesignOptPy `XRaySession.export_results_workbook`: sheet `Results` (and `Results 2`, ... after
+  1,048,575 data rows, each with the header) with the panel index, the axis names, the designs, the raw measures
+  when retained, the deficits, the classification, and four Booleans; and sheet `Columns` with the `column`, `kind`,
+  `source`, `index`, and `unit` of each column. Nonfinite numbers are the texts `inf`, `-inf`, and `nan`; names and
+  units are text cells after the apostrophe rule, so a name such as `#N/A` stays text. A table wider than 16,384
+  columns, a control character in a name or unit, and a name cell of more than 32,767 characters fail before any
+  file is written, with the DesignOptPy messages. The export needs current projections (`StaleResult` otherwise)
+  and a new destination (`Io` otherwise). Memory: the cell table and the archive both stay in memory. The window and
+  the bundle do not change. Result signal: none.
+- Add the tests `results_workbook_matches_the_python_reference_cells` (with `G050-results-workbook.json`),
+  `results_workbook_keeps_names_that_equal_error_values_as_text`, `results_workbook_rejects_names_longer_than_a_text_cell`,
+  `results_workbook_refuses_an_existing_file`, and the private `rows_continue_on_new_sheets`.
+
 ### Imported-workbook identity
 
 - Add `SourceWorkbook { path, size_bytes, modified_utc, sha256 }` and the field `XRayConfig::source_workbook: Option<SourceWorkbook>`

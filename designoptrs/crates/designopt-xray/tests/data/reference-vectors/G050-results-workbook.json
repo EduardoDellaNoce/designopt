@@ -1,0 +1,307 @@
+{
+ "description": "XRaySession.export_results_workbook (designoptpy.sso.xray) of a stored session. Build the domain below (each variable with its design-space and solution-box bounds, one quantity, scalar physical limits for the one physical measure column, and the stored rows), compute the projections of 'pairs', export, and read every cell of the sheets 'Results' and 'Columns' (row 1 is the header). A cell is a number, a string, a Boolean, or null (blank). Nonfinite results are the strings 'inf', '-inf', and 'nan'; the inputs use the nonfinite tag. The sixth stored row lies outside the design space and is not shown. 'source' of a measure or deficit column is the quantity name. Compare numbers within relative 1e-15; text, Booleans, and blanks exactly. Generated with Python 3.13.5 and openpyxl 3.1.5.",
+ "domain": {
+  "variables": [
+   {
+    "name": "x",
+    "unit": "m",
+    "lower": 0.0,
+    "upper": 1.0,
+    "box_lower": 0.0,
+    "box_upper": 1.0
+   },
+   {
+    "name": "=y",
+    "unit": "",
+    "lower": 0.0,
+    "upper": 1.0,
+    "box_lower": 0.0,
+    "box_upper": 1.0
+   }
+  ],
+  "quantities": [
+   {
+    "name": "q",
+    "unit": "N",
+    "lower": {
+     "state": "nonfinite",
+     "value": "negative_infinity"
+    },
+    "upper": 1.0
+   }
+  ],
+  "physical_lower": {
+   "state": "nonfinite",
+   "value": "negative_infinity"
+  },
+  "physical_upper": 0.0,
+  "stored_rows": {
+   "variable_names": [
+    "x",
+    "=y"
+   ],
+   "quantity_names": [
+    "q"
+   ],
+   "design_samples": [
+    [
+     0.2,
+     0.2
+    ],
+    [
+     0.4,
+     0.4
+    ],
+    [
+     0.6,
+     0.6
+    ],
+    [
+     0.8,
+     0.8
+    ],
+    [
+     0.3,
+     0.7
+    ],
+    [
+     2.0,
+     0.5
+    ]
+   ],
+   "performance_measures": [
+    [
+     0.5
+    ],
+    [
+     2.0
+    ],
+    [
+     0.5
+    ],
+    [
+     {
+      "state": "nonfinite",
+      "value": "positive_infinity"
+     }
+    ],
+    [
+     {
+      "state": "nonfinite",
+      "value": "negative_infinity"
+     }
+    ],
+    [
+     0.5
+    ]
+   ],
+   "physical_measures": [
+    [
+     -1.0
+    ],
+    [
+     -1.0
+    ],
+    [
+     1.0
+    ],
+    [
+     -1.0
+    ],
+    [
+     -1.0
+    ],
+    [
+     -1.0
+    ]
+   ]
+  }
+ },
+ "pairs": [
+  [
+   0,
+   1
+  ]
+ ],
+ "expected": {
+  "Results": [
+   [
+    "projection",
+    "x_variable",
+    "y_variable",
+    "x",
+    "'=y",
+    "measure_q",
+    "deficit_q",
+    "classification",
+    "is_good_performance",
+    "is_physically_feasible",
+    "is_valid",
+    "model_rejected"
+   ],
+   [
+    0,
+    "x",
+    "'=y",
+    0.2,
+    0.2,
+    0.5,
+    -0.5,
+    "Valid",
+    true,
+    true,
+    true,
+    false
+   ],
+   [
+    0,
+    "x",
+    "'=y",
+    0.4,
+    0.4,
+    2,
+    1,
+    "Bad",
+    false,
+    true,
+    false,
+    false
+   ],
+   [
+    0,
+    "x",
+    "'=y",
+    0.6,
+    0.6,
+    0.5,
+    -0.5,
+    "PhysicallyInfeasible",
+    true,
+    false,
+    false,
+    false
+   ],
+   [
+    0,
+    "x",
+    "'=y",
+    0.8,
+    0.8,
+    "inf",
+    "inf",
+    "Rejected",
+    false,
+    true,
+    false,
+    true
+   ],
+   [
+    0,
+    "x",
+    "'=y",
+    0.3,
+    0.7,
+    "-inf",
+    "-inf",
+    "Valid",
+    true,
+    true,
+    true,
+    false
+   ]
+  ],
+  "Columns": [
+   [
+    "column",
+    "kind",
+    "source",
+    "index",
+    "unit"
+   ],
+   [
+    "projection",
+    "projection",
+    "projection",
+    null,
+    null
+   ],
+   [
+    "x_variable",
+    "axis",
+    "x_variable",
+    null,
+    null
+   ],
+   [
+    "y_variable",
+    "axis",
+    "y_variable",
+    null,
+    null
+   ],
+   [
+    "x",
+    "design",
+    "x",
+    0,
+    "m"
+   ],
+   [
+    "'=y",
+    "design",
+    "'=y",
+    1,
+    null
+   ],
+   [
+    "measure_q",
+    "measure",
+    "q",
+    0,
+    "N"
+   ],
+   [
+    "deficit_q",
+    "deficit",
+    "q",
+    0,
+    null
+   ],
+   [
+    "classification",
+    "label",
+    "classification",
+    null,
+    null
+   ],
+   [
+    "is_good_performance",
+    "label",
+    "is_good_performance",
+    null,
+    null
+   ],
+   [
+    "is_physically_feasible",
+    "label",
+    "is_physically_feasible",
+    null,
+    null
+   ],
+   [
+    "is_valid",
+    "label",
+    "is_valid",
+    null,
+    null
+   ],
+   [
+    "model_rejected",
+    "label",
+    "model_rejected",
+    null,
+    null
+   ]
+  ]
+ }
+}

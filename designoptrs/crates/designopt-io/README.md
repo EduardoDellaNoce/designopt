@@ -140,6 +140,8 @@ They read both formats now, so a name of one format would be wrong. `read_cell_f
 
 The reader uses [calamine](https://docs.rs/calamine/0.37.0/calamine/).
 The writer uses [rust_xlsxwriter](https://docs.rs/rust_xlsxwriter/0.101.0/rust_xlsxwriter/).
+`encode_xlsx(&data, &limits)` returns the bytes that `write_xlsx` writes, with the same checks.
+A caller that must not replace an existing file can then store the bytes in a file that it creates exclusively.
 Both are native Rust libraries. These dependency APIs were checked against their official documentation.
 
 Excel cannot store NaN or infinity as ordinary numbers.

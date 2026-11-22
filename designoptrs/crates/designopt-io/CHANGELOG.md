@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### In-memory XLSX encoding
+
+- Add `workbook::encode_xlsx(data, limits) -> Result<Vec<u8>>`: the checks and the encoding of `write_xlsx`, without
+  the file write. `write_xlsx` now calls it and writes the bytes; its output, checks, and errors do not change.
+  X-Ray uses it to write a results workbook into a file that it creates exclusively. Result signal: none.
+
 ### OpenDocument workbook input (breaking)
 
 - **Breaking:** rename `read_xlsx` to `read_workbook`, `read_xlsx_without_sheets` to `read_workbook_without_sheets`,

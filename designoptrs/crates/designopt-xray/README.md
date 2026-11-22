@@ -704,6 +704,20 @@ Headless calculations and rendering never enumerate displays or request window p
 ## Native exports and workbooks
 
 `export_csv` writes full sample designs, all labels, scores, raw normalized primary deficits, and available raw measures.
+
+`XRaySession::results_workbook()` encodes the current projections as the XLSX results workbook of DesignOptPy
+`XRaySession.export_results_workbook`, and `export_results_workbook(path)` writes it to a new file; an existing file
+returns `Io` and stays unchanged. Sheet `Results` holds one row per projection row with the columns `projection`,
+`x_variable`, `y_variable`, one column per design variable, `measure_<q>` when raw performance measures are retained,
+`deficit_<q>`, `classification` (`Rejected`, `PhysicallyInfeasible`, `Bad`, or `Valid`), `is_good_performance`,
+`is_physically_feasible`, `is_valid`, and `model_rejected`. Rows continue on `Results 2`, `Results 3`, and so on
+after 1,048,575 data rows, each with the header row. The last sheet, `Columns`, gives each column its `kind`,
+`source` name, zero-based `index`, and `unit`. A nonfinite number is the text `inf`, `-inf`, or `nan`, because an
+XLSX numeric cell cannot hold it. Names and units are text cells after the apostrophe rule of `export_csv`. A table
+wider than 16,384 columns, a name with a control character, and a name cell longer than 32,767 characters fail
+before any file is written, with the messages of DesignOptPy. The cell table and the archive stay in memory, about
+twice the table; DesignOptPy streams its rows. The window and `export_bundle` write `results.csv` and do not write
+this workbook.
 `export_svg` writes one projection with category colors and a solution rectangle.
 `XRaySession::projection_svg_with_style(index, style, options)` draws one projection with a
 `designopt_plotting::ProjectionStyle`: physically infeasible rings, one marker layer per violated performance
