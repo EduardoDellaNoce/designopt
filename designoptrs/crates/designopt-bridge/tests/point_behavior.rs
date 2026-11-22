@@ -1693,6 +1693,68 @@ fn host_linear_solver_results_keep_the_tableaus_and_the_infeasibility_candidates
     }
 }
 
+/// Host linear solver that records the tolerances of the simplex options it receives and forwards each
+/// SLP program to the native simplex solve with those options.
+struct RecordingLinearSolver {
+    tolerances: Rc<std::cell::RefCell<Vec<(f64, f64)>>>,
+}
+impl HostCallback for RecordingLinearSolver {
+    /// Record `(feasibility_tolerance, optimality_tolerance)` and return the native program result.
+    fn call(&self, args: Value, _: &mut CallScope<'_>) -> Result<Value, HostFailure> {
+        let args = args.as_list().unwrap();
+        let tolerance = |name: &str| required(&args[1], name).as_real().unwrap();
+        self.tolerances.borrow_mut().push((
+            tolerance("feasibility_tolerance"),
+            tolerance("optimality_tolerance"),
+        ));
+        Registry::standard()
+            .call(
+                "solve_linear_program",
+                &arguments(vec![args[0].clone()], vec![("options", args[1].clone())]),
+            )
+            .map(|output| output.value)
+            .map_err(|error| HostFailure::new(error.message))
+    }
+}
+
+/// A supplied SLP `simplex_options` record keeps the sequential simplex defaults for its omitted keys:
+/// with only `retain_history`, each elastic program still receives the tolerances 1e-6 of
+/// `SequentialOptions::default()`.
+///
+/// Regression: the bridge reads a supplied `simplex_options` record over the generic
+/// `SimplexOptions::default()`, so the programs receive the tolerances 1e-10 instead.
+#[test]
+fn a_partial_simplex_record_keeps_the_sequential_simplex_defaults() {
+    let registry = Registry::standard();
+    let tolerances = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let options = record(vec![
+        ("common", record(vec![("max_iterations", Value::UInt(2))])),
+        (
+            "simplex_options",
+            record(vec![("retain_history", Value::Bool(false))]),
+        ),
+    ]);
+    let callbacks = record(vec![(
+        "linear_solver",
+        Value::Callback(CallbackCell::new(RecordingLinearSolver {
+            tolerances: Rc::clone(&tolerances),
+        })),
+    )]);
+    constrained_square(
+        &registry,
+        "slp",
+        Value::Callback(CallbackCell::new(LowerLimit)),
+        vec![("options", options), ("callbacks", callbacks)],
+    )
+    .unwrap();
+    let tolerances = tolerances.borrow();
+    assert!(!tolerances.is_empty(), "SLP solves at least one program");
+    assert!(
+        tolerances.iter().all(|&pair| pair == (1e-6, 1e-6)),
+        "{tolerances:?}"
+    );
+}
+
 /// Record each objective point and return `x^power` of the one coordinate.
 struct RecordedPower {
     points: Rc<std::cell::RefCell<Vec<f64>>>,

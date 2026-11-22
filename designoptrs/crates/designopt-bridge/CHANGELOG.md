@@ -9,6 +9,11 @@
   from the generic `ConstrainedOptions::default()` and stopped after 50 outer iterations, with or without a `common` record.
   A run that reached 50 outer iterations can now run up to 100 and report another point, status, and counts. C, C++, and
   Julia callers see the same change. The other methods keep their native common defaults.
+- Result signal: a supplied `simplex_options` record of `slp` and `sqp` (in `optimize_constrained` and `solve`) starts from
+  `SequentialOptions::default().simplex_options`, so an omitted key keeps the sequential tolerances 1e-6. Before, it started
+  from `SimplexOptions::default()`, so a record that set only `retain_history` also tightened both tolerances to 1e-10, and
+  the subproblem programs could take other pivots and give another status. A supplied `stationarity.simplex_options`
+  record starts from the stationarity default record, as before (no pivot records unless it sets `retain_history`).
 
 ### Host protocols of the first parity wave
 

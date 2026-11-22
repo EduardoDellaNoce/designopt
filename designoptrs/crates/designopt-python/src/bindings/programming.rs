@@ -321,7 +321,7 @@ fn py_linear<'py>(
     program: &PyLinearProgram,
     options: Option<&Bound<'py, PyDict>>,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let settings = simplex_options(options)?;
+    let settings = simplex_options(options, SimplexOptions::default())?;
     result_to_python(
         py,
         solve_linear_program(&program.inner, &settings).map_err(native_error)?,
@@ -349,9 +349,17 @@ fn py_quadratic<'py>(
     )
 }
 
-/// Read strict native SimplexOptions controls without changing omitted defaults.
-pub(super) fn simplex_options(options: Option<&Bound<'_, PyDict>>) -> PyResult<SimplexOptions> {
-    let mut settings = SimplexOptions::default();
+/// Read strict native SimplexOptions controls over `base` without changing omitted defaults.
+///
+/// Inputs: the optional host dictionary and `base`, the native default of the record that holds the
+/// simplex controls: `SimplexOptions::default()` for a standalone solve, or the simplex field of a
+/// method default, for example the 1e-6 tolerances of `SequentialOptions::default()`. Output: `base`
+/// with the supplied keys. Unknown keys and invalid pivot rules raise ValueError.
+pub(super) fn simplex_options(
+    options: Option<&Bound<'_, PyDict>>,
+    base: SimplexOptions,
+) -> PyResult<SimplexOptions> {
+    let mut settings = base;
     if let Some(options) = options {
         for (key, value) in options {
             let name: String = key.extract()?;

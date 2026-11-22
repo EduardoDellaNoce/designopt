@@ -612,6 +612,8 @@ The perturbed optimality-system solver defaults to artificial costs 1,000/one, t
 Fixed coordinates are excluded from reciprocal sums. Diagnostics include `free_coordinates: list[int]`.
 Approximation callback counts remain inside `approximation_result`. Physical result counts contain original-model work.
 Optional nested subproblem settings preserve the native tighter approximation defaults when fields are omitted.
+A partial nested record keeps the default of the record that holds it: an SLP or SQP `simplex_options` record keeps the
+sequential tolerances `1e-6`, and a `common.stationarity.simplex_options` record keeps `retain_history=False`.
 Omitting `common.inner_solver` follows DesignOptPy: penalty and barrier use differential evolution, and augmented Lagrangian uses quasi-Newton.
 Differential evolution needs finite bounds and draws from a seeded stream. Its `inner_options` hold `seed`, `population`, `mutation_factor`, `crossover_probability`, and `crossover`.
 Quasi-Newton uses 300 iterations and objective tolerance `1e-12`. Its `inner_options` use the local gradient controls.

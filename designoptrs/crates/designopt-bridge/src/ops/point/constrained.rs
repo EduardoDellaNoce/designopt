@@ -170,6 +170,7 @@ impl FromValue for StationarityOptions {
     ///
     /// A supplied `simplex_options` record starts from the stationarity default, which keeps no pivot records:
     /// `retain_history` stays false unless the record sets it. The other simplex keys start from their defaults.
+    /// In general, an omitted key of a nested record keeps the native default of the record that holds it.
     fn read(value: &Value) -> BridgeResult<Self> {
         let mut options = Self::default();
         for (name, value) in Args::options(
@@ -189,11 +190,7 @@ impl FromValue for StationarityOptions {
                 "active_set_tolerance" => options.active_set_tolerance = FromValue::read(value)?,
                 "radius" => options.radius = f64::read(value)?,
                 "simplex_options" => {
-                    let mut simplex = designopt_point::programming::SimplexOptions::read(value)?;
-                    if value.field("retain_history")?.is_none() {
-                        simplex.retain_history = false;
-                    }
-                    options.simplex_options = simplex;
+                    options.simplex_options = overlay(&options.simplex_options, value)?
                 }
                 _ => unreachable!("validated stationarity control"),
             }
@@ -202,11 +199,78 @@ impl FromValue for StationarityOptions {
     }
 }
 option_record!(AugmentedLagrangianOptions, "augmented-lagrangian" { common, initial_penalty, maximum_penalty, penalty_growth, required_progress, reuse_observations });
-option_record!(SequentialOptions, "sequential" { common, hessian_step, move_limit, relative_move_limit,
-    move_limit_update, minimum_move_limit, initial_penalty_weight, optimality_tolerance,
-    simplex_options, use_bfgs, curvature_policy, minimum_subproblem_curvature, normalize_direction,
-    initial_inequality_multipliers, initial_equality_multipliers, quadratic_program_options, line_search_options,
-    hessian_relative_points });
+impl FromValue for SequentialOptions {
+    /// Read the SLP and SQP controls over `SequentialOptions::default()`.
+    ///
+    /// A supplied `simplex_options` record starts from the sequential simplex default (feasibility and
+    /// optimality tolerances 1e-6), not from the generic `SimplexOptions::default()` (1e-10), so an
+    /// omitted simplex key keeps the method default. The `common` record starts from the generic
+    /// constrained defaults here; `solve` and `point_solver` read it again with `method_common`.
+    fn read(value: &Value) -> BridgeResult<Self> {
+        let mut options = Self::default();
+        for (name, value) in Args::options(
+            value,
+            "sequential",
+            &[
+                "common",
+                "hessian_step",
+                "move_limit",
+                "relative_move_limit",
+                "move_limit_update",
+                "minimum_move_limit",
+                "initial_penalty_weight",
+                "optimality_tolerance",
+                "simplex_options",
+                "use_bfgs",
+                "curvature_policy",
+                "minimum_subproblem_curvature",
+                "normalize_direction",
+                "initial_inequality_multipliers",
+                "initial_equality_multipliers",
+                "quadratic_program_options",
+                "line_search_options",
+                "hessian_relative_points",
+            ],
+        )? {
+            match name.as_str() {
+                "common" => options.common = FromValue::read(value)?,
+                "hessian_step" => options.hessian_step = FromValue::read(value)?,
+                "move_limit" => options.move_limit = FromValue::read(value)?,
+                "relative_move_limit" => options.relative_move_limit = FromValue::read(value)?,
+                "move_limit_update" => options.move_limit_update = FromValue::read(value)?,
+                "minimum_move_limit" => options.minimum_move_limit = FromValue::read(value)?,
+                "initial_penalty_weight" => {
+                    options.initial_penalty_weight = FromValue::read(value)?
+                }
+                "optimality_tolerance" => options.optimality_tolerance = FromValue::read(value)?,
+                "simplex_options" => {
+                    options.simplex_options = overlay(&options.simplex_options, value)?
+                }
+                "use_bfgs" => options.use_bfgs = FromValue::read(value)?,
+                "curvature_policy" => options.curvature_policy = FromValue::read(value)?,
+                "minimum_subproblem_curvature" => {
+                    options.minimum_subproblem_curvature = FromValue::read(value)?
+                }
+                "normalize_direction" => options.normalize_direction = FromValue::read(value)?,
+                "initial_inequality_multipliers" => {
+                    options.initial_inequality_multipliers = FromValue::read(value)?
+                }
+                "initial_equality_multipliers" => {
+                    options.initial_equality_multipliers = FromValue::read(value)?
+                }
+                "quadratic_program_options" => {
+                    options.quadratic_program_options = FromValue::read(value)?
+                }
+                "line_search_options" => options.line_search_options = FromValue::read(value)?,
+                "hessian_relative_points" => {
+                    options.hessian_relative_points = FromValue::read(value)?
+                }
+                _ => unreachable!("validated sequential option"),
+            }
+        }
+        Ok(options)
+    }
+}
 option_record!(MovingAsymptotesOptions, "mma" { common, initial_asymptote_fraction,
     asymptote_update, asymptote_relaxation_exponent, move_limit_fraction, asymptote_distance_bounds,
     raa0, artificial_linear_cost, artificial_quadratic_cost, subproblem_tolerance, subproblem_max_iterations });

@@ -269,9 +269,12 @@ fn stationarity_options(dictionary: &Bound<'_, PyDict>) -> PyResult<Stationarity
                 options.active_set_tolerance = super::scalars::checked_extract(&value)?
             }
             "radius" => options.radius = super::scalars::checked_extract(&value)?,
+            // An omitted simplex key keeps the stationarity default, which keeps no pivot records.
             "simplex_options" => {
-                options.simplex_options =
-                    super::programming::simplex_options(Some(value.cast::<PyDict>()?))?
+                options.simplex_options = super::programming::simplex_options(
+                    Some(value.cast::<PyDict>()?),
+                    options.simplex_options.clone(),
+                )?
             }
             _ => {
                 return Err(PyValueError::new_err(format!(
@@ -308,9 +311,12 @@ fn sequential_option(
         "optimality_tolerance" => {
             options.optimality_tolerance = super::scalars::checked_extract(value)?
         }
+        // An omitted simplex key keeps the sequential default (tolerances 1e-6).
         "simplex_options" => {
-            options.simplex_options =
-                super::programming::simplex_options(Some(value.cast::<PyDict>()?))?
+            options.simplex_options = super::programming::simplex_options(
+                Some(value.cast::<PyDict>()?),
+                options.simplex_options.clone(),
+            )?
         }
         "use_bfgs" => options.use_bfgs = super::scalars::checked_extract(value)?,
         "curvature_policy" => {
