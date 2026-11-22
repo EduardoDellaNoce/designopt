@@ -146,7 +146,8 @@ pub struct TrussPlotOptions {
     /// default color `BLUE` (or the response colors), area-scaled widths, and solid lines.
     pub deformed_options: TrussLineStyle,
     /// Text style of the member numbers, used only with `member_numbers`, in 2D and in 3D.
-    /// Default: `TrussTextStyle::default()`, 12-pixel `NEUTRAL_COLOR` text on a white chip.
+    /// Default: `TrussTextStyle::default()`, `NEUTRAL_COLOR` text of [`PlotOptions::text_font_size`]
+    /// (12 pixels by default) on a white chip.
     pub bar_number_options: TrussTextStyle,
 }
 

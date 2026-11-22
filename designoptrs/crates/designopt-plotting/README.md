@@ -730,7 +730,8 @@ Layer and label styles change the look of the diagram, not its data. The default
 - A light style color is drawn darker (channels scaled by 0.8), as the other native lines are.
 - The legend keys copy the effective styles. Without an explicit width, they keep 1.6 pixels (reference) and 3 pixels.
 - `bar_number_options: TrussTextStyle { fontsize, color, bbox }` styles the member numbers in 2D and 3D.
-  The defaults are 12 pixels, `NEUTRAL_COLOR`, and a white chip (`bbox: true`). The font size must lie in (0,64].
+  The defaults are `PlotOptions::text_font_size` (12 pixels by default), `NEUTRAL_COLOR`, and a white chip
+  (`bbox: true`). An explicit font size must lie in (0,64].
   Without the chip, the text has no box and no halo. A light text color is drawn darker (channels scaled by 0.6).
   In a 3D scene, the test that leaves out overlapping labels uses this font size.
 - DesignOptPy `plot_truss_deformation` uses the same option names and the same precedence. It takes open Matplotlib
