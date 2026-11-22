@@ -4,6 +4,24 @@
 
 ### Batch tables in more text and template formats (breaking)
 
+- `read_batch_cases` selects its reader by suffix, without letter case: `.csv` (comma), `.tsv` (tab), and `.txt` and
+  `.dat` (delimiter detected from the header line) as delimited text; `.xlsx`, `.xlsm`, `.xltx`, and `.xltm` as Office
+  Open XML workbooks; `.ods` as an OpenDocument workbook. Detection skips a UTF-8 byte order mark and counts tab,
+  semicolon, comma, and vertical bar outside double quotes in the header line; the largest count wins, and ties select
+  the earlier one. DesignOptPy reads the same suffixes with the same rule and the same messages. Result signal: none for
+  `.csv`, `.xlsx`, and `.xlsm` tables.
+- Add `BatchTableOptions::delimiter: Option<u8>` (default `None`, the suffix rule). `Some` replaces the suffix rule for
+  every delimited-text suffix, and with a workbook suffix it is an input error. `validate` rejects a byte that is not
+  ASCII or is a double quote, a line break, or NUL, with the DesignOptPy message.
+- **Breaking:** `BatchTableOptions::validate` rejects a `csv.delimiter` other than the comma, so the reader and
+  `write_batch_cases` never ignore it silently. Use `delimiter` to read a semicolon table. `write_batch_cases` always
+  writes comma-separated `.csv` tables and rejects `delimiter: Some`; before, it wrote with `csv.delimiter`.
+- An unsupported suffix gives `batch tables must be delimited text (.csv, .tsv, .txt, .dat) or workbooks (.xlsx,
+  .xlsm, .xltx, .xltm, .ods); save a .xls or .xlsb workbook as .xlsx` instead of `batch tables require CSV, XLSX, or
+  XLSM input`.
+- Add the tests `text_batch_tables_follow_the_python_reference_vectors` (with `G044-delimited-batch-tables.json`),
+  `explicit_delimiter_is_checked_and_csv_delimiter_must_stay_comma`, `unsupported_batch_formats_name_the_conversion`,
+  and `workbook_template_suffixes_read_as_workbooks`.
 - `read_batch_cases` reads OpenDocument batch tables (`.ods`) through `designopt_io::workbook::read_workbook_sheet`,
   after the bounded OpenDocument preflight: `BatchTableOptions::sheet` or the first sheet in document order. The batch
   rules after the cell values are those of XLSX; an error result (`calcext:value-type="error"`) is an error cell and

@@ -219,7 +219,32 @@ It does not infer confidence coverage from finite SSO evidence.
 
 ## Native configuration tables
 
-`read_batch_cases` accepts CSV, XLSX, and XLSM paths with explicit `BatchTableOptions` limits.
+`read_batch_cases` reads delimited text and workbooks with explicit `BatchTableOptions` limits.
+The file suffix, compared without letter case, selects the reader:
+
+| Suffix | Reader | Delimiter when `BatchTableOptions::delimiter` is `None` |
+| --- | --- | --- |
+| `.csv` | delimited text | comma |
+| `.tsv` | delimited text | tab |
+| `.txt`, `.dat` | delimited text | detected from the header line |
+| `.xlsx`, `.xlsm`, `.xltx`, `.xltm` | Office Open XML workbook | not applicable |
+| `.ods` | OpenDocument workbook | not applicable |
+
+Every other suffix fails with a message that names the conversion: save a legacy `.xls` or binary `.xlsb` workbook as `.xlsx`.
+`.xltx` and `.xltm` are Excel templates in the archive format of `.xlsx` and `.xlsm`. Reading `.xlsm` and `.xltm` runs no macros.
+An `.ods` table passes the bounded OpenDocument preflight of `designopt-io` first. Its error results are error cells and fail.
+`BatchTableOptions::delimiter` replaces the suffix rule for every delimited-text suffix. With a workbook suffix it is an input error.
+It must be one ASCII byte other than a double quote, a carriage return, a line feed, or NUL.
+`csv.delimiter` must stay at its default comma, so that a delimiter set there is never ignored silently.
+
+Detection (`.txt` and `.dat` without `delimiter`) skips a UTF-8 byte order mark and reads the header line, the bytes before the first carriage return or line feed.
+It counts tab, semicolon, comma, and vertical bar outside double-quoted text, where a double quote toggles the quoted state.
+The largest count wins, and a tie selects the earlier one in that order. A header without any of them fails.
+A space is never a delimiter: a matrix literal such as `[1 2]` holds spaces, and a space-separated table cannot hold a blank cell.
+The rule reads only the header, which holds names, so a comma inside a matrix literal of a data row cannot change the choice.
+Every valid table has the headers `id` and `reference_id`, so its header holds at least one delimiter.
+DesignOptPy applies the same rule with the same messages. After the delimiter is known, every delimited table follows the CSV rules below.
+
 It uses the native `designopt-io` readers and shared bounded spreadsheet literal parser.
 It never evaluates expressions, workbook formulas, or function names.
 The exact `id` and `reference_id` headers are required. All headers must be unique and nonblank.
@@ -382,6 +407,8 @@ Its `apply` callback can resolve a known function registry or bind typed solver 
 Configured executable functions remain caller-owned Rust values; table text does not execute them.
 
 `write_batch_cases` exports literal configurations through native CSV or XLSX writers.
+A `.csv` table is always comma-separated. `BatchTableOptions::delimiter` applies only to reading, so `Some` is an input error.
+A non-default `csv.delimiter` is an input error too. Neither creates a file.
 Input identifiers must already be trimmed.
 It writes the union of column names in sorted order and uses blanks for absent options.
 Its literal formatter checks shared depth, scalar, and byte limits before opening an output destination.

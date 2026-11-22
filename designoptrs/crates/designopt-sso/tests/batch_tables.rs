@@ -814,3 +814,167 @@ fn opendocument_batch_tables_follow_the_python_reference_vector()
     }
     Ok(())
 }
+
+/// Return the message of an `InvalidInput` error, and fail the test for any other result.
+fn invalid_input_message<T: std::fmt::Debug>(result: Result<T>) -> String {
+    match result {
+        Err(designopt_core::DesignOptError::InvalidInput(message)) => message,
+        other => panic!("expected an input error, got {other:?}"),
+    }
+}
+
+/// Every case of `G044-delimited-batch-tables.json` reads as DesignOptPy reads it: the comma of `.csv`, the tab of
+/// `.tsv`, the detected delimiter of `.txt` and `.dat` (the most frequent of tab, semicolon, comma, and vertical
+/// bar outside double quotes, ties in that order, after a byte order mark), and an explicit `delimiter`. An error
+/// case returns `InvalidInput`. Fixture: each case text written byte for byte to `table<suffix>`. Comparison:
+/// identifiers, references (`""` is `None`), and option values exactly.
+/// Regression: the Rust suffix rule or detection differs from DesignOptPy, so a `.tsv`, `.txt`, or `.dat` table is
+/// rejected or a semicolon table is split at commas.
+#[test]
+fn text_batch_tables_follow_the_python_reference_vectors()
+-> std::result::Result<(), Box<dyn std::error::Error>> {
+    let directory = TableDirectory::new()?;
+    let vector = reference_vector("G044-delimited-batch-tables.json");
+    for case in vector["cases"].as_array().unwrap() {
+        let name = case["name"].as_str().unwrap();
+        let path = directory
+            .0
+            .join(format!("table{}", case["suffix"].as_str().unwrap()));
+        std::fs::write(&path, case["text"].as_str().unwrap())?;
+        let options = BatchTableOptions {
+            delimiter: case["delimiter"].as_str().map(|text| text.as_bytes()[0]),
+            ..BatchTableOptions::default()
+        };
+        let result = read_batch_cases(&path, &options);
+        if case.get("error").is_some() {
+            invalid_input_message(result);
+        } else {
+            assert_vector_cases(&result?, &case["expected"], name);
+        }
+        std::fs::remove_file(&path)?;
+    }
+    Ok(())
+}
+
+/// An explicit `delimiter` reads a semicolon `.csv` table, and every conflict between the delimiter sources is an
+/// input error with its shared text: `delimiter` with an `.xlsx` path, a non-default `csv.delimiter`, an invalid
+/// `delimiter` byte, and `delimiter` for `write_batch_cases`, which then creates no file.
+/// Regression: two delimiter sources conflict silently, or the writer ignores the field.
+#[test]
+fn explicit_delimiter_is_checked_and_csv_delimiter_must_stay_comma()
+-> std::result::Result<(), Box<dyn std::error::Error>> {
+    let directory = TableDirectory::new()?;
+    let csv = directory.0.join("cases.csv");
+    std::fs::write(&csv, "id;reference_id;number_samples\nA;;100\n")?;
+    let semicolon = BatchTableOptions {
+        delimiter: Some(b';'),
+        ..BatchTableOptions::default()
+    };
+    let cases = read_batch_cases(&csv, &semicolon)?;
+    assert_eq!(cases[0].id, "A");
+    assert_eq!(
+        cases[0].options["number_samples"],
+        BatchOptionValue::Number(100.0)
+    );
+    // Without the delimiter, the comma rule of `.csv` leaves one header, so the exact headers are missing.
+    assert!(read_batch_cases(&csv, &BatchTableOptions::default()).is_err());
+    let workbook = directory.0.join("cases.xlsx");
+    write_batch_cases(&workbook, &cases, &BatchTableOptions::default())?;
+    assert_eq!(
+        invalid_input_message(read_batch_cases(&workbook, &semicolon)),
+        "delimiter applies only to delimited text tables (.csv, .tsv, .txt, .dat)"
+    );
+    let mut csv_delimiter = BatchTableOptions::default();
+    csv_delimiter.csv.delimiter = b';';
+    assert_eq!(
+        invalid_input_message(read_batch_cases(&csv, &csv_delimiter)),
+        "batch tables take their delimiter from BatchTableOptions::delimiter; \
+         leave csv.delimiter at its default comma"
+    );
+    for byte in [b'"', b'\n', b'\r', 0, 0xE9] {
+        let invalid = BatchTableOptions {
+            delimiter: Some(byte),
+            ..BatchTableOptions::default()
+        };
+        assert_eq!(
+            invalid_input_message(read_batch_cases(&csv, &invalid)),
+            "delimiter must be one ASCII character other than a double quote, a line break, or NUL"
+        );
+    }
+    let written = directory.0.join("written.csv");
+    assert_eq!(
+        invalid_input_message(write_batch_cases(&written, &cases, &semicolon)),
+        "delimiter applies only to reading batch tables; \
+         write_batch_cases writes comma-separated .csv tables"
+    );
+    assert!(
+        invalid_input_message(write_batch_cases(&written, &cases, &csv_delimiter))
+            .contains("csv.delimiter")
+    );
+    assert!(!written.exists());
+    Ok(())
+}
+
+/// A legacy `.xls` or binary `.xlsb` path, also with an explicit delimiter, fails with the message of DesignOptPy
+/// that names the conversion to `.xlsx`, before any file access.
+/// Regression: a legacy workbook fails with an unclear message, or the delimiter message hides the format error.
+#[test]
+fn unsupported_batch_formats_name_the_conversion() {
+    let message = "batch tables must be delimited text (.csv, .tsv, .txt, .dat) or workbooks \
+                   (.xlsx, .xlsm, .xltx, .xltm, .ods); save a .xls or .xlsb workbook as .xlsx";
+    for (path, delimiter) in [
+        ("cases.xls", None),
+        ("cases.xlsb", None),
+        ("cases.XLS", Some(b';')),
+    ] {
+        let options = BatchTableOptions {
+            delimiter,
+            ..BatchTableOptions::default()
+        };
+        assert_eq!(
+            invalid_input_message(read_batch_cases(path, &options)),
+            message,
+            "{path}"
+        );
+    }
+}
+
+/// An `.xlsx` table copied to `.xltx` and `.xltm` names reads as the same cases, because the Excel templates use
+/// the archive format of `.xlsx` and `.xlsm`. Fixture: a two-case table written by `write_batch_cases`.
+/// Regression: the suffix rule rejects a template workbook.
+#[test]
+fn workbook_template_suffixes_read_as_workbooks()
+-> std::result::Result<(), Box<dyn std::error::Error>> {
+    let directory = TableDirectory::new()?;
+    let cases = vec![
+        BatchCase::new(
+            "A",
+            None,
+            [("number_samples".to_owned(), BatchOptionValue::Number(4.0))]
+                .into_iter()
+                .collect(),
+        )?,
+        BatchCase::new(
+            "B",
+            Some("A".into()),
+            [("trimming_slack".to_owned(), BatchOptionValue::Number(0.25))]
+                .into_iter()
+                .collect(),
+        )?,
+    ];
+    let workbook = directory.0.join("cases.xlsx");
+    write_batch_cases(&workbook, &cases, &BatchTableOptions::default())?;
+    let expected = read_batch_cases(&workbook, &BatchTableOptions::default())?;
+    for suffix in ["xltx", "xltm"] {
+        let template = directory.0.join(format!("cases.{suffix}"));
+        std::fs::copy(&workbook, &template)?;
+        let read = read_batch_cases(&template, &BatchTableOptions::default())?;
+        assert_eq!(read.len(), expected.len(), "{suffix}");
+        for (case, expected) in read.iter().zip(&expected) {
+            assert_eq!(case.id, expected.id, "{suffix}");
+            assert_eq!(case.reference_id, expected.reference_id, "{suffix}");
+            assert_eq!(case.options, expected.options, "{suffix}");
+        }
+    }
+    Ok(())
+}

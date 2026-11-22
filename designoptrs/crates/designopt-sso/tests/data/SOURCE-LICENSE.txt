@@ -13,6 +13,9 @@ sources of the same repository:
 - G009-default-start-boxes.json: trim_box and make_box_lean of designoptpy.sso
   without a start box, and bounding_boxes of designoptpy.core.geometry.
 - G030-refill-batches.json: sample_all_feasible of designoptpy.sso.regions.
+- G044-delimited-batch-tables.json: read_batch_cases of designoptpy.sso.batch on
+  delimited-text tables (the suffix rule, the header detection, an explicit
+  delimiter, and errors). The test batch_tables.rs reads it. Tolerance: exact.
 - G053-variant-score-policy.json: component_cumulative_score and
   component_product_family_constraints of designoptpy.sso.family with
   variant_score_policy.
