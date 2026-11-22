@@ -362,72 +362,90 @@ fn is_encoding_name(name: &str) -> bool {
         && bytes.all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
 }
 
+/// The Python codecs that read a part of ASCII bytes as the same text, by module name.
+///
+/// These are the codecs of Python 3.13 that Expat, through the codec handler of DesignOptPy, accepts for such a part:
+/// UTF-8 (`utf_8`, `utf_8_sig`), ASCII, Latin-1, the ISO-8859, Windows, DOS, Mac, and KOI8 code pages, and the
+/// seven-bit ISO-2022-JP codecs. Left out, although Python can accept them: `mbcs` and `oem`, which exist only on
+/// Windows; `hz`, which reads `~` as an escape; and `unicode_escape` and `raw_unicode_escape`, which read `\` as an
+/// escape.
+const ASCII_COMPATIBLE_CODECS: &str = "\
+    ascii charmap cp1006 cp1125 cp1250 cp1251 cp1252 cp1253 cp1254 cp1255 cp1256 cp1257 cp1258 cp437 \
+    cp720 cp737 cp775 cp850 cp852 cp855 cp856 cp857 cp858 cp860 cp861 cp862 cp863 cp865 cp866 cp869 \
+    cp874 hp_roman8 iso2022_jp iso2022_jp_1 iso2022_jp_2 iso2022_jp_2004 iso2022_jp_3 iso2022_jp_ext \
+    iso8859_10 iso8859_11 iso8859_13 iso8859_14 iso8859_15 iso8859_16 iso8859_2 iso8859_3 iso8859_4 \
+    iso8859_5 iso8859_6 iso8859_7 iso8859_8 iso8859_9 koi8_r koi8_t koi8_u kz1048 latin_1 mac_croatian \
+    mac_cyrillic mac_greek mac_iceland mac_latin2 mac_roman mac_romanian mac_turkish palmos ptcp154 \
+    tis_620 utf_8 utf_8_sig";
+
+/// The keys of `encodings.aliases.aliases` (Python 3.13) whose codec is in `ASCII_COMPATIBLE_CODECS`.
+///
+/// Keys that start with a digit are left out, because an XML encoding name starts with a letter.
+const ASCII_COMPATIBLE_ALIASES: &str = "\
+    ansi_x3.4_1968 ansi_x3.4_1986 ansi_x3_4_1968 arabic asmo_708 cp1051 cp154 cp367 cp65001 cp819 \
+    cp866u cp_gr cp_is csHPRoman8 csascii csibm855 csibm857 csibm858 csibm860 csibm861 csibm863 \
+    csibm865 csibm866 csibm869 csiso2022jp csisolatin1 csisolatin2 csisolatin3 csisolatin4 csisolatin5 \
+    csisolatin6 csisolatinarabic csisolatincyrillic csisolatingreek csisolatinhebrew cskoi8r \
+    cspc775baltic cspc850multilingual cspc862latinhebrew cspc8codepage437 cspcp852 csptcp154 cyrillic \
+    cyrillic_asian ecma_114 ecma_118 elot_928 greek greek8 hebrew ibm1051 ibm1125 ibm367 ibm437 ibm775 \
+    ibm819 ibm850 ibm852 ibm855 ibm857 ibm858 ibm860 ibm861 ibm862 ibm863 ibm865 ibm866 ibm869 \
+    iso2022jp iso2022jp_1 iso2022jp_2 iso2022jp_2004 iso2022jp_3 iso2022jp_ext iso646_us iso8859 \
+    iso8859_1 iso_2022_jp iso_2022_jp_1 iso_2022_jp_2 iso_2022_jp_2004 iso_2022_jp_3 iso_2022_jp_ext \
+    iso_646.irv_1991 iso_8859_1 iso_8859_10 iso_8859_10_1992 iso_8859_11 iso_8859_11_2001 iso_8859_13 \
+    iso_8859_14 iso_8859_14_1998 iso_8859_15 iso_8859_16 iso_8859_16_2001 iso_8859_1_1987 iso_8859_2 \
+    iso_8859_2_1987 iso_8859_3 iso_8859_3_1988 iso_8859_4 iso_8859_4_1988 iso_8859_5 iso_8859_5_1988 \
+    iso_8859_6 iso_8859_6_1987 iso_8859_7 iso_8859_7_1987 iso_8859_8 iso_8859_8_1988 iso_8859_9 \
+    iso_8859_9_1989 iso_celtic iso_ir_100 iso_ir_101 iso_ir_109 iso_ir_110 iso_ir_126 iso_ir_127 \
+    iso_ir_138 iso_ir_144 iso_ir_148 iso_ir_157 iso_ir_166 iso_ir_199 iso_ir_226 iso_ir_6 kz_1048 l1 \
+    l10 l2 l3 l4 l5 l6 l7 l8 l9 latin latin1 latin10 latin2 latin3 latin4 latin5 latin6 latin7 latin8 \
+    latin9 mac_centeuro maccentraleurope maccyrillic macgreek maciceland macintosh maclatin2 macroman \
+    macturkish pt154 r8 rk1048 roman8 ruscii strk1048_2002 thai tis620 tis_620_0 tis_620_2529_0 \
+    tis_620_2529_1 u8 us us_ascii utf utf8 utf8_ucs2 utf8_ucs4 windows_1250 windows_1251 windows_1252 \
+    windows_1253 windows_1254 windows_1255 windows_1256 windows_1257 windows_1258";
+
+/// Return the key under which Python looks up the codec of `name`.
+///
+/// Output: `name` in lowercase, with each run of characters other than ASCII letters, digits, and `.` replaced by one
+/// `_`, and no `_` at the start or the end. This is `encodings.normalize_encoding` after the lowercase step of
+/// `codecs.lookup`, so `UTF--8`, `utf__8`, and `utf_8` give the same key.
+fn python_codec_key(name: &str) -> String {
+    let mut key = String::with_capacity(name.len());
+    let mut separator = false;
+    for character in name.chars() {
+        if character.is_ascii_alphanumeric() || character == '.' {
+            if separator && !key.is_empty() {
+                key.push('_');
+            }
+            key.push(character.to_ascii_lowercase());
+            separator = false;
+        } else {
+            separator = true;
+        }
+    }
+    key
+}
+
 /// Return whether DesignOptPy reads a part of ASCII bytes that declares the encoding `name` as the same text.
 ///
-/// Input: a valid encoding name. Output: true for the UTF-8, ASCII, and Latin-1 names that Python knows, and for
-/// the common single-byte encodings whose first 128 code points are ASCII: ISO-8859-1 to ISO-8859-16 (no 12),
-/// Windows-1250 to Windows-1258, KOI8-R, KOI8-U, and Mac Roman. The comparison ignores letter case and treats `-`
-/// as `_`, as the codec lookup of Python does.
+/// Input: a valid encoding name. Output: true when Python resolves `name` to a codec of `ASCII_COMPATIBLE_CODECS`,
+/// as `encodings.search_function` does: the normalized key (`python_codec_key`), or that key with `.` replaced by
+/// `_`, is an alias of `ASCII_COMPATIBLE_ALIASES`, or the key itself, without a `.`, is a codec module name.
 ///
 /// Theory: Expat decodes a part that declares another encoding than UTF-8 through a Python codec, one byte at a
-/// time. Each of these codecs maps the bytes 0 to 127 to the same ASCII characters, so a part of ASCII bytes gives
-/// the same text as when it is read as UTF-8. Python rejects a declared UTF-8 alias (such as `UTF8`) or ASCII for
-/// any byte above 127, and decodes a single-byte encoding to other characters than UTF-8 does, so this reader
-/// accepts these names only for ASCII parts. A name that Python does not know raises an error there, and an
-/// encoding outside this list, such as EBCDIC `cp037`, is rejected by both readers or is rare.
+/// time, and Expat accepts only a codec that maps the ASCII characters of XML to themselves. A part of ASCII bytes
+/// therefore gives the same text in these codecs as when it is read as UTF-8. Python rejects a declared UTF-8 alias
+/// (such as `UTF8`) or ASCII for any byte above 127, and decodes a single-byte code page to other characters than
+/// UTF-8 does, so this reader accepts these names only for ASCII parts. A name that Python does not know, such as
+/// `latin01`, raises an error there, and this reader rejects it too.
 fn reads_ascii_unchanged(name: &str) -> bool {
-    const NAMES: &[&str] = &[
-        "utf_8",
-        "utf8",
-        "u8",
-        "utf",
-        "cp65001",
-        "utf8_ucs2",
-        "utf8_ucs4",
-        "ascii",
-        "us_ascii",
-        "us",
-        "ansi_x3.4_1968",
-        "ansi_x3_4_1968",
-        "ansi_x3.4_1986",
-        "cp367",
-        "csascii",
-        "ibm367",
-        "iso646_us",
-        "iso_646.irv_1991",
-        "iso_ir_6",
-        "latin",
-        "latin_1",
-        "cp819",
-        "ibm819",
-        "iso_ir_100",
-        "iso_8859_1_1987",
-        "csisolatin1",
-        "koi8_r",
-        "koi8_u",
-        "mac_roman",
-        "macroman",
-    ];
-    let key = name.to_ascii_lowercase().replace('-', "_");
-    // The number is plain decimal digits without a leading zero: Python knows `latin1`, not `latin01` or `latin+1`.
-    let number = |prefix: &str| {
-        key.strip_prefix(prefix)
-            .filter(|rest| rest.bytes().all(|byte| byte.is_ascii_digit()) && !rest.starts_with('0'))
-            .and_then(|rest| rest.parse::<u32>().ok())
+    let key = python_codec_key(name);
+    let listed = |list: &str, candidate: &str| {
+        list.split_ascii_whitespace()
+            .any(|entry| entry == candidate)
     };
-    NAMES.contains(&key.as_str())
-        || [number("iso_8859_"), number("iso8859_")]
-            .into_iter()
-            .flatten()
-            .any(|n| (1..=16).contains(&n) && n != 12)
-        || [number("latin"), number("l")]
-            .into_iter()
-            .flatten()
-            .any(|n| (1..=10).contains(&n))
-        || [number("cp"), number("windows_")]
-            .into_iter()
-            .flatten()
-            .any(|n| (1250..=1258).contains(&n))
+    listed(ASCII_COMPATIBLE_ALIASES, &key)
+        || listed(ASCII_COMPATIBLE_ALIASES, &key.replace('.', "_"))
+        || (!key.contains('.') && listed(ASCII_COMPATIBLE_CODECS, &key))
 }
 
 /// Return whether the XML declaration, such as `<?xml version="1.0" encoding="UTF-8"?>`, is well-formed for

@@ -419,10 +419,12 @@ fn malformed_opendocument_xml_gives_the_shared_message() {
 }
 
 /// A part of ASCII bytes may declare an ASCII-compatible encoding that DesignOptPy knows, such as `UTF8`, `US-ASCII`,
-/// `latin1`, or `Windows-1252`, because it reads as the same text in both readers. A part with a byte above 127 must
+/// `latin1`, `Windows-1252`, or a Python alias such as `csisolatin2` or `macintosh`, also with repeated separators
+/// (`UTF--8`), because it reads as the same text in both readers. A part with a byte above 127 must
 /// declare `UTF-8`: DesignOptPy rejects it under `UTF8` or `US-ASCII` and decodes it to other characters under
-/// `ISO-8859-1`. An encoding that DesignOptPy does not know or cannot read (`foo`, EBCDIC `cp037`, or a zero-padded
-/// number such as `latin01`) fails.
+/// `ISO-8859-1`. An encoding that DesignOptPy does not know or cannot read (`foo`, EBCDIC `cp037`, a zero-padded
+/// number such as `latin01`, or a dotted module name such as `iso8859.2`) fails, and so do `hz`, which reads `~` as an
+/// escape, and the Windows-only `mbcs`.
 /// Regression: the preflight rejects an ASCII part with a `UTF8` or `US-ASCII` declaration, which DesignOptPy reads.
 #[test]
 fn ascii_parts_may_declare_an_ascii_compatible_encoding() {
@@ -448,6 +450,15 @@ fn ascii_parts_may_declare_an_ascii_compatible_encoding() {
         "latin1",
         "Windows-1252",
         "utf-8",
+        "UTF__8",
+        "UTF--8",
+        "iso8859",
+        "csisolatin2",
+        "ISO-8859-2-1987",
+        "macintosh",
+        "cp437",
+        "mac-cyrillic",
+        "ISO-2022-JP",
     ]
     .map(|encoding| declared(encoding, ascii))
     .into_iter()
@@ -461,6 +472,9 @@ fn ascii_parts_may_declare_an_ascii_compatible_encoding() {
         declared("ISO-8859-01", ascii),
         declared("latin01", ascii),
         declared("windows-01252", ascii),
+        declared("iso8859.2", ascii),
+        declared("hz", ascii),
+        declared("mbcs", ascii),
     ];
     for (index, manifest) in accepted.enumerate() {
         assert!(read(index, &manifest).is_ok(), "{manifest}");
