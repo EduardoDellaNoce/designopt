@@ -821,9 +821,12 @@ def plot_point_optimization_results(
                     )
                     # An arrow-shaped key, because a quiver key would be a filled rectangle. An
                     # arrow without a visible face color gets no key.
+                    # A nonzero norm, tested without the underflow of tiny entries: no NaN
+                    # and one nonzero entry.
+                    nonzero = bool(np.any(gradient != 0.0)) and not bool(np.any(np.isnan(gradient)))
                     arrow_colors = (
                         np.asarray(arrow.get_facecolor()).reshape(-1, 4)
-                        if float(np.linalg.norm(gradient)) > 0.0
+                        if nonzero
                         else np.empty((0, 4))
                     )
                     if arrow_colors.size and arrow_colors[0, 3] > 0.0:
@@ -1001,7 +1004,9 @@ def _retained_gradient(
             and origin.size == 2
             and bool(np.all(np.isfinite(gradient)))
             and bool(np.all(np.isfinite(origin)))
-            and float(np.linalg.norm(gradient)) > 0.0
+            # A finite gradient has a nonzero norm exactly when one entry is nonzero. The
+            # computed norm underflows to zero for entries below about 1e-162.
+            and bool(np.any(gradient != 0.0))
             and bool(np.all((low <= origin) & (origin <= high)))
         ):
             return int(record.iteration), origin, gradient
@@ -1037,10 +1042,14 @@ def _arrow_displacement(
     Notes
     -----
     The componentwise product with ``span`` gives the arrow the same fraction of each grid side.
-    Shortening keeps the arrow head visible inside the drawn slice.
+    Shortening keeps the arrow head visible inside the drawn slice. The unit direction divides
+    by the largest magnitude first, so the norm neither underflows (entries below about
+    1e-162) nor overflows; the direction of a finite nonzero gradient is always available.
     """
-    norm = float(np.linalg.norm(gradient))
-    direction = np.zeros(2) if norm == 0.0 else gradient / norm
+    largest = float(np.max(np.abs(gradient)))
+    scaled = gradient / largest if largest > 0.0 else gradient
+    norm = float(np.linalg.norm(scaled))
+    direction = np.zeros(2) if norm == 0.0 else scaled / norm
     delta = scale * span * direction
     end = origin + delta
     inside = np.clip(end, low, low + span)

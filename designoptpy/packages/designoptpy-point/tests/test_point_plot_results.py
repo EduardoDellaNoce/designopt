@@ -88,6 +88,7 @@ from designoptpy.point.problem import (
 )
 from designoptpy.point.results import (
     EvaluationCounts,
+    GradientIteration,
     IterationRecord,
     MultiobjectiveOptimizationResult,
     OptimizationResult,
@@ -1959,6 +1960,40 @@ def test_retained_gradient_policy_draws_the_first_saved_gradient_without_callbac
     rows.clear()
     plot_point_optimization_results(result, contour_resolution=5, show_surface=False)
     assert sum(rows) > 25
+
+
+def test_retained_policy_draws_a_tiny_nonzero_gradient() -> None:
+    """A saved gradient with entries of 1e-170 is drawn along its direction.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The first record of the trace keeps ``[1e-170, 1e-170]`` at ``[0.8, 0.8]``. The squared
+    norm of these entries underflows to zero, but the gradient is nonzero. Its direction is
+    that of ``[1.6, 1.6]``, so the arrow is the one of
+    :func:`test_retained_gradient_policy_draws_the_first_saved_gradient_without_callbacks`:
+    origin ``[0.8, 0.8]`` and displacement ``[0.2, 0.2]``, with its legend entry.
+
+    Regression: the underflowed norm reads the gradient as zero, so the record is skipped
+    or the arrow has no length.
+    """
+    result = gradient_trace_result(2)
+    first, *rest = result.history
+    assert isinstance(first, GradientIteration)
+    tiny = replace(result, history=(replace(first, gradient=np.array([1e-170, 1e-170])), *rest))
+    plotted = plot_point_optimization_results(
+        tiny, gradient_policy="retained", contour_resolution=5, show_surface=False
+    )
+    (arrow,) = _gradient_arrows(plotted)
+    assert_allclose(np.ravel([arrow.X, arrow.Y]), [0.8, 0.8], atol=1e-12)
+    assert_allclose(np.ravel([arrow.U, arrow.V]), [0.2, 0.2], atol=1e-12)
+    assert "retained gradient, iteration 1 (ascent, schematic)" in _legend_texts(plotted)
 
 
 def test_retained_policy_skips_unusable_gradients() -> None:

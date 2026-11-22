@@ -833,3 +833,7 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   because a barrier of `options.evaluation` rejects it under `"scalar-merit"`, the run stops with `NO_FINITE_CANDIDATE` and
   `success=False`. Before, it reported `CONVERGED` with `success=True` and an infinite `objective_value`. A design with a finite
   merit, or with an objective that `skip_infeasible_objectives` skipped, keeps `CONVERGED`.
+- Plots: `plot_point_optimization_results` with `gradient_policy="retained"` draws a saved gradient whose entries are tiny but
+  nonzero, for example 1e-170. Before, the squared norm of such entries underflowed to zero, so the record was skipped as a zero
+  gradient. The arrow direction now divides by the largest entry before the norm, so it is exact for every finite nonzero
+  gradient, and the arrow key uses the same nonzero test. Figures only; no result signal changes.
