@@ -348,9 +348,14 @@ fn unreadable_opendocument_archive_gives_the_shared_message() {
 /// A parsed XML part that is not well-formed returns `InvalidInput` with the message shared with DesignOptPy, which
 /// names the member: a second root element after `content.xml` or after the manifest, text after the root element,
 /// an XML declaration after white space, and, on a cell attribute that the scan does not read, an undefined entity,
-/// a raw `<`, a repeated name, and a control character. White space, a comment, and a processing instruction after
-/// the root element stay valid.
-/// Regression: the preflight accepts a part that DesignOptPy rejects as not well-formed XML.
+/// a raw `<`, a repeated name, and a control character. In the manifest: an invalid element name and attribute name,
+/// a name that only the fifth edition of XML 1.0 allows (U+0221), `--` in a comment, `]]>` in text, two attributes
+/// without white space between them, `&#1;` in an attribute and in text, `<?xml?>` without a version, and a
+/// declared encoding other than UTF-8. White space, a comment, and a processing instruction after the root element,
+/// a non-ASCII name of XML 1.0 Appendix B, a name with two colons, and a prefix without a namespace declaration stay
+/// valid, because DesignOptPy parses without namespace processing.
+/// Regression: the preflight accepts a part that DesignOptPy rejects as not well-formed XML, or rejects one that
+/// DesignOptPy accepts.
 #[test]
 fn malformed_opendocument_xml_gives_the_shared_message() {
     let folder = tempfile::tempdir().unwrap();
@@ -359,30 +364,37 @@ fn malformed_opendocument_xml_gives_the_shared_message() {
     let manifest = "<manifest:manifest/>";
     let with_cell = |attributes: &str| content(&sheet("Data", &row(&number_cell(attributes), "")));
     let valid = with_cell("");
-    let two_root_manifest = format!("{manifest}<extra/>");
-    let cases = [
-        (manifest, format!("{valid}<extra/>"), "content.xml"),
-        (
-            two_root_manifest.as_str(),
-            valid.clone(),
-            "META-INF/manifest.xml",
-        ),
-        (manifest, format!("{valid}text"), "content.xml"),
-        (manifest, format!(" {valid}"), "content.xml"),
-        (
-            manifest,
-            with_cell("table:unread=\"&unknown;\""),
-            "content.xml",
-        ),
-        (manifest, with_cell("table:unread=\"<\""), "content.xml"),
-        (
-            manifest,
-            with_cell("table:unread=\"1\" table:unread=\"2\""),
-            "content.xml",
-        ),
-        (manifest, with_cell("table:unread=\"\u{1}\""), "content.xml"),
+    let content_cases = [
+        format!("{valid}<extra/>"),
+        format!("{valid}text"),
+        format!(" {valid}"),
+        with_cell("table:unread=\"&unknown;\""),
+        with_cell("table:unread=\"<\""),
+        with_cell("table:unread=\"1\" table:unread=\"2\""),
+        with_cell("table:unread=\"\u{1}\""),
     ];
-    for (index, (manifest, content, member)) in cases.iter().enumerate() {
+    let manifest_cases = [
+        format!("{manifest}<extra/>"),
+        "<manifest:manifest><1bad/></manifest:manifest>".to_owned(),
+        "<manifest:manifest 1bad=\"x\"/>".to_owned(),
+        "<manifest:manifest><\u{221}/></manifest:manifest>".to_owned(),
+        "<manifest:manifest><!-- a -- b --></manifest:manifest>".to_owned(),
+        "<manifest:manifest>x]]>y</manifest:manifest>".to_owned(),
+        "<manifest:manifest a=\"1\"b=\"2\"/>".to_owned(),
+        "<manifest:manifest a=\"&#1;\"/>".to_owned(),
+        "<manifest:manifest>&#1;</manifest:manifest>".to_owned(),
+        format!("<?xml?>{manifest}"),
+        format!("<?xml version=\"1.0\" encoding=\"UTF-16\"?>{manifest}"),
+    ];
+    let cases = content_cases
+        .iter()
+        .map(|content| (manifest, content.as_str(), "content.xml"))
+        .chain(
+            manifest_cases
+                .iter()
+                .map(|manifest| (manifest.as_str(), valid.as_str(), "META-INF/manifest.xml")),
+        );
+    for (index, (manifest, content, member)) in cases.enumerate() {
         let path = folder.path().join(format!("malformed-{index}.ods"));
         std::fs::write(&path, archive(mimetype, Some(manifest), content, None)).unwrap();
         match read_workbook(&path, &limits) {
@@ -394,15 +406,25 @@ fn malformed_opendocument_xml_gives_the_shared_message() {
             other => panic!("{index}: unexpected result {other:?}"),
         }
     }
-    let path = folder.path().join("trailing.ods");
     let trailing = format!("{valid}\n<!-- note --><?note text?>\n");
-    std::fs::write(&path, archive(mimetype, Some(manifest), &trailing, None)).unwrap();
-    assert!(read_workbook(&path, &limits).is_ok());
+    let names = "<manifest:manifest><\u{e9}l\u{e9}ment a:b:c=\"&#x41;\"/></manifest:manifest>";
+    for (index, (manifest, content)) in [(manifest, trailing.as_str()), (names, valid.as_str())]
+        .iter()
+        .enumerate()
+    {
+        let path = folder.path().join(format!("valid-{index}.ods"));
+        std::fs::write(&path, archive(mimetype, Some(manifest), content, None)).unwrap();
+        assert!(read_workbook(&path, &limits).is_ok(), "{index}");
+    }
 }
 
-/// Error cells (`calcext:value-type="error"`) with a number or a Boolean read as `CellValue::Error` with the text
-/// that DesignOptPy writes for the parser value with Python `str`: `1.0`, `1e+16`, `1e-05`, `True`, and `False`.
-/// Regression: a nontext error cell reads as the Rust text of its value, such as `1` or `true`.
+/// Error cells (`calcext:value-type="error"`) that do not hold text read as `CellValue::Error` with the text that
+/// DesignOptPy writes for the parser value with Python `str`: the numbers `1.0`, `1e+16`, and `1e-05`; the Booleans
+/// `True` and `False`; the date `2024-01-02`; the date and time `2024-01-02T03:04:05` as `2024-01-02 03:04:05`; the
+/// time `03:04:05.25` as `03:04:05.250000`; the duration `PT03H04M05S` as `03:04:05`; and the ISO text of a date
+/// that its month does not have (`2024-02-30`) and of a duration of 36 hours, which python-calamine keeps as text.
+/// Regression: a nontext error cell reads as the Rust text of its value, such as `1`, `true`, or
+/// `2024-01-02T03:04:05`.
 #[test]
 fn nontext_opendocument_error_cells_read_as_the_python_text() {
     let folder = tempfile::tempdir().unwrap();
@@ -414,6 +436,12 @@ fn nontext_opendocument_error_cells_read_as_the_python_text() {
         "office:value-type=\"float\" office:value=\"0.00001\"",
         "office:value-type=\"boolean\" office:boolean-value=\"true\"",
         "office:value-type=\"boolean\" office:boolean-value=\"false\"",
+        "office:value-type=\"date\" office:date-value=\"2024-01-02\"",
+        "office:value-type=\"date\" office:date-value=\"2024-01-02T03:04:05\"",
+        "office:value-type=\"date\" office:date-value=\"03:04:05.25\"",
+        "office:value-type=\"time\" office:time-value=\"PT03H04M05S\"",
+        "office:value-type=\"date\" office:date-value=\"2024-02-30\"",
+        "office:value-type=\"time\" office:time-value=\"PT36H00M00S\"",
     ]
     .map(error_cell)
     .concat();
@@ -426,9 +454,21 @@ fn nontext_opendocument_error_cells_read_as_the_python_text() {
     );
     std::fs::write(&path, bytes).unwrap();
     let data = read_workbook(&path, &WorkbookLimits::default()).unwrap();
-    let expected = ["1.0", "1e+16", "1e-05", "True", "False"]
-        .map(|text| CellValue::Error(text.to_owned()))
-        .to_vec();
+    let expected = [
+        "1.0",
+        "1e+16",
+        "1e-05",
+        "True",
+        "False",
+        "2024-01-02",
+        "2024-01-02 03:04:05",
+        "03:04:05.250000",
+        "03:04:05",
+        "2024-02-30",
+        "PT36H00M00S",
+    ]
+    .map(|text| CellValue::Error(text.to_owned()))
+    .to_vec();
     assert_eq!(data.sheets[0].rows, vec![expected]);
 }
 

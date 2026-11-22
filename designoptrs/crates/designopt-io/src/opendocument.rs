@@ -17,11 +17,12 @@
 //!    must hold exactly `application/vnd.oasis.opendocument.spreadsheet`, so a template fails. The members
 //!    `META-INF/manifest.xml` and `content.xml` must exist, and the manifest must hold no
 //!    `manifest:encryption-data` element (a password-protected package). Every parsed XML part must be UTF-8
-//!    text without a document type declaration (`declares a document type`), and it must be well-formed XML
-//!    (`is not well-formed XML`): only XML 1.0 characters, one root element with only white space, comments, and
-//!    processing instructions outside it, the XML declaration only at the start, matching end tags, and valid
-//!    attributes on every element, also on one that the scan does not read (quoted values without a raw `<`, no
-//!    repeated name, and only predefined entities and valid character references).
+//!    text without a document type declaration (`declares a document type`), and it must be well-formed XML 1.0
+//!    (`is not well-formed XML`): one root element with only white space, comments, and processing instructions
+//!    outside it, the XML declaration only at the start, matching end tags, and every piece of markup, also one
+//!    that the scan does not read, within the syntax rules of `crate::xml_syntax`: characters, names, attributes,
+//!    references, character data, comments, processing instructions, and the XML declaration, whose encoding
+//!    may only be UTF-8.
 //! 3. Sheets. Each `table:table` element of `content.xml` is one sheet, in document order, named by
 //!    `table:name`. A sheet without a name or with an empty name, two sheets with one name, a table inside a
 //!    table, more than `max_sheets` sheets, and a file without a sheet are errors.
@@ -55,10 +56,10 @@
 //!     `DateTime` (the ISO text), nonempty text `Text` (with the marker rule of XLSX), and a blank cell, an empty
 //!     text, or a formula without a saved result `Empty`. An error cell gives `Error` with the text that
 //!     DesignOptPy writes for its parser value: a text as it is, also empty text; a number in the Python form,
-//!     such as `1.0` or `1e+16`; a Boolean as `True` or `False`; a date or time value as the ISO text of the file
-//!     (DesignOptPy writes its converted date or time object, such as `2024-01-02 03:04:05`). An error cell of a
-//!     decoded row beyond the parser grid gives `Error("")`, so it never reads as blank. A parser failure gives
-//!     `Io("parse ODS workbook: ...")`.
+//!     such as `1.0` or `1e+16`; a Boolean as `True` or `False`; a date or time value in the Python form of the
+//!     converted date or time, such as `2024-01-02 03:04:05` for `2024-01-02T03:04:05` and `03:04:05` for
+//!     `PT03H04M05S` (see `python_date_time_text`). An error cell of a decoded row beyond the parser grid gives
+//!     `Error("")`, so it never reads as blank. A parser failure gives `Io("parse ODS workbook: ...")`.
 //! 11. Fills (only when a reader asks for the fills of one sheet). The `style:style` elements with
 //!     `style:family="table-cell"` of `office:automatic-styles` in `content.xml` come first, then those of
 //!     `office:styles` and `office:automatic-styles` in the optional `styles.xml`; the first definition of a name
@@ -71,9 +72,9 @@
 //!
 //! The scan compares qualified names, such as `table:table-row` and `table:name`, because calamine compares the
 //! raw names too. DesignOptPy applies the same rules with the same messages to the same files. It counts text in
-//! characters, where this reader counts UTF-8 bytes. Its XML parser (Expat) also rejects a few rare syntax errors
-//! that this reader accepts: an invalid element or attribute name, `]]>` in character data, `--` inside a
-//! comment, and two attributes without white space between them.
+//! characters, where this reader counts UTF-8 bytes. Its XML parser (Expat) can also decode a part in another
+//! encoding, such as UTF-16 or a declared ISO-8859-1; this reader reads every part as UTF-8 and rejects such a
+//! part as not well-formed.
 //!
 //! Theory: the repeat attributes compress a grid, so a short file can describe a very large one, and a `text:s`
 //! element can describe a very long text. Only a scan of the XML can bound what the parser builds. The set of
@@ -91,6 +92,7 @@ use crate::workbook::{
     CellFills, CellValue, DecodedTotals, Sheet, WorkbookLimits, add_decoded_grid, add_decoded_text,
     decode_text,
 };
+use crate::xml_syntax;
 use crate::{DesignOptError, Result, invalid, io_error};
 use calamine::{Data, Ods, Reader};
 use quick_xml::events::{BytesRef, BytesStart, Event};
@@ -296,149 +298,136 @@ pub(crate) fn preflight(
     })
 }
 
-/// Return whether `character` is not an XML 1.0 character: a control character other than tab, line feed, and
-/// carriage return, or U+FFFE or U+FFFF. A Rust `char` is never a surrogate, so this covers every other exclusion.
-fn is_not_xml_character(character: char) -> bool {
-    matches!(
-        character,
-        '\u{0}'..='\u{8}' | '\u{B}' | '\u{C}' | '\u{E}'..='\u{1F}' | '\u{FFFE}' | '\u{FFFF}'
-    )
-}
+/// The byte order mark that a UTF-8 part may start with.
+const UTF8_BOM: &[u8] = b"\xEF\xBB\xBF";
 
-/// A streaming reader of one XML member that maps every XML failure to the shared messages.
+/// A streaming reader of one XML member that rejects every part that is not well-formed XML 1.0.
 ///
-/// quick-xml checks the tag syntax, the end-tag names, and the references that the caller resolves. This reader
-/// adds the well-formedness rules that quick-xml leaves to the caller, so that it rejects what the DesignOptPy
-/// parser (Expat) rejects in the common cases: the XML characters, the one root element with only white space,
-/// comments, and processing instructions outside it, the XML declaration only at the start, and every attribute
-/// of every element, also one that the scan does not read.
+/// quick-xml splits the part into pieces of markup and matches the end tags. This reader checks the raw text of
+/// each piece with the rules of `crate::xml_syntax` before it returns the piece, and checks their order: one root
+/// element with only white space, comments, and processing instructions outside it, and the XML declaration only
+/// at the start. The checks run piece by piece in document order, as the parser of DesignOptPy runs, so a scan
+/// error before a syntax error is reported first in both readers.
 struct Part<'a> {
-    /// The quick-xml reader over the member bytes.
+    /// The quick-xml reader over `bytes`.
     reader: quick_xml::Reader<&'a [u8]>,
+    /// The member bytes after an optional byte order mark. Reader positions index into them.
+    bytes: &'a [u8],
     /// The member name, for the messages.
     member: &'static str,
     /// The count of open elements.
     depth: usize,
     /// Whether the root element occurred, so that an empty document and a second root element fail.
     seen_element: bool,
-    /// Whether an event occurred, so that an XML declaration after the start fails.
+    /// Whether a piece occurred, so that an XML declaration after the start fails.
     started: bool,
 }
 
 impl<'a> Part<'a> {
-    /// Start a reader of one member. The bytes must be UTF-8 text of XML 1.0 characters.
+    /// Start a reader of one member. A leading UTF-8 byte order mark is skipped.
     ///
     /// Inputs: the member bytes and its name. Output: the reader.
-    /// Errors: the not-well-formed message for bytes that are not UTF-8, or for a character that XML 1.0 excludes,
-    /// such as a control character other than tab, line feed, and carriage return.
-    fn new(bytes: &'a [u8], member: &'static str) -> Result<Self> {
-        let text = std::str::from_utf8(bytes).map_err(|_| malformed(member))?;
-        if text.chars().any(is_not_xml_character) {
-            return Err(malformed(member));
-        }
-        Ok(Self {
+    fn new(bytes: &'a [u8], member: &'static str) -> Self {
+        let bytes = bytes.strip_prefix(UTF8_BOM).unwrap_or(bytes);
+        Self {
             reader: quick_xml::Reader::from_reader(bytes),
+            bytes,
             member,
             depth: 0,
             seen_element: false,
             started: false,
-        })
+        }
     }
 
-    /// Return the next XML event.
+    /// Return the current byte position in `bytes`.
+    fn position(&self) -> usize {
+        usize::try_from(self.reader.buffer_position()).unwrap_or(self.bytes.len())
+    }
+
+    /// Return the error for a piece at byte `start` that quick-xml rejects or that declares a document type.
     ///
-    /// Output: the event; `Eof` only after every element has closed.
-    /// Errors: the document-type message for a `DOCTYPE` before the root element; the not-well-formed message for
-    /// a quick-xml error, a mismatched end tag, an unclosed element at the end, a document without an element, a
-    /// second root element, text other than white space, a reference, or character data outside the root element,
-    /// an XML declaration after the start, a `DOCTYPE` after the start of the root element, and an invalid attribute.
+    /// Output: the document-type message when a document type declaration with a valid head starts there before
+    /// the root element, because DesignOptPy rejects the declaration as soon as it reads its `[` or `>`; the
+    /// not-well-formed message otherwise.
+    fn failure(&self, start: usize) -> DesignOptError {
+        let rest = &self.bytes[start.min(self.bytes.len())..];
+        let rest = match std::str::from_utf8(rest) {
+            Ok(text) => text,
+            Err(error) => std::str::from_utf8(&rest[..error.valid_up_to()]).unwrap_or_default(),
+        };
+        if !self.seen_element && xml_syntax::doctype_head_is_well_formed(rest) {
+            invalid(format!(
+                "the .ods workbook member {} declares a document type, which the reader rejects",
+                self.member
+            ))
+        } else {
+            malformed(self.member)
+        }
+    }
+
+    /// Return the next XML event after the checks of one piece.
+    ///
+    /// Output: the event; `Eof` only after the root element has closed.
+    /// Errors: the document-type message for a document type declaration before the root element; the
+    /// not-well-formed message for a quick-xml error, text that is not UTF-8 or holds a character that XML 1.0
+    /// excludes, a piece that breaks a rule of `crate::xml_syntax`, an XML declaration after the start, a second
+    /// root element, text other than white space, a reference, or character data outside the root element, and an
+    /// unclosed element or no element at the end.
     fn next(&mut self) -> Result<Event<'a>> {
-        let event = self
-            .reader
-            .read_event()
+        let start = self.position();
+        let event = self.reader.read_event().map_err(|_| self.failure(start))?;
+        if matches!(event, Event::DocType(_)) {
+            return Err(self.failure(start));
+        }
+        let raw = std::str::from_utf8(&self.bytes[start..self.position()])
             .map_err(|_| malformed(self.member))?;
+        if !raw.chars().all(xml_syntax::is_xml_character) {
+            return Err(malformed(self.member));
+        }
         let first = !std::mem::replace(&mut self.started, true);
         let outside = self.depth == 0;
+        let well_formed = match &event {
+            Event::Decl(_) => first && xml_syntax::declaration_is_well_formed(raw),
+            Event::PI(_) => xml_syntax::processing_instruction_is_well_formed(raw),
+            Event::Comment(_) => xml_syntax::comment_is_well_formed(raw),
+            Event::Start(_) | Event::Empty(_) => {
+                let root_again = outside && self.seen_element;
+                self.seen_element = true;
+                !root_again && xml_syntax::tag_is_well_formed(raw)
+            }
+            Event::End(_) => xml_syntax::end_tag_is_well_formed(raw),
+            Event::Text(_) if outside => raw.bytes().all(xml_syntax::is_space),
+            Event::Text(_) => xml_syntax::text_is_well_formed(raw),
+            Event::CData(_) => !outside,
+            Event::GeneralRef(_) => {
+                !outside && xml_syntax::reference_length(&raw[1..raw.len() - 1]).is_some()
+            }
+            Event::Eof => self.depth == 0 && self.seen_element,
+            // A document type declaration has returned its error above.
+            Event::DocType(_) => false,
+        };
+        if !well_formed {
+            return Err(malformed(self.member));
+        }
         match &event {
-            Event::DocType(_) if self.seen_element => return Err(malformed(self.member)),
-            Event::DocType(_) => {
-                return Err(invalid(format!(
-                    "the .ods workbook member {} declares a document type, which the reader rejects",
-                    self.member
-                )));
-            }
-            Event::Decl(_) if !first => return Err(malformed(self.member)),
-            Event::Start(tag) => {
-                self.element(tag)?;
-                self.depth += 1;
-            }
-            Event::Empty(tag) => self.element(tag)?,
-            Event::End(_) => {
-                self.depth = self
-                    .depth
-                    .checked_sub(1)
-                    .ok_or_else(|| malformed(self.member))?;
-            }
-            Event::Text(text)
-                if outside
-                    && !text
-                        .iter()
-                        .all(|byte| matches!(byte, b' ' | b'\t' | b'\r' | b'\n')) =>
-            {
-                return Err(malformed(self.member));
-            }
-            Event::CData(_) | Event::GeneralRef(_) if outside => {
-                return Err(malformed(self.member));
-            }
-            Event::Eof if self.depth != 0 || !self.seen_element => {
-                return Err(malformed(self.member));
-            }
+            Event::Start(_) => self.depth += 1,
+            // quick-xml rejects an end tag without a start tag, so the depth is positive here.
+            Event::End(_) => self.depth = self.depth.saturating_sub(1),
             _ => {}
         }
         Ok(event)
     }
 
-    /// Check one start or empty element: it is not a second root element, and every attribute is valid.
-    ///
-    /// Input: the element. A valid attribute has the quoted syntax and a name that the element does not repeat,
-    /// and its value holds no raw `<` and only predefined entities and valid character references.
-    /// Errors: the not-well-formed message.
-    fn element(&mut self, tag: &BytesStart<'_>) -> Result<()> {
-        if self.depth == 0 && self.seen_element {
-            return Err(malformed(self.member));
-        }
-        self.seen_element = true;
-        for attribute in tag.attributes() {
-            let attribute = attribute.map_err(|_| malformed(self.member))?;
-            if attribute.value.contains(&b'<') {
-                return Err(malformed(self.member));
-            }
-            attribute
-                .unescape_value()
-                .map_err(|_| malformed(self.member))?;
-        }
-        Ok(())
-    }
-
-    /// Return the UTF-8 byte length of a general reference, or the not-well-formed error.
+    /// Return the UTF-8 byte length of a general reference that `next` returned.
     ///
     /// Input: a `&name;` or `&#n;` reference. Output: the length of its character, or of a predefined entity.
-    /// Errors: an undefined entity or an invalid character reference.
+    /// Errors: the not-well-formed message, which `next` has already excluded.
     fn reference_length(&self, reference: &BytesRef<'_>) -> Result<usize> {
-        let length = if reference.is_char_ref() {
-            reference
-                .resolve_char_ref()
-                .ok()
-                .flatten()
-                .map(char::len_utf8)
-        } else {
-            reference
-                .decode()
-                .ok()
-                .and_then(|name| quick_xml::escape::resolve_predefined_entity(&name))
-                .map(str::len)
-        };
-        length.ok_or_else(|| malformed(self.member))
+        reference
+            .decode()
+            .ok()
+            .and_then(|text| xml_syntax::reference_length(&text))
+            .ok_or_else(|| malformed(self.member))
     }
 
     /// Return the unescaped value of the attribute with the qualified name `name`, or `None`.
@@ -464,7 +453,7 @@ impl<'a> Part<'a> {
 /// Input: the manifest bytes. Output: true for a password-protected package.
 /// Errors: the document-type and not-well-formed messages of `Part`.
 fn manifest_is_encrypted(manifest: &[u8]) -> Result<bool> {
-    let mut part = Part::new(manifest, MANIFEST)?;
+    let mut part = Part::new(manifest, MANIFEST);
     let mut encrypted = false;
     loop {
         match part.next()? {
@@ -472,9 +461,6 @@ fn manifest_is_encrypted(manifest: &[u8]) -> Result<bool> {
                 if tag.name().as_ref() == b"manifest:encryption-data" =>
             {
                 encrypted = true;
-            }
-            Event::GeneralRef(reference) => {
-                part.reference_length(&reference)?;
             }
             Event::Eof => return Ok(encrypted),
             _ => {}
@@ -590,7 +576,7 @@ impl StyleCollector {
 /// Inputs: the `styles.xml` bytes and the styles of `content.xml`.
 /// Errors: the document-type and not-well-formed messages of `Part`.
 fn collect_styles(bytes: &[u8], styles: &mut CellStyles) -> Result<()> {
-    let mut part = Part::new(bytes, STYLES)?;
+    let mut part = Part::new(bytes, STYLES);
     let mut collector = StyleCollector::new(true);
     loop {
         match part.next()? {
@@ -600,9 +586,6 @@ fn collect_styles(bytes: &[u8], styles: &mut CellStyles) -> Result<()> {
                 collector.end(tag.name().as_ref(), styles);
             }
             Event::End(tag) => collector.end(tag.name().as_ref(), styles),
-            Event::GeneralRef(reference) => {
-                part.reference_length(&reference)?;
-            }
             Event::Eof => return Ok(()),
             _ => {}
         }
@@ -825,7 +808,7 @@ impl<'l> ContentScan<'l> {
     ///
     /// Errors: the first violation of the module rules, before the scan reads further.
     fn run(&mut self, content: &[u8]) -> Result<()> {
-        let mut part = Part::new(content, CONTENT)?;
+        let mut part = Part::new(content, CONTENT);
         loop {
             match part.next()? {
                 Event::Start(tag) => self.start(&part, &tag)?,
@@ -842,11 +825,9 @@ impl<'l> ContentScan<'l> {
                     let text = text.xml10_content().map_err(|_| malformed(CONTENT))?;
                     self.add_text(text.len())?;
                 }
-                Event::GeneralRef(reference) => {
+                Event::GeneralRef(reference) if self.measuring() => {
                     let length = part.reference_length(&reference)?;
-                    if self.measuring() {
-                        self.add_text(length)?;
-                    }
+                    self.add_text(length)?;
                 }
                 Event::Eof => return Ok(()),
                 _ => {}
@@ -1198,16 +1179,240 @@ fn cell_value(cell: &Data, limits: &WorkbookLimits) -> Result<CellValue> {
 /// Return the text of an error cell, as DesignOptPy writes the parser value with Python `str`.
 ///
 /// Input: the parser value at an error position. Output: a text as it is, also empty text; a number as
-/// `python_float_text` writes it, such as `1.0`; a Boolean as `True` or `False`. A date or time value keeps the ISO
-/// text of the file. DesignOptPy writes its converted date or time object there instead, such as
-/// `2024-01-02 03:04:05` for `2024-01-02T03:04:05`; that conversion is not reproduced.
+/// `python_float_text` writes it, such as `1.0`; a Boolean as `True` or `False`; a date or time value as
+/// `python_date_time_text` writes it, such as `2024-01-02 03:04:05` for `2024-01-02T03:04:05`.
 fn error_text(cell: &Data) -> String {
     match cell {
         Data::Float(value) => python_float_text(*value),
         Data::Bool(true) => "True".to_owned(),
         Data::Bool(false) => "False".to_owned(),
+        Data::DateTimeIso(text) => python_date_time_text(text, false),
+        Data::DurationIso(text) => python_date_time_text(text, true),
         other => other.to_string(),
     }
+}
+
+/// A time of day as Python stores it: hour 0 to 23, minute and second 0 to 59, and microseconds.
+struct Clock {
+    /// Hour, 0 to 23.
+    hour: u32,
+    /// Minute, 0 to 59.
+    minute: u32,
+    /// Second, 0 to 59. A leap second 60 becomes 59, because Python times have no leap second.
+    second: u32,
+    /// Microseconds, 0 to 999,999: the fraction of the second, truncated.
+    microsecond: u32,
+}
+
+impl Clock {
+    /// Return the Python `str` text of the time: `HH:MM:SS`, plus `.ffffff` when the microseconds are not 0.
+    fn text(&self) -> String {
+        let mut text = format!("{:02}:{:02}:{:02}", self.hour, self.minute, self.second);
+        if self.microsecond != 0 {
+            text.push_str(&format!(".{:06}", self.microsecond));
+        }
+        text
+    }
+}
+
+/// A reader of the fields of one date or time text, with the rules of the chrono 0.4 parser.
+///
+/// A number may follow white space and has 1 to a fixed count of ASCII digits. A separator matches exactly.
+/// `space` skips white space where the chrono formats allow it.
+struct Fields<'t> {
+    /// The text after the position.
+    rest: &'t str,
+}
+
+impl<'t> Fields<'t> {
+    /// Skip any white space.
+    fn space(&mut self) {
+        self.rest = self.rest.trim_start();
+    }
+
+    /// Consume `separator` exactly, or return `None`.
+    fn separator(&mut self, separator: &str) -> Option<()> {
+        self.rest = self.rest.strip_prefix(separator)?;
+        Some(())
+    }
+
+    /// Consume up to `width` ASCII digits, at least one, and return their value.
+    fn digits(&mut self, width: usize) -> Option<i64> {
+        let length = self
+            .rest
+            .bytes()
+            .take(width)
+            .take_while(u8::is_ascii_digit)
+            .count();
+        if length == 0 {
+            return None;
+        }
+        let (digits, rest) = self.rest.split_at(length);
+        self.rest = rest;
+        digits.bytes().try_fold(0i64, |value, digit| {
+            value.checked_mul(10)?.checked_add(i64::from(digit - b'0'))
+        })
+    }
+
+    /// Read a number of 1 to `width` digits after optional white space, inside `range`.
+    fn number(&mut self, width: usize, range: std::ops::RangeInclusive<u32>) -> Option<u32> {
+        self.space();
+        self.digits(width)
+            .and_then(|value| u32::try_from(value).ok())
+            .filter(|value| range.contains(value))
+    }
+
+    /// Read a year after optional white space: 1 to 4 digits, or a sign and any count of digits.
+    fn year(&mut self) -> Option<i64> {
+        self.space();
+        if let Some(rest) = self.rest.strip_prefix('-') {
+            self.rest = rest;
+            self.digits(usize::MAX).map(|value| -value)
+        } else if let Some(rest) = self.rest.strip_prefix('+') {
+            self.rest = rest;
+            self.digits(usize::MAX)
+        } else {
+            self.digits(4)
+        }
+    }
+
+    /// Read an optional fraction of a second, `.` and at least one digit, as nanoseconds. Digits after the ninth
+    /// are skipped. Without `.`, the fraction is 0.
+    fn nanoseconds(&mut self) -> Option<u32> {
+        let Some(rest) = self.rest.strip_prefix('.') else {
+            return Some(0);
+        };
+        self.rest = rest;
+        let start = self.rest.len();
+        let value = self.digits(9)?;
+        let scale = 10i64.pow(u32::try_from(9 - (start - self.rest.len())).ok()?);
+        self.rest = self
+            .rest
+            .trim_start_matches(|digit: char| digit.is_ascii_digit());
+        u32::try_from(value * scale).ok()
+    }
+
+    /// Read `second[.fraction]` and return the clock of `hour:minute:second`. A leap second 60 keeps second 59.
+    fn clock(&mut self, hour: u32, minute: u32) -> Option<Clock> {
+        let second = self.number(2, 0..=60)?;
+        let nanosecond = self.nanoseconds()?;
+        Some(Clock {
+            hour,
+            minute,
+            second: second.min(59),
+            microsecond: nanosecond / 1_000,
+        })
+    }
+
+    /// Read `year-month-day` and return the date text of Python, `YYYY-MM-DD`, for a valid date of the years 1
+    /// to 9999.
+    fn date(&mut self) -> Option<String> {
+        let year = self.year()?;
+        self.space();
+        self.separator("-")?;
+        let month = self.number(2, 1..=12)?;
+        self.space();
+        self.separator("-")?;
+        let day = self.number(2, 1..=31)?;
+        let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+        let days = match month {
+            2 if leap => 29,
+            2 => 28,
+            4 | 6 | 9 | 11 => 30,
+            _ => 31,
+        };
+        ((1..=9999).contains(&year) && day <= days)
+            .then(|| format!("{year:04}-{month:02}-{day:02}"))
+    }
+
+    /// Read a whole duration text, `PT<hour>H<minute>M<second>[.<fraction>]S`, without white space at the end.
+    fn duration(&mut self) -> Option<Clock> {
+        self.separator("PT")?;
+        let hour = self.number(2, 0..=23)?;
+        self.separator("H")?;
+        let minute = self.number(2, 0..=59)?;
+        self.separator("M")?;
+        let clock = self.clock(hour, minute)?;
+        self.separator("S")?;
+        self.rest.is_empty().then_some(clock)
+    }
+
+    /// Read a whole date and time text, `year-month-dayThour:minute:second[.fraction]`, and return the Python
+    /// text `YYYY-MM-DD HH:MM:SS[.ffffff]`.
+    fn date_and_time(&mut self) -> Option<String> {
+        let date = self.date()?;
+        self.space();
+        self.separator("T")?;
+        let hour = self.number(2, 0..=23)?;
+        self.space();
+        self.separator(":")?;
+        let minute = self.number(2, 0..=59)?;
+        self.space();
+        self.separator(":")?;
+        let clock = self.clock(hour, minute)?;
+        self.end(format!("{date} {}", clock.text()))
+    }
+
+    /// Read a whole time text, `hour:minute[:second[.fraction]]`. Without the seconds, the time ends after the
+    /// minute with second 0.
+    fn time_of_day(&mut self) -> Option<Clock> {
+        let hour = self.number(2, 0..=23)?;
+        self.space();
+        self.separator(":")?;
+        let minute = self.number(2, 0..=59)?;
+        let after_minute = self.rest;
+        self.space();
+        let seconds = self.separator(":").and_then(|()| self.clock(hour, minute));
+        let clock = seconds.unwrap_or_else(|| {
+            self.rest = after_minute;
+            Clock {
+                hour,
+                minute,
+                second: 0,
+                microsecond: 0,
+            }
+        });
+        self.end(clock)
+    }
+
+    /// Skip trailing white space and return `value` when no text remains.
+    fn end<T>(&mut self, value: T) -> Option<T> {
+        self.space();
+        self.rest.is_empty().then_some(value)
+    }
+}
+
+/// Return the text that DesignOptPy writes with Python `str` for the parser value of a date or time cell.
+///
+/// Inputs: the ISO text of the cell, and whether it comes from `office:time-value` (a duration) instead of
+/// `office:date-value`. Output:
+/// - A duration `PT<hour>H<minute>M<second>[.<fraction>]S`, with an hour of 0 to 23, gives the time, such as
+///   `03:04:05` for `PT03H04M05S`.
+/// - A date value with `T` gives the date and the time, such as `2024-01-02 03:04:05` for `2024-01-02T03:04:05`.
+/// - A date value with `:` and without `T` gives the time, with optional seconds, such as `03:04:00` for `03:04`.
+/// - Another date value gives the date, such as `2024-01-02`.
+/// - A fraction of a second adds six digits of microseconds, truncated, such as `03:04:05.500000`, unless they
+///   are all 0. A leap second 60 gives second 59.
+/// - Every field may follow white space, and the text may end with white space. A year has 1 to 4 digits, or a
+///   sign and more. A text that does not parse, a day that its month does not have, and a date outside the years
+///   1 to 9999 stay as they are.
+///
+/// Theory: python-calamine 0.9.1 converts these values to Python `date`, `datetime`, and `time` objects with the
+/// chrono 0.4 parser (`NaiveDateTime`, `NaiveTime`, and `NaiveDate` from text, and the duration format
+/// `PT%HH%MM%S%.fS`). It keeps the text when a conversion fails or the year is outside the Python range.
+/// DesignOptPy then writes the error text with `str`. These rules repeat that path without the chrono dependency.
+fn python_date_time_text(text: &str, duration: bool) -> String {
+    let mut fields = Fields { rest: text };
+    let converted = if duration {
+        fields.duration().map(|clock| clock.text())
+    } else if text.contains('T') {
+        fields.date_and_time()
+    } else if text.contains(':') {
+        fields.time_of_day().map(|clock| clock.text())
+    } else {
+        fields.date().and_then(|date| fields.end(date))
+    };
+    converted.unwrap_or_else(|| text.to_owned())
 }
 
 /// Return the text that Python `str` gives for a float.

@@ -185,8 +185,11 @@ So the reader runs a bounded preflight first, on the same bytes that calamine th
    Bytes that are not a readable ZIP archive give `the .ods workbook is not a readable ZIP archive`.
    The `mimetype` member must hold exactly `application/vnd.oasis.opendocument.spreadsheet`.
    `META-INF/manifest.xml` and `content.xml` must exist. An encrypted package is rejected.
-   A parsed XML part must not declare a document type, and it must be well-formed XML.
-   The well-formedness check covers the XML characters, one root element, and every attribute of every element.
+   A parsed XML part must not declare a document type, and it must be well-formed XML 1.0.
+   The check covers one root element, the declaration at the start, and every piece of markup:
+   characters, names, attributes, references, character data, comments, and processing instructions.
+   Names use the character classes of XML 1.0 Appendix B (fourth edition), and prefixes are not resolved,
+   as in the XML parser of DesignOptPy. The reader reads every part as UTF-8, so a declared encoding must be UTF-8.
 2. Sheets. Each `table:table` is one sheet, in document order. A sheet needs a unique, nonempty `table:name`.
    A table inside a table, more than `max_sheets` sheets, and a file without a sheet are errors.
 3. Positions and extent. Rows and cells advance by their repeat counts, also inside row groups.
@@ -201,6 +204,7 @@ So the reader runs a bounded preflight first, on the same bytes that calamine th
 
 The messages of the format checks are shared with DesignOptPy, which applies the same preflight.
 DesignOptPy counts text in characters. This reader counts UTF-8 bytes.
+DesignOptPy can also decode a part in another encoding, such as UTF-16. This reader rejects such a part.
 After the preflight, calamine parses the bytes. Its sheet names must equal the preflight names.
 A parser failure gives `Io("parse ODS workbook: ...")`. White space between the cells of a row is such a failure.
 
@@ -209,9 +213,9 @@ A date or a time gives `DateTime` with its ISO text. Nonempty text gives `Text`,
 A blank cell, an empty text, and a formula without a saved result give `Empty`.
 OpenDocument has no error value type. A program that saves an error result writes text with
 `calcext:value-type="error"`. Such a cell gives `Error` with its text, such as `#DIV/0!`.
-A number or Boolean with this attribute gives the text that DesignOptPy writes, such as `1.0`, `1e+16`, or `True`.
-A date or time with it keeps the ISO text of the file.
-DesignOptPy writes its converted date or time there instead, such as `2024-01-02 03:04:05`.
+A number, Boolean, date, or time with this attribute gives the text that DesignOptPy writes with Python `str`,
+such as `1.0`, `1e+16`, `True`, `2024-01-02 03:04:05` for `2024-01-02T03:04:05`, or `03:04:05` for `PT03H04M05S`.
+A date or time text that python-calamine cannot convert stays as it is, such as `PT36H00M00S`.
 Formulas are not recalculated.
 
 Fills: a cell with `table:style-name` follows the `style:parent-style-name` chain of its table-cell styles.

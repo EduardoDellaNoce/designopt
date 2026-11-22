@@ -19,16 +19,19 @@
   rule. `.ots` and `.fods` are not read, and `write_xlsx` still writes XLSX only. calamine 0.37, already a dependency,
   parses the file; DesignOptPy uses the same calamine version through python-calamine 0.9.1.
 - Add a bounded OpenDocument preflight before the parse, on the same bytes: the ZIP limits and the expansion of every
-  entry, the exact `mimetype`, the manifest and content members, no encryption, no document type, well-formed XML
-  (XML characters, one root element, the declaration at the start, and every attribute of every element), a scan of
-  `content.xml` that counts repeated rows and cells, the grid rule (no occupied position at row 1,048,576 or
-  column 16,384 or later, because calamine would drop it silently), `max_rows` and `max_columns` per sheet, the sum
-  of the sheet rectangles against `max_cells`, and the cell text and the total text, formula copies included. The
-  format messages are shared with DesignOptPy. New limit messages: `workbook sheets exceed max_cells together` and
-  `workbook text exceeds zip.max_total_bytes`.
+  entry, the exact `mimetype`, the manifest and content members, no encryption, no document type, well-formed
+  XML 1.0 (one root element, the declaration at the start, and the syntax of every piece of markup, with the name
+  classes of XML 1.0 Appendix B and without namespace processing, as the XML parser of DesignOptPy; every part must
+  be UTF-8 text, and a declared encoding must be UTF-8), a scan of `content.xml` that counts repeated rows and
+  cells, the grid rule (no occupied position at row 1,048,576 or column 16,384 or later, because calamine would
+  drop it silently), `max_rows` and `max_columns` per sheet, the sum of the sheet rectangles against `max_cells`,
+  and the cell text and the total text, formula copies included. The format messages are shared with DesignOptPy.
+  New limit messages: `workbook sheets exceed max_cells together` and `workbook text exceeds zip.max_total_bytes`.
 - An OpenDocument error result (`calcext:value-type="error"`) reads as `CellValue::Error` with its text, an empty text
   as `Empty`, and the background color of a cell style chain as a `read_cell_fills` entry. A number or Boolean error
-  result gets the DesignOptPy text, such as `1.0` or `True`; a date or time error result keeps the ISO text.
+  result gets the DesignOptPy text, such as `1.0` or `True`. A date or time error result gets the Python text of the
+  value that python-calamine converts, such as `2024-01-02 03:04:05` for `2024-01-02T03:04:05` and `03:04:05` for
+  `PT03H04M05S`; a text that it cannot convert stays as it is.
   Result signal: none for XLSX files; `.ods` files were rejected by the XLSX preflight before.
 - Add the reference-vector tests `opendocument_cells_follow_the_python_reference_vector`,
   `opendocument_model_workbook_follows_the_python_reference_vector`, and the private

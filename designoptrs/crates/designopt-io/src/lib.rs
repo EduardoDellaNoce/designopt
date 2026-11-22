@@ -17,6 +17,8 @@ pub mod model_data;
 mod opendocument;
 pub mod outputs;
 pub mod workbook;
+// XML 1.0 syntax checks for the parts that the OpenDocument preflight reads.
+mod xml_syntax;
 
 pub use bounded_zip::ZipLimits;
 pub use designopt_core::{DesignOptError, Result};
