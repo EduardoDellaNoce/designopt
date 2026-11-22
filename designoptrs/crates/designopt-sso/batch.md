@@ -423,7 +423,8 @@ option that they change. `OptionValues::Declared` reads the case options. `Optio
 `growth_adaptation`, or a save group) has its executed value in every case and `value_source = executed`.
 `maximum_iterations` reads the sum of `phase_iterations()`, the two phase limits read its entries, the phase schedules
 read the resolved schedule (one entry reads as its number), `number_samples` reads the common schedule when the two are
-equal, and every other held name reads the record value, so `growth_rate` stays the requested rate before clipping.
+equal, and every other held name reads the record value, so `growth_rate` stays the requested rate before clipping;
+a component count schedule, such as `minimum_padding`, reads as its count or its entries, as the DesignOptPy `Schedule`.
 Any other name keeps its declared value and `value_source = declared`. Executed values attribute an effect only to
 settings that ran: two cases that the case limits equalized give no selection for the equalized option.
 
