@@ -34,7 +34,7 @@ use crate::style::{
     OTHER_METHOD_EDGE, PHASE_COLOR, PHASE_EDGE_COLOR, RATIO_REFERENCE_COLOR, darker_color,
     is_light_color, item_color,
 };
-use crate::{NamedPlot, Result, SsoPhase, SsoRunHistory, SsoRunKind, invalid};
+use crate::{FigureText, NamedPlot, Result, SsoPhase, SsoRunHistory, SsoRunKind, invalid};
 
 /// One run of a comparison and its optional style.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -195,6 +195,10 @@ struct Ctx<'a> {
 /// finite lengths with a positive sum`; the label check of each label; the history validation of
 /// [`crate::sso_metric_views`]; `max_points must be positive`; and `view records exceed
 /// max_points`.
+///
+/// Text: the views draw the default text sizes of [`crate::PlotOptions`], as
+/// [`crate::sso_metric_views`] does, with the [`crate::TextInterpreter::Tex`] markup;
+/// [`SsoComparisonOptions`] has no text-size fields.
 pub fn sso_comparison_views(
     box_runs: &[SsoComparisonRun],
     component_runs: &[SsoComparisonRun],
@@ -1014,7 +1018,7 @@ impl<'a> Ctx<'a> {
             if s.open_end() {
                 name.push('°');
             }
-            room = room.max(text_width(&crate::escape(&name), 12.0) + 10.0);
+            room = room.max(text_width(&crate::escape(&name), FigureText::STANDARD.text) + 10.0);
             let color = if is_light_color(s.color) {
                 darker_color(s.color, 0.6)
             } else {
@@ -1028,7 +1032,7 @@ impl<'a> Ctx<'a> {
                 text: name,
                 anchor: Anchor::Start,
                 color,
-                size: 12.0,
+                size: FigureText::STANDARD.text,
                 clip: false,
             });
         }
@@ -1132,7 +1136,7 @@ impl<'a> Ctx<'a> {
                     text: format!("{} ({})", number(value), s.label),
                     anchor: Anchor::Middle,
                     color: [0x22; 3],
-                    size: 12.0,
+                    size: FigureText::STANDARD.text,
                     clip: false,
                 });
             }
@@ -1227,7 +1231,7 @@ impl<'a> Ctx<'a> {
                     text: "growth rate\nnot recorded".into(),
                     anchor: Anchor::Middle,
                     color: NEUTRAL_COLOR,
-                    size: 12.0,
+                    size: FigureText::STANDARD.text,
                     clip: true,
                 });
             }
@@ -1331,7 +1335,7 @@ impl<'a> Ctx<'a> {
                 text: "V_k = V_(k-1)".into(),
                 anchor: Anchor::Start,
                 color: RATIO_REFERENCE_COLOR,
-                size: 12.0,
+                size: FigureText::STANDARD.text,
                 clip: true,
             });
             marks.append(&mut main.marks);
@@ -1676,7 +1680,8 @@ impl<'a> Ctx<'a> {
                 text: "|".into(),
                 anchor: Anchor::Middle,
                 color: darker_color(s.color, 0.6),
-                size: 14.0,
+                // The bar mark: 14 pixels beside the 12-pixel general text.
+                size: FigureText::STANDARD.text * 14.0 / 12.0,
                 clip: true,
             });
         }
@@ -1879,7 +1884,7 @@ impl<'a> Ctx<'a> {
                         text: "unavailable".into(),
                         anchor: Anchor::Middle,
                         color: NEUTRAL_COLOR,
-                        size: 12.0,
+                        size: FigureText::STANDARD.text,
                         clip: true,
                     });
                     continue;
@@ -1904,7 +1909,7 @@ impl<'a> Ctx<'a> {
                         text,
                         anchor,
                         color: [0x22; 3],
-                        size: 12.0,
+                        size: FigureText::STANDARD.text,
                         clip: false,
                     });
                 }

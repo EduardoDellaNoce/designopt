@@ -45,7 +45,7 @@ use crate::diagnostic::label_check;
 use crate::field::ContourData;
 use crate::frame::{Handle, LegendEntry};
 use crate::style::{BACKGROUND, FONT_FAMILY, PHASE_COLOR, TEXT, hex};
-use crate::{Canvas, PlotOptions, Result, SvgPlot, escape, invalid};
+use crate::{Canvas, FigureText, PlotOptions, Result, SvgPlot, escape, invalid};
 use std::fmt::Write;
 
 /// Display margin around the design bounds of a pair panel, as a fraction of each span
@@ -66,9 +66,6 @@ pub(crate) const LANDMARK_COUNT: usize = 10;
 /// Note of an objective panel whose positive values span more than two decades on a linear axis.
 pub(crate) const WIDE_HISTORY_NOTE: &str =
     "positive values span more than two decades; a linear axis compresses late progress";
-
-/// Height of the figure title band of a composed progress figure, in pixels.
-const TITLE_BAND: f64 = 34.0;
 
 /// Return finite display limits of one design coordinate from its bounds and its recorded values.
 ///
@@ -521,8 +518,9 @@ pub(crate) fn draw_bounds_outline(canvas: &mut Canvas, outline: [[f64; 2]; 2]) {
 pub(crate) type Limits = Option<(f64, f64)>;
 
 /// Return the plot options of one panel of a composed figure: the given size, labels, and limits,
-/// without a title, and the resource limit and axis scales of the figure. The panels draw linear
-/// axes, so the panel canvas rejects a scale that is not linear instead of ignoring it.
+/// without a title, and the resource limit, axis scales, text sizes, and interpreter of the
+/// figure. The panels draw linear axes, so the panel canvas rejects a scale that is not linear
+/// instead of ignoring it.
 pub(crate) fn panel_options(
     plot: &PlotOptions,
     size: (u32, u32),
@@ -543,6 +541,13 @@ pub(crate) fn panel_options(
         // The panels draw linear axes; the canvas rejects another scale of `plot`.
         x_scale: plot.x_scale,
         y_scale: plot.y_scale,
+        // The panels show the text sizes and the markup rule of the figure.
+        text_font_size: plot.text_font_size,
+        axes_font_size: plot.axes_font_size,
+        label_font_size: plot.label_font_size,
+        title_font_size: plot.title_font_size,
+        legend_font_size: plot.legend_font_size,
+        interpreter: plot.interpreter,
     }
 }
 
@@ -557,21 +562,25 @@ pub(crate) struct Placed {
 }
 
 /// Compose panels into one figure of `rows` by `columns` cells of `cell` pixels, below a title band
-/// of 34 pixels that every figure reserves, so the static view and every frame of a view have one
-/// root size whatever their title. A panel is aligned to the top left of its first cell; a panel
-/// spanning several cells is as large as those cells. Panel identifiers stay unique.
+/// that every figure reserves, so the static view and every frame of a view have one root size
+/// whatever their title. The band is the title size of `text` plus 16 pixels, rounded to whole
+/// pixels (34 pixels for the default 18-pixel title). A panel is aligned to the top left of its
+/// first cell; a panel spanning several cells is as large as those cells. Panel identifiers stay
+/// unique.
 ///
 /// Output: the figure with the summed panel counts. Errors: an input error when the figure exceeds
 /// 32768 pixels per side or a panel is not a generated SVG document.
 pub(crate) fn compose(
     title: &str,
+    text: FigureText,
     cell: (u32, u32),
     rows: usize,
     columns: usize,
     panels: Vec<Placed>,
 ) -> Result<SvgPlot> {
+    let title_band = (text.title + 16.0).round();
     let width = cell.0 as usize * columns;
-    let height = TITLE_BAND as usize + cell.1 as usize * rows;
+    let height = title_band as usize + cell.1 as usize * rows;
     if width > 32768 || height > 32768 {
         return Err(invalid("progress figure exceeds 32768 pixels per side"));
     }
@@ -582,9 +591,11 @@ pub(crate) fn compose(
     if !title.is_empty() {
         write!(
             svg,
-            "<text x=\"{:.1}\" y=\"24\" text-anchor=\"middle\" font-family=\"{FONT_FAMILY}\" font-size=\"18\" fill=\"{TEXT}\">{}</text>",
+            "<text x=\"{:.1}\" y=\"{}\" text-anchor=\"middle\" font-family=\"{FONT_FAMILY}\" font-size=\"{}\" fill=\"{TEXT}\">{}</text>",
             width as f64 / 2.0,
-            crate::label_markup(title)
+            text.title + 6.0,
+            text.title,
+            text.markup(title)
         )
         .unwrap();
     }
@@ -607,7 +618,7 @@ pub(crate) fn compose(
             &text[end + 1..text.len() - 6],
             index,
             (placed.column * cell.0 as usize) as f64,
-            TITLE_BAND + (placed.row * cell.1 as usize) as f64,
+            title_band + (placed.row * cell.1 as usize) as f64,
             size,
             size,
         );

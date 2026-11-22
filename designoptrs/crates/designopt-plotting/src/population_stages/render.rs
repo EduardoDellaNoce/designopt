@@ -10,28 +10,56 @@ use super::{
 };
 use crate::field::{FieldLimits, contours_2d};
 use crate::frame::{
-    Canvas, Decor, Handle, LEGEND_ROW, LegendEntry, Shape, legend_rows, marker_with_edge,
-    open_marker_svg, text_width,
+    Canvas, Decor, Handle, LegendEntry, Shape, legend_rows, marker_with_edge, open_marker_svg,
+    text_width,
 };
 use crate::style::{
     BACKGROUND, BACKGROUND_COLOR, FIELD_LINE_COLOR, FONT_FAMILY, HIGHLIGHT_COLOR,
     MEMBER_EDGE_COLOR, MUTED_TEXT, NEUTRAL_COLOR, PHASE_COLOR, TEXT, hex,
 };
-use crate::{Axis, PlotOptions, Result, SvgPlot, escape, invalid};
+use crate::{Axis, FigureText, PlotOptions, Result, SvgPlot, escape, invalid};
 use std::fmt::Write;
 
-/// Text size of the title lines, in pixels.
-const TITLE_SIZE: f64 = 15.0;
-/// Height of one title line, in pixels.
-const TITLE_LINE: f64 = 20.0;
-/// Text size of legend entries, in pixels (the crate legend size).
-const ENTRY_SIZE: f64 = 14.0;
-/// Text size of the stage headings, in pixels.
-const HEADING_SIZE: f64 = 15.0;
-/// Text size of ring names, stack notes, and footnotes, in pixels.
-const NOTE_SIZE: f64 = 12.0;
-/// Height of one footnote line, in pixels.
-const FOOT_LINE: f64 = 16.0;
+/// Text sizes of a population stage view, in pixels, from the categories of [`PlotOptions`]:
+/// title lines 15/18 of the title size, stage headings 15/16 of the label size (panel captions),
+/// legend entries the legend size, and ring names, stack notes, and footnotes the general text
+/// size. At the default sizes these are 15, 15, 14, and 12 pixels.
+#[derive(Clone, Copy, Debug)]
+struct StageText {
+    /// Title lines.
+    title: f64,
+    /// Height of one title line: the title size plus 5 pixels (20 at the default).
+    title_line: f64,
+    /// Legend entries.
+    entry: f64,
+    /// Height of one legend row: 1.5 legend sizes (21 at the default).
+    legend_row: f64,
+    /// Stage headings.
+    heading: f64,
+    /// Ring names, stack notes, footnotes, and the count note.
+    note: f64,
+    /// Height of one footnote line: the note size plus 4 pixels (16 at the default).
+    foot_line: f64,
+    /// Size of the root group, the tick-label size.
+    axes: f64,
+}
+
+impl StageText {
+    /// Return the sizes of the view for the text categories of `text`.
+    fn of(text: FigureText) -> Self {
+        let title = text.title * 15.0 / 18.0;
+        Self {
+            title,
+            title_line: title + 5.0,
+            entry: text.legend,
+            legend_row: text.legend_row(),
+            heading: text.label * 15.0 / 16.0,
+            note: text.text,
+            foot_line: text.text + 4.0,
+            axes: text.axes,
+        }
+    }
+}
 /// Ring area as a multiple of the base marker area (DesignOptPy `3.2 * size`).
 const RING_AREA: f64 = 3.2;
 /// Opacity of a legend entry that has no marker in the shown frame (DesignOptPy
@@ -58,6 +86,9 @@ const RING_DOTTED: &str = "1.7 2.3";
 ///   marks in the panels.
 /// - `plot.x_label`, `plot.y_label`, `plot.x_limits`, `plot.y_limits`, `plot.color_label`, and
 ///   `plot.equal_aspect` are not used: the view names, limits, and scales its own panels.
+/// - The text sizes of `plot` apply: title lines are 15/18 of `title_font_size`, stage headings
+///   15/16 of `label_font_size`, legend entries `legend_font_size`, and ring names, stack notes,
+///   and footnotes `text_font_size`; the panels take every size of `plot`.
 ///
 /// Output: the figure, its `plotted` design markers (finite positions of the marker layers, also
 /// those clipped by a zoom window), and its `skipped` markers with a nonfinite coordinate. The
@@ -105,6 +136,7 @@ pub fn population_stage_svg(
     plot: &PlotOptions,
 ) -> Result<SvgPlot> {
     plot.validate()?;
+    let sizes = StageText::of(plot.text());
     let view = build(history, frame, contour, options)?;
     let data = &view.data;
     let markers: usize = data
@@ -136,7 +168,7 @@ pub fn population_stage_svg(
     head(&mut lines);
     let title: Vec<String> = lines
         .iter()
-        .flat_map(|line| wrap(line, text_room, TITLE_SIZE))
+        .flat_map(|line| wrap(line, text_room, sizes.title))
         .collect();
     let reserved = if view.animated {
         // Every frame reserves the height of the longest title of all records.
@@ -149,7 +181,7 @@ pub fn population_stage_svg(
                 head(&mut lines);
                 lines
                     .iter()
-                    .map(|line| wrap(line, text_room, TITLE_SIZE).len())
+                    .map(|line| wrap(line, text_room, sizes.title).len())
                     .sum::<usize>()
             })
             .max()
@@ -164,7 +196,7 @@ pub fn population_stage_svg(
     let mut drawn = Vec::with_capacity(data.panels.len());
     let (mut plotted, mut skipped) = (0usize, 0usize);
     for index in 0..data.panels.len() {
-        let panel = draw_panel(&view, index, contour_lines.as_deref(), options, plot)?;
+        let panel = draw_panel(&view, index, contour_lines.as_deref(), options, plot, sizes)?;
         plotted += panel.plotted;
         skipped += panel.skipped;
         drawn.push(panel);
@@ -181,14 +213,15 @@ pub fn population_stage_svg(
     for (i, line) in title.iter().enumerate() {
         write!(
             svg,
-            "<text x=\"{:.1}\" y=\"{:.1}\" text-anchor=\"middle\" font-size=\"{TITLE_SIZE}\">{}</text>",
+            "<text x=\"{:.1}\" y=\"{:.1}\" text-anchor=\"middle\" font-size=\"{}\">{}</text>",
             figure_width / 2.0,
-            y + TITLE_LINE * (i + 1) as f64 - 5.0,
+            y + sizes.title_line * (i + 1) as f64 - 5.0,
+            sizes.title,
             escape(line)
         )
         .unwrap();
     }
-    y += TITLE_LINE * reserved as f64 + 6.0;
+    y += sizes.title_line * reserved as f64 + 6.0;
     // Legend of the whole particle-swarm figure.
     let swarm = data.stage == PopulationStage::ParticleSwarm;
     if swarm && let Some(first) = data.panels.first() {
@@ -205,22 +238,29 @@ pub fn population_stage_svg(
                 },
             })
             .collect();
-        let legend_lines = legend_rows(&entries, figure_width - 40.0);
+        let legend_lines = legend_rows(&entries, figure_width - 40.0, sizes.entry);
         for (row_index, members) in legend_lines.iter().enumerate() {
             let total: f64 = members
                 .iter()
-                .map(|&i| entry_width(&entries[i].text))
+                .map(|&i| entry_width(&entries[i].text, sizes.entry))
                 .sum::<f64>()
                 - 22.0;
             let mut x = (figure_width - total) / 2.0;
-            let middle = y + row_index as f64 * LEGEND_ROW + LEGEND_ROW / 2.0;
+            let middle = y + row_index as f64 * sizes.legend_row + sizes.legend_row / 2.0;
             for &i in members {
-                draw_entry(&mut svg, &view, 0, i, x, middle, !first.legend[i].present);
-                x += entry_width(&entries[i].text);
+                draw_entry(
+                    &mut svg,
+                    &view,
+                    (0, i),
+                    (x, middle),
+                    !first.legend[i].present,
+                    sizes.entry,
+                );
+                x += entry_width(&entries[i].text, sizes.entry);
             }
         }
         if !legend_lines.is_empty() {
-            y += legend_lines.len() as f64 * LEGEND_ROW + 8.0;
+            y += legend_lines.len() as f64 * sizes.legend_row + 8.0;
         }
     }
     // Stage legends: one column above each stage panel of the first pair, all of one height.
@@ -240,7 +280,7 @@ pub fn population_stage_svg(
             .iter()
             .any(|p| p.heading.is_some() && p.cell / columns == r);
         if has {
-            band_rows as f64 * LEGEND_ROW + 6.0
+            band_rows as f64 * sizes.legend_row + 6.0
         } else {
             0.0
         }
@@ -257,15 +297,23 @@ pub fn population_stage_svg(
             let top = row_top[r] - band(r);
             write!(
                 svg,
-                "<text x=\"{:.2}\" y=\"{:.2}\" font-size=\"{HEADING_SIZE}\">{}</text>",
+                "<text x=\"{:.2}\" y=\"{:.2}\" font-size=\"{}\">{}</text>",
                 x + 16.0,
-                top + LEGEND_ROW / 2.0 + HEADING_SIZE * 0.35,
+                top + sizes.legend_row / 2.0 + sizes.heading * 0.35,
+                sizes.heading,
                 escape(heading)
             )
             .unwrap();
             for (i, entry) in panel.legend.iter().enumerate() {
-                let middle = top + (i + 1) as f64 * LEGEND_ROW + LEGEND_ROW / 2.0;
-                draw_entry(&mut svg, &view, index, i, x + 16.0, middle, !entry.present);
+                let middle = top + (i + 1) as f64 * sizes.legend_row + sizes.legend_row / 2.0;
+                draw_entry(
+                    &mut svg,
+                    &view,
+                    (index, i),
+                    (x + 16.0, middle),
+                    !entry.present,
+                    sizes.entry,
+                );
             }
         }
         crate::panels::nest(
@@ -295,20 +343,21 @@ pub fn population_stage_svg(
     }
     let mut foot = String::new();
     for &(note, shown) in &notes {
-        for line in wrap(note, text_room, NOTE_SIZE) {
-            y += FOOT_LINE;
+        for line in wrap(note, text_room, sizes.note) {
+            y += sizes.foot_line;
             if shown {
                 write!(
                     foot,
-                    "<text x=\"{:.1}\" y=\"{y:.1}\" text-anchor=\"middle\" font-size=\"{NOTE_SIZE}\" fill=\"{MUTED_TEXT}\">{}</text>",
+                    "<text x=\"{:.1}\" y=\"{y:.1}\" text-anchor=\"middle\" font-size=\"{}\" fill=\"{MUTED_TEXT}\">{}</text>",
                     figure_width / 2.0,
+                    sizes.note,
                     escape(&line)
                 )
                 .unwrap();
             }
         }
     }
-    y += FOOT_LINE;
+    y += sizes.foot_line;
     let height = (y + 8.0).round();
     if height > 32768.0 {
         return Err(invalid(
@@ -317,13 +366,15 @@ pub fn population_stage_svg(
     }
     write!(
         foot,
-        "<text x=\"8\" y=\"{y:.1}\" font-size=\"{NOTE_SIZE}\" fill=\"{MUTED_TEXT}\">{}</text>",
+        "<text x=\"8\" y=\"{y:.1}\" font-size=\"{}\" fill=\"{MUTED_TEXT}\">{}</text>",
+        sizes.note,
         crate::frame::count_note("design markers", plotted, skipped)
     )
     .unwrap();
     let document = format!(
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{w}\" height=\"{height}\" viewBox=\"0 0 {w} {height}\" role=\"img\"><title>{}</title><rect width=\"100%\" height=\"100%\" fill=\"{BACKGROUND}\"/><g font-family=\"{FONT_FAMILY}\" font-size=\"{ENTRY_SIZE}\" fill=\"{TEXT}\">{svg}{foot}</g></svg>",
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{w}\" height=\"{height}\" viewBox=\"0 0 {w} {height}\" role=\"img\"><title>{}</title><rect width=\"100%\" height=\"100%\" fill=\"{BACKGROUND}\"/><g font-family=\"{FONT_FAMILY}\" font-size=\"{}\" fill=\"{TEXT}\">{svg}{foot}</g></svg>",
         escape(title.first().map_or("", String::as_str)),
+        sizes.axes,
         w = figure_width,
     );
     Ok(SvgPlot {
@@ -366,9 +417,10 @@ fn wrap(text: &str, width: f64, size: f64) -> Vec<String> {
     lines
 }
 
-/// Return the legend width of one entry: symbol, gap, text, and the space before the next entry.
-fn entry_width(text: &str) -> f64 {
-    30.0 + 6.0 + text_width(text, ENTRY_SIZE) + 22.0
+/// Return the legend width of one entry with text of `size` pixels: symbol, gap, text, and the
+/// space before the next entry.
+fn entry_width(text: &str, size: f64) -> f64 {
+    30.0 + 6.0 + text_width(text, size) + 22.0
 }
 
 /// Return the class attribute of a role text: lowercase, spaces as hyphens, other punctuation
@@ -521,16 +573,16 @@ fn draw_arrow(
     .unwrap();
 }
 
-/// Draw legend entry `entry` of panel `panel` with its symbol at `x` and its text after it,
-/// centered on `middle`; a faded entry takes the opacity of an absent entry.
+/// Draw legend entry `entry` of panel `panel` (`(panel, entry)`) with its symbol at `x` and its
+/// text of `size` pixels after it, centered on `middle` (`(x, middle)`); a faded entry takes the
+/// opacity of an absent entry.
 fn draw_entry(
     svg: &mut String,
     view: &StageView,
-    panel: usize,
-    entry: usize,
-    x: f64,
-    middle: f64,
+    (panel, entry): (usize, usize),
+    (x, middle): (f64, f64),
     faded: bool,
+    size: f64,
 ) {
     if faded {
         write!(svg, "<g opacity=\"{ABSENT_ENTRY_ALPHA:.2}\">").unwrap();
@@ -587,9 +639,9 @@ fn draw_entry(
     }
     write!(
         svg,
-        "<text x=\"{:.2}\" y=\"{:.2}\">{}</text>",
+        "<text x=\"{:.2}\" y=\"{:.2}\" font-size=\"{size}\">{}</text>",
         x + 36.0,
-        middle + ENTRY_SIZE * 0.35,
+        middle + size * 0.35,
         escape(&view.data.panels[panel].legend[entry].text)
     )
     .unwrap();
@@ -644,13 +696,15 @@ fn emptiest_corner(panel: &StagePanel) -> (bool, bool) {
     corners[best]
 }
 
-/// Draw one panel of a view as its own SVG document and return its content and counts.
+/// Draw one panel of a view as its own SVG document and return its content and counts. `sizes`
+/// gives the size of the ring names and stack notes.
 fn draw_panel(
     view: &StageView,
     index: usize,
     contour: Option<&[[[f64; 2]; 2]]>,
     options: &PopulationStageOptions,
     plot: &PlotOptions,
+    sizes: StageText,
 ) -> Result<DrawnPanel> {
     let panel = &view.data.panels[index];
     let styles = &view.layer_styles[index];
@@ -670,6 +724,13 @@ fn draw_panel(
         // The panels draw linear axes; the canvas rejects another scale of `plot`.
         x_scale: plot.x_scale,
         y_scale: plot.y_scale,
+        // The panels show the text sizes and the markup rule of the figure.
+        text_font_size: plot.text_font_size,
+        axes_font_size: plot.axes_font_size,
+        label_font_size: plot.label_font_size,
+        title_font_size: plot.title_font_size,
+        legend_font_size: plot.legend_font_size,
+        interpreter: plot.interpreter,
     };
     let decor = Decor {
         equal_aspect: panel.equal_aspect,
@@ -858,15 +919,16 @@ fn draw_panel(
         );
         write!(
             svg,
-            "<path d=\"M{:.2},{:.2}L{:.2},{:.2}\" stroke=\"{}\" stroke-width=\"0.8\"/><text x=\"{:.2}\" y=\"{:.2}\" text-anchor=\"{}\" font-size=\"{NOTE_SIZE}\" fill=\"{h}\" stroke=\"{BACKGROUND}\" stroke-width=\"2.5\" stroke-linejoin=\"round\" paint-order=\"stroke\">{}</text>",
+            "<path d=\"M{:.2},{:.2}L{:.2},{:.2}\" stroke=\"{}\" stroke-width=\"0.8\"/><text x=\"{:.2}\" y=\"{:.2}\" text-anchor=\"{}\" font-size=\"{}\" fill=\"{h}\" stroke=\"{BACKGROUND}\" stroke-width=\"2.5\" stroke-linejoin=\"round\" paint-order=\"stroke\">{}</text>",
             edge.0,
             edge.1,
             corner.0,
             corner.1,
             hex(NEUTRAL_COLOR),
             corner.0,
-            corner.1 + if top { NOTE_SIZE * 0.8 } else { 0.0 },
+            corner.1 + if top { sizes.note * 0.8 } else { 0.0 },
             if right { "end" } else { "start" },
+            sizes.note,
             escape(name),
             h = hex(HIGHLIGHT_COLOR),
         )
@@ -884,13 +946,14 @@ fn draw_panel(
         );
         write!(
             svg,
-            "<g class=\"stack-note\"><path d=\"M{x:.2},{y:.2}L{:.2},{:.2}\" stroke=\"{}\" stroke-width=\"0.8\" stroke-dasharray=\"1.3 2\"/><text x=\"{:.2}\" y=\"{:.2}\" text-anchor=\"{}\" font-size=\"{NOTE_SIZE}\" fill=\"{h}\" stroke=\"{BACKGROUND}\" stroke-width=\"2.5\" stroke-linejoin=\"round\" paint-order=\"stroke\">{}</text></g>",
+            "<g class=\"stack-note\"><path d=\"M{x:.2},{y:.2}L{:.2},{:.2}\" stroke=\"{}\" stroke-width=\"0.8\" stroke-dasharray=\"1.3 2\"/><text x=\"{:.2}\" y=\"{:.2}\" text-anchor=\"{}\" font-size=\"{}\" fill=\"{h}\" stroke=\"{BACKGROUND}\" stroke-width=\"2.5\" stroke-linejoin=\"round\" paint-order=\"stroke\">{}</text></g>",
             corner.0,
             corner.1,
             hex(MEMBER_EDGE_COLOR),
             corner.0,
-            corner.1 + if top { 0.0 } else { NOTE_SIZE * 0.8 },
+            corner.1 + if top { 0.0 } else { sizes.note * 0.8 },
             if right { "start" } else { "end" },
+            sizes.note,
             escape(&note.text),
             h = hex(HIGHLIGHT_COLOR),
         )

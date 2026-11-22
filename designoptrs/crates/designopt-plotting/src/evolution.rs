@@ -489,8 +489,11 @@ pub fn component_evolution_svg(
     if legend.show {
         if !legend.title.is_empty() {
             // A long title wraps into lines that fit the figure, so no word is cut off.
-            for line in crate::sso_frame::wrap(&legend.title, f64::from(options.width) - 40.0, 14.0)
-            {
+            for line in crate::sso_frame::wrap(
+                &legend.title,
+                f64::from(options.width) - 40.0,
+                options.legend_font_size,
+            ) {
                 keys.push(Key::Header { text: line });
                 keys.push(Key::Break);
             }
@@ -518,9 +521,9 @@ pub fn component_evolution_svg(
         }
     }
     let panel_spec = if k == 2 {
-        two_coordinate_panel(panel, &finite)
+        two_coordinate_panel(panel, &finite, options.text_font_size)
     } else {
-        one_coordinate_panel(panel, &finite)
+        one_coordinate_panel(panel, &finite, options.text_font_size)
     };
     let figure = FigureSpec {
         width: f64::from(options.width),
@@ -532,6 +535,7 @@ pub fn component_evolution_svg(
         plotted,
         skipped: rows - plotted,
         fixed_height: Some(f64::from(options.height)),
+        text: options.text(),
     };
     Ok(crate::sso_frame::render(&figure))
 }
@@ -646,8 +650,9 @@ fn sample_marks(
     marks
 }
 
-/// Return the two-coordinate panel: region fills and outlines, then the samples.
-fn two_coordinate_panel(panel: &EvolutionPanel, finite: &[bool]) -> Panel {
+/// Return the two-coordinate panel: region fills and outlines, then the samples. `note_size` is
+/// the size of the panel note in pixels.
+fn two_coordinate_panel(panel: &EvolutionPanel, finite: &[bool], note_size: f64) -> Panel {
     let mut spec = Panel::new(
         AxisSpec::linear(
             panel.limits[0][0],
@@ -688,15 +693,16 @@ fn two_coordinate_panel(panel: &EvolutionPanel, finite: &[bool]) -> Panel {
             text: "no region before the first iteration".into(),
             anchor: Anchor::Middle,
             color: crate::style::NEUTRAL_COLOR,
-            size: 12.0,
+            size: note_size,
             clip: true,
         });
     }
     spec
 }
 
-/// Return the one-coordinate panel: one row per state and per sample group.
-fn one_coordinate_panel(panel: &EvolutionPanel, finite: &[bool]) -> Panel {
+/// Return the one-coordinate panel: one row per state and per sample group. `note_size` is the
+/// size of the panel note in pixels.
+fn one_coordinate_panel(panel: &EvolutionPanel, finite: &[bool], note_size: f64) -> Panel {
     let retained = panel
         .regions
         .iter()
@@ -796,7 +802,7 @@ fn one_coordinate_panel(panel: &EvolutionPanel, finite: &[bool]) -> Panel {
             text: "no region before the first iteration".into(),
             anchor: Anchor::Middle,
             color: crate::style::NEUTRAL_COLOR,
-            size: 12.0,
+            size: note_size,
             clip: true,
         });
     }

@@ -470,6 +470,7 @@ pub fn constraint_progress_svg(
         let violation = violation_panel(data, options, plot, size, None, None, true)?;
         return compose(
             &title,
+            plot.text(),
             size,
             1,
             2,
@@ -515,6 +516,7 @@ pub fn constraint_progress_svg(
     )?;
     compose(
         &title,
+        plot.text(),
         size,
         1,
         3,

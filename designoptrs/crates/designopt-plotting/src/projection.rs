@@ -534,6 +534,7 @@ pub fn projection_svg(
         plotted,
         skipped: n - plotted,
         fixed_height: Some(f64::from(options.height)),
+        text: options.text(),
     };
     Ok(crate::sso_frame::render(&figure))
 }

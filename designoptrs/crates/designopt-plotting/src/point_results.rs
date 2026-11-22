@@ -31,7 +31,7 @@ use crate::style::{
 };
 use crate::{
     Axis, Camera3d, Canvas, Decor, PlotOptions, Point3d, Result, Scene3d, SvgPlot, Triangle3d,
-    escape, invalid, label_markup, scene3d_svg, svg_grid,
+    escape, invalid, scene3d_svg, svg_grid,
 };
 use ndarray::{Array2, ArrayView1, ArrayView2};
 use std::fmt::Write;
@@ -1650,7 +1650,7 @@ fn draw_contour_panel(
             low: edges[0],
             high: edges[edges.len() - 1],
         },
-        label: label_markup(&if resolved.quantile {
+        label: options.text().markup(&if resolved.quantile {
             format!("{}, levels at quantiles", style.scalar_name)
         } else {
             style.scalar_name.clone()
@@ -2344,7 +2344,9 @@ pub fn pareto_archive_svg(
     };
     let colorbar = (!order.is_empty()).then(|| Colorbar {
         axis: value_axis,
-        label: label_markup(&format!("{} of the Pareto design", objective_names[0])),
+        label: options
+            .text()
+            .markup(&format!("{} of the Pareto design", objective_names[0])),
         map: ColorMap::Order,
         integer: false,
         data: None,

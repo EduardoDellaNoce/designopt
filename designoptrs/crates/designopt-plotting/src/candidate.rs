@@ -1005,9 +1005,9 @@ pub fn candidate_slice_svg(
                 };
                 format!(
                     "{} = {}{}",
-                    crate::label_markup(bare),
+                    options.text().markup(bare),
                     number(value),
-                    unit.map(|u| format!(" {}", crate::label_markup(&u)))
+                    unit.map(|u| format!(" {}", options.text().markup(&u)))
                         .unwrap_or_default()
                 )
             }

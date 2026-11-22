@@ -501,9 +501,10 @@ pub fn objective_progress_svg(
         let mut widest = 0.0f64;
         for &pair in &pairs {
             let (_, y, _, _) = pair_axes(&context, pair)?;
-            widest = widest.max(crate::frame::Ticks::new(y, 6, false).max_width());
+            widest =
+                widest.max(crate::frame::Ticks::new(y, 6, false).max_width(plot.axes_font_size));
         }
-        widest + 14.0 + 26.0 + 10.0
+        widest + 14.0 + (plot.label_font_size + 10.0) + 10.0
     } else {
         0.0
     };
@@ -562,6 +563,7 @@ pub fn objective_progress_svg(
     });
     compose(
         &title,
+        plot.text(),
         (plot.width, plot.height),
         grid_rows,
         grid_columns,

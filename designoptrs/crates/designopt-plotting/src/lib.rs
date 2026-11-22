@@ -124,15 +124,25 @@ pub use truss_diagnostic::{
     TrussData, TrussLineStyle, TrussPlotOptions, TrussTextStyle, truss_diagnostic_svg,
 };
 
-/// Cartesian plot appearance, axis scales, and resource limits.
+/// Cartesian plot appearance, text sizes, axis scales, and resource limits.
+///
+/// Text sizes are in pixels, the SVG user unit: 1 pixel is 1/96 inch, or 0.75 point. Each text of
+/// a figure belongs to one of five size categories (`text_font_size`, `axes_font_size`,
+/// `label_font_size`, `title_font_size`, `legend_font_size`), as in DesignOptPy
+/// `format_figure_text`. A text that the figures draw smaller or larger than its category, such as
+/// a 13-pixel histogram caption among 16-pixel labels, keeps its ratio to the category size. Layout
+/// bands (title, notes, legend rows, tick labels, axis labels) grow with their text, so a larger
+/// size leaves a smaller data area; a text that no longer fits gives the "figure is too small"
+/// input error of the figure.
 #[derive(Clone, Debug)]
 pub struct PlotOptions {
-    /// Text above the plot. Text is escaped; a power such as "^3" or "^-2" is drawn as a
-    /// superscript, also in the axis labels and in `color_label`, so "volume (m^3)" reads as m³.
+    /// Text above the plot. Text is escaped. With the default [`TextInterpreter::Tex`], a power
+    /// such as "^3" or "^-2" is drawn as a superscript, also in the axis labels and in
+    /// `color_label`, so "volume (m^3)" reads as m³; [`TextInterpreter::None`] shows it literally.
     pub title: String,
-    /// Horizontal-axis label, escaped, with superscript powers as for `title`.
+    /// Horizontal-axis label, escaped, with the markup of `interpreter` as for `title`.
     pub x_label: String,
-    /// Vertical-axis label, escaped, with superscript powers as for `title`.
+    /// Vertical-axis label, escaped, with the markup of `interpreter` as for `title`.
     pub y_label: String,
     /// SVG width in pixels, at least 240 to leave room for the plot margins.
     pub width: u32,
@@ -175,15 +185,40 @@ pub struct PlotOptions {
     /// Scale of the vertical axis, with the rules of `x_scale` for vertical values and `y_limits`.
     /// Default [`AxisScale::Linear`].
     pub y_scale: AxisScale,
+    /// Size of general text, in pixels; finite and positive. Default 12. It covers method notes,
+    /// count notes, direct line labels and annotation chips (such as truss member numbers and
+    /// scene label chips), "interval unavailable" marks, scene notes, and every other text without
+    /// a category. DesignOptPy `text_font_size`.
+    pub text_font_size: f64,
+    /// Size of tick labels, in pixels; finite and positive. Default 14. It covers the tick labels
+    /// of axes and color keys and the numbers on scene box edges; the root `<g font-size>` of a
+    /// figure carries it. DesignOptPy `axes_font_size`.
+    pub axes_font_size: f64,
+    /// Size of axis labels, in pixels; finite and positive. Default 16. It covers axis labels,
+    /// color-key titles, scene axis names, and panel captions. DesignOptPy `label_font_size`.
+    pub label_font_size: f64,
+    /// Size of figure and grid titles, in pixels; finite and positive. Default 18.
+    /// DesignOptPy `title_font_size`.
+    pub title_font_size: f64,
+    /// Size of legend entries, in pixels; finite and positive. Default 14. A legend row is 1.5
+    /// times this size high. DesignOptPy `legend_font_size`.
+    pub legend_font_size: f64,
+    /// Whether markup in titles, axis labels, color-key labels, scene axis names, truss key labels,
+    /// and candidate-slice unit labels is processed. Default [`TextInterpreter::Tex`]. Legend
+    /// entries and notes are always literal. DesignOptPy `interpreter`.
+    pub interpreter: TextInterpreter,
 }
 
 /// The default size gives text of 14 pixels on a 640-pixel width, the same ratio as the
 /// Matplotlib defaults (10 pt on 6.4 in). Scaled to a 3.4 in journal column, the text is about
-/// 5.4 pt and a 1.8-pixel line about 0.7 pt; set a smaller `width` and `height` for larger text
-/// at that size. The SSO run-history views take a [`style::FigureColumn`] instead.
+/// 5.4 pt and a 1.8-pixel line about 0.7 pt; set larger text sizes, or a smaller `width` and
+/// `height`, for larger text at that size. The SSO run-history views take a
+/// [`style::FigureColumn`] instead.
 impl Default for PlotOptions {
     /// Return a 640 by 480 pixel plot on white, automatic linear axes (`AxisScale::Linear`), a
-    /// 100000-item limit, the generic color-key label, and the equal-scale rule of each plot function.
+    /// 100000-item limit, the generic color-key label, the equal-scale rule of each plot function,
+    /// the text sizes 12 (general text), 14 (tick labels), 16 (axis labels), 18 (titles), and 14
+    /// (legend entries) pixels, and the [`TextInterpreter::Tex`] markup.
     fn default() -> Self {
         Self {
             title: String::new(),
@@ -198,19 +233,26 @@ impl Default for PlotOptions {
             equal_aspect: None,
             x_scale: AxisScale::Linear,
             y_scale: AxisScale::Linear,
+            text_font_size: FigureText::STANDARD.text,
+            axes_font_size: FigureText::STANDARD.axes,
+            label_font_size: FigureText::STANDARD.label,
+            title_font_size: FigureText::STANDARD.title,
+            legend_font_size: FigureText::STANDARD.legend,
+            interpreter: FigureText::STANDARD.interpreter,
         }
     }
 }
 
 impl PlotOptions {
     /// Validate finite increasing axes, image dimensions, nonzero item limit, bounded label
-    /// lengths, and the axis scales.
+    /// lengths, text sizes, and the axis scales.
     ///
     /// Errors (`InvalidInput`), in this order: too small dimensions or a zero item limit; nonfinite
-    /// or not strictly increasing limits; long labels or invalid XML characters; a symmetric
-    /// logarithmic threshold that is not finite and positive; a logarithmic axis with explicit
-    /// limits whose lower limit is zero or negative; and `equal_aspect == Some(true)` with a scale
-    /// that is not linear.
+    /// or not strictly increasing limits; long labels or invalid XML characters; a text size that
+    /// is not finite and positive ("font sizes must be finite and positive", the DesignOptPy
+    /// message); a symmetric logarithmic threshold that is not finite and positive; a logarithmic
+    /// axis with explicit limits whose lower limit is zero or negative; and
+    /// `equal_aspect == Some(true)` with a scale that is not linear.
     pub fn validate(&self) -> Result<()> {
         if self.width < 240 || self.height < 200 || self.max_points == 0 {
             return Err(invalid("plot dimensions or item limit are invalid"));
@@ -229,6 +271,16 @@ impl PlotOptions {
             return Err(invalid(
                 "plot labels exceed 4096 bytes or contain invalid XML characters",
             ));
+        }
+        let sizes = [
+            self.text_font_size,
+            self.axes_font_size,
+            self.label_font_size,
+            self.title_font_size,
+            self.legend_font_size,
+        ];
+        if !sizes.iter().all(|size| size.is_finite() && *size > 0.0) {
+            return Err(invalid("font sizes must be finite and positive"));
         }
         let scales = [(self.x_scale, self.x_limits), (self.y_scale, self.y_limits)];
         for (scale, _) in scales {
@@ -268,6 +320,205 @@ impl PlotOptions {
                 _ => None,
             })
             .collect()
+    }
+
+    /// Set `width` and `height` from a physical figure size, at 96 pixels per inch, rounded to
+    /// whole pixels.
+    ///
+    /// Inputs: `size` is `[width, height]` in `units`, two finite positive values; `units` is the
+    /// length unit. Pixels per unit: px 1, pt 96/72, in 96, cm 96/2.54, mm 96/25.4. Each side
+    /// becomes `(value * pixels_per_unit).round()`.
+    /// Output: `Ok(())` after both fields are set. Other fields do not change, so the text sizes
+    /// keep their pixel values and a smaller figure shows relatively larger text.
+    ///
+    /// Errors (`InvalidInput`; no field changes on error): a nonfinite or nonpositive value
+    /// ("size must contain two positive finite values", the DesignOptPy message); a result under
+    /// the 240 by 200 pixel minimum of [`PlotOptions::validate`] ("figure size must convert to at
+    /// least 240 by 200 pixels"); a result above `u32::MAX` pixels on a side ("figure size must
+    /// convert to at most 4294967295 pixels per side").
+    ///
+    /// Theory: SVG and CSS define the pixel as the reference pixel of 1/96 inch, so an SVG with
+    /// `width="302"` is 8 cm wide when it is printed or embedded at its natural size. Rounding to
+    /// whole pixels changes a side by at most half a pixel (0.13 mm). DesignOptPy
+    /// `set_figure_size` takes the same physical units; its pixel is a device pixel at the figure
+    /// resolution instead, so only the physical units agree between the two languages.
+    pub fn set_figure_size(&mut self, size: [f64; 2], units: LengthUnit) -> Result<()> {
+        if !size.iter().all(|value| value.is_finite() && *value > 0.0) {
+            return Err(invalid("size must contain two positive finite values"));
+        }
+        let factor = units.pixels_per_unit();
+        let [width, height] = size.map(|value| (value * factor).round());
+        if width < 240.0 || height < 200.0 {
+            return Err(invalid(
+                "figure size must convert to at least 240 by 200 pixels",
+            ));
+        }
+        let largest = f64::from(u32::MAX);
+        if width > largest || height > largest {
+            return Err(invalid(
+                "figure size must convert to at most 4294967295 pixels per side",
+            ));
+        }
+        // Both sides are whole numbers in [200, u32::MAX], so the conversions are exact.
+        self.width = width as u32;
+        self.height = height as u32;
+        Ok(())
+    }
+
+    /// Return the resolved text sizes and interpreter of these options.
+    pub(crate) fn text(&self) -> FigureText {
+        FigureText {
+            text: self.text_font_size,
+            axes: self.axes_font_size,
+            label: self.label_font_size,
+            title: self.title_font_size,
+            legend: self.legend_font_size,
+            interpreter: self.interpreter,
+        }
+    }
+}
+
+/// Whether text markup in titles and labels is processed.
+///
+/// Behavior: [`PlotOptions::interpreter`] selects it. It governs the texts that carry markup:
+/// titles, axis labels, color-key labels, scene axis names, truss key labels, and the unit labels
+/// of candidate slices. Legend entries and notes are always literal. Every text is XML-escaped in
+/// both cases.
+///
+/// The names are those of DesignOptPy `format_figure_text(interpreter=...)`: `"tex"` and `"none"`.
+/// DesignOptPy also accepts `"latex"`, which typesets text with an external LaTeX installation;
+/// an SVG writer has no typesetting engine, so [`TextInterpreter::from_name`] returns `None` for it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TextInterpreter {
+    /// Process the TeX power notation: "^3" or "^-2" becomes a superscript ("m^3" reads m³).
+    /// A "^" without digits and other TeX commands stay literal text. This is the default.
+    #[default]
+    Tex,
+    /// Show every character literally: "m^3" stays "m^3".
+    None,
+}
+
+impl TextInterpreter {
+    /// Return the shared name: `"tex"` or `"none"`.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Tex => "tex",
+            Self::None => "none",
+        }
+    }
+
+    /// Return the interpreter with this exact shared name, without case folding or aliases.
+    /// `"latex"` and every other name give `None`.
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "tex" => Some(Self::Tex),
+            "none" => Some(Self::None),
+            _ => Option::None,
+        }
+    }
+}
+
+/// Physical length units of a figure size for [`PlotOptions::set_figure_size`]. The SVG user unit
+/// is the CSS reference pixel, 1/96 inch.
+///
+/// Screen-relative units ("normalized", a fraction of the screen, and "characters", a multiple
+/// of the system font size) do not exist: an SVG file has no screen and no system font.
+/// DesignOptPy rejects them too.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LengthUnit {
+    /// The CSS reference pixel, 1/96 inch: the SVG user unit. This is the default.
+    #[default]
+    Pixels,
+    /// The typographic point, 1/72 inch.
+    Points,
+    /// The inch, 2.54 centimeters.
+    Inches,
+    /// The centimeter, 1/2.54 inch.
+    Centimeters,
+    /// The millimeter, 1/25.4 inch.
+    Millimeters,
+}
+
+impl LengthUnit {
+    /// Return the shared name: `"px"`, `"pt"`, `"in"`, `"cm"`, or `"mm"`.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Pixels => "px",
+            Self::Points => "pt",
+            Self::Inches => "in",
+            Self::Centimeters => "cm",
+            Self::Millimeters => "mm",
+        }
+    }
+
+    /// Return the unit with this exact shared name, without case folding or aliases. DesignOptPy
+    /// also accepts long spellings such as `"inches"`; they give `None` here.
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "px" => Some(Self::Pixels),
+            "pt" => Some(Self::Points),
+            "in" => Some(Self::Inches),
+            "cm" => Some(Self::Centimeters),
+            "mm" => Some(Self::Millimeters),
+            _ => None,
+        }
+    }
+
+    /// Return the SVG pixels in one unit: 1, 96/72, 96, 96/2.54, or 96/25.4.
+    fn pixels_per_unit(self) -> f64 {
+        match self {
+            Self::Pixels => 1.0,
+            Self::Points => 96.0 / 72.0,
+            Self::Inches => 96.0,
+            Self::Centimeters => 96.0 / 2.54,
+            Self::Millimeters => 96.0 / 25.4,
+        }
+    }
+}
+
+/// Resolved text sizes and markup rule of one figure: the five size categories of
+/// [`PlotOptions`] in pixels and its [`TextInterpreter`].
+///
+/// Every renderer takes its font sizes and its text-width estimates from this record, so no
+/// literal font size remains in a renderer. [`PlotOptions::text`] fills it; views without
+/// [`PlotOptions`] use [`FigureText::STANDARD`], the defaults of [`PlotOptions::default`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct FigureText {
+    /// General text: notes, annotation chips, and every text without a category.
+    pub(crate) text: f64,
+    /// Tick labels of axes and color keys; the root `<g font-size>`.
+    pub(crate) axes: f64,
+    /// Axis labels, color-key titles, scene axis names, and panel captions.
+    pub(crate) label: f64,
+    /// Figure and grid titles.
+    pub(crate) title: f64,
+    /// Legend entries.
+    pub(crate) legend: f64,
+    /// Markup rule of titles and labels.
+    pub(crate) interpreter: TextInterpreter,
+}
+
+impl FigureText {
+    /// The default text sizes and interpreter, the single source of the [`PlotOptions::default`]
+    /// values: 12 (general text), 14 (tick labels), 16 (axis labels), 18 (titles), and 14 (legend
+    /// entries) pixels with [`TextInterpreter::Tex`]. Views that take no [`PlotOptions`] draw these.
+    pub(crate) const STANDARD: Self = Self {
+        text: 12.0,
+        axes: 14.0,
+        label: 16.0,
+        title: 18.0,
+        legend: 14.0,
+        interpreter: TextInterpreter::Tex,
+    };
+
+    /// Escape label text and apply the markup of the interpreter (see [`label_markup`]).
+    pub(crate) fn markup(self, text: &str) -> String {
+        label_markup(text, self.interpreter)
+    }
+
+    /// Return the height of one legend row in pixels: 1.5 times the legend size (21 at 14).
+    pub(crate) fn legend_row(self) -> f64 {
+        1.5 * self.legend
     }
 }
 
@@ -484,10 +735,14 @@ fn escape(text: &str) -> String {
         .replace('\'', "&apos;")
 }
 
-/// Escape label text and write a power such as "^3" or "^-2" as a superscript, so units such as
-/// "m^3" or "m s^-2" read as typeset units (m³, m s⁻²). A "^" without digits stays as it is.
-fn label_markup(text: &str) -> String {
+/// Escape label text and, with [`TextInterpreter::Tex`], write a power such as "^3" or "^-2" as a
+/// superscript, so units such as "m^3" or "m s^-2" read as typeset units (m³, m s⁻²). A "^"
+/// without digits stays as it is. With [`TextInterpreter::None`], the text is only escaped.
+fn label_markup(text: &str, interpreter: TextInterpreter) -> String {
     let escaped = escape(text);
+    if interpreter == TextInterpreter::None {
+        return escaped;
+    }
     let chars: Vec<char> = escaped.chars().collect();
     let mut out = String::with_capacity(escaped.len());
     let mut i = 0;

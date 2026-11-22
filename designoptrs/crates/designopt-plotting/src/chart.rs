@@ -26,7 +26,9 @@ pub struct BoxOverlay {
 pub struct ColorCategory {
     /// Red, green, and blue components, equal to the row colors of this category.
     pub color: [u8; 3],
-    /// Legend text, such as "good design". The legend adds the count of finite samples.
+    /// Legend text, such as "good design". The legend adds the count of finite samples. An
+    /// empty label draws no legend entry: the samples keep their color and marker, but the
+    /// legend has no key without text (the legend rule of DesignOptPy `legend_valid`).
     pub label: String,
 }
 
@@ -46,7 +48,8 @@ pub fn scatter_svg_colored(
 ///
 /// Inputs: `points` has two columns; `colors` has one RGB color per row. `categories` names the
 /// colors: when it is not empty, its colors must be distinct, every row color must be listed, and
-/// the legend above the axes shows each label with its count of finite samples. Category `i`
+/// the legend above the axes shows each label with its count of finite samples; a category with
+/// an empty label gets no legend entry, and without labeled entries no legend is drawn. Category `i`
 /// draws marker shape `i mod 4` (circle, square, diamond, triangle), a second cue beside the
 /// color. Without categories, there is no sample legend and all markers are circles.
 /// Rows colored with [`crate::style::BAD_COLOR`] are always crosses, so the bad category also
@@ -138,6 +141,7 @@ pub fn scatter_svg_colored_with_boxes(
     };
     let mut legend: Vec<LegendEntry> = categories
         .iter()
+        .filter(|category| !category.label.is_empty())
         .map(|category| LegendEntry {
             text: format!(
                 "{} ({})",
@@ -748,8 +752,9 @@ pub fn intervals_svg(lower: &[f64], upper: &[f64], options: &PlotOptions) -> Res
             let (_, y) = canvas.point(x.low, index as f64 + 1.0);
             write!(
                 canvas.svg,
-                "<text x=\"{middle:.3}\" y=\"{:.3}\" text-anchor=\"middle\" font-size=\"12\" font-style=\"italic\" fill=\"{MUTED_TEXT}\">interval unavailable</text>",
-                y + 4.0
+                "<text x=\"{middle:.3}\" y=\"{:.3}\" text-anchor=\"middle\" font-size=\"{}\" font-style=\"italic\" fill=\"{MUTED_TEXT}\">interval unavailable</text>",
+                y + canvas.text.text / 3.0,
+                canvas.text.text
             )
             .unwrap();
         }

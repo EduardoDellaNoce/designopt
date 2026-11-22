@@ -15,13 +15,13 @@
 
 use crate::diagnostic::{label_check, rgb};
 use crate::frame::{
-    Handle, LEGEND_ROW, LegendEntry, Shape, Ticks, count_note, draw_legend, legend_rows,
-    marker_svg, number, scatter_marker, text_width,
+    Handle, LegendEntry, Shape, Ticks, count_note, draw_legend, legend_rows, marker_svg, number,
+    scatter_marker, text_width,
 };
 use crate::panels::nest;
 use crate::style::{BACKGROUND, BLUE, FONT_FAMILY, MUTED_TEXT, NEUTRAL_COLOR, TEXT};
 use crate::{
-    Axis, Canvas, Decor, DesignOptError, PlotOptions, Result, SvgPlot, invalid, label_markup,
+    Axis, Canvas, Decor, DesignOptError, FigureText, PlotOptions, Result, SvgPlot, invalid,
 };
 use ndarray::{Array1, Array2, ArrayView2};
 use std::collections::BTreeSet;
@@ -145,8 +145,6 @@ const INNER_LEFT: f64 = 16.0;
 const RIGHT_MARGIN: f64 = 24.0;
 /// Approximate tick count of both axes of every panel.
 const TICKS: usize = 5;
-/// Text size of the note lines, in pixels.
-const NOTE_SIZE: f64 = 12.0;
 
 /// One predicted section: the varied variable, its coordinates, and the prediction.
 struct Section {
@@ -239,6 +237,10 @@ struct PlacedPanel {
 /// prediction error. With one design variable, the points are the training data themselves. For a
 /// Gaussian marginal prediction, the band holds the response with a probability of about 95 %.
 /// More interpolation points change the display resolution, not the model.
+///
+/// Text: the figure draws the default text sizes of [`PlotOptions`] (12-pixel notes, 14-pixel tick
+/// labels and legend entries, 16-pixel axis labels) and the [`crate::TextInterpreter::Tex`] markup
+/// of axis labels; [`SectionPlotOptions`] has no text-size fields.
 ///
 /// `show_uncertainty` false ignores the returned deviations. A caller that does not need the band
 /// can then return `standard_deviation: None` and skip the variance work, as DesignOptPy does with
@@ -473,14 +475,16 @@ fn section_grid(
         .map(|(half_width, axis)| *half_width < 0.02 * (0.5 * axis.high - 0.5 * axis.low))
         .collect();
 
+    // The view draws the default text sizes of `PlotOptions`; its panels use the same defaults.
+    let text = FigureText::STANDARD;
     // Layout: the first column holds the vertical tick labels and axis label, the bottom row the
     // horizontal ones. Other panels leave these bands out, so every data area has one size.
     let gutter = (row_axes
         .iter()
-        .map(|&axis| Ticks::new(axis, TICKS, false).max_width())
+        .map(|&axis| Ticks::new(axis, TICKS, false).max_width(text.axes))
         .fold(0.0, f64::max)
         + 14.0
-        + 26.0
+        + (text.label + 10.0)
         + 10.0)
         .ceil();
     let data_width = f64::from(options.panel_width) - gutter - RIGHT_MARGIN;
@@ -670,11 +674,11 @@ fn section_grid(
     let counts = count_note("training points", plotted, 0);
     let widest_text = legend
         .iter()
-        .map(|entry| text_width(&entry.text, 14.0) + 30.0 + 6.0 + 40.0)
-        .fold(text_width(&counts, NOTE_SIZE) + 16.0, f64::max);
+        .map(|entry| text_width(&entry.text, text.legend) + 30.0 + 6.0 + 40.0)
+        .fold(text_width(&counts, text.text) + 16.0, f64::max);
     let width = grid_width.max(widest_text).ceil();
     let grid_left = ((width - grid_width) / 2.0).floor();
-    let legend_layout = legend_rows(&legend, width - 40.0);
+    let legend_layout = legend_rows(&legend, width - 40.0, text.legend);
 
     // Band note: the largest half-width per measure, the uncertainty kind, and the narrow bands.
     let mut note_lines = Vec::new();
@@ -686,7 +690,7 @@ fn section_grid(
                 format!(
                     "{} ({})",
                     number(half_width),
-                    label_markup(&y_names[measure])
+                    text.markup(&y_names[measure])
                 )
             })
             .collect();
@@ -696,27 +700,27 @@ fn section_grid(
             None => "",
         };
         let note = format!("maximum band half-width: {}{clause}", widths.join(", "));
-        note_lines.extend(wrap_note(&note, width - 24.0));
+        note_lines.extend(wrap_note(&note, width - 24.0, text.text));
         let thin: Vec<String> = measures
             .iter()
             .zip(&narrow)
             .filter(|(_, narrow)| **narrow)
-            .map(|(&measure, _)| label_markup(&y_names[measure]))
+            .map(|(&measure, _)| text.markup(&y_names[measure]))
             .collect();
         if !thin.is_empty() {
             let note = format!(
                 "band narrower than 2 % of the axis range, hardly visible: {}",
                 thin.join(", ")
             );
-            note_lines.extend(wrap_note(&note, width - 24.0));
+            note_lines.extend(wrap_note(&note, width - 24.0, text.text));
         }
     }
     // One panel shows the note above the panel, as its title; more panels under the grid.
-    let note_height = note_lines.len() as f64 * (NOTE_SIZE + 4.0);
+    let note_height = note_lines.len() as f64 * (text.text + 4.0);
     let single = placed.len() == 1;
     let legend_top = 8.0;
     let header = legend_top
-        + legend_layout.len() as f64 * LEGEND_ROW
+        + legend_layout.len() as f64 * text.legend_row()
         + 6.0
         + if single { note_height } else { 0.0 };
     let footer = if single { 0.0 } else { note_height } + 22.0;
@@ -725,7 +729,7 @@ fn section_grid(
     let mut svg = format!(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\" viewBox=\"0 0 {width} {height}\" role=\"img\"><title>Model sections through the training mean</title><rect width=\"100%\" height=\"100%\" fill=\"{BACKGROUND}\"/><g font-family=\"{FONT_FAMILY}\" fill=\"{TEXT}\">"
     );
-    svg.push_str("<g font-size=\"14\">");
+    write!(svg, "<g font-size=\"{}\">", text.axes).unwrap();
     draw_legend(
         &mut svg,
         &legend,
@@ -733,6 +737,7 @@ fn section_grid(
         width,
         legend_top,
         Some((radius, opacity)),
+        text.legend,
     );
     svg.push_str("</g>");
     let note_top = if single {
@@ -743,9 +748,10 @@ fn section_grid(
     for (index, line) in note_lines.iter().enumerate() {
         write!(
             svg,
-            "<text x=\"{:.1}\" y=\"{:.1}\" text-anchor=\"middle\" font-size=\"{NOTE_SIZE}\" fill=\"{MUTED_TEXT}\">{line}</text>",
+            "<text x=\"{:.1}\" y=\"{:.1}\" text-anchor=\"middle\" font-size=\"{}\" fill=\"{MUTED_TEXT}\">{line}</text>",
             width / 2.0,
-            note_top + (index + 1) as f64 * (NOTE_SIZE + 4.0) - 4.0
+            note_top + (index + 1) as f64 * (text.text + 4.0) - 4.0,
+            text.text
         )
         .unwrap();
     }
@@ -763,8 +769,9 @@ fn section_grid(
     }
     write!(
         svg,
-        "<text x=\"8\" y=\"{:.1}\" font-size=\"{NOTE_SIZE}\" fill=\"{MUTED_TEXT}\">{counts}</text></g></svg>",
+        "<text x=\"8\" y=\"{:.1}\" font-size=\"{}\" fill=\"{MUTED_TEXT}\">{counts}</text></g></svg>",
         height - 7.0,
+        text.text,
     )
     .unwrap();
     Ok(SvgPlot {
@@ -870,10 +877,10 @@ fn check_section_prediction(
     Ok(())
 }
 
-/// Split a note into lines that fit `available` pixels at the note text size. A line breaks only
-/// after a ", " or "; " separator, so a part wider than the line stays whole. `note` is escaped
-/// markup; the separators stay at the line ends without their trailing space.
-fn wrap_note(note: &str, available: f64) -> Vec<String> {
+/// Split a note into lines that fit `available` pixels at the note text size `size`. A line breaks
+/// only after a ", " or "; " separator, so a part wider than the line stays whole. `note` is
+/// escaped markup; the separators stay at the line ends without their trailing space.
+fn wrap_note(note: &str, available: f64, size: f64) -> Vec<String> {
     let mut lines = Vec::new();
     let mut line = String::new();
     for part in note
@@ -881,7 +888,7 @@ fn wrap_note(note: &str, available: f64) -> Vec<String> {
         .flat_map(|part| part.split_inclusive(", "))
     {
         let joined = format!("{line}{part}");
-        if !line.is_empty() && text_width(joined.trim_end(), NOTE_SIZE) > available {
+        if !line.is_empty() && text_width(joined.trim_end(), size) > available {
             lines.push(line.trim_end().to_string());
             line = part.to_string();
         } else {

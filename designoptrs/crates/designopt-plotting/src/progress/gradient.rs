@@ -393,6 +393,7 @@ pub fn gradient_progress_svg(
     };
     compose(
         &title,
+        plot.text(),
         size,
         1,
         2,
@@ -617,12 +618,14 @@ fn local_panel(
             } else {
                 "middle"
             };
+            // The baseline offsets are 10 and 4 pixels for 12-pixel text; they follow the size.
+            let size = canvas.text.text;
             let baseline = if uy < -0.3 {
                 0.0
             } else if uy > 0.3 {
-                10.0
+                size * 10.0 / 12.0
             } else {
-                4.0
+                size * 4.0 / 12.0
             };
             halo_text(
                 &mut arrow,
@@ -631,6 +634,7 @@ fn local_panel(
                 anchor,
                 name,
                 color,
+                size,
             );
         }
         group(&mut canvas.svg, class, &arrow);

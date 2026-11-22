@@ -3,7 +3,7 @@
 
 //! Structural diagrams from supplied geometry and finite-element results, without solving a truss.
 
-use crate::diagnostic::{LABEL_FONT_SIZE, label_check};
+use crate::diagnostic::label_check;
 use crate::frame::{Colorbar, Handle, LegendEntry, line_color, number, scalar_key};
 use crate::scene::{SceneRenderExtras, render_scene};
 use crate::style::{BLUE, NEUTRAL_COLOR, PHASE_COLOR, hex};
@@ -82,8 +82,9 @@ impl TrussLineStyle {
 /// Text style of the member numbers ("bar numbers") of a truss diagram.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TrussTextStyle {
-    /// Font size in pixels, finite within (0,64]. `None` is the annotation-chip size, 12 pixels.
-    /// In a 3D scene, the test that leaves out overlapping labels uses this size.
+    /// Font size in pixels, finite within (0,64]. `None` is [`PlotOptions::text_font_size`], the
+    /// size of annotation chips (12 pixels by default). In a 3D scene, the test that leaves out
+    /// overlapping labels uses this size.
     pub fontsize: Option<f64>,
     /// Text color. `None` is `NEUTRAL_COLOR`. A light color ([`crate::style::is_light_color`])
     /// is drawn with its channels scaled by 0.6, with and without the chip.
@@ -94,7 +95,8 @@ pub struct TrussTextStyle {
 }
 
 impl Default for TrussTextStyle {
-    /// Use 12-pixel `NEUTRAL_COLOR` text on a white chip.
+    /// Use `NEUTRAL_COLOR` text of [`PlotOptions::text_font_size`] (12 pixels by default) on a
+    /// white chip.
     fn default() -> Self {
         Self {
             fontsize: None,
@@ -331,7 +333,10 @@ pub fn truss_diagnostic_svg(
     let displayed_pattern = displayed.linestyle.unwrap_or(LinePattern::Solid);
     // An explicit width replaces the area-scaled widths of the displayed truss.
     let member_width = |i: usize| displayed.linewidth.unwrap_or_else(|| width_of(i));
-    let number_size = style.bar_number_options.fontsize.unwrap_or(LABEL_FONT_SIZE);
+    let number_size = style
+        .bar_number_options
+        .fontsize
+        .unwrap_or(options.text_font_size);
     let number_color = style.bar_number_options.color.unwrap_or(NEUTRAL_COLOR);
     let response_of = |i: usize| data.responses.map_or(0.0, |v| v[i]);
     let omitted = (0..data.members.len())
@@ -400,7 +405,7 @@ pub fn truss_diagnostic_svg(
             legend.push(LegendEntry {
                 text: format!(
                     "{text} {}: {}",
-                    crate::label_markup(&style.area_label),
+                    options.text().markup(&style.area_label),
                     number(values[index])
                 ),
                 handle: Handle::Line {
@@ -433,7 +438,7 @@ pub fn truss_diagnostic_svg(
         .is_some_and(|values| values.iter().any(|v| v.is_finite()))
         .then(|| Colorbar {
             axis: responses,
-            label: crate::label_markup(&style.response_label),
+            label: options.text().markup(&style.response_label),
             map,
             integer: false,
             data: crate::frame::data_range(response_values.iter().copied()),
@@ -605,7 +610,7 @@ pub fn truss_diagnostic_svg(
             colorbar,
             extra_note: escape(&note),
             count_note: Some(count),
-            label_font_size: number_size,
+            label_font_size: Some(number_size),
             label_color: number_color,
             label_chip: style.bar_number_options.bbox,
             turn_frame: false,

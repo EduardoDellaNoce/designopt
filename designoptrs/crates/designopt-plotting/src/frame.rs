@@ -23,19 +23,13 @@
 use crate::style::{
     AXIS, BACKGROUND, FONT_FAMILY, GRID, MUTED_TEXT, MarkerShape, TEXT, hex, is_light_color,
 };
-use crate::{Axis, AxisScale, PlotOptions, Result, SvgPlot, escape, invalid};
+use crate::{Axis, AxisScale, FigureText, PlotOptions, Result, SvgPlot, escape, invalid};
 use std::fmt::Write;
 
-/// Base text size of tick labels and legend entries, in pixels.
-const FONT_SIZE: f64 = 14.0;
-/// Text size of axis labels, in pixels.
-const LABEL_SIZE: f64 = 16.0;
-/// Text size of the title, in pixels.
-const TITLE_SIZE: f64 = 18.0;
-/// Text size of method notes and counts, in pixels.
-const NOTE_SIZE: f64 = 12.0;
-/// Height of one legend row, in pixels.
-pub(crate) const LEGEND_ROW: f64 = 21.0;
+// Text sizes come from `PlotOptions` through `FigureText`: tick labels and the root group take
+// the axes size, axis labels and color-key titles the label size, the title the title size,
+// method and count notes the general text size, and legend entries the legend size. A legend
+// row is 1.5 legend sizes high. Layout bands grow with the text that they hold.
 
 /// Marker shape. All shapes of one radius enclose the same area, so peers have equal weight.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -452,6 +446,8 @@ pub(crate) struct Canvas {
     pub(crate) width: f64,
     pub(crate) height: f64,
     pub(crate) figure_height: f64,
+    /// Text sizes and interpreter of the figure, from its [`PlotOptions`].
+    pub(crate) text: FigureText,
     items: &'static str,
 }
 
@@ -478,12 +474,13 @@ pub(crate) fn spatial_equal_aspect(options: &PlotOptions) -> bool {
     options.equal_aspect.unwrap_or_else(|| shared_unit(options))
 }
 
-/// Return the escaped color-key label of `options`, or `default` when the option is empty.
+/// Return the escaped color-key label of `options`, with the markup of `options.interpreter`, or
+/// `default` when the option is empty.
 pub(crate) fn color_label(options: &PlotOptions, default: &str) -> String {
     if options.color_label.is_empty() {
         default.into()
     } else {
-        crate::label_markup(&options.color_label)
+        options.text().markup(&options.color_label)
     }
 }
 
@@ -555,13 +552,14 @@ impl Canvas {
             require_linear_scales(options)?;
             (AxisScale::Linear, AxisScale::Linear)
         };
+        let text = options.text();
         let figure_width = options.width as f64;
         let mut figure_height = options.height as f64;
         // Vertical layout of the header.
         let mut top = 8.0;
         let mut title_y = None;
         if !options.title.is_empty() {
-            top += TITLE_SIZE + 4.0;
+            top += text.title + 4.0;
             title_y = Some(top);
             top += 4.0;
         }
@@ -595,9 +593,9 @@ impl Canvas {
                         )
                     };
                     if !line.is_empty()
-                        && text_width(&joined_measure, NOTE_SIZE) > figure_width - 24.0
+                        && text_width(&joined_measure, text.text) > figure_width - 24.0
                     {
-                        top += NOTE_SIZE + 4.0;
+                        top += text.text + 4.0;
                         note_lines.push((top, line));
                         line = part.to_string();
                         line_measure = measure.to_string();
@@ -606,26 +604,28 @@ impl Canvas {
                         line_measure = joined_measure;
                     }
                 }
-                top += NOTE_SIZE + 4.0;
+                top += text.text + 4.0;
                 note_lines.push((top, line));
             }
         }
-        let rows = legend_rows(&decor.legend, figure_width - 40.0);
+        let rows = legend_rows(&decor.legend, figure_width - 40.0, text.legend);
         let legend_top = top + 6.0;
-        top =
-            legend_top + legend_height(&decor.legend, &rows) + if decor.axes { 12.0 } else { 6.0 };
+        top = legend_top
+            + legend_height(&decor.legend, &rows, text.legend)
+            + if decor.axes { 12.0 } else { 6.0 };
         let has_x_label = decor.axes && !options.x_label.is_empty();
         let has_y_label = decor.axes && decor.vertical_axis && !options.y_label.is_empty();
         let bottom = if decor.axes {
             let label_band = has_x_label || decor.reserve_x_label;
             let tick_band = if decor.x_tick_labels {
-                8.0 + FONT_SIZE + 6.0
+                8.0 + text.axes + 6.0
             } else {
                 8.0
             };
-            tick_band + if label_band { LABEL_SIZE + 10.0 } else { 0.0 } + 18.0
+            // The count note line: 18 pixels for 12-pixel text.
+            tick_band + if label_band { text.label + 10.0 } else { 0.0 } + text.text + 6.0
         } else {
-            24.0
+            text.text + 12.0
         };
         // Horizontal layout: the color key on the right of the data area. Left of the bar, a mark
         // column holds the labels of the data extremes inside the key ("min −1.75"); right of
@@ -636,21 +636,21 @@ impl Canvas {
                 // A banded key labels its edges and has no data marks on its left.
                 let width = edges
                     .iter()
-                    .map(|&edge| text_width(&number(edge), FONT_SIZE))
+                    .map(|&edge| text_width(&number(edge), text.axes))
                     .fold(0.0, f64::max);
                 return (ticks, width, 0.0);
             }
             let ends = data_marks(c, 0.0)
                 .iter()
-                .map(|(_, text)| text_width(text, FONT_SIZE))
-                .chain([number(c.axis.low), number(c.axis.high)].map(|t| text_width(&t, FONT_SIZE)))
+                .map(|(_, label)| text_width(label, text.axes))
+                .chain([number(c.axis.low), number(c.axis.high)].map(|t| text_width(&t, text.axes)))
                 .fold(0.0, f64::max);
-            let width = ticks.max_width().max(ends);
+            let width = ticks.max_width(text.axes).max(ends);
             // The mark labels end 7 pixels left of the bar and share the 18-pixel gap between
             // the data area and the key, keeping 7 pixels clear of the data area.
             let marks = inner_marks(c)
                 .iter()
-                .map(|(_, text)| text_width(text, FONT_SIZE) - 4.0)
+                .map(|(_, label)| text_width(label, text.axes) - 4.0)
                 .fold(0.0, f64::max);
             (ticks, width, marks)
         });
@@ -659,9 +659,9 @@ impl Canvas {
                 let lines = decor
                     .colorbar
                     .as_ref()
-                    .map_or(1, |c| key_title_lines(&c.label, 120.0).len())
+                    .map_or(1, |c| key_title_lines(&c.label, 120.0, text.label).len())
                     as f64;
-                18.0 + marks + 14.0 + 7.0 + width + 10.0 + lines * (LABEL_SIZE + 2.0) + 10.0
+                18.0 + marks + 14.0 + 7.0 + width + 10.0 + lines * (text.label + 2.0) + 10.0
             }
             None => 24.0,
         };
@@ -743,8 +743,8 @@ impl Canvas {
                 // A 3D scene keeps this margin for its orientation triad.
                 150.0
             } else if decor.vertical_axis {
-                14.0 + if has_y_label { LABEL_SIZE + 10.0 } else { 0.0 }
-                    + y_ticks.max_width()
+                14.0 + if has_y_label { text.label + 10.0 } else { 0.0 }
+                    + y_ticks.max_width(text.axes)
                     + 10.0
             } else {
                 24.0
@@ -793,7 +793,7 @@ impl Canvas {
         // On a logarithmic axis, fewer ticks means a larger stride between labeled decades.
         while x_ticks.values.len() > 2 {
             let spacing = width / (x.high - x.low) * x_ticks.step;
-            if spacing >= x_ticks.max_width() + 16.0 {
+            if spacing >= x_ticks.max_width(text.axes) + 16.0 {
                 break;
             }
             let fewer = x_ticks.values.len() - 1;
@@ -819,7 +819,7 @@ impl Canvas {
                     let xs = Ticks::with_step(x, step, false)?;
                     let ys = Ticks::with_step(y, step, false)?;
                     let spacing = pixels_per_unit * step;
-                    (spacing >= xs.max_width() + 16.0).then_some((spacing, xs, ys))
+                    (spacing >= xs.max_width(text.axes) + 16.0).then_some((spacing, xs, ys))
                 })
                 .collect();
             let three = |t: &(f64, Ticks, Ticks)| t.1.values.len() >= 3 && t.2.values.len() >= 3;
@@ -850,8 +850,11 @@ impl Canvas {
             };
             // Thinning needs both many labels and measured crowding: labels closer than 2.5
             // label widths.
-            let crowded =
-                pixels_per_unit * step < 2.5 * x_ticks.max_width().max(y_ticks.max_width());
+            let crowded = pixels_per_unit * step
+                < 2.5
+                    * x_ticks
+                        .max_width(text.axes)
+                        .max(y_ticks.max_width(text.axes));
             let long = (x_ticks.values.len() > 6 || y_ticks.values.len() > 6) && crowded;
             if let (true, Some(x_coarse), Some(y_coarse)) =
                 (long, coarse_of(&x_ticks, x), coarse_of(&y_ticks, y))
@@ -875,27 +878,30 @@ impl Canvas {
             }
         }
         let mut svg = format!(
-            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{}\" height=\"{}\" viewBox=\"0 0 {} {}\" role=\"img\"><title>{}</title><rect width=\"100%\" height=\"100%\" fill=\"{BACKGROUND}\"/><g font-family=\"{FONT_FAMILY}\" font-size=\"{FONT_SIZE}\" fill=\"{TEXT}\">",
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{}\" height=\"{}\" viewBox=\"0 0 {} {}\" role=\"img\"><title>{}</title><rect width=\"100%\" height=\"100%\" fill=\"{BACKGROUND}\"/><g font-family=\"{FONT_FAMILY}\" font-size=\"{}\" fill=\"{TEXT}\">",
             options.width,
             figure_height,
             options.width,
             figure_height,
             escape(&options.title),
+            text.axes,
         );
         if let Some(baseline) = title_y {
             write!(
                 svg,
-                "<text x=\"{:.1}\" y=\"{baseline:.1}\" text-anchor=\"middle\" font-size=\"{TITLE_SIZE}\">{}</text>",
+                "<text x=\"{:.1}\" y=\"{baseline:.1}\" text-anchor=\"middle\" font-size=\"{}\">{}</text>",
                 figure_width / 2.0,
-                crate::label_markup(&options.title)
+                text.title,
+                text.markup(&options.title)
             )
             .unwrap();
         }
         for (baseline, line) in &note_lines {
             write!(
                 svg,
-                "<text x=\"{:.1}\" y=\"{baseline:.1}\" text-anchor=\"middle\" font-size=\"{NOTE_SIZE}\" fill=\"{MUTED_TEXT}\">{line}</text>",
-                figure_width / 2.0
+                "<text x=\"{:.1}\" y=\"{baseline:.1}\" text-anchor=\"middle\" font-size=\"{}\" fill=\"{MUTED_TEXT}\">{line}</text>",
+                figure_width / 2.0,
+                text.text
             )
             .unwrap();
         }
@@ -906,6 +912,7 @@ impl Canvas {
             figure_width,
             legend_top,
             decor.legend_marker,
+            text.legend,
         );
         write!(
             svg,
@@ -954,17 +961,17 @@ impl Canvas {
                 "<path d=\"{ticks}\" stroke=\"{AXIS}\" stroke-width=\"1\" fill=\"none\"/>"
             )
             .unwrap();
-            for (value, text) in x_ticks
+            for (value, label) in x_ticks
                 .values
                 .iter()
                 .zip(&x_ticks.labels)
-                .filter(|(_, text)| decor.x_tick_labels && !text.is_empty())
+                .filter(|(_, label)| decor.x_tick_labels && !label.is_empty())
             {
                 write!(
                     svg,
-                    "<text x=\"{:.2}\" y=\"{:.2}\" text-anchor=\"middle\">{text}</text>",
+                    "<text x=\"{:.2}\" y=\"{:.2}\" text-anchor=\"middle\">{label}</text>",
                     canvas_x(*value),
-                    top + height + 8.0 + FONT_SIZE
+                    top + height + 8.0 + text.axes
                 )
                 .unwrap();
             }
@@ -973,22 +980,22 @@ impl Canvas {
                     svg,
                     "<text x=\"{:.2}\" y=\"{:.2}\" text-anchor=\"end\">{factor}</text>",
                     left + width,
-                    top + height + 8.0 + 2.0 * FONT_SIZE + 4.0
+                    top + height + 8.0 + 2.0 * text.axes + 4.0
                 )
                 .unwrap();
             }
             if decor.vertical_axis {
-                for (value, text) in y_ticks
+                for (value, label) in y_ticks
                     .values
                     .iter()
                     .zip(&y_ticks.labels)
-                    .filter(|(_, text)| decor.y_tick_labels && !text.is_empty())
+                    .filter(|(_, label)| decor.y_tick_labels && !label.is_empty())
                 {
                     write!(
                         svg,
-                        "<text x=\"{:.2}\" y=\"{:.2}\" text-anchor=\"end\">{text}</text>",
+                        "<text x=\"{:.2}\" y=\"{:.2}\" text-anchor=\"end\">{label}</text>",
                         left - 9.0,
-                        canvas_y(*value) + FONT_SIZE * 0.35
+                        canvas_y(*value) + text.axes * 0.35
                     )
                     .unwrap();
                 }
@@ -1004,20 +1011,22 @@ impl Canvas {
             if has_x_label {
                 write!(
                     svg,
-                    "<text x=\"{:.2}\" y=\"{:.2}\" text-anchor=\"middle\" font-size=\"{LABEL_SIZE}\">{}</text>",
+                    "<text x=\"{:.2}\" y=\"{:.2}\" text-anchor=\"middle\" font-size=\"{}\">{}</text>",
                     left + width / 2.0,
-                    top + height + 8.0 + FONT_SIZE + 8.0 + LABEL_SIZE,
-                    crate::label_markup(&options.x_label)
+                    top + height + 8.0 + text.axes + 8.0 + text.label,
+                    text.label,
+                    text.markup(&options.x_label)
                 )
                 .unwrap();
             }
             if has_y_label {
                 write!(
                     svg,
-                    "<text transform=\"translate({:.2},{:.2}) rotate(-90)\" text-anchor=\"middle\" font-size=\"{LABEL_SIZE}\">{}</text>",
-                    left - y_ticks.max_width() - 19.0 - LABEL_SIZE * 0.2,
+                    "<text transform=\"translate({:.2},{:.2}) rotate(-90)\" text-anchor=\"middle\" font-size=\"{}\">{}</text>",
+                    left - y_ticks.max_width(text.axes) - 19.0 - text.label * 0.2,
                     top + height / 2.0,
-                    crate::label_markup(&options.y_label)
+                    text.label,
+                    text.markup(&options.y_label)
                 )
                 .unwrap();
             }
@@ -1036,6 +1045,7 @@ impl Canvas {
                 left + width + 18.0 + marks,
                 top + (height - key_height) / 2.0,
                 key_height,
+                text,
             );
         }
         svg.push_str("<g clip-path=\"url(#data)\">");
@@ -1050,6 +1060,7 @@ impl Canvas {
             width,
             height,
             figure_height,
+            text,
             items: decor.items,
         })
     }
@@ -1126,8 +1137,9 @@ impl Canvas {
     ) -> SvgPlot {
         write!(
             self.svg,
-            "</g><text x=\"8\" y=\"{:.1}\" font-size=\"{NOTE_SIZE}\" fill=\"{MUTED_TEXT}\">{note}</text></g></svg>",
-            self.figure_height - 7.0
+            "</g><text x=\"8\" y=\"{:.1}\" font-size=\"{}\" fill=\"{MUTED_TEXT}\">{note}</text></g></svg>",
+            self.figure_height - 7.0,
+            self.text.text
         )
         .unwrap();
         SvgPlot {
@@ -1361,11 +1373,11 @@ impl Ticks {
         }
     }
 
-    /// Estimated width of the widest label, in pixels.
-    pub(crate) fn max_width(&self) -> f64 {
+    /// Estimated width of the widest label at the tick-label size `size`, in pixels.
+    pub(crate) fn max_width(&self, size: f64) -> f64 {
         self.labels
             .iter()
-            .map(|label| text_width(label, FONT_SIZE))
+            .map(|label| text_width(label, size))
             .fold(0.0, f64::max)
     }
 }
@@ -1645,16 +1657,17 @@ pub(crate) fn text_width(markup: &str, size: f64) -> f64 {
     count * size * 0.5
 }
 
-/// Split legend entries into rows that fit `available` pixels. Each row lists entry indices.
-/// The entries keep their order. When they need several rows, the rows are balanced: the row
-/// width is the smallest that still needs no more rows than `available` does, so no entry stands
-/// alone on a last row while a full row sits above it.
-pub(crate) fn legend_rows(entries: &[LegendEntry], available: f64) -> Vec<Vec<usize>> {
+/// Split legend entries into rows that fit `available` pixels, for entry text of `size` pixels.
+/// Each row lists entry indices. The entries keep their order. When they need several rows, the
+/// rows are balanced: the row width is the smallest that still needs no more rows than
+/// `available` does, so no entry stands alone on a last row while a full row sits above it.
+pub(crate) fn legend_rows(entries: &[LegendEntry], available: f64, size: f64) -> Vec<Vec<usize>> {
+    let width = |entry: &LegendEntry| entry_width(entry, size);
     let fill = |limit: f64| {
         let mut rows: Vec<Vec<usize>> = Vec::new();
         let mut used = f64::INFINITY;
         for (index, entry) in entries.iter().enumerate() {
-            let size = entry_width(entry);
+            let size = width(entry);
             if used + size > limit {
                 rows.push(Vec::new());
                 used = 0.0;
@@ -1669,9 +1682,8 @@ pub(crate) fn legend_rows(entries: &[LegendEntry], available: f64) -> Vec<Vec<us
         return rows;
     }
     // Narrow the limit in steps of 10 pixels while the row count stays the same.
-    let total: f64 = entries.iter().map(entry_width).sum();
-    let mut limit =
-        (total / rows.len() as f64).max(entries.iter().map(entry_width).fold(0.0, f64::max));
+    let total: f64 = entries.iter().map(width).sum();
+    let mut limit = (total / rows.len() as f64).max(entries.iter().map(width).fold(0.0, f64::max));
     while limit < available {
         let balanced = fill(limit);
         if balanced.len() <= rows.len() {
@@ -1710,31 +1722,36 @@ fn entry_lines(entry: &LegendEntry) -> Vec<&str> {
     }
 }
 
-/// Width of one legend entry: handle, gap, widest text line, and the space before the next entry.
-fn entry_width(entry: &LegendEntry) -> f64 {
+/// Width of one legend entry with text of `size` pixels: handle, gap, widest text line, and the
+/// space before the next entry.
+fn entry_width(entry: &LegendEntry, size: f64) -> f64 {
     let text = entry_lines(entry)
         .iter()
-        .map(|line| text_width(line, FONT_SIZE))
+        .map(|line| text_width(line, size))
         .fold(0.0, f64::max);
     handle_width(&entry.handle) + 6.0 + text + 22.0
 }
 
-/// Return the height of legend rows: each row takes one [`LEGEND_ROW`] per line of its entry with
-/// the most lines, so a row of one-line entries is one [`LEGEND_ROW`] high.
-pub(crate) fn legend_height(entries: &[LegendEntry], rows: &[Vec<usize>]) -> f64 {
+/// Return the height of legend rows for entry text of `size` pixels: each row takes one row
+/// height (1.5 times `size`, 21 pixels at 14) per line of its entry with the most lines, so a row
+/// of one-line entries is one row height high.
+pub(crate) fn legend_height(entries: &[LegendEntry], rows: &[Vec<usize>], size: f64) -> f64 {
     rows.iter()
         .map(|row| {
             row.iter()
                 .map(|&i| entry_lines(&entries[i]).len())
                 .max()
                 .unwrap_or(1) as f64
-                * LEGEND_ROW
+                * 1.5
+                * size
         })
         .sum()
 }
 
-/// Draw the legend rows centered above the data area. An entry with a line break in its text
-/// writes one line per row height, with its handle at the middle of its lines.
+/// Draw the legend rows centered above the data area, with entry text of `size` pixels (the
+/// legend size of [`PlotOptions`]), written as an explicit `font-size`. An entry with a line
+/// break in its text writes one line per row height (1.5 times `size`), with its handle at the
+/// middle of its lines.
 pub(crate) fn draw_legend(
     svg: &mut String,
     entries: &[LegendEntry],
@@ -1742,28 +1759,34 @@ pub(crate) fn draw_legend(
     figure_width: f64,
     top: f64,
     marker: Option<(f64, f64)>,
+    size: f64,
 ) {
+    let row_height = 1.5 * size;
     let mut row_top = top;
     for row in rows {
-        let total: f64 = row.iter().map(|&i| entry_width(&entries[i])).sum::<f64>() - 22.0;
+        let total: f64 = row
+            .iter()
+            .map(|&i| entry_width(&entries[i], size))
+            .sum::<f64>()
+            - 22.0;
         let mut x = (figure_width - total) / 2.0;
         for &index in row {
             let entry = &entries[index];
             let lines = entry_lines(entry);
-            let middle = row_top + lines.len() as f64 * LEGEND_ROW / 2.0;
+            let middle = row_top + lines.len() as f64 * row_height / 2.0;
             draw_handle(svg, &entry.handle, x, middle, marker);
             for (line_index, line) in lines.iter().enumerate() {
                 write!(
                     svg,
-                    "<text x=\"{:.2}\" y=\"{:.2}\">{line}</text>",
+                    "<text x=\"{:.2}\" y=\"{:.2}\" font-size=\"{size}\">{line}</text>",
                     x + handle_width(&entry.handle) + 6.0,
-                    row_top + (line_index as f64 + 0.5) * LEGEND_ROW + FONT_SIZE * 0.35,
+                    row_top + (line_index as f64 + 0.5) * row_height + size * 0.35,
                 )
                 .unwrap();
             }
-            x += entry_width(entry);
+            x += entry_width(entry, size);
         }
-        row_top += legend_height(entries, std::slice::from_ref(row));
+        row_top += legend_height(entries, std::slice::from_ref(row), size);
     }
 }
 
@@ -1904,15 +1927,19 @@ fn draw_handle(svg: &mut String, handle: &Handle, x: f64, middle: f64, marker: O
     }
 }
 
-/// Draw a vertical color key with ticks and a rotated label.
-/// An integer key with at most 24 classes is drawn as stepped blocks, one per integer. Blocks are
-/// labeled at their centers; when blocks are lower than 16 pixels, every k-th block is labeled, so
-/// labels do not collide. A continuous key is a gradient with nice ticks. The two key ends are
+/// Draw a vertical color key with ticks and a rotated label, with the tick-label and label sizes
+/// of `text`. An integer key with at most 24 classes is drawn as stepped blocks, one per integer.
+/// Blocks are labeled at their centers; when blocks are lower than the tick-label size plus 2
+/// pixels (16 pixels at 14), every k-th block is labeled, so labels do not collide. A continuous key is a gradient with nice ticks. The two key ends are
 /// always labeled on the right of the bar; a data extreme that prints like an end labels it
 /// ("max 0.884"). Other data extremes get a dark mark across the bar and a label ("min −1.75") in
 /// the mark column on the left of the bar at `x`, which the layout reserves; two such labels
 /// closer than a text line move apart with short leaders. Tick labels stay evenly spaced: only a
 /// tick label that would touch an end label is left out (its tick mark stays).
+#[allow(
+    clippy::too_many_arguments,
+    reason = "The key, its ticks, its label column, its rectangle, and the text sizes are distinct inputs of one key."
+)]
 fn draw_colorbar(
     svg: &mut String,
     colorbar: &Colorbar,
@@ -1921,12 +1948,22 @@ fn draw_colorbar(
     x: f64,
     top: f64,
     height: f64,
+    text: FigureText,
 ) {
     let axis = colorbar.axis;
     let classes = axis.high - axis.low + 1.0;
     let mut path = String::new();
     if let Some(edges) = &colorbar.bands {
-        draw_bands(svg, &mut path, colorbar.map, edges, x, top, height);
+        draw_bands(
+            svg,
+            &mut path,
+            colorbar.map,
+            edges,
+            x,
+            top,
+            height,
+            text.axes,
+        );
     } else if colorbar.integer
         && axis.low.fract() == 0.0
         && axis.high.fract() == 0.0
@@ -1934,7 +1971,7 @@ fn draw_colorbar(
     {
         let count = classes as usize;
         let block = height / count as f64;
-        let every = (16.0 / block).ceil().max(1.0) as usize;
+        let every = ((text.axes + 2.0) / block).ceil().max(1.0) as usize;
         for i in 0..count {
             let value = axis.low + i as f64;
             let fraction = if count > 1 {
@@ -1966,7 +2003,7 @@ fn draw_colorbar(
                 svg,
                 "<text x=\"{:.2}\" y=\"{:.2}\">{}</text>",
                 x + 21.0,
-                middle + FONT_SIZE * 0.35,
+                middle + text.axes * 0.35,
                 signed(value, 0)
             )
             .unwrap();
@@ -2020,23 +2057,23 @@ fn draw_colorbar(
         // an end labels that end ("max 0.884"). Other data extremes get a dark mark across the
         // bar and a label on its left, so they never displace a tick label: the tick labels stay
         // evenly spaced and leave out only those that would touch an end label.
-        let close = FONT_SIZE + 6.0;
+        let close = text.axes + 6.0;
         let position = |value: f64| top + height * (1.0 - axis.fraction(value));
         let marks = data_marks(colorbar, 0.0);
         let mut taken: Vec<f64> = Vec::new();
         for value in [axis.low, axis.high] {
             let y = position(value);
             write!(path, "M{:.2},{y:.2}h4", x + 14.0).unwrap();
-            let text = marks
+            let label = marks
                 .iter()
                 .find(|(mark, _)| same_print(*mark, value))
-                .map_or_else(|| number(value), |(_, text)| text.clone());
+                .map_or_else(|| number(value), |(_, label)| label.clone());
             taken.push(y);
             write!(
                 svg,
-                "<text x=\"{:.2}\" y=\"{:.2}\" fill=\"{MUTED_TEXT}\">{text}</text>",
+                "<text x=\"{:.2}\" y=\"{:.2}\" fill=\"{MUTED_TEXT}\">{label}</text>",
                 x + 21.0,
-                y + FONT_SIZE * 0.35
+                y + text.axes * 0.35
             )
             .unwrap();
         }
@@ -2050,7 +2087,7 @@ fn draw_colorbar(
             let half = close / 2.0 * if a <= b { 1.0 } else { -1.0 };
             label_ys = vec![middle - half, middle + half];
         }
-        for ((value, text), label_y) in inner.iter().zip(label_ys) {
+        for ((value, label), label_y) in inner.iter().zip(label_ys) {
             let y = position(*value);
             write!(path, "M{:.2},{y:.2}h18", x - 4.0).unwrap();
             if (label_y - y).abs() > 0.5 {
@@ -2058,9 +2095,9 @@ fn draw_colorbar(
             }
             write!(
                 svg,
-                "<text x=\"{:.2}\" y=\"{:.2}\" text-anchor=\"end\" fill=\"{MUTED_TEXT}\">{text}</text>",
+                "<text x=\"{:.2}\" y=\"{:.2}\" text-anchor=\"end\" fill=\"{MUTED_TEXT}\">{label}</text>",
                 x - 7.0,
-                label_y + FONT_SIZE * 0.35
+                label_y + text.axes * 0.35
             )
             .unwrap();
         }
@@ -2068,7 +2105,7 @@ fn draw_colorbar(
         // label column that the layout reserved for the default ticks.
         let denser = Ticks::new(axis, ((height / 40.0).floor() as usize).clamp(4, 10), false);
         let ticks = if denser.values.len() > ticks.values.len()
-            && denser.max_width() <= label_width + 0.5
+            && denser.max_width(text.axes) <= label_width + 0.5
         {
             &denser
         } else {
@@ -2077,13 +2114,13 @@ fn draw_colorbar(
         // A tick label keeps about 1.7 text heights from an end label, so the ends stand apart,
         // and one text line from another tick label. Zero is placed first: on a diverging key it
         // marks the change of sign.
-        let from_end = 1.7 * FONT_SIZE;
+        let from_end = 1.7 * text.axes;
         let end_ys = taken.clone();
         let mut order: Vec<(f64, &String)> =
             ticks.values.iter().copied().zip(&ticks.labels).collect();
         order.sort_by_key(|(value, _)| *value != 0.0);
         let mut tick_ys: Vec<f64> = Vec::new();
-        for (value, text) in order {
+        for (value, label) in order {
             let y = position(value);
             if end_ys.iter().any(|p| (p - y).abs() <= from_end)
                 || tick_ys.iter().any(|p| (p - y).abs() <= close)
@@ -2094,9 +2131,9 @@ fn draw_colorbar(
             write!(path, "M{:.2},{y:.2}h4", x + 14.0).unwrap();
             write!(
                 svg,
-                "<text x=\"{:.2}\" y=\"{:.2}\">{text}</text>",
+                "<text x=\"{:.2}\" y=\"{:.2}\">{label}</text>",
                 x + 21.0,
-                y + FONT_SIZE * 0.35
+                y + text.axes * 0.35
             )
             .unwrap();
         }
@@ -2115,15 +2152,16 @@ fn draw_colorbar(
     )
     .unwrap();
     // The title wraps when it is longer than the key; the margin reserved room for two lines.
-    for (line_index, line) in key_title_lines(&colorbar.label, height.max(120.0))
+    for (line_index, line) in key_title_lines(&colorbar.label, height.max(120.0), text.label)
         .iter()
         .enumerate()
     {
         write!(
             svg,
-            "<text transform=\"translate({:.2},{:.2}) rotate(-90)\" text-anchor=\"middle\" font-size=\"{LABEL_SIZE}\">{line}</text>",
-            x + 21.0 + label_width + 10.0 + LABEL_SIZE * 0.8 + line_index as f64 * (LABEL_SIZE + 2.0),
-            top + height / 2.0
+            "<text transform=\"translate({:.2},{:.2}) rotate(-90)\" text-anchor=\"middle\" font-size=\"{}\">{line}</text>",
+            x + 21.0 + label_width + 10.0 + text.label * 0.8 + line_index as f64 * (text.label + 2.0),
+            top + height / 2.0,
+            text.label
         )
         .unwrap();
     }
@@ -2135,8 +2173,13 @@ fn draw_colorbar(
 /// inner edge gets a thin line across the bar; a field key draws it in the contour-line color,
 /// so the key shows the drawn contour lines. Edges are labeled from the lowest one: every edge
 /// when at most nine edges exist and they are one text line apart, otherwise every second edge
-/// (or a larger stride that keeps one text line between labels). The highest edge is always
-/// labeled; a strided label closer to it than one text line is left out. Tick marks go to `path`.
+/// (or a larger stride that keeps one text line between labels). A text line is the tick-label
+/// size `size` plus 4 pixels. The highest edge is always labeled; a strided label closer to it
+/// than one text line is left out. Tick marks go to `path`.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "The output buffers, the map, the edges, the key rectangle, and the text size are distinct inputs of one key."
+)]
 fn draw_bands(
     svg: &mut String,
     path: &mut String,
@@ -2145,6 +2188,7 @@ fn draw_bands(
     x: f64,
     top: f64,
     height: f64,
+    size: f64,
 ) {
     let count = edges.len().saturating_sub(1).max(1);
     let block = height / count as f64;
@@ -2192,7 +2236,7 @@ fn draw_bands(
         hex(crate::style::BOUNDS_OUTLINE_COLOR)
     )
     .unwrap();
-    let spacing = FONT_SIZE + 4.0;
+    let spacing = size + 4.0;
     let stride = (if edges.len() <= 9 { 1 } else { 2 }).max((spacing / block).ceil() as usize);
     let last = edges.len().saturating_sub(1);
     for (index, &edge) in edges.iter().enumerate() {
@@ -2207,19 +2251,19 @@ fn draw_bands(
             svg,
             "<text x=\"{:.2}\" y=\"{:.2}\">{}</text>",
             x + 21.0,
-            y + FONT_SIZE * 0.35,
+            y + size * 0.35,
             number(edge)
         )
         .unwrap();
     }
 }
 
-/// Split a color-key title wider than `limit` pixels (the key height) into two lines at the space
-/// outside markup tags nearest its middle, so a rotated title does not run past its key. A
-/// shorter title, or one without a space, stays one line. The layout reserves room for two lines
-/// for any title wider than 120 pixels.
-pub(crate) fn key_title_lines(label: &str, limit: f64) -> Vec<String> {
-    if text_width(label, LABEL_SIZE) <= limit {
+/// Split a color-key title of `size` pixels wider than `limit` pixels (the key height) into two
+/// lines at the space outside markup tags nearest its middle, so a rotated title does not run past
+/// its key. A shorter title, or one without a space, stays one line. The layout reserves room for
+/// two lines for any title wider than 120 pixels.
+pub(crate) fn key_title_lines(label: &str, limit: f64, size: f64) -> Vec<String> {
+    if text_width(label, size) <= limit {
         return vec![label.to_string()];
     }
     let middle = label.len() / 2;
