@@ -183,8 +183,10 @@ The three package examples follow this pattern. `cargo run -p designopt-plotting
 `--example scientific_gallery`, and `--example point_progress_gallery` save into `RESULTS/<example>/<timestamp>`
 below the current folder, write `index.html`, and open it. `--output DIRECTORY` replaces `RESULTS` as the parent folder.
 `--no-show` saves without opening the viewer. These examples exist to export SVG files, so they always save.
-`point_progress_gallery` runs two `designopt-point` solvers and also writes frame sequences, and, built with
-`--features gif-export`, one GIF file.
+`point_progress_gallery` runs three `designopt-point` solvers (conjugate gradients, sequential quadratic programming,
+and differential evolution with the seeded generator `ChaCha8Rng::seed_from_u64(0)`), evaluates each objective
+background once with `objective_landscape`, and also writes frame sequences, and, built with `--features gif-export`,
+one GIF file.
 
 ## Plot functions
 
@@ -228,7 +230,9 @@ below the current folder, write `index.html`, and open it. `--output DIRECTORY` 
 | `gradient_progress_svg` | Retained gradient steps of a two- or three-variable run (`GradientProgressData`): a local view of one step with the gradient and search-direction arrows, beside the accepted path in the whole design space. One frame per step. |
 | `line_search_progress_svg` | The trials of one line search (`LineSearchTrace`): step size against objective, by phase, with the selected step, its kind (`LineSearchSelection`), and an optional caller-evaluated curve. One frame per trial. |
 | `constraint_progress_svg` | A constrained run (`ConstraintProgressData`): the design path with feasibility markers, constraint boundaries, and the infeasible region, beside the objective and the largest-violation histories. One frame per path row (two variables). |
-| `objective_progress_svg` | A recorded path, optional populations, and contour slices (`ObjectiveProgressData`) in coordinate-pair panels beside the objective history. One frame per path row. |
+| `objective_progress_svg` | A recorded path, optional populations, and contour slices (`ObjectiveProgressData`) in coordinate-pair panels beside the objective history, drawn with one of the six `HistoryRenderer` values of `line_type`. One frame per path row. |
+| `population_progress_svg` | The retained generations of a population run (`PopulationProgressData` with `PopulationFrame` records): the current and the next population in the lower triangle of the selected variables (`population_matrix_pairs`, at most 11 variables). One frame per generation. |
+| `objective_landscape` | A fixed design, two coordinates, their limits and bounds, `LandscapeOptions`, and a batch closure: evaluates the scalar on the grid of the slice and returns a `LandscapeGrid` (cap checked before the first call). `LandscapeGrid::contours` gives a progress-view background, `LandscapeGrid::data` the dashboard landscape. See "Objective landscapes". |
 
 Use `BoxOverlay { lower: [x_low,y_low], upper: [x_high,y_high], color: [r,g,b], label }` for solution rectangles.
 An empty `label` gives no legend entry.
@@ -677,10 +681,20 @@ It is the port of the DesignOptPy dashboard `plot_point_optimization_results`. I
   the recorded scalars (a nonfinite value is missing: skipped, counted, and a break in the line), the bounds, and optional
   feasibility verdicts.
 - `LandscapeData` (two design variables only): the grid nodes `x` and `y` and the objective and residual matrices, indexed `[y, x]`.
+  An objective value of `+inf` marks an unavailable value (for example a design that the model rejects); NaN and `-inf`
+  are input errors ("objective landscape values must not be NaN or negative infinity; positive infinity marks an
+  unavailable value"), and an objective without a finite value is an input error ("objective landscape has no finite
+  value"). Residual values are finite.
 - `GradientArrow`: an optional gradient at its origin, drawn as a schematic arrow on the contour panel.
 
-The crate calls no model. The caller evaluates the landscape and the gradient, and converts a solver result,
+The dashboard calls no model. The caller evaluates the landscape and the gradient, and converts a solver result,
 for example with `designopt_point::trajectory` (see the `designopt-point` README, "Trajectories for result figures").
+`objective_landscape` evaluates a caller closure on the grid, and `LandscapeGrid::data()` lends the prepared grid to the
+dashboard without a copy: `let grid = objective_landscape(.., 0, 1, ..)?; let data = PointResultData { landscape:
+Some(grid.data()), .. };`. The dashboard draws coordinate 0 across and coordinate 1 up, so the grid must describe the
+coordinates `(0, 1)`, and its nodes must increase strictly: a node repeated by clipping to a bound is an input error of the
+dashboard. Add residual matrices of the same grid to `inequality` and `equality` to draw constraints (see "Objective
+landscapes").
 `PointResultPlotOptions` holds the DesignOptPy choices: names, `scalar_name` (`"objective"`, or `"merit"` for a merit
 landscape), `show_contour`, `show_surface`, `show_surface_scatter`, `show_constraints`, `contour_levels`
 (`ContourLevels::Count(10)` by default), `use_design_space_as_axis_limits`, `line_type` (`HistoryLine::Straight` or `Step`),
@@ -701,6 +715,10 @@ because the dashboard sets them itself.
 The contour levels sit at value quantiles of the sampled field, rounded to three significant digits, when at least two remain;
 otherwise the panel uses evenly spaced levels. The key reads "objective, levels at quantiles" only when the quantile rule set
 the levels. The field is drawn cell by cell: each grid cell takes the shade of the band that holds the mean of its corner values.
+Unavailable values are masked: a cell with an unavailable corner gets no shade and no contour line, a grey hatch in a group of
+class `objective-unavailable` covers exactly those cells, and the legend adds one entry "objective unavailable"; the surface
+has a hole there. White is the low end of the field colors, so an unmasked cell would read as a low value. The levels, the
+band limits, and the key use the finite values only, and unavailable cells add no count.
 The result returns `panels` in drawing order; the counts sum the panel counts.
 
 The views have linear axes. Where DesignOptPy switches the objective panel to a logarithmic axis (finite values all positive,
@@ -755,7 +773,7 @@ how much a narrow axis is magnified when the two spans differ by more than a fac
 
 ## Optimization progress views
 
-Four views draw the retained progress of a point optimization. Each takes a plain data record that borrows the
+Five views draw the retained progress of a point optimization. Each takes a plain data record that borrows the
 arrays of one run, not a solver type, so the crate does not depend on `designopt-point`; the caller converts the
 solver records, as shown below. Each view has one function `<view>_svg(data, frame, view_options, plot_options)`.
 `frame: None` draws the static view. `frame: Some(k)` draws animation frame `k < data.frame_count()`, which reveals
@@ -766,32 +784,47 @@ the records up to step `k` only; a frame outside the record is an input error.
 | `gradient_progress_svg` | `GradientProgressData` with `GradientStep` records | one per step | local view of one step with the gradient ("gradient (ascent)") and the search direction; whole design space with the accepted path and the local window. Two or three variables. |
 | `line_search_progress_svg` | `LineSearchTrace` with `LineSearchTrial` records, optional curve | one per trial | trials by phase (bracketing, sectioning, backtracking, other), the selected step and its kind (`LineSearchSelection`: `accepted`, `criterion-unmet`, `no-motion-fallback`). |
 | `constraint_progress_svg` | `ConstraintProgressData` with `ConstraintRecord` records, optional `ConstraintSlice` | one per path row | design path with feasibility markers, boundaries, and the infeasible region; objective history; largest violation. Other variable counts: the two history panels only, without frames. |
-| `objective_progress_svg` | `ObjectiveProgressData` with optional populations and `PairContour` slices | one per path row | coordinate-pair panels (`objective_progress_pairs`) beside the objective history (`line_type`: `HistoryLine::Straight` for "line", `HistoryLine::Step` for "stairs"). |
+| `objective_progress_svg` | `ObjectiveProgressData` with optional populations and `PairContour` slices | one per path row | coordinate-pair panels (`objective_progress_pairs`) beside the objective history, drawn with `line_type: HistoryRenderer` (`Line` "line" by default, `Stairs`, `Stem`, `SemilogX`, `SemilogY`, `LogLog`). |
+| `population_progress_svg` | `PopulationProgressData` with `PopulationFrame` records and the initial population | one per generation | the current population (open grey circles) and the next population (filled blue circles) in each pair of the lower-triangle matrix of `population_matrix_pairs`: the first `POPULATION_MATRIX_VARIABLES` (6) variables, or `selected_variables` in their order (at most 11, 55 panels). The static view zooms each variable to its designs, as the stage views do. |
 
 Common rules:
 
 - `plot.width` and `plot.height` are the size of each panel cell, `plot.max_points` bounds the records of the figure,
   and a nonempty `plot.title` replaces the generated title. `plot.x_label`, `plot.y_label`, `plot.x_limits`,
   `plot.y_limits`, `plot.color_label`, and `plot.equal_aspect` are not used, because each view names, limits, and
-  scales its own panels.
+  scales its own panels. For the same reason `plot.x_scale` and `plot.y_scale` must stay linear; another scale is the
+  input error "this plot draws linear axes only: set x_scale and y_scale to linear", before any drawing.
 - Every frame of one data record and its static view have one SVG width and height: the panels sit in cells of the
-  fixed panel size below a title band that every figure reserves, and each panel computes its limits and legend from
-  the whole record. The frame writers of `animation` reject frames of different sizes.
+  fixed panel size below a title band that every figure reserves, and each panel computes its limits, scales, and legend
+  from the whole record. The frame writers of `animation` reject frames of different sizes. The one exception is a
+  zoomed static population view, whose zoom caption adds title lines.
 - Each data group carries a `class` attribute in kebab case that names its legend role, for example `feasible-design`,
   `gradient-arrow`, `trial-bracketing`, or `step-arrow`. Legend symbols carry no role class, so a count of a class counts
   data marks only.
 - Each panel counts its records once in `plotted` (designs, trials, history values, drawn arrows); duplicate marks such
   as the final-design diamond and the current-design ring add no count. `skipped` counts records omitted because a
-  value is not finite or not available.
+  value is not finite or not available, or because a logarithmic axis cannot place it (a value at or below zero); the
+  count note names the second kind ("omitted as nonpositive on a log axis").
 - Design-space panels use `design_limits(lower, upper, history, use_design_space_limits)` for each coordinate (the
   DesignOptPy rule for infinite bounds and constant histories), widened by 3 % of the span, with a thin outline at
   finite bounds and one screen scale when the two spans differ by at most a factor of 4.
 - Default variable names are `x1`, `x2`, .... Contour backgrounds are lines of supplied `ContourData`, with the
-  hatched omitted cells of `contour_svg`.
-- The axes are linear. Where DesignOptPy switches to a logarithmic objective axis (positive values that span more than
-  two decades), the objective panel writes "positive values span more than two decades; a linear axis compresses late
-  progress". Where it draws a symmetric logarithmic violation axis, the violation panel writes "violations span more
-  than two decades above {t}; small violations lie near zero".
+  hatched omitted cells of `contour_svg` in a group of class `objective-unavailable`; the legend that names the
+  background adds "objective unavailable" when a background has an omitted cell. Build a background with
+  `objective_landscape`, `LandscapeGrid::quantile_levels`, and `LandscapeGrid::contours` (see "Objective landscapes").
+- Axis scales follow the DesignOptPy rules, chosen once from the whole record:
+  - An objective panel with the `line` or `stairs` renderer (and both constraint objective panels) gets a base-10
+    logarithmic axis when its finite values are at least two, all positive, and the largest is more than 100 times the
+    smallest (`AxisScale::log_if_wide`). In the history-only constraint view a finite start at or below zero keeps the axis
+    linear; the off-scale start rule applies to a linear axis only.
+  - `stem` draws a stem from zero to each value over a baseline at zero on linear axes; `semilogx`, `semilogy`, and
+    `loglog` draw straight segments on a fixed logarithmic iteration axis, objective axis, or both. On a logarithmic
+    iteration axis the start row (iteration 0) has no place; on a logarithmic objective axis a value at or below zero
+    has none. Such a row is omitted from the objective panel and counted; the pair panels draw it.
+  - The violation panel gets a symmetric logarithmic axis (`AxisScale::SymmetricLog`, linear from 0 to the threshold `t`,
+    logarithmic above) when the largest positive violation exceeds `100 t`, with `t` the shared tolerance when positive,
+    else the smallest positive violation. Its limits are `[0, 30 max(top, tolerance)]`, and the note "scale: linear up
+    to {t}," / "logarithmic above" sits at its top right. A limit beyond the floating-point range is an input error.
 
 Conversions from `designopt-point` results:
 
@@ -801,6 +834,7 @@ Conversions from `designopt-point` results:
 | Line search | `GradientIteration::line_search` with `retain_line_search: true` and the `retain_history: true` of the line-search options (both defaults), or `LimitedMemoryBfgsIteration::line_search` | one `LineSearchTrial { step_size, objective_value, phase: phase.as_str() }` per search history record; `search_step_size` is the search's `step_size`, `design_step_size` the record's `step_size`, `selected_objective_value` the record's `objective_value`. A search without trials fails with "line-search trace needs at least one trial" |
 | Constraint | `ConstrainedOptimizationResult::history` | path rows: the start, then each record point; one `ConstraintRecord` per record with `violation = constraint_violation` and `feasible = constraints.feasible(&tolerances)?`; `tolerance = Some(t)` when every tolerance equals `t`. An evaluated start is a caller step: evaluate the constraints once at the start and add a record with `path_row = 0` |
 | Objective | any result with `history` and points | path: the start, then the record points; objective: the start objective, then the record objectives; iterations: 0, then the record iteration numbers. For `PopulationResult` the start is the first row with the lowest finite objective of `initial_population` (ties keep the first row; a `None` objective never takes part) |
+| Population | `PopulationResult` with `PopulationOptions { retain_populations: true, .. }` and `PopulationHistoryOptions { populations: true, .. }` (the history default) | `initial_population` from `result.initial_population` (a run that did not retain it fails the conversion); one `PopulationFrame` per history record with `next` = the record's `population.points` and `current` by the DesignOptPy start rule: the `starting_population` of the record's `PopulationDetails` when present, else the initial population for iteration 1, else the population of the preceding retained record when its iteration is one less; otherwise the conversion fails with "starting_population is required to plot a sparse population transition" |
 
 ```rust
 use designopt_plotting::{
@@ -940,8 +974,148 @@ assert!(figure.svg.contains("feasible: largest violation at most"));
 # Ok::<(), DesignOptError>(())
 ```
 
-The Cargo example `point_progress_gallery` runs both solvers, writes each view as a static SVG file and as a frame
-sequence, and opens the figure index.
+The population view takes the generations of a population run. The conversion applies the DesignOptPy start rule:
+
+```rust
+use designopt_plotting::{
+    DesignOptError, PlotOptions, PopulationFrame, PopulationProgressData, PopulationProgressOptions,
+    population_progress_svg,
+};
+use designopt_point::PointBounds;
+use designopt_point::population::{
+    DifferentialEvolutionOptions, PopulationDetails, PopulationOptions, differential_evolution,
+};
+use ndarray::{ArrayView1, array};
+use rand::SeedableRng;
+use rand_chacha::ChaCha8Rng;
+
+let bounds = PointBounds::new(array![-5.0, -5.0, -5.0], array![5.0, 5.0, 5.0])?;
+let mut objective = |x: ArrayView1<'_, f64>| Ok(x.iter().map(|v| v * v).sum::<f64>());
+let options = DifferentialEvolutionOptions {
+    population: PopulationOptions {
+        population_size: 8,
+        max_iterations: 4,
+        retain_populations: true,
+        ..PopulationOptions::default()
+    },
+    ..DifferentialEvolutionOptions::default()
+};
+let run = differential_evolution(
+    &mut objective,
+    &bounds.finite_box()?,
+    None,
+    &mut ChaCha8Rng::seed_from_u64(0),
+    &options,
+    None,
+)?;
+let initial = run.initial_population.as_ref().ok_or_else(|| {
+    DesignOptError::InvalidInput("the run did not retain its initial population".into())
+})?;
+let mut frames = Vec::new();
+for (index, record) in run.history.iter().enumerate() {
+    let next = record.population.as_ref().ok_or_else(|| {
+        DesignOptError::InvalidInput("generation populations were not retained".into())
+    })?;
+    // The starting population of the record, else the initial population for generation 1, else
+    // the population of the preceding record when it is the previous generation.
+    let current = match &record.details {
+        Some(PopulationDetails::DifferentialEvolution { starting_population, .. }) => {
+            starting_population.view()
+        }
+        _ if record.iteration == 1 => initial.points.view(),
+        _ => match index.checked_sub(1).map(|i| &run.history[i]) {
+            Some(previous) if previous.iteration + 1 == record.iteration => {
+                previous.population.as_ref().expect("retained above").points.view()
+            }
+            _ => {
+                return Err(DesignOptError::InvalidInput(
+                    "starting_population is required to plot a sparse population transition".into(),
+                ));
+            }
+        },
+    };
+    frames.push(PopulationFrame { iteration: record.iteration, current, next: next.points.view() });
+}
+let data = PopulationProgressData {
+    frames: &frames,
+    initial_population: initial.points.view(),
+    lower: bounds.lower().view(),
+    upper: bounds.upper().view(),
+    method: "Differential evolution",
+    contour: None,
+};
+let figure = population_progress_svg(
+    &data,
+    Some(data.frame_count() - 1),
+    &PopulationProgressOptions::default(),
+    &PlotOptions::default(),
+)?;
+// Three variables give three pair panels of eight current and eight next members each.
+assert_eq!(figure.plotted, 3 * 16);
+# Ok::<(), DesignOptError>(())
+```
+
+The Cargo example `point_progress_gallery` runs the three solvers, writes each view as a static SVG file and as a
+frame sequence, and opens the figure index.
+
+## Objective landscapes
+
+`objective_landscape(fixed_design, first, second, x_limits, y_limits, lower, upper, &options, objective)` evaluates a
+scalar on the slice of `fixed_design` that varies coordinates `first` (across) and `second` (up), and returns a
+`LandscapeGrid { first, second, x, y, values }` with `values[[row, column]]` at `(x[column], y[row])`. The nodes are
+`linspace(limits, resolution)` (the NumPy placement) clipped to the bounds, so a clipped node can repeat; pass
+`design_limits(lower[k], upper[k], path column, use_design_space_limits)` as the limits to reproduce the DesignOptPy grid.
+The closure receives the designs of the grid, one per row in NumPy row order, and returns one value per row. It is the port
+of DesignOptPy `objective_landscape`, with the same rules:
+
+- `LandscapeOptions { resolution: 100, max_evaluations: Some(1_000_000), batch_size: None }`. `resolution` (at least 2)
+  is the node count per coordinate (DesignOptPy `contour_resolution`). `max_evaluations` caps the grid points of one view,
+  summed over its grids; `None` removes the cap. `batch_size` bounds the rows of one closure call; the rows go in
+  consecutive blocks in row order, so the values do not depend on it.
+- `check_landscape_budget(pair_count, &options)` returns `pair_count × resolution²` or the input error "objective
+  landscape needs {n} grid points, more than max_evaluations ({limit}); lower resolution or raise the limit" (with
+  "show fewer pairs" for several grids). `objective_landscape` checks one grid before its first call. A caller that draws
+  several pairs, or evaluates constraint grids on the same points, checks the summed grids once, before any evaluation.
+- Masking: `+inf` marks an unavailable value and stays in the raw values. NaN, `-inf`, and a landscape without a finite
+  value are input errors. `LandscapeGrid::unavailable_points()` counts the unavailable values.
+- Reuse: one grid serves several figures without another evaluation. `quantile_levels(count)` gives the DesignOptPy
+  quantile levels of the finite values (or `None` where DesignOptPy lets its plotting library choose levels);
+  `contours(&levels, &limits)` gives the `ContourData` of the progress views, with every cell that has an unavailable
+  corner in `omitted_cells` and repeated nodes merged; `data()` lends the grid to `point_optimization_results_svg`.
+
+```rust
+use designopt_plotting::{
+    DesignOptError, FieldLimits, LandscapeOptions, check_landscape_budget, objective_landscape,
+};
+use ndarray::{Array1, array};
+
+let (lower, upper) = (array![-1.0, -1.0], array![1.0, 1.0]);
+let options = LandscapeOptions { resolution: 11, batch_size: Some(50), ..LandscapeOptions::default() };
+assert_eq!(check_landscape_budget(1, &options)?, 121);
+let grid = objective_landscape(
+    array![0.0, 0.0].view(),
+    0,
+    1,
+    (-1.0, 1.0),
+    (-1.0, 1.0),
+    lower.view(),
+    upper.view(),
+    &options,
+    // A rejected design (here x1 > 0.8) has an unavailable value.
+    |designs| {
+        Ok(designs
+            .rows()
+            .into_iter()
+            .map(|x| if x[0] > 0.8 { f64::INFINITY } else { x[0] * x[0] + x[1] * x[1] })
+            .collect::<Array1<f64>>())
+    },
+)?;
+assert_eq!(grid.unavailable_points(), 11);
+let levels = grid.quantile_levels(6).expect("a varied field has quantile levels");
+let contour = grid.contours(&levels, &FieldLimits::default())?;
+assert_eq!(contour.omitted_cells.len(), 10);
+# Ok::<(), DesignOptError>(())
+```
 
 ## Animation: frame sequences, index slider, and GIF export
 

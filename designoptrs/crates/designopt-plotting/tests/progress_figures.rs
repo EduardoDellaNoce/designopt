@@ -772,7 +772,10 @@ fn objective_progress_frames_reveal_designs_and_move_the_arrow() {
 fn class_marks<'n>(panel: &'n Node, class: &str) -> Vec<&'n Node> {
     let mut found = Vec::new();
     panel.groups(class, &mut found);
-    found.iter().flat_map(|group| group.children.iter()).collect()
+    found
+        .iter()
+        .flat_map(|group| group.children.iter())
+        .collect()
 }
 
 /// Return the vertical screen coordinate of the first point of a path mark (`d="M{x},{y}..."`).
@@ -1009,17 +1012,20 @@ fn population_matrix_pairs_match_reference_vectors() {
     let frames = fixture.frames();
     for case in file["cases"].as_array().unwrap() {
         let dimension = case["dimension"].as_u64().unwrap() as usize;
-        let selection: Option<Vec<usize>> = case["selected_variables"].as_array().map(|list| {
-            list.iter()
-                .map(|v| v.as_u64().unwrap() as usize)
-                .collect()
-        });
+        let selection: Option<Vec<usize>> = case["selected_variables"]
+            .as_array()
+            .map(|list| list.iter().map(|v| v.as_u64().unwrap() as usize).collect());
         let pairs = population_matrix_pairs(dimension, selection.as_deref()).unwrap();
         let expected: Vec<[usize; 2]> = case["pairs"]
             .as_array()
             .unwrap()
             .iter()
-            .map(|p| [p[0].as_u64().unwrap() as usize, p[1].as_u64().unwrap() as usize])
+            .map(|p| {
+                [
+                    p[0].as_u64().unwrap() as usize,
+                    p[1].as_u64().unwrap() as usize,
+                ]
+            })
             .collect();
         assert_eq!(pairs, expected, "{case}");
         if dimension == 8 {

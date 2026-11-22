@@ -2173,12 +2173,8 @@ pub(crate) fn zoom_panels(
             let beyond = |p: &[f64; 2]| {
                 p[0] < x_window.0 || p[0] > x_window.1 || p[1] < y_window.0 || p[1] > y_window.1
             };
-            let mut found: Vec<[f64; 2]> = panel
-                .points
-                .iter()
-                .filter(|p| beyond(p))
-                .copied()
-                .collect();
+            let mut found: Vec<[f64; 2]> =
+                panel.points.iter().filter(|p| beyond(p)).copied().collect();
             outside += found.len();
             panel.outside.append(&mut found);
             panel.x_limits = x_window;

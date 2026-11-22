@@ -936,7 +936,10 @@ pub(crate) fn edge_glyphs_svg(
     let (x0, x1) = x_limits;
     let (y0, y1) = y_limits;
     svg.push_str("<g class=\"edge-glyph\">");
-    for p in outside.iter().filter(|p| p[0].is_finite() && p[1].is_finite()) {
+    for p in outside
+        .iter()
+        .filter(|p| p[0].is_finite() && p[1].is_finite())
+    {
         let (x, y) = canvas.point(p[0].clamp(x0, x1), p[1].clamp(y0, y1));
         let (dx, dy) = if p[0] < x0 {
             (-1.0, 0.0)

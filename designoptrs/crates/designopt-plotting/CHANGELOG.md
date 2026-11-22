@@ -150,25 +150,70 @@
   `ConstraintProgressOptions`: the design path with feasibility markers, constraint boundaries, the infeasible
   region, and a schematic reference arrow, beside the objective and the largest-violation histories; other variable
   counts draw the two history panels with the off-scale start rule. DesignOptPy counterpart:
-  `plot_constraint_optimization_progress`.
+  `plot_constraint_optimization_progress`. The objective panels draw a wide positive history (at least two finite
+  values, all positive, the largest more than 100 times the smallest) on a base-10 logarithmic axis; in the
+  history-only view a finite start at or below zero keeps the axis linear, and the off-scale start rule applies to a
+  linear axis only. The violation panel draws a wide range of violations (the largest positive violation above 100
+  times the threshold: the shared tolerance when positive, else the smallest positive violation) on a symmetric
+  logarithmic axis, linear up to the threshold, on `[0, 30 max(top, tolerance)]`, with the note "scale: linear up to
+  {t}," / "logarithmic above". A violation-axis limit beyond the floating-point range is the input error "the
+  violation axis limit exceeds the floating-point range".
 - Add `objective_progress_svg` with `ObjectiveProgressData`, `PairContour`, and `ObjectiveProgressOptions`, and
   `objective_progress_pairs`: coordinate-pair panels (a triangular matrix for three to six variables) with the
-  path, iteration colors, populations, and a step arrow, beside the objective history drawn with `line_type`
-  (`HistoryLine::Straight` or `Step`). DesignOptPy counterpart: `plot_objective_value_progress_nd`.
-  `objective_progress_pairs` stores only the pairs that `panel_budget` keeps, so its memory does not grow with the
-  square of the dimension. `objective_progress_svg` checks its bound of 63 pairs from the pair counts, before it
-  reads the data or stores a pair, so a figure with too many pairs is rejected without that cost.
+  path, iteration colors, populations, and a step arrow, beside the objective history. DesignOptPy counterpart:
+  `plot_objective_value_progress_nd`. `ObjectiveProgressOptions::line_type` is a `HistoryRenderer` with the six
+  DesignOptPy renderers (default `Line`): `Line` and `Stairs` draw a wide positive history on a logarithmic objective
+  axis, `Stem` draws stems from zero over a baseline at zero on linear axes, and `SemilogX`, `SemilogY`, and `LogLog`
+  draw straight segments on fixed logarithmic axes. A row that a logarithmic axis cannot place (iteration 0 on a
+  logarithmic iteration axis, an objective at or below zero on a logarithmic objective axis) is omitted from the
+  objective panel and counted in `skipped`; the count note names it. The earlier unreleased form of the field, a
+  `HistoryLine`, accepted `Stem` and drew straight segments without notice; the renderer type removes that input
+  without effect. `objective_progress_pairs` stores only the pairs that `panel_budget` keeps, so its memory does not
+  grow with the square of the dimension. `objective_progress_svg` checks its bound of 63 pairs from the pair counts,
+  before it reads the data or stores a pair, so a figure with too many pairs is rejected without that cost.
+- Add `population_progress_svg` with `PopulationProgressData`, `PopulationFrame`, and `PopulationProgressOptions`,
+  `population_matrix_pairs`, and `POPULATION_MATRIX_VARIABLES` (6): the current population (open grey circles) and
+  the next population (filled blue circles) of each retained generation in every pair of the lower-triangle matrix of
+  the first six variables, or of `selected_variables` in their order. DesignOptPy counterpart:
+  `plot_population_progress` with `stage="none"` and `selected_variables`. The data takes the initial population,
+  whose row count sets the marker area and which enters the observed limits. A selection of more than 11 variables
+  (55 panels) is an input error that is checked before any data is read; DesignOptPy has no such bound. The static view
+  zooms each variable to its designs with the rule of the stage views (edge glyphs, a caption of title lines), and
+  frames keep the design limits. The stage views and this view share one zoom rule, one edge-glyph drawing, and one
+  marker-area rule. Result signal: none for the stage views.
 - Add `design_limits(lower, upper, history, use_design_space_limits)`, the finite display limits of one design
   coordinate with the DesignOptPy rule for infinite bounds and constant histories. Limits that would leave the
   floating-point range (equal bounds at `f64::MAX`, for example) give an input error.
-- The progress views keep linear axes. Where DesignOptPy draws a logarithmic objective axis or a symmetric
-  logarithmic violation axis, the panel writes a note that names the wide range.
-- Every frame of a progress view and its static view have one SVG size. Data groups carry a role class (for example
-  `feasible-design`), so tests and readers find marks without colors.
+- The progress views choose the scale of each panel themselves, with the DesignOptPy rules and from the whole record,
+  so every frame keeps one scale and one size. A `PlotOptions::x_scale` or `y_scale` that is not linear is the input
+  error "this plot draws linear axes only: set x_scale and y_scale to linear", before any drawing.
+- Every frame of a progress view and its static view have one SVG size; only a zoomed static population view is taller,
+  by its caption lines. Data groups carry a role class (for example `feasible-design`), so tests and readers find marks
+  without colors.
+- The progress views hatch omitted background cells in a group of class `objective-unavailable` and add the legend entry
+  "objective unavailable" to the legend that names the background, as DesignOptPy does.
+- Add `objective_landscape(fixed_design, first, second, x_limits, y_limits, lower, upper, options, objective)`,
+  `LandscapeGrid`, `LandscapeOptions`, and `check_landscape_budget` (DesignOptPy `objective_landscape` and
+  `LandscapeGrid`): the evaluation of a caller batch closure on the grid of a two-coordinate slice, with the NumPy node
+  placement clipped to the bounds, a cap on the grid points of a view (default 1,000,000; `None` removes it) checked
+  before the first call, and a batch size (default one call per grid) that changes no value. `+inf` marks an
+  unavailable value and stays in the raw values; NaN, `-inf`, and a landscape without a finite value are input errors.
+  `LandscapeGrid::quantile_levels` gives the DesignOptPy quantile levels, `contours` the background of the progress
+  views (cells with an unavailable corner omitted, repeated nodes merged), and `unavailable_points` the count of
+  unavailable values.
+- Add `LandscapeGrid::data()`: a prepared landscape feeds the point-result dashboard without a copy.
+- Interface change: `point_optimization_results_svg` accepts `+inf` landscape objective values as unavailable values;
+  it leaves their cells unshaded, hatches them in a group of class `objective-unavailable`, labels them "objective
+  unavailable", and leaves a hole in the surface. NaN and `-inf` still return an input error, now "objective landscape
+  values must not be NaN or negative infinity; positive infinity marks an unavailable value", and an objective without
+  a finite value returns "objective landscape has no finite value". Residual matrices stay finite. Result signal: the
+  surface count omits the triangles of unavailable cells.
 - The method note of a figure starts a new line at each "\n". Result signal: none for existing figures.
 - Add the Cargo example `point_progress_gallery` and the development dependency `designopt-point`, which the
-  example and the README doctests use to convert real solver results. Add the reference vectors of these views
-  under `tests/data/reference-vectors` with their source note.
+  example and the README doctests use to convert real solver results. The example runs three solvers, adds a seeded
+  differential-evolution run for the population view, and evaluates its backgrounds once with `objective_landscape`;
+  it needs the development dependencies `rand` and `rand_chacha`. Add the reference vectors of these views under
+  `tests/data/reference-vectors` with their source note.
 
 ### Surrogate figures and training progress (P26)
 

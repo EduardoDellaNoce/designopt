@@ -3,7 +3,8 @@
 //! Plot functions return SVG text without opening a window. Missing or nonfinite samples
 //! are skipped and counted. Axes are linear unless `PlotOptions::x_scale` or `y_scale`
 //! selects a logarithmic or symmetric logarithmic scale; the SSO run-history views set their own
-//! logarithmic measure axes and axis break. These displays do not imply interpolation
+//! logarithmic measure axes and axis break, and the optimization progress views choose the scale
+//! of each panel with the DesignOptPy rules. These displays do not imply interpolation
 //! accuracy, feasibility outside samples, or convergence of a numerical algorithm.
 //! The separate [`output`] module creates run folders, writes a figure index page, and opens
 //! a file in the default viewer for programs that save and show their figures. The [`animation`]

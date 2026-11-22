@@ -151,10 +151,7 @@ impl LandscapeGrid {
     /// Return the number of unavailable values (`+inf`). The contours omit every cell that has
     /// one of them as a corner.
     pub fn unavailable_points(&self) -> usize {
-        self.values
-            .iter()
-            .filter(|&&v| v == f64::INFINITY)
-            .count()
+        self.values.iter().filter(|&&v| v == f64::INFINITY).count()
     }
 
     /// Return contour levels at value quantiles of the finite values (DesignOptPy `_contour_levels`).
@@ -202,10 +199,7 @@ impl LandscapeGrid {
         }
         let x: Vec<f64> = columns.iter().map(|&i| self.x[i]).collect();
         let y: Vec<f64> = rows.iter().map(|&j| self.y[j]).collect();
-        let values = self
-            .values
-            .select(Axis(0), &rows)
-            .select(Axis(1), &columns);
+        let values = self.values.select(Axis(0), &rows).select(Axis(1), &columns);
         contours_2d(&x, &y, values.view(), levels, limits)
     }
 
@@ -306,13 +300,11 @@ pub fn check_landscape_budget(pair_count: usize, options: &LandscapeOptions) -> 
 /// batch size `b` (the last range can be shorter); `None`, or a batch size of at least `rows`,
 /// gives one range (DesignOptPy `_landscape_batches`).
 fn landscape_batches(rows: usize, batch_size: Option<usize>) -> Vec<std::ops::Range<usize>> {
-    match batch_size {
-        Some(size) if size > 0 && size < rows => (0..rows)
-            .step_by(size)
-            .map(|start| start..(start + size).min(rows))
-            .collect(),
-        _ => vec![0..rows],
-    }
+    let size = batch_size.filter(|&size| size > 0).unwrap_or(rows).max(1);
+    (0..rows)
+        .step_by(size)
+        .map(|start| start..(start + size).min(rows))
+        .collect()
 }
 
 /// Return `count` evenly spaced nodes from `start` to `stop`, with the arithmetic of NumPy
@@ -428,14 +420,16 @@ where
     let mut values = Vec::with_capacity(rows);
     for batch in landscape_batches(rows, options.batch_size) {
         let count = batch.len();
-        if count.checked_mul(dimension).is_none_or(|n| n > isize::MAX as usize / 8) {
+        if count
+            .checked_mul(dimension)
+            .is_none_or(|n| n > isize::MAX as usize / 8)
+        {
             return Err(invalid(
                 "objective landscape design matrix exceeds the memory of this platform",
             ));
         }
-        let mut designs = Array2::from_shape_fn((count, dimension), |(_, column)| {
-            fixed_design[column]
-        });
+        let mut designs =
+            Array2::from_shape_fn((count, dimension), |(_, column)| fixed_design[column]);
         for (mut design, index) in designs.rows_mut().into_iter().zip(batch) {
             design[first] = x[index % resolution];
             design[second] = y[index / resolution];

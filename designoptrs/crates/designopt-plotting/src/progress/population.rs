@@ -285,7 +285,11 @@ pub fn population_progress_svg(
     let dimension = data.lower.len();
     let variables = matrix_variables(dimension, options.selected_variables.as_deref())?;
     validate(data, dimension)?;
-    let names = variable_names(dimension, options.variable_names.as_deref(), "variable_names")?;
+    let names = variable_names(
+        dimension,
+        options.variable_names.as_deref(),
+        "variable_names",
+    )?;
     let panel_count = variables.len() * (variables.len() - 1) / 2;
     let members = data
         .frames
@@ -293,10 +297,7 @@ pub fn population_progress_svg(
         .map(|f| f.current.nrows() + f.next.nrows())
         .max()
         .unwrap_or(0);
-    check_records(
-        panel_count.checked_mul(members).unwrap_or(usize::MAX),
-        plot.max_points,
-    )?;
+    check_records(panel_count.saturating_mul(members), plot.max_points)?;
     let k = shown_frame(frame, data.frame_count())?;
     let shown = &data.frames[k];
     let note = title_note(
@@ -381,13 +382,7 @@ pub fn population_progress_svg(
             shown,
             contour,
             radii,
-            outer: gutter.map(|margin| {
-                (
-                    plan.cell[0] + 1 == matrix,
-                    plan.cell[1] == 0,
-                    margin,
-                )
-            }),
+            outer: gutter.map(|margin| (plan.cell[0] + 1 == matrix, plan.cell[1] == 0, margin)),
         }
         .draw(plot)?;
         panels.push(Placed {
@@ -423,7 +418,9 @@ fn validate(data: &PopulationProgressData<'_>, dimension: usize) -> Result<()> {
         ));
     }
     let initial = data.initial_population;
-    if initial.nrows() == 0 || initial.ncols() != dimension || initial.iter().any(|v| !v.is_finite())
+    if initial.nrows() == 0
+        || initial.ncols() != dimension
+        || initial.iter().any(|v| !v.is_finite())
     {
         return Err(invalid(
             "initial_population needs at least one finite design row with one column per design variable",
@@ -441,9 +438,7 @@ fn validate(data: &PopulationProgressData<'_>, dimension: usize) -> Result<()> {
     label_check(data.method)?;
     if let Some(contour) = data.contour {
         if dimension != 2 {
-            return Err(invalid(
-                "a contour background needs a two-variable problem",
-            ));
+            return Err(invalid("a contour background needs a two-variable problem"));
         }
         check_contour(contour)?;
     }

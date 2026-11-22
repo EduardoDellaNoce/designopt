@@ -70,7 +70,11 @@ fn class_marks(svg: &str, class: &str) -> usize {
 
 /// Evaluate `x0 + x1` on rows of designs.
 fn plane(designs: ArrayView2<'_, f64>) -> designopt_plotting::Result<Array1<f64>> {
-    Ok(designs.rows().into_iter().map(|row| row[0] + row[1]).collect())
+    Ok(designs
+        .rows()
+        .into_iter()
+        .map(|row| row[0] + row[1])
+        .collect())
 }
 
 /// A view whose grid needs more points than the cap fails before the first call: resolution 11 and
@@ -150,7 +154,10 @@ fn landscape_batches_follow_reference_vectors() {
                 panic!("{case}: must reject");
             };
             let needed = case["needed"].as_u64().unwrap();
-            assert!(message.contains(&format!("needs {needed} grid points")), "{message}");
+            assert!(
+                message.contains(&format!("needs {needed} grid points")),
+                "{message}"
+            );
         }
     }
     let (design, lower, upper) = (array![0.0, 0.0], array![0.0, 0.0], array![1.0, 1.0]);
@@ -338,9 +345,7 @@ fn unavailable_points_become_omitted_contour_cells() {
     center[[1, 1]] = f64::INFINITY;
     let grid = LandscapeGrid::from_values(0, 1, nodes.clone(), nodes.clone(), center).unwrap();
     assert_eq!(grid.unavailable_points(), 1);
-    let contours = grid
-        .contours(&[1.5, 2.5], &FieldLimits::default())
-        .unwrap();
+    let contours = grid.contours(&[1.5, 2.5], &FieldLimits::default()).unwrap();
     assert_eq!(
         contours.omitted_cells,
         vec![
@@ -354,9 +359,7 @@ fn unavailable_points_become_omitted_contour_cells() {
     let mut corner = values;
     corner[[0, 0]] = f64::INFINITY;
     let grid = LandscapeGrid::from_values(0, 1, nodes.clone(), nodes, corner).unwrap();
-    let contours = grid
-        .contours(&[1.5, 2.5], &FieldLimits::default())
-        .unwrap();
+    let contours = grid.contours(&[1.5, 2.5], &FieldLimits::default()).unwrap();
     assert_eq!(contours.omitted_cells, vec![[[0.0, 0.0], [1.0, 1.0]]]);
 }
 
@@ -433,7 +436,11 @@ fn prepared_landscape_feeds_the_dashboard_and_masks_unavailable_values() {
     assert!(result.panels.contains(&ResultPanel::Surface));
     let svg = &result.figure.svg;
     assert_eq!(class_groups(svg, "objective-unavailable"), 1);
-    assert_eq!(class_marks(svg, "objective-unavailable"), 1, "one path of four cells");
+    assert_eq!(
+        class_marks(svg, "objective-unavailable"),
+        1,
+        "one path of four cells"
+    );
     assert_eq!(svg.matches(">objective unavailable<").count(), 1);
     let mut broken = grid.values.clone();
     broken[[0, 2]] = f64::NAN;

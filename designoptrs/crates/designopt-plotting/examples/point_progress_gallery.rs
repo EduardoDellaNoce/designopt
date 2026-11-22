@@ -89,7 +89,10 @@ fn himmelblau(x: ArrayView1<'_, f64>) -> f64 {
 
 /// Return one value of `scalar` per row of `designs`: the batch form that `objective_landscape`
 /// calls.
-fn batch_values(designs: ArrayView2<'_, f64>, scalar: fn(ArrayView1<'_, f64>) -> f64) -> Array1<f64> {
+fn batch_values(
+    designs: ArrayView2<'_, f64>,
+    scalar: fn(ArrayView1<'_, f64>) -> f64,
+) -> Array1<f64> {
     designs.rows().into_iter().map(scalar).collect()
 }
 
