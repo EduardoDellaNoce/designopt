@@ -130,8 +130,9 @@ fn class_labels() -> Vec<&'static str> {
 
 /// The series panels keep every legend line inside them: the 305-pixel panel of two coordinates,
 /// the 760-pixel panel of one coordinate, and the 380-pixel scene of three coordinates, each with
-/// every region state, every sample class, and the longest title. Fixture: [`panel`]; heights that
-/// hold the whole legend.
+/// every region state, every sample class, and the longest title. A series names the grown and
+/// the before-trim state with one key "region before trimming", and a one-coordinate legend names
+/// only the sample classes. Fixture: [`panel`]; heights that hold the whole legend.
 ///
 /// Regression: the label "not acceptable, inside the trimmed region, excluded by another
 /// component" was one line wider than the panel. It started at x = 24 and ended near x = 489 in
@@ -140,7 +141,7 @@ fn class_labels() -> Vec<&'static str> {
 fn series_legend_lines_stay_inside_their_panels() {
     use RegionState::{BeforeTrim, Grown, Initial, Trimmed};
     let all = [Initial, Grown, BeforeTrim, Trimmed];
-    let mut expected: Vec<&str> = all.iter().map(|state| state.label()).collect();
+    let mut expected: Vec<&str> = vec![Initial.label(), BeforeTrim.label(), Trimmed.label()];
     expected.extend(class_labels());
     let title = format!("component 1; {RULE}");
     for (d, width, height) in [(2, 305, 700), (1, 760, 700)] {
@@ -154,9 +155,9 @@ fn series_legend_lines_stay_inside_their_panels() {
             },
         )
         .unwrap();
-        // One coordinate names no region at the start in its legend: its rows name the states.
+        // One coordinate names no region state in its legend: its rows name the states.
         let keys = if d == 1 {
-            &expected[1..]
+            &expected[3..]
         } else {
             &expected[..]
         };

@@ -62,7 +62,8 @@ impl RegionState {
     /// Return the legend label of the state: "region at the start", "region after
     /// growth\n(before trimming)", "region before trimming", or "region after trimming". The line
     /// break starts a second line of the legend entry, as DesignOptPy breaks this key. A single
-    /// figure can merge the keys of equal drawings (see [`EvolutionLegend::states`]).
+    /// figure can merge the keys of equal drawings, and a series names the grown state with the
+    /// label of `BeforeTrim` (see [`EvolutionLegend::states`]).
     pub const fn label(self) -> &'static str {
         match self {
             Self::Initial => "region at the start",
@@ -278,7 +279,10 @@ pub struct EvolutionLegend {
     /// starts a new line.
     pub title: String,
     /// States to name; `None` names the states drawn in this panel and merges the keys of equal
-    /// drawings (a single figure). `Some` names these states (a series).
+    /// drawings (a single figure). `Some` names these states (a series): the grown and the
+    /// before-trim state share one key, "region before trimming", at the place of the first of
+    /// them, because a series names that region one way in every panel. A one-coordinate legend
+    /// names no state, because the rows of the panel name them.
     pub states: Option<Vec<RegionState>>,
     /// Classes to name; `None` names the classes drawn in this panel.
     pub classes: Option<Vec<EvolutionSampleClass>>,
@@ -345,6 +349,12 @@ fn same_drawing(a: &CandidateSliceData, b: &CandidateSliceData) -> bool {
 /// Return the legend region keys of a panel, with the merges of equal drawings of a single
 /// figure: "region after trimming\n(trimming removed nothing visible)" and "region at the
 /// start\nand before trimming". The line breaks are those of DesignOptPy.
+///
+/// A series (`legend.states` is `Some`) names the region before trimming one way in every
+/// panel, "region before trimming", so the grown state of an exploration iteration and the
+/// before-trim state of a consolidation iteration share one key. That key sits at the place of
+/// the first of the two listed states, and its style comes from the first of the two states that
+/// the panel draws, else the grown default.
 fn region_keys(
     panel: &EvolutionPanel,
     legend: &EvolutionLegend,
@@ -357,19 +367,34 @@ fn region_keys(
     let mut keys = Vec::new();
     match &legend.states {
         Some(states) => {
+            let before_trim =
+                |state: &RegionState| matches!(state, RegionState::Grown | RegionState::BeforeTrim);
+            let mut before_trim_named = false;
             for state in states {
-                let style = match state {
-                    RegionState::Initial if two => RegionStyle::initial(),
+                let (label, style) = match state {
+                    RegionState::Initial if two => (
+                        RegionState::Initial.label(),
+                        initial.map_or_else(RegionStyle::initial, |r| r.style.clone()),
+                    ),
                     RegionState::Initial => continue,
-                    RegionState::Grown | RegionState::BeforeTrim => RegionStyle::grown(),
-                    RegionState::Trimmed => RegionStyle::trimmed(),
+                    RegionState::Grown | RegionState::BeforeTrim if before_trim_named => continue,
+                    RegionState::Grown | RegionState::BeforeTrim => {
+                        before_trim_named = true;
+                        let drawn = states
+                            .iter()
+                            .filter(|listed| before_trim(listed))
+                            .find_map(|&listed| find(listed));
+                        (
+                            RegionState::BeforeTrim.label(),
+                            drawn.map_or_else(RegionStyle::grown, |r| r.style.clone()),
+                        )
+                    }
+                    RegionState::Trimmed => (
+                        RegionState::Trimmed.label(),
+                        trimmed.map_or_else(RegionStyle::trimmed, |r| r.style.clone()),
+                    ),
                 };
-                let style = panel
-                    .regions
-                    .iter()
-                    .find(|r| r.state == *state)
-                    .map_or(style, |r| r.style.clone());
-                keys.push((state.label().to_string(), style));
+                keys.push((label.to_string(), style));
             }
         }
         None => {
@@ -452,9 +477,13 @@ fn class_color(panel: &EvolutionPanel, class: EvolutionSampleClass) -> [u8; 3] {
 /// rows (2: acceptable; 1: not acceptable outside the trimmed region, or with the trimmed regions
 /// not retained; 0: not acceptable inside the trimmed region), each row named with its count of
 /// samples. The legend above the panel wraps its title to the figure width, then lists the region
-/// keys and the sample classes; a key with a line break in its label (see [`RegionState::label`]
-/// and [`EvolutionSampleClass::label`]) takes one legend row per line. `plotted` counts the finite
-/// sample rows and `skipped` the others.
+/// keys (two coordinates only) and the sample classes; a key with a line break in its label (see
+/// [`RegionState::label`] and [`EvolutionSampleClass::label`]) takes one legend row per line. The
+/// rows of one coordinate name the region states, so its legend lists only the sample classes, as
+/// DesignOptPy does. A series legend (`legend.states` is `Some`) names the region before trimming
+/// with one key, "region before trimming", also when it lists both the grown and the before-trim
+/// state. `plotted` counts the finite sample rows and `skipped` the others. The legend takes
+/// [`component_evolution_legend_height`] pixels of the fixed figure height.
 ///
 /// Errors (`InvalidInput`): three coordinates (`use component_evolution_scene for three
 /// coordinates`), the panel validation (coordinate count 1 to 3 equal to every slice dimension,
@@ -468,6 +497,68 @@ pub fn component_evolution_svg(
     legend: &EvolutionLegend,
     options: &PlotOptions,
 ) -> Result<SvgPlot> {
+    let k = validate_svg_inputs(panel, legend, options)?;
+    let rows = panel.sample_points.nrows();
+    let finite: Vec<bool> = (0..rows)
+        .map(|r| panel.sample_points.row(r).iter().all(|v| v.is_finite()))
+        .collect();
+    let plotted = finite.iter().filter(|&&f| f).count();
+    let panel_spec = if k == 2 {
+        two_coordinate_panel(panel, &finite)
+    } else {
+        one_coordinate_panel(panel, &finite)
+    };
+    let figure = FigureSpec {
+        width: f64::from(options.width),
+        title: options.title.clone(),
+        legend: legend_keys(panel, legend, k == 2, options),
+        rows: vec![PanelRow::single(200.0, panel_spec)],
+        notes: Vec::new(),
+        items: "samples",
+        plotted,
+        skipped: rows - plotted,
+        fixed_height: Some(f64::from(options.height)),
+    };
+    Ok(crate::sso_frame::render(&figure))
+}
+
+/// Return the height in pixels that the legend of [`component_evolution_svg`] takes from a figure
+/// of fixed height.
+///
+/// Inputs: the inputs of `component_evolution_svg(panel, legend, options)`. Output: the height of
+/// the legend rows of that figure, title lines included, from the layout code of the renderer:
+/// each legend row takes 21 pixels per line of its entry with the most lines, and the rows wrap at
+/// the figure width `options.width`. The result is zero when `legend.show` is false. A figure with
+/// this legend and a height larger by this value has the data height of the same figure without
+/// a legend, within the rounding of the figure height to whole pixels.
+///
+/// Theory: the figure height is fixed, and the data area takes the height that the title, the
+/// legend, the axes, and the count note leave. So the legend reduces the data height by its own
+/// height, and a series panel that carries the legend keeps the data area of the other panels
+/// when it grows by this height. The layout packs several keys into one row of a wide figure, so
+/// a count of label lines overestimates the height.
+///
+/// Errors (`InvalidInput`): the input errors of `component_evolution_svg`.
+pub fn component_evolution_legend_height(
+    panel: &EvolutionPanel,
+    legend: &EvolutionLegend,
+    options: &PlotOptions,
+) -> Result<f64> {
+    let k = validate_svg_inputs(panel, legend, options)?;
+    Ok(crate::sso_frame::legend_rows_height(
+        &legend_keys(panel, legend, k == 2, options),
+        f64::from(options.width),
+    ))
+}
+
+/// Check the inputs of [`component_evolution_svg`] and return the coordinate count, one or two.
+///
+/// Errors (`InvalidInput`): the errors that `component_evolution_svg` documents.
+fn validate_svg_inputs(
+    panel: &EvolutionPanel,
+    legend: &EvolutionLegend,
+    options: &PlotOptions,
+) -> Result<usize> {
     options.validate()?;
     crate::frame::require_linear_scales(options)?;
     let k = validate_panel(panel)?;
@@ -477,25 +568,38 @@ pub fn component_evolution_svg(
         ));
     }
     crate::diagnostic::label_check(&legend.title)?;
-    let rows = panel.sample_points.nrows();
-    if rows > options.max_points {
+    if panel.sample_points.nrows() > options.max_points {
         return Err(invalid("evolution samples exceed max_points"));
     }
-    let finite: Vec<bool> = (0..rows)
-        .map(|r| panel.sample_points.row(r).iter().all(|v| v.is_finite()))
-        .collect();
-    let plotted = finite.iter().filter(|&&f| f).count();
+    Ok(k)
+}
+
+/// Return the legend entries of a one- or two-coordinate evolution figure, none when
+/// `legend.show` is false.
+///
+/// Inputs: the validated panel and legend, `two` (two coordinates), and the options, whose width
+/// wraps the title. Output: the title lines, then the region keys (two coordinates only, see
+/// [`region_keys`]), then the sample classes.
+fn legend_keys(
+    panel: &EvolutionPanel,
+    legend: &EvolutionLegend,
+    two: bool,
+    options: &PlotOptions,
+) -> Vec<Key> {
     let mut keys: Vec<Key> = Vec::new();
-    if legend.show {
-        if !legend.title.is_empty() {
-            // A long title wraps into lines that fit the figure, so no word is cut off.
-            for line in crate::sso_frame::wrap(&legend.title, f64::from(options.width) - 40.0, 14.0)
-            {
-                keys.push(Key::Header { text: line });
-                keys.push(Key::Break);
-            }
+    if !legend.show {
+        return keys;
+    }
+    if !legend.title.is_empty() {
+        // A long title wraps into lines that fit the figure, so no word is cut off.
+        for line in crate::sso_frame::wrap(&legend.title, f64::from(options.width) - 40.0, 14.0) {
+            keys.push(Key::Header { text: line });
+            keys.push(Key::Break);
         }
-        for (text, style) in region_keys(panel, legend, k == 2) {
+    }
+    // The rows of one coordinate name the region states, so its legend lists no region key.
+    if two {
+        for (text, style) in region_keys(panel, legend, two) {
             keys.push(Key::Patch {
                 text,
                 fill: Fill {
@@ -508,32 +612,16 @@ pub fn component_evolution_svg(
             });
         }
         keys.push(Key::Break);
-        for class in class_keys(panel, legend) {
-            let (shape, _) = class.marker();
-            keys.push(Key::Glyph {
-                text: class.label().into(),
-                shape,
-                paint: class.paint(class_color(panel, class)),
-            });
-        }
     }
-    let panel_spec = if k == 2 {
-        two_coordinate_panel(panel, &finite)
-    } else {
-        one_coordinate_panel(panel, &finite)
-    };
-    let figure = FigureSpec {
-        width: f64::from(options.width),
-        title: options.title.clone(),
-        legend: keys,
-        rows: vec![PanelRow::single(200.0, panel_spec)],
-        notes: Vec::new(),
-        items: "samples",
-        plotted,
-        skipped: rows - plotted,
-        fixed_height: Some(f64::from(options.height)),
-    };
-    Ok(crate::sso_frame::render(&figure))
+    for class in class_keys(panel, legend) {
+        let (shape, _) = class.marker();
+        keys.push(Key::Glyph {
+            text: class.label().into(),
+            shape,
+            paint: class.paint(class_color(panel, class)),
+        });
+    }
+    keys
 }
 
 /// Return the edge stroke of a region style.

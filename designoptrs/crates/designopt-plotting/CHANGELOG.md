@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+### Evolution series legends and projection figure styles
+
+- Visible change: a series legend of `component_evolution_svg` and `component_evolution_scene`
+  (`EvolutionLegend::states` is `Some`) names the region before trimming with one key, "region before trimming". The
+  grown state of exploration iterations and the before-trim state of consolidation iterations share it, at the
+  place of the first of them, with the style of the first of them that the panel draws. Before, a series that holds
+  both phases listed "region after growth\n(before trimming)" and "region before trimming" as two keys for one
+  region. A separate figure keeps "region after growth\n(before trimming)" in exploration. DesignOptPy names the
+  series key the same way.
+- Visible change: a one-coordinate legend of `component_evolution_svg` lists only the sample classes, also in a
+  series, because the rows of the panel name the region states. Before, it also listed the region keys.
+- Add `component_evolution_legend_height(panel, legend, options)`: the height in pixels of the legend rows of
+  `component_evolution_svg`, title lines included, from the layout code of the renderer; zero without a legend. A
+  figure that is higher by this value keeps the data height of the same figure without a legend. It returns the
+  input errors of `component_evolution_svg`. Result signal: none.
+
 ### SSO, evolution, box, and projection figures
 
 - Add `sso_metric_views(history, options)`, the single-run views of an SSO run history (`TotalMeasure`,

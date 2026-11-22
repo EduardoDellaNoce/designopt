@@ -36,7 +36,8 @@ use designopt_plotting::{
     Camera3d, CandidatePlotOptions, CandidateSliceData, EvolutionLegend, EvolutionPanel,
     EvolutionRegion, EvolutionSampleClass, GrowthTarget, NamedPlot, PlotOptions, RegionState,
     RegionStyle, SsoBoxBounds, SsoPhase, SsoRunHistory, SsoRunKind, SsoStage, StageTimeSeries,
-    candidate_slice, component_evolution_scene, component_evolution_svg, scene3d_svg, svg_grid,
+    candidate_slice, component_evolution_legend_height, component_evolution_scene,
+    component_evolution_svg, scene3d_svg, svg_grid,
 };
 use designopt_regions::{CandidateRegion, Region};
 use designopt_sso::batch::{
@@ -737,9 +738,12 @@ fn class_colors(colors: &PointColors, count: usize) -> Result<Vec<[u8; 3]>> {
 /// slices, else 500 x 440; series panels 380 x 350) with each axis normalized separately, so the
 /// design-space box is a cube. A scene draws no region at the start (a surface has no
 /// outline-only form), so that region is not classified for three coordinates. In a series, the
-/// panel that carries the legend grows by 21 pixels per legend row, so its plot keeps the size of
-/// the other panels; a key whose label has a line break (the grown region and the samples
-/// excluded by another component) takes two rows, so no legend line leaves the narrow panel. A 3D
+/// panel that carries the legend grows by the height of its legend, so its plot keeps the size of
+/// the other panels: by [`component_evolution_legend_height`] (rounded up to a whole pixel) for
+/// one and two coordinates, and by 21 pixels per scene legend entry line for three. A key whose
+/// label has a line break (the samples excluded by another component) takes two rows, so no
+/// legend line leaves the narrow panel. A series names the region before trimming with one key,
+/// and a one-coordinate legend lists only the sample classes. A 3D
 /// series legend writes the component and the acceptability rule on three lines. A separate
 /// figure adds three slice panels (300 pixels high): panel
 /// `p` fixes local coordinate `2 - p` at the center of the box around the trimmed region
@@ -1036,19 +1040,28 @@ pub fn component_evolution(
                 } else {
                     format!("component {}; {title_rule}", j + 1)
                 };
-                // Legend rows of the panel that carries the legend: one per line of each key (a
-                // label with a line break takes two), plus the title; a 3D legend has one entry
-                // per title line, the region keys, the classes, and two drawing notes.
-                let key_lines: usize = states
+                // Entries of a 3D series legend: one per title line, one per line of each key (a
+                // label with a line break takes two), and two drawing notes. A series names the
+                // region before trimming with one key, so the grown and the before-trim state
+                // count once.
+                let mut region_labels: Vec<&str> = Vec::new();
+                for state in &states {
+                    let label = match state {
+                        RegionState::Grown | RegionState::BeforeTrim => {
+                            RegionState::BeforeTrim.label()
+                        }
+                        other => other.label(),
+                    };
+                    if !region_labels.contains(&label) {
+                        region_labels.push(label);
+                    }
+                }
+                let key_lines: usize = region_labels
                     .iter()
-                    .map(|state| state.label().lines().count())
+                    .map(|label| label.lines().count())
                     .chain(classes.iter().map(|class| class.label().lines().count()))
                     .sum();
-                let legend_rows = if d == 3 {
-                    series_title.lines().count() + key_lines + 2
-                } else {
-                    key_lines + 3
-                };
+                let scene_rows = series_title.lines().count() + key_lines + 2;
                 let mut plots = Vec::new();
                 for (index, (_, panel)) in panels.iter().enumerate() {
                     let legend = EvolutionLegend {
@@ -1057,21 +1070,31 @@ pub fn component_evolution(
                         states: Some(states.clone()),
                         classes: Some(classes.clone()),
                     };
-                    // The panel that carries the legend grows by 21 pixels (one legend row) per
-                    // legend row, so its data area keeps the size of the other panels.
-                    let extra = if legend.show {
-                        21 * legend_rows as u32
-                    } else {
-                        0
-                    };
                     plots.push(match d {
-                        1 => component_evolution_svg(panel, &legend, &size(760, 310 + extra))?,
-                        2 => component_evolution_svg(
-                            panel,
-                            &legend,
-                            &size(305, 275 + extra).with_min(),
-                        )?,
+                        1 | 2 => {
+                            let base = if d == 1 {
+                                size(760, 310)
+                            } else {
+                                size(305, 275).with_min()
+                            };
+                            // The panel that carries the legend grows by the height of its legend
+                            // rows, as the renderer lays them out, so its data area keeps the size
+                            // of the other panels. The height is zero without a legend.
+                            let extra = component_evolution_legend_height(panel, &legend, &base)?;
+                            let grown = PlotOptions {
+                                height: base.height + extra.ceil() as u32,
+                                ..base
+                            };
+                            component_evolution_svg(panel, &legend, &grown)?
+                        }
                         _ => {
+                            // The scene panel that carries the legend grows by 21 pixels (one
+                            // scene legend row) per legend entry line.
+                            let extra = if legend.show {
+                                21 * scene_rows as u32
+                            } else {
+                                0
+                            };
                             // The scene carries the panel title, which the renderer writes as
                             // the plot title.
                             let scene = component_evolution_scene(panel, &legend)?;

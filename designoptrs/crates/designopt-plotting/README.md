@@ -217,6 +217,7 @@ below the current folder, write `index.html`, and open it. `--output DIRECTORY` 
 | `sso_metric_views` | One SSO run history (`SsoRunHistory`): the named single-run views of a box or component run (see "SSO run histories"). |
 | `sso_comparison_views` | Several box and component run histories (`SsoComparisonRun`): nine comparison views (see "SSO run histories"). |
 | `component_evolution_svg` | One component in one iteration with one or two coordinates: the region at the start, after growth or before trimming, and after trimming, with the samples by class (see "Region-state evolution"). |
+| `component_evolution_legend_height` | The height in pixels that the legend of `component_evolution_svg` takes from its fixed figure height, so a series panel with the legend can keep the data area of the other panels. |
 | `component_evolution_scene` | The same for three coordinates as a `Scene3d` of the grown and trimmed surfaces. |
 | `box_scene` | A three-dimensional box as a `Scene3d`: twelve edges and, with an opacity above zero, six faces. |
 | `projection_svg` | One projection pair (`ProjectionData`): layered markers of physically infeasible, violated, rejected, and valid rows, interval guides, and the solution box, styled by `ProjectionStyle` (see "Projection figures"). |
@@ -1143,6 +1144,12 @@ DesignOptPy breaks them: `RegionState::Grown.label()` ("region after growth", "(
 `EvolutionSampleClass::ExcludedByOtherComponent` ("not acceptable, inside the trimmed region,", "excluded by another
 component"); the merged keys of a single figure break before "(trimming removed nothing visible)" and "and before
 trimming". On one line, the class label is wider than a series panel (305 pixels for two coordinates, 380 for three).
+A series legend (`EvolutionLegend::states` is `Some`) names the region before trimming one way in every panel, as
+DesignOptPy does: one key "region before trimming" stands for the grown state of exploration iterations and the
+before-trim state of consolidation iterations. A one-coordinate legend lists only the sample classes, because the
+rows of the panel name the region states. `component_evolution_legend_height(panel, legend, options)` returns the
+height of the legend rows of `component_evolution_svg` from the same layout code (zero without a legend); the series
+adapter adds it to the height of the panel that carries the legend, so that panel keeps the data area of the others.
 Render the scene with
 `Camera3d::normalize_axes` for a cube, as the two-coordinate panels are square; the adapter does so. The
 renderers draw supplied geometry and classes only. The

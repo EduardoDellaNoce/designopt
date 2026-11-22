@@ -76,7 +76,8 @@ pub use engineering::{
 };
 pub use evolution::{
     EvolutionLegend, EvolutionPanel, EvolutionRegion, EvolutionSampleClass, RegionState,
-    RegionStyle, component_evolution_scene, component_evolution_svg,
+    RegionStyle, component_evolution_legend_height, component_evolution_scene,
+    component_evolution_svg,
 };
 pub use field::{
     ContourData, ContourSegment, FieldLimits, IsosurfaceData, LevelTriangle, contour_svg,

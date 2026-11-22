@@ -754,6 +754,13 @@ fn legend_height(keys: &[Key], rows: &[Vec<usize>]) -> f64 {
         .sum()
 }
 
+/// Return the height in pixels of the legend rows of a figure `width` pixels wide with the entries
+/// `keys`, as [`render`] lays them out: the rows of [`legend_rows`] with the heights of
+/// [`legend_height`]. No entry gives zero.
+pub(crate) fn legend_rows_height(keys: &[Key], width: f64) -> f64 {
+    legend_height(keys, &legend_rows(keys, width - 32.0))
+}
+
 /// Split legend entries into rows that fit `available` pixels; a [`Key::Break`] starts a row.
 fn legend_rows(keys: &[Key], available: f64) -> Vec<Vec<usize>> {
     let mut rows: Vec<Vec<usize>> = Vec::new();
@@ -910,8 +917,7 @@ fn total_height(figure: &FigureSpec) -> f64 {
     if !figure.title.is_empty() {
         top += 26.0;
     }
-    let rows = legend_rows(&figure.legend, figure.width - 32.0);
-    top += 2.0 + legend_height(&figure.legend, &rows) + 6.0;
+    top += 2.0 + legend_rows_height(&figure.legend, figure.width) + 6.0;
     for row in &figure.rows {
         top += row.gap;
         if !row.heading.is_empty() {
