@@ -652,8 +652,9 @@ pub fn history_svg(values: &[f64], options: &PlotOptions) -> Result<SvgPlot> {
 }
 
 /// Return whether a finite value has a position on an axis of `scale`: every finite value on a
-/// linear or symmetric logarithmic axis, and a positive one on a logarithmic axis.
-fn has_position(scale: AxisScale, value: f64) -> bool {
+/// linear or symmetric logarithmic axis, and a positive one on a logarithmic axis. A nonfinite
+/// value has no position.
+pub(crate) fn has_position(scale: AxisScale, value: f64) -> bool {
     value.is_finite() && scale.scaled(value).is_some()
 }
 
@@ -1106,7 +1107,7 @@ fn draw_history(
     if line == HistoryLine::Stem {
         // Each stem stands alone, so no record is isolated.
         isolated.clear();
-        draw_stems(&mut canvas, &points, line_width);
+        draw_stems(&mut canvas, &points, line_width, BLUE, None);
     } else {
         write!(
             canvas.svg,
@@ -1145,10 +1146,20 @@ fn draw_history(
 }
 
 /// Draw the stems of a history: a grey baseline at zero from the smallest to the largest drawn
-/// coordinate, then one vertical segment from zero to each drawn value, as one path in the
-/// history color. Nothing is drawn without a drawn record. The vertical axis contains zero, because
-/// stems reject a logarithmic vertical axis.
-fn draw_stems(canvas: &mut Canvas, points: &[(f64, f64)], line_width: f64) {
+/// coordinate, then one vertical segment from zero to each drawn value, as one path in `color`
+/// and `line_width` pixels, solid or with the dash pattern `dash`. Nothing is drawn without a
+/// drawn record or when the vertical axis has no position for zero; the stem views keep a linear
+/// vertical axis, which contains zero.
+///
+/// Input: the screen points of the drawn records. The point-result views of `point_results`
+/// draw their stems with this function too, so the crate has one stem drawing.
+pub(crate) fn draw_stems(
+    canvas: &mut Canvas,
+    points: &[(f64, f64)],
+    line_width: f64,
+    color: [u8; 3],
+    dash: Option<&str>,
+) {
     let Some(zero) = canvas.y_screen(0.0).filter(|_| !points.is_empty()) else {
         return;
     };
@@ -1168,8 +1179,10 @@ fn draw_stems(canvas: &mut Canvas, points: &[(f64, f64)], line_width: f64) {
     }
     write!(
         canvas.svg,
-        "<path d=\"{stems}\" fill=\"none\" stroke=\"{}\" stroke-width=\"{line_width}\"/>",
-        hex(BLUE)
+        "<path d=\"{stems}\" fill=\"none\" stroke=\"{}\" stroke-width=\"{line_width}\"{}/>",
+        hex(color),
+        dash.map(|d| format!(" stroke-dasharray=\"{d}\""))
+            .unwrap_or_default()
     )
     .unwrap();
 }

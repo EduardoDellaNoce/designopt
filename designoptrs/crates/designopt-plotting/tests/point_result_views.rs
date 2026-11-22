@@ -4,9 +4,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use designopt_plotting::{
-    ContourLevels, DesignOptError, LandscapeData, ParetoArchiveData, ParetoArchivePlotOptions,
-    PlotOptions, PointHistoryData, PointResultData, PointResultPlotOptions, ResultPanel,
-    pareto_archive_svg, point_optimization_results_svg,
+    AxisScale, ContourLevels, DesignOptError, HistoryRenderer, LandscapeData, ParetoArchiveData,
+    ParetoArchivePlotOptions, PlotOptions, PointHistoryData, PointResultData,
+    PointResultPlotOptions, ResultPanel, pareto_archive_svg, point_optimization_results_svg,
 };
 use ndarray::{Array2, array};
 
@@ -135,18 +135,24 @@ fn three_variable_dashboard_has_no_spatial_panels() {
     parse(&result.figure.svg);
 }
 
-/// Inconsistent histories and a missing or misplaced landscape are input errors.
+/// Inconsistent histories, a missing or misplaced landscape, and a caller axis scale are input
+/// errors.
 ///
 /// Fixtures: an objective slice of another length; iterations that do not increase; a two-variable
-/// result with `show_contour` and no landscape; a landscape for a three-variable result.
-/// Regression: silent drawing of inconsistent evidence.
+/// result with `show_contour` and no landscape; a landscape for a three-variable result; a valid
+/// two-variable result with `PlotOptions::y_scale` set to `AxisScale::Log`.
+/// Regression: silent drawing of inconsistent evidence, or a caller scale that no panel honors.
 #[test]
 fn dashboard_rejects_inconsistent_history_and_missing_landscape() {
     let two = array![[0.8, 0.6], [0.4, 0.3], [0.1, 0.0]];
     let three = array![[0.8, 0.6, 0.1], [0.4, 0.3, 0.2], [0.1, 0.0, 0.3]];
     let (x, y) = ([-1.0, 0.0, 1.0], [-1.0, 0.0, 1.0]);
     let field = quadratic(&x, &y);
-    let draw = |designs: &Array2<f64>, iterations: &[f64], objective: &[f64], with_grid: bool| {
+    let draw_with = |designs: &Array2<f64>,
+                     iterations: &[f64],
+                     objective: &[f64],
+                     with_grid: bool,
+                     plot: &PlotOptions| {
         let (lower, upper) = (vec![-1.0; designs.ncols()], vec![1.0; designs.ncols()]);
         let landscape = with_grid.then(|| LandscapeData {
             x: &x,
@@ -167,21 +173,32 @@ fn dashboard_rejects_inconsistent_history_and_missing_landscape() {
             landscape,
             gradient: None,
         };
-        point_optimization_results_svg(
-            &data,
-            &PointResultPlotOptions::default(),
+        point_optimization_results_svg(&data, &PointResultPlotOptions::default(), plot)
+    };
+    let draw = |designs: &Array2<f64>, iterations: &[f64], objective: &[f64], with_grid: bool| {
+        draw_with(
+            designs,
+            iterations,
+            objective,
+            with_grid,
             &PlotOptions::default(),
         )
+    };
+    let logarithmic = PlotOptions {
+        y_scale: AxisScale::Log,
+        ..PlotOptions::default()
     };
     let results = [
         draw(&two, &[0.0, 1.0, 2.0], &[1.0, 0.5], true),
         draw(&two, &[0.0, 2.0, 2.0], &[1.0, 0.5, 0.2], true),
         draw(&two, &[0.0, 1.0, 2.0], &[1.0, 0.5, 0.2], false),
         draw(&three, &[0.0, 1.0, 2.0], &[1.0, 0.5, 0.2], true),
+        draw_with(&two, &[0.0, 1.0, 2.0], &[1.0, 0.5, 0.2], true, &logarithmic),
     ];
     for result in results {
         assert!(matches!(result, Err(DesignOptError::InvalidInput(_))));
     }
+    assert!(draw(&two, &[0.0, 1.0, 2.0], &[1.0, 0.5, 0.2], true).is_ok());
 }
 
 /// A missing objective value is skipped and counted, not drawn as a value.
@@ -214,16 +231,20 @@ fn missing_objective_values_are_skipped_and_counted() {
     parse(&result.figure.svg);
 }
 
-/// A positive objective history that spans more than two decades keeps a linear axis and says
-/// that late progress looks compressed; a narrow history has no such note.
+/// Tick-label markup of a logarithmic axis decade `10^k`, as the frame writes it.
+const DECADE_LABEL: &str = ">10<tspan baseline-shift=\"super\"";
+
+/// A positive objective history that spans more than two decades gets a logarithmic objective
+/// axis and no linear-axis note; a narrow history keeps a linear axis.
 ///
-/// Fixture: the three-variable history with objective values `[1000, 10, 1]`, then `[3, 2, 1]`.
-/// Regression: a linear axis that hides compressed late progress without saying so.
+/// Fixture: the three-variable history with objective values `[1000, 10, 1]`, then `[3, 2, 1]`,
+/// with the default `line` renderer. The observable of the logarithmic axis is its decade tick
+/// labels `10^k`; the other panel (the design history) has a linear axis without them.
+/// Regression: a lost logarithmic switch, or the 2a note left after the switch.
 #[test]
-fn wide_positive_objective_history_gets_the_linear_axis_note() {
+fn wide_positive_objective_history_gets_a_logarithmic_axis() {
     let designs = array![[0.8, 0.6, 0.1], [0.4, 0.3, 0.2], [0.1, 0.0, 0.3]];
-    let note = "positive values span more than two decades; a linear axis compresses late progress";
-    for (values, expected) in [([1000.0, 10.0, 1.0], true), ([3.0, 2.0, 1.0], false)] {
+    for (values, logarithmic) in [([1000.0, 10.0, 1.0], true), ([3.0, 2.0, 1.0], false)] {
         let data = PointResultData {
             history: PointHistoryData {
                 iterations: &[0.0, 1.0, 2.0],
@@ -242,12 +263,112 @@ fn wide_positive_objective_history_gets_the_linear_axis_note() {
             &PlotOptions::default(),
         )
         .unwrap();
-        // A long note wraps at its "; " separator, so each part is checked on its own.
-        let shown = note
-            .split("; ")
-            .all(|part| result.figure.svg.contains(part));
-        assert_eq!(shown, expected, "objective values {values:?}");
+        let svg = &result.figure.svg;
+        assert_eq!(
+            svg.contains(DECADE_LABEL),
+            logarithmic,
+            "objective values {values:?}"
+        );
+        assert!(!svg.contains("a linear axis compresses late progress"));
+        parse(svg);
     }
+}
+
+/// The stem and logarithmic renderers draw every panel of a full dashboard on valid data.
+///
+/// Fixture: the two-variable history and landscape of
+/// `two_variable_dashboard_draws_history_contour_and_surface_panels` with both `make_*` flags,
+/// so the normalized, individual, and difference panels draw with each renderer; then the
+/// renderers `stem` and `semilogy`. Expect the panels of the `line` renderer. With `semilogy`, the
+/// fixed ranges `[0, 1.05]` and the display limits `[-1, 1]` have no position on the logarithmic
+/// value axis, and the panels take their automatic logarithmic ranges instead.
+/// Regression: a renderer that drops a panel, or an input error from a fixed range that a
+/// logarithmic axis cannot place.
+#[test]
+fn stem_and_logarithmic_renderers_keep_every_dashboard_panel() {
+    let iterations = [0.0, 1.0, 2.0];
+    let designs = array![[0.8, 0.6], [0.4, 0.3], [0.1, 0.0]];
+    let objective = [1.0, 0.25, 0.01];
+    let (x, y) = ([-1.0, 0.0, 1.0], [-1.0, 0.0, 1.0]);
+    let field = quadratic(&x, &y);
+    let data = PointResultData {
+        history: PointHistoryData {
+            iterations: &iterations,
+            designs: designs.view(),
+            objective_values: &objective,
+            lower_bounds: &[-1.0, -1.0],
+            upper_bounds: &[1.0, 1.0],
+            feasible: None,
+        },
+        landscape: Some(LandscapeData {
+            x: &x,
+            y: &y,
+            objective: Some(field.view()),
+            inequality: Vec::new(),
+            equality: Vec::new(),
+        }),
+        gradient: None,
+    };
+    let draw = |renderer: HistoryRenderer| {
+        let style = PointResultPlotOptions {
+            make_individual_design_variable_plots: true,
+            make_normalized_design_variable_plots: true,
+            line_type: renderer,
+            ..PointResultPlotOptions::default()
+        };
+        point_optimization_results_svg(&data, &style, &PlotOptions::default()).unwrap()
+    };
+    let expected = draw(HistoryRenderer::Line).panels;
+    for renderer in [HistoryRenderer::Stem, HistoryRenderer::SemilogY] {
+        let result = draw(renderer);
+        assert_eq!(result.panels, expected, "{}", renderer.as_str());
+        parse(&result.figure.svg);
+    }
+}
+
+/// A logarithmic iteration axis omits the initial row, which has iteration 0, and counts it.
+///
+/// Fixture: the three-variable history of `three_variable_dashboard_has_no_spatial_panels`
+/// (panels `[DesignHistory, ObjectiveHistory]`, positive objective values) with `semilogx`.
+/// Expect `skipped` larger by 4 than with `line`: the initial row of the three design series and
+/// of the objective series. The count note names the omission.
+/// Regression: a false start height at the left edge, or an omission without a count.
+#[test]
+fn logarithmic_iteration_axis_omits_and_counts_the_initial_row() {
+    let designs = array![[0.8, 0.6, 0.1], [0.4, 0.3, 0.2], [0.1, 0.0, 0.3]];
+    let data = PointResultData {
+        history: PointHistoryData {
+            iterations: &[0.0, 1.0, 3.0],
+            designs: designs.view(),
+            objective_values: &[3.0, 2.0, 1.0],
+            lower_bounds: &[-1.0, -1.0, f64::NEG_INFINITY],
+            upper_bounds: &[1.0, 1.0, f64::INFINITY],
+            feasible: None,
+        },
+        landscape: None,
+        gradient: None,
+    };
+    let draw = |renderer: HistoryRenderer| {
+        let style = PointResultPlotOptions {
+            line_type: renderer,
+            ..PointResultPlotOptions::default()
+        };
+        point_optimization_results_svg(&data, &style, &PlotOptions::default()).unwrap()
+    };
+    let (line, logarithmic) = (draw(HistoryRenderer::Line), draw(HistoryRenderer::SemilogX));
+    assert_eq!(
+        logarithmic.panels,
+        [ResultPanel::DesignHistory, ResultPanel::ObjectiveHistory]
+    );
+    assert_eq!(logarithmic.figure.skipped, line.figure.skipped + 4);
+    assert_eq!(logarithmic.figure.plotted + 4, line.figure.plotted);
+    assert!(
+        logarithmic
+            .figure
+            .svg
+            .contains("omitted as nonpositive on a log axis: 3")
+    );
+    parse(&logarithmic.figure.svg);
 }
 
 /// Return the Pareto fixture: two archive members and a population with one archive member, one
@@ -265,19 +386,23 @@ fn pareto_fixture() -> (Array2<f64>, Array2<f64>, Array2<f64>) {
 ///
 /// Fixture: two design columns, bounds `[0, 1]^2`, the archive and population of `pareto_fixture`.
 /// Expect `plotted == 5` (two archive markers and one ring in the objective panel, two archive
-/// markers in the design panel) and `skipped == 1` (the NaN row).
-/// Regression: a ringed archive member, or an invalid member drawn or not counted.
+/// markers in the design panel) and `skipped == 1` (the NaN row). With `semilogx`, the ring at
+/// `f1 = 0` has no position on the logarithmic first-objective axis: `plotted == 4`,
+/// `skipped == 2`, and no ring legend entry.
+/// Regression: a ringed archive member, an invalid member drawn or not counted, or a mark drawn at
+/// a false position on a logarithmic axis.
 #[test]
 fn pareto_archive_counts_archive_rows_and_skips_invalid_members() {
     let (designs, objectives, population) = pareto_fixture();
+    let data = ParetoArchiveData {
+        pareto_designs: designs.view(),
+        pareto_objectives: objectives.view(),
+        final_population_objectives: Some(population.view()),
+        lower_bounds: &[0.0, 0.0],
+        upper_bounds: &[1.0, 1.0],
+    };
     let plot = pareto_archive_svg(
-        &ParetoArchiveData {
-            pareto_designs: designs.view(),
-            pareto_objectives: objectives.view(),
-            final_population_objectives: Some(population.view()),
-            lower_bounds: &[0.0, 0.0],
-            upper_bounds: &[1.0, 1.0],
-        },
+        &data,
         &ParetoArchivePlotOptions::default(),
         &PlotOptions::default(),
     )
@@ -285,6 +410,23 @@ fn pareto_archive_counts_archive_rows_and_skips_invalid_members() {
     assert_eq!((plot.plotted, plot.skipped), (5, 1));
     assert!(plot.svg.contains("final member not in the archive"));
     parse(&plot.svg);
+    let logarithmic = pareto_archive_svg(
+        &data,
+        &ParetoArchivePlotOptions {
+            line_type: HistoryRenderer::SemilogX,
+            ..ParetoArchivePlotOptions::default()
+        },
+        &PlotOptions::default(),
+    )
+    .unwrap();
+    assert_eq!((logarithmic.plotted, logarithmic.skipped), (4, 2));
+    assert!(!logarithmic.svg.contains("final member not in the archive"));
+    assert!(
+        logarithmic
+            .svg
+            .contains("omitted as nonpositive on a log axis: 1")
+    );
+    parse(&logarithmic.svg);
 }
 
 /// The Pareto view rejects one objective column, and an infinite bound of a displayed design

@@ -332,7 +332,9 @@ the linear map of its scaled value `s(v)`:
   Every finite value has a finite position, so zero, small values, and large values share one axis. When `|v| / t`
   exceeds the `f64` range (for example `1e300 / 1e-300`), the logarithm is computed as `log10(|v|) - log10(t)`.
 
-`history_svg`, `history_xy_svg`, and `diagnostic_svg` honor the scales. Every other plot function returns the
+`history_svg`, `history_xy_svg`, and `diagnostic_svg` honor the scales. The point-result views
+(`point_optimization_results_svg`, `pareto_archive_svg`) choose the scales of their history panels from their
+`line_type` renderer and reject a caller scale. Every other plot function returns the
 input error "this plot draws linear axes only: set x_scale and y_scale to linear", so no scale is silently ignored.
 On a logarithmic axis, a record whose value on that axis is zero or negative is omitted as a nonfinite record is:
 it breaks the line, gets no marker, stem, or gap mark, and takes no part in the automatic range. It counts in
@@ -683,7 +685,7 @@ The crate calls no model. The caller evaluates the landscape and the gradient, a
 for example with `designopt_point::trajectory` (see the `designopt-point` README, "Trajectories for result figures").
 `PointResultPlotOptions` holds the DesignOptPy choices: names, `scalar_name` (`"objective"`, or `"merit"` for a merit
 landscape), `show_contour`, `show_surface`, `show_surface_scatter`, `show_constraints`, `contour_levels`
-(`ContourLevels::Count(10)` by default), `use_design_space_as_axis_limits`, `line_type` (`HistoryLine::Straight` or `Step`),
+(`ContourLevels::Count(10)` by default), `use_design_space_as_axis_limits`, `line_type` (a `HistoryRenderer`, default `Line`),
 `subplot_structure` (`Grid`, `Horizontal`, `Vertical`), `gradient_arrow_scale` (0.25), and the two `make_*` switches.
 The `show_*` switches hide supplied landscape matrices: a hidden matrix is checked, but it is not drawn or counted.
 `PlotOptions` sets the size and the item limit of each panel; its title titles the first panel. Axis limits are input errors,
@@ -703,10 +705,17 @@ otherwise the panel uses evenly spaced levels. The key reads "objective, levels 
 the levels. The field is drawn cell by cell: each grid cell takes the shade of the band that holds the mean of its corner values.
 The result returns `panels` in drawing order; the counts sum the panel counts.
 
-The views have linear axes. Where DesignOptPy switches the objective panel to a logarithmic axis (finite values all positive,
-the largest more than 100 times the smallest), the panel keeps its linear axis and notes
-"positive values span more than two decades; a linear axis compresses late progress".
-Stems and logarithmic history renderers are not available yet.
+`line_type` takes the six DesignOptPy renderers (`HistoryRenderer`): `Line` (`"line"`), `Stairs` (`"stairs"`),
+`Stem` (`"stem"`, one stem from zero per record, so the automatic range includes zero), and `SemilogX`, `SemilogY`, and
+`LogLog` (`"semilogx"`, `"semilogy"`, `"loglog"`: straight lines on a logarithmic iteration axis, value axis, or both).
+The renderer sets the scales of the history panels only; the contour, surface, and pairwise panels keep linear axes.
+With `Line` or `Stairs`, the objective panel switches to a logarithmic axis when its finite values are at least two, all
+positive, and the largest is more than 100 times the smallest (`AxisScale::log_if_wide`, the DesignOptPy rule).
+On a logarithmic iteration axis the initial row (iteration 0) has no position, and on a logarithmic value axis a value at
+or below zero has none: the panel omits that record, breaks the line, and counts it in `skipped` ("omitted as nonpositive
+on a log axis"); a final-value or zero line, a feasibility mark, and a legend entry without a position are left out.
+A fixed range with a limit at or below zero, such as the normalized range `[0, 1.05]`, gives way to the automatic
+logarithmic range of the drawn positive values. The caller's `PlotOptions::x_scale` and `y_scale` must stay linear.
 
 ```rust
 use designopt_plotting::{
@@ -752,6 +761,9 @@ objective over a single variable. One first-objective color scale links each fro
 `ParetoArchivePlotOptions::use_design_space_as_axis_limits` (default false) sets the design axes to the bounds of the displayed
 coordinates; an infinite bound of such a coordinate is an input error. Without it, the axes fit the designs, and the panel says
 how much a narrow axis is magnified when the two spans differ by more than a factor of four.
+`ParetoArchivePlotOptions::line_type` (a `HistoryRenderer`) draws the front line of the objective panel: steps, stems from
+zero, or logarithmic objective axes; an archive marker or a ring that a logarithmic axis cannot place is omitted and counted
+in `skipped`. The design panel keeps linear axes.
 
 ## Optimization progress views
 

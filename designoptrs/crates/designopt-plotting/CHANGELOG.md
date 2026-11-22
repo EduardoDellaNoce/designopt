@@ -104,8 +104,7 @@
   normalized and per-variable panels, the objective contour (cell-wise field at quantile levels with a banded key that names
   quantiles only when the quantile rule set the levels, constraint boundaries, hatched infeasible region, path, and
   schematic gradient arrow), and the surface. `PointResultFigure::panels` lists the drawn `ResultPanel` values; the counts
-  sum the panel counts. The axes stay linear: where DesignOptPy draws a logarithmic objective axis, the objective panel
-  notes "positive values span more than two decades; a linear axis compresses late progress". The function calls no model.
+  sum the panel counts. The function calls no model.
 - Add `pareto_archive_svg(data, style, options)`, the Pareto archive view (port of DesignOptPy
   `plot_point_multiobjective_optimization_results`): the archive front sorted stably by the first objective, rings for final
   members that equal no archive row, the archive designs in the same first-objective colors with a color key, and the
@@ -114,6 +113,21 @@
 - The `show_*` switches hide supplied data, as in DesignOptPy: `show_contour` and `show_surface` hide the landscape
   objective, `show_constraints: false` hides the residual matrices, and `show_population: false` hides the population.
   Hidden data is checked, but it is not drawn or counted.
+- Interface change: `PointResultPlotOptions::line_type` and `ParetoArchivePlotOptions::line_type` change from
+  `HistoryLine` to `HistoryRenderer` (default `Line`, which draws as `HistoryLine::Straight` did), so the views take the
+  six DesignOptPy renderers `line`, `stairs`, `stem`, `semilogx`, `semilogy`, and `loglog`. Write `HistoryRenderer::Line`
+  for `HistoryLine::Straight` and `HistoryRenderer::Stairs` for `HistoryLine::Step`.
+- The dashboard and the Pareto view adopt the logarithmic axes and the stem line of `designopt-plotting`. The renderer
+  sets the scales of the history panels and of the Pareto objective panel only; the contour, surface, and design panels
+  keep linear axes, as in DesignOptPy. With `line` or `stairs`, the dashboard objective panel takes a logarithmic axis
+  by `AxisScale::log_if_wide` (the DesignOptPy rule); the linear-axis note "positive values span more than two decades;
+  a linear axis compresses late progress" is gone. A record that a logarithmic axis cannot place (the initial row at
+  iteration 0, or a value at or below zero) is omitted, counted in `skipped`, and named in the count note, where
+  Matplotlib clips it at a false height. A fixed range with a limit at or below zero (the normalized range, display
+  limits, the shared difference range) gives way to the automatic logarithmic range. Both views now reject a caller
+  `PlotOptions::x_scale` or `y_scale` that is not linear, because each panel chooses its own scale. Result signal: with
+  the default `line` renderer, a positive objective history that spans more than two decades now has a logarithmic
+  axis instead of the note; the counts of the other existing figures are unchanged.
 - Add `serde_json` (with `float_roundtrip`) as a dev-dependency for the reference vectors in
   `tests/data/reference-vectors`, generated from DesignOptPy and listed in `tests/data/SOURCE-LICENSE.txt`.
 - Result signal: none for the existing figures. The new style constants and the banded color key are crate-private.

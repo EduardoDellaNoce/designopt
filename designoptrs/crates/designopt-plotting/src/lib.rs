@@ -166,9 +166,11 @@ pub struct PlotOptions {
     /// `Some(true)` needs linear axes: one data unit has no fixed length on a logarithmic axis.
     pub equal_aspect: Option<bool>,
     /// Scale of the horizontal axis. Default [`AxisScale::Linear`].
-    /// [`history_svg`], [`history_xy_svg`], and [`diagnostic_svg`] honor it. Every other plot
-    /// function returns an input error for a scale that is not linear, so no scale is silently
-    /// ignored. A record whose horizontal value is zero or negative on an [`AxisScale::Log`] axis
+    /// [`history_svg`], [`history_xy_svg`], and [`diagnostic_svg`] honor it. The point-result
+    /// views ([`point_optimization_results_svg`], [`pareto_archive_svg`]) choose the scales of
+    /// their panels from their `line_type` renderer instead. Every plot function other than the
+    /// three honoring ones returns an input error for a scale that is not linear, so no scale is
+    /// silently ignored. A record whose horizontal value is zero or negative on an [`AxisScale::Log`] axis
     /// has no position: it is omitted, counted in [`SvgPlot::skipped`], and named in the count note.
     /// `AxisScale::Log` with explicit `x_limits` needs a positive lower limit.
     pub x_scale: AxisScale,
