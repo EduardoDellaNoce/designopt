@@ -583,10 +583,12 @@ prediction closure.
   bounds the figures of a call; the selection, the budget, and every other input are checked before the first
   prediction.
 
-`ProgressPlotOptions` holds the DesignOptPy options of `plot_top_down_iteration_progress` with the same names and
-defaults, plus `width`, `height`, and `max_points`; DesignOptPy `figure_options` has no counterpart, and `slices` is at
-most 64. `plotted` counts the drawn designs. The rustdoc of `top_down_iteration_progress_svg` shows the conversion
-from a learning result of `designopt-surrogate`.
+`ProgressPlotOptions` holds `interpolation_points`, `isosurface_points`, `plot_domain`, `measure_indices`,
+`iterations`, `design_variable_names`, `measure_names`, `equal_aspect`, `slices`, `max_columns`, `maximum_figures`, and
+`prediction_batch_size` with the names and defaults of DesignOptPy `plot_top_down_iteration_progress`, and `width`,
+`height`, and `max_points`. DesignOptPy `figure_options` and the artist style options have no counterpart, and `slices`
+is at most 64. `plotted` counts the drawn designs. The rustdoc of `top_down_iteration_progress_svg` shows the
+conversion from a learning result of `designopt-surrogate`.
 
 ```rust
 use designopt_core::DesignBox;

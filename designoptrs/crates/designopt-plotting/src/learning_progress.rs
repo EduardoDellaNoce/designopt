@@ -488,39 +488,60 @@ struct FigureSpec<'v> {
 /// ```text
 /// let lower = strategy.limits.lower.to_vec();
 /// let upper = strategy.limits.upper.to_vec();
-/// let records = result.history.as_deref().unwrap_or_default();
+/// let records = result.history.as_deref().unwrap_or(&[]);
 /// let checkpoint = result.final_checkpoint.as_deref();
-/// let mut models: Vec<Option<&mut M>> = /* one mutable model per record, or None */;
-/// let rounds = records.iter().zip(&mut models).map(|(record, model)| {
-///     let snapshot = match record.snapshot.as_ref().or_else(|| {
-///         checkpoint
-///             .filter(|c| c.iteration == record.iteration)
-///             .and_then(|c| c.snapshot.as_ref())
-///     }) {
-///         Some(LearningWorkflowSnapshot::Model(model)) => model.training_data().map(|data| {
+/// // The snapshot model of each record: its own, or that of the final checkpoint of the same
+/// // iteration; only a model with training data counts.
+/// let models: Vec<Option<&M>> = records
+///     .iter()
+///     .map(|record| {
+///         let snapshot = record.snapshot.as_ref().or_else(|| {
+///             checkpoint
+///                 .filter(|c| c.iteration == record.iteration)
+///                 .and_then(|c| c.snapshot.as_ref())
+///         });
+///         match snapshot {
+///             Some(LearningWorkflowSnapshot::Model(model)) if model.training_data().is_some() => {
+///                 Some(&**model)
+///             }
+///             _ => None,
+///         }
+///     })
+///     .collect();
+/// // One prediction closure per snapshot; `predict_mean` takes `&self`.
+/// let mut predictors: Vec<Option<_>> = models
+///     .iter()
+///     .map(|model| model.map(|model| move |x: ArrayView2<'_, f64>| model.predict_mean(x)))
+///     .collect();
+/// let rounds = records
+///     .iter()
+///     .zip(&models)
+///     .zip(&mut predictors)
+///     .map(|((record, model), predict)| ProgressRound {
+///         iteration: record.iteration,
+///         selected_designs: record.designs.view(),
+///         snapshot: model.zip(predict.as_mut()).map(|(model, predict)| {
+///             let data = model.training_data().expect("checked above");
 ///             ProgressSnapshot {
 ///                 training_designs: data.samples.view(),
 ///                 training_measures: Some(data.measures.view()),
-///                 predict: &mut |x| model.predict_mean(x),
+///                 predict,
 ///             }
 ///         }),
-///         _ => None,
-///     };
-///     ProgressRound { iteration: record.iteration, selected_designs: record.designs.view(), snapshot }
-/// });
+///     })
+///     .collect();
 /// let mut history = ProgressHistory {
 ///     design_space: &bounds,
 ///     lower_limits: &lower,
 ///     upper_limits: &upper,
 ///     initial_designs: Some(initial_designs.view()),
-///     rounds: rounds.collect(),
+///     rounds,
 /// };
 /// let figures = top_down_iteration_progress_svg(&mut history, &ProgressPlotOptions::default())?;
 /// ```
 ///
-/// `PredictionModel::predict_mean` takes `&self`; a closure that captures a shared reference to the
-/// model satisfies `FnMut`. After a `Sample` initialization, `initial_designs` is the
-/// `training_data().samples` of the first round's snapshot, or `None` when that round keeps none.
+/// After a `Sample` initialization, `initial_designs` is the `training_data().samples` of the
+/// first round's snapshot, or `None` when that round keeps none.
 pub fn top_down_iteration_progress_svg(
     history: &mut ProgressHistory<'_>,
     options: &ProgressPlotOptions,
