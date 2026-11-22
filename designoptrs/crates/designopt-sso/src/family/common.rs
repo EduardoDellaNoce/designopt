@@ -500,7 +500,7 @@ pub struct CommonDesignOptions {
     pub linear_program_placement: LinearProgramPlacement,
     /// Optional outer linear description of the physical constraint, used only by the linear program.
     /// Every physically feasible design must satisfy these rows within `feasibility_tolerance`.
-    pub physical_linear_rows: Option<LinearInequalities>,
+    pub physical_linear_inequalities: Option<LinearInequalities>,
 }
 
 /// Position of the linear-program intersection test in the common-design search.
@@ -550,7 +550,7 @@ impl Default for CommonDesignOptions {
             },
             check_with_linear_program: true,
             linear_program_placement: LinearProgramPlacement::AfterScoreSearch,
-            physical_linear_rows: None,
+            physical_linear_inequalities: None,
         }
     }
 }
@@ -667,7 +667,7 @@ pub enum CommonDesignReason {
     /// No region was supplied.
     NoRegions,
     /// The region bounds have an empty intersection.
-    EmptyBoundIntersection,
+    DisjointBounds,
     /// The caller disabled score optimization.
     ScoreSearchDisabled,
     /// The caller cancelled the search.
@@ -683,16 +683,16 @@ pub enum CommonDesignReason {
     /// The evaluation budget ended the search.
     EvaluationBudget,
     /// The subset contains a subset already certified infeasible.
-    ContainsCertifiedInfeasibleSubset,
+    CertifiedInfeasibleSubset,
     /// A sampled witness met the requirements of every region.
     SampledWitness,
     /// A caller-supplied finder returned this answer.
     ConfiguredFinder,
     /// The verified point of the linear-program test met the requirements of every region: the Chebyshev
     /// center of an interior test or the minimax-residual point of an undecided test.
-    LinearProgramWitness,
+    LinearProgram,
     /// A checked Farkas certificate of the linear-program test proves that the regions share no design.
-    CertifiedEmptyLinearProgram,
+    LinearProgramCertificate,
 }
 
 /// Construct unavailable common-design evidence without a fabricated witness.
@@ -969,7 +969,7 @@ pub fn find_common_design<'a, R: Rng>(
 /// run the linear-program test before the score search; (4) run the score search; (5) run the
 /// linear-program test last when no step kept a witness. See `LinearProgramPlacement`. The linear-program
 /// steps check the program point like any witness: the Chebyshev center of an interior test or the
-/// minimax point of an undecided test. A passing point gives `CommonDesignReason::LinearProgramWitness`.
+/// minimax point of an undecided test. A passing point gives `CommonDesignReason::LinearProgram`.
 ///
 /// The variant score of `options` (rules and weights) and of `execution.variant_scorers` ranks the rows,
 /// the solver points, and the refinement; membership alone decides feasibility.
@@ -1045,7 +1045,7 @@ pub(super) fn find_common_design_reusing<R: Rng>(
         return Ok(unavailable_common(
             SearchOutcome::CertifiedInfeasible,
             None,
-            CommonDesignReason::EmptyBoundIntersection,
+            CommonDesignReason::DisjointBounds,
         ));
     };
     let mut pool = options.known_designs.clone();
@@ -1126,7 +1126,7 @@ pub(super) fn find_common_design_reusing<R: Rng>(
             let evidence = polyhedral_intersection(
                 regions,
                 &bounds,
-                options.physical_linear_rows.as_ref(),
+                options.physical_linear_inequalities.as_ref(),
                 options.feasibility_tolerance,
             )?;
             add_count(&mut context.diagnostics.linear_program_tests, 1)?;
@@ -1261,7 +1261,7 @@ pub(super) fn find_common_design_reusing<R: Rng>(
             }
             if let Some(witness) = witness {
                 retained = Some(witness);
-                result.reason = CommonDesignReason::LinearProgramWitness;
+                result.reason = CommonDesignReason::LinearProgram;
                 if options.linear_program_placement
                     == LinearProgramPlacement::WitnessBeforeScoreSearch
                 {
@@ -1391,12 +1391,12 @@ pub(super) fn find_common_design_reusing<R: Rng>(
         certified_empty = empty;
         if let Some(witness) = witness {
             retained = Some(witness);
-            result.reason = CommonDesignReason::LinearProgramWitness;
+            result.reason = CommonDesignReason::LinearProgram;
         }
     }
     if certified_empty {
         result.outcome = SearchOutcome::CertifiedInfeasible;
-        result.reason = CommonDesignReason::CertifiedEmptyLinearProgram;
+        result.reason = CommonDesignReason::LinearProgramCertificate;
         result.design = None;
         result.score = Some(f64::INFINITY);
     } else if let Some((design, score)) = retained {

@@ -8,14 +8,6 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
-/// Four sample-by-response arrays: weighted raw, nominal deviation, lower violation, and upper violation.
-type ScalarizationTermArrays<'py> = (
-    Bound<'py, PyArray2<f64>>,
-    Bound<'py, PyArray2<f64>>,
-    Bound<'py, PyArray2<f64>>,
-    Bound<'py, PyArray2<f64>>,
-);
-
 /// Copy finite response rows; a vector represents sample rows of one response column.
 fn response_matrix(values: RealArrayDyn) -> PyResult<Array2<f64>> {
     match values.0.ndim() {
@@ -63,29 +55,35 @@ fn options_from_python(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<Scala
     Ok(options)
 }
 
-/// Return weighted raw, nominal-deviation, lower-violation, and upper-violation matrices.
+/// Return the weighted raw, nominal-deviation, lower-violation, and upper-violation matrices with target masks.
 ///
 /// Values are finite sample rows, with at least one response column. A vector is
 /// one response column. Optional vectors broadcast from length one or match the
 /// response width. NaN omits a target. Outward infinite limits select zero
 /// violations. Weights are finite and signed. Normalization divides limit
 /// violations only. Missing term families contain NaN. Arithmetic overflow raises.
+/// Return a record with the four sample-by-response matrices raw, nominal, lower, and upper,
+/// and the Boolean masks has_nominal, has_lower, and has_upper (one entry per response column)
+/// that mark a defined (not NaN) target. A mask depends only on the options.
 #[pyfunction(signature = (values, options=None))]
 fn objective_base_terms<'py>(
     py: Python<'py>,
     values: RealArrayDyn,
     options: Option<&Bound<'py, PyDict>>,
-) -> PyResult<ScalarizationTermArrays<'py>> {
+) -> PyResult<Bound<'py, PyDict>> {
     let values = response_matrix(values)?;
     let options = options_from_python(options)?;
     let terms =
         scalarization::objective_base_terms(values.view(), Some(&options)).map_err(native_error)?;
-    Ok((
-        terms.raw.into_pyarray(py),
-        terms.nominal.into_pyarray(py),
-        terms.lower.into_pyarray(py),
-        terms.upper.into_pyarray(py),
-    ))
+    let item = PyDict::new(py);
+    item.set_item("raw", terms.raw.into_pyarray(py))?;
+    item.set_item("nominal", terms.nominal.into_pyarray(py))?;
+    item.set_item("lower", terms.lower.into_pyarray(py))?;
+    item.set_item("upper", terms.upper.into_pyarray(py))?;
+    item.set_item("has_nominal", terms.has_nominal.into_pyarray(py))?;
+    item.set_item("has_lower", terms.has_lower.into_pyarray(py))?;
+    item.set_item("has_upper", terms.has_upper.into_pyarray(py))?;
+    Ok(item)
 }
 
 /// Return the selected weighted term matrix for finite sample-major response rows.

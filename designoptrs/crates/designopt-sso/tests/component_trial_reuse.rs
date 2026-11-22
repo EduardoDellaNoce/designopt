@@ -195,7 +195,7 @@ fn advanced_shape_contexts_keep_owner_rows_and_truthful_sampling_work() {
         ComponentShapeType::Advanced,
         &mut ChaCha8Rng::seed_from_u64(2),
         &RegionSamplingOptions {
-            maximum_proposals: Some(100),
+            maximum_evaluations: Some(100),
             ..Default::default()
         },
     )

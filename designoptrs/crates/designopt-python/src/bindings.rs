@@ -26,6 +26,7 @@ use std::cell::RefCell;
 mod acquisition;
 mod auxiliary_integration;
 mod batch;
+mod bayesian;
 mod bayesian_learning;
 mod callback_surrogate;
 mod classifier;
@@ -66,6 +67,8 @@ mod plotting;
 mod plotting_scene;
 mod point;
 mod point_bounds;
+mod point_hull;
+mod point_records;
 mod population;
 mod population_domain;
 mod population_extra;
@@ -86,6 +89,7 @@ mod surrogate_sampling;
 mod surrogate_validation;
 mod truss;
 mod truss_batches;
+mod workflow;
 mod xray;
 mod xray_jobs;
 mod xray_session;
@@ -348,23 +352,94 @@ pub(crate) struct PyDesignEvaluation {
     inner: DesignEvaluation,
 }
 
+/// One Python object that an evaluator attaches to a batch evaluation as native evaluation metadata.
+///
+/// The native solver shares the handle; it does not copy or interpret the object. `Py<PyAny>` is
+/// thread-safe to hold, so the handle meets the `Send + Sync` bound of `EvaluationMetadata`.
+struct PythonMetadata(Py<PyAny>);
+
+/// Return the Python form of native evaluation metadata, or None.
+///
+/// Input: optional native metadata. Output:
+/// - the attached Python object, shared and not copied, when a Python evaluator attached it;
+/// - for a multi-fidelity evaluation, the record `{is_uncertain, low_fidelity_evaluation_metadata,
+///   high_fidelity_evaluation_metadata}`, whose member metadata convert by the same rule;
+/// - for a compensation evaluation, its diagnostics record, as `NativeEvaluator.diagnostics` returns it;
+/// - None for no metadata. Every native evaluator of this binding attaches one of these forms; metadata of
+///   another native type has no Python form and also reads as None.
+///
+/// Theory: native metadata must be `Send + Sync`. A `Py<PyAny>` handle is both, so a Python object can be the
+/// metadata itself and comes back by identity. The composite records hold native data only, so they convert to
+/// new dictionaries.
+fn metadata_to_python(
+    py: Python<'_>,
+    metadata: Option<&designopt_core::EvaluationMetadata>,
+) -> PyResult<Option<Py<PyAny>>> {
+    let Some(metadata) = metadata else {
+        return Ok(None);
+    };
+    if let Some(value) = metadata.downcast_ref::<PythonMetadata>() {
+        return Ok(Some(value.0.clone_ref(py)));
+    }
+    if let Some(record) =
+        metadata.downcast_ref::<designopt_sso::evaluation::MultiFidelityEvaluationMetadata>()
+    {
+        let output = PyDict::new(py);
+        output.set_item(
+            "is_uncertain",
+            record.is_uncertain.to_owned().into_pyarray(py),
+        )?;
+        output.set_item(
+            "low_fidelity_evaluation_metadata",
+            metadata_to_python(py, record.low_fidelity_evaluation_metadata.as_ref())?,
+        )?;
+        output.set_item(
+            "high_fidelity_evaluation_metadata",
+            metadata_to_python(py, record.high_fidelity_evaluation_metadata.as_ref())?,
+        )?;
+        return Ok(Some(output.into_any().unbind()));
+    }
+    if let Some(diagnostics) =
+        metadata.downcast_ref::<designopt_sso::evaluation::CompensationDiagnostics>()
+    {
+        return evaluators::compensation_diagnostics(py, diagnostics).map(Some);
+    }
+    Ok(None)
+}
+
 #[pymethods]
 impl PyDesignEvaluation {
     /// Copy two row-aligned deficit matrices into a checked evaluation record.
     /// The checked extraction already owns each copy, so the record takes those arrays without a second copy.
+    /// `metadata` attaches one optional Python object of the evaluator call; the solvers keep it shared and
+    /// report it in `evaluation_metadata` when `save_evaluation_metadata` is true.
     #[new]
-    #[pyo3(signature = (performance_deficit, physical_feasibility_deficit=None))]
+    #[pyo3(signature = (performance_deficit, physical_feasibility_deficit=None, *, metadata=None))]
     fn new(
         performance_deficit: RealArray2,
         physical_feasibility_deficit: Option<RealArray2>,
+        metadata: Option<Py<PyAny>>,
     ) -> PyResult<Self> {
         let performance = performance_deficit.0;
         let physical = physical_feasibility_deficit
             .map(|array| array.0)
             .unwrap_or_else(|| Array2::zeros((performance.nrows(), 0)));
         Ok(Self {
-            inner: DesignEvaluation::new(performance, physical).map_err(native_error)?,
+            inner: DesignEvaluation::new(performance, physical)
+                .map_err(native_error)?
+                .with_metadata(
+                    metadata.map(|value| {
+                        designopt_core::EvaluationMetadata::new(PythonMetadata(value))
+                    }),
+                ),
         })
+    }
+
+    /// Return the attached Python metadata object, the record of a multi-fidelity or compensation
+    /// evaluator, or None when the evaluation carries none.
+    #[getter]
+    fn metadata(&self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
+        metadata_to_python(py, self.inner.metadata())
     }
 
     /// Return a copy of the sample-by-requirement performance deficits.
@@ -469,6 +544,7 @@ fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     plotting_scene::register(module)?;
     pattern_constraints::register(module)?;
     regions::register(module)?;
+    point_hull::register(module)?;
     components::register(module)?;
     component_strategies::register(module)?;
     evaluators::register(module)?;
@@ -507,6 +583,8 @@ fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     population::register(module)?;
     population_extra::register(module)?;
     population_domain::register(module)?;
+    workflow::register(module)?;
+    bayesian::register(module)?;
     xray::register(module)?;
     xray_session::register(module)?;
     xray_jobs::register(module)?;

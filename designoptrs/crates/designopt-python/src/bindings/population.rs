@@ -23,6 +23,10 @@ pub(super) fn population_options(
             "population_size" => options.population_size = super::scalars::checked_extract(&value)?,
             "max_iterations" => options.max_iterations = super::scalars::checked_extract(&value)?,
             "max_evaluations" => options.max_evaluations = super::scalars::checked_extract(&value)?,
+            // Stop once a feasible ranked scalar is finite and at or below this target; None (default) disables it.
+            "objective_threshold" => {
+                options.objective_threshold = super::scalars::checked_extract(&value)?
+            }
             "evaluation_budget" => options.evaluation_ledger = evaluation_ledger(&value)?,
             "convergence_options" => {
                 options.convergence_tolerance =
@@ -180,12 +184,15 @@ pub(super) fn details_to_python<'py>(
         PopulationDetails::DifferentialEvolution {
             starting_population,
             donor_indices,
+            base_vectors,
+            difference_vectors,
             donors,
             trials,
+            trial_evaluations,
             donor_coordinates,
+            recombination_factors,
             forced_coordinates,
             accepted,
-            ..
         } => {
             item.set_item("kind", "differential-evolution")?;
             item.set_item(
@@ -194,11 +201,27 @@ pub(super) fn details_to_python<'py>(
             )?;
             item.set_item("donor_indices", donor_indices)?;
             item.set_item("forced_coordinates", forced_coordinates)?;
+            item.set_item("base_vectors", base_vectors.to_owned().into_pyarray(py))?;
+            item.set_item(
+                "difference_vectors",
+                difference_vectors.to_owned().into_pyarray(py),
+            )?;
             item.set_item("donors", donors.to_owned().into_pyarray(py))?;
             item.set_item("trials", trials.to_owned().into_pyarray(py))?;
             item.set_item(
+                "trial_evaluations",
+                trial_evaluations
+                    .as_ref()
+                    .map(|records| super::point_records::optional_evaluations(py, records))
+                    .transpose()?,
+            )?;
+            item.set_item(
                 "donor_coordinates",
                 donor_coordinates.to_owned().into_pyarray(py),
+            )?;
+            item.set_item(
+                "recombination_factors",
+                recombination_factors.to_owned().into_pyarray(py),
             )?;
             item.set_item("accepted", accepted)?;
         }
@@ -236,11 +259,12 @@ pub(super) fn details_to_python<'py>(
             offspring,
             candidates,
             crossed,
+            crossover_factors,
             mutated,
+            mutation_factors,
             evaluation_is_reused,
             accepted,
             ages,
-            ..
         } => {
             item.set_item("kind", "genetic-algorithm")?;
             item.set_item(
@@ -252,7 +276,9 @@ pub(super) fn details_to_python<'py>(
             item.set_item("offspring", offspring.to_owned().into_pyarray(py))?;
             item.set_item("candidates", candidates.to_owned().into_pyarray(py))?;
             item.set_item("crossed", crossed)?;
+            item.set_item("crossover_factors", crossover_factors)?;
             item.set_item("mutated", mutated)?;
+            item.set_item("mutation_factors", mutation_factors)?;
             item.set_item("evaluation_is_reused", evaluation_is_reused)?;
             item.set_item("accepted", accepted)?;
             item.set_item("ages", ages)?;
@@ -369,6 +395,10 @@ pub(super) fn result_to_python<'py>(
     item.set_item("evaluations", result.evaluations)?;
     item.set_item("invalid_evaluations", result.invalid_evaluations)?;
     item.set_item("elapsed_seconds", result.elapsed_seconds)?;
+    item.set_item(
+        "initial_rng_state",
+        super::regions::to_python(py, &result.initial_rng_state)?,
+    )?;
     item.set_item(
         "initial_population",
         result

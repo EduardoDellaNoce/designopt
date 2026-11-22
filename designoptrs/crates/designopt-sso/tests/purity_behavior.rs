@@ -181,7 +181,7 @@ fn caller_proposal_cap_bounds_component_purity_sampling() -> Result<()> {
         panic!("an unsampleable region must not be evaluated")
     };
     let sampling = RegionSamplingOptions {
-        maximum_proposals: Some(40),
+        maximum_evaluations: Some(40),
         ..RegionSamplingOptions::default()
     };
     let result = estimate_solution_space_purity_with_sampling(

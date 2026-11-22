@@ -96,16 +96,16 @@ fn common_options(dictionary: Option<&Value>) -> BridgeResult<CommonDesignOption
                 "feasibility_tolerance" => options.feasibility_tolerance = read(value)?,
                 "search" => options.search = continuous_options(Some(value))?,
                 "check_with_linear_program" => options.check_with_linear_program = read(value)?,
-                "physical_linear_rows" => {
-                    options.physical_linear_rows = if matches!(value, Value::None) {
+                "physical_linear_inequalities" => {
+                    options.physical_linear_inequalities = if matches!(value, Value::None) {
                         None
                     } else {
                         Some(designopt_sso::family::LinearInequalities {
                             matrix: read(setting(Some(value), "matrix")?.ok_or_else(|| {
-                                BridgeError::invalid("physical_linear_rows needs matrix")
+                                BridgeError::invalid("physical_linear_inequalities needs matrix")
                             })?)?,
                             rhs: vector(setting(Some(value), "rhs")?.ok_or_else(|| {
-                                BridgeError::invalid("physical_linear_rows needs rhs")
+                                BridgeError::invalid("physical_linear_inequalities needs rhs")
                             })?)?,
                         })
                     }

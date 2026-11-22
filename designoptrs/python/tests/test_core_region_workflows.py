@@ -178,6 +178,82 @@ class CoreRegionBehavior(unittest.TestCase):
         np.testing.assert_array_equal(grown_definition["is_inside"],
             grown.contains(grown_definition["samples"]))
 
+    def test_distance_function_changes_selections_like_a_named_metric(self) -> None:
+        """Protect Python distance functions in the four selectors.
+
+        The weighted city-block distance |x1 - y1| + 10 |x2 - y2| reorders the selections against Euclidean
+        distance, and the work counts and the absent effective metric follow the native contract. Regression: a
+        callable metric is rejected or ignored, or a selector passes the blocks in another orientation.
+        """
+        from designoptrs import boundary_samples, closest_points_with_different_labels, select_max_distance
+        from designoptrs import sort_min_distance
+
+        calls: list[tuple[int, int]] = []
+
+        def weighted(first: FloatArray, second: FloatArray) -> FloatArray:
+            """Return the weighted city-block distance of every row pair and record the block shape."""
+            calls.append((len(first), len(second)))
+            difference = np.abs(first[:, None, :] - second[None, :, :])
+            return difference[:, :, 0] + 10.0 * difference[:, :, 1]
+
+        selected = select_max_distance([[0.0, 0.0]], [[1.0, 0.0], [0.0, 0.5], [0.5, 0.2]], 3,
+            options={"normalize_dimensions": False, "distance": {"metric": weighted}})
+        np.testing.assert_array_equal(selected["indices"], [1, 2, 0])
+        self.assertEqual(selected["distance_evaluations"], 9)
+        self.assertIsNone(selected["effective_metric"])
+        path = sort_min_distance([[0.0, 0.0], [0.0, 0.3], [1.0, 0.0]],
+            options={"normalize_dimensions": False, "distance": {"metric": weighted}})
+        np.testing.assert_array_equal(path["order"], [1, 0, 2])
+        np.testing.assert_allclose(path["path_distance"], [0.0, 3.0, 1.0])
+        self.assertEqual(path["distance_evaluations"], 9)
+        samples = np.array([[0.0, 0.0], [1.0, 0.0], [0.0, 0.5]])
+        labels = np.array([True, False, False])
+        calls.clear()
+        closest = closest_points_with_different_labels(samples, labels, distance={"metric": weighted})
+        np.testing.assert_array_equal(closest["selected"], [True, True, False])
+        self.assertEqual(calls, [(2, 1)])
+        self.assertEqual(closest["effective_metrics"], [])
+        union = boundary_samples(samples, labels, options={"metrics": [weighted]})
+        np.testing.assert_array_equal(union["selected"], [True, True, False])
+        both = boundary_samples(samples, labels, options={"metrics": [{"metric": "euclidean"}, weighted]})
+        np.testing.assert_array_equal(both["selected"], [True, True, True])
+        self.assertEqual(len(both["effective_metrics"]), 1)
+
+    def test_distance_function_results_are_checked(self) -> None:
+        """Protect the checks of distance-function results and the original exception.
+
+        A wrong shape raises ValueError, a negative or NaN entry raises RuntimeError, and an exception of the
+        function propagates unchanged. Regression: an unchecked matrix reaches the selection rule, or the binding
+        replaces the caller's exception.
+        """
+        from designoptrs import select_max_distance
+        from designoptrs.contracts import DistanceFunction, PointDistanceOptions
+
+        reference = [[0.0, 0.0]]
+        query = [[1.0, 0.0], [0.0, 0.5]]
+
+        def options(function: DistanceFunction) -> PointDistanceOptions:
+            """Return point-distance options that select the given distance function."""
+            return {"normalize_dimensions": False, "distance": {"metric": function}}
+
+        with self.assertRaisesRegex(ValueError, "shape"):
+            select_max_distance(reference, query, 1, options=options(lambda first, second: np.zeros((1, 1))))
+        with self.assertRaises(RuntimeError):
+            select_max_distance(reference, query, 1, options=options(
+                lambda first, second: -np.ones((len(first), len(second)))))
+        with self.assertRaises(RuntimeError):
+            select_max_distance(reference, query, 1, options=options(
+                lambda first, second: np.full((len(first), len(second)), np.nan)))
+        original = KeyError("original distance failure")
+
+        def failing(first: FloatArray, second: FloatArray) -> FloatArray:
+            """Raise one original exception."""
+            raise original
+
+        with self.assertRaises(KeyError) as caught:
+            select_max_distance(reference, query, 1, options=options(failing))
+        self.assertIs(caught.exception, original)
+
 
 if __name__ == "__main__":
     unittest.main()

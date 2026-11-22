@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+### Common-design, linear-program evidence, and sampler names agree with DesignOptPy (breaking; result signal)
+
+- **Breaking:** `CommonDesignOptions::physical_linear_rows` is now `physical_linear_inequalities`.
+- **Breaking:** `PolyhedralEvidence` renames three fields to the DesignOptPy names of `PolyhedralIntersection`:
+  `number_rows` is now `row_count`, `program_status` is now `solver_status`, and `certificate_regions` is now `core`.
+  The values do not change. `solver_status` holds the status name of the last linear program solve (`"optimal"`,
+  `"max_iterations"`, `"infeasible"`, `"unbounded"`, or `"numerical_error"`), or `None` when no program ran.
+  DesignOptPy now stores the same names.
+- **Breaking; result signal:** four `CommonDesignReason` variants take the DesignOptPy spelling, and so do their
+  serialized values: `EmptyBoundIntersection` is now `DisjointBounds` (`"disjoint-bounds"`),
+  `ContainsCertifiedInfeasibleSubset` is now `CertifiedInfeasibleSubset` (`"certified-infeasible-subset"`),
+  `LinearProgramWitness` is now `LinearProgram` (`"linear-program"`), and `CertifiedEmptyLinearProgram` is now
+  `LinearProgramCertificate` (`"linear-program-certificate"`). Outcomes, designs, and evidence do not change.
+- **Breaking:** the component samplers and the batch tables follow the `RegionSamplingOptions` renames of
+  `designopt-regions` (`maximum_evaluations`, `maximum_refill_batch_size`). The batch-table field paths are now
+  `sampling.maximum_evaluations` and `sampling.maximum_refill_batch_size`; the table column names do not change.
+  Result signal (opt-in only): with `adaptive_batch_size = true`, the independent and joint component samplers follow
+  the new need-sized rule of `designopt_core::need_sized_batch`.
+
 ### Run records, timings, and growth options (breaking)
 
 - Add `BoxSsoOptions::minimum_growth_exponent` and `ComponentSsoOptions::minimum_growth_exponent` (default `1.0`, no

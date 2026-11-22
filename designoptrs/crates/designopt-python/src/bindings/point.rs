@@ -43,6 +43,19 @@ pub(super) fn options_from_python(
                 "curvature_tolerance" => {
                     options.curvature_tolerance = super::scalars::checked_extract(&value)?
                 }
+                "gradient_relative_points" => {
+                    options.gradient_relative_points =
+                        super::optimization_utilities::relative_points(&value)?
+                }
+                "use_relative_step_size" => {
+                    options.use_relative_step_size = super::scalars::checked_extract(&value)?
+                }
+                "evaluation_batch_size" => {
+                    options.evaluation_batch_size = super::scalars::checked_extract(&value)?
+                }
+                "retain_derivative_records" => {
+                    options.retain_derivative_records = super::scalars::checked_extract(&value)?
+                }
                 "sufficient_decrease_fraction" => {
                     options.sufficient_decrease_fraction = super::scalars::checked_extract(&value)?
                 }
@@ -88,6 +101,19 @@ fn limited_memory_bfgs_defaults(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
         super::optimization_utilities::control_to_python(py, &options.typical_x)?,
     )?;
     dictionary.set_item("curvature_tolerance", options.curvature_tolerance)?;
+    dictionary.set_item(
+        "gradient_relative_points",
+        options
+            .gradient_relative_points
+            .as_ref()
+            .map(|points| points.to_owned().into_pyarray(py)),
+    )?;
+    dictionary.set_item("use_relative_step_size", options.use_relative_step_size)?;
+    dictionary.set_item("evaluation_batch_size", options.evaluation_batch_size)?;
+    dictionary.set_item(
+        "retain_derivative_records",
+        options.retain_derivative_records,
+    )?;
     dictionary.set_item(
         "sufficient_decrease_fraction",
         options.sufficient_decrease_fraction,
@@ -183,6 +209,10 @@ fn iteration_to_python<'py>(
     dictionary.set_item("update_applied", record.update_applied)?;
     dictionary.set_item("next_memory_size", record.next_memory_size)?;
     dictionary.set_item("projected_gradient_norm", record.projected_gradient_norm)?;
+    dictionary.set_item(
+        "gradient_record",
+        super::point_records::derivative_record(py, record.gradient_record.as_ref())?,
+    )?;
     let counts = super::counts_to_python(py, &record.counts)?;
     dictionary.set_item("counts", counts)?;
     dictionary.set_item("elapsed_seconds", record.elapsed_seconds)?;
@@ -206,6 +236,7 @@ pub(super) fn result_to_python<'py>(
     dictionary.set_item("solver_status", result.solver_status.as_str())?;
     dictionary.set_item("success", result.success)?;
     dictionary.set_item("feasible", result.feasible)?;
+    dictionary.set_item("constraint_violation", result.constraint_violation)?;
     dictionary.set_item("message", &result.message)?;
     dictionary.set_item("n_iterations", result.n_iterations)?;
     let counts = super::counts_to_python(py, &result.counts)?;
@@ -236,7 +267,12 @@ pub(super) fn result_to_python<'py>(
 /// Feasibility refers to box bounds. Global optimality is not certified.
 /// With vectorized=True the objective receives one 2-D array of design rows per call and
 /// returns a 1-D array with one value per row; complete batches then form one call.
-#[pyfunction(name = "limited_memory_bfgs", signature = (objective, initial_point, bounds, *, options=None, gradient=None, progress=None, vectorized=false))]
+/// Optional constraints returns ConstraintResiduals (a sequence of them per row with vectorized=True).
+/// The method then minimizes the merit of options["evaluation"] (the default merit equals the
+/// objective) and qualifies the returned design with the residuals and the optional tolerances;
+/// objective_value and the records report the merit, and max_evaluations caps objective plus
+/// constraint rows. Tolerances or evaluation without constraints raise ValueError.
+#[pyfunction(name = "limited_memory_bfgs", signature = (objective, initial_point, bounds, *, options=None, gradient=None, progress=None, vectorized=false, constraints=None, nonfinite_policy="error", inequality_tolerances=None, equality_tolerances=None))]
 #[allow(
     clippy::too_many_arguments,
     reason = "Python exposes the objective, its row form, controls, and observation separately."
@@ -250,18 +286,39 @@ fn py_limited_memory_bfgs<'py>(
     gradient: Option<Bound<'py, PyAny>>,
     progress: Option<Bound<'py, PyAny>>,
     vectorized: bool,
+    constraints: Option<Bound<'py, PyAny>>,
+    nonfinite_policy: &str,
+    inequality_tolerances: Option<RealArray1>,
+    equality_tolerances: Option<RealArray1>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let bounds = super::extract_point_bounds(bounds)?;
-    let options = options_from_python(options, LimitedMemoryBfgsOptions::default())?;
+    let (options, evaluation) = super::constrained::split_evaluation(options)?;
+    let options = options_from_python(options.as_ref(), LimitedMemoryBfgsOptions::default())?;
     let copied_initial_point = initial_point.as_array().to_owned();
     drop(initial_point);
-    let errors = RefCell::new(None);
+    let errors = std::rc::Rc::new(RefCell::new(None));
     let mut objective_callback = super::point::PythonObjective {
         py,
         callable: &objective,
         errors: &errors,
         vectorized,
     };
+    let mut residuals = constraints.as_ref().map(|callable| PythonConstraints {
+        py,
+        callable,
+        errors: &errors,
+        vectorized,
+    });
+    let (mut native_constraints, evaluation) = super::constrained::gradient_constraints(
+        residuals.as_mut().map(|residuals| {
+            residuals as &mut dyn designopt_point::constrained::ConstraintCallback
+        }),
+        inequality_tolerances,
+        equality_tolerances,
+        nonfinite_policy,
+        evaluation.as_ref(),
+        errors.clone(),
+    )?;
     let mut gradient_callback = ObjectiveGradient::new(
         |objective: &mut dyn Objective, point: ArrayView1<'_, f64>| {
             let value = super::constrained_callbacks::derivative_request(
@@ -297,22 +354,36 @@ fn py_limited_memory_bfgs<'py>(
             }
         }
     };
-    let result = limited_memory_bfgs(
-        &mut objective_callback,
-        copied_initial_point.view(),
-        &bounds,
-        &options,
-        if gradient.is_some() {
-            Some(&mut gradient_callback as &mut dyn Gradient)
-        } else {
-            None
-        },
-        if progress.is_some() {
-            Some(&mut progress_callback)
-        } else {
-            None
-        },
-    );
+    let gradient_callback = if gradient.is_some() {
+        Some(&mut gradient_callback as &mut dyn Gradient)
+    } else {
+        None
+    };
+    let progress_callback = if progress.is_some() {
+        Some(&mut progress_callback as &mut designopt_point::ProgressCallback<'_>)
+    } else {
+        None
+    };
+    let result = match native_constraints.as_mut() {
+        Some(native_constraints) => designopt_point::limited_memory_bfgs_with_constraints(
+            &mut objective_callback,
+            copied_initial_point.view(),
+            &bounds,
+            native_constraints,
+            &options,
+            &evaluation,
+            gradient_callback,
+            progress_callback,
+        ),
+        None => limited_memory_bfgs(
+            &mut objective_callback,
+            copied_initial_point.view(),
+            &bounds,
+            &options,
+            gradient_callback,
+            progress_callback,
+        ),
+    };
     if let Some(error) = errors.borrow_mut().take() {
         return Err(error);
     }

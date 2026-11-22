@@ -43,7 +43,8 @@ fn linear_program_only() -> CommonDesignOptions {
 }
 
 /// A strip of width 5e-4 holds no retained sample; the Chebyshev center is a verified witness.
-/// It protects against a thin common region reported as a search miss.
+/// It protects against a thin common region reported as a search miss, and against a reason value or
+/// an LP status name that differs from DesignOptPy (`"linear-program"`, `"optimal"`).
 #[test]
 fn thin_common_region_is_found_feasible() {
     let right = half_plane([0.5, 0.5], [1.0, 0.0]);
@@ -52,10 +53,15 @@ fn thin_common_region_is_found_feasible() {
     let mut rng = ChaCha8Rng::seed_from_u64(1);
     let found = find_common_design(&regions, &linear_program_only(), &mut rng, None, None).unwrap();
     assert_eq!(found.outcome, SearchOutcome::Feasible);
-    assert_eq!(found.reason, CommonDesignReason::LinearProgramWitness);
+    assert_eq!(found.reason, CommonDesignReason::LinearProgram);
+    assert_eq!(
+        serde_json::to_value(found.reason).unwrap(),
+        "linear-program"
+    );
     let design = found.design.unwrap();
     assert!(design[0] > 0.5 && design[0] < 0.5005);
     let evidence = found.linear_program.unwrap();
+    assert_eq!(evidence.solver_status.as_deref(), Some("optimal"));
     assert_eq!(evidence.outcome, PolyhedralOutcome::Interior);
     assert!(evidence.largest_normalized_residual.unwrap() < 0.0);
     assert_eq!(found.diagnostics.linear_program_tests, 1);
@@ -94,7 +100,7 @@ fn only_disjoint_regions_are_certified_failed() {
     assert_eq!(disjoint.outcome, SearchOutcome::CertifiedInfeasible);
     assert_eq!(
         disjoint.reason,
-        CommonDesignReason::CertifiedEmptyLinearProgram
+        CommonDesignReason::LinearProgramCertificate
     );
     assert!(disjoint.design.is_none());
     assert!(
@@ -219,7 +225,7 @@ fn many_cut_regions_are_decided_by_the_full_row_set() {
     let near = polygon([0.5, 0.5], 0.15, 16);
     let disjoint: [&dyn CandidateRegion; 2] = [&left, &far];
     let empty = polyhedral_intersection(&disjoint, &square(), None, 0.0).unwrap();
-    assert_eq!(empty.number_rows, 32);
+    assert_eq!(empty.row_count, 32);
     assert_eq!(empty.outcome, PolyhedralOutcome::Empty);
     assert!(empty.certificate_residual.unwrap() < 0.0);
     let overlapping: [&dyn CandidateRegion; 2] = [&left, &near];
@@ -250,7 +256,7 @@ fn early_linear_program_skips_the_score_search() {
     assert_eq!(disjoint.outcome, SearchOutcome::CertifiedInfeasible);
     assert_eq!(
         disjoint.reason,
-        CommonDesignReason::CertifiedEmptyLinearProgram
+        CommonDesignReason::LinearProgramCertificate
     );
     assert!(disjoint.search.is_none());
     assert_eq!(disjoint.diagnostics.linear_program_tests, 1);
@@ -269,7 +275,7 @@ fn early_linear_program_skips_the_score_search() {
     )
     .unwrap();
     assert_eq!(found.outcome, SearchOutcome::Feasible);
-    assert_eq!(found.reason, CommonDesignReason::LinearProgramWitness);
+    assert_eq!(found.reason, CommonDesignReason::LinearProgram);
     assert!(found.search.is_none());
     assert_eq!(found.diagnostics.linear_program_tests, 1);
     let design = found.design.unwrap();
@@ -421,7 +427,7 @@ fn assert_optional_vector(actual: Option<&Array1<f64>>, expected: &Value, label:
 /// inequality and equality rows, and a feasibility tolerance. The decision, the row counts, and the sign
 /// of the certificate residual compare exactly; `point`, `minimax_point`, and the optimum `s` compare with
 /// the absolute tolerance 1e-9. `row_count` of DesignOptPy counts every inequality row and compares with
-/// `number_rows`, which counts the rows after constant rows are removed; no case has a constant row.
+/// `row_count`, which counts the rows after constant rows are removed; no case has a constant row.
 fn check_polyhedral_cases(file: &str) {
     for case in reference_vectors(file)["cases"].as_array().unwrap() {
         let label = case["name"].as_str().unwrap();
@@ -446,7 +452,7 @@ fn check_polyhedral_cases(file: &str) {
             "{label}"
         );
         assert_eq!(
-            evidence.number_rows as u64,
+            evidence.row_count as u64,
             expected["row_count"].as_u64().unwrap(),
             "{label}"
         );
@@ -506,7 +512,7 @@ fn minimax_point_matches_reference_vectors() {
 /// Cases of `G325-undecided-linear-program-witness.json`: one bounding-box region on `[0, 1]`, the caller rows
 /// `x <= 0.4` and `x >= 0.4 + 5e-7` (empty only by a margin below the tolerance `1e-6`), no retained rows,
 /// and no score search. (a) The physical residuals are the caller rows: the minimax point `0.4 + 2.5e-7`
-/// meets them within the tolerance, so it is the witness (`LinearProgramWitness`). (b) The physical residual
+/// meets them within the tolerance, so it is the witness (`LinearProgram`). (b) The physical residual
 /// is 1 everywhere: the point fails the check, and the search stays a miss (`ScoreSearchDisabled`). Both
 /// tests are undecided. The decisions compare exactly and the design with the absolute tolerance 1e-9.
 /// Regression: the point of an undecided test is ignored, or a point that fails its check becomes a witness.
@@ -526,7 +532,7 @@ fn undecided_program_point_matches_reference_vectors() {
                 .as_bool()
                 .unwrap(),
             feasibility_tolerance: number(&case["feasibility_tolerance"]),
-            physical_linear_rows: Some(LinearInequalities { matrix, rhs }),
+            physical_linear_inequalities: Some(LinearInequalities { matrix, rhs }),
             ..CommonDesignOptions::default()
         };
         let mut physical = |point: ndarray::ArrayView1<'_, f64>| {
@@ -554,11 +560,7 @@ fn undecided_program_point_matches_reference_vectors() {
             "{label}"
         );
         if feasible {
-            assert_eq!(
-                result.reason,
-                CommonDesignReason::LinearProgramWitness,
-                "{label}"
-            );
+            assert_eq!(result.reason, CommonDesignReason::LinearProgram, "{label}");
         } else {
             assert_eq!(
                 result.reason,

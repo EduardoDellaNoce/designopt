@@ -183,21 +183,21 @@ A search miss can retain a diagnostic proposal and score. It does not prove empt
 
 When no retained sample and no score search gave a witness, `check_with_linear_program` (default true) runs one
 linear-program test as the last step, if every region is planar or a box (`CandidateRegion::membership_half_spaces`).
-Each planar cut gives one row; boxes are already part of the common bounds. `physical_linear_rows` adds caller rows,
+Each planar cut gives one row; boxes are already part of the common bounds. `physical_linear_inequalities` adds caller rows,
 an outer linear description of the physical constraint such as catalogue hull facets. The callback stays authoritative.
 In domain-normalized coordinates, each row is divided by its Euclidean norm, after a scale by its largest coefficient.
 The program minimizes `s` subject to every normalized row residual `<= s` and every box-face distance `<= s`.
 Its point is the Chebyshev center, the center of the largest inscribed ball, so it lies far from every boundary.
-`s < 0` gives `Interior`, and its point is checked like every other witness; a passing point gives `LinearProgramWitness`.
+`s < 0` gives `Interior`, and its point is checked like every other witness; a passing point gives `LinearProgram`.
 Otherwise the row multipliers are checked as a Farkas certificate in original units with rounding allowances that
 cover the planar membership allowance (`K = max(10, d + 2) * eps`), the rounding of the membership test, and the
 feasibility tolerance of the caller rows. A passing certificate gives `CertifiedInfeasible` with
-`CertifiedEmptyLinearProgram`. The certificate trusts no solver output: any multipliers that pass prove emptiness.
+`LinearProgramCertificate`. The certificate trusts no solver output: any multipliers that pass prove emptiness.
 Grouping caches the certified group and prunes its supersets, as for disjoint bounds.
 Without a certificate, the test is `Undecided`, for example for an intersection of zero volume such as two
 half-planes that share one line, or for a system that is empty only by a margin below the allowance of its caller
 rows. Its minimax-residual point (`minimax_point`, `s >= 0`) is checked like any witness as well, and a passing
-point also gives `LinearProgramWitness`: a point on a shared plane that every region accepts, or a design that the
+point also gives `LinearProgram`: a point on a shared plane that every region accepts, or a design that the
 physical check accepts within `feasibility_tolerance`, becomes the witness. The check does not trust the program,
 so the point cannot be a false witness. A point that fails the check, an undecided test without a point, and an
 inapplicable test (`NotApplicable`) keep the earlier outcome. `CommonDesignResult::linear_program` holds the evidence,
@@ -225,7 +225,7 @@ inequality rows. The normalized equality rows hold exactly in every program, wit
 then needs its feasibility phase, and the program can be infeasible, for example `x = 3` in the box `[0, 1]`;
 the test is then `Undecided` without a point. The certificate combines the inequality multipliers `y >= 0` and
 the equality multipliers `z` of any sign: `g = y'A + z'E` and `R = y'(b + delta) + z'e + |z|'delta_e`.
-Equality rows own no region in `certificate_regions`. An equality row without a free coefficient is dropped at
+Equality rows own no region in `core`. An equality row without a free coefficient is dropped at
 an offset of exactly zero and makes the test `Undecided` otherwise. An interior point meets the equality rows
 only up to the simplex tolerance, so a direct caller checks `|E x - e| <= feasibility_tolerance` before use.
 `equality_count` reports the equality rows. The common-design search passes no equality rows.
@@ -246,7 +246,7 @@ The score search remains the fallback for an inapplicable test, a test without a
 Inside one grouping or family call, the evidence of a subset that ended as a search miss is kept.
 A repeated search of that subset reuses it instead of solving the same program again, and counts it in
 `linear_program_reuses`. Its point (interior or undecided) is still checked again, because callbacks can hold state.
-A certificate lists the regions whose rows carry it (`certificate_regions`). When they form a smaller subset,
+A certificate lists the regions whose rows carry it (`core`). When they form a smaller subset,
 grouping tests that subset with its own common bounds. A passing certificate stores it as certified
 infeasible, so each of its supersets is pruned without a search. Such core subsets appear in `subset_results`.
 

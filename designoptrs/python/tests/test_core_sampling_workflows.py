@@ -187,6 +187,31 @@ class CoreSamplingWorkflows(unittest.TestCase):
         with self.assertRaises(ValueError):
             sample_box_region(bounds, 3, criterion=below, method="latin-hypercube", options={"adaptive_batch_size": True})
 
+    def test_pooled_thinning_metric_is_invariant_to_coordinate_units(self) -> None:
+        """Protect the pooled form of thinning_distance_metric in sample_hit_and_run.
+
+        The chain runs in unit coordinates, so one seed gives the same states in [0, 1]^2 and [0, 1000] x [0, 1].
+        Pooled standardized distance divides each coordinate by its pooled spread, so the selections agree after
+        scaling. A fixed coordinate has zero pooled variance and raises ValueError, and a pooled record with a
+        supplied variance raises ValueError. Regression: the binding reads the record as a supplied metric, which
+        rejects the source key or selects by plain Euclidean distance.
+        """
+
+        def accept(rows: FloatArray) -> BoolArray:
+            """Accept every copied row."""
+            return np.ones(len(rows), dtype=np.bool_)
+
+        options = {"burn_in_steps": 20, "thinning_steps": 5, "thinning_normalize_dimensions": False,
+                   "thinning_distance_metric": {"source": "pooled", "metric": "seuclidean"}}
+        unit = sample_hit_and_run(DesignBox([0.0, 0.0], [1.0, 1.0]), 12, accept, options=options, seed=7)
+        wide = sample_hit_and_run(DesignBox([0.0, 0.0], [1000.0, 1.0]), 12, accept, options=options, seed=7)
+        np.testing.assert_allclose(wide["samples"] / [1000.0, 1.0], unit["samples"], rtol=0.0, atol=1e-9)
+        with self.assertRaises(ValueError):
+            sample_hit_and_run(DesignBox([0.0, 2.0], [1.0, 2.0]), 3, accept, options=options, seed=7)
+        with self.assertRaisesRegex(ValueError, "pooled metrics require only source and metric"):
+            sample_hit_and_run(DesignBox([0.0], [1.0]), 2, accept, options={
+                "thinning_distance_metric": {"source": "pooled", "metric": "seuclidean", "power": 2.0}})
+
 
 if __name__ == "__main__":
     unittest.main()

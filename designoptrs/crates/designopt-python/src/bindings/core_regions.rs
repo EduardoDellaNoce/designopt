@@ -11,7 +11,7 @@ use designopt_core::{
     RegionLineSearchOptions, StatisticalDistance,
 };
 use designopt_regions::CandidateRegion;
-use ndarray::ArrayView2;
+use ndarray::{Array2, ArrayView2};
 use numpy::IntoPyArray;
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
@@ -19,7 +19,12 @@ use pyo3::types::{PyDict, PyList};
 use std::cell::RefCell;
 
 /// Parse a supplied canonical metric or an explicitly pooled statistical metric.
-fn metric_source(value: &Bound<'_, PyDict>) -> PyResult<DistanceMetricSource> {
+///
+/// Input: a metric record with an optional `source` (`"supplied"`, the default, or `"pooled"`). A supplied
+/// record holds `metric` and its parameters; a pooled record holds only `metric` (`"seuclidean"` or
+/// `"mahalanobis"`). Output: the native metric source. Errors: `ValueError` for another source, another pooled
+/// metric, or a pooled record with supplied parameters.
+pub(super) fn metric_source(value: &Bound<'_, PyDict>) -> PyResult<DistanceMetricSource> {
     let source = value
         .get_item("source")?
         .map(|value| value.extract::<String>())
@@ -65,6 +70,72 @@ fn metric_source(value: &Bound<'_, PyDict>) -> PyResult<DistanceMetricSource> {
             "metric source must be supplied or pooled",
         )),
     }
+}
+
+/// Python block distance function: one Python call per distance block of a selector.
+///
+/// The callable receives `first` and `second`, owned float64 copies of two finite point blocks of equal width
+/// in the coordinates of the operation, and returns the `(n_first, n_second)` matrix of finite nonnegative
+/// distances. The native selector checks the shape and the values. The first Python exception is kept in
+/// `errors` and raised after the native call returns.
+struct PythonDistanceFunction<'a, 'py> {
+    callback: Bound<'py, PyAny>,
+    errors: &'a RefCell<Option<PyErr>>,
+}
+
+impl designopt_core::DistanceFunction for PythonDistanceFunction<'_, '_> {
+    /// Copy both blocks into Python and copy the returned real matrix.
+    fn distances(
+        &mut self,
+        first: ArrayView2<'_, f64>,
+        second: ArrayView2<'_, f64>,
+    ) -> designopt_core::Result<Array2<f64>> {
+        let py = self.callback.py();
+        match self
+            .callback
+            .call1((
+                first.to_owned().into_pyarray(py),
+                second.to_owned().into_pyarray(py),
+            ))
+            .and_then(|value| Ok(value.extract::<RealArray2>()?.0))
+        {
+            Ok(value) => Ok(value),
+            Err(error) => callback_failure(self.errors, error),
+        }
+    }
+}
+
+/// Return the Python distance function of a region-distance record, or None for a metric record.
+///
+/// Input: the optional record `{metric}`. Output: the callable when `metric` is callable, else None; the
+/// caller then parses the record with `distance_options`. Errors: `ValueError` for an unknown key.
+fn metric_function<'py>(value: Option<&Bound<'py, PyDict>>) -> PyResult<Option<Bound<'py, PyAny>>> {
+    let mut function = None;
+    if let Some(value) = value {
+        for (key, item) in value {
+            match key.extract::<String>()?.as_str() {
+                "metric" if item.is_callable() => function = Some(item),
+                "metric" => {}
+                name => {
+                    return Err(PyValueError::new_err(format!(
+                        "unknown region distance option: {name}"
+                    )));
+                }
+            }
+        }
+    }
+    Ok(function)
+}
+
+/// Raise the first kept Python exception of a distance function, or map the native result.
+fn finish_distance<T>(
+    result: designopt_core::Result<T>,
+    errors: RefCell<Option<PyErr>>,
+) -> PyResult<T> {
+    if let Some(error) = errors.into_inner() {
+        return Err(error);
+    }
+    result.map_err(native_error)
 }
 
 /// Parse fixed metric preparation for one operation. Unknown and retired policy keys return input errors.
@@ -156,14 +227,27 @@ fn boundary_distance_schema(value: Option<&Bound<'_, PyDict>>) -> PyResult<()> {
     Ok(())
 }
 
-/// Parse normalization separately from the fixed supplied or pooled metric.
-fn point_options(value: Option<&Bound<'_, PyDict>>) -> PyResult<PointDistanceOptions> {
+/// Parse normalization separately from the fixed supplied or pooled metric, or a Python distance function.
+///
+/// Input: the optional record `{normalize_dimensions, distance}`. Output: the native options and the Python
+/// distance function of `distance.metric`, if that is callable; the options then keep the default metric,
+/// which the `_with` selectors do not read. Errors: `ValueError` for unknown keys and invalid metric records.
+fn point_options<'py>(
+    value: Option<&Bound<'py, PyDict>>,
+) -> PyResult<(PointDistanceOptions, Option<Bound<'py, PyAny>>)> {
     let mut options = PointDistanceOptions::default();
+    let mut function = None;
     if let Some(value) = value {
         for (key, item) in value {
             match key.extract::<String>()?.as_str() {
                 "normalize_dimensions" => options.normalize_dimensions = checked_extract(&item)?,
-                "distance" => options.distance = distance_options(Some(item.cast::<PyDict>()?))?,
+                "distance" => {
+                    let distance = item.cast::<PyDict>()?;
+                    function = metric_function(Some(distance))?;
+                    if function.is_none() {
+                        options.distance = distance_options(Some(distance))?;
+                    }
+                }
                 name => {
                     return Err(PyValueError::new_err(format!(
                         "unknown point distance option: {name}"
@@ -172,7 +256,7 @@ fn point_options(value: Option<&Bound<'_, PyDict>>) -> PyResult<PointDistanceOpt
             }
         }
     }
-    Ok(options)
+    Ok((options, function))
 }
 
 /// Copy a native serializable record directly, retaining nonfinite values and typed empty arrays.
@@ -233,6 +317,8 @@ fn py_prepare_distance(
 
 /// Select nearest opposite-label rows using one fixed metric and a positive optional matrix-entry cap.
 /// Validate native inputs before converting statistical arrays. Single-class results contain no metric or distance work.
+/// A callable `distance["metric"]` is a distance function `(first, second) -> (n_first, n_second)` distances:
+/// each block passes the negative rows as `first` and the positive rows as `second`; `effective_metrics` is empty.
 #[pyfunction(
     name = "closest_points_with_different_labels",
     signature=(samples,labels,*,distance=None,maximum_pairwise_distances=Some(1_000_000)),
@@ -245,6 +331,20 @@ fn py_closest<'py>(
     distance: Option<&Bound<'_, PyDict>>,
     #[pyo3(from_py_with=checked_extract)] maximum_pairwise_distances: Option<usize>,
 ) -> PyResult<Bound<'py, PyDict>> {
+    if let Some(callback) = metric_function(distance)? {
+        let errors = RefCell::new(None);
+        let mut function = PythonDistanceFunction {
+            callback,
+            errors: &errors,
+        };
+        let result = designopt_core::closest_points_with_different_labels_with(
+            samples.as_array(),
+            labels.0.view(),
+            &mut function,
+            maximum_pairwise_distances,
+        );
+        return boundary_record(py, &finish_distance(result, errors)?);
+    }
     boundary_distance_schema(distance)?;
     let distance_required = designopt_core::validate_boundary_inputs(
         samples.as_array(),
@@ -269,6 +369,8 @@ fn py_closest<'py>(
 
 /// Combine native nearest-opposite-label masks after schema checks and native input preflight.
 /// Single-class inputs skip all statistical array conversion. An empty metric list performs no block-limit-dependent work.
+/// A callable entry of `metrics` is a distance function; its selection joins the union after every metric
+/// record, and `effective_metrics` lists the metric records only.
 #[pyfunction(name="boundary_samples",signature=(samples,labels,*,options=None))]
 fn py_boundary<'py>(
     py: Python<'py>,
@@ -278,16 +380,24 @@ fn py_boundary<'py>(
 ) -> PyResult<Bound<'py, PyDict>> {
     let mut parsed = BoundarySelectionOptions::default();
     let mut metric_sources: Option<Vec<Bound<'py, PyDict>>> = None;
+    let mut functions: Vec<Bound<'py, PyAny>> = Vec::new();
+    let mut entries = 0;
     if let Some(options) = options {
         for (key, value) in options {
             match key.extract::<String>()?.as_str() {
                 "metrics" => {
-                    metric_sources = Some(
-                        value
-                            .try_iter()?
-                            .map(|item| Ok(item?.cast_into::<PyDict>()?))
-                            .collect::<PyResult<_>>()?,
-                    );
+                    // Callable entries are distance functions; the other entries are metric records.
+                    let mut sources = Vec::new();
+                    for item in value.try_iter()? {
+                        let item = item?;
+                        entries += 1;
+                        if item.is_callable() {
+                            functions.push(item);
+                        } else {
+                            sources.push(item.cast_into::<PyDict>()?);
+                        }
+                    }
+                    metric_sources = Some(sources);
                 }
                 "maximum_pairwise_distances" => {
                     parsed.maximum_pairwise_distances = checked_extract(&value)?
@@ -305,7 +415,7 @@ fn py_boundary<'py>(
             boundary_metric_schema(source)?;
         }
     }
-    let block_limit = if metric_sources.as_ref().is_some_and(Vec::is_empty) {
+    let block_limit = if metric_sources.is_some() && entries == 0 {
         None
     } else {
         parsed.maximum_pairwise_distances
@@ -320,12 +430,37 @@ fn py_boundary<'py>(
     } else {
         parsed.metrics.clear();
     }
-    let result = designopt_core::boundary_samples(samples.as_array(), labels.0.view(), &parsed)
-        .map_err(native_error)?;
-    boundary_record(py, &result)
+    if functions.is_empty() {
+        let result = designopt_core::boundary_samples(samples.as_array(), labels.0.view(), &parsed)
+            .map_err(native_error)?;
+        return boundary_record(py, &result);
+    }
+    let errors = RefCell::new(None);
+    let mut adapters: Vec<PythonDistanceFunction<'_, 'py>> = functions
+        .into_iter()
+        .map(|callback| PythonDistanceFunction {
+            callback,
+            errors: &errors,
+        })
+        .collect();
+    let mut distances: Vec<&mut dyn designopt_core::DistanceFunction> = adapters
+        .iter_mut()
+        .map(|adapter| adapter as &mut dyn designopt_core::DistanceFunction)
+        .collect();
+    let result = designopt_core::boundary_samples_with(
+        samples.as_array(),
+        labels.0.view(),
+        &parsed,
+        &mut distances,
+    );
+    drop(distances);
+    drop(adapters);
+    boundary_record(py, &finish_distance(result, errors)?)
 }
 
 /// Select distinct farthest-first query indices, with native distances, normalization, and comparison counts.
+/// A callable `options["distance"]["metric"]` is a distance function: it receives query blocks as `first` and
+/// the reference rows, then the chosen row, as `second`, after normalization; `effective_metric` is None.
 #[pyfunction(name="select_max_distance",signature=(reference,query,count=None,*,options=None))]
 fn py_select<'py>(
     py: Python<'py>,
@@ -334,13 +469,30 @@ fn py_select<'py>(
     #[pyo3(from_py_with=checked_extract)] count: Option<usize>,
     options: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let result = designopt_core::select_max_distance(
-        reference.as_array(),
-        query.as_array(),
-        count,
-        &point_options(options)?,
-    )
-    .map_err(native_error)?;
+    let (settings, function) = point_options(options)?;
+    let result = match function {
+        Some(callback) => {
+            let errors = RefCell::new(None);
+            let result = designopt_core::select_max_distance_with(
+                reference.as_array(),
+                query.as_array(),
+                count,
+                settings.normalize_dimensions,
+                &mut PythonDistanceFunction {
+                    callback,
+                    errors: &errors,
+                },
+            );
+            finish_distance(result, errors)?
+        }
+        None => designopt_core::select_max_distance(
+            reference.as_array(),
+            query.as_array(),
+            count,
+            &settings,
+        )
+        .map_err(native_error)?,
+    };
     let output = record(py, &result)?;
     point_geometry(
         py,
@@ -352,6 +504,8 @@ fn py_select<'py>(
 }
 
 /// Test native nearest-neighbor paths; signed initial starts are clipped to at least one before native extraction.
+/// A callable `options["distance"]["metric"]` is a distance function: it receives all rows twice in one call,
+/// after normalization, and segment `a -> b` is entry `(a, b)`; `effective_metric` is None.
 #[pyfunction(name="sort_min_distance",signature=(query,initial_starts=None,*,options=None))]
 fn py_sort<'py>(
     py: Python<'py>,
@@ -360,9 +514,24 @@ fn py_sort<'py>(
     options: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let starts = initial_starts.map(|value| value.max(1) as usize);
-    let result =
-        designopt_core::sort_min_distance(query.as_array(), starts, &point_options(options)?)
-            .map_err(native_error)?;
+    let (settings, function) = point_options(options)?;
+    let result = match function {
+        Some(callback) => {
+            let errors = RefCell::new(None);
+            let result = designopt_core::sort_min_distance_with(
+                query.as_array(),
+                starts,
+                settings.normalize_dimensions,
+                &mut PythonDistanceFunction {
+                    callback,
+                    errors: &errors,
+                },
+            );
+            finish_distance(result, errors)?
+        }
+        None => designopt_core::sort_min_distance(query.as_array(), starts, &settings)
+            .map_err(native_error)?,
+    };
     let output = record(py, &result)?;
     point_geometry(
         py,

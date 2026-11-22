@@ -312,10 +312,112 @@ fn py_box_volumes<'py>(
 }
 
 /// Register checked native geometry, interpolation records, functional reconstruction, and distances.
+/// Return the affine rank of a finite point set: the dimension of the smallest affine subspace that holds it.
+///
+/// Input: a finite matrix with one point per row and at least one column. Output: an integer in `[0, columns]`,
+/// with zero for an empty or one-point set, or None when the singular values of the offsets are not representable.
+/// A singular value at or below the rounding tolerance does not count. Zero columns or a nonfinite entry raise
+/// ValueError.
+#[pyfunction(name = "compute_affine_rank")]
+fn py_compute_affine_rank(points: RealArray2) -> PyResult<Option<usize>> {
+    designopt_core::compute_affine_rank(points.as_array()).map_err(native_error)
+}
+
+/// Translate zero-based positions between a full list and the subset that a Boolean mask selects.
+///
+/// `is_in_subset` is a nonempty Boolean mask over the full list. `index_query` holds integer positions or a
+/// Boolean mask over the source list, one query per column (a one-dimensional query is one column). `direction`
+/// is `"subset-to-full"` or `"full-to-subset"`. Output: `positions`, float positions with NaN where a position is
+/// unavailable (a full position outside the subset, or padding of a shorter Boolean column), and `mask`, the
+/// destination mask. A one-dimensional query gives one-dimensional outputs. An empty position query keeps
+/// its column count: a `(0, p)` query gives `(0, p)` positions and an all-False mask with `p` columns, one row
+/// per destination position. Invalid inputs raise ValueError.
+#[pyfunction(name = "convert_index_base")]
+fn py_convert_index_base<'py>(
+    py: Python<'py>,
+    is_in_subset: &Bound<'py, PyAny>,
+    index_query: &Bound<'py, PyAny>,
+    direction: &str,
+) -> PyResult<Bound<'py, pyo3::types::PyDict>> {
+    let direction = designopt_core::IndexBaseDirection::from_name(direction).ok_or_else(|| {
+        PyValueError::new_err("direction must be subset-to-full or full-to-subset")
+    })?;
+    let mask: Vec<bool> = super::scalars::checked_extract(is_in_subset)?;
+    let numpy = py.import("numpy")?;
+    let query = numpy.call_method1("asarray", (index_query,))?;
+    let one_dimensional = query.getattr("ndim")?.extract::<usize>()? == 1;
+    let query = if one_dimensional {
+        query.call_method1("reshape", ((-1_i64, 1_i64),))?
+    } else {
+        query
+    };
+    // The NumPy shape fixes the column count, also for a query without rows.
+    let shape: Vec<usize> = query.getattr("shape")?.extract()?;
+    let &[rows, columns] = shape.as_slice() else {
+        return Err(PyValueError::new_err(
+            "index_query must be a one- or two-dimensional array",
+        ));
+    };
+    let is_boolean = query
+        .getattr("dtype")?
+        .getattr("kind")?
+        .extract::<String>()?
+        == "b";
+    let conversion = if is_boolean {
+        let values: Vec<Vec<bool>> = query.call_method0("tolist")?.extract()?;
+        let matrix = rows_to_matrix(values, (rows, columns))?;
+        designopt_core::convert_index_base(
+            ndarray::ArrayView1::from(&mask),
+            designopt_core::IndexQuery::Mask(matrix.view()),
+            direction,
+        )
+    } else {
+        let values: Vec<Vec<usize>> =
+            super::scalars::checked_extract(&query.call_method0("tolist")?)?;
+        let matrix = rows_to_matrix(values, (rows, columns))?;
+        designopt_core::convert_index_base(
+            ndarray::ArrayView1::from(&mask),
+            designopt_core::IndexQuery::Positions(matrix.view()),
+            direction,
+        )
+    }
+    .map_err(native_error)?;
+    let positions = conversion
+        .positions
+        .mapv(|value| value.map_or(f64::NAN, |position| position as f64));
+    let output = pyo3::types::PyDict::new(py);
+    if one_dimensional {
+        output.set_item("positions", positions.column(0).to_owned().into_pyarray(py))?;
+        output.set_item(
+            "mask",
+            conversion.mask.column(0).to_owned().into_pyarray(py),
+        )?;
+    } else {
+        output.set_item("positions", positions.into_pyarray(py))?;
+        output.set_item("mask", conversion.mask.into_pyarray(py))?;
+    }
+    Ok(output)
+}
+
+/// Copy nested rows into a matrix of the given `(rows, columns)` shape.
+///
+/// The shape comes from the NumPy array, so a query without rows keeps its column count. Rows that do
+/// not fill the shape raise ValueError.
+fn rows_to_matrix<T: Clone>(
+    rows: Vec<Vec<T>>,
+    shape: (usize, usize),
+) -> PyResult<ndarray::Array2<T>> {
+    let values: Vec<T> = rows.into_iter().flatten().collect();
+    ndarray::Array2::from_shape_vec(shape, values)
+        .map_err(|_| PyValueError::new_err("index_query must be a rectangular array"))
+}
+
 pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyInterpolationCurve>()?;
     module.add_class::<PyFunctionalVariable>()?;
     module.add_class::<PyEllipsoid>()?;
+    module.add_function(wrap_pyfunction!(py_compute_affine_rank, module)?)?;
+    module.add_function(wrap_pyfunction!(py_convert_index_base, module)?)?;
     module.add_function(wrap_pyfunction!(build_functional_samples, module)?)?;
     module.add_function(wrap_pyfunction!(py_pairwise_distances, module)?)?;
     module.add_function(wrap_pyfunction!(py_box_volumes, module)?)?;

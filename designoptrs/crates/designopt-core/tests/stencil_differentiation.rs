@@ -125,7 +125,7 @@ fn forward_stencil_reuses_a_shared_base_and_stored_responses() {
     let options = StencilDifferentiationOptions {
         relative_points: array![0.0, 1.0],
         step_size: StencilStepSize::Fixed(array![0.125, 0.25]),
-        relative_step: false,
+        use_relative_step_size: false,
         ..Default::default()
     };
     let plan = StencilDifferentiationPlan::new(
@@ -263,7 +263,7 @@ fn empty_stencil_batches_keep_shapes_and_invalid_steps_do_not_call_models() {
     };
     let settings = StencilDifferentiationOptions {
         step_size: StencilStepSize::Fixed(array![1e-6]),
-        relative_step: false,
+        use_relative_step_size: false,
         ..Default::default()
     };
     assert!(matches!(
@@ -512,7 +512,7 @@ fn coincident_and_materially_rounded_nodes_fail_before_model_calls() {
             &StencilDifferentiationOptions {
                 relative_points: relative,
                 step_size: StencilStepSize::Fixed(array![step]),
-                relative_step: false,
+                use_relative_step_size: false,
                 ..Default::default()
             },
             None,

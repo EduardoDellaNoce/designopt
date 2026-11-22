@@ -2,14 +2,14 @@
 
 use super::components::region_values;
 use super::dynamic_regions::finish_native;
-use super::family_execution::{PythonOptimizer, prepared_assignments};
+use super::family_execution::{PythonMetaheuristic, PythonOptimizer, prepared_assignments};
 use super::regions::to_python;
 use super::scalars::checked_extract;
 use super::{PyDesignBox, RealArray1, RealArray2, callback_failure, native_error};
 use designopt_core::{DesignBox, Result};
 use designopt_regions::CandidateRegion;
 use designopt_sso::family::*;
-use ndarray::{Array1, Array2, ArrayView1};
+use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 use numpy::IntoPyArray;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -267,19 +267,28 @@ fn common_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<CommonDesi
                     options.check_existing_samples = checked_extract(&value)?
                 }
                 "use_variant_score" => options.use_variant_score = checked_extract(&value)?,
+                "variant_score_policy" => {
+                    options.variant_score_policy =
+                        super::sso::scoring_from_python(value.cast::<PyDict>()?)?
+                }
+                "variant_score_weights" => {
+                    options.variant_score_weights = variant_weights(&value)?;
+                }
                 "feasibility_tolerance" => options.feasibility_tolerance = checked_extract(&value)?,
                 "search" => options.search = continuous_options(Some(value.cast::<PyDict>()?))?,
                 "check_with_linear_program" => {
                     options.check_with_linear_program = checked_extract(&value)?
                 }
-                "physical_linear_rows" => {
-                    options.physical_linear_rows = if value.is_none() {
+                "physical_linear_inequalities" => {
+                    options.physical_linear_inequalities = if value.is_none() {
                         None
                     } else {
                         let rows = value.cast::<PyDict>()?;
                         let field = |name: &str| {
                             rows.get_item(name)?.ok_or_else(|| {
-                                PyValueError::new_err(format!("physical_linear_rows needs {name}"))
+                                PyValueError::new_err(format!(
+                                    "physical_linear_inequalities needs {name}"
+                                ))
                             })
                         };
                         Some(designopt_sso::family::LinearInequalities {
@@ -380,11 +389,16 @@ fn family_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<FamilyOpti
         for (key, value) in dictionary {
             match key.extract::<String>()?.as_str() {
                 "assignment_search" => {
-                    options.assignment_search = if value
-                        .extract::<String>()
-                        .is_ok_and(|name| name == "exhaustive")
-                    {
-                        FamilyAssignmentSearch::Exhaustive
+                    options.assignment_search = if let Ok(name) = value.extract::<String>() {
+                        match name.as_str() {
+                            "exhaustive" => FamilyAssignmentSearch::Exhaustive,
+                            "custom" => FamilyAssignmentSearch::Custom,
+                            _ => {
+                                return Err(PyValueError::new_err(
+                                    "assignment_search needs exhaustive, custom, or genetic",
+                                ));
+                            }
+                        }
                     } else {
                         let dictionary = value.cast::<PyDict>()?;
                         if dictionary.len() != 1 {
@@ -409,6 +423,13 @@ fn family_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<FamilyOpti
                 }
                 "feasibility_tolerance" => options.feasibility_tolerance = checked_extract(&value)?,
                 "use_variant_score" => options.use_variant_score = checked_extract(&value)?,
+                "variant_score_policy" => {
+                    options.variant_score_policy =
+                        super::sso::scoring_from_python(value.cast::<PyDict>()?)?
+                }
+                "variant_score_weights" => {
+                    options.variant_score_weights = variant_weights(&value)?;
+                }
                 "retain_candidates" => options.retain_candidates = checked_extract(&value)?,
                 "reuse_evaluated_costs" => options.reuse_evaluated_costs = checked_extract(&value)?,
                 "assignment_streams" => options.assignment_streams = assignment_streams(&value)?,
@@ -456,6 +477,44 @@ fn assignment_streams(value: &Bound<'_, PyAny>) -> PyResult<AssignmentStreams> {
     Ok(AssignmentStreams::PerAssignment {
         seed: seed.ok_or_else(|| PyValueError::new_err("per-assignment needs seed"))?,
     })
+}
+
+/// Read optional variant-score weights: None keeps unit weights, otherwise a real vector.
+///
+/// The native operation checks that every weight is positive and finite and that the count matches
+/// the regions or product variants of the call, before any model callback runs.
+fn variant_weights(value: &Bound<'_, PyAny>) -> PyResult<Option<Array1<f64>>> {
+    if value.is_none() {
+        Ok(None)
+    } else {
+        Ok(Some(value.extract::<RealArray1>()?.0))
+    }
+}
+
+/// Call one variant-score callback and copy one real value per scored row.
+///
+/// Input: owned region-score rows of one kind, one row per design and one column per scored region, and
+/// the expanded positive weights of those regions. `variant_good` rows mark an inactive score as NaN;
+/// `variant_bad` rows hold nonnegative violations. Output: one finite value per row, of either sign.
+/// The value only ranks rows; region membership alone decides feasibility. The first Python exception is
+/// kept in `errors` and raised after the native call returns.
+fn variant_score_value(
+    py: Python<'_>,
+    callback: &Bound<'_, PyAny>,
+    errors: &RefCell<Option<PyErr>>,
+    scores: ArrayView2<'_, f64>,
+    weights: ArrayView1<'_, f64>,
+) -> Result<Array1<f64>> {
+    match callback
+        .call1((
+            scores.to_owned().into_pyarray(py),
+            weights.to_owned().into_pyarray(py),
+        ))
+        .and_then(|value| Ok(value.extract::<RealArray1>()?.0))
+    {
+        Ok(values) => Ok(values),
+        Err(error) => callback_failure(errors, error),
+    }
 }
 
 /// Parse the two documented ranking names without historical aliases.
@@ -794,7 +853,10 @@ fn py_common_bounds(regions: &Bound<'_, PyAny>) -> PyResult<Option<PyDesignBox>>
 }
 
 /// Find a shared design with authoritative membership, one tolerance, and independent final verification.
-#[pyfunction(name = "find_common_design", signature = (regions, *, options=None, seed=0, constraint=None, constraint_options=None, cancellation=None, optimizer=None))]
+///
+/// `variant_good(scores, weights)` and `variant_bad(scores, weights)` optionally replace the built-in
+/// rules of the variant score. Each returns one finite value per row; the value ranks designs only.
+#[pyfunction(name = "find_common_design", signature = (regions, *, options=None, seed=0, constraint=None, constraint_options=None, cancellation=None, optimizer=None, variant_good=None, variant_bad=None))]
 #[allow(
     clippy::too_many_arguments,
     reason = "Keep independent Python keyword controls explicit."
@@ -808,6 +870,8 @@ fn py_find_common_design<'py>(
     constraint_options: Option<&Bound<'py, PyDict>>,
     cancellation: Option<Bound<'py, PyAny>>,
     optimizer: Option<Bound<'py, PyAny>>,
+    variant_good: Option<Bound<'py, PyAny>>,
+    variant_bad: Option<Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let owned = region_values(regions)?;
     let refs = owned
@@ -876,6 +940,24 @@ fn py_find_common_design<'py>(
     };
     let mut cancel =
         || cancellation_value(cancellation.as_ref().expect("cancellation exists"), &errors);
+    let mut good = |scores: ArrayView2<'_, f64>, weights: ArrayView1<'_, f64>| {
+        variant_score_value(
+            py,
+            variant_good.as_ref().expect("good scorer exists"),
+            &errors,
+            scores,
+            weights,
+        )
+    };
+    let mut bad = |scores: ArrayView2<'_, f64>, weights: ArrayView1<'_, f64>| {
+        variant_score_value(
+            py,
+            variant_bad.as_ref().expect("bad scorer exists"),
+            &errors,
+            scores,
+            weights,
+        )
+    };
     let mut execution = CommonDesignExecution {
         constraint: constraint
             .as_ref()
@@ -889,7 +971,14 @@ fn py_find_common_design<'py>(
         optimizer: optimizer
             .as_mut()
             .map(|value| value as &mut dyn FamilyContinuousOptimizer),
-        variant_scorers: Default::default(),
+        variant_scorers: VariantScorers {
+            variant_good: variant_good
+                .as_ref()
+                .map(|_| &mut good as &mut dyn designopt_core::DeficitScore),
+            variant_bad: variant_bad
+                .as_ref()
+                .map(|_| &mut bad as &mut dyn designopt_core::DeficitScore),
+        },
     };
     let result = find_common_design_with_execution(
         &refs,
@@ -907,7 +996,9 @@ fn py_find_common_design<'py>(
 }
 
 /// Group regions with clique search or physically filtered random coverage. Removed score-grouping policies are not accepted.
-#[pyfunction(signature = (regions, *, method="clique-auto", common_options=None, options=None, seed=0, constraint=None, constraint_options=None, cancellation=None, finder=None, sampler=None))]
+///
+/// `variant_good` and `variant_bad` replace built-in variant-score rules of the clique searches.
+#[pyfunction(signature = (regions, *, method="clique-auto", common_options=None, options=None, seed=0, constraint=None, constraint_options=None, cancellation=None, finder=None, sampler=None, variant_good=None, variant_bad=None))]
 #[allow(
     clippy::too_many_arguments,
     reason = "Keep independent Python keyword controls explicit."
@@ -924,6 +1015,8 @@ fn group_regions<'py>(
     cancellation: Option<Bound<'py, PyAny>>,
     finder: Option<Bound<'py, PyAny>>,
     sampler: Option<Bound<'py, PyAny>>,
+    variant_good: Option<Bound<'py, PyAny>>,
+    variant_bad: Option<Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let owned = region_values(regions)?;
     let refs = owned
@@ -1019,9 +1112,31 @@ fn group_regions<'py>(
             Err(error) => callback_failure(&errors, error),
         }
     };
+    let mut good = |scores: ArrayView2<'_, f64>, weights: ArrayView1<'_, f64>| {
+        variant_score_value(
+            py,
+            variant_good.as_ref().expect("good scorer exists"),
+            &errors,
+            scores,
+            weights,
+        )
+    };
+    let mut bad = |scores: ArrayView2<'_, f64>, weights: ArrayView1<'_, f64>| {
+        variant_score_value(
+            py,
+            variant_bad.as_ref().expect("bad scorer exists"),
+            &errors,
+            scores,
+            weights,
+        )
+    };
     let mut rng = ChaCha8Rng::seed_from_u64(seed);
     let result = if method == "random" {
-        if common_options.is_some() || finder.is_some() {
+        if common_options.is_some()
+            || finder.is_some()
+            || variant_good.is_some()
+            || variant_bad.is_some()
+        {
             return Err(PyValueError::new_err(
                 "random grouping accepts physical/ranking/sampler controls, not common-design controls",
             ));
@@ -1069,7 +1184,14 @@ fn group_regions<'py>(
                 optimizer: optimizer
                     .as_mut()
                     .map(|value| value as &mut dyn FamilyContinuousOptimizer),
-                variant_scorers: Default::default(),
+                variant_scorers: VariantScorers {
+                    variant_good: variant_good
+                        .as_ref()
+                        .map(|_| &mut good as &mut dyn designopt_core::DeficitScore),
+                    variant_bad: variant_bad
+                        .as_ref()
+                        .map(|_| &mut bad as &mut dyn designopt_core::DeficitScore),
+                },
             },
             finder: finder
                 .as_ref()
@@ -1094,7 +1216,9 @@ fn group_regions<'py>(
 }
 
 /// Validate cardinality-frontier commonality patterns and expose unresolved/next-row evidence.
-#[pyfunction(name = "validate_component_commonality", signature = (regions, patterns=None, *, common_options=None, options=None, seed=0, constraint=None, constraint_options=None, cancellation=None, finder=None))]
+///
+/// `variant_good` and `variant_bad` replace built-in variant-score rules of the subset searches.
+#[pyfunction(name = "validate_component_commonality", signature = (regions, patterns=None, *, common_options=None, options=None, seed=0, constraint=None, constraint_options=None, cancellation=None, finder=None, variant_good=None, variant_bad=None))]
 #[allow(
     clippy::too_many_arguments,
     reason = "Keep independent Python keyword controls explicit."
@@ -1110,6 +1234,8 @@ fn py_component_commonality<'py>(
     constraint_options: Option<&Bound<'py, PyDict>>,
     cancellation: Option<Bound<'py, PyAny>>,
     finder: Option<Bound<'py, PyAny>>,
+    variant_good: Option<Bound<'py, PyAny>>,
+    variant_bad: Option<Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let owned = region_values(regions)?;
     let refs = owned
@@ -1184,6 +1310,24 @@ fn py_component_commonality<'py>(
             Err(error) => callback_failure(&errors, error),
         }
     };
+    let mut good = |scores: ArrayView2<'_, f64>, weights: ArrayView1<'_, f64>| {
+        variant_score_value(
+            py,
+            variant_good.as_ref().expect("good scorer exists"),
+            &errors,
+            scores,
+            weights,
+        )
+    };
+    let mut bad = |scores: ArrayView2<'_, f64>, weights: ArrayView1<'_, f64>| {
+        variant_score_value(
+            py,
+            variant_bad.as_ref().expect("bad scorer exists"),
+            &errors,
+            scores,
+            weights,
+        )
+    };
     let mut execution = GroupingExecution {
         common: CommonDesignExecution {
             constraint: constraint
@@ -1198,7 +1342,14 @@ fn py_component_commonality<'py>(
             optimizer: optimizer
                 .as_mut()
                 .map(|value| value as &mut dyn FamilyContinuousOptimizer),
-            variant_scorers: Default::default(),
+            variant_scorers: VariantScorers {
+                variant_good: variant_good
+                    .as_ref()
+                    .map(|_| &mut good as &mut dyn designopt_core::DeficitScore),
+                variant_bad: variant_bad
+                    .as_ref()
+                    .map(|_| &mut bad as &mut dyn designopt_core::DeficitScore),
+            },
         },
         finder: finder
             .as_ref()
@@ -1260,7 +1411,14 @@ fn candidate_to_python<'py>(
 
 /// Optimize packed family costs with separate group inequalities and whole-family residuals.
 /// High-level defaults use native local constrained solves. Global search remains explicit.
-#[pyfunction(name = "optimize_product_family", signature = (cost, *, boxes=None, coordinates=None, regions=None, assignments=None, options=None, seed=0, constraint=None, constraint_options=None, family_constraint=None, family_constraint_options=None, cancellation=None, prepared_assignments=None, optimizer=None, optimizer_options=None, common_optimizer=None, finder=None))]
+///
+/// metaheuristic is the caller outer assignment search, and supplying it selects
+/// options["assignment_search"] = "custom" when the options omit assignment_search:
+/// metaheuristic(lower_bounds, upper_bounds, **metaheuristic_options) returns a report dictionary or a
+/// generator that yields integer label vectors, receives the native cost of each through send (+inf without a
+/// verified design), and returns {"assignment_values": labels, "output": text}. A metaheuristic with another
+/// explicit search, or the custom search without one, raises ValueError before model work.
+#[pyfunction(name = "optimize_product_family", signature = (cost, *, boxes=None, coordinates=None, regions=None, assignments=None, options=None, seed=0, constraint=None, constraint_options=None, family_constraint=None, family_constraint_options=None, cancellation=None, prepared_assignments=None, optimizer=None, optimizer_options=None, common_optimizer=None, finder=None, variant_good=None, variant_bad=None, metaheuristic=None, metaheuristic_options=None))]
 #[allow(
     clippy::too_many_arguments,
     reason = "Keep independent Python keyword controls explicit."
@@ -1284,6 +1442,10 @@ fn py_optimize_family<'py>(
     optimizer_options: Option<&Bound<'py, PyDict>>,
     common_optimizer: Option<Bound<'py, PyAny>>,
     finder: Option<Bound<'py, PyAny>>,
+    variant_good: Option<Bound<'py, PyAny>>,
+    variant_bad: Option<Bound<'py, PyAny>>,
+    metaheuristic: Option<Bound<'py, PyAny>>,
+    metaheuristic_options: Option<&Bound<'py, PyDict>>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let mut results = family_search(
         py,
@@ -1304,6 +1466,12 @@ fn py_optimize_family<'py>(
         optimizer_options,
         common_optimizer,
         finder,
+        VariantCallbacks {
+            good: variant_good,
+            bad: variant_bad,
+        },
+        metaheuristic,
+        metaheuristic_options,
     )?;
     Ok(results.remove(0))
 }
@@ -1317,7 +1485,7 @@ fn py_optimize_family<'py>(
 /// rejected for the same reason when the group score search runs.
 /// Output: one family result per run. A later run reuses the answers of earlier runs, so it reports
 /// fewer solves and more cache hits, and a shorter elapsed time, than an independent run with its seed.
-#[pyfunction(name = "optimize_product_family_runs", signature = (cost, *, seeds, boxes=None, coordinates=None, regions=None, options=None, constraint=None, constraint_options=None, family_constraint=None, family_constraint_options=None, cancellation=None, prepared_assignments=None, finder=None))]
+#[pyfunction(name = "optimize_product_family_runs", signature = (cost, *, seeds, boxes=None, coordinates=None, regions=None, options=None, constraint=None, constraint_options=None, family_constraint=None, family_constraint_options=None, cancellation=None, prepared_assignments=None, finder=None, variant_good=None, variant_bad=None))]
 #[allow(
     clippy::too_many_arguments,
     reason = "Keep independent Python keyword controls explicit."
@@ -1337,6 +1505,8 @@ fn py_optimize_family_runs<'py>(
     cancellation: Option<Bound<'py, PyAny>>,
     prepared_assignments: Option<&Bound<'py, PyAny>>,
     finder: Option<Bound<'py, PyAny>>,
+    variant_good: Option<Bound<'py, PyAny>>,
+    variant_bad: Option<Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyList>> {
     let results = family_search(
         py,
@@ -1357,8 +1527,22 @@ fn py_optimize_family_runs<'py>(
         None,
         None,
         finder,
+        VariantCallbacks {
+            good: variant_good,
+            bad: variant_bad,
+        },
+        None,
+        None,
     )?;
     PyList::new(py, results)
+}
+
+/// Optional Python callbacks that replace the built-in variant-score rules of a family call.
+struct VariantCallbacks<'py> {
+    /// Ranks satisfying region-score rows, or None for the built-in good rule.
+    good: Option<Bound<'py, PyAny>>,
+    /// Ranks violating region-score rows, or None for the built-in bad rule.
+    bad: Option<Bound<'py, PyAny>>,
 }
 
 /// Generators of one family call: one seeded run, or several seeded runs that share solved assignments.
@@ -1392,6 +1576,9 @@ fn family_search<'py>(
     optimizer_options: Option<&Bound<'py, PyDict>>,
     common_optimizer: Option<Bound<'py, PyAny>>,
     finder: Option<Bound<'py, PyAny>>,
+    variant: VariantCallbacks<'py>,
+    metaheuristic: Option<Bound<'py, PyAny>>,
+    metaheuristic_options: Option<&Bound<'py, PyDict>>,
 ) -> PyResult<Vec<Bound<'py, PyDict>>> {
     if boxes.is_some() == regions.is_some() {
         return Err(PyValueError::new_err(
@@ -1448,6 +1635,12 @@ fn family_search<'py>(
         callback,
         errors: &errors,
         callback_options: optimizer_options.cloned(),
+    });
+    let mut metaheuristic = metaheuristic.map(|callback| PythonMetaheuristic {
+        py,
+        callback,
+        errors: &errors,
+        callback_options: metaheuristic_options.cloned(),
     });
     let mut common_optimizer = common_optimizer
         .or(setting(nested.as_ref(), "score_optimizer")?)
@@ -1529,6 +1722,24 @@ fn family_search<'py>(
     };
     let mut cancel =
         || cancellation_value(cancellation.as_ref().expect("cancellation exists"), &errors);
+    let mut good = |scores: ArrayView2<'_, f64>, weights: ArrayView1<'_, f64>| {
+        variant_score_value(
+            py,
+            variant.good.as_ref().expect("good scorer exists"),
+            &errors,
+            scores,
+            weights,
+        )
+    };
+    let mut bad = |scores: ArrayView2<'_, f64>, weights: ArrayView1<'_, f64>| {
+        variant_score_value(
+            py,
+            variant.bad.as_ref().expect("bad scorer exists"),
+            &errors,
+            scores,
+            weights,
+        )
+    };
     let mut execution = FamilyExecution {
         prepared_assignments: self::prepared_assignments(prepared_assignments)?,
         optimizer: optimizer
@@ -1549,15 +1760,50 @@ fn family_search<'py>(
                 optimizer: common_optimizer
                     .as_mut()
                     .map(|value| value as &mut dyn FamilyContinuousOptimizer),
-                variant_scorers: Default::default(),
+                variant_scorers: VariantScorers {
+                    variant_good: variant
+                        .good
+                        .as_ref()
+                        .map(|_| &mut good as &mut dyn designopt_core::DeficitScore),
+                    variant_bad: variant
+                        .bad
+                        .as_ref()
+                        .map(|_| &mut bad as &mut dyn designopt_core::DeficitScore),
+                },
             },
             finder: finder
                 .as_ref()
                 .map(|_| &mut configured_finder as &mut CommonDesignFinder<'_>),
         },
-        metaheuristic: None,
+        metaheuristic: metaheuristic
+            .as_mut()
+            .map(|value| value as &mut dyn AssignmentMetaheuristic),
     };
-    let family_options = family_options(options)?;
+    let mut family_options = family_options(options)?;
+    // A metaheuristic selects the custom search, as in DesignOptPy. Another explicit search would leave
+    // it unused, and the custom search has no proposals without one.
+    let explicit_search = match options {
+        Some(dictionary) => dictionary.contains("assignment_search")?,
+        None => false,
+    };
+    let custom = matches!(
+        family_options.assignment_search,
+        FamilyAssignmentSearch::Custom
+    );
+    match (execution.metaheuristic.is_some(), explicit_search, custom) {
+        (true, false, _) => family_options.assignment_search = FamilyAssignmentSearch::Custom,
+        (true, true, false) => {
+            return Err(PyValueError::new_err(
+                "metaheuristic needs assignment_search custom",
+            ));
+        }
+        (false, _, true) => {
+            return Err(PyValueError::new_err(
+                "assignment_search custom needs a metaheuristic",
+            ));
+        }
+        _ => {}
+    }
     let variant_constraint = constraint
         .as_ref()
         .map(|_| &mut physical as &mut VariantConstraint<'_>);
@@ -1646,7 +1892,36 @@ fn family_result_to_python<'py>(
         answers.append(item)?;
     }
     output.set_item("assignment_results", answers)?;
+    output.set_item(
+        "selected_assignment",
+        result
+            .selected_assignment
+            .as_ref()
+            .map(|inner| PyAssignmentScheme {
+                inner: inner.clone(),
+            }),
+    )?;
     Ok(output)
+}
+
+/// Enumerate every set partition of `n_variants` products under an optional budget of entered search states.
+///
+/// Input: a nonnegative variant count, the order `"by-groups"` or `"restricted-growth"`, and
+/// `evaluation_budget` (None means no limit). Output: `schemes` (the assignments found, a prefix when the
+/// budget stops the search), `complete`, `stop_reason` (`"completed"` or `"evaluation-budget"`), and the
+/// exact `visited_states`, the unit of `restricted_assignment_schemes`.
+#[pyfunction(name = "enumerate_assignment_schemes", signature = (n_variants, *, order="by-groups", evaluation_budget=None))]
+fn py_enumerate_assignments(
+    py: Python<'_>,
+    #[pyo3(from_py_with = checked_extract)] n_variants: usize,
+    order: &str,
+    #[pyo3(from_py_with = checked_extract)] evaluation_budget: Option<usize>,
+) -> PyResult<Py<PyAny>> {
+    to_python(
+        py,
+        &enumerate_assignment_schemes(n_variants, assignment_order(order)?, evaluation_budget)
+            .map_err(native_error)?,
+    )
 }
 
 /// Enumerate restricted component assignments under one shared admitted-state budget.
@@ -1677,6 +1952,7 @@ pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(iter_assignment_schemes, module)?)?;
     module.add_function(wrap_pyfunction!(assignment_schemes, module)?)?;
     module.add_function(wrap_pyfunction!(py_restricted_assignments, module)?)?;
+    module.add_function(wrap_pyfunction!(py_enumerate_assignments, module)?)?;
     module.add_function(wrap_pyfunction!(py_optimize_family_runs, module)?)?;
     module.add_function(wrap_pyfunction!(py_group_intervals, module)?)?;
     module.add_function(wrap_pyfunction!(py_group_boxes, module)?)?;

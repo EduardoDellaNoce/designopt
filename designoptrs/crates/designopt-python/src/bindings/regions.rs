@@ -65,6 +65,10 @@ pub(super) fn geometry_options(
                 "maximum_linear_program_iterations" => {
                     options.maximum_linear_program_iterations = checked_extract(&value)?
                 }
+                // Feasibility tolerance of the convex-comparison programs, a real in [1e-10, 1e-3]; `validate` checks it.
+                "linear_program_tolerance" => {
+                    options.linear_program_tolerance = checked_extract(&value)?
+                }
                 name => {
                     return Err(PyValueError::new_err(format!(
                         "unknown geometry option: {name}"
@@ -85,9 +89,11 @@ pub(super) fn sampling_options(
     if let Some(dictionary) = dictionary {
         for (key, value) in dictionary {
             match key.extract::<String>()?.as_str() {
-                "maximum_proposals" => options.maximum_proposals = checked_extract(&value)?,
+                "maximum_evaluations" => options.maximum_evaluations = checked_extract(&value)?,
                 "maximum_batches" => options.maximum_batches = checked_extract(&value)?,
-                "batch_size" => options.batch_size = checked_extract(&value)?,
+                "maximum_refill_batch_size" => {
+                    options.maximum_refill_batch_size = checked_extract(&value)?
+                }
                 "adaptive_batch_size" => options.adaptive_batch_size = checked_extract(&value)?,
                 "maximum_padding" => options.maximum_padding = checked_extract(&value)?,
                 "retain_history" => options.retain_history = checked_extract(&value)?,
@@ -118,6 +124,8 @@ pub(super) fn measure_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResul
                 "maximum_membership_rows" => {
                     options.maximum_membership_rows = checked_extract(&value)?
                 }
+                // Positive row count of one membership call, or None for one batch; `Some(0)` is a native input error.
+                "evaluation_batch_size" => options.evaluation_batch_size = checked_extract(&value)?,
                 name => {
                     return Err(PyValueError::new_err(format!(
                         "unknown measure option: {name}"
@@ -130,7 +138,7 @@ pub(super) fn measure_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResul
 }
 
 /// Parse positive facet weights and independent built-in score rules. No scorer changes membership labels.
-fn scoring_options(
+pub(super) fn scoring_options(
     dictionary: Option<&Bound<'_, PyDict>>,
     enabled: bool,
 ) -> PyResult<RegionScoringOptions> {
@@ -236,6 +244,12 @@ fn planar_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<PlanarRegi
                 "redundancy_rule" => {
                     options.redundancy_rule =
                         designopt_regions::PlanarRedundancyRule::parse(&value.extract::<String>()?)
+                            .map_err(region_error)?
+                }
+                // Rows that the witness rule projects: "evidence" (default) or "anchors".
+                "witness_source" => {
+                    options.witness_source =
+                        designopt_regions::PlanarWitnessSource::parse(&value.extract::<String>()?)
                             .map_err(region_error)?
                 }
                 "growth_direction_type" => {
@@ -350,6 +364,8 @@ fn hull_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<HullRegionOp
                     options.scoring =
                         scoring_options(Some(value.cast::<PyDict>()?), options.scoring.enabled)?
                 }
+                // Relative widening of the proposal box toward the outside evidence, a real in [0, 1].
+                "sampling_box_slack" => options.sampling_box_slack = checked_extract(&value)?,
                 name => {
                     return Err(PyValueError::new_err(format!(
                         "unknown hull option: {name}"
@@ -363,7 +379,8 @@ fn hull_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<HullRegionOp
 }
 
 /// Parse box evidence options. `keep_defining_rows_only` (default false) keeps only the rows that define
-/// the box after each full update.
+/// the box after each full update. `sampling_box_slack` (default 0, a real in [0, 1]) widens the proposal box
+/// toward the outside evidence; the native constructor checks it. Membership does not change.
 fn box_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<BoxRegionOptions> {
     let mut options = BoxRegionOptions::default();
     if let Some(dictionary) = dictionary {
@@ -372,6 +389,7 @@ fn box_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<BoxRegionOpti
                 "keep_defining_rows_only" => {
                     options.keep_defining_rows_only = checked_extract(&value)?
                 }
+                "sampling_box_slack" => options.sampling_box_slack = checked_extract(&value)?,
                 name => {
                     return Err(PyValueError::new_err(format!("unknown box option: {name}")));
                 }
@@ -803,6 +821,63 @@ impl PyCandidateRegion {
             &[&self.inner],
         )
     }
+
+    /// Planar regions only: return the vertices, facets, and measure of the region or of one slice.
+    ///
+    /// Inputs: `tolerance` (finite, at least 0, default 1e-9), the nonnegative plane tolerance in unit-envelope
+    /// coordinates; `fixed_variables` (None, or one value per coordinate with NaN for a free coordinate and fixed
+    /// values inside the domain); and `maximum_candidates` (positive, or None for no cap; default 1000000), the
+    /// cap on the plane choices examined. Output: the `PlanarHullEvidence` record. A work cap or unavailable
+    /// arithmetic gives no arrays, no measure, and an explicit `status`; an empty slice is complete with measure 0.
+    /// Errors: `ValueError` for invalid inputs and for a region that is not planar.
+    #[pyo3(
+        signature = (tolerance=1e-9, fixed_variables=None, *, maximum_candidates=Some(1_000_000)),
+        text_signature = "($self, tolerance=1e-9, fixed_variables=None, *, maximum_candidates=1000000)"
+    )]
+    fn convex_hull_evidence(
+        &self,
+        py: Python<'_>,
+        #[pyo3(from_py_with = checked_extract)] tolerance: f64,
+        fixed_variables: Option<RealArray1>,
+        #[pyo3(from_py_with = checked_extract)] maximum_candidates: Option<usize>,
+    ) -> PyResult<Py<PyAny>> {
+        let Region::Planar(region) = &self.inner else {
+            return Err(PyValueError::new_err(
+                "convex_hull_evidence requires planar geometry",
+            ));
+        };
+        let options = PlanarHullOptions {
+            tolerance,
+            fixed_variables: fixed_variables.map(|values| values.0),
+            maximum_candidates,
+        };
+        to_python(
+            py,
+            &region
+                .convex_hull_evidence(&options)
+                .map_err(region_error)?,
+        )
+    }
+}
+
+/// Return the normalized description of a region that the geometry comparisons use.
+///
+/// Inputs: a native region and the optional geometry work policy `geometry`, whose `precision_digits` sets the
+/// rounding. Output: the `GeometryDescription` record `{kind, bounds, boundary, complete, status}` in coordinates
+/// normalized to the declared domain. A work or arithmetic limit gives `complete=False`, no arrays, and the
+/// geometry status; it is not an error. Errors: `ValueError` for an invalid policy and for a dynamic region,
+/// which has no native description.
+#[pyfunction(name = "describe_geometry", signature = (region, *, geometry=None))]
+fn py_describe_geometry(
+    py: Python<'_>,
+    region: &PyCandidateRegion,
+    geometry: Option<&Bound<'_, PyDict>>,
+) -> PyResult<Py<PyAny>> {
+    let description = finish(
+        describe_geometry(&region.inner, &geometry_options(geometry)?),
+        &[&region.inner],
+    )?;
+    to_python(py, &description)
 }
 
 /// Draw feasible rows through declared native providers, rejection, or exact-chord hit-and-run with an independent seed.
@@ -902,6 +977,7 @@ pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(py_sample_region, module)?)?;
     module.add_function(wrap_pyfunction!(py_estimate_measure, module)?)?;
     module.add_function(wrap_pyfunction!(region_trimming_candidates, module)?)?;
+    module.add_function(wrap_pyfunction!(py_describe_geometry, module)?)?;
     Ok(())
 }
 

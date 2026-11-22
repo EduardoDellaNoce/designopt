@@ -97,8 +97,8 @@ pub fn estimate_solution_space_purity(
 ///
 /// Inputs: the inputs of `estimate_solution_space_purity`, and the sampler options of each component
 /// region. A component draws its `sample_count` rows with `sample_region` and these options. The
-/// sampler fields `maximum_proposals` and `maximum_batches` bound the membership rows that one
-/// component tests, and `batch_size` bounds the proposal rows of one batch. A box region draws
+/// sampler fields `maximum_evaluations` and `maximum_batches` bound the membership rows that one
+/// component tests, and `maximum_refill_batch_size` bounds the proposal rows of one batch. A box region draws
 /// directly and ignores these options. `RegionSamplingOptions::default()` gives the results of
 /// `estimate_solution_space_purity`.
 ///

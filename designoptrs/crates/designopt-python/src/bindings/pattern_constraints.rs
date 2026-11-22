@@ -10,6 +10,38 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
 use std::cell::RefCell;
 
+/// Read constrained pattern-search controls: `search` (the `pattern_search` options) and `skip_ruled_out_constraints`.
+///
+/// Input: None or a dictionary with those keys. Output: the native `ConstrainedPatternSearchOptions`, with
+/// the native defaults for omitted keys. Unknown keys raise ValueError.
+pub(super) fn options_from_python(
+    options: Option<&Bound<'_, PyDict>>,
+) -> PyResult<ConstrainedPatternSearchOptions> {
+    let mut settings = ConstrainedPatternSearchOptions::default();
+    if let Some(dictionary) = options {
+        for (key, value) in dictionary {
+            let name: String = key.extract()?;
+            match name.as_str() {
+                "search" => {
+                    settings.search = super::pattern::options_from_python(
+                        Some(value.cast::<PyDict>()?),
+                        settings.search,
+                    )?
+                }
+                "skip_ruled_out_constraints" => {
+                    settings.skip_ruled_out_constraints = super::scalars::checked_extract(&value)?
+                }
+                _ => {
+                    return Err(PyValueError::new_err(format!(
+                        "unknown constrained pattern-search option: {name}"
+                    )));
+                }
+            }
+        }
+    }
+    Ok(settings)
+}
+
 /// Copy every original-model ConstrainedPollEvaluation field with owned arrays and exact native counts.
 /// A candidate whose constraint row `skip_ruled_out_constraints` skipped has constraints,
 /// violation, and feasible set to None.
@@ -72,7 +104,7 @@ fn iteration_to_python<'py>(
 }
 
 /// Copy every original-model ConstrainedPatternSearchResult field with owned arrays and exact native counts.
-fn result_to_python<'py>(
+pub(super) fn result_to_python<'py>(
     py: Python<'py>,
     record: &ConstrainedPatternSearchResult,
 ) -> PyResult<Bound<'py, PyDict>> {
@@ -103,6 +135,7 @@ fn result_to_python<'py>(
             }),
     )?;
     item.set_item("violation", record.violation)?;
+    item.set_item("constraint_violation", record.constraint_violation)?;
     item.set_item("status", record.status.as_str())?;
     item.set_item("solver_status", record.solver_status.as_str())?;
     item.set_item("success", record.success)?;
@@ -156,28 +189,7 @@ fn py_pattern_search_with_constraints<'py>(
     progress: Option<Bound<'py, PyAny>>,
     vectorized: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let mut settings = ConstrainedPatternSearchOptions::default();
-    if let Some(dictionary) = options {
-        for (key, value) in dictionary {
-            let name: String = key.extract()?;
-            match name.as_str() {
-                "search" => {
-                    settings.search = super::pattern::options_from_python(
-                        Some(value.cast::<PyDict>()?),
-                        settings.search,
-                    )?
-                }
-                "skip_ruled_out_constraints" => {
-                    settings.skip_ruled_out_constraints = super::scalars::checked_extract(&value)?
-                }
-                _ => {
-                    return Err(PyValueError::new_err(format!(
-                        "unknown constrained pattern-search option: {name}"
-                    )));
-                }
-            }
-        }
-    }
+    let settings = options_from_python(options)?;
     let errors = RefCell::new(None);
     let mut scalar = super::point::PythonObjective {
         py,

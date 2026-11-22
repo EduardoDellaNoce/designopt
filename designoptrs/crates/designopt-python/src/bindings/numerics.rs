@@ -134,8 +134,8 @@ fn py_differentiate<'py>(
                         scalar_or_vector(Some(value.extract::<RealArrayDyn>()?), &name)?
                     }
                 }
-                "relative_step" => {
-                    settings.relative_step = super::scalars::checked_extract(&value)?
+                "use_relative_step_size" => {
+                    settings.use_relative_step_size = super::scalars::checked_extract(&value)?
                 }
                 "bounds" => {
                     settings.bounds = if value.is_none() {

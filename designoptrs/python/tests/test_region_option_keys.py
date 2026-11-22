@@ -51,6 +51,32 @@ class RegionOptionKeyBehavior(unittest.TestCase):
         with self.assertRaises(ValueError):
             estimate_region_measure(region, options=cast("MeasureOptions", {"maximum_evaluations": 100}))
 
+    def test_proposal_slack_batch_size_and_witness_source_reach_the_native_options(self) -> None:
+        """The new region keys reach native code: proposal-box slack, measure batches, and the witness source.
+
+        A fitted box with slack one proposes in the box of the outside evidence, while membership stays. The
+        measure echoes its batch size and keeps the estimate of one batch. A wrong witness source is a ValueError.
+        Regression: `sampling_box_slack`, `evaluation_batch_size`, `witness_source`, or the geometry key
+        `linear_program_tolerance` is rejected as unknown.
+        """
+        domain = DesignBox([0.0], [1.0])
+        samples = np.array([[0.4], [0.5], [0.9]])
+        inside = np.array([True, True, False])
+        tight = CandidateRegion.fit_box(domain, samples, inside)
+        loose = CandidateRegion.fit_box(domain, samples, inside, options={"sampling_box_slack": 1.0})
+        self.assertGreater(loose.sampling_box.upper[0], tight.sampling_box.upper[0])
+        np.testing.assert_array_equal(tight.contains(samples), loose.contains(samples))
+        one: MeasureOptions = {"number_samples": 50, "prefer_exact": False}
+        batched: MeasureOptions = {"number_samples": 50, "prefer_exact": False, "evaluation_batch_size": 7}
+        reference = estimate_region_measure(tight, options=one)
+        estimate = estimate_region_measure(tight, options=batched)
+        self.assertEqual(estimate["evaluation_batch_size"], 7)
+        self.assertEqual(estimate["value"], reference["value"])
+        estimate_region_measure(tight, options=one, geometry_work={"linear_program_tolerance": 1e-8})
+        with self.assertRaisesRegex(ValueError, "witness_source"):
+            CandidateRegion.planar(DesignBox([0.0, 0.0], [1.0, 1.0]), [([0.5, 0.5], [1.0, 0.0], [1.0, 1.0])],
+                                   options={"witness_source": "rows"})  # type: ignore[typeddict-item]
+
     def test_contains_gives_labels_where_scores_overflow(self) -> None:
         """contains returns the classify labels of a far row whose box score overflows, while classify fails."""
         region = CandidateRegion.box_region(DesignBox([-1e10], [1e10]), DesignBox([0.0], [1e-300]))

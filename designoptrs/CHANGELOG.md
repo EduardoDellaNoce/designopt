@@ -167,6 +167,20 @@
 
 ## Unreleased
 
+### Shared option, evidence, and reason names with DesignOptPy (breaking; result signal)
+
+- `designopt-core`: `relative_step` is `use_relative_step_size` in the stencil and differentiation
+  options, and `need_sized_batch` uses the DesignOptPy rule (opt-in `adaptive_batch_size` only).
+- `designopt-regions`: `RegionSamplingOptions::maximum_proposals` is `maximum_evaluations`, and
+  `batch_size` is `maximum_refill_batch_size`.
+- `designopt-sso`: `CommonDesignOptions::physical_linear_inequalities`, the `PolyhedralEvidence`
+  fields `row_count`, `solver_status`, and `core`, and the common-design reasons `DisjointBounds`,
+  `CertifiedInfeasibleSubset`, `LinearProgram`, and `LinearProgramCertificate`.
+  See the crate CHANGELOGs for the result signals.
+  - `designopt-bridge`, `designopt-examples`, `designopt-python`, and the Python package follow the new
+    names. The Python package also exposes the wave-1 native options, result keys, and functions
+    (see `python/CHANGELOG.md`).
+
 ### Portable toolchain instructions (documentation)
 
 - `PORTING.md`, `qualification.md`, and the guides of `designopt-core`, `designopt-examples`, and `designopt-point`

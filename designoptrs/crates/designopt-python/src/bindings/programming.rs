@@ -276,6 +276,13 @@ pub(super) fn result_to_python<'py>(
         })
         .transpose()?;
     dictionary.set_item("infeasibility_certificate", certificate)?;
+    let candidates = PyList::empty(py);
+    for candidate in &result.infeasibility_candidates {
+        candidates.append(super::point_records::infeasibility_candidate(
+            py, candidate,
+        )?)?;
+    }
+    dictionary.set_item("infeasibility_candidates", candidates)?;
     dictionary.set_item(
         "minimum_scaled_eigenvalue",
         result.minimum_scaled_eigenvalue,
@@ -291,6 +298,10 @@ pub(super) fn result_to_python<'py>(
         item.set_item("active_inequalities", record.active_inequalities)?;
         item.set_item("basis", record.basis)?;
         item.set_item("step_size", record.step_size)?;
+        item.set_item(
+            "tableau",
+            record.tableau.map(|tableau| tableau.into_pyarray(py)),
+        )?;
         history.append(item)?;
     }
     dictionary.set_item("history", history)?;
@@ -369,6 +380,13 @@ pub(super) fn simplex_options(options: Option<&Bound<'_, PyDict>>) -> PyResult<S
                 "retain_history" => {
                     settings.retain_history = super::scalars::checked_extract(&value)?
                 }
+                // Copy the tableau into each retained iteration record; costs memory per pivot.
+                "retain_tableau" => {
+                    settings.retain_tableau = super::scalars::checked_extract(&value)?
+                }
+                "history_limit" => {
+                    settings.history_limit = super::scalars::checked_extract(&value)?
+                }
                 _ => {
                     return Err(PyValueError::new_err(format!(
                         "unknown simplex option: {name}"
@@ -403,6 +421,9 @@ pub(super) fn active_set_options(
                 }
                 "rank_tolerance" => {
                     settings.rank_tolerance = super::scalars::checked_extract(&value)?
+                }
+                "lagrange_tolerance" => {
+                    settings.lagrange_tolerance = super::scalars::checked_extract(&value)?
                 }
                 "tangent_basis" => {
                     let basis: String = value.extract()?;

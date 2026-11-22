@@ -78,7 +78,7 @@ class Wave1AlignmentBehavior(unittest.TestCase):
                 timings = observed[0]["timings"]
                 # A stage that did not run is None, for example the growth-rate update of a consolidation batch.
                 stages = [seconds for seconds in (
-                    timings["generate"], timings["adapt_growth"], timings["evaluate"], timings["label"],
+                    timings["generate"], timings["adapt_growth_rate"], timings["evaluate"], timings["label"],
                     timings["trimming_order"], timings["trim"], timings["leanness"], timings["measure"],
                 ) if seconds is not None]
                 self.assertTrue(all(np.isfinite(seconds) and seconds >= 0.0 for seconds in stages))

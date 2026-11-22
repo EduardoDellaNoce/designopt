@@ -43,16 +43,17 @@ pub struct BoxRegionSamplingOptions {
     ///
     /// False: every batch proposes `count` rows, shortened only by the remaining proposal budget, as in DesignOptPy.
     /// True: a batch that follows at least one accepted row proposes `need_sized_batch(missing, proposals,
-    /// accepted, count)` rows: `ceil(1.25 * missing * proposals / accepted)`, at least `missing` and at most `count`.
-    /// The remaining proposal budget still shortens it. `missing` is the count of rows still needed, and
-    /// `proposals / accepted` is the inverse of the acceptance fraction observed so far.
+    /// accepted, count)` rows: `ceil(missing * proposals / accepted)` in exact integer arithmetic, at least one and
+    /// at most `count`. The remaining proposal budget still shortens it. `missing` is the count of rows still
+    /// needed, and `proposals / accepted` is the inverse of the acceptance fraction observed so far.
     /// The option applies to `BoxSamplingMethod::Uniform` only. A Latin batch is one stratified design of its
     /// full size, so the option with a Latin method is an input error.
     /// `RegionSamplingOptions::adaptive_batch_size` of the region sampler uses the same rule.
     ///
     /// Theory: rows after the last needed accepted row are discarded. At acceptance fraction 0.9 and 1000 rows,
     /// the second full batch makes the criterion label 1000 rows to find about 100. A batch sized by the need
-    /// labels about 140 rows instead. Uniform rows are drawn one after another from one generator, so the batches only
+    /// labels about 112 rows instead. The expected acceptance of that batch equals the need, so it falls short in
+    /// about half of the cases, and a third small batch then follows. Uniform rows are drawn one after another from one generator, so the batches only
     /// cut one proposal stream at other places. For a criterion whose label of a row does not depend on the other rows
     /// of its call, both modes keep the first accepted rows of that stream, so the samples are the same.
     ///
@@ -77,22 +78,34 @@ impl Default for BoxRegionSamplingOptions {
     }
 }
 
-/// Return the size of a rejection batch sized by the remaining need, after at least one accepted row.
+/// Return the size of a later rejection batch sized by the remaining need.
 ///
-/// Inputs: the `missing` rows still needed, the `proposals` and `accepted` rows so far (`accepted > 0`),
-/// and the default batch size `full_batch`. Output: `ceil(1.25 * missing * proposals / accepted)`, at least
-/// `missing` and at most `full_batch`. The ratio `proposals / accepted` estimates the proposals per accepted row,
-/// and the factor 1.25 makes a batch that falls short of the need less likely.
-/// `BoxRegionSamplingOptions::adaptive_batch_size` and the region sampler's `adaptive_batch_size` use this rule.
+/// Inputs: `missing`, the positive count of accepted rows still needed; `proposals`, the rows tested so far in
+/// this request; `accepted`, the accepted rows among them; and `full_batch`, the positive size of the first
+/// batch, which is also the largest batch of the rule.
+/// Output: `full_batch` when `accepted == 0`, because a sampler without acceptance evidence keeps its first
+/// batch size. Otherwise `ceil(missing * proposals / accepted)` clipped to `[1, full_batch]`, computed in exact
+/// integer arithmetic. Because `proposals >= accepted`, a value below `full_batch` is at least `missing`.
+/// `BoxRegionSamplingOptions::adaptive_batch_size` and the region sampler's `adaptive_batch_size` use this rule,
+/// which is the rule of DesignOptPy.
+///
+/// Theory: the ratio `proposals / accepted` is the inverse of the observed acceptance fraction, so the expected
+/// acceptance of a batch of this size equals the need. The rule has no safety factor. A batch therefore fills the
+/// need in about half of the cases, and the rows after the last needed accepted row stay few. A low acceptance
+/// fraction gives the full batch, so the rule never makes a batch larger than the first one. The integer form
+/// avoids a rounding of the fraction: the product of two `usize` values fits in `u128`.
 pub fn need_sized_batch(
     missing: usize,
     proposals: usize,
     accepted: usize,
     full_batch: usize,
 ) -> usize {
-    let estimate = (1.25 * missing as f64 * proposals as f64 / accepted as f64).ceil();
-    // The cast saturates for a value beyond the range of usize, and the cap then applies.
-    (estimate as usize).max(missing).min(full_batch)
+    if accepted == 0 {
+        return full_batch;
+    }
+    let needed = (missing as u128 * proposals as u128).div_ceil(accepted as u128);
+    // The clipped value is at most `full_batch`, so the conversion back to usize cannot truncate.
+    needed.min(full_batch as u128).max(1) as usize
 }
 
 /// Accepted samples and optional evidence for complete Latin proposal searches.

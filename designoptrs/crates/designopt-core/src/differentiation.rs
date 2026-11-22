@@ -200,7 +200,7 @@ pub struct DifferentiationOptions {
     /// Positive finite scalar or coordinate-width characteristic sizes. Defaults to one.
     pub typical_x: Option<Array1<f64>>,
     /// Scale each step by `max(abs(x), typical_x)`. Defaults to true.
-    pub relative_step: bool,
+    pub use_relative_step_size: bool,
     /// Optional finite bounds. Shift or reduce stencils near faces. Fixed coordinates have zero allowed-motion derivatives.
     pub bounds: Option<DesignBox>,
     /// Maximum number of evaluated model rows. `None` means no explicit limit.
@@ -218,7 +218,7 @@ impl Default for DifferentiationOptions {
         Self {
             step_size: None,
             typical_x: None,
-            relative_step: true,
+            use_relative_step_size: true,
             bounds: None,
             max_evaluations: None,
             evaluation_batch_size: 1024,
@@ -674,7 +674,7 @@ fn stencil_plan(
             continue;
         }
         let requested = steps[coordinate]
-            * if options.relative_step {
+            * if options.use_relative_step_size {
                 x.abs().max(typical[coordinate])
             } else {
                 1.0

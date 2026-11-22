@@ -66,7 +66,7 @@ fn padding_and_shape_completions_preserve_local_evidence_and_caps() {
     let regions = vec![Region::CornerRemoval(clipped), Region::BoundingBox(bounded)];
     let mut rng = ChaCha8Rng::seed_from_u64(7);
     let controls = RegionSamplingOptions {
-        maximum_proposals: Some(500),
+        maximum_evaluations: Some(500),
         maximum_padding: 10,
         ..RegionSamplingOptions::default()
     };
@@ -124,7 +124,7 @@ fn padding_and_shape_completions_preserve_local_evidence_and_caps() {
             .all(|row| row[1] >= 0.2 && row[1] <= 0.8)
     );
     let cap = RegionSamplingOptions {
-        maximum_proposals: Some(0),
+        maximum_evaluations: Some(0),
         ..controls
     };
     let limited = sample_component_shapes(

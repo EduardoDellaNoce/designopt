@@ -80,6 +80,17 @@ class BfgsUpdateRecord(TypedDict):
     curvature: float
     model_curvature: float
 
+BfgsSkipReason: TypeAlias = Literal['no-change', 'curvature', 'nonfinite']
+
+class BfgsInverseUpdateRecord(TypedDict):
+    applied: bool
+    skip_reason: BfgsSkipReason | None
+    curvature: float
+    curvature_threshold: float
+    first_term: FloatArray | None
+    second_term: FloatArray | None
+    third_term: FloatArray | None
+
 class StationarityOptions(TypedDict, total=False):
     verify: bool
     tolerance: float | None
@@ -155,7 +166,16 @@ class ScalarizationResult(TypedDict):
     values: FloatArray
     selected_terms: FloatArray | None
 
-def objective_base_terms(values: ArrayLike, options: ScalarizationOptions | None=None) -> tuple[FloatArray, FloatArray, FloatArray, FloatArray]:
+class ObjectiveBaseTerms(TypedDict):
+    raw: FloatArray
+    nominal: FloatArray
+    lower: FloatArray
+    upper: FloatArray
+    has_nominal: BoolArray
+    has_lower: BoolArray
+    has_upper: BoolArray
+
+def objective_base_terms(values: ArrayLike, options: ScalarizationOptions | None=None) -> ObjectiveBaseTerms:
     ...
 
 def select_objective_terms(values: ArrayLike, options: ScalarizationOptions | None=None) -> FloatArray:
@@ -184,6 +204,12 @@ Nominal targets are finite or NaN. NaN omits a target.
 Lower targets also allow negative infinity. Upper targets also allow positive infinity.
 These outward infinite targets select zero violations. They do not omit limit selection.
 Finite lower and upper pairs must be ordered.
+
+`objective_base_terms` returns an `ObjectiveBaseTerms` record: the four weighted sample-by-response matrices `raw`,
+`nominal`, `lower`, and `upper`, and the Boolean masks `has_nominal`, `has_lower`, and `has_upper`, one entry per
+response column. A mask is True where the target is defined (not NaN). It depends only on the options, so it also
+exists for zero sample rows. An undefined target gives NaN entries in its term matrix; a defined target gives none.
+The masks record the declared targets that the selection reads; they do not certify a finite term.
 
 Limit violations replace nominal and raw values in each response column.
 Both limit violations add before aggregation. Nominal deviation replaces raw values when no limit applies.
@@ -235,11 +261,14 @@ class ScalarLineSearchResult(TypedDict):
     budget_exhausted: bool
     n_evaluations: int
     history: list[ScalarLineSearchIteration]
+    accepted_trial: ScalarLineSearchIteration | None
+    last_rejected_trial: ScalarLineSearchIteration | None
+    accepted_evaluation: ObjectiveEvaluation | None
 
-def golden_section_search(objective: Callable[[FloatArray], float], starting_point: ArrayLike, direction: ArrayLike, maximum_step: float, *, options: GoldenSectionOptions | None=None, starting_value: float | None=None, bounds: PointBounds | DesignBox | None=None) -> ScalarLineSearchResult:
+def golden_section_search(objective: Callable[[FloatArray], float], starting_point: ArrayLike, direction: ArrayLike, maximum_step: float, *, options: GoldenSectionOptions | None=None, starting_value: float | None=None, bounds: PointBounds | DesignBox | None=None, constraints: Callable[[FloatArray], ConstraintResiduals] | None=None, nonfinite_policy: Literal['error', 'reject']='error', inequality_tolerances: ArrayLike | None=None, equality_tolerances: ArrayLike | None=None, evaluation: EvaluationOptions | None=None) -> ScalarLineSearchResult:
     ...
 
-def backtracking_search(objective: Callable[[FloatArray], float], starting_point: ArrayLike, direction: ArrayLike, maximum_step: float, *, directional_derivative: float | None=None, options: BacktrackingOptions | None=None, starting_value: float | None=None, bounds: PointBounds | DesignBox | None=None) -> ScalarLineSearchResult:
+def backtracking_search(objective: Callable[[FloatArray], float], starting_point: ArrayLike, direction: ArrayLike, maximum_step: float, *, directional_derivative: float | None=None, options: BacktrackingOptions | None=None, starting_value: float | None=None, bounds: PointBounds | DesignBox | None=None, constraints: Callable[[FloatArray], ConstraintResiduals] | None=None, nonfinite_policy: Literal['error', 'reject']='error', inequality_tolerances: ArrayLike | None=None, equality_tolerances: ArrayLike | None=None, evaluation: EvaluationOptions | None=None) -> ScalarLineSearchResult:
     ...
 ```
 
@@ -258,6 +287,13 @@ The retired final-evaluation toggle has no alias.
 Standalone searches have no enclosing evaluation budget, so budget_exhausted is false.
 Counts include only actual objective calls. Retained starting evidence can reuse the supplied value.
 Standalone options omit `kind`; gradient-method nested options retain their existing `kind` field.
+With `constraints` (and its `nonfinite_policy` and tolerances) or an `evaluation` record, both standalone searches
+search the merit of the native objective evaluator instead of the raw objective: the objective plus the terms of
+`evaluation` at the residuals (see "Gradient methods with constraints"; the default record has no term). Each trial
+is one evaluator call, so the penalty and barrier policies run for every trial, and `accepted_evaluation` keeps the
+`ObjectiveEvaluation` record of the accepted design. A `+inf` trial merit (a barrier at or beyond its boundary) is a
+rejected trial; a `+inf` merit at a backtracking slope probe raises `RuntimeError`, because the slope is undefined.
+Tolerances without `constraints` raise `ValueError`. Tradeoff: the search keeps one record per trial until it returns.
 
 ## Nested local line-search options
 
@@ -290,6 +326,23 @@ class LocalOptions(TypedDict, total=False):
     history_stride: int
     history_limit: int | None
     typical_x: CoordinateControl
+    objective_relative_tolerance: float
+    gradient_relative_points: ArrayLike | None
+    hessian_relative_points: ArrayLike | None
+    use_relative_step_size: bool
+    evaluation_batch_size: int | None
+    retain_derivative_records: bool
+    evaluation: EvaluationOptions
+
+class EvaluationOptions(TypedDict, total=False):
+    penalty_constant: float
+    inequality_penalty: Callable[[FloatArray], ArrayLike] | None
+    equality_penalty: Callable[[FloatArray], ArrayLike] | None
+    inequality_barrier: Callable[[FloatArray], ArrayLike] | None
+    inequality_lagrange: float | ArrayLike
+    equality_lagrange: float | ArrayLike
+    inequality_merit_weight: float | ArrayLike
+    equality_merit_weight: float | ArrayLike
 ```
 
 ## Custom gradient-method line search
@@ -389,6 +442,15 @@ class ConstrainedCommonOptions(TypedDict, total=False):
     history_limit: int | None
     objective_tolerance: float
     stationarity: StationarityOptions
+    objective_relative_tolerance: float
+    gradient_relative_points: ArrayLike | None
+    jacobian_relative_points: ArrayLike | None
+    typical_x: CoordinateControl
+    use_relative_step_size: bool
+    evaluation_batch_size: int | None
+    retain_derivative_records: bool
+    retain_derivatives: bool
+    retain_inner_results: bool
 
 class ConstrainedOptions(TypedDict, total=False):
     common: ConstrainedCommonOptions
@@ -399,9 +461,10 @@ class ConstrainedOptions(TypedDict, total=False):
     penalty_growth: float
     required_progress: float
     duality_gap_tolerance: float
-    penalty_function: Callable[[FloatArray], ArrayLike]
-    barrier_function: Callable[[FloatArray], ArrayLike]
+    penalty_function: Callable[[FloatArray], ArrayLike] | None
+    barrier_function: Callable[[FloatArray], ArrayLike] | None
     reuse_observations: bool
+    equality_penalty_function: Callable[[FloatArray], ArrayLike] | None
 
 class AugmentedLagrangianOptions(TypedDict, total=False):
     common: ConstrainedCommonOptions
@@ -429,6 +492,7 @@ class SequentialOptions(TypedDict, total=False):
     initial_equality_multipliers: ArrayLike | None
     quadratic_program_options: ActiveSetOptions
     line_search_options: LocalGoldenSectionOptions | LocalBacktrackingOptions
+    hessian_relative_points: ArrayLike | None
 
 class MovingAsymptotesOptions(TypedDict, total=False):
     common: ConstrainedCommonOptions
@@ -451,6 +515,7 @@ class FeasibleStartOptions(TypedDict, total=False):
     max_evaluations: int | None
     strict_margin: float
     retain_history: bool
+    equality_residual_weight: float
 
 class CustomInnerResult(TypedDict):
     method: Literal['custom']
@@ -470,6 +535,7 @@ class FeasibleStartResult(TypedDict):
     counts: EvaluationCounts
     elapsed_seconds: float
     inner_results: list[ConstrainedInnerResult]
+    constraint_violation: float | None
 
 class ConstrainedOptimizationResult(TypedDict):
     point: FloatArray
@@ -500,6 +566,14 @@ class ConstrainedOptimizationResult(TypedDict):
     subproblem_failure: ProgramResult | None
     mma_subproblem_failure: MmaSubproblemResult | None
     budget_exhausted: bool
+    constraint_violation: float | None
+    stationarity_evidence: StationarityEvidence | None
+
+def nonlinear_constraint_violation(residuals: ConstraintResiduals, *, equality_residual_weight: float=1.0) -> float:
+    ...
+
+def verify_constrained_stationarity(objective: Callable[[FloatArray], float], point: ArrayLike, bounds: PointBounds | DesignBox, *, constraints: Callable[[FloatArray], ConstraintResiduals] | None=None, nonfinite_policy: Literal['error', 'reject']='error', inequality_tolerances: ArrayLike | None=None, equality_tolerances: ArrayLike | None=None, options: StationarityOptions | None=None, scale: float=1.0, objective_value: float | None=None, constraint_values: ConstraintResiduals | None=None, inequality_multipliers: ArrayLike | None=None, gradient_step: float=6.055454452393339e-06, jacobian_step: float=6.055454452393339e-06, use_relative_step_size: bool=True, typical_x: CoordinateControl=1.0, evaluation_batch_size: int | None=None, gradient: ScalarDerivativeProvider | None=None, jacobian: ConstraintJacobianProvider | None=None) -> StationarityEvidence:
+    ...
 
 def find_feasible_start(constraints: Callable[[FloatArray], ConstraintResiduals], initial_point: ArrayLike, bounds: PointBounds | DesignBox, *, nonfinite_policy: Literal['error', 'reject']='error', inequality_tolerances: ArrayLike | None=None, equality_tolerances: ArrayLike | None=None, options: FeasibleStartOptions | None=None, callbacks: ConstrainedCallbacks | None=None) -> FeasibleStartResult:
     ...
@@ -515,6 +589,22 @@ Omitting `kind` selects golden section, the default. It needs about nine merit s
 An improving full step then costs one merit sample.
 Tradeoff: Armijo accepts a sufficient decrease, not the interval minimum, so steps, iteration counts, and a status near a tolerance can change.
 Final feasible-direction linear programs check local first-order evidence independently.
+`verify_constrained_stationarity` runs the same check for one design. It computes the objective gradient and the
+residual Jacobians (the `gradient` and `jacobian` providers, or bound-aware central differences with `gradient_step`,
+`jacobian_step`, `use_relative_step_size`, `typical_x`, and the row cap `evaluation_batch_size`, as in
+`ConstrainedOptions`), finds the active inequalities and bounds, and solves a linear program for the steepest
+first-order descent direction `d` with `||d||_1 <= radius` in the linearized feasible cone. The design is stationary
+when the program ends `"optimal"` and `max(0, -g'd) / radius <= tolerance * scale`; the default tolerance is
+`max(sqrt(t), 1e-6)` for the smallest residual tolerance `t`. Without `constraints` the check is the projected-gradient
+test of the bounds. `objective_value` and `constraint_values` are known stencil base values;
+`inequality_multipliers` also activate a row whose multiplier times its largest Jacobian entry exceeds the threshold.
+The result is a `StationarityEvidence` record with the derivative counts; no budget applies. Theory: by Farkas' lemma,
+`g'd >= 0` on the cone is the Karush-Kuhn-Tucker stationarity condition with nonnegative multipliers. The check is
+tolerance-limited first-order evidence at one design and does not prove a local minimum.
+`nonlinear_constraint_violation(residuals, *, equality_residual_weight=1.0)` returns `sum(max(c, 0)) + w * sum(h**2)`
+of one residual record, the recovery measure of `find_feasible_start`. An inactive `-inf` inequality adds zero, a
+rejecting residual gives `inf`, and a NaN residual gives NaN. For `w > 0` it is zero exactly when every residual
+holds with zero tolerance; `w = 0` ignores the equalities. A negative or nonfinite weight raises `ValueError`.
 Sequential methods do not use `common.inner_solver`; native program controls select their subproblem work.
 Moving asymptotes uses Svanberg's 2007 artificial-variable reciprocal model with affine equality terms.
 The perturbed optimality-system solver defaults to artificial costs 1,000/one, tolerance `1e-7`, and 200 subproblem iterations.
@@ -587,6 +677,7 @@ class BruteForceOptions(TypedDict, total=False):
     retain_populations: bool
     history: PopulationHistoryOptions
     evaluation_budget: EvaluationBudget | None
+    lazy_sampling: bool
 
 class ParetoSearchOptions(TypedDict, total=False):
     population_size: int
@@ -635,6 +726,7 @@ class ParetoIteration(TypedDict):
     pareto_designs: FloatArray | None
     pareto_objectives: FloatArray | None
     population: MultiobjectivePopulation | None
+    offspring: MultiobjectivePopulation | None
     selection_ranks: list[int] | None
     selection_crowding: list[float] | None
     elapsed_seconds: float
@@ -662,6 +754,7 @@ class ParetoResult(TypedDict):
     planned_initial_population: FloatArray | None
     final_hypervolume: float | None
     hypervolume_target: HypervolumeTargetRecord | None
+    initial_rng_state: ChaChaGeneratorState | None
 
 def covariance_matrix_adaptation(objective: Callable[[FloatArray], float] | VectorizedObjective, initial_mean: ArrayLike, bounds: DesignBox, *, seed: int=0, options: CovarianceMatrixAdaptationOptions | None=None, progress: Callable[[PopulationIteration], bool] | None=None, vectorized: bool=False) -> PopulationResult:
     ...
@@ -714,12 +807,17 @@ ScalarDomainMethod: TypeAlias = Literal['differential-evolution', 'particle-swar
 
 DomainPopulationOptions: TypeAlias = DifferentialEvolutionOptions | ParticleSwarmOptions | GeneticAlgorithmOptions | CovarianceMatrixAdaptationOptions | BruteForceOptions
 
+ConstraintSelection: TypeAlias = Literal['feasible-first', 'scalar-merit']
+
 class PopulationFeasibilityOptions(TypedDict, total=False):
     max_constraint_evaluations: int
     integer_projection: Literal['ties-to-even', 'ties-away-from-zero']
     infeasible_spread: Literal['continue-search', 'stop-with-evidence']
     infeasible_objective: Literal['evaluate', 'skip']
     reuse_equal_designs: bool
+    constraint_selection: ConstraintSelection
+    evaluation: EvaluationOptions
+    retain_evaluations: bool
 
 class DirectSamplingOptions(TypedDict, total=False):
     outside_points: Literal['reject', 'sweep']
@@ -743,7 +841,9 @@ class PhysicalCandidateEvidence(TypedDict):
 
 class FeasiblePopulationCandidate(PhysicalCandidateEvidence):
     objective_value: float | None
+    merit: float | None
     objective_skipped: bool
+    evaluation: ObjectiveEvaluation | None
 
 class FeasibleParetoCandidate(PhysicalCandidateEvidence):
     objectives: FloatArray | None
@@ -771,6 +871,8 @@ class FeasiblePopulationIteration(TypedDict):
     best_violation: FeasiblePopulationCandidate | None
     best_infeasible: FeasiblePopulationCandidate | None
     best_objective: FeasiblePopulationCandidate | None
+    best_merit: FeasiblePopulationCandidate | None
+    evaluation: ObjectiveEvaluation | None
     counts: EvaluationCounts
     invalid_objectives: int
     population_spread_satisfied: bool
@@ -805,6 +907,10 @@ class FeasiblePopulationResult(PopulationDomainEvidence):
     best_violation: FeasiblePopulationCandidate | None
     best_infeasible: FeasiblePopulationCandidate | None
     best_objective: FeasiblePopulationCandidate | None
+    best_merit: FeasiblePopulationCandidate | None
+    constraint_violation: float | None
+    final_evaluation: ObjectiveEvaluation | None
+    initial_rng_state: ChaChaGeneratorState | None
     population_spread_satisfied: bool
     all_physical_feasible: bool
     outside_points: Literal['reject', 'sweep']
@@ -822,6 +928,7 @@ class FeasibleParetoIteration(TypedDict):
     hypervolume: float | None
     archive: list[FeasibleParetoCandidate] | None
     population: list[FeasibleParetoCandidate] | None
+    offspring: list[FeasibleParetoCandidate] | None
     selection_ranks: list[int] | None
     selection_crowding: list[float] | None
     elapsed_seconds: float
@@ -841,6 +948,8 @@ class FeasibleParetoResult(PopulationDomainEvidence):
     history: list[FeasibleParetoIteration]
     final_hypervolume: float | None
     hypervolume_target: HypervolumeTargetRecord | None
+    constraint_violation: float | None
+    initial_rng_state: ChaChaGeneratorState | None
 
 def optimize_population_domain(method: ScalarDomainMethod, objective: Callable[[FloatArray], float] | VectorizedObjective, bounds: DesignBox, *, initial: ArrayLike | None=None, initial_mean: ArrayLike | None=None, constraints: Callable[[FloatArray], ConstraintResiduals] | Callable[[FloatArray], Sequence[ConstraintResiduals]] | None=None, nonfinite_policy: Literal['error', 'reject']='error', inequality_tolerances: ArrayLike | None=None, equality_tolerances: ArrayLike | None=None, integer_variables: list[int] | None=None, seed: int=0, options: DomainPopulationOptions | None=None, feasibility: PopulationFeasibilityOptions | None=None, sampling: PopulationSampler | None=None, convergence: Callable[[PopulationConvergenceState], bool] | PopulationConvergenceCallback[ConvergenceOptionT] | None=None, convergence_options: dict[str, ConvergenceOptionT] | None=None, velocity_sampling: PopulationVelocitySampler[VelocityOptionT] | None=None, velocity_sampling_options: dict[str, VelocityOptionT] | None=None, operators: GeneticOperators | None=None, direct: DirectSamplingOptions | None=None, progress: Callable[[FeasiblePopulationIteration], bool] | None=None, vectorized: bool=False) -> FeasiblePopulationResult:
     ...
@@ -851,6 +960,34 @@ def pareto_search_domain(objective: Callable[[FloatArray], ArrayLike], bounds: D
 
 `PopulationDetails` is the existing union of native algorithm detail TypedDict classes.
 The coordinator may use its existing union name if that differs.
+
+Constraint selection. `PopulationFeasibilityOptions.constraint_selection` decides how constraints enter the comparison
+of two designs. `"feasible-first"` (the default) ranks by the pair (largest tolerance-adjusted excess, original
+objective), known as Deb's rules, and a convergence test stops only a physically feasible population unless
+`infeasible_spread` is `"stop-with-evidence"`. `"scalar-merit"` ranks by the candidate `merit` only, the original
+objective plus the terms of the `evaluation` record (an `EvaluationOptions`, see "Gradient methods with constraints"),
+and no feasibility gate applies. The residuals still qualify the returned design in both modes, so `feasible` and
+`success` stay truthful. Differential evolution, particle swarm, the genetic algorithm, and CMA-ES support both modes.
+Direct sampling and Pareto search rank feasible first only and reject `"scalar-merit"`, merit terms, and
+`retain_evaluations=True`. `"feasible-first"` rejects a merit term, because its ranking would not read it, and
+`"scalar-merit"` requires `infeasible_objective="evaluate"`. An unknown value raises
+`ValueError("constraint_selection must be feasible-first or scalar-merit")`.
+Theory: feasible-first ranking needs no weight that converts constraint units into objective units; scalar-merit
+ranking is the comparison in which penalties, barriers, multipliers, and weights take effect. With
+`objective_threshold`, the target has the units of the ranked scalar (the merit under `"scalar-merit"`).
+
+Candidates report `merit` (None without an objective, `+inf` for a rejecting residual), and records and results report
+`best_merit`, the lowest-merit observation. With `retain_evaluations=True` each evaluated candidate keeps its
+`evaluation` decomposition (an `ObjectiveEvaluation`), each generation record keeps the `evaluation` of its incumbent,
+the result keeps `final_evaluation`, and the differential-evolution details keep `trial_evaluations`. It changes no
+callback count, draw, design, or status; the cost is policy work and memory per evaluated row.
+Domain results report `constraint_violation`, the largest raw excess (tolerance zero) of the returned design.
+Population, domain, and Pareto results report `initial_rng_state`, the `ChaChaGeneratorState` copy of the generator
+before the first draw (None for direct sampling of explicit points, which draws nothing).
+Differential-evolution details add `base_vectors`, `difference_vectors` (before the mutation factor and clipping), and
+`recombination_factors` (the crossover draws; NaN at the forced coordinate). Genetic details add `crossover_factors`
+(one draw per parent pair) and `mutation_factors` (one draw per member). Pareto records add `offspring` when the
+populations are retained. Recording adds no draw, so seeded runs do not change.
 Every candidate contains original residuals. Numeric arrays are owned copies.
 Physical feasibility uses supplied per-residual tolerances after native integer projection.
 One total callback-row budget covers objective and residual work. An additional population residual cap remains explicit.
@@ -859,6 +996,8 @@ Scaled violation evidence preserves norm comparisons when a norm product overflo
 An invalid objective remains None under rejection policy. It does not erase physical residual evidence.
 Zero work retains absent candidates as None.
 Convergence callbacks receive a copied current/previous state and cannot modify native solver state.
+Under `"feasible-first"`, a True return stops the run only through the feasibility gate of the default tests:
+every current design is physically feasible, or `infeasible_spread` is `"stop-with-evidence"` (an unsuccessful stop).
 Native scalar convergence utilities remain inside the native workflow; no Python comparison replaces them.
 
 Each candidate is one dictionary, so a reader can inspect one design with all its evidence.
@@ -1014,6 +1153,7 @@ class CoefficientProbeOptions(TypedDict, total=False):
     scale: ArrayLike | None
     batch_size: int
     retain_probes: bool
+    max_evaluations: int | None
 
 class CoefficientEvaluationCounts(TypedDict):
     rows: int
@@ -1032,6 +1172,7 @@ class CoefficientRecoveryEvidence(TypedDict):
     evaluation: CoefficientEvaluation | None
     elapsed_seconds: float
     unresolved_outputs: list[list[int]]
+    bounds: ProgramBoundsRecord
 
 class AffineCoefficientRecovery(TypedDict):
     models: list[AffineCoefficients]
@@ -1168,6 +1309,11 @@ class LeastSquaresOptions(TypedDict, total=False):
     retain_derivatives: bool
     history_stride: int
     history_limit: int | None
+    jacobian_relative_points: ArrayLike | None
+    typical_x: CoordinateControl
+    use_relative_step_size: bool
+    evaluation_batch_size: int | None
+    retain_derivative_records: bool
 
 class GaussNewtonOptions(TypedDict, total=False):
     common: LeastSquaresOptions
@@ -1200,6 +1346,12 @@ class TrustRegionOptions(TypedDict, total=False):
     history_stride: int
     history_limit: int | None
     typical_x: CoordinateControl
+    gradient_relative_points: ArrayLike | None
+    hessian_relative_points: ArrayLike | None
+    use_relative_step_size: bool
+    evaluation_batch_size: int | None
+    retain_derivative_records: bool
+    evaluation: EvaluationOptions
 
 class NelderMeadOptions(TypedDict, total=False):
     max_iterations: int
@@ -1216,6 +1368,7 @@ class NelderMeadOptions(TypedDict, total=False):
     retain_trials: bool
     history_stride: int
     history_limit: int | None
+    retain_evaluations: bool
 
 class LeastSquaresTrial(TypedDict):
     point: FloatArray
@@ -1243,6 +1396,7 @@ class LeastSquaresIteration(TypedDict):
     counts: EvaluationCounts
     elapsed_seconds: float
     descent_fallback: bool
+    jacobian_record: StencilDerivativeResult | None
 
 class LeastSquaresResult(TypedDict):
     method: Literal['gauss-newton', 'levenberg-marquardt']
@@ -1262,6 +1416,7 @@ class LeastSquaresResult(TypedDict):
     history: list[LeastSquaresIteration]
     solver_status: OptimizationStatus
     feasible: bool | None
+    final_damping: float | None
 
 class TrustRegionIteration(TypedDict):
     iteration: int
@@ -1285,6 +1440,8 @@ class TrustRegionIteration(TypedDict):
     projected_gradient_norm: float | None
     counts: EvaluationCounts
     elapsed_seconds: float
+    gradient_record: StencilDerivativeResult | None
+    hessian_record: StencilDerivativeResult | None
 
 class TrustRegionResult(TypedDict):
     point: FloatArray
@@ -1302,10 +1459,12 @@ class TrustRegionResult(TypedDict):
     elapsed_seconds: float
     history: list[TrustRegionIteration]
     solver_status: OptimizationStatus
+    constraint_violation: float | None
 
 class NelderMeadTrial(TypedDict):
     point: FloatArray
     objective_value: float
+    evaluation: ObjectiveEvaluation | None
 
 class NelderMeadIteration(TypedDict):
     iteration: int
@@ -1320,6 +1479,7 @@ class NelderMeadIteration(TypedDict):
     objective_spread: float
     counts: EvaluationCounts
     elapsed_seconds: float
+    evaluation: ObjectiveEvaluation | None
 
 class NelderMeadResult(TypedDict):
     point: FloatArray
@@ -1341,11 +1501,15 @@ class NelderMeadResult(TypedDict):
     history: list[NelderMeadIteration]
     solver_status: OptimizationStatus
     final_constraints: ConstraintResiduals | None
+    constraint_violation: float | None
+    initial_simplex: FloatArray | None
+    initial_simplex_objectives: FloatArray | None
+    initial_simplex_evaluations: list[ObjectiveEvaluation] | None
 
 def optimize_least_squares(method: Literal['gauss-newton', 'levenberg-marquardt'], residuals: Callable[[FloatArray], ArrayLike], initial_point: ArrayLike, *, bounds: PointBounds | DesignBox | None=None, options: GaussNewtonOptions | LevenbergMarquardtOptions | None=None, jacobian: Callable[[FloatArray], ArrayLike] | None=None, progress: Callable[[LeastSquaresIteration], bool] | None=None) -> LeastSquaresResult:
     ...
 
-def trust_region(objective: Callable[[FloatArray], float], initial_point: ArrayLike, bounds: PointBounds | DesignBox, *, options: TrustRegionOptions | None=None, gradient: ScalarDerivativeProvider | None=None, hessian: ScalarDerivativeProvider | None=None, progress: Callable[[TrustRegionIteration], bool] | None=None) -> TrustRegionResult:
+def trust_region(objective: Callable[[FloatArray], float], initial_point: ArrayLike, bounds: PointBounds | DesignBox, *, options: TrustRegionOptions | None=None, gradient: ScalarDerivativeProvider | None=None, hessian: ScalarDerivativeProvider | None=None, progress: Callable[[TrustRegionIteration], bool] | None=None, constraints: Callable[[FloatArray], ConstraintResiduals] | None=None, nonfinite_policy: Literal['error', 'reject']='error', inequality_tolerances: ArrayLike | None=None, equality_tolerances: ArrayLike | None=None) -> TrustRegionResult:
     ...
 
 def nelder_mead(objective: Callable[[FloatArray], float], initial_point: ArrayLike, bounds: PointBounds | DesignBox, *, constraints: Callable[[FloatArray], ConstraintResiduals] | None=None, nonfinite_policy: Literal['error', 'reject']='error', inequality_tolerances: ArrayLike | None=None, equality_tolerances: ArrayLike | None=None, options: NelderMeadOptions | None=None, progress: Callable[[NelderMeadIteration], bool] | None=None) -> NelderMeadResult:
@@ -1391,10 +1555,10 @@ No new module registration is needed. Update the three existing function signatu
 The ScalarDerivativeProvider alias is defined in the next section.
 
 ```python
-def limited_memory_bfgs(objective: Objective | VectorizedObjective, initial_point: ArrayLike, bounds: PointBounds | DesignBox, *, options: LimitedMemoryBfgsOptions | None=None, gradient: ScalarDerivativeProvider | None=None, progress: PointProgress | None=None, vectorized: bool=False) -> PointOptimizationResult:
+def limited_memory_bfgs(objective: Objective | VectorizedObjective, initial_point: ArrayLike, bounds: PointBounds | DesignBox, *, options: LimitedMemoryBfgsOptions | None=None, gradient: ScalarDerivativeProvider | None=None, progress: PointProgress | None=None, vectorized: bool=False, constraints: Callable[[FloatArray], ConstraintResiduals] | Callable[[FloatArray], Sequence[ConstraintResiduals]] | None=None, nonfinite_policy: Literal['error', 'reject']='error', inequality_tolerances: ArrayLike | None=None, equality_tolerances: ArrayLike | None=None) -> PointOptimizationResult:
     ...
 
-def optimize_gradient(method: GradientMethod, objective: Objective | VectorizedObjective, initial_point: ArrayLike, bounds: PointBounds | DesignBox, *, options: LocalOptions | None=None, gradient: ScalarDerivativeProvider | None=None, hessian: ScalarDerivativeProvider | None=None, convergence: ConvergenceCallback | None=None, progress: GradientProgress | None=None, conjugacy_coefficient: ConjugacyCallback | None=None, line_search: CustomLineSearch | None=None, vectorized: bool=False) -> GradientOptimizationResult:
+def optimize_gradient(method: GradientMethod, objective: Objective | VectorizedObjective, initial_point: ArrayLike, bounds: PointBounds | DesignBox, *, options: LocalOptions | None=None, gradient: ScalarDerivativeProvider | None=None, hessian: ScalarDerivativeProvider | None=None, convergence: ConvergenceCallback | None=None, progress: GradientProgress | None=None, conjugacy_coefficient: ConjugacyCallback | None=None, line_search: CustomLineSearch | None=None, vectorized: bool=False, constraints: Callable[[FloatArray], ConstraintResiduals] | Callable[[FloatArray], Sequence[ConstraintResiduals]] | None=None, nonfinite_policy: Literal['error', 'reject']='error', inequality_tolerances: ArrayLike | None=None, equality_tolerances: ArrayLike | None=None) -> GradientOptimizationResult:
     ...
 ```
 
@@ -1412,6 +1576,124 @@ Derivative providers remain responsible for derivative accuracy. A counted conte
 Least-squares Jacobians keep their native point-only residual-by-variable callback contract.
 
 Release-note fragment: added counted generator derivative providers to local point methods using native ObjectiveGradient and ObjectiveHessian contexts.
+
+### Gradient methods with constraints
+
+`optimize_gradient`, `limited_memory_bfgs`, and `trust_region` take the keywords `constraints`, `nonfinite_policy`
+(`"error"` or `"reject"`), `inequality_tolerances`, and `equality_tolerances`, with the meanings of `optimize_constrained`.
+With a `constraints` callable each method minimizes a merit instead of the raw objective. The options key `evaluation`
+(an `EvaluationOptions` record) defines the merit of one design with inequality residuals `c`, equality residuals
+`h`, objective `u`, and penalty constant `r`:
+
+```text
+merit = u + sum(inequality_lagrange * c) + sum(inequality_merit_weight * max(c, 0))
+          + sum(equality_lagrange * h) + sum(equality_merit_weight * |h|)
+          + [r > 0] * (r * sum(B(c)) + (sum(P_i(c)) + sum(P_e(h))) / r)
+```
+
+`P_i` (`inequality_penalty`, default `max(c, 0)^2`), `P_e` (`equality_penalty`, default `h^2`), and the barrier `B`
+(`inequality_barrier`, used only without an inequality penalty) receive one residual row of shape `(1, m)` and return
+the same shape. A multiplier or weight is one value for every residual of its group or one value per residual; the
+defaults are zero, and `penalty_constant` defaults to `0`. The default record therefore has no constraint terms: the
+merit equals the objective, and the residuals still qualify the returned design. A supplied gradient, Hessian,
+conjugacy coefficient, or line search works on the merit.
+
+The result keeps the fields of the plain method. `objective_value`, `initial_objective_value`, and the records report
+the merit. `feasible`, `success`, `status`, and `constraint_violation` come from the final qualification: a fresh
+constraint query of the returned design, or under `max_evaluations` the agreeing residuals observed with its merit
+rows. `max_evaluations` caps objective rows plus constraint rows. A merit minimum outside the constraints reports
+`infeasible` in both status fields, without success. A `+inf` trial merit (a barrier at or beyond its boundary) is a
+rejected trial. Tolerances or `evaluation` without `constraints` raise `ValueError`, and an unknown `evaluation` key
+raises `ValueError("unknown evaluation option: <name>")`.
+
+Theory: a penalty divided by `r` grows as `r` falls, and a barrier multiplied by `r` weakens as `r` falls, so a
+sequence of runs with a falling `r` approaches the constrained minimum from outside or from inside. The Lagrange and
+merit-weight terms form an augmented Lagrangian when the multipliers estimate the constraint multipliers. The merit
+only discourages violation; it never certifies feasibility, so the residuals decide `feasible` and `success`.
+DesignOptPy passes the same policy as `LocalOptions.evaluation`.
+
+### Custom convergence rules
+
+```python
+class ConvergenceState(TypedDict):
+    iteration: int
+    point: FloatArray
+    starting_point: FloatArray
+    objective_value: float
+    starting_objective_value: float
+    tolerance: float
+    constraints: ConstraintResiduals | None
+
+ConvergenceCallback: TypeAlias = Callable[[ConvergenceState], bool]
+```
+
+The `convergence` keyword of `optimize_gradient` and the `convergence` field of `ConstrainedCallbacks` take one
+callable with one argument, a `ConvergenceState` record of the completed iteration. The record holds the one-based
+`iteration`, owned copies of the accepted design after (`point`) and before (`starting_point`) the iteration, the two
+objective values, the absolute objective-change `tolerance` of the method (`objective_tolerance`, or the
+`convergence_tolerance` hook value of a constrained method), and the residuals at `point` (`constraints`, None for the
+unconstrained gradient methods). A True return requests a stop. A gradient method then runs its projected-gradient
+test, and a constrained method stops only at a feasible design and then runs its final stationarity check.
+The supplied rule replaces the default objective-change rule (`objective_change_within_tolerance`).
+
+Theory: both designs and both objectives make a rule able to test the objective change, the displacement, or single
+coordinates, for example `np.max(np.abs(state["point"] - state["starting_point"])) <= 1e-6`. A small change detects
+stagnation; it does not prove stationarity, so the native verification of the method keeps the final status
+truthful. The arrays are copies, so a rule cannot change the solver state. DesignOptPy passes the same fields in its
+`ConvergenceState` record.
+
+## Numerical derivative controls and derivative records
+
+The local gradient methods, limited-memory BFGS, the trust region, least squares, and the constrained methods share
+five numerical-derivative controls. Each one changes only a numerical derivative; an analytic or counted provider
+ignores it.
+
+- `gradient_relative_points`, `hessian_relative_points` (local methods, trust region, SLP and SQP), and
+  `jacobian_relative_points` (least squares, constrained methods): general stencil offsets, at least two distinct
+  finite integers for a first derivative and three for a Hessian, such as `[-2, -1, 0, 1, 2]`. `None` (the default)
+  keeps the nominal stencil. Tradeoff: more rows per derivative, and the default step suits the three-point stencil,
+  so set the step for the stencil.
+- `use_relative_step_size` (default `True`): scale each step by `max(|x_i|, typical_x_i)`. `False` uses the step as an
+  absolute step at every design; `typical_x` is then unused. An absolute step can round away at large coordinates,
+  which raises the representability error.
+- `evaluation_batch_size` (default `None`, one batch per sweep): the largest row count of one counted objective batch
+  of a derivative sweep. Smaller chunks let a run near its row limit spend the rows that fit and raise the batch counts.
+- `retain_derivative_records` (default `False`): keep the finite-difference record of each numerical derivative in the
+  iteration records (`gradient_record`, `hessian_record`, `jacobian_record`, `constraint_jacobian_record`). A record
+  is a `StencilDerivativeResult`. Counts, iterates, and statuses do not change; a gradient record holds about `2 n` rows.
+- `objective_relative_tolerance` (local and constrained methods, default `0.0`): the relative partner of
+  `objective_tolerance`. The stop passes when `|f_k - f_(k-1)| <= objective_tolerance + objective_relative_tolerance *
+  max(|f_k|, |f_(k-1)|)`; with `objective_tolerance = 0` a positive rescaling of the objective does not change the stop.
+  A supplied convergence callback replaces the rule.
+
+Results report `constraint_violation`: the largest raw residual excess (tolerance zero) of the returned design, in
+residual units. Positive inequality residuals and absolute equality residuals count; `0.0` meets every constraint
+exactly, `+inf` marks a rejected residual, and `None` means that feasibility was not measured.
+Least squares reports `final_damping`. Scalar line searches report `accepted_trial`, `last_rejected_trial`, and the merit
+record `accepted_evaluation` (an `ObjectiveEvaluation`) when a solver evaluates trials through a merit. Nelder-Mead takes
+`retain_evaluations` and then reports one `ObjectiveEvaluation` per trial and iteration and the initial simplex with its
+objectives and evaluations. Constrained records report `linearization`, `augmented_lagrangian` (the subproblem start,
+the fixed multipliers, and the progress measure), and the SQP `curvature_matrix`; the result reports
+`stationarity_evidence`. Penalty and barrier methods take `equality_penalty_function` for the equality term.
+`None` for `penalty_function`, `barrier_function`, or `equality_penalty_function` keeps the native formula of that
+term, the same as an omitted key. In `optimize_constrained`, the derivative controls above, `retain_derivatives`,
+and `retain_inner_results` are keys of the `common` record (`ConstrainedCommonOptions`).
+A custom `linear_solver` or `quadratic_solver` reply may include the iteration `tableau` and the
+`infeasibility_candidates` of its program result; the retained program results keep them. A reply without them
+stays valid and has none.
+`SimplexOptions` take `retain_tableau` and `history_limit`, iteration records then hold `tableau`, and program results
+list the tested `infeasibility_candidates`. `ActiveSetOptions` take `lagrange_tolerance`. Coefficient probes take
+`max_evaluations`, a cap on the callback rows that is checked before the first probe, and the recovery evidence reports
+the probe `bounds`.
+
+The shared `population` options of differential evolution, particle swarm, and the genetic algorithm take
+`objective_threshold` (default `None`): the run stops when a feasible member has a finite ranked scalar at or below
+the target. The stop is a threshold test, not a
+convergence certificate; the final check still qualifies the design. `BruteForceOptions(lazy_sampling=True)` draws each
+sampling batch only when it is evaluated; the default uniform sampler then gives the rows of one eager draw, and a
+threshold or callback stop leaves later rows ungenerated, so the generator stops earlier. `FeasibleStartOptions`
+take `equality_residual_weight` (default `1.0`, positive and finite), the weight of the squared equality excess in the
+recovery objective; it changes only that preparation objective, not the feasibility test.
 
 ## Constrained derivative contexts and policy hooks
 
@@ -1441,7 +1723,7 @@ class ConstrainedCallbacks(TypedDict, total=False):
     quadratic_solver: Callable[[QuadraticProgram, FloatArray, ActiveSetOptions], ProgramResult] | None
     line_search: CustomLineSearch | None
     move_limits: Callable[[FloatArray, float, PointBounds], PointBounds | DesignBox] | None
-    convergence: Callable[[float, float, ConstraintResiduals, int, float], bool] | None
+    convergence: ConvergenceCallback | None
     convergence_tolerance: float | None
     inner_optimizer: CountedInnerOptimizer | None
     penalty_update: Callable[[float, float, int], float] | None
@@ -1515,7 +1797,7 @@ Sequential and moving-asymptotes methods use the same providers for physical mod
 Custom line search uses the accepted owned-point generator protocol on the counted physical L1 merit.
 Its selected step receives independent physical acceptance checks.
 Move-limit callbacks return a finite physical sub-box. Native code checks its dimensions and containment.
-Convergence callbacks receive original scalars, actual residuals, iteration, and hook tolerance.
+Convergence callbacks receive one `ConvergenceState` record: both designs, both original scalars, the actual residuals in `constraints`, the iteration, and the hook tolerance.
 Their requested stop cannot certify success when physical first-order checks fail.
 The hook tolerance defaults to `common.objective_tolerance`; physical stationarity controls remain independent.
 MMA honors a true custom stop at an infeasible completed endpoint and reports `infeasible` in both status fields.
@@ -1594,6 +1876,7 @@ class ConstrainedPatternSearchResult(TypedDict):
     initial_constraints: ConstraintResiduals | None
     final_constraints: ConstraintResiduals | None
     violation: float | None
+    constraint_violation: float | None
     status: OptimizationStatus
     solver_status: OptimizationStatus
     success: bool
@@ -1650,6 +1933,12 @@ def projected_gradient_norm(point: ArrayLike, gradient: ArrayLike, bounds: Point
 def bfgs_inverse_update(inverse_hessian: ArrayLike, step: ArrayLike, gradient_change: ArrayLike, *, curvature_tolerance: float=1e-12) -> tuple[FloatArray, bool]:
     ...
 
+def bfgs_inverse_update_with_record(inverse_hessian: ArrayLike, step: ArrayLike, gradient_change: ArrayLike, *, curvature_tolerance: float=1e-12, include_terms: bool=False) -> tuple[FloatArray, BfgsInverseUpdateRecord]:
+    ...
+
+def objective_change_within_tolerance(previous_value: float, current_value: float, *, absolute_tolerance: float=1e-06, relative_tolerance: float=0.0) -> bool:
+    ...
+
 def damped_bfgs_hessian_update(hessian: ArrayLike, step: ArrayLike, gradient_change: ArrayLike) -> tuple[FloatArray, BfgsUpdateRecord]:
     ...
 
@@ -1683,6 +1972,22 @@ Invalid stationarity evidence cannot pass a stopping test.
 Damping blends insufficient secant curvature with current model curvature before the rank-two update.
 The record retains skip, damping, curvature, and model curvature.
 The separate inverse-update utility retains its own finite nonnegative curvature control.
+`bfgs_inverse_update_with_record` makes the same decision and returns the same matrix as `bfgs_inverse_update`, bit for
+bit, with a `BfgsInverseUpdateRecord`. The record names the first failed check, in this order: `"no-change"` (every
+entry of the step or of the gradient change is zero), `"nonfinite"` (the curvature `s^T y` is not finite),
+`"curvature"` (`s^T y` is not above `curvature_tolerance * |s| |y|`), and `"nonfinite"` (an intermediate product or
+the updated matrix is not finite). `curvature` and `curvature_threshold` hold their computed values in every record.
+With `include_terms=True` the record keeps the three terms of `H + second_term - third_term` whenever the update
+arithmetic ran; otherwise each term is None, which means unavailable, not zero. The overflow test comes before the
+curvature test, because an overflow is an arithmetic failure, not a curvature verdict. Tradeoff: the terms cost three
+more `n x n` matrices.
+`objective_change_within_tolerance(previous_value, current_value, *, absolute_tolerance=1e-06, relative_tolerance=0.0)`
+is the default objective-change stop rule of the local and constrained methods. It returns True when
+`|current - previous| <= absolute_tolerance + relative_tolerance * max(|current|, |previous|)`, and False when either
+value is NaN or infinite. Two zeros pass. A negative or nonfinite tolerance raises `ValueError`. The relative branch
+compares the change and the allowance after division by the larger magnitude, so it cannot overflow to a false stop
+near the float64 limit. A small change shows stagnation, not stationarity: the methods follow a True decision with a
+stationarity test.
 `is_negligible_step` accepts a step and matching-column reference rows.
 It returns a Boolean, Euclidean step norm, and one tolerance per coordinate.
 Every coordinate must meet ten floating-point spacings of its largest reference magnitude.
@@ -1784,3 +2089,165 @@ These standalone operators do not project complete designs or claim physical fea
 All array outputs are independent owned copies.
 
 Release-note fragment: added native fitness, weighted parent-pair selection, crossover, and mutation utilities with explicit reproducible seeds.
+
+## Solver selection workflow
+
+Registration: declare `mod workflow;` and call `workflow::register(module)?`.
+
+```python
+def solve(objective: Objective | VectorizedObjective, initial_design: ArrayLike, bounds: PointBounds | DesignBox, *, solver: SolverName='sqp', options: SolveOptions | None=None, constraints: Callable[[FloatArray], ConstraintResiduals] | Callable[[FloatArray], Sequence[ConstraintResiduals]] | None=None, nonfinite_policy: Literal['error', 'reject']='error', inequality_tolerances: ArrayLike | None=None, equality_tolerances: ArrayLike | None=None, integer_variables: list[int] | None=None, evaluation_budget: int | None=None, vectorized: bool=False, log_evaluations: bool=False, log_history_limit: int | None=None, return_best_feasible: bool=False, reuse_history_residuals: bool=True, refinement: SolverName | None=None, refinement_options: SolveOptions | None=None, feasible_start: FeasibleStartOptions | None=None, return_constraint_tolerance: float | None=None, constraint_backoff: float=0.0, backoff_tolerance: float | None=None) -> SolveResult:
+    ...
+```
+
+`solve` runs the native `workflow::solve`. It selects one native scalar solver by its exact name and adds the workflow policies.
+The names are `sqp` (the default), `slp`, `augmented-lagrangian`, `mma`, `pattern-search`, `nelder-mead`,
+`differential-evolution`, `particle-swarm`, `genetic-algorithm`, `covariance-matrix-adaptation`, `sampling`, `bayesian`,
+`steepest-descent`, `conjugate-gradient`, `quasi-newton`, `modified-newton`, `limited-memory-bfgs`, and `trust-region`.
+DesignOptPy defaults to its SciPy adapter. That adapter has no native analog, so the native default is SQP, the closest analog of SciPy SLSQP.
+An unknown name raises `ValueError("unknown solver: <name>")`.
+
+The `options` record mirrors the payload of the native `PointSolver` variant. One rule serves every name:
+
+| Names | Options record |
+| --- | --- |
+| `sqp`, `slp`, `augmented-lagrangian`, `mma` | The `optimize_constrained` options of the method: an optional `common` record and the method keys. |
+| `pattern-search` | The `pattern_search_with_constraints` options (`search`, `skip_ruled_out_constraints`). |
+| `nelder-mead` | The `nelder_mead` options. |
+| `differential-evolution`, `particle-swarm`, `genetic-algorithm`, `covariance-matrix-adaptation` | `PopulationSolverOptions`: `{options, feasibility, seed=0}` with the `optimize_population` (or covariance) options and the domain policies. |
+| `sampling` | `SamplingSolverOptions`: `{options, direct, feasibility, points=None, seed=0}`; explicit `points` replace the start rows. |
+| `bayesian` | `BayesianSolverOptions`: `{options, seed=0}` with the `bayesian_optimization` options. `solve` passes no callbacks. |
+| The six gradient names | `GradientSolverOptions`: `{options, evaluation}` with the standalone options (without `evaluation`) and an `EvaluationOptions` merit record. |
+
+A wrapper record with another key raises `ValueError("unknown <name> solver option: <key>")`.
+An options record never carries an evaluation budget, because the workflow owns it.
+
+The workflow keywords have the DesignOptPy names and defaults.
+- `log_evaluations` keeps each objective and constraint call in `objective_log` and `constraint_log`
+  (`ObjectiveLog`, `ConstraintLog`: `inputs`, `values`, `number_of_calls`, `number_of_evaluations`, `truncated`).
+  `log_history_limit` caps the retained calls of each log; the counts stay complete. Logging changes no design and no count.
+  These records are the Python form of the native evaluation loggers. The native logger types wrap a borrowed callback, so they have no standalone Python object.
+- `return_best_feasible` returns the best feasible design among the start, the retained history, and the final design.
+  A replacement has status `best_feasible_selected` and `success=False`. `reuse_history_residuals` assumes a deterministic constraint model.
+- `refinement` names a second solver that starts from the returned design, with `refinement_options`.
+  The result then has `details["kind"] == "sequential"`, `search_result`, `refinement_result`, and `returned_phase`.
+  `refinement_options` without `refinement` raises `ValueError("refinement_options needs a refinement solver")`.
+- `feasible_start` is a `FeasibleStartOptions` record (`{}` uses the defaults). Before each constrained phase, one counted batch
+  checks the start rows. Without a feasible row, the native recovery runs and its record goes to `feasibility_result`.
+  The record is recovery evidence, not a feasibility certificate of `point`.
+- `return_constraint_tolerance` judges every returned-design decision with one finite nonnegative residual tolerance,
+  at most the smallest source tolerance. The solvers keep searching with their own tolerances.
+- `constraint_backoff` tightens the inequalities and the bounds of the solver phase by a finite nonnegative margin `d`
+  (with `refinement`, only the refinement phase). `backoff_tolerance` is the residual tolerance of the tightened problem
+  (default `d / 10`). One counted query of the original constraints decides `feasible`. Tradeoff: the design keeps a safety
+  margin against model error and can cost more than a design on the original boundary.
+
+`SolveResult` copies the native envelope: `point`, `objective_value` (None without an evaluated design), `status`,
+`solver_status`, `success`, `feasible`, `constraint_violation` (None exactly when `feasible` is None), `message`,
+`n_iterations`, `counts`, `initial_point`, `initial_objective_value`, `final_constraints`, `objective_threshold`,
+`elapsed_seconds`, the logs, the phase results, `feasibility_result`, and `details`.
+`details` is `{kind, result}`: `kind` names the native record (`constrained`, `pattern-search`, `unconstrained-pattern-search`,
+`nelder-mead`, `population`, `bayesian`, `gradient`, `limited-memory-bfgs`, `trust-region`, `sequential`, or `custom`),
+and `result` is the record of the matching standalone function. `success` is true only for a converged or threshold stop
+at a verified feasible design. A completed call does not certify a global optimum.
+
+## Mapped quantity workflows
+
+Registration: the same `workflow` module.
+
+```python
+def optimize_quantities_of_interest(mapping: BottomUpMapping, initial_design: ArrayLike, lower: ArrayLike, upper: ArrayLike, objective: QuantityMapper, *, inequality: QuantityMapper | None=None, equality: QuantityMapper | None=None, combined: CombinedQuantityMapper | None=None, fixed_variables: ArrayLike | None=None, solver: SolverName='sqp', options: SolveOptions | None=None, response_retention: ResponseRetention='metrics', maximum_response_records: int | None=None, evaluation_budget: int | None=None, noisy_repeat_evaluations: bool=False, constraint_tolerance: float | None=None, response_cache_size: int=1, evaluation: QuantityEvaluationOptions | None=None) -> MappedOptimizationResult:
+    ...
+
+def optimize_quantities_of_interest_pareto(mapping: BottomUpMapping, initial_design: ArrayLike, lower: ArrayLike, upper: ArrayLike, objective: QuantityMapper, *, inequality: QuantityMapper | None=None, equality: QuantityMapper | None=None, combined: CombinedQuantityMapper | None=None, fixed_variables: ArrayLike | None=None, options: ParetoQuantitySolverOptions | None=None, response_retention: ResponseRetention='metrics', maximum_response_records: int | None=None, evaluation_budget: int | None=None, noisy_repeat_evaluations: bool=False, constraint_tolerance: float | None=None, response_cache_size: int=1) -> MappedParetoResult:
+    ...
+
+def optimize_performance_score(evaluator: DesignEvaluator | NativeEvaluator, initial_design: ArrayLike, lower: ArrayLike, upper: ArrayLike, *, performance_weight: ArrayLike=1.0, physical_feasibility_weight: ArrayLike=1.0, fixed_variables: ArrayLike | None=None, score_good: Literal['geometric-mean', 'worst-case'] | Callable[[FloatArray, FloatArray], ArrayLike] | None=None, score_bad: Literal['euclidean-norm', 'worst-case'] | Callable[[FloatArray, FloatArray], ArrayLike] | None=None, solver: SolverName='sqp', options: SolveOptions | None=None, response_retention: ResponseRetention='metrics', maximum_response_records: int | None=None, evaluation_budget: int | None=None, noisy_repeat_evaluations: bool=False, response_cache_size: int=1, evaluation: EvaluationOptions | None=None) -> MappedOptimizationResult:
+    ...
+```
+
+`mapping(designs) -> MappingResponse` maps full design rows. A mapper receives copies of the `[performance, physical]`
+measure matrices of the usable rows and returns one row per row: `objective` (one finite column or more),
+`inequality` (feasible when `<= 0`), and `equality` (feasible when 0). `combined(performance, physical) -> (inequality, equality)`
+returns both residual groups in one call, so a model that computes both from shared values runs that computation once.
+A vector is one column, a scalar serves a one-row call, and None or zero columns is an absent group.
+`combined` together with a separate constraint mapper raises ValueError before any model call.
+Rows that the model rejects (infinite measures) get the placeholders 1.0 (objective) and +1 (rejection column).
+
+`initial_design` is one full design or zero rows (for population and sampling solvers). `lower` and `upper` cover every
+variable or only the free ones. `fixed_variables` holds one Boolean per variable; True keeps the initial value.
+`response_retention` is `none`, `metrics` (the first and the latest record), or `all`, capped by `maximum_response_records`.
+`noisy_repeat_evaluations=False` reuses responses through a cache of `response_cache_size` requests (a deterministic mapping).
+True qualifies the returned design with one fresh observation, judged with `constraint_tolerance`.
+
+`evaluation` is the merit record of the solver objective. For `optimize_quantities_of_interest` it also takes
+`scalarizer(objective_rows) -> one value per row`, which reduces two or more objective columns (default: the finite row sum).
+One column passes unchanged. `optimize_performance_score` minimizes one score column, so its record has no scalarizer.
+A population or sampling solver whose own `feasibility["evaluation"]` sets a merit term or a scalarizer raises ValueError,
+because the mapped workflow minimizes the merit of its own `evaluation` record only.
+
+`optimize_performance_score` minimizes the deficit score of `evaluator(designs) -> DesignEvaluation` (a `NativeEvaluator` runs natively)
+under the weighted physical-feasibility deficits. `score_good` and `score_bad` are rule names or Python scorers
+`(deficits, weights) -> one score per row`. The final check also requires every raw physical deficit to be `<= 0`;
+otherwise the status is `final_feasibility_failed`.
+
+`optimize_quantities_of_interest_pareto` takes `options={options, feasibility, seed=0}` (`ParetoQuantitySolverOptions`) with
+the `pareto_search_domain` options. It returns the reconstructed archive (`designs`, `objectives`, `rejected`, `final_feasible`)
+with the native Pareto record in `optimization`. Success does not certify a complete Pareto front.
+
+A Bayesian result (`solver="bayesian"`) is qualified by its selected observation. Deterministic mode runs no mapping call
+and leaves `final_evaluation` as None. A failed qualification sets `success=False` and keeps `solver_status`.
+
+## Bayesian optimization
+
+Registration: declare `mod bayesian;` and call `bayesian::register(module)?`.
+
+```python
+@final
+class BayesianSurrogate:
+    def predict(self, points: ArrayLike, *, uncertainty_kind: UncertaintyKind='response') -> BayesianPrediction:
+        ...
+
+def bayesian_optimization(objective: Objective | VectorizedObjective, bounds: DesignBox, *, initial_design: ArrayLike | None=None, options: BayesianOptions | None=None, seed: int=0, vectorized: bool=False, constraints: Callable[[FloatArray], ConstraintResiduals] | Callable[[FloatArray], Sequence[ConstraintResiduals]] | None=None, nonfinite_policy: Literal['error', 'reject']='error', inequality_tolerances: ArrayLike | None=None, equality_tolerances: ArrayLike | None=None, sampling_function: BayesianSampler | None=None, acquisition_function: Literal['expected_improvement', 'probability_of_improvement'] | BayesianAcquisition | None=None, acquisition_optimizer: AcquisitionOptimizer | None=None, exploration_update: ExplorationUpdate | None=None, model_trainer: ModelTrainer | None=None, stop_callback: Callable[[BayesianIteration], bool] | None=None) -> BayesianOptimizationResult:
+    ...
+```
+
+`bayesian_optimization` runs the native `bayesian_optimization_with_callbacks`. It evaluates `initial_design` (zero or more rows,
+at most `initial_evaluations`) plus sampled rows. Each iteration samples `trial_batch_size` starts, minimizes the negative
+acquisition from each start, evaluates the best new candidates, and refits the Gaussian process. It returns the best feasible
+observation, or the observation minimum when none is feasible. `options` holds the `BayesianOptions` keys with the DesignOptPy
+defaults; unknown keys raise `ValueError("unknown bayesian option: <name>")`. The call owns the run ledger; `max_evaluations` caps
+every objective row, constraint row, direct acquisition query, and the fresh final observation.
+Constraint residuals must be finite, so `nonfinite_policy="reject"` raises ValueError. Native seeds do not reproduce NumPy samples.
+
+The keywords carry the six collaborators of the native `BayesianCallbacks`. Each one is optional.
+- `sampling_function(lower, upper, count, seed, phase) -> rows` returns `count` finite rows inside the box. `phase` is
+  `initial` or `trial`, and `seed` is a drawn native integer. Default: uniform box samples.
+- `acquisition_function` is `expected_improvement` (the default), `probability_of_improvement`, or a callable
+  `(points, model, current_best, exploration) -> scores` with one finite nonnegative score per row (larger is preferred).
+  `model` is the object of the current fit: the caller's own `model_trainer` object, or a `BayesianSurrogate`.
+  A custom acquisition reports `acquisition_uncertainty_kind=None`; the built-in ones report `latent`.
+- `acquisition_optimizer(start, bounds, constraint_tolerances)` returns a design vector or an `AcquisitionOptimizerOutput`
+  directly, or is a generator. The generator yields a design vector and receives the negative acquisition, or yields
+  `("constraints", design)` and receives `ConstraintResiduals` (only with constraints). Each direct constraint request reserves
+  one constraint row of the budget; surrogate-constraint mode answers from the models without a row. The final value is the design
+  or an output record (`design` and the optional `negative_acquisition`, `converged`, `termination`, `iterations`,
+  `acquisition_evaluations`; None means not reported). A value that is neither raises `TypeError`. Default: the native SQP search,
+  the native analog of SciPy SLSQP. It does not reproduce SLSQP trajectories.
+- `exploration_update(initial, current, iteration) -> offset` runs from iteration 2. Default: halving.
+- `model_trainer(points, values, options) -> model` fits the newest `max_training_samples` rows; `options` is the effective
+  `BayesianOptions` record. The model is a `BayesianSurrogate` or any object with a callable `predict(points, *, uncertainty_kind)`
+  that returns `mean` and `standard_deviation` (a record or an object). Default: the native Gaussian-process fit.
+- `stop_callback(record) -> bool` receives each completed `BayesianIteration`; True stops the run with status `stopped`.
+
+The native solver lends a model and an acquisition problem to a collaborator only for one call. A Python object cannot hold
+such a borrow without `unsafe` code, so the binding uses two safe forms. A weak registry of the models of the call gives a custom
+acquisition the object of the lent model; the registry compares data addresses of live models only. The acquisition optimizer is
+a request generator, the protocol of the counted derivative providers, so the native solver counts every request as its own.
+
+`BayesianOptimizationResult` keeps every native field: `point`, `objective_value`, `initial_point`, `initial_objective_value`,
+`status`, `solver_status`, `success` (a feasible objective-threshold stop), `useful_completion` (also a finite feasible
+incumbent at the iteration limit), `feasible`, `constraint_violation`, `message`, `n_iterations`, `counts`, `elapsed_seconds`,
+`history`, the observations with their residuals, `constraint_tolerances`, `selected_observation_index`, the models,
+`initial_points`, `objective_threshold`, `constraint_tolerance`, `training_sample_count`, `final_reevaluated`, and
+`initial_rng_state`. Actual residuals decide feasibility; surrogate predictions never certify it. Models are None when
+`retain_surrogates` is false.

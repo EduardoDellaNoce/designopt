@@ -1,20 +1,20 @@
 """Protect local stationarity, callback failures, and native program certificates."""
 
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from traceback import extract_tb
-from typing import Literal
+from typing import Literal, cast
 import unittest
 
 import numpy as np
 from numpy.typing import ArrayLike
 
 from designoptrs import (
-    DesignBox, LinearProgram, QuadraticProgram, limited_memory_bfgs, optimize_gradient,
+    ConstraintResiduals, DesignBox, LinearProgram, QuadraticProgram, limited_memory_bfgs, optimize_gradient,
     solve_linear_program, solve_quadratic_program, trust_region, ackley, branin,
 )
 from designoptrs.contracts import (
-    FloatArray, GradientMethod, GradientOptimizationResult, LocalOptions,
-    PointOptimizationResult, TrustRegionResult,
+    ConvergenceState, FloatArray, GradientMethod, GradientOptimizationResult, LimitedMemoryBfgsOptions, LocalOptions,
+    PointOptimizationResult, TrustRegionOptions, TrustRegionResult,
 )
 
 
@@ -107,6 +107,77 @@ class NativeLocalAndProgrammingBehavior(unittest.TestCase):
                     self.assertIsNone(record["gradient"])
                     self.assertIsNone(record["line_search"])
 
+    def test_gradient_methods_with_constraints_minimize_the_merit_and_qualify_the_design(self) -> None:
+        """A constraints callable switches the three gradient entry points to the merit and its qualification.
+
+        Regression: the constraints keyword or the evaluation options key does not reach the native constrained entry
+        points, the default merit hides an infeasible minimum, the residuals do not decide feasible and success, or
+        evaluation without constraints is accepted.
+        """
+        def objective(point: FloatArray) -> float:
+            """Return a smooth scalar whose unconstrained minimum violates the constraint."""
+            return float((point[0] - 1.0) ** 2)
+
+        def residuals(point: FloatArray) -> ConstraintResiduals:
+            """Return the inequality x - 0.5 <= 0."""
+            return ConstraintResiduals([point[0] - 0.5])
+
+        bounds = DesignBox([-2.0], [2.0])
+        penalized = 0.5 + 0.5e-3 / 1.001
+        runs: dict[str, Callable[[dict[str, object] | None], GradientOptimizationResult | PointOptimizationResult | TrustRegionResult]] = {
+            "quasi-newton": lambda options: optimize_gradient("quasi-newton", objective, [0.0], bounds,
+                options=cast(LocalOptions | None, options), constraints=residuals, inequality_tolerances=[1e-3]),
+            "limited-memory-bfgs": lambda options: limited_memory_bfgs(objective, [0.0], bounds,
+                options=cast(LimitedMemoryBfgsOptions | None, options), constraints=residuals,
+                inequality_tolerances=[1e-3]),
+            "trust-region": lambda options: trust_region(objective, [0.0], bounds,
+                options=cast(TrustRegionOptions | None, options), constraints=residuals, inequality_tolerances=[1e-3]),
+        }
+        for name, run in runs.items():
+            with self.subTest(method=name):
+                plain = run(None)
+                self.assertEqual(plain["status"], "infeasible")
+                self.assertFalse(plain["success"])
+                self.assertFalse(plain["feasible"])
+                violation = plain["constraint_violation"]
+                assert violation is not None
+                self.assertAlmostEqual(violation, 0.5, delta=1e-4)
+                self.assertGreater(plain["counts"]["constraints"], 0)
+                merit = run({"evaluation": {"penalty_constant": 1e-3}})
+                self.assertTrue(merit["success"], merit["message"])
+                self.assertTrue(merit["feasible"])
+                np.testing.assert_allclose(merit["point"], [penalized], atol=2e-5)
+        with self.assertRaisesRegex(ValueError, "evaluation requires a constraints callback"):
+            optimize_gradient("quasi-newton", objective, [0.0], bounds, options={"evaluation": {"penalty_constant": 1.0}})
+        with self.assertRaisesRegex(ValueError, "unknown evaluation option: penalty"):
+            trust_region(objective, [0.0], bounds, constraints=residuals,
+                options=cast(TrustRegionOptions, {"evaluation": {"penalty": 1.0}}))
+
+    def test_convergence_callback_receives_both_designs_and_the_method_tolerance(self) -> None:
+        """A custom gradient stop rule receives one ConvergenceState record.
+
+        Regression: the callback receives the former positional scalars, the record omits a design, the tolerance is
+        not objective_tolerance, or an unconstrained method passes residuals.
+        """
+        states: list[ConvergenceState] = []
+
+        def displacement_rule(state: ConvergenceState) -> bool:
+            """Keep the state and stop when no coordinate moved by more than 1e-3."""
+            states.append(state)
+            return bool(np.max(np.abs(state["point"] - state["starting_point"])) <= 1e-3)
+
+        result = optimize_gradient("quasi-newton", lambda point: float((point[0] - 0.25) ** 2), [0.9],
+            DesignBox([0.0], [1.0]), options={"objective_tolerance": 2e-6}, convergence=displacement_rule)
+        self.assertEqual(result["method"], "quasi-newton")
+        self.assertGreaterEqual(len(states), 1)
+        first = states[0]
+        self.assertEqual(first["iteration"], 1)
+        np.testing.assert_array_equal(first["starting_point"], [0.9])
+        self.assertEqual(first["starting_objective_value"], (0.9 - 0.25) ** 2)
+        self.assertEqual(first["objective_value"], float((first["point"][0] - 0.25) ** 2))
+        self.assertEqual(first["tolerance"], 2e-6)
+        self.assertIsNone(first["constraints"])
+
     def test_convergence_callback_error_preserves_identity_without_more_python_model_work(self) -> None:
         """A bool-only native stop callback still propagates its original Python failure."""
         sentinel = LookupError("convergence callback failed")
@@ -119,7 +190,7 @@ class NativeLocalAndProgrammingBehavior(unittest.TestCase):
                 later_calls.append(True)
             return float((point[0] - 0.25) ** 2)
 
-        def convergence(old: float, new: float, iteration: int) -> bool:
+        def convergence(state: ConvergenceState) -> bool:
             """Raise one retained exception instead of returning a progress decision."""
             nonlocal failed
             failed = True

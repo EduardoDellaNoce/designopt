@@ -6,6 +6,91 @@
 
 ## Unreleased
 
+- New `solve` (native `workflow::solve` with every `PointSolver` name, the `WorkflowOptions` keywords, and the
+  `SolveResult` envelope with the evaluation logs, the phase results, `feasibility_result`, `constraint_violation`,
+  and `details`), `optimize_quantities_of_interest` (with `combined` and the `evaluation` record with a Python
+  `scalarizer`), `optimize_quantities_of_interest_pareto`, and `optimize_performance_score`. The options record of a
+  solver mirrors its native variant. Errors: `unknown solver: <name>`, `unknown <name> solver option: <key>`, and
+  `refinement_options needs a refinement solver`.
+- New `bayesian_optimization` with the class `BayesianSurrogate` and the native records. Python sampler, acquisition,
+  exploration, and stop callables use the existing callback forms. A `model_trainer` returns a Python model with
+  `predict`, and a custom acquisition receives the object of the lent model through a weak model registry. A custom
+  `acquisition_optimizer` is a request generator (design -> negative acquisition, `("constraints", design)` ->
+  `ConstraintResiduals`), so no borrowed native object reaches Python. Unknown options raise
+  `unknown bayesian option: <name>`.
+- The option readers of `optimize_constrained` (sequential, multiplier, and moving-asymptotes keys),
+  `find_feasible_start`, `pattern_search_with_constraints`, the direct sampling controls, and the Pareto-domain result
+  conversion are shared functions. Their keys, errors, and results do not change.
+- **Breaking.** Gradient and constrained convergence callbacks receive one `ConvergenceState` dictionary
+  instead of positional scalars; `objective_base_terms` returns a dictionary with the four term matrices and
+  the masks `has_nominal`, `has_lower`, and `has_upper` instead of a tuple.
+- New `bfgs_inverse_update_with_record` and `objective_change_within_tolerance`. `optimize_gradient`,
+  `limited_memory_bfgs`, and `trust_region` take `constraints`, `nonfinite_policy`,
+  `inequality_tolerances`, and `equality_tolerances` and the options key `evaluation`, and then call the
+  native `*_with_constraints` entry points. Unknown `evaluation` keys raise
+  `ValueError("unknown evaluation option: <name>")`.
+- Population bindings read `constraint_selection`, `evaluation`, and `retain_evaluations` and copy the
+  native `merit`, `best_merit`, `evaluation`, `final_evaluation`, `trial_evaluations`,
+  `constraint_violation`, `initial_rng_state`, `offspring`, and the new differential-evolution and genetic
+  detail fields. The detail conversions name every native field. Constrained pattern search copies
+  `constraint_violation`.
+- `optimize_product_family` drives a Python generator as the native `AssignmentMetaheuristic` of
+  `assignment_search="custom"` (`metaheuristic`, `metaheuristic_options`); the native objective stays in
+  native code, and Python receives copied label bounds and costs.
+- New `nonlinear_constraint_violation` and `verify_constrained_stationarity` (with the derivative controls
+  of `StationarityCheck` and the `gradient` and `jacobian` providers). The standalone line searches call the
+  native `*_with_evaluator` entry points when `constraints` or `evaluation` is supplied.
+- **Breaking.** Option and result names follow the native renames, without aliases: stencil and
+  differentiation options `relative_step` -> `use_relative_step_size`; sampling options
+  `maximum_proposals` -> `maximum_evaluations` and `batch_size` -> `maximum_refill_batch_size`
+  (hit-and-run keeps `maximum_proposals`); common-design option `physical_linear_rows` ->
+  `physical_linear_inequalities`; linear-program evidence `number_rows` -> `row_count`,
+  `program_status` -> `solver_status`, `certificate_regions` -> `core`; box iteration timings
+  `adapt_growth` -> `adapt_growth_rate`. Result signal: the common-design reasons
+  `disjoint-bounds`, `certified-infeasible-subset`, `linear-program`, and
+  `linear-program-certificate` replace the four former values.
+- Box iteration `timings` are the shared native record: fourteen stage names, None for a stage that
+  did not run (before: nine keys, zero for a skipped stage). Box results add `effective_options`,
+  `evaluator_snapshot`, `operation_summary`, `finalization_timings`, and `initial_rng_state`;
+  iteration records add `evaluation_metadata`, and component records and results add
+  `evaluation_metadata` and `evaluator_snapshot`. `DesignEvaluation(..., metadata=obj)` attaches a
+  shared Python object. Box and component options accept `minimum_growth_exponent`,
+  `save_evaluation_metadata`, and `leanness_order`; component trimming accepts
+  `defer_leanness_updates` and `leanness_order`. `trim_box` takes `candidate=None` (the sample
+  bounding box) and reports `residual_exclusion_indices` and `all_requested_exclusions_removed`.
+- Family workflows: common and family options accept `variant_score_policy` and
+  `variant_score_weights`; `find_common_design`, `group_regions`, `validate_component_commonality`,
+  `optimize_product_family`, and `optimize_product_family_runs` accept the keyword callbacks
+  `variant_good` and `variant_bad`. New `enumerate_assignment_schemes`. Family results convert
+  `selected_assignment` to an `AssignmentScheme`.
+- Regions and components: box and hull options accept `sampling_box_slack`; planar options
+  `witness_source`; measure options `evaluation_batch_size`; geometry options
+  `linear_program_tolerance` (this also repairs the round trip of dynamic-provider geometry
+  options, which failed with "unknown geometry option"). `ComponentLayout(require_complete=...)`,
+  `sample_individual_feasible(sample_design_space=..., maximum_evaluations_per_component=...,
+  require_complete_component_partition=...)`, and the new joint sampler `sample_all_feasible`.
+- Stencil plans accept `max_evaluations`, `evaluation_batch_size`, and `base_value`, expose
+  `replaces_base_row` and `from_group_values`, and accept `FunctionEvaluation` replies whose
+  metadata reaches `batch_metadata`.
+- Point solvers: the derivative controls `gradient_relative_points`, `hessian_relative_points`,
+  `jacobian_relative_points`, `use_relative_step_size`, `evaluation_batch_size`, and
+  `retain_derivative_records` (with the derivative records of the iteration records);
+  `objective_relative_tolerance`; `equality_penalty_function`; constrained `retain_derivatives` and
+  `retain_inner_results`; simplex `retain_tableau` and `history_limit`; active-set
+  `lagrange_tolerance`; Nelder-Mead `retain_evaluations`; probe `max_evaluations`; population
+  `objective_threshold`; brute-force `lazy_sampling`; feasible-start `equality_residual_weight`. Results add
+  `constraint_violation`, `final_damping`, `stationarity_evidence`, `infeasibility_candidates`,
+  the line-search trial and merit records, the Nelder-Mead initial simplex, the constrained
+  `linearization` and `augmented_lagrangian` records, the SQP `curvature_matrix`, and the probe
+  `bounds`.
+- Truss: `nonfinite_material_policy` on the tube evaluators; new
+  `evaluate_truss_bar_properties_movable_nodes`, `tube_section_properties`, `truss_topology`,
+  `bar_property_truss_study`, `movable_node_truss_study`, and the three name tuples;
+  `truss_performance_names(..., local_buckling=...)`.
+- `SurrogateMapping` accepts `performance_measure_index` and `feasibility_measure_index` and checks
+  the model requirements of its ranges and indices at construction. Functional mapping options
+  accept `free_interpolation_nodes`.
+
 - `scatter_matrix_svg` accepts `good`, `box_lower`, and `box_upper`.
 
 - Scene lines: `pattern` replaces `dashed`; legend symbol "dotted-line"; truss option
@@ -22,6 +107,56 @@
   reference lines to dark grey, and scene primitives to blue, for the light figure theme.
 - `Scene3d` accepts `legend` entries (`label`, optional `color`, optional `symbol`: `surface`,
   `point`, `line`, or `dashed-line`), and `definition` returns them under `legend`.
+
+### Regions, samplers, evaluator metadata, and surrogate controls (wave-1 exposure, second part)
+
+- `sample_hit_and_run` reads `thinning_distance_metric` as a region metric source record, so
+  `{"source": "pooled", "metric": "seuclidean" | "mahalanobis"}` estimates the thinning statistics from
+  the chain states. Supplied records keep their former meaning.
+- The four selectors accept a Python distance function: a callable `distance["metric"]` in
+  `closest_points_with_different_labels`, a callable `options["distance"]["metric"]` in
+  `select_max_distance` and `sort_min_distance`, and callable entries of `options["metrics"]` in
+  `boundary_samples`. They call the native `*_with` entry points; the native selector checks each
+  returned block, and the first Python exception propagates unchanged.
+- New `describe_geometry(region, *, geometry=None)`, `CandidateRegion.convex_hull_evidence(tolerance=1e-9,
+  fixed_variables=None, *, maximum_candidates=1000000)`, and the point-hull functions
+  `compute_convex_hull`, `find_facet_reference_point_normal`, `find_convex_hull_facet_normal_inside`,
+  `is_in_convex_hull_with_facet_normal` (with the `variant_good` and `variant_bad` scorers), and
+  `is_in_convex_hull_linear_programming` (new `bindings/point_hull.rs`).
+- Evaluator metadata of the multi-fidelity and compensation evaluators reaches Python: a multi-fidelity
+  evaluation reports `{is_uncertain, low_fidelity_evaluation_metadata, high_fidelity_evaluation_metadata}`,
+  a compensation evaluation its diagnostics record, and each retained compensation base record its
+  `evaluation_metadata` (before: None). `NativeEvaluator.compensation` takes `start_batch_row_metadata`.
+- `sample_individual_feasible` and `sample_all_feasible` take a custom base sampler `sampler`
+  (`(bounds, count, seed) -> rows`, the box SSO sampler form).
+- Surrogates: Gaussian `kernel_candidates` and `basis_candidates` accept Python callables
+  (`GaussianKernelCandidate::callback` and `GaussianBasisCandidate::callback`, named
+  `python_covariance_<k>` and `python_trend_<k>`); nonlinear `initial_parameters` accepts one start per
+  output (`NonlinearInitialParameters::PerOutput`); SVM classifier options accept `search_validation`
+  (`SvmSearchValidation`); the native and the binding models forward `supports_sample_weights`.
+- Learning: scheduled top-down strategy options accept `model_type` (`TopDownModelType`, installs
+  `TopDownSelector` presets in `train_learning_workflow` and `train_mapping_workflow`);
+  `train_learning_workflow` accepts the callback `training_weight_function` (`TrainingWeightFitter`).
+- `find_uncertainty_score` calls the native `find_uncertainty_score_with`: options `measure_choice` and
+  `deficit_weight`, `bounds=None`, `LearningEvaluation` replies, and the hooks `sampler`, `score_good`,
+  and `score_bad`; the result copies the new native keys and the batch records their new fields.
+
+### Wave-1 exposure review fixes
+
+- `PythonEvaluator` implements `DesignEvaluator::snapshot` through the new `evaluator_snapshot` keyword of
+  `optimize_box`, `optimize_components`, and `optimize_components_from_box`; the returned Python object is
+  the run-record metadata, kept by identity.
+- The component trim and iteration converters add `all_requested_exclusions_removed` from the native
+  methods of `ComponentTrimResult` and `ComponentIterationRecord`, which `serde` does not serialize.
+- `train_mapping_workflow` installs `TrainingWeightFitter` for `callbacks["training_weight_function"]`. The
+  limits rule and the call protocol are shared with `train_learning_workflow`.
+- `optimize_product_family` selects `FamilyAssignmentSearch::Custom` for a supplied metaheuristic when the
+  options omit `assignment_search`, and checks the combination with the bridge texts.
+- `convert_index_base` builds the query matrix with the NumPy shape, so an empty query keeps its columns
+  (before: an empty vector panicked).
+- `penalty_function`, `barrier_function`, and `equality_penalty_function` map None to the native default.
+- The custom program-solver readers keep a supplied `ProgramIteration::tableau` and
+  `ProgramResult::infeasibility_candidates`; both keys stay optional.
 
 ### Performance work from the audit of 2026-11-11
 

@@ -336,7 +336,12 @@ impl BayesianOptions {
     }
 
     /// Return the fit options of every built-in model of this run.
-    fn fit_options(&self) -> GaussianProcessFitOptions {
+    ///
+    /// Output: the covariance start (or fixed) values, the kernel and basis families, the
+    /// hyperparameter switch, the noise bound, and the likelihood-search limit of these options.
+    /// The built-in trainer calls `GaussianProcess::fit` with them. A `ModelTrainer` that calls
+    /// `GaussianProcess::fit` with the same window and these options fits the same model.
+    pub fn fit_options(&self) -> GaussianProcessFitOptions {
         GaussianProcessFitOptions {
             length_scale: self.kernel_length_scale,
             signal_variance: self.signal_variance,

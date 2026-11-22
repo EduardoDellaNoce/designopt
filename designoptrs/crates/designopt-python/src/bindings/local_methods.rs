@@ -192,7 +192,12 @@ fn optimize_least_squares<'py>(
 /// point, optional projected stationarity, counts, final radius, and history.
 /// Negative curvature truncates the model solve at the trust boundary. Only
 /// verified projected stationarity establishes local first-order convergence.
-#[pyfunction(name = "trust_region", signature = (objective, initial_point, bounds, *, options=None, gradient=None, hessian=None, progress=None))]
+/// Optional constraints returns ConstraintResiduals. The method then minimizes the merit of
+/// options["evaluation"] (the default merit equals the objective) and qualifies the returned design
+/// with the residuals and the optional tolerances; objective_value and the records report the merit,
+/// and max_evaluations caps objective plus constraint rows. Tolerances or evaluation without
+/// constraints raise ValueError.
+#[pyfunction(name = "trust_region", signature = (objective, initial_point, bounds, *, options=None, gradient=None, hessian=None, progress=None, constraints=None, nonfinite_policy="error", inequality_tolerances=None, equality_tolerances=None))]
 #[allow(
     clippy::too_many_arguments,
     reason = "Derivative callbacks and native trust controls are independent public inputs."
@@ -206,10 +211,33 @@ fn py_trust_region<'py>(
     gradient: Option<Bound<'py, PyAny>>,
     hessian: Option<Bound<'py, PyAny>>,
     progress: Option<Bound<'py, PyAny>>,
+    constraints: Option<Bound<'py, PyAny>>,
+    nonfinite_policy: &str,
+    inequality_tolerances: Option<RealArray1>,
+    equality_tolerances: Option<RealArray1>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let bounds = super::extract_point_bounds(bounds)?;
-    let options = trust_options(options)?;
-    let errors = RefCell::new(None);
+    let (options, evaluation) = super::constrained::split_evaluation(options)?;
+    let options = trust_options(options.as_ref())?;
+    let errors = std::rc::Rc::new(RefCell::new(None));
+    let mut residuals = constraints
+        .as_ref()
+        .map(|callable| super::point::PythonConstraints {
+            py,
+            callable,
+            errors: &errors,
+            vectorized: false,
+        });
+    let (mut native_constraints, evaluation) = super::constrained::gradient_constraints(
+        residuals.as_mut().map(|residuals| {
+            residuals as &mut dyn designopt_point::constrained::ConstraintCallback
+        }),
+        inequality_tolerances,
+        equality_tolerances,
+        nonfinite_policy,
+        evaluation.as_ref(),
+        errors.clone(),
+    )?;
     let mut scalar = |point: ArrayView1<'_, f64>| {
         if errors.borrow().is_some() {
             return Err(designopt_core::DesignOptError::Evaluation(
@@ -273,27 +301,43 @@ fn py_trust_region<'py>(
             }
         }
     };
-    let result = trust_region(
-        &mut scalar,
-        initial_point.as_array(),
-        &bounds,
-        &options,
-        if gradient.is_some() {
-            Some(&mut derivative as &mut dyn Gradient)
-        } else {
-            None
-        },
-        if hessian.is_some() {
-            Some(&mut second as &mut dyn Hessian)
-        } else {
-            None
-        },
-        if progress.is_some() {
-            Some(&mut observer)
-        } else {
-            None
-        },
-    );
+    let derivative = if gradient.is_some() {
+        Some(&mut derivative as &mut dyn Gradient)
+    } else {
+        None
+    };
+    let second = if hessian.is_some() {
+        Some(&mut second as &mut dyn Hessian)
+    } else {
+        None
+    };
+    let observer = if progress.is_some() {
+        Some(&mut observer as &mut designopt_point::trust_region::TrustRegionProgressCallback<'_>)
+    } else {
+        None
+    };
+    let result = match native_constraints.as_mut() {
+        Some(native_constraints) => designopt_point::trust_region::trust_region_with_constraints(
+            &mut scalar,
+            initial_point.as_array(),
+            &bounds,
+            native_constraints,
+            &options,
+            &evaluation,
+            derivative,
+            second,
+            observer,
+        ),
+        None => trust_region(
+            &mut scalar,
+            initial_point.as_array(),
+            &bounds,
+            &options,
+            derivative,
+            second,
+            observer,
+        ),
+    };
     if let Some(error) = errors.borrow_mut().take() {
         return Err(error);
     }
@@ -435,6 +479,23 @@ fn least_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<LeastSquare
                     options.step_tolerance = super::scalars::checked_extract(&value)?
                 }
                 "jacobian_step" => options.jacobian_step = super::scalars::checked_extract(&value)?,
+                "jacobian_relative_points" => {
+                    options.jacobian_relative_points =
+                        super::optimization_utilities::relative_points(&value)?
+                }
+                "typical_x" => {
+                    options.typical_x =
+                        super::optimization_utilities::coordinate_control(&value, "typical_x")?
+                }
+                "use_relative_step_size" => {
+                    options.use_relative_step_size = super::scalars::checked_extract(&value)?
+                }
+                "evaluation_batch_size" => {
+                    options.evaluation_batch_size = super::scalars::checked_extract(&value)?
+                }
+                "retain_derivative_records" => {
+                    options.retain_derivative_records = super::scalars::checked_extract(&value)?
+                }
                 "rank_tolerance" => {
                     options.rank_tolerance = super::scalars::checked_extract(&value)?
                 }
@@ -460,7 +521,9 @@ fn least_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<LeastSquare
 }
 
 /// Read strict native TrustRegionOptions controls while retaining omitted defaults.
-fn trust_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<TrustRegionOptions> {
+pub(super) fn trust_options(
+    dictionary: Option<&Bound<'_, PyDict>>,
+) -> PyResult<TrustRegionOptions> {
     let mut options = TrustRegionOptions::default();
     if let Some(dictionary) = dictionary {
         for (key, value) in dictionary {
@@ -486,6 +549,23 @@ fn trust_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<TrustRegion
                 "typical_x" => {
                     options.typical_x =
                         super::optimization_utilities::coordinate_control(&value, "typical_x")?
+                }
+                "gradient_relative_points" => {
+                    options.gradient_relative_points =
+                        super::optimization_utilities::relative_points(&value)?
+                }
+                "hessian_relative_points" => {
+                    options.hessian_relative_points =
+                        super::optimization_utilities::relative_points(&value)?
+                }
+                "use_relative_step_size" => {
+                    options.use_relative_step_size = super::scalars::checked_extract(&value)?
+                }
+                "evaluation_batch_size" => {
+                    options.evaluation_batch_size = super::scalars::checked_extract(&value)?
+                }
+                "retain_derivative_records" => {
+                    options.retain_derivative_records = super::scalars::checked_extract(&value)?
                 }
                 "initial_radius" => {
                     options.initial_radius = super::scalars::checked_extract(&value)?
@@ -522,7 +602,9 @@ fn trust_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<TrustRegion
 }
 
 /// Read strict native NelderMeadOptions controls while retaining omitted defaults.
-fn simplex_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<NelderMeadOptions> {
+pub(super) fn simplex_options(
+    dictionary: Option<&Bound<'_, PyDict>>,
+) -> PyResult<NelderMeadOptions> {
     let mut options = NelderMeadOptions::default();
     if let Some(dictionary) = dictionary {
         for (key, value) in dictionary {
@@ -552,6 +634,9 @@ fn simplex_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<NelderMea
                     options.retain_simplex = super::scalars::checked_extract(&value)?
                 }
                 "retain_trials" => options.retain_trials = super::scalars::checked_extract(&value)?,
+                "retain_evaluations" => {
+                    options.retain_evaluations = super::scalars::checked_extract(&value)?
+                }
                 "history_stride" => {
                     options.history_stride = super::scalars::checked_extract(&value)?
                 }
@@ -616,6 +701,10 @@ fn least_iteration<'py>(
         trials.append(least_trial(py, record)?)?;
     }
     item.set_item("trials", trials)?;
+    item.set_item(
+        "jacobian_record",
+        super::point_records::derivative_record(py, value.jacobian_record.as_ref())?,
+    )?;
     item.set_item("counts", counts_to_python(py, &value.counts)?)?;
     item.set_item("elapsed_seconds", value.elapsed_seconds)?;
     Ok(item)
@@ -647,6 +736,7 @@ fn least_result<'py>(py: Python<'py>, value: &LeastSquaresResult) -> PyResult<Bo
     item.set_item("counts", counts_to_python(py, &value.counts)?)?;
     item.set_item("gradient_norm", value.gradient_norm)?;
     item.set_item("jacobian_rank", value.jacobian_rank)?;
+    item.set_item("final_damping", value.final_damping)?;
     item.set_item("elapsed_seconds", value.elapsed_seconds)?;
     let history = PyList::empty(py);
     for record in &value.history {
@@ -699,13 +789,24 @@ fn trust_iteration<'py>(
     item.set_item("cg_stop_reason", value.cg_stop_reason.as_str())?;
     item.set_item("used_cauchy_step", value.used_cauchy_step)?;
     item.set_item("projected_gradient_norm", value.projected_gradient_norm)?;
+    item.set_item(
+        "gradient_record",
+        super::point_records::derivative_record(py, value.gradient_record.as_ref())?,
+    )?;
+    item.set_item(
+        "hessian_record",
+        super::point_records::derivative_record(py, value.hessian_record.as_ref())?,
+    )?;
     item.set_item("counts", counts_to_python(py, &value.counts)?)?;
     item.set_item("elapsed_seconds", value.elapsed_seconds)?;
     Ok(item)
 }
 
 /// Copy every native TrustRegionResult field, preserving unavailable evidence and exact counts.
-fn trust_result<'py>(py: Python<'py>, value: &TrustRegionResult) -> PyResult<Bound<'py, PyDict>> {
+pub(super) fn trust_result<'py>(
+    py: Python<'py>,
+    value: &TrustRegionResult,
+) -> PyResult<Bound<'py, PyDict>> {
     let item = PyDict::new(py);
     item.set_item("point", value.point.to_owned().into_pyarray(py))?;
     item.set_item("objective_value", value.objective_value)?;
@@ -722,6 +823,7 @@ fn trust_result<'py>(py: Python<'py>, value: &TrustRegionResult) -> PyResult<Bou
     item.set_item("n_iterations", value.n_iterations)?;
     item.set_item("counts", counts_to_python(py, &value.counts)?)?;
     item.set_item("projected_gradient_norm", value.projected_gradient_norm)?;
+    item.set_item("constraint_violation", value.constraint_violation)?;
     item.set_item("final_radius", value.final_radius)?;
     item.set_item("elapsed_seconds", value.elapsed_seconds)?;
     let history = PyList::empty(py);
@@ -737,6 +839,10 @@ fn simplex_trial<'py>(py: Python<'py>, value: &NelderMeadTrial) -> PyResult<Boun
     let item = PyDict::new(py);
     item.set_item("point", value.point.to_owned().into_pyarray(py))?;
     item.set_item("objective_value", value.objective_value)?;
+    item.set_item(
+        "evaluation",
+        super::point_records::optional_evaluation(py, value.evaluation.as_ref())?,
+    )?;
     Ok(item)
 }
 
@@ -775,6 +881,10 @@ fn simplex_iteration<'py>(
         trial_evaluations.append(simplex_trial(py, record)?)?;
     }
     item.set_item("trial_evaluations", trial_evaluations)?;
+    item.set_item(
+        "evaluation",
+        super::point_records::optional_evaluation(py, value.evaluation.as_ref())?,
+    )?;
     item.set_item("operation", value.operation.as_str())?;
     item.set_item("simplex_diameter", value.simplex_diameter)?;
     item.set_item("objective_spread", value.objective_spread)?;
@@ -784,7 +894,10 @@ fn simplex_iteration<'py>(
 }
 
 /// Copy every native NelderMeadResult field, preserving unavailable evidence and exact counts.
-fn simplex_result<'py>(py: Python<'py>, value: &NelderMeadResult) -> PyResult<Bound<'py, PyDict>> {
+pub(super) fn simplex_result<'py>(
+    py: Python<'py>,
+    value: &NelderMeadResult,
+) -> PyResult<Bound<'py, PyDict>> {
     let item = PyDict::new(py);
     item.set_item("point", value.point.to_owned().into_pyarray(py))?;
     item.set_item("objective_value", value.objective_value)?;
@@ -807,9 +920,36 @@ fn simplex_result<'py>(py: Python<'py>, value: &NelderMeadResult) -> PyResult<Bo
     item.set_item("success", value.success)?;
     item.set_item("feasible", value.feasible)?;
     item.set_item("message", &value.message)?;
+    item.set_item("constraint_violation", value.constraint_violation)?;
     item.set_item("n_iterations", value.n_iterations)?;
     item.set_item("counts", counts_to_python(py, &value.counts)?)?;
     item.set_item("free_coordinates", &value.free_coordinates)?;
+    item.set_item(
+        "initial_simplex",
+        value
+            .initial_simplex
+            .as_ref()
+            .map(|array| array.to_owned().into_pyarray(py)),
+    )?;
+    item.set_item(
+        "initial_simplex_objectives",
+        value
+            .initial_simplex_objectives
+            .as_ref()
+            .map(|array| array.to_owned().into_pyarray(py)),
+    )?;
+    let initial_evaluations = value
+        .initial_simplex_evaluations
+        .as_ref()
+        .map(|records| -> PyResult<_> {
+            let output = PyList::empty(py);
+            for record in records {
+                output.append(super::point_records::objective_evaluation(py, record)?)?;
+            }
+            Ok(output)
+        })
+        .transpose()?;
+    item.set_item("initial_simplex_evaluations", initial_evaluations)?;
     item.set_item("simplex_diameter", value.simplex_diameter)?;
     item.set_item("objective_spread", value.objective_spread)?;
     item.set_item(

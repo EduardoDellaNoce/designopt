@@ -446,7 +446,7 @@ pub(crate) fn general_stencil_derivative(
                 .step
                 .expand(point.len(), step_name(controls.use_relative_step_size))?,
         ),
-        relative_step: controls.use_relative_step_size,
+        use_relative_step_size: controls.use_relative_step_size,
         typical_x: Some(controls.typical_x.expand(point.len(), "typical_x")?),
         lower_bound: bounds.map(|domain| domain.lower().to_owned()),
         upper_bound: bounds.map(|domain| domain.upper().to_owned()),

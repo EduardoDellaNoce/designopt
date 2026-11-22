@@ -44,9 +44,9 @@ pub(super) fn sampling_options(dictionary: Option<&Value>) -> BridgeResult<Regio
     if let Some(dictionary) = dictionary {
         for (key, value) in dictionary.as_record()? {
             match key.as_str() {
-                "maximum_proposals" => options.maximum_proposals = read(value)?,
+                "maximum_evaluations" => options.maximum_evaluations = read(value)?,
                 "maximum_batches" => options.maximum_batches = read(value)?,
-                "batch_size" => options.batch_size = read(value)?,
+                "maximum_refill_batch_size" => options.maximum_refill_batch_size = read(value)?,
                 "adaptive_batch_size" => options.adaptive_batch_size = read(value)?,
                 "maximum_padding" => options.maximum_padding = read(value)?,
                 "retain_history" => options.retain_history = read(value)?,

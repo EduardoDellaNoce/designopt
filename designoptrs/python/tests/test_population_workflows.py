@@ -324,6 +324,87 @@ class NativePopulationBehavior(unittest.TestCase):
         self.assertEqual(result["counts"]["objective_batches"], 5)
         self.assertEqual(expected["counts"]["objective_batches"], 30)
 
+    def test_scalar_merit_selection_ranks_the_merit_and_keeps_decomposition_records(self) -> None:
+        """The domain feasibility keys constraint_selection, evaluation, and retain_evaluations reach native code.
+
+        Regression: a candidate misses merit or its ObjectiveEvaluation record, the result misses best_merit,
+        final_evaluation, constraint_violation, or initial_rng_state, the differential-evolution details miss the
+        base and difference vectors, the recombination draws, or the trial records, or feasible-first accepts a
+        merit term.
+        """
+        bounds = DesignBox([-2.0], [2.0])
+
+        def residuals(point: FloatArray) -> ConstraintResiduals:
+            """Return the inequality x - 0.5 <= 0."""
+            return ConstraintResiduals([point[0] - 0.5])
+
+        options = {"population": {"population_size": 6, "max_iterations": 3, "population_tolerance": None}}
+        result = optimize_population_domain("differential-evolution", lambda point: float((point[0] - 1.0) ** 2),
+            bounds, constraints=residuals, inequality_tolerances=[1e-3], seed=5, options=options,
+            feasibility={"constraint_selection": "scalar-merit", "evaluation": {"penalty_constant": 0.1},
+                "retain_evaluations": True})
+        population = result["final_population"]
+        assert population is not None
+        for candidate in population:
+            record = candidate["evaluation"]
+            assert record is not None and candidate["merit"] is not None and candidate["objective_value"] is not None
+            self.assertEqual(record["objective"], candidate["merit"])
+            excess = max(float(candidate["point"][0]) - 0.5, 0.0)
+            self.assertAlmostEqual(candidate["merit"], candidate["objective_value"] + excess ** 2 / 0.1, places=12)
+        best = result["best_merit"]
+        assert best is not None and best["merit"] is not None
+        self.assertLessEqual(best["merit"], min(float(item["merit"] or np.inf) for item in population))
+        self.assertIsNotNone(result["final_evaluation"])
+        self.assertIsInstance(result["constraint_violation"], float)
+        state = result["initial_rng_state"]
+        assert state is not None
+        self.assertEqual(sorted(state), ["seed", "stream", "word_pos"])
+        details = result["history"][0]["details"]
+        assert details is not None and details["kind"] == "differential-evolution"
+        self.assertEqual(details["base_vectors"].shape, details["starting_population"].shape)
+        self.assertEqual(details["difference_vectors"].shape, details["starting_population"].shape)
+        self.assertEqual(details["recombination_factors"].shape, details["starting_population"].shape)
+        trials = details["trial_evaluations"]
+        assert trials is not None
+        self.assertEqual(len(trials), 6)
+        plain = optimize_population_domain("differential-evolution", lambda point: float((point[0] - 1.0) ** 2),
+            bounds, constraints=residuals, inequality_tolerances=[1e-3], seed=5, options=options)
+        plain_population = plain["final_population"]
+        assert plain_population is not None
+        self.assertIsNone(plain_population[0]["evaluation"])
+        self.assertEqual(plain_population[0]["merit"], plain_population[0]["objective_value"])
+        with self.assertRaises(ValueError):
+            optimize_population_domain("differential-evolution", lambda point: float(point[0]), bounds,
+                constraints=residuals, options=options, feasibility={"evaluation": {"penalty_constant": 0.1}})
+        with self.assertRaisesRegex(ValueError, "constraint_selection must be feasible-first or scalar-merit"):
+            optimize_population_domain("differential-evolution", lambda point: float(point[0]), bounds,
+                options=options, feasibility={"constraint_selection": "merit"})
+
+    def test_population_records_keep_variation_draws_offspring_and_generator_state(self) -> None:
+        """Genetic draws, Pareto offspring, and the generator state reach the plain population records.
+
+        Regression: the genetic details miss crossover_factors or mutation_factors, a Pareto record misses
+        offspring, or a result misses initial_rng_state, the generator copy that repeats a seeded run.
+        """
+        bounds = DesignBox([0.0], [1.0])
+        options = {"population": {"population_size": 4, "max_iterations": 2, "population_tolerance": None}}
+        result = optimize_population("genetic-algorithm", lambda point: float((point[0] - 0.25) ** 2), bounds,
+            seed=11, options=options)
+        details = result["history"][0]["details"]
+        assert details is not None and details["kind"] == "genetic-algorithm"
+        self.assertEqual(len(details["mutation_factors"]), len(details["mutated"]))
+        self.assertEqual(len(details["crossover_factors"]), len(details["parent_indices"]))
+        self.assertTrue(all(0.0 <= draw < 1.0 for draw in details["mutation_factors"] + details["crossover_factors"]))
+        replay = optimize_population("genetic-algorithm", lambda point: float((point[0] - 0.25) ** 2), bounds,
+            seed=11, options=options)
+        self.assertEqual(result["initial_rng_state"], replay["initial_rng_state"])
+        pareto = pareto_search(lambda point: np.array([point[0], 1.0 - point[0]]), bounds, seed=2,
+            options={"population_size": 6, "max_iterations": 2})
+        self.assertIsNotNone(pareto["initial_rng_state"])
+        offspring = pareto["history"][0]["offspring"]
+        assert offspring is not None
+        self.assertEqual(offspring["points"].shape[1], 1)
+
     def test_domain_evaluation_savings_and_hypervolume_options_reach_the_records(self) -> None:
         """Skipped objectives, reused designs, and hypervolume controls reach the Python records.
 

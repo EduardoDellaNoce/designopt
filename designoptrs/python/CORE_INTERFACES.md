@@ -4,6 +4,31 @@ The Python package copies real arrays before native calls. Results own their arr
 Boolean numeric arrays remain accepted. Boolean scalars and complex values are rejected.
 Numeric controls reject Boolean and complex scalar values before numeric conversion.
 
+## Affine rank and masked-subset positions
+
+```python
+class IndexBaseConversion(TypedDict):
+    positions: FloatArray
+    mask: BoolArray
+
+def compute_affine_rank(points: ArrayLike) -> int | None: ...
+def convert_index_base(is_in_subset: ArrayLike, index_query: ArrayLike, direction: Literal['subset-to-full', 'full-to-subset']) -> IndexBaseConversion: ...
+```
+
+`compute_affine_rank` returns the dimension of the smallest affine subspace that holds the point rows: zero for one
+point, one for points on a line, and the coordinate count for a full-dimensional set. A singular value of the offsets
+at or below the rounding tolerance does not count, so the rank describes what the arithmetic can tell apart. It
+returns `None` when the singular values are not representable, for example for offsets near the float64 limit.
+The coordinates are not scaled; scale coordinates with different units first.
+
+`convert_index_base` translates zero-based positions between a full list and the subset that `is_in_subset`
+selects. A query holds integer positions or a Boolean mask over the source list, one query per column.
+`"subset-to-full"` reads subset positions, and `"full-to-subset"` reads full positions; a full position outside the
+subset gives NaN. `mask` marks the available destination positions. A one-dimensional query gives one-dimensional
+outputs, as in DesignOptPy. An empty position query keeps its column count: a `(0, p)` query gives `(0, p)`
+positions and an all-False mask with `p` columns. An empty vector query gives empty positions and an all-False
+mask vector with one entry per destination position.
+
 ## Custom finite-difference plans
 
 The plan creates sample-first evaluation rows and shares each participating base evaluation.
@@ -13,7 +38,17 @@ An adapter receives the original Python model and an owned point matrix.
 No native callback reference escapes into a Python object.
 
 The default uses relative steps: `h*max(abs(x), typical_x)`, with `typical_x=1`.
-Set `relative_step=False` for absolute steps.
+Set `use_relative_step_size=False` for absolute steps.
+Three evaluation controls bound the model work. `max_evaluations` (None, no cap) is a hard cap on the rows of one
+evaluation; the plan compares its rows with the cap before any model call, so an excess raises `ValueError` and
+evaluates no row. `evaluation_batch_size` (None, one call) cuts the rows in plan order into calls of at most that
+many rows; for a model that treats its rows independently the derivative does not depend on it, but more calls cost
+more call overhead. `base_value` gives the known model rows at the single sample, one row per output group. It saves
+one row only when a fitted stencil weights offset zero, for example the forward stencil `[0, 1]`; `replaces_base_row`
+reports this, and `evaluation_points` then omits planned row 0. The value must come from the same model at the same
+sample; the plan cannot verify this. Results report `evaluations`, the rows sent to the model, and `batch_metadata`,
+one text map per call. A model or adapter that returns `FunctionEvaluation(values, metadata=...)` fills that map.
+`from_group_values(group, values)` reconstructs one group from stored rows and inserts its known base row.
 Independent lower and upper arrays accept outward infinite bounds. Equal finite bounds fix a coordinate.
 Each free coordinate shifts toward the side with more room, choosing the upper side on a tie.
 The plan then shrinks only when needed. Node, rounding-distortion, and polynomial-moment checks precede callbacks.
@@ -40,11 +75,14 @@ class StencilSampleLayout(TypedDict):
 class StencilOptions(TypedDict, total=False):
     relative_points: ArrayLike
     step_size: ArrayLike | Literal['default', 'automatic'] | None
-    relative_step: bool
+    use_relative_step_size: bool
     retain_evaluation_trace: bool
     typical_x: ArrayLike | None
     lower_bound: ArrayLike | None
     upper_bound: ArrayLike | None
+    max_evaluations: int | None
+    evaluation_batch_size: int | None
+    base_value: Sequence[ArrayLike] | None
 
 class StencilDerivativeResult(TypedDict):
     jacobian: FloatArray
@@ -55,6 +93,8 @@ class StencilDerivativeResult(TypedDict):
     step_sizes: FloatArray
     reciprocal_condition: float
     ill_conditioned: bool
+    evaluations: int
+    batch_metadata: list[dict[str, str]]
 
 class FiniteDifferenceCoefficientResult(TypedDict):
     coefficients: FloatArray
@@ -66,9 +106,9 @@ class SignalDerivativeResult(TypedDict):
     minimum_reciprocal_condition: float
     ill_conditioned: bool
 
-StencilModel: TypeAlias = Callable[[FloatArray], Sequence[ArrayLike]]
+StencilModel: TypeAlias = Callable[[FloatArray], Sequence[ArrayLike] | FunctionEvaluation]
 
-StencilAdapter: TypeAlias = Callable[[StencilModel, FloatArray], Sequence[ArrayLike]]
+StencilAdapter: TypeAlias = Callable[[StencilModel, FloatArray], Sequence[ArrayLike] | FunctionEvaluation]
 
 class StencilDifferentiationPlan:
 
@@ -95,7 +135,14 @@ class StencilDifferentiationPlan:
     def ill_conditioned(self) -> bool:
         ...
 
+    @property
+    def replaces_base_row(self) -> bool:
+        ...
+
     def from_function_values(self, values: ArrayLike) -> StencilDerivativeResult:
+        ...
+
+    def from_group_values(self, group: int, values: ArrayLike) -> StencilDerivativeResult:
         ...
 
     def evaluate(self, model: StencilModel, *, adapter: StencilAdapter | None=None) -> list[StencilDerivativeResult]:
@@ -274,15 +321,18 @@ RegionIndexArray: TypeAlias = NDArray[np.uintp]
 class RegionMetricSource(DistanceOptions, total=False):
     source: Literal['supplied', 'pooled']
 
+class DistanceFunction(Protocol):
+    def __call__(self, first: FloatArray, second: FloatArray, /) -> ArrayLike: ...
+
 class RegionDistanceOptions(TypedDict, total=False):
-    metric: RegionMetricSource
+    metric: RegionMetricSource | DistanceFunction
 
 class PointDistanceOptions(TypedDict, total=False):
     normalize_dimensions: bool
     distance: RegionDistanceOptions
 
 class BoundarySelectionOptions(TypedDict, total=False):
-    metrics: Sequence[RegionMetricSource]
+    metrics: Sequence[RegionMetricSource | DistanceFunction]
     maximum_pairwise_distances: int | None
 
 class BoundarySelectionResult(TypedDict):
@@ -359,6 +409,26 @@ def region_limit_line_search(initial: ArrayLike, directions: ArrayLike, bounds: 
 Use `{'metric': {'source': 'pooled', 'metric': 'mahalanobis'}}` for a pooled distance.
 A pooled metric accepts no supplied variance or inverse covariance.
 Use `source='supplied'`, or omit source, with the existing flat metric parameters.
+
+Distance functions (custom metrics). The four selectors also accept a Python callable in place of a metric record:
+`distance={'metric': f}` in `closest_points_with_different_labels`, `options={'distance': {'metric': f}}` in
+`select_max_distance` and `sort_min_distance`, and callable entries of `options['metrics']` in `boundary_samples`.
+`f(first, second)` receives two float64 blocks `(n_first, d)` and `(n_second, d)` and returns the
+`(n_first, n_second)` matrix of finite nonnegative distances (`DistanceFunction`). The blocks are copies in the
+coordinates of the operation, after any `normalize_dimensions` mapping:
+
+- the opposite-label selector passes the negative rows of a block as `first` and the positive rows as `second`;
+- farthest-point selection passes query blocks against all reference rows, then all query rows against the chosen row;
+- the path selector passes all rows twice in one call, and the segment from row `a` to row `b` is entry `(a, b)`.
+
+Each entry must depend only on its own two rows, because the block sizes are not part of the contract.
+A returned shape other than the requested block raises `ValueError`; NaN, an infinity, or a negative entry raises
+`RuntimeError`; an exception of `f` propagates unchanged. A function estimates no statistic, so it adds no entry to
+`effective_metrics`, and `effective_metric` is None. In `boundary_samples`, the selection of each function joins the
+union after every metric record.
+The selection rules do not depend on the metric form. A distance function therefore covers geometries that have no
+named metric, for example a weighted city-block distance, the Hamming distance, or a rank-correlation distance.
+A block call fills many pairs at once, so it costs fewer Python calls than one call per pair.
 
 Ray search observes agreement with each ray's initial Boolean state.
 `inside_step` names that state, which can be false. It does not always mean physical feasibility.

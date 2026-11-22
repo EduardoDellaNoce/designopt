@@ -193,6 +193,7 @@ class ContinuousMappingOptions(TypedDict, total=False):
     component_indices: Sequence[Sequence[int]]
     interpolation_method: Literal["pchip", "linear"]
     extrapolate: bool
+    free_interpolation_nodes: Sequence[ArrayLike] | None
 
 class ContinuousMappingSetup(TypedDict):
     """Functional mapping and copied bounds, starting values, and component groups expanded over free nodes."""
@@ -263,7 +264,13 @@ It combines directional ray moves and adaptive shell moves. Initialization failu
 Actual criterion row and call counts include initialization, ray probes, and candidate checks.
 Adaptation and distance thinning do not guarantee independent or uniformly distributed output rows.
 Criterion membership should be deterministic for meaningful feasibility and boundary evidence.
-`thinning_distance_metric` uses the existing flat `DistanceOptions` dictionary.
+`thinning_distance_metric` takes a `RegionMetricSource` record, as the region distance options do.
+A supplied record (`source` omitted or `"supplied"`) keeps its parameters fixed and checks them once before the chain.
+`{'source': 'pooled', 'metric': 'seuclidean'}` or `{'source': 'pooled', 'metric': 'mahalanobis'}` estimates the
+unbiased variance or covariance again at each max-distance selection, from the earlier returned rows and the states of
+that thinning group, after the optional `thinning_normalize_dimensions` mapping. A singular estimate (for example a
+fixed coordinate) raises `ValueError` at that selection. The pooled form follows the spread of the chain itself, so
+no caller statistic is needed; the estimate changes from one selection to the next.
 `max_steps` (default None) is a hard transition budget, checked before criterion work.
 The option `line_search_batched_first_search` (default false) sends the complete initial probe ladder of both rays
 of a directional move in one criterion call. The ladder uses the probe steps of the sequential search, so the
@@ -350,7 +357,7 @@ class CoreHitAndRunOptions(TypedDict, total=False):
     line_search_tolerance: float | None
     line_search_batched_first_search: bool
     thinning_normalize_dimensions: bool
-    thinning_distance_metric: DistanceOptions
+    thinning_distance_metric: RegionMetricSource
     max_steps: int | None
     retain_history: bool
 
@@ -654,6 +661,8 @@ class SurrogateMapping(Generic[PerformanceT, FeasibilityT]):
         default_performance: ArrayLike | None = None, default_feasibility: ArrayLike | None = None,
         performance_trusted_range: ArrayLike | None = None, feasibility_trusted_range: ArrayLike | None = None,
         mean_only: bool = False,
+        performance_measure_index: Sequence[int] | None = None,
+        feasibility_measure_index: Sequence[int] | None = None,
     ) -> SurrogateMapping[PerformanceT, FeasibilityT]: ...
     def response(
         self, samples: ArrayLike,
@@ -663,6 +672,19 @@ class SurrogateMapping(Generic[PerformanceT, FeasibilityT]):
     def last_output(self) -> SurrogateMappingMetadata[PerformanceT | Prediction, FeasibilityT | Prediction] | None: ...
     def take_output(self) -> SurrogateMappingMetadata[PerformanceT | Prediction, FeasibilityT | Prediction] | None: ...
 ```
+
+`performance_measure_index` and `feasibility_measure_index` select zero-based prediction columns of their model, in
+the given order; a repeated index repeats its column, and `None` keeps every column. The response validates the whole
+prediction first and then selects, so a design outside the trusted range has positive infinity in every selected
+column. An empty index, or an index at or above the prediction width, raises `ValueError`. The constructor checks that
+each trusted range and each measure index has the model of its group and raises `ValueError` otherwise, before any
+model call, as DesignOptPy does: a range or an index acts on model predictions only, so without the model it would
+change nothing.
+
+`ContinuousMappingOptions(free_interpolation_nodes=...)` gives explicit free node coordinates, one strictly
+increasing finite vector per functional variable inside its base-variable bounds. The vectors replace the grid of
+`number_of_free_interpolation_nodes`; fixed points then replace coincident free nodes. A node count other than one
+cannot be combined with them. Explicit nodes place the free values where the design needs resolution.
 
 ## Shared release-note fragment
 

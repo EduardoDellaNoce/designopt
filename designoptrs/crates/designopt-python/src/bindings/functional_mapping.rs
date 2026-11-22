@@ -339,6 +339,19 @@ fn setup_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<ContinuousM
                 "number_of_free_interpolation_nodes" => {
                     options.number_of_free_interpolation_nodes = node_counts(&value)?
                 }
+                // Explicit free node coordinates, one strictly increasing vector per functional variable.
+                "free_interpolation_nodes" => {
+                    options.free_interpolation_nodes = if value.is_none() {
+                        None
+                    } else {
+                        Some(
+                            value
+                                .try_iter()?
+                                .map(|nodes| Ok(nodes?.extract::<RealArray1>()?.0))
+                                .collect::<PyResult<Vec<_>>>()?,
+                        )
+                    }
+                }
                 "fixed_point_locations" => {
                     options.fixed_point_locations = if value.is_none() {
                         None

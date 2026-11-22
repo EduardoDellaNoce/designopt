@@ -6,7 +6,7 @@ import unittest
 
 import numpy as np
 
-from designoptrs import DesignBox, backtracking_search, golden_section_search, optimize_gradient
+from designoptrs import ConstraintResiduals, DesignBox, backtracking_search, golden_section_search, optimize_gradient
 from designoptrs.contracts import CustomLineSearchSelection, FloatArray
 
 
@@ -148,6 +148,36 @@ class NativeLineSearchBehavior(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "n_trials.*actual"):
             optimize_gradient("steepest-descent", lambda point: float(point[0] ** 2), [0.5],
                 DesignBox([0.0], [1.0]), line_search=incorrect_count)
+
+    def test_standalone_searches_minimize_the_evaluator_merit_with_constraints(self) -> None:
+        """Constraints and an evaluation record switch both standalone searches to the native evaluator merit.
+
+        Regression: the keywords do not reach the native _with_evaluator searches, the accepted merit record is
+        missing, the penalty does not move the accepted step, or tolerances without constraints are accepted.
+        """
+        def objective(point: FloatArray) -> float:
+            """Return a smooth scalar with its minimum at 1."""
+            return float((point[0] - 1.0) ** 2)
+
+        def residuals(point: FloatArray) -> ConstraintResiduals:
+            """Return the inequality x - 0.5 <= 0."""
+            return ConstraintResiduals([point[0] - 0.5])
+
+        plain = golden_section_search(objective, [0.0], [1.0], 2.0)
+        self.assertIsNone(plain["accepted_evaluation"])
+        merit = golden_section_search(objective, [0.0], [1.0], 2.0, constraints=residuals,
+            evaluation={"penalty_constant": 1e-3})
+        record = merit["accepted_evaluation"]
+        assert record is not None
+        self.assertEqual(record["objective"], merit["objective_value"])
+        self.assertLess(merit["step_size"], plain["step_size"])
+        # The golden-section default tolerance leaves the step within a few percent of the merit minimizer 501/1001.
+        self.assertAlmostEqual(merit["step_size"], 501.0 / 1001.0, delta=0.05)
+        armijo = backtracking_search(objective, [0.0], [1.0], 1.0, constraints=residuals,
+            evaluation={"penalty_constant": 1e-3})
+        self.assertIsNotNone(armijo["accepted_evaluation"])
+        with self.assertRaisesRegex(ValueError, "nonlinear tolerances require a constraints callback"):
+            golden_section_search(objective, [0.0], [1.0], 2.0, inequality_tolerances=[0.0])
 
 
 if __name__ == "__main__":

@@ -190,6 +190,9 @@ pub(super) fn sso_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<Bo
                     options.growth_adaptation = GrowthAdaptation::from_name(&choice)
                         .ok_or_else(|| invalid_choice("growth_adaptation", &choice))?;
                 }
+                "minimum_growth_exponent" => {
+                    options.minimum_growth_exponent = super::scalars::checked_extract(&value)?
+                }
                 "exploration_geometry_tolerance" => {
                     options.exploration_geometry_tolerance =
                         super::scalars::checked_extract(&value)?
@@ -212,6 +215,11 @@ pub(super) fn sso_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<Bo
                     options.trimming_order = TrimmingOrderMode::from_name(&choice)
                         .ok_or_else(|| invalid_choice("trimming_order", &choice))?;
                 }
+                "leanness_order" => {
+                    let choice = value.extract::<String>()?;
+                    options.leanness_order = TrimmingOrderMode::from_name(&choice)
+                        .ok_or_else(|| invalid_choice("leanness_order", &choice))?;
+                }
                 "trimming" => options.trimming = trim_options(Some(value.cast::<PyDict>()?))?,
                 "apply_leanness" => {
                     let choice = value.extract::<String>()?;
@@ -226,6 +234,9 @@ pub(super) fn sso_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<Bo
                 }
                 "save_evaluation" => {
                     options.save_evaluation = super::scalars::checked_extract(&value)?
+                }
+                "save_evaluation_metadata" => {
+                    options.save_evaluation_metadata = super::scalars::checked_extract(&value)?
                 }
                 "save_labels" => options.save_labels = super::scalars::checked_extract(&value)?,
                 "save_geometry_change" => {
@@ -309,6 +320,7 @@ pub(super) fn options_to_python<'py>(
     item.set_item("target_accepted_fraction", options.target_accepted_fraction)?;
     item.set_item("minimum_purity_reset", options.minimum_purity_reset)?;
     item.set_item("growth_adaptation", options.growth_adaptation.as_str())?;
+    item.set_item("minimum_growth_exponent", options.minimum_growth_exponent)?;
     item.set_item(
         "exploration_geometry_tolerance",
         options.exploration_geometry_tolerance,
@@ -324,6 +336,7 @@ pub(super) fn options_to_python<'py>(
         options.fixed_consolidation_iterations,
     )?;
     item.set_item("trimming_order", options.trimming_order.as_str())?;
+    item.set_item("leanness_order", options.leanness_order.as_str())?;
     let trimming = PyDict::new(py);
     trimming.set_item("slack", options.trimming.slack)?;
     trimming.set_item("maximum_passes", options.trimming.maximum_passes)?;
@@ -333,6 +346,7 @@ pub(super) fn options_to_python<'py>(
     item.set_item("retain_history", options.retain_history)?;
     item.set_item("save_evaluated_samples", options.save_evaluated_samples)?;
     item.set_item("save_evaluation", options.save_evaluation)?;
+    item.set_item("save_evaluation_metadata", options.save_evaluation_metadata)?;
     item.set_item("save_labels", options.save_labels)?;
     item.set_item(
         "save_candidate_box_before_trim",
@@ -364,6 +378,14 @@ fn trim_to_python<'py>(py: Python<'py>, result: &TrimResult) -> PyResult<Bound<'
     item.set_item("passes_completed", result.passes_completed)?;
     item.set_item("search_complete", result.search_complete)?;
     item.set_item("residual_exclusions", result.residual_exclusions)?;
+    item.set_item(
+        "residual_exclusion_indices",
+        result.residual_exclusion_indices.clone(),
+    )?;
+    item.set_item(
+        "all_requested_exclusions_removed",
+        result.all_requested_exclusions_removed(),
+    )?;
     Ok(item)
 }
 
@@ -412,17 +434,8 @@ fn iteration_to_python<'py>(
         "interval_size_after_trim",
         record.interval_size_after_trim.clone().into_pyarray(py),
     )?;
-    let timings = PyDict::new(py);
-    timings.set_item("generate", record.timings.generate)?;
-    timings.set_item("adapt_growth", record.timings.adapt_growth_rate)?;
-    timings.set_item("evaluate", record.timings.evaluate)?;
-    timings.set_item("label", record.timings.label)?;
-    timings.set_item("trimming_order", record.timings.trimming_order)?;
-    timings.set_item("trim", record.timings.trim)?;
-    timings.set_item("leanness", record.timings.leanness)?;
-    timings.set_item("measure", record.timings.measure)?;
-    timings.set_item("total", record.timings.total)?;
-    item.set_item("timings", timings)?;
+    // The shared stage record serializes directly: fourteen DesignOptPy stage names, None for a stage that did not run.
+    item.set_item("timings", to_python(py, &record.timings)?)?;
     item.set_item(
         "candidate_box_before_trim",
         record
@@ -453,6 +466,10 @@ fn iteration_to_python<'py>(
         record.evaluation.as_ref().map(|inner| PyDesignEvaluation {
             inner: inner.clone(),
         }),
+    )?;
+    item.set_item(
+        "evaluation_metadata",
+        super::metadata_to_python(py, record.evaluation_metadata.as_ref())?,
     )?;
     let labels = record
         .labels
@@ -559,6 +576,14 @@ pub(super) fn result_to_python<'py>(
         },
     )?;
     item.set_item("options", options_to_python(py, &result.options)?)?;
+    item.set_item(
+        "effective_options",
+        options_to_python(py, &result.effective_options)?,
+    )?;
+    item.set_item(
+        "evaluator_snapshot",
+        super::metadata_to_python(py, result.evaluator_snapshot.as_ref())?,
+    )?;
     let iterations = PyList::empty(py);
     for record in &result.iterations {
         iterations.append(iteration_to_python(py, record)?)?;
@@ -576,12 +601,20 @@ pub(super) fn result_to_python<'py>(
         to_python(py, &result.termination_reasons)?,
     )?;
     item.set_item(
+        "operation_summary",
+        to_python(py, &result.operation_summary)?,
+    )?;
+    item.set_item(
         "has_useful_retained_evidence",
         result.has_useful_retained_evidence,
     )?;
     item.set_item("final_measure", result.final_measure)?;
     item.set_item("domain_measure", result.domain_measure)?;
     item.set_item("elapsed_seconds", result.elapsed_seconds)?;
+    item.set_item(
+        "finalization_timings",
+        to_python(py, &result.finalization_timings)?,
+    )?;
     let provenance = result
         .random_provenance
         .as_ref()
@@ -593,13 +626,20 @@ pub(super) fn result_to_python<'py>(
         })
         .transpose()?;
     item.set_item("random_provenance", provenance)?;
+    item.set_item(
+        "initial_rng_state",
+        to_python(py, &result.initial_rng_state)?,
+    )?;
     Ok(item)
 }
 
 /// Supply custom samples with an independent per-request seed drawn from the optimizer's explicit generator.
-struct PythonSampler<'a, 'py> {
-    callback: Bound<'py, PyAny>,
-    errors: &'a RefCell<Option<PyErr>>,
+///
+/// The callable receives a copied `DesignBox`, the requested count, and a `u64` seed, and returns sample-major
+/// rows. Native code checks the shape, finiteness, and containment. The box SSO and the component samplers use it.
+pub(super) struct PythonSampler<'a, 'py> {
+    pub(super) callback: Bound<'py, PyAny>,
+    pub(super) errors: &'a RefCell<Option<PyErr>>,
 }
 impl BoxSampler for PythonSampler<'_, '_> {
     /// Pass immutable copied bounds, requested count, and a u64 seed; copy returned real sample-major rows.
@@ -660,6 +700,8 @@ impl BoxTrimmer for PythonTrimmer<'_, '_> {
                     PyValueError::new_err(format!("missing trim result field: {name}"))
                 })
             };
+            // The two residual-row keys of `trim_box` results are accepted and ignored: the workflow recounts
+            // the residual rows for every trimmer, so a returned `trim_box` result is a valid reply.
             for (key, _) in dictionary {
                 if !matches!(
                     key.extract::<String>()?.as_str(),
@@ -668,6 +710,8 @@ impl BoxTrimmer for PythonTrimmer<'_, '_> {
                         | "passes_completed"
                         | "search_complete"
                         | "residual_exclusions"
+                        | "residual_exclusion_indices"
+                        | "all_requested_exclusions_removed"
                 ) {
                     return Err(PyValueError::new_err("unknown trim result field"));
                 }
@@ -708,7 +752,10 @@ impl BoxTrimmer for PythonTrimmer<'_, '_> {
 /// Retain that optional exploration observation with save_geometry_change; no disabled diagnostic is fabricated.
 /// The scorers dictionary takes only performance_good and performance_bad. A box run keeps no physical
 /// score, so any other key raises ValueError.
-#[pyfunction(name = "optimize_box", signature = (evaluator, initial, domain, *, options=None, seed=0, progress=None, measure=None, sampler=None, trimmer=None, growth_adaptation=None, geometry_change=None, scorers=None, ordering=None, leanness_ordering=None))]
+/// evaluator_snapshot (default None) is called once as evaluator_snapshot(evaluator), after the input
+/// checks and before the first batch, also when no batch runs. The returned object (or None) is the
+/// result key evaluator_snapshot, by identity; an exception of the call propagates unchanged.
+#[pyfunction(name = "optimize_box", signature = (evaluator, initial, domain, *, options=None, seed=0, progress=None, measure=None, sampler=None, trimmer=None, growth_adaptation=None, geometry_change=None, scorers=None, ordering=None, leanness_ordering=None, evaluator_snapshot=None))]
 #[allow(
     clippy::too_many_arguments,
     reason = "Python keyword controls expose distinct model, geometry, and callback inputs."
@@ -729,11 +776,13 @@ fn py_optimize_box<'py>(
     scorers: Option<&Bound<'py, PyDict>>,
     ordering: Option<Bound<'py, PyAny>>,
     leanness_ordering: Option<Bound<'py, PyAny>>,
+    evaluator_snapshot: Option<Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let options = sso_options(options)?;
     let errors = Rc::new(RefCell::new(None));
     // A NativeEvaluator runs natively; any other callable is called through Python.
-    let mut evaluator = PythonEvaluator::new(py, evaluator, &errors)?;
+    let mut evaluator =
+        PythonEvaluator::new(py, evaluator, &errors)?.with_snapshot(evaluator_snapshot)?;
     let mut rng = ChaCha8Rng::seed_from_u64(seed);
     let mut progress_callback = |record: &BoxIterationRecord| {
         let observed = iteration_to_python(py, record)
@@ -912,26 +961,33 @@ fn py_optimize_box<'py>(
 ///
 /// Viable is a row-aligned Boolean vector. Each order lists sample rows to exclude.
 /// Return candidate_box, measure, passes_completed, search_complete, and
-/// residual_exclusions. Full trimming remains greedy and does not certify
+/// residual_exclusions, residual_exclusion_indices, and all_requested_exclusions_removed.
+/// Full trimming remains greedy and does not certify
 /// unsampled feasibility. Pass caps and inclusive-boundary conflicts remain visible.
+/// Without `candidate`, the search starts from the strict bounding box of all sample rows, as DesignOptPy does.
 /// The trimming runs without the GIL, so other Python threads can run meanwhile.
-#[pyfunction(name = "trim_box", signature = (samples, viable, orders, candidate, *, options=None))]
+#[pyfunction(name = "trim_box", signature = (samples, viable, orders, candidate=None, *, options=None))]
 fn py_trim_box<'py>(
     py: Python<'py>,
     samples: RealArray2,
     viable: BooleanArray1,
     #[pyo3(from_py_with = super::scalars::checked_extract)] orders: Vec<Vec<usize>>,
-    candidate: &PyDesignBox,
+    candidate: Option<&PyDesignBox>,
     options: Option<&Bound<'py, PyDict>>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let options = trim_options(options)?;
+    let candidate = candidate.map(|bounds| bounds.inner.clone());
     let result = py
         .detach(|| {
+            let start = match candidate {
+                Some(bounds) => bounds,
+                None => designopt_sso::trimming_bounding_box(samples.as_array())?,
+            };
             trim_box(
                 samples.as_array(),
                 viable.0.view(),
                 &orders,
-                &candidate.inner,
+                &start,
                 &options,
             )
         })

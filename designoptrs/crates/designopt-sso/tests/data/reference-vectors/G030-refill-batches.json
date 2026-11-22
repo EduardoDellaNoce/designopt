@@ -1,5 +1,5 @@
 {
- "description": "Joint product rejection sampler (DesignOptPy sample_all_feasible) with full acceptance: two one-coordinate components on [0, 1], each region fitted to its whole domain, so every proposal is accepted. count = 20 complete designs. A refill cap of 7 gives the batches 7, 7, and 6; each complete design costs one membership test per component, so attempted_count = 2 * 20. Without a cap one batch holds all 20. Rust spells the cap RegionSamplingOptions::batch_size until binding package B1 renames it. Compare the integers exactly.",
+ "description": "Joint product rejection sampler (DesignOptPy sample_all_feasible) with full acceptance: two one-coordinate components on [0, 1], each region fitted to its whole domain, so every proposal is accepted. count = 20 complete designs. A refill cap of 7 gives the batches 7, 7, and 6; each complete design costs one membership test per component, so attempted_count = 2 * 20. Without a cap one batch holds all 20. Rust spells the cap RegionSamplingOptions::maximum_refill_batch_size. Compare the integers exactly.",
  "components": 2,
  "component_domain": {
   "lower": [

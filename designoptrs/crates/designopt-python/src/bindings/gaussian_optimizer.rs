@@ -302,7 +302,7 @@ pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
 }
 
 /// Parse a maintained native covariance family name. Unknown names are errors.
-fn kernel(value: &Bound<'_, PyAny>) -> PyResult<designopt_surrogate::GaussianKernel> {
+pub(super) fn kernel(value: &Bound<'_, PyAny>) -> PyResult<designopt_surrogate::GaussianKernel> {
     use designopt_surrogate::GaussianKernel as K;
     match value.extract::<String>()?.as_str() {
         "squared_exponential" => Ok(K::SquaredExponential),
@@ -315,7 +315,7 @@ fn kernel(value: &Bound<'_, PyAny>) -> PyResult<designopt_surrogate::GaussianKer
 }
 
 /// Parse a maintained native trend family. Quadratic contains pure squares and no cross products.
-fn basis(value: &Bound<'_, PyAny>) -> PyResult<designopt_surrogate::GaussianBasis> {
+pub(super) fn basis(value: &Bound<'_, PyAny>) -> PyResult<designopt_surrogate::GaussianBasis> {
     use designopt_surrogate::GaussianBasis as B;
     match value.extract::<String>()?.as_str() {
         "zero" => Ok(B::Zero),
@@ -437,6 +437,9 @@ pub(super) fn construct_model(dictionary: Option<&Bound<'_, PyDict>>) -> PyResul
             match name.as_str() {
                 "kernel" => options.kernel = kernel(&value)?,
                 "basis" => options.basis = basis(&value)?,
+                // A list with a Python callable is installed by the Surrogate constructor instead.
+                "kernel_candidates" | "basis_candidates"
+                    if super::surrogate::has_callable_entry(&value)? => {}
                 "kernel_candidates" => {
                     options.kernel_candidates = if value.is_none() {
                         None

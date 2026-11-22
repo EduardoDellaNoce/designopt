@@ -13,6 +13,7 @@ use designopt_surrogate::{
     StepwiseUpper, SupportVectorRegressionOptions, SupportVectorSurrogate, SurrogateModel,
     TrainableModel, TrainingData, UncertaintyKind,
 };
+use designopt_surrogate::{GaussianBasisCandidate, GaussianKernelCandidate};
 use designopt_surrogate::{
     RandomFeatureKernelOptions, RandomFeatureKernelSurrogate, RegressionFactoryFamily,
     RegressionFactoryOptions, RegressionFactorySearch, RegressionFactorySurrogate,
@@ -98,7 +99,8 @@ pub(super) enum NativeSurrogate {
     SupportVector(SupportVectorSurrogate),
     Tree(RegressionTreeSurrogate),
     Ensemble(EnsembleTreeSurrogate),
-    Neural(NeuralNetworkSurrogate),
+    // Boxed, as the Gaussian and factory families are: the validation fields made it the largest variant.
+    Neural(Box<NeuralNetworkSurrogate>),
     Nonlinear(NonlinearSurrogate),
     Stepwise(StepwiseLinearSurrogate),
     RandomFeature(Box<RandomFeatureKernelSurrogate>),
@@ -117,7 +119,7 @@ impl NativeSurrogate {
             Self::SupportVector(model) => model,
             Self::Tree(model) => model,
             Self::Ensemble(model) => model,
-            Self::Neural(model) => model,
+            Self::Neural(model) => model.as_ref(),
             Self::Nonlinear(model) => model,
             Self::Stepwise(model) => model,
             Self::RandomFeature(model) => model.as_ref(),
@@ -135,7 +137,7 @@ impl NativeSurrogate {
             Self::SupportVector(model) => model,
             Self::Tree(model) => model,
             Self::Ensemble(model) => model,
-            Self::Neural(model) => model,
+            Self::Neural(model) => model.as_mut(),
             Self::Nonlinear(model) => model,
             Self::Stepwise(model) => model,
             Self::RandomFeature(model) => model.as_mut(),
@@ -369,6 +371,14 @@ pub(super) fn construct(
                             settings.allow_nonconvergence = checked_extract(&value)?
                         }
                         "retain_history" => settings.retain_history = checked_extract(&value)?,
+                        // Held-out share in [0, 1) for early stopping; zero (default) keeps every row for training.
+                        "validation_fraction" => {
+                            settings.validation_fraction = checked_extract(&value)?
+                        }
+                        // Positive count of recorded iterates without a new lowest validation loss.
+                        "validation_patience" => {
+                            settings.validation_patience = checked_extract(&value)?
+                        }
                         "activation" => {
                             settings.activation = match value.extract::<String>()?.as_str() {
                                 "tanh" => NeuralActivation::Tanh,
@@ -407,8 +417,8 @@ pub(super) fn construct(
             {
                 settings.l2_regularization = 0.0;
             }
-            Ok(NativeSurrogate::Neural(NeuralNetworkSurrogate::new(
-                settings,
+            Ok(NativeSurrogate::Neural(Box::new(
+                NeuralNetworkSurrogate::new(settings),
             )))
         }
         "nonlinear" => {
@@ -418,12 +428,17 @@ pub(super) fn construct(
                     let name: String = key.extract()?;
                     match name.as_str() {
                         "initial_parameters" => {
-                            // One float list: empty keeps the automatic start, a nonempty list is shared by every output.
-                            let start: Vec<f64> = checked_extract(&value)?;
-                            settings.initial_parameters = if start.is_empty() {
-                                NonlinearInitialParameters::Automatic
+                            // A list of float lists gives one start per output, in output order. One float
+                            // list: empty keeps the automatic start, a nonempty list is shared by every output.
+                            settings.initial_parameters = if nested_sequence(&value)? {
+                                NonlinearInitialParameters::PerOutput(checked_extract(&value)?)
                             } else {
-                                NonlinearInitialParameters::Shared(start)
+                                let start: Vec<f64> = checked_extract(&value)?;
+                                if start.is_empty() {
+                                    NonlinearInitialParameters::Automatic
+                                } else {
+                                    NonlinearInitialParameters::Shared(start)
+                                }
                             };
                         }
                         "parameter_bounds" => settings.parameter_bounds = checked_extract(&value)?,
@@ -695,9 +710,111 @@ pub(super) struct PySurrogate {
     pub(super) errors: Rc<RefCell<Option<PyErr>>>,
 }
 
+/// Return true when the first entry of a sequence is itself a sequence: a list of start vectors.
+///
+/// Input: the `initial_parameters` value. Output: false for an empty sequence and for a flat list of numbers.
+fn nested_sequence(value: &Bound<'_, PyAny>) -> PyResult<bool> {
+    let Some(first) = value.try_iter()?.next().transpose()? else {
+        return Ok(false);
+    };
+    Ok(!first.is_instance_of::<pyo3::types::PyString>() && first.try_iter().is_ok())
+}
+
+/// Return true when a candidate list holds a Python callable, so the constructor installs it as callbacks.
+///
+/// Input: the value of `kernel_candidates` or `basis_candidates`. Output: false for None or a list of names.
+pub(super) fn has_callable_entry(value: &Bound<'_, PyAny>) -> PyResult<bool> {
+    if value.is_none() || value.is_instance_of::<pyo3::types::PyString>() {
+        return Ok(false);
+    }
+    for entry in value.try_iter()? {
+        if entry?.is_callable() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Wrap a Python covariance `(left, right, length_scales) -> matrix` as a native covariance callback.
+///
+/// The callable receives owned copies of two point blocks in fitting coordinates and the length scales, and
+/// returns the covariance matrix. The first Python exception is kept in `failures`.
+fn python_covariance(
+    callback: Py<PyAny>,
+    failures: Rc<RefCell<Option<PyErr>>>,
+) -> impl Fn(
+    ArrayView2<'_, f64>,
+    ArrayView2<'_, f64>,
+    ArrayView1<'_, f64>,
+) -> designopt_core::Result<Array2<f64>>
++ 'static {
+    move |left: ArrayView2<'_, f64>, right: ArrayView2<'_, f64>, scales: ArrayView1<'_, f64>| {
+        Python::attach(|py| {
+            let result = callback
+                .call1(
+                    py,
+                    (
+                        left.to_owned().into_pyarray(py),
+                        right.to_owned().into_pyarray(py),
+                        scales.to_owned().into_pyarray(py),
+                    ),
+                )
+                .and_then(|value| value.extract::<RealArray2>(py));
+            match result {
+                Ok(value) => Ok(value.0),
+                Err(error) => super::callback_failure(&failures, error),
+            }
+        })
+    }
+}
+
+/// Wrap a Python trend `(samples) -> basis matrix` as a native trend callback.
+///
+/// The callable receives an owned copy of the samples in fitting coordinates and returns one basis row per sample.
+/// The first Python exception is kept in `failures`.
+fn python_trend(
+    callback: Py<PyAny>,
+    failures: Rc<RefCell<Option<PyErr>>>,
+) -> impl Fn(ArrayView2<'_, f64>) -> designopt_core::Result<Array2<f64>> + 'static {
+    move |samples: ArrayView2<'_, f64>| {
+        Python::attach(|py| {
+            match callback
+                .call1(py, (samples.to_owned().into_pyarray(py),))
+                .and_then(|value| value.extract::<RealArray2>(py))
+            {
+                Ok(value) => Ok(value.0),
+                Err(error) => super::callback_failure(&failures, error),
+            }
+        })
+    }
+}
+
+/// Return the Gaussian candidate list of the options when one entry is a Python callable, else None.
+fn callable_candidates<'py>(
+    options: Option<&Bound<'py, PyDict>>,
+    key: &str,
+) -> PyResult<Option<Vec<Bound<'py, PyAny>>>> {
+    let Some(list) = options
+        .map(|value| value.get_item(key))
+        .transpose()?
+        .flatten()
+    else {
+        return Ok(None);
+    };
+    if !has_callable_entry(&list)? {
+        return Ok(None);
+    }
+    Ok(Some(list.try_iter()?.collect::<PyResult<Vec<_>>>()?))
+}
+
 #[pymethods]
 impl PySurrogate {
     /// Construct an unfitted native family; numerical options are checked during fitting.
+    ///
+    /// `kernel_candidates` and `basis_candidates` of the gaussian-process options may mix built-in names with
+    /// Python callables of the `covariance` and `trend` forms; callable entry `k` gets the name
+    /// `python_covariance_<k>` or `python_trend_<k>` (its list position) in scores and provenance. A fixed
+    /// `covariance` or `trend` together with a callable list of its axis raises `ValueError`.
     #[new]
     #[pyo3(signature = (kind="linear", *, options=None, covariance=None, trend=None, response=None, jacobian=None))]
     fn new(
@@ -710,6 +827,61 @@ impl PySurrogate {
     ) -> PyResult<Self> {
         let mut inner = construct(kind, options)?;
         let errors = Rc::new(RefCell::new(None));
+        let kernel_list = callable_candidates(options, "kernel_candidates")?;
+        let basis_list = callable_candidates(options, "basis_candidates")?;
+        if (covariance.is_some() && kernel_list.is_some())
+            || (trend.is_some() && basis_list.is_some())
+        {
+            return Err(PyValueError::new_err(
+                "a fixed covariance or trend replaces a callable candidate list of its axis; supply one",
+            ));
+        }
+        if let NativeSurrogate::Gaussian(model) = &mut inner {
+            if let Some(entries) = kernel_list {
+                let candidates = entries
+                    .iter()
+                    .enumerate()
+                    .map(|(position, entry)| {
+                        if entry.is_callable() {
+                            Ok(GaussianKernelCandidate::callback(
+                                format!("python_covariance_{position}"),
+                                python_covariance(entry.clone().unbind(), errors.clone()),
+                            ))
+                        } else {
+                            Ok(GaussianKernelCandidate::Builtin(
+                                super::gaussian_optimizer::kernel(entry)?,
+                            ))
+                        }
+                    })
+                    .collect::<PyResult<Vec<_>>>()?;
+                **model = (**model)
+                    .clone()
+                    .with_kernel_candidates(candidates)
+                    .map_err(native_error)?;
+            }
+            if let Some(entries) = basis_list {
+                let candidates = entries
+                    .iter()
+                    .enumerate()
+                    .map(|(position, entry)| {
+                        if entry.is_callable() {
+                            Ok(GaussianBasisCandidate::callback(
+                                format!("python_trend_{position}"),
+                                python_trend(entry.clone().unbind(), errors.clone()),
+                            ))
+                        } else {
+                            Ok(GaussianBasisCandidate::Builtin(
+                                super::gaussian_optimizer::basis(entry)?,
+                            ))
+                        }
+                    })
+                    .collect::<PyResult<Vec<_>>>()?;
+                **model = (**model)
+                    .clone()
+                    .with_basis_candidates(candidates)
+                    .map_err(native_error)?;
+            }
+        }
         if covariance.is_some() || trend.is_some() {
             let NativeSurrogate::Gaussian(model) = &mut inner else {
                 return Err(PyValueError::new_err(
@@ -717,49 +889,18 @@ impl PySurrogate {
                 ));
             };
             if let Some(callback) = covariance {
-                let failures = errors.clone();
                 **model = (**model)
                     .clone()
                     .with_covariance(
                         "python_covariance",
-                        move |left: ArrayView2<'_, f64>,
-                              right: ArrayView2<'_, f64>,
-                              scales: ArrayView1<'_, f64>| {
-                            Python::attach(|py| {
-                                let result = callback
-                                    .call1(
-                                        py,
-                                        (
-                                            left.to_owned().into_pyarray(py),
-                                            right.to_owned().into_pyarray(py),
-                                            scales.to_owned().into_pyarray(py),
-                                        ),
-                                    )
-                                    .and_then(|value| value.extract::<RealArray2>(py));
-                                match result {
-                                    Ok(value) => Ok(value.0),
-                                    Err(error) => super::callback_failure(&failures, error),
-                                }
-                            })
-                        },
+                        python_covariance(callback, errors.clone()),
                     )
                     .map_err(native_error)?;
             }
             if let Some(callback) = trend {
-                let failures = errors.clone();
                 **model = (**model)
                     .clone()
-                    .with_trend("python_trend", move |samples: ArrayView2<'_, f64>| {
-                        Python::attach(|py| {
-                            match callback
-                                .call1(py, (samples.to_owned().into_pyarray(py),))
-                                .and_then(|value| value.extract::<RealArray2>(py))
-                            {
-                                Ok(value) => Ok(value.0),
-                                Err(error) => super::callback_failure(&failures, error),
-                            }
-                        })
-                    })
+                    .with_trend("python_trend", python_trend(callback, errors.clone()))
                     .map_err(native_error)?;
             }
         }
@@ -1355,6 +1496,10 @@ impl TrainableModel for NativeSurrogate {
         weights: Option<ArrayView1<'_, f64>>,
     ) -> designopt_core::Result<()> {
         self.model_mut().fit_weighted(x, y, weights)
+    }
+    /// Forward the weight capability of the selected native family.
+    fn supports_sample_weights(&self) -> bool {
+        self.model().supports_sample_weights()
     }
     /// Return native predictor-count evidence for adjusted R-squared.
     fn n_predictors(&self) -> Option<usize> {

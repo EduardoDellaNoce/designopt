@@ -5,6 +5,7 @@ use designopt_core::DesignOptError;
 use designopt_point::differentiation::{
     CoordinateControl, DEFAULT_GRADIENT_STEP, DEFAULT_HESSIAN_STEP,
 };
+use designopt_point::gradient_methods::LocalOptions;
 use designopt_point::{differentiation, gradient_methods};
 use ndarray::{Array1, Array2, ArrayView1, Ix2};
 use numpy::{IntoPyArray, PyArray1, PyArray2};
@@ -269,6 +270,77 @@ fn py_inverse_update<'py>(
     Ok((matrix.into_pyarray(py), applied))
 }
 
+/// Update a native inverse BFGS matrix and explain the decision in a record.
+///
+/// Inputs follow bfgs_inverse_update: a finite symmetric square inverse_hessian H, finite step s and
+/// gradient_change y of the same nonzero length, and a finite nonnegative curvature_tolerance t.
+/// include_terms=True also stores the three n-by-n terms of H + second_term - third_term when the
+/// update arithmetic ran. Return the next matrix (an unchanged copy when skipped) and a record with
+/// applied, skip_reason (None, "no-change", "curvature", or "nonfinite", checked in that order),
+/// curvature s^T y, curvature_threshold t*|s||y|, first_term, second_term, and third_term.
+/// The matrix and applied flag equal those of bfgs_inverse_update bit for bit. An absent term is
+/// None, which means unavailable, not zero. Invalid input raises ValueError before arithmetic.
+#[pyfunction(name = "bfgs_inverse_update_with_record", signature = (inverse_hessian, step, gradient_change, *, curvature_tolerance=1e-12, include_terms=false))]
+fn py_inverse_update_with_record<'py>(
+    py: Python<'py>,
+    inverse_hessian: RealArray2,
+    step: RealArray1,
+    gradient_change: RealArray1,
+    #[pyo3(from_py_with = super::scalars::checked_extract)] curvature_tolerance: f64,
+    #[pyo3(from_py_with = super::scalars::checked_extract)] include_terms: bool,
+) -> PyResult<(Bound<'py, PyArray2<f64>>, Bound<'py, PyDict>)> {
+    let (matrix, record) = differentiation::bfgs_inverse_update_with_record(
+        &inverse_hessian.0,
+        step.as_array(),
+        gradient_change.as_array(),
+        curvature_tolerance,
+        include_terms,
+    )
+    .map_err(native_error)?;
+    let item = PyDict::new(py);
+    item.set_item("applied", record.applied)?;
+    item.set_item(
+        "skip_reason",
+        record
+            .skip_reason
+            .map(differentiation::BfgsSkipReason::as_str),
+    )?;
+    item.set_item("curvature", record.curvature)?;
+    item.set_item("curvature_threshold", record.curvature_threshold)?;
+    for (name, term) in [
+        ("first_term", record.first_term),
+        ("second_term", record.second_term),
+        ("third_term", record.third_term),
+    ] {
+        item.set_item(name, term.map(|term| term.into_pyarray(py)))?;
+    }
+    Ok((matrix.into_pyarray(py), item))
+}
+
+/// Decide whether two successive objective values differ by at most a combined tolerance.
+///
+/// Return True when |current_value - previous_value| <= absolute_tolerance + relative_tolerance *
+/// max(|current_value|, |previous_value|). Either value NaN or infinite returns False; two zeros pass.
+/// The tolerances are finite and nonnegative, else ValueError. The default absolute_tolerance 1e-6
+/// is the native objective_tolerance of the local methods; relative_tolerance=0 keeps the plain absolute
+/// test bit for bit. The relative branch divides by max(|current_value|, |previous_value|), so it cannot
+/// overflow near the float64 limit. A small change shows stagnation, not stationarity.
+#[pyfunction(name = "objective_change_within_tolerance", signature = (previous_value, current_value, *, absolute_tolerance=LocalOptions::default().objective_tolerance, relative_tolerance=0.0), text_signature = "(previous_value, current_value, *, absolute_tolerance=1e-06, relative_tolerance=0.0)")]
+fn py_objective_change_within_tolerance(
+    #[pyo3(from_py_with = super::scalars::checked_extract)] previous_value: f64,
+    #[pyo3(from_py_with = super::scalars::checked_extract)] current_value: f64,
+    #[pyo3(from_py_with = super::scalars::checked_extract)] absolute_tolerance: f64,
+    #[pyo3(from_py_with = super::scalars::checked_extract)] relative_tolerance: f64,
+) -> PyResult<bool> {
+    gradient_methods::objective_change_within_tolerance(
+        previous_value,
+        current_value,
+        absolute_tolerance,
+        relative_tolerance,
+    )
+    .map_err(native_error)
+}
+
 /// Apply a native Powell-damped direct BFGS Hessian update.
 ///
 /// Return an owned finite matrix and a record with skipped,damping,curvature,model_curvature.
@@ -335,6 +407,18 @@ fn py_fletcher_reeves(current: RealArray1, previous: RealArray1) -> PyResult<f64
         .map_err(native_error)
 }
 
+/// Read optional general stencil offsets of a numerical derivative.
+///
+/// Input: None, which keeps the nominal stencil, or a real vector. The native option validation requires
+/// distinct finite integers (at least two for a first derivative, three for a Hessian) before any callback.
+pub(super) fn relative_points(value: &Bound<'_, PyAny>) -> PyResult<Option<ndarray::Array1<f64>>> {
+    if value.is_none() {
+        Ok(None)
+    } else {
+        Ok(Some(value.extract::<super::RealArray1>()?.0))
+    }
+}
+
 /// Register complete public native bounded derivative and curvature utilities.
 pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(py_gradient, module)?)?;
@@ -343,6 +427,11 @@ pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(py_jacobian, module)?)?;
     module.add_function(wrap_pyfunction!(py_projected_norm, module)?)?;
     module.add_function(wrap_pyfunction!(py_inverse_update, module)?)?;
+    module.add_function(wrap_pyfunction!(py_inverse_update_with_record, module)?)?;
+    module.add_function(wrap_pyfunction!(
+        py_objective_change_within_tolerance,
+        module
+    )?)?;
     module.add_function(wrap_pyfunction!(py_damped_update, module)?)?;
     module.add_function(wrap_pyfunction!(py_negligible_step, module)?)?;
     module.add_function(wrap_pyfunction!(py_fletcher_reeves, module)?)?;

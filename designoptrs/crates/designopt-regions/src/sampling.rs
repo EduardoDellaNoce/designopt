@@ -23,24 +23,25 @@ use std::time::Instant;
 #[derive(Debug, Clone, Serialize)]
 pub struct RegionSamplingOptions {
     /// Maximum region membership rows per request, including rejected proposals. Default None, no cap.
-    pub maximum_proposals: Option<usize>,
+    pub maximum_evaluations: Option<usize>,
     /// Maximum proposal batches per request, and per component in a component request. Default 1000. None disables this cap.
     /// Fresh padding and shape fillers are not rejection batches, so this cap does not apply to them.
     pub maximum_batches: Option<usize>,
-    /// Positive maximum proposal rows per batch. Default None, so one batch holds the requested row count.
-    pub batch_size: Option<usize>,
+    /// Positive maximum proposal rows per batch (refill). Default None, so one batch holds the requested row count.
+    pub maximum_refill_batch_size: Option<usize>,
     /// Size each rejection batch after the first by the rows still missing. Default false.
     ///
-    /// False: every batch holds `min(count, batch_size, remaining proposals)` rows, as in DesignOptPy.
+    /// False: every batch holds `min(count, maximum_refill_batch_size, remaining proposals)` rows, as in DesignOptPy.
     /// True: a batch after the first that follows at least one accepted row holds
-    /// `ceil(1.25 * missing * proposals / accepted)` rows, at least `missing` and at most the default batch size
-    /// (`designopt_core::need_sized_batch`, the rule of `BoxRegionSamplingOptions::adaptive_batch_size`).
-    /// `missing` is the count of rows still needed, and `proposals / accepted` is the inverse of the observed
-    /// acceptance fraction. The factor 1.25 makes a short batch less likely.
+    /// `ceil(missing * proposals / accepted)` rows in exact integer arithmetic, at least one and at most the default
+    /// batch size (`designopt_core::need_sized_batch`, the rule of `BoxRegionSamplingOptions::adaptive_batch_size`
+    /// and of DesignOptPy). `missing` is the count of rows still needed, and `proposals / accepted` is the inverse
+    /// of the observed acceptance fraction. The rule has no safety factor.
     ///
     /// Theory: rows after the last needed accepted row are discarded, so a full late batch at a high acceptance
     /// fraction labels many rows for nothing. At fraction 0.9 and 1000 rows, the second full batch labels
-    /// 1000 rows to find about 100. A batch sized by the need labels about 140 rows instead.
+    /// 1000 rows to find about 100. A batch sized by the need labels about 112 rows instead. Its expected
+    /// acceptance equals the need, so it falls short in about half of the cases, and one more batch follows.
     /// Every batch draws its rows one after another from the same generator and the same proposal box, so the
     /// batches only cut one proposal stream at other places. Both modes keep the first accepted rows of that
     /// stream, so the returned samples and padding rows are the same.
@@ -60,9 +61,9 @@ impl Default for RegionSamplingOptions {
     /// An empty region therefore ends with an error after at most `1000 * count` proposals.
     fn default() -> Self {
         Self {
-            maximum_proposals: None,
+            maximum_evaluations: None,
             maximum_batches: Some(1000),
-            batch_size: None,
+            maximum_refill_batch_size: None,
             adaptive_batch_size: false,
             maximum_padding: 0,
             retain_history: false,
@@ -166,7 +167,7 @@ pub fn sample_region(
 /// Draw independent uniform rows inside the region by rejecting uniform proposal-box rows outside it.
 ///
 /// Require a positive batch size and a proposal box containing every accepted point.
-/// The result holds exactly `count` rows. Each batch holds `min(count, batch_size, remaining proposals)` rows.
+/// The result holds exactly `count` rows. Each batch holds `min(count, maximum_refill_batch_size, remaining proposals)` rows.
 /// With `adaptive_batch_size`, a later batch is sized by the rows still missing instead (see that option).
 /// Rows after the last needed accepted row are unused, so they do not become padding.
 /// An exhausted limit returns `RegionError::SamplingLimit` and no partial sample, because a partial sample would not have the requested size.
@@ -189,9 +190,9 @@ pub fn sample_rejection<R: CandidateRegion + ?Sized>(
             "dynamic region does not declare proposal-restricted rejection sampling",
         ));
     }
-    if options.batch_size == Some(0) {
+    if options.maximum_refill_batch_size == Some(0) {
         return Err(RegionError::InvalidInput(
-            "sampling batch_size must be positive".into(),
+            "sampling maximum_refill_batch_size must be positive".into(),
         ));
     }
     let start = Instant::now();
@@ -209,7 +210,7 @@ pub fn sample_rejection<R: CandidateRegion + ?Sized>(
         let limit = if options.maximum_batches.is_some_and(|cap| batches >= cap) {
             Some(RegionSamplingTermination::BatchLimit)
         } else if options
-            .maximum_proposals
+            .maximum_evaluations
             .is_some_and(|cap| proposals >= cap)
         {
             Some(RegionSamplingTermination::ProposalLimit)
@@ -226,9 +227,12 @@ pub fn sample_rejection<R: CandidateRegion + ?Sized>(
             });
         }
         let remaining = options
-            .maximum_proposals
+            .maximum_evaluations
             .map_or(usize::MAX, |cap| cap - proposals);
-        let full_batch = options.batch_size.unwrap_or(count).min(count);
+        let full_batch = options
+            .maximum_refill_batch_size
+            .unwrap_or(count)
+            .min(count);
         let batch_count = if options.adaptive_batch_size && accepted > 0 {
             need_sized_batch(count - accepted, proposals, accepted, full_batch)
         } else {
@@ -395,9 +399,9 @@ pub fn sample_hit_and_run(
                     .min(options.maximum_seed_proposals)
             });
         let seed_options = RegionSamplingOptions {
-            maximum_proposals: Some(available),
+            maximum_evaluations: Some(available),
             maximum_batches: None,
-            batch_size: None,
+            maximum_refill_batch_size: None,
             adaptive_batch_size: false,
             maximum_padding: 0,
             retain_history: false,

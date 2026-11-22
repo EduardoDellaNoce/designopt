@@ -42,6 +42,23 @@ from designoptpy.sso.regions import BoundingBoxRegion, PlanarRegion, RegionQuery
 from designoptpy.sso.regions._planar_geometry import planar_rounding_factor
 
 type IntersectionDecision = Literal["interior", "empty", "undecided", "not-applicable"]
+type LinearProgramStatus = Literal[
+    "optimal", "max_iterations", "infeasible", "unbounded", "numerical_error"
+]
+
+_LINEAR_PROGRAM_STATUS: dict[int, LinearProgramStatus] = {
+    0: "optimal",
+    1: "max_iterations",
+    2: "infeasible",
+    3: "unbounded",
+    4: "numerical_error",
+}
+"""Status name of each SciPy ``linprog`` status integer.
+
+The names are the ``OptimizationStatus`` values of DesignOptPy and DesignOptRs. The SciPy
+integer is a detail of one backend, so the evidence stores the name. Any other integer maps
+to ``"numerical_error"``, as in the point linear-program adapter.
+"""
 
 DEFAULT_FEASIBILITY_TOLERANCE = 1e-6
 """Default absolute allowance of inequality and equality residuals in family verification."""
@@ -89,8 +106,10 @@ class PolyhedralIntersection(ImmutableArrayRecord):
         the LP solver tolerance.
     row_count : int
         Number of linear inequality rows: plane rows of the regions and caller inequality rows.
-    solver_status : int | None
-        SciPy ``linprog`` status of the LP (0 for an optimum), or ``None`` without an LP.
+    solver_status : LinearProgramStatus | None
+        Status name of the LP solve: ``"optimal"``, ``"max_iterations"``, ``"infeasible"``,
+        ``"unbounded"``, or ``"numerical_error"``. ``None`` without an LP.
+        DesignOptRs ``PolyhedralEvidence.solver_status`` holds the same names.
     largest_normalized_residual : float | None
         Optimal value ``s`` of the LP: the largest normalized row residual of the center, in
         unit-box coordinates. Negative for ``"interior"``. ``None`` without an optimum.
@@ -118,7 +137,7 @@ class PolyhedralIntersection(ImmutableArrayRecord):
     decision: IntersectionDecision
     point: FloatArray | None
     row_count: int
-    solver_status: int | None = None
+    solver_status: LinearProgramStatus | None = None
     largest_normalized_residual: float | None = None
     certificate_residual: float | None = None
     core: tuple[int, ...] | None = None
@@ -294,7 +313,7 @@ def polyhedral_intersection(
     widths = upper - lower
 
     def undecided(
-        status: int | None = None,
+        status: LinearProgramStatus | None = None,
         value: float | None = None,
         residual: float | None = None,
         minimax: FloatArray | None = None,
@@ -303,8 +322,8 @@ def polyhedral_intersection(
 
         Parameters
         ----------
-        status : int | None, default=None
-            SciPy ``linprog`` status, or ``None`` without an LP.
+        status : LinearProgramStatus | None, default=None
+            Status name of the LP solve, or ``None`` without an LP.
         value : float | None, default=None
             LP optimum ``s``, or ``None`` without an optimum.
         residual : float | None, default=None
@@ -382,7 +401,7 @@ def polyhedral_intersection(
         bounds=[(0.0, 1.0)] * free_count + [(None, None)],
         method="highs",
     )
-    status = int(result.status)
+    status = _LINEAR_PROGRAM_STATUS.get(int(result.status), "numerical_error")
     if result.status != 0:
         return undecided(status)
     value = float(result.fun)

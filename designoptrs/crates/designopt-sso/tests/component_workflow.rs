@@ -327,7 +327,7 @@ fn component_work_limits_preserve_last_accepted_regions_and_counts() {
     );
     let sampler_limit = ComponentSsoOptions {
         sampling: designopt_regions::RegionSamplingOptions {
-            maximum_proposals: Some(1),
+            maximum_evaluations: Some(1),
             ..designopt_regions::RegionSamplingOptions::default()
         },
         ..capped

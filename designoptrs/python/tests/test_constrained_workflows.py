@@ -7,7 +7,8 @@ import unittest
 import numpy as np
 
 from designoptrs import (ConstraintResiduals, DesignBox, PointBounds, find_feasible_start, nelder_mead,
-    optimize_constrained, optimize_population_domain, pareto_search_domain, pattern_search_with_constraints)
+    nonlinear_constraint_violation, optimize_constrained, optimize_population_domain, pareto_search_domain,
+    pattern_search_with_constraints, verify_constrained_stationarity)
 from designoptrs.contracts import ConstrainedMethod, ConstrainedOptions, EvaluationCounts, FloatArray
 
 
@@ -301,6 +302,51 @@ class NativeConstrainedBehavior(unittest.TestCase):
         np.testing.assert_array_equal(reused["point"], fresh["point"])
         self.assertLess(reused["counts"]["objective"], fresh["counts"]["objective"])
         self.assertLess(reused["counts"]["constraints"], fresh["counts"]["constraints"])
+
+    def test_standalone_stationarity_check_and_violation_measure_report_native_evidence(self) -> None:
+        """The standalone check and the recovery measure reach their native implementations.
+
+        Regression: verify_constrained_stationarity ignores an active constraint, does not pass its derivative
+        controls (use_relative_step_size, typical_x, evaluation_batch_size) or providers, or
+        nonlinear_constraint_violation drops the equality weight or turns a rejecting residual into a finite value.
+        """
+        def objective(point: FloatArray) -> float:
+            """Return a scalar whose descent direction points into the constraint."""
+            return float((point[0] - 1.0) ** 2)
+
+        def residuals(point: FloatArray) -> ConstraintResiduals:
+            """Return the inequality x - 0.5 <= 0, active at 0.5."""
+            return ConstraintResiduals([point[0] - 0.5])
+
+        bounds = DesignBox([-2.0], [2.0])
+        constrained = verify_constrained_stationarity(objective, [0.5], bounds, constraints=residuals,
+            inequality_tolerances=[1e-8], use_relative_step_size=False, typical_x=2.0, evaluation_batch_size=1)
+        self.assertTrue(constrained["stationary"])
+        np.testing.assert_array_equal(constrained["active_inequalities"], [True])
+        self.assertEqual(constrained["gradient_evaluations"], 1)
+        free = verify_constrained_stationarity(objective, [0.5], bounds)
+        self.assertFalse(free["stationary"])
+        measure = free["measure"]
+        assert measure is not None
+        self.assertGreater(measure, free["threshold"])
+        gradient_calls: list[float] = []
+
+        def gradient(point: FloatArray) -> FloatArray:
+            """Return the analytic gradient and record the requested design."""
+            gradient_calls.append(float(point[0]))
+            return np.array([2.0 * (point[0] - 1.0)])
+
+        analytic = verify_constrained_stationarity(objective, [0.5], bounds, objective_value=0.25, gradient=gradient)
+        self.assertEqual(gradient_calls, [0.5])
+        self.assertFalse(analytic["stationary"])
+        with self.assertRaisesRegex(ValueError, "nonlinear tolerances require a constraints callback"):
+            verify_constrained_stationarity(objective, [0.5], bounds, inequality_tolerances=[0.0])
+        mixed = ConstraintResiduals([0.25, -1.0, -np.inf], [0.5, -0.5])
+        self.assertEqual(nonlinear_constraint_violation(mixed), 0.25 + 0.5)
+        self.assertEqual(nonlinear_constraint_violation(mixed, equality_residual_weight=0.0), 0.25)
+        self.assertEqual(nonlinear_constraint_violation(ConstraintResiduals([np.inf])), np.inf)
+        with self.assertRaisesRegex(ValueError, "equality_residual_weight must be finite and nonnegative"):
+            nonlinear_constraint_violation(mixed, equality_residual_weight=-1.0)
 
 
 if __name__ == "__main__":

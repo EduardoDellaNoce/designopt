@@ -22,11 +22,11 @@ use designopt_sso::component_strategies::{
 };
 use designopt_sso::components::*;
 use designopt_sso::{
-    GrowthAdaptation, LeannessPolicy, RandomProvenance, RequirementSpace, TrimmingOrderMode,
-    TrimmingPasses,
+    BoxSampler, GrowthAdaptation, LeannessPolicy, RandomProvenance, RequirementSpace,
+    TrimmingOrderMode, TrimmingPasses,
 };
 use numpy::IntoPyArray;
-use pyo3::exceptions::PyValueError;
+use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
 use rand::SeedableRng;
@@ -68,15 +68,31 @@ pub(super) struct PyComponentLayout {
 }
 #[pymethods]
 impl PyComponentLayout {
-    /// Validate nonempty components covering every coordinate exactly once; preserve local coordinate order.
+    /// Validate nonempty disjoint components; preserve local coordinate order.
+    ///
+    /// With `require_complete=True` (the default) the components must cover every coordinate exactly once.
+    /// `require_complete=False` accepts a partial layout whose components leave some coordinates out; the
+    /// component workflows that need a complete partition reject it before any work.
     #[new]
+    #[pyo3(signature = (indices, dimension, require_complete=true))]
     fn new(
         #[pyo3(from_py_with = checked_extract)] indices: Vec<Vec<usize>>,
         #[pyo3(from_py_with = checked_extract)] dimension: usize,
+        #[pyo3(from_py_with = checked_extract)] require_complete: bool,
     ) -> PyResult<Self> {
+        let inner = if require_complete {
+            ComponentLayout::new(indices, dimension)
+        } else {
+            ComponentLayout::new_partial(indices, dimension)
+        };
         Ok(Self {
-            inner: ComponentLayout::new(indices, dimension).map_err(native_error)?,
+            inner: inner.map_err(native_error)?,
         })
+    }
+    /// Return whether the layout must cover every coordinate exactly once.
+    #[getter]
+    fn require_complete(&self) -> bool {
+        self.inner.require_complete()
     }
     /// Return independent ordered zero-based index lists.
     #[getter]
@@ -267,6 +283,16 @@ pub(super) fn trimming_options(
                 }
                 "measure" => options.measure = measure_options(Some(value.cast::<PyDict>()?))?,
                 "retain_diagnostics" => options.retain_diagnostics = checked_extract(&value)?,
+                "defer_leanness_updates" => {
+                    options.defer_leanness_updates = checked_extract(&value)?
+                }
+                "leanness_order" => {
+                    let choice = value.extract::<String>()?;
+                    options.leanness_order =
+                        TrimmingOrderMode::from_name(&choice).ok_or_else(|| {
+                            PyValueError::new_err(format!("invalid leanness_order: {value}"))
+                        })?;
+                }
                 "workers" => {
                     let count: usize = checked_extract(&value)?;
                     options.workers = designopt_core::parallel::WorkerCount::new(count)
@@ -337,6 +363,9 @@ pub(super) fn sso_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<Co
                         GrowthAdaptation::from_name(&choice).ok_or_else(|| {
                             PyValueError::new_err(format!("invalid growth_adaptation: {value}"))
                         })?;
+                }
+                "minimum_growth_exponent" => {
+                    options.minimum_growth_exponent = checked_extract(&value)?
                 }
                 "apply_leanness" => {
                     let choice = value.extract::<String>()?;
@@ -444,6 +473,9 @@ pub(super) fn sso_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<Co
                 "retain_evaluations" => options.retain_evaluations = checked_extract(&value)?,
                 "retain_regions" => options.retain_regions = checked_extract(&value)?,
                 "retain_trimming" => options.retain_trimming = checked_extract(&value)?,
+                "save_evaluation_metadata" => {
+                    options.save_evaluation_metadata = checked_extract(&value)?
+                }
                 _ => {
                     return Err(PyValueError::new_err(format!(
                         "unknown sso_options option: {name}"
@@ -460,6 +492,8 @@ pub(super) fn sso_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<Co
 /// Each converter below serializes the native record once. The fields that receive a typed
 /// Python wrapper are None placeholders in that serialization (`to_python_except`), so their
 /// keys keep the native field order and their evidence is converted only once.
+/// `all_requested_exclusions_removed` is a native method, not a field, so the trim and iteration
+/// converters add it explicitly: True when `residual_exclusion_indices` is empty.
 pub(super) fn trim_to_python<'py>(
     py: Python<'py>,
     result: &ComponentTrimResult,
@@ -470,6 +504,10 @@ pub(super) fn trim_to_python<'py>(
     record.set_item(
         "candidate_regions",
         regions_to_python(py, &result.candidate_regions)?,
+    )?;
+    record.set_item(
+        "all_requested_exclusions_removed",
+        result.all_requested_exclusions_removed(),
     )?;
     Ok(record)
 }
@@ -490,6 +528,8 @@ fn lean_to_python<'py>(
 }
 
 /// Copy unconditional iteration counts and timings, with None for disabled optional evidence.
+///
+/// `all_requested_exclusions_removed` is True or False after a trim and None when trimming did not run.
 fn iteration_to_python<'py>(
     py: Python<'py>,
     result: &ComponentIterationRecord,
@@ -528,6 +568,14 @@ fn iteration_to_python<'py>(
         result.evaluation.as_ref().map(|value| PyDesignEvaluation {
             inner: value.clone(),
         }),
+    )?;
+    record.set_item(
+        "evaluation_metadata",
+        super::metadata_to_python(py, result.evaluation_metadata.as_ref())?,
+    )?;
+    record.set_item(
+        "all_requested_exclusions_removed",
+        result.all_requested_exclusions_removed(),
     )?;
     record.set_item(
         "trimming",
@@ -600,6 +648,10 @@ pub(super) fn result_to_python<'py>(
         iterations.append(iteration_to_python(py, iteration)?)?;
     }
     record.set_item("iterations", iterations)?;
+    record.set_item(
+        "evaluator_snapshot",
+        super::metadata_to_python(py, result.evaluator_snapshot.as_ref())?,
+    )?;
     Ok(record)
 }
 
@@ -667,7 +719,10 @@ fn py_initialize<'py>(
 /// Native code validates containment and membership, and retains unknown completion separately.
 /// Return native counts, termination, geometry status, selected regions, and optional diagnostics.
 /// Finite sampled purity does not certify feasibility between evaluated designs.
-#[pyfunction(name = "optimize_components", signature = (evaluator, initial_regions, domain, layout, *, options=None, seed=0, progress=None, trimmer=None, cut_ranker=None, component_ranker=None, pass_ranker=None, ordering=None, leanness_ordering=None, geometry_change=None))]
+/// evaluator_snapshot (default None) is called once as evaluator_snapshot(evaluator) before the first
+/// batch, also when no batch runs; the returned object (or None) is the result key evaluator_snapshot,
+/// by identity, and an exception of the call propagates unchanged.
+#[pyfunction(name = "optimize_components", signature = (evaluator, initial_regions, domain, layout, *, options=None, seed=0, progress=None, trimmer=None, cut_ranker=None, component_ranker=None, pass_ranker=None, ordering=None, leanness_ordering=None, geometry_change=None, evaluator_snapshot=None))]
 #[allow(
     clippy::too_many_arguments,
     reason = "Python keywords expose distinct model, geometry, and callback controls."
@@ -688,6 +743,7 @@ fn py_optimize_components<'py>(
     ordering: Option<Bound<'py, PyAny>>,
     leanness_ordering: Option<Bound<'py, PyAny>>,
     geometry_change: Option<Bound<'py, PyAny>>,
+    evaluator_snapshot: Option<Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let start = ComponentStart::Regions(region_values(initial_regions)?);
     run_components(
@@ -707,6 +763,7 @@ fn py_optimize_components<'py>(
             ordering,
             leanness_ordering,
             geometry_change,
+            evaluator_snapshot,
         },
     )
 }
@@ -714,7 +771,7 @@ fn py_optimize_components<'py>(
 /// Run `optimize_components` from a numeric seed box and one region kind per component.
 /// The seed defines no earlier solution space, so the first accepted batch makes no geometry comparison and cannot converge.
 /// Kinds contains one native geometry name per component. None selects bounding-box for each component.
-#[pyfunction(name = "optimize_components_from_box", signature = (evaluator, initial, domain, layout, *, kinds=None, options=None, seed=0, progress=None, trimmer=None, cut_ranker=None, component_ranker=None, pass_ranker=None, ordering=None, leanness_ordering=None, geometry_change=None))]
+#[pyfunction(name = "optimize_components_from_box", signature = (evaluator, initial, domain, layout, *, kinds=None, options=None, seed=0, progress=None, trimmer=None, cut_ranker=None, component_ranker=None, pass_ranker=None, ordering=None, leanness_ordering=None, geometry_change=None, evaluator_snapshot=None))]
 #[allow(
     clippy::too_many_arguments,
     reason = "Python keywords expose distinct model, geometry, and callback controls."
@@ -736,6 +793,7 @@ fn py_optimize_components_from_box<'py>(
     ordering: Option<Bound<'py, PyAny>>,
     leanness_ordering: Option<Bound<'py, PyAny>>,
     geometry_change: Option<Bound<'py, PyAny>>,
+    evaluator_snapshot: Option<Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let start = ComponentStart::SeedBox {
         initial: initial.inner.clone(),
@@ -758,6 +816,7 @@ fn py_optimize_components_from_box<'py>(
             ordering,
             leanness_ordering,
             geometry_change,
+            evaluator_snapshot,
         },
     )
 }
@@ -781,6 +840,8 @@ struct ComponentHooks<'py> {
     ordering: Option<Bound<'py, PyAny>>,
     leanness_ordering: Option<Bound<'py, PyAny>>,
     geometry_change: Option<Bound<'py, PyAny>>,
+    /// Called once as `evaluator_snapshot(evaluator)` before the first batch; see `PythonEvaluator::snapshot`.
+    evaluator_snapshot: Option<Bound<'py, PyAny>>,
 }
 
 /// Run native growth, sampling, evaluation, and qualified component strategies from one start.
@@ -807,12 +868,14 @@ fn run_components<'py>(
         ordering,
         leanness_ordering,
         geometry_change,
+        evaluator_snapshot,
     } = hooks;
     let options = sso_options(options)?;
     let errors = RefCell::new(None);
     let returned_regions = RefCell::new(Vec::new());
     // A NativeEvaluator runs natively; any other callable is called through Python.
-    let mut evaluator = PythonEvaluator::new(py, evaluator, &errors)?;
+    let mut evaluator =
+        PythonEvaluator::new(py, evaluator, &errors)?.with_snapshot(evaluator_snapshot)?;
     let mut rng = ChaCha8Rng::seed_from_u64(seed);
     let mut observed = |record: &ComponentIterationRecord| {
         let result = iteration_to_python(py, record)
@@ -1006,7 +1069,18 @@ fn py_trim_components<'py>(
 /// Draw region-feasible full-design rows through native component sampling and declared custom providers.
 /// Return partial output and actual local proposal/filler counts if a configured work cap stops sampling.
 /// Dynamic provider distributions need not be uniform or independent.
-#[pyfunction(name = "sample_individual_feasible", signature = (regions, layout, count, *, options=None, seed=0))]
+///
+/// `sample_design_space=True` proposes in each region's outer bounds instead of its sampling box.
+/// `maximum_evaluations_per_component` (positive or None) caps the membership rows of one component.
+/// `require_complete_component_partition=False` accepts a partial layout; the uncovered columns are NaN.
+/// `sampler(bounds, count, seed)` (default None: uniform proposals) is a custom base sampler: it returns
+/// `(count, box width)` finite rows inside the proposal box of one component, for every proposal and padding filler.
+/// Rejection keeps the sampler distribution restricted to the region, so only a uniform sampler gives uniform samples.
+#[pyfunction(name = "sample_individual_feasible", signature = (regions, layout, count, *, options=None, seed=0, sample_design_space=false, maximum_evaluations_per_component=None, require_complete_component_partition=true, sampler=None))]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Keep independent Python keyword controls explicit."
+)]
 fn py_sample_components(
     py: Python<'_>,
     regions: &Bound<'_, PyAny>,
@@ -1014,21 +1088,99 @@ fn py_sample_components(
     #[pyo3(from_py_with = checked_extract)] count: usize,
     options: Option<&Bound<'_, PyDict>>,
     #[pyo3(from_py_with = checked_extract)] seed: u64,
+    #[pyo3(from_py_with = checked_extract)] sample_design_space: bool,
+    #[pyo3(from_py_with = checked_extract)] maximum_evaluations_per_component: Option<usize>,
+    #[pyo3(from_py_with = checked_extract)] require_complete_component_partition: bool,
+    sampler: Option<Bound<'_, PyAny>>,
 ) -> PyResult<Py<PyAny>> {
     let owned_regions = region_values(regions)?;
-    to_python(
-        py,
-        &finish_native(
-            sample_individual_feasible(
-                &owned_regions,
-                &layout.inner,
-                count,
-                &mut ChaCha8Rng::seed_from_u64(seed),
-                &sampling_options(options)?,
-            ),
-            &owned_regions,
-        )?,
-    )
+    let individual = IndividualSamplingOptions {
+        sample_design_space,
+        maximum_evaluations_per_component,
+        require_complete_component_partition,
+    };
+    let options = sampling_options(options)?;
+    let errors = RefCell::new(None);
+    let mut sampler = base_sampler(sampler, &errors)?;
+    let result = sample_individual_feasible_with(
+        &owned_regions,
+        &layout.inner,
+        count,
+        &mut ChaCha8Rng::seed_from_u64(seed),
+        &options,
+        &individual,
+        sampler.as_mut().map(|value| value as &mut dyn BoxSampler),
+    );
+    drop(sampler);
+    if let Some(error) = errors.into_inner() {
+        return Err(error);
+    }
+    to_python(py, &finish_native(result, &owned_regions)?)
+}
+
+/// Adapt an optional Python base sampler of the component samplers.
+///
+/// Input: None (uniform proposals) or a callable `(bounds, count, seed) -> rows`, as the box SSO `sampler`.
+/// Output: the native sampler adapter, which keeps the first Python exception in `errors`. Error: `TypeError`
+/// for a value that is not callable.
+fn base_sampler<'a, 'py>(
+    sampler: Option<Bound<'py, PyAny>>,
+    errors: &'a RefCell<Option<PyErr>>,
+) -> PyResult<Option<super::sso::PythonSampler<'a, 'py>>> {
+    sampler
+        .map(|callback| {
+            if !callback.is_callable() {
+                return Err(PyTypeError::new_err("sampler must be callable or None"));
+            }
+            Ok(super::sso::PythonSampler { callback, errors })
+        })
+        .transpose()
+}
+
+/// Rejection-sample complete designs that lie inside every component region at once.
+///
+/// Each proposed design draws every component in its proposal box, and the design is kept only when every
+/// component region accepts it. The designs are joint uniform draws in the product, at the cost of the product
+/// of the component acceptance rates. Each proposed design counts one membership test per component.
+/// `options["maximum_refill_batch_size"]` caps each refill. A work limit returns no partial rows.
+/// `sample_design_space=True` proposes in each region's outer bounds instead of its sampling box.
+/// `sampler(bounds, count, seed)` (default None: uniform proposals) is a custom base sampler of the complete
+/// proposal designs in the combined proposal box; it returns `(count, dimension)` finite rows inside that box.
+#[pyfunction(name = "sample_all_feasible", signature = (regions, layout, count, *, options=None, sample_design_space=false, seed=0, sampler=None))]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Keep independent Python keyword controls explicit."
+)]
+fn py_sample_all_feasible(
+    py: Python<'_>,
+    regions: &Bound<'_, PyAny>,
+    layout: &PyComponentLayout,
+    #[pyo3(from_py_with = checked_extract)] count: usize,
+    options: Option<&Bound<'_, PyDict>>,
+    #[pyo3(from_py_with = checked_extract)] sample_design_space: bool,
+    #[pyo3(from_py_with = checked_extract)] seed: u64,
+    sampler: Option<Bound<'_, PyAny>>,
+) -> PyResult<Py<PyAny>> {
+    let owned_regions = region_values(regions)?;
+    let options = sampling_options(options)?;
+    let errors = RefCell::new(None);
+    let mut sampler = base_sampler(sampler, &errors)?;
+    let result = sample_all_feasible_with(
+        &owned_regions,
+        &layout.inner,
+        count,
+        &mut ChaCha8Rng::seed_from_u64(seed),
+        &options,
+        &JointSamplingOptions {
+            sample_design_space,
+        },
+        sampler.as_mut().map(|value| value as &mut dyn BoxSampler),
+    );
+    drop(sampler);
+    if let Some(error) = errors.into_inner() {
+        return Err(error);
+    }
+    to_python(py, &finish_native(result, &owned_regions)?)
 }
 
 /// Assemble full-design boundary-evidence rows without evaluating a model.
@@ -1078,6 +1230,7 @@ pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(py_optimize_components_from_box, module)?)?;
     module.add_function(wrap_pyfunction!(py_trim_components, module)?)?;
     module.add_function(wrap_pyfunction!(py_sample_components, module)?)?;
+    module.add_function(wrap_pyfunction!(py_sample_all_feasible, module)?)?;
     module.add_function(wrap_pyfunction!(py_sample_shapes, module)?)?;
     module.add_function(wrap_pyfunction!(py_make_components_lean, module)?)?;
     Ok(())

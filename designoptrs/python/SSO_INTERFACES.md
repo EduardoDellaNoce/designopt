@@ -39,12 +39,14 @@ class CandidateRegion:
     def exact_measure(self, *, geometry_work: GeometryWorkPolicy | None = None) -> float | None: ...
     def geometry_change(self, other: CandidateRegion, *, geometry_work: GeometryWorkPolicy | None = None) -> RegionGeometryEvidence: ...
     def is_subset(self, container: CandidateRegion, *, geometry_work: GeometryWorkPolicy | None = None) -> bool: ...
+    def convex_hull_evidence(self, tolerance: float = 1e-9, fixed_variables: ArrayLike | None = None, *, maximum_candidates: int | None = 1000000) -> PlanarHullEvidence: ...
 
 class ComponentLayout:
-    def __init__(self, indices: Sequence[Sequence[int]], dimension: int) -> None: ...
+    def __init__(self, indices: Sequence[Sequence[int]], dimension: int, require_complete: bool = True) -> None: ...
     indices: list[list[int]]
     dimension: int
     n_components: int
+    require_complete: bool
     def project_box(self, bounds: DesignBox, component: int) -> DesignBox: ...
 
 def sample_region(region: CandidateRegion, count: int, *, method: Literal["native", "rejection", "hit-and-run"] = "rejection", options: RegionSamplingOptions | HitAndRunOptions | None = None, seed: int = 0) -> RegionSamplingResult: ...
@@ -52,10 +54,11 @@ def estimate_region_measure(region: CandidateRegion, *, options: MeasureOptions 
 def component_sso_defaults() -> ComponentSsoOptions: ...
 def component_phase_iterations(*, options: ComponentSsoOptions | None = None) -> tuple[int, int]: ...
 def initialize_component_regions(initial: DesignBox, domain: DesignBox, layout: ComponentLayout, kinds: Sequence[str] | None = None, *, geometry_work: GeometryWorkPolicy | None = None) -> list[CandidateRegion]: ...
-def optimize_components(evaluator: Callable[[FloatArray], DesignEvaluation], initial_regions: Sequence[CandidateRegion], domain: DesignBox, layout: ComponentLayout, *, options: ComponentSsoOptions | None = None, seed: int = 0, progress: Callable[[ComponentIterationRecord], bool] | None = None, trimmer: ComponentWholeTrimmer | None = None, cut_ranker: ComponentCutRanker | None = None, component_ranker: ComponentCutRanker | None = None, pass_ranker: ComponentPassRanker | None = None, ordering: Callable[[FloatArray], Sequence[Sequence[int]]] | None = None) -> ComponentOptimizationResult: ...
-def optimize_components_from_box(evaluator: Callable[[FloatArray], DesignEvaluation], initial: DesignBox, domain: DesignBox, layout: ComponentLayout, *, kinds: Sequence[Literal["bounding-box", "convex-hull", "planar", "corner-removal"]] | None = None, options: ComponentSsoOptions | None = None, seed: int = 0) -> ComponentOptimizationResult: ...
+def optimize_components(evaluator: Callable[[FloatArray], DesignEvaluation], initial_regions: Sequence[CandidateRegion], domain: DesignBox, layout: ComponentLayout, *, options: ComponentSsoOptions | None = None, seed: int = 0, progress: Callable[[ComponentIterationRecord], bool] | None = None, trimmer: ComponentWholeTrimmer | None = None, cut_ranker: ComponentCutRanker | None = None, component_ranker: ComponentCutRanker | None = None, pass_ranker: ComponentPassRanker | None = None, ordering: Callable[[FloatArray], Sequence[Sequence[int]]] | None = None, evaluator_snapshot: Callable[[Callable[[FloatArray], DesignEvaluation]], object] | None = None) -> ComponentOptimizationResult: ...
+def optimize_components_from_box(evaluator: Callable[[FloatArray], DesignEvaluation], initial: DesignBox, domain: DesignBox, layout: ComponentLayout, *, kinds: Sequence[Literal["bounding-box", "convex-hull", "planar", "corner-removal"]] | None = None, options: ComponentSsoOptions | None = None, seed: int = 0, evaluator_snapshot: Callable[[Callable[[FloatArray], DesignEvaluation]], object] | None = None) -> ComponentOptimizationResult: ...
 def trim_components(regions: Sequence[CandidateRegion], layout: ComponentLayout, samples: ArrayLike, acceptable: ArrayLike, useful: ArrayLike, scores: ArrayLike, *, options: ComponentTrimmingOptions | None = None, seed: int = 0) -> ComponentTrimResult: ...
-def sample_individual_feasible(regions: Sequence[CandidateRegion], layout: ComponentLayout, count: int, *, options: RegionSamplingOptions | None = None, seed: int = 0) -> RegionSamplingResult: ...
+def sample_individual_feasible(regions: Sequence[CandidateRegion], layout: ComponentLayout, count: int, *, options: RegionSamplingOptions | None = None, seed: int = 0, sample_design_space: bool = False, maximum_evaluations_per_component: int | None = None, require_complete_component_partition: bool = True, sampler: Callable[[DesignBox, int, int], ArrayLike] | None = None) -> RegionSamplingResult: ...
+def sample_all_feasible(regions: Sequence[CandidateRegion], layout: ComponentLayout, count: int, *, options: RegionSamplingOptions | None = None, sample_design_space: bool = False, seed: int = 0, sampler: Callable[[DesignBox, int, int], ArrayLike] | None = None) -> RegionSamplingResult: ...
 def sample_component_shapes(regions: Sequence[CandidateRegion], layout: ComponentLayout, *, shape_type: Literal["simple", "advanced"] = "advanced", options: RegionSamplingOptions | None = None, seed: int = 0) -> RegionSamplingResult: ...
 ```
 
@@ -73,6 +76,14 @@ rows, the box shape rows, and for a hull the rows that place its classification 
 and membership, and the evidence no longer grows with the iteration count. Default false keeps every row.
 Tradeoff: later updates see fewer earlier rows, so later regions, measures, and statuses can differ (solution quality),
 and `definition` holds fewer rows. Hull growth already keeps only the grown vertex rows.
+`BoxRegionOptions(sampling_box_slack=s)` and `HullRegionOptions(sampling_box_slack=s)` (default `0`, a real in `[0, 1]`)
+widen the proposal box from the fitted geometry toward the nearest outside evidence; `s = 1` reaches it. The slack
+changes proposals, not membership: `classify`, `membership_box`, the measure, trimming, and geometry comparisons stay
+those of the fitted geometry. Tradeoff: samplers can propose designs that the evidence labeled outside, so the
+acceptance rate of rejection sampling falls. `MeasureOptions(evaluation_batch_size=k)` classifies the Monte Carlo rows in
+calls of at most `k` rows (None, one call); for the native regions the estimate does not change, and the estimate echoes
+`k`. `GeometryWorkPolicy(linear_program_tolerance=t)` (default `1e-9`, a real in `[1e-10, 1e-3]`) is the feasibility
+tolerance of the convex-comparison programs.
 Planar cuts retain `(point - anchor) dot (inward_normal / normalization) >= 0`, with native roundoff allowance.
 Corner cuts remove a point only when every directed anchor inequality is strict.
 
@@ -127,11 +138,12 @@ class GeometryWorkPolicy(TypedDict, total=False):
     precision_digits: int
     maximum_combinations: int | None
     planar_vertex_method: Literal["enumeration", "incremental"]
+    linear_program_tolerance: float
 
 class RegionSamplingOptions(TypedDict, total=False):
-    maximum_proposals: int | None
+    maximum_evaluations: int | None
     maximum_batches: int | None
-    batch_size: int
+    maximum_refill_batch_size: int | None
     adaptive_batch_size: bool
     maximum_padding: int
     retain_history: bool
@@ -169,6 +181,7 @@ class MeasureOptions(TypedDict, total=False):
     prefer_exact: bool
     refresh: bool
     confidence_level: float
+    evaluation_batch_size: int | None
 
 class MeasureEstimate(TypedDict):
     value: float | None
@@ -182,6 +195,7 @@ class MeasureEstimate(TypedDict):
     fraction_interval: tuple[float, float] | None
     measure_interval: tuple[float, float] | None
     cache_hit: bool
+    evaluation_batch_size: int | None
 
 class PlanarTrimmingOptions(TypedDict, total=False):
     reference_designs: Literal["all", "keep", "boundary", "center"]
@@ -221,6 +235,8 @@ class ComponentTrimmingOptions(TypedDict, total=False):
     measure: MeasureOptions
     retain_diagnostics: bool
     workers: int
+    defer_leanness_updates: bool
+    leanness_order: Literal["score-ascending", "score-descending", "random"]
 
 class ComponentSsoOptions(TypedDict, total=False):
     sample_schedule: CountSchedule | None
@@ -242,6 +258,7 @@ class ComponentSsoOptions(TypedDict, total=False):
     minimum_growth_factor: float
     maximum_growth_factor: float
     growth_adaptation: Literal["linear", "volume", "volume-conservative"]
+    minimum_growth_exponent: float
     apply_leanness: Literal["always", "end-only", "never"]
     use_padding: bool
     minimum_padding: int
@@ -274,6 +291,7 @@ class ComponentSsoOptions(TypedDict, total=False):
     retain_evaluations: bool
     retain_regions: bool
     retain_trimming: bool
+    save_evaluation_metadata: bool
     performance_scoring: DeficitScoringOptions
     performance_weights: ArrayLike | None
 
@@ -295,6 +313,9 @@ class ComponentTrimResult(TypedDict):
     viable_volume: float | None
     retained_viable: int
     residual_exclusions: int
+    residual_exclusion_indices: list[int]
+    all_requested_exclusions_removed: bool
+    stopped_at_pass_cap: bool | None
     passes_completed: int
     candidates_evaluated: int
     search_complete: bool
@@ -347,32 +368,51 @@ class ComponentGeometryEvidence(TypedDict):
     provider_work: DynamicWorkEvidence | None
 
 class IterationTimings(TypedDict):
-    generate: float
-    adapt_growth: float
-    evaluate: float
-    label: float
-    trimming_order: float
-    trim: float
-    leanness: float
-    measure: float
+    adapt_growth_rate: float | None
+    grow: float | None
+    generate: float | None
+    evaluate: float | None
+    label: float | None
+    count: float | None
+    shape: float | None
+    prepare: float | None
+    trimming_order: float | None
+    trim: float | None
+    leanness: float | None
+    measure: float | None
+    convergence: float | None
     total: float
+
+class FinalizationTimings(TypedDict):
+    leanness: float | None
+    total: float
+
+class SsoOperationSummary(TypedDict):
+    total_evaluations: int
+    exploration_evaluations: int
+    consolidation_evaluations: int
+    exploration_iterations: int
+    consolidation_iterations: int
+    total_budget_exhausted: bool
+    exploration_budget_exhausted: bool
+    consolidation_budget_exhausted: bool
+    exploration_iterations_exhausted: bool
+    consolidation_iterations_exhausted: bool
+    purity_satisfied: bool
+    converged_exploration: bool
+    converged_consolidation: bool
+    last_batch_invalid: bool
+    trimming_search_incomplete: bool
+
+class ChaChaGeneratorState(TypedDict):
+    seed: list[int]
+    stream: int
+    word_pos: int
 
 class TrimmingTimings(TypedDict):
     propose: float
     rank: float
     apply: float
-
-class ComponentIterationTimings(TypedDict):
-    adapt_growth: float
-    convergence: float
-    prepare: float
-    leanness: float
-    grow: float
-    sample: float
-    evaluate: float
-    label: float
-    trim: float
-    total: float
 
 class ComponentIterationRecord(TypedDict):
     trimming_timings: TrimmingTimings | None
@@ -412,17 +452,20 @@ class ComponentIterationRecord(TypedDict):
     regions_after: list[CandidateRegion] | None
     samples: FloatArray | None
     evaluation: DesignEvaluation | None
+    evaluation_metadata: object | None
     labels: DesignLabels | None
     trimming: ComponentTrimResult | None
     trimming_status: Literal["complete", "work-limit", "geometry-unavailable", "completion-unavailable"] | None
     trimming_search_complete: bool | None
     residual_exclusions: int | None
+    residual_exclusion_indices: list[int] | None
+    all_requested_exclusions_removed: bool | None
     trimming_passes: int
     trimming_candidates: int
     trimming_shortcut_trials: int
     trimming_rank_deficient_trials: int
     sampler_proposals: int
-    timings: ComponentIterationTimings
+    timings: IterationTimings
 
 class ComponentOptimizationResult(TypedDict):
     trimming_strategy_work: list[ComponentStrategyWork]
@@ -455,8 +498,33 @@ class ComponentOptimizationResult(TypedDict):
     elapsed_seconds: float
     random_provenance: RandomProvenance | None
     provider_geometry_work: list[DynamicWorkEvidence | None]
+    effective_options: ComponentSsoOptions
+    evaluator_snapshot: object | None
+    operation_summary: SsoOperationSummary
+    finalization_timings: FinalizationTimings
+    initial_rng_state: ChaChaGeneratorState | None
 
 ```
+
+Box and component runs report the same fourteen stage names in `timings`; a stage that did not run is `None`,
+and a recorded `0.0` is a measured duration. `operation_summary` holds the evaluated rows and batches per phase and the
+independent stopping facts, also without history. `finalization_timings` holds the final processing after the phase
+loops. `initial_rng_state` is the ChaCha8 key, stream, and word position of the run generator before its first draw.
+`effective_options` are the settings that the run executed, with the allocated phase limits.
+`DesignEvaluation(..., metadata=obj)` attaches one object to a batch. With `save_evaluation_metadata` (or
+`save_evaluation`), each iteration record returns that object, shared and not copied, in `evaluation_metadata`.
+`evaluator_snapshot=f` of `optimize_box`, `optimize_components`, and `optimize_components_from_box` calls
+`f(evaluator)` once, after the input checks and before the first batch, also when no batch runs. The result key
+`evaluator_snapshot` is the returned object itself, not a copy; without `f` it is `None`. An exception of `f`
+propagates unchanged and stops the run. Theory: the snapshot records evaluator state (for example a call count or
+model parameters) as it was when the run started, so a later change of the evaluator does not change the record.
+Trim results and component iteration records report `all_requested_exclusions_removed`: True when
+`residual_exclusion_indices` is empty, False when a requested exclusion remains inside the selected geometry, and
+`None` in an iteration record whose trimming did not run.
+`sample_all_feasible` draws complete designs that every component region accepts at once: joint uniform draws in the
+product, at the cost of the product of the component acceptance rates. Each proposed design counts one membership test
+per component, and a work limit returns no partial rows. `ComponentLayout(..., require_complete=False)` accepts a
+partial layout for the samplers; `sample_individual_feasible` then needs `require_complete_component_partition=False`.
 
 ## Integration release note
 
@@ -477,14 +545,14 @@ class NativeEvaluator:
     @staticmethod
     def multi_fidelity(low: NativeEvaluator, high: NativeEvaluator, decision: Callable[[FloatArray, DesignEvaluation], ArrayLike], *, physical_policy: Literal["verify-all", "trust-low-fidelity"] = "trust-low-fidelity", retain_evaluations: bool = False) -> NativeEvaluator: ...
     @staticmethod
-    def compensation(base: NativeEvaluator, a_mask: ArrayLike, lower: ArrayLike, upper: ArrayLike, *, options: CompensationOptions | None = None, precomputed_designs: ArrayLike | None = None, distance: Callable[[FloatArray, FloatArray], float] | None = None, distance_batch: Callable[[FloatArray, FloatArray], ArrayLike] | None = None, scorers: ScorerCallbacks | None = None) -> NativeEvaluator: ...
+    def compensation(base: NativeEvaluator, a_mask: ArrayLike, lower: ArrayLike, upper: ArrayLike, *, options: CompensationOptions | None = None, precomputed_designs: ArrayLike | None = None, distance: Callable[[FloatArray, FloatArray], float] | None = None, distance_batch: Callable[[FloatArray, FloatArray], ArrayLike] | None = None, scorers: ScorerCallbacks | None = None, start_batch_row_metadata: StartBatchRowMetadata | None = None) -> NativeEvaluator: ...
     def __call__(self, samples: ArrayLike) -> DesignEvaluation: ...
     diagnostics: MultiFidelityDiagnostics | CompensationDiagnostics | FastForwardDiagnostics | None
 
 def compensation_defaults() -> CompensationOptions: ...
 
 # Existing positional arguments and keywords retain their current meaning.
-def optimize_box(evaluator: Callable[[FloatArray], DesignEvaluation] | NativeEvaluator, initial: DesignBox, domain: DesignBox, *, options: BoxSsoOptions | None = None, seed: int = 0, progress: Callable[[BoxIteration], bool] | None = None, measure: Callable[[DesignBox, float], float] | None = None, sampler: Callable[[DesignBox, int, int], ArrayLike] | None = None, trimmer: Callable[[FloatArray, BooleanArray, list[list[int]], DesignBox, TrimOptions], TrimResult] | None = None, growth_adaptation: Callable[[float, float, int, float], float] | None = None, geometry_change: Callable[[DesignBox, DesignBox], float] | None = None, scorers: PerformanceScorerCallbacks | None = None, ordering: Callable[[FloatArray], Sequence[Sequence[int]]] | None = None, leanness_ordering: Callable[[FloatArray], Sequence[Sequence[int]]] | None = None) -> BoxOptimizationResult: ...
+def optimize_box(evaluator: Callable[[FloatArray], DesignEvaluation] | NativeEvaluator, initial: DesignBox, domain: DesignBox, *, options: BoxSsoOptions | None = None, seed: int = 0, progress: Callable[[BoxIteration], bool] | None = None, measure: Callable[[DesignBox, float], float] | None = None, sampler: Callable[[DesignBox, int, int], ArrayLike] | None = None, trimmer: Callable[[FloatArray, BooleanArray, list[list[int]], DesignBox, TrimOptions], TrimResult] | None = None, growth_adaptation: Callable[[float, float, int, float], float] | None = None, geometry_change: Callable[[DesignBox, DesignBox], float] | None = None, scorers: PerformanceScorerCallbacks | None = None, ordering: Callable[[FloatArray], Sequence[Sequence[int]]] | None = None, leanness_ordering: Callable[[FloatArray], Sequence[Sequence[int]]] | None = None, evaluator_snapshot: Callable[[Callable[[FloatArray], DesignEvaluation] | NativeEvaluator], object] | None = None) -> BoxOptimizationResult: ...
 
 class BoxOptimizationResult(TypedDict):
     initial_design: DesignBox
@@ -502,6 +570,11 @@ class BoxOptimizationResult(TypedDict):
     domain_measure: float | None
     elapsed_seconds: float
     random_provenance: RandomProvenance | None
+    effective_options: BoxSsoOptions
+    evaluator_snapshot: object | None
+    operation_summary: SsoOperationSummary
+    finalization_timings: FinalizationTimings
+    initial_rng_state: ChaChaGeneratorState | None
 ```
 
 NativeEvaluator keeps native state on its creating Python thread. Shared children keep their state across composite calls.
@@ -692,13 +765,15 @@ class CompensationSolverEvidence(TypedDict):
     message: str
 
 class CompensationBaseEvaluationRecord(TypedDict):
-    """Keeps an owned optimizer-verification design and its raw deficit matrices.
+    """Keeps an owned optimizer-verification design, its raw deficit matrices, and its base evaluation metadata.
 
-    The record contains completed model observations. It adds no model call.
+    The record contains completed model observations. It adds no model call. ``evaluation_metadata`` is the
+    metadata of the verified base evaluation (a shared Python object, or a native evaluator record), or None.
     """
     design: FloatArray
     performance_deficit: FloatArray
     physical_feasibility_deficit: FloatArray
+    evaluation_metadata: object | None
 
 class CompensationSampleDiagnostics(TypedDict):
     number_of_evaluations: int
@@ -840,7 +915,11 @@ Component leanness protects only supplied evaluated acceptable/useful evidence, 
 
 ## Family and batch signatures
 
-Assignments use canonical restricted-growth labels. `order="rgs"` selects that traversal explicitly.
+Assignments use canonical restricted-growth labels. `order="restricted-growth"` selects that traversal explicitly.
+`enumerate_assignment_schemes(n_variants, order=..., evaluation_budget=None)` returns the same partitions as
+`assignment_schemes` with a budget of entered search states. It reports `schemes` (a prefix when the budget stops it),
+`complete`, `stop_reason`, and the exact `visited_states`. Three variants enter 12 states by groups and 8 in
+restricted-growth order; a budget of zero with zero variants gives no assignment.
 Lazy traversal avoids collecting a Bell-sized space. Collectors retain checked integer ranges without retired item-cap arguments.
 An empty variant set has one empty partition.
 The default grouping method is `clique-auto`.
@@ -912,11 +991,11 @@ class AssignmentIterator:
     def __next__(self) -> AssignmentScheme:
         ...
 
-def iter_assignment_schemes(n_variants: int, *, order: Literal['by-groups', 'rgs']='by-groups', allowed_patterns: Sequence[Sequence[bool]] | None=None) -> AssignmentIterator:
+def iter_assignment_schemes(n_variants: int, *, order: Literal['by-groups', 'restricted-growth']='by-groups', allowed_patterns: Sequence[Sequence[bool]] | None=None) -> AssignmentIterator:
     """Use checked native inputs and return copied evidence for iter_assignment_schemes."""
     ...
 
-def assignment_schemes(n_variants: int, *, order: Literal['by-groups', 'rgs']='by-groups') -> list[AssignmentScheme]:
+def assignment_schemes(n_variants: int, *, order: Literal['by-groups', 'restricted-growth']='by-groups') -> list[AssignmentScheme]:
     ...
 
 def group_intervals(intervals: Sequence[Sequence[float]]) -> BoxGrouping:
@@ -928,19 +1007,19 @@ def group_boxes(boxes: Sequence[DesignBox], component_indices: Sequence[Sequence
 def common_bounds(regions: Sequence[CandidateRegion]) -> DesignBox | None:
     ...
 
-def find_common_design(regions: Sequence[CandidateRegion], *, options: CommonDesignOptions[MembershipOptionT, CommonOptimizerOptionT] | None=None, seed: int=0, constraint: Callable[[FloatArray], ArrayLike] | FamilyVariantConstraint[ConstraintOptionT] | None=None, constraint_options: dict[str, ConstraintOptionT] | None=None, cancellation: Callable[[], bool] | None=None, optimizer: FamilyOptimizer | FamilyOptimizerWithOptions[CommonOptimizerOptionT] | None=None) -> CommonDesignResult:
+def find_common_design(regions: Sequence[CandidateRegion], *, options: CommonDesignOptions[MembershipOptionT, CommonOptimizerOptionT] | None=None, seed: int=0, constraint: Callable[[FloatArray], ArrayLike] | FamilyVariantConstraint[ConstraintOptionT] | None=None, constraint_options: dict[str, ConstraintOptionT] | None=None, cancellation: Callable[[], bool] | None=None, optimizer: FamilyOptimizer | FamilyOptimizerWithOptions[CommonOptimizerOptionT] | None=None, variant_good: VariantScoreCallback | None=None, variant_bad: VariantScoreCallback | None=None) -> CommonDesignResult:
     ...
 
-def group_regions(regions: Sequence[CandidateRegion], *, method: Literal['clique-auto', 'clique-repeat-search', 'clique-depth-level', 'clique-pure-backtracking', 'random']='clique-auto', common_options: CommonDesignOptions[MembershipOptionT, CommonOptimizerOptionT] | None=None, options: GroupingOptions | RandomGroupingOptions | None=None, seed: int=0, constraint: Callable[[FloatArray], ArrayLike] | FamilyVariantConstraint[ConstraintOptionT] | None=None, constraint_options: dict[str, ConstraintOptionT] | None=None, cancellation: Callable[[], bool] | None=None, finder: CommonDesignFinder | None=None, sampler: PopulationSampler | None=None) -> GroupingResult:
+def group_regions(regions: Sequence[CandidateRegion], *, method: Literal['clique-auto', 'clique-repeat-search', 'clique-depth-level', 'clique-pure-backtracking', 'random']='clique-auto', common_options: CommonDesignOptions[MembershipOptionT, CommonOptimizerOptionT] | None=None, options: GroupingOptions | RandomGroupingOptions | None=None, seed: int=0, constraint: Callable[[FloatArray], ArrayLike] | FamilyVariantConstraint[ConstraintOptionT] | None=None, constraint_options: dict[str, ConstraintOptionT] | None=None, cancellation: Callable[[], bool] | None=None, finder: CommonDesignFinder | None=None, sampler: PopulationSampler | None=None, variant_good: VariantScoreCallback | None=None, variant_bad: VariantScoreCallback | None=None) -> GroupingResult:
     ...
 
-def validate_component_commonality(regions: Sequence[CandidateRegion], patterns: Sequence[Sequence[bool]] | None=None, *, common_options: CommonDesignOptions[MembershipOptionT, CommonOptimizerOptionT] | None=None, options: GroupingOptions | None=None, seed: int=0, constraint: Callable[[FloatArray], ArrayLike] | FamilyVariantConstraint[ConstraintOptionT] | None=None, constraint_options: dict[str, ConstraintOptionT] | None=None, cancellation: Callable[[], bool] | None=None, finder: CommonDesignFinder | None=None) -> CommonalityValidationResult:
+def validate_component_commonality(regions: Sequence[CandidateRegion], patterns: Sequence[Sequence[bool]] | None=None, *, common_options: CommonDesignOptions[MembershipOptionT, CommonOptimizerOptionT] | None=None, options: GroupingOptions | None=None, seed: int=0, constraint: Callable[[FloatArray], ArrayLike] | FamilyVariantConstraint[ConstraintOptionT] | None=None, constraint_options: dict[str, ConstraintOptionT] | None=None, cancellation: Callable[[], bool] | None=None, finder: CommonDesignFinder | None=None, variant_good: VariantScoreCallback | None=None, variant_bad: VariantScoreCallback | None=None) -> CommonalityValidationResult:
     ...
 
-def optimize_product_family(cost: Callable[[FloatArray, AssignmentScheme], float], *, boxes: Sequence[DesignBox] | None=None, coordinates: Sequence[int] | None=None, regions: Sequence[CandidateRegion] | None=None, assignments: Sequence[AssignmentScheme | Sequence[int]] | None=None, options: FamilyOptimizationOptions[MembershipOptionT, CommonOptimizerOptionT] | None=None, seed: int=0, constraint: Callable[[FloatArray], ArrayLike] | FamilyVariantConstraint[ConstraintOptionT] | None=None, constraint_options: dict[str, ConstraintOptionT] | None=None, family_constraint: Callable[[FloatArray, AssignmentScheme], ArrayLike | tuple[ArrayLike, ArrayLike]] | FamilyCompleteConstraint[FamilyConstraintOptionT] | None=None, family_constraint_options: dict[str, FamilyConstraintOptionT] | None=None, cancellation: Callable[[], bool] | None=None, prepared_assignments: Sequence[PreparedFamilyAssignment] | None=None, optimizer: FamilyOptimizer | FamilyOptimizerWithOptions[FamilyOptimizerOptionT] | None=None, optimizer_options: dict[str, FamilyOptimizerOptionT] | None=None, common_optimizer: FamilyOptimizer | FamilyOptimizerWithOptions[CommonOptimizerOptionT] | None=None, finder: CommonDesignFinder | None=None) -> FamilyOptimizationResult:
+def optimize_product_family(cost: Callable[[FloatArray, AssignmentScheme], float], *, boxes: Sequence[DesignBox] | None=None, coordinates: Sequence[int] | None=None, regions: Sequence[CandidateRegion] | None=None, assignments: Sequence[AssignmentScheme | Sequence[int]] | None=None, options: FamilyOptimizationOptions[MembershipOptionT, CommonOptimizerOptionT] | None=None, seed: int=0, constraint: Callable[[FloatArray], ArrayLike] | FamilyVariantConstraint[ConstraintOptionT] | None=None, constraint_options: dict[str, ConstraintOptionT] | None=None, family_constraint: Callable[[FloatArray, AssignmentScheme], ArrayLike | tuple[ArrayLike, ArrayLike]] | FamilyCompleteConstraint[FamilyConstraintOptionT] | None=None, family_constraint_options: dict[str, FamilyConstraintOptionT] | None=None, cancellation: Callable[[], bool] | None=None, prepared_assignments: Sequence[PreparedFamilyAssignment] | None=None, optimizer: FamilyOptimizer | FamilyOptimizerWithOptions[FamilyOptimizerOptionT] | None=None, optimizer_options: dict[str, FamilyOptimizerOptionT] | None=None, common_optimizer: FamilyOptimizer | FamilyOptimizerWithOptions[CommonOptimizerOptionT] | None=None, finder: CommonDesignFinder | None=None, variant_good: VariantScoreCallback | None=None, variant_bad: VariantScoreCallback | None=None, metaheuristic: FamilyMetaheuristic | FamilyMetaheuristicWithOptions[MetaheuristicOptionT] | None=None, metaheuristic_options: dict[str, MetaheuristicOptionT] | None=None) -> FamilyOptimizationResult:
     ...
 
-def optimize_product_family_runs(cost: Callable[[FloatArray, AssignmentScheme], float], *, seeds: Sequence[int], boxes: Sequence[DesignBox] | None=None, coordinates: Sequence[int] | None=None, regions: Sequence[CandidateRegion] | None=None, options: FamilyOptimizationOptions[MembershipOptionT, CommonOptimizerOptionT] | None=None, constraint: Callable[[FloatArray], ArrayLike] | FamilyVariantConstraint[ConstraintOptionT] | None=None, constraint_options: dict[str, ConstraintOptionT] | None=None, family_constraint: Callable[[FloatArray, AssignmentScheme], ArrayLike | tuple[ArrayLike, ArrayLike]] | FamilyCompleteConstraint[FamilyConstraintOptionT] | None=None, family_constraint_options: dict[str, FamilyConstraintOptionT] | None=None, cancellation: Callable[[], bool] | None=None, prepared_assignments: Sequence[PreparedFamilyAssignment] | None=None, finder: CommonDesignFinder | None=None) -> list[FamilyOptimizationResult]:
+def optimize_product_family_runs(cost: Callable[[FloatArray, AssignmentScheme], float], *, seeds: Sequence[int], boxes: Sequence[DesignBox] | None=None, coordinates: Sequence[int] | None=None, regions: Sequence[CandidateRegion] | None=None, options: FamilyOptimizationOptions[MembershipOptionT, CommonOptimizerOptionT] | None=None, constraint: Callable[[FloatArray], ArrayLike] | FamilyVariantConstraint[ConstraintOptionT] | None=None, constraint_options: dict[str, ConstraintOptionT] | None=None, family_constraint: Callable[[FloatArray, AssignmentScheme], ArrayLike | tuple[ArrayLike, ArrayLike]] | FamilyCompleteConstraint[FamilyConstraintOptionT] | None=None, family_constraint_options: dict[str, FamilyConstraintOptionT] | None=None, cancellation: Callable[[], bool] | None=None, prepared_assignments: Sequence[PreparedFamilyAssignment] | None=None, finder: CommonDesignFinder | None=None, variant_good: VariantScoreCallback | None=None, variant_bad: VariantScoreCallback | None=None) -> list[FamilyOptimizationResult]:
     ...
 
 def run_box_batch(evaluator: Callable[[FloatArray], DesignEvaluation], initial: DesignBox, domain: DesignBox, cases: Sequence[BoxBatchCase], *, seed: int=0, retain_optimization_results: bool=True, case_limits: BatchCaseLimits | None=None) -> list[BoxBatchRun]:
@@ -988,10 +1067,15 @@ class PolyhedralEvidence(TypedDict):
     outcome: Literal["interior", "empty", "undecided", "not-applicable"]
     point: FloatArray | None
     is_applicable: bool
-    number_rows: int
-    program_status: str | None
+    row_count: int
+    equality_count: int
+    active_rows: int
+    program_solves: int
+    solver_status: OptimizationStatus | None
     largest_normalized_residual: float | None
     certificate_residual: float | None
+    core: list[int] | None
+    minimax_point: FloatArray | None
 
 class CommonDesignOptions(TypedDict, Generic[MembershipOptionT, CommonOptimizerOptionT], total=False):
     known_designs: Sequence[ArrayLike]
@@ -1009,7 +1093,9 @@ class CommonDesignOptions(TypedDict, Generic[MembershipOptionT, CommonOptimizerO
     membership_residual_options: dict[str, MembershipOptionT] | None
     score_optimizer_options: dict[str, CommonOptimizerOptionT] | None
     check_with_linear_program: bool
-    physical_linear_rows: LinearInequalities | None
+    physical_linear_inequalities: LinearInequalities | None
+    variant_score_policy: DeficitScoringOptions
+    variant_score_weights: ArrayLike | None
 
 class GroupingOptions(TypedDict, total=False):
     retain_history: bool
@@ -1048,6 +1134,8 @@ class FamilyOptimizationOptions(TypedDict, Generic[MembershipOptionT, CommonOpti
     feasibility_tolerance: float
     retain_candidates: bool
     use_variant_score: bool
+    variant_score_policy: DeficitScoringOptions
+    variant_score_weights: ArrayLike | None
     reuse_evaluated_costs: bool
     assignment_streams: AssignmentStreams
 
@@ -1061,6 +1149,8 @@ class FamilyDiagnostics(TypedDict):
     constraint_evaluations: int
     cache_hits: int
     elapsed_seconds: float
+    pooled_rows: int
+    pooled_member_rows: int
     failed_superset_prunes: int
     backtracking_steps: int
     singleton_fallbacks: int
@@ -1170,6 +1260,9 @@ class FamilyOptimizationResult(TypedDict):
     processed_assignments: int
     subset_results: list[SubsetResult]
     assignment_results: list[AssignmentResult]
+    selected_assignment: AssignmentScheme | None
+    metaheuristic_output: str | None
+    final_status: FamilyFinalStatus | None
 
 class BoxIterationMetrics(TypedDict):
     phase: Literal['exploration', 'consolidation']
@@ -1245,7 +1338,7 @@ class ComponentIterationMetrics(TypedDict):
     padding_ratio: float
     shape_samples: int
     sampler_proposals: int
-    timings: ComponentIterationTimings
+    timings: IterationTimings
     elapsed_seconds: float
     cumulative_seconds: float
     rolled_back: bool
@@ -1319,9 +1412,21 @@ SearchOutcome: TypeAlias = Literal['feasible', 'certified-infeasible', 'search-m
 
 SampleRanking: TypeAlias = Literal['worst-case', 'cumulative']
 
-FamilyAssignmentSearch: TypeAlias = Literal['exhaustive'] | GeneticAssignmentSearch
+FamilyAssignmentSearch: TypeAlias = Literal['exhaustive', 'custom'] | GeneticAssignmentSearch
 
-def restricted_assignment_schemes(n_variants: Sequence[int], patterns_by_component: Sequence[Sequence[Sequence[bool]]], *, order: Literal['by-groups', 'rgs']='by-groups', evaluation_budget: int | None=None) -> RestrictedAssignmentEnumeration:
+class FamilyMetaheuristicReport(TypedDict):
+    assignment_values: list[int]
+    output: NotRequired[str | None]
+
+FamilyMetaheuristic: TypeAlias = Callable[[list[int], list[int]], FamilyMetaheuristicReport | Generator[Sequence[int], float, FamilyMetaheuristicReport]]
+
+class FamilyMetaheuristicWithOptions(Protocol[_KeywordOptionT_contra]):
+
+    def __call__(self, lower_bounds: list[int], upper_bounds: list[int], /, **options: _KeywordOptionT_contra) -> FamilyMetaheuristicReport | Generator[Sequence[int], float, FamilyMetaheuristicReport]:
+        ...
+
+def enumerate_assignment_schemes(n_variants: int, *, order: Literal['by-groups', 'restricted-growth']='by-groups', evaluation_budget: int | None=None) -> AssignmentEnumeration: ...
+def restricted_assignment_schemes(n_variants: Sequence[int], patterns_by_component: Sequence[Sequence[Sequence[bool]]], *, order: Literal['by-groups', 'restricted-growth']='by-groups', evaluation_budget: int | None=None) -> RestrictedAssignmentEnumeration:
     ...
 
 class RestrictedAssignmentEnumeration(TypedDict):
@@ -1392,6 +1497,50 @@ Results retain requested/processed entry counts, subset and assignment summaries
 Call-local conclusive memo answers can avoid repeated work within an operation.
 There is no persistent public cache, revision keyword, or retired score-grouping alias.
 
+`FamilyOptimizationResult["final_status"]` names the outcome of the reported design: `"feasible"`,
+`"certified-infeasible"`, `"search-miss"`, or `"empty-family"` (component geometry with zero product variants).
+It is `None` for the exhaustive search. Without a feasible assignment, the genetic search of DesignOptRs reports
+`"certified-infeasible"` only when every processed entry is certified infeasible, and `"search-miss"` otherwise.
+It reports the cheapest verified candidate, not a genetic selection, so the status never claims more than the record
+shows. DesignOptPy reports the outcome of its selected assignment instead, which can be `"certified-infeasible"` where
+DesignOptRs reports `"search-miss"`. The custom search and the empty family follow the DesignOptPy rule.
+`selected_assignment` and `metaheuristic_output` belong to the custom outer search and are `None` for the built-in searches.
+
+Caller outer assignment search. The keyword `metaheuristic` lets a caller search the assignment labels. Supplying it
+selects `options["assignment_search"] = "custom"` when the options omit `assignment_search`, as in DesignOptPy.
+For `n` products, the callable receives `lower_bounds` (`n - 1` zeros) and
+`upper_bounds` (`[1, 2, ..., n - 1]`), plus `metaheuristic_options` as keyword arguments. Entry `p - 1` bounds the
+label of product `p`; product 0 has the fixed label 0. The callable returns a `FamilyMetaheuristicReport` at once, or
+a generator. The generator yields one label vector at a time: `n - 1` reduced labels inside the bounds, or `n` full
+labels. Native code relabels the vector by first appearance, so equivalent labelings name one assignment and share
+one memo answer (reduced `[0, 2]` and full `[5, 5, 9]` both give `[0, 0, 1]`), and sends back the verified finite cost
+of the assignment, or `inf` when the assignment has no verified design or after a budget or cancellation stop.
+The generator returns `{"assignment_values": labels, "output": text}`. Native code then requests the selected
+assignment once more and reports it in `selected_assignment` and the text in `metaheuristic_output`; `best` stays the
+cheapest verified candidate of every request, which can differ from the selection. Invalid labels or a model failure
+close the generator, and that first error is the error of the call. The evaluation budget, cancellation, the
+call-local memo, and `retain_candidates` apply to every request. The custom search without `metaheuristic`, or
+`metaheuristic` with another explicit search, raises `ValueError` before model work.
+
+Theory: a canonical assignment (restricted-growth string) gives product `p` a label of at most `p`, so the integer box
+of the bounds holds every canonical assignment. It also holds other labelings of the same partitions; relabeling maps
+each of them to its canonical assignment, so the box loses no partition and the memo solves each partition once. The
+generator protocol keeps the native objective inside native code: Python receives copied labels and costs only.
+DesignOptPy passes the objective itself to its callable; the generator is the DesignOptRs host form of the same
+search.
+
+Variant scores rank designs only; region membership alone decides feasibility. The common and family options take
+`variant_score_policy` (`{"good": "geometric-mean" | "worst-case", "bad": "euclidean-norm" | "worst-case"}`, default
+geometric mean and Euclidean norm) and `variant_score_weights` (positive finite weights; `None` gives unit weights).
+`find_common_design` takes one weight per region; the grouping and family functions take one weight per product
+variant, and each subset search uses the weights of its members. The keyword callbacks `variant_good(scores, weights)`
+and `variant_bad(scores, weights)` of `find_common_design`, `group_regions` (clique methods only),
+`validate_component_commonality`, `optimize_product_family`, and `optimize_product_family_runs` replace the built-in
+rule of their kind. Each receives the region-score rows of its kind and the expanded weights and returns one finite
+value per row. `variant_good` rows mark an inactive score as NaN; `variant_bad` rows hold the violations, with
+nonpositive and inactive scores as zero. A row with a positive-infinity score never reaches a callback. Rules, weights,
+and callbacks need `use_variant_score` and no custom `score_function`; the native call checks this before model work.
+
 Batch cases share one cloned native generator start and the same mutable evaluator.
 Different algorithms can consume later draws differently.
 Every case and reference validates before model work.
@@ -1435,9 +1584,17 @@ class TrussApplicationDefinition:
     connectivity: NDArray[np.uintp]
 
 def two_bar_definition(load: float) -> TrussApplicationDefinition: ...
-def truss_performance_names(definition: TrussApplicationDefinition, *, normalized_stress: bool = True) -> list[str]: ...
-def evaluate_truss_bar_properties(designs: ArrayLike, definition: TrussApplicationDefinition, *, material_feasibility_estimator: Callable[[FloatArray, FloatArray], ArrayLike] | None = None, material_feasibility_estimator_batch: Callable[[FloatArray, FloatArray], ArrayLike] | None = None, keep_diagnostics: bool = False, workers: int = 1, condition_method: Literal['exact', 'hager-higham-estimate'] = 'exact') -> TrussMappingResult: ...
-def evaluate_truss_bar_properties_fixed_material(designs: ArrayLike, definition: TrussApplicationDefinition, density: ArrayLike, yield_strength: ArrayLike, *, material_feasibility_estimator: Callable[[FloatArray, FloatArray], ArrayLike] | None = None, material_feasibility_estimator_batch: Callable[[FloatArray, FloatArray], ArrayLike] | None = None, keep_diagnostics: bool = False, workers: int = 1, condition_method: Literal['exact', 'hager-higham-estimate'] = 'exact') -> TrussMappingResult: ...
+def truss_performance_names(definition: TrussApplicationDefinition, *, normalized_stress: bool = True, local_buckling: bool = False) -> list[str]: ...
+def evaluate_truss_bar_properties(designs: ArrayLike, definition: TrussApplicationDefinition, *, material_feasibility_estimator: Callable[[FloatArray, FloatArray], ArrayLike] | None = None, material_feasibility_estimator_batch: Callable[[FloatArray, FloatArray], ArrayLike] | None = None, keep_diagnostics: bool = False, workers: int = 1, condition_method: Literal['exact', 'hager-higham-estimate'] = 'exact', nonfinite_material_policy: Literal['raise', 'reject'] = 'raise') -> TrussMappingResult: ...
+def evaluate_truss_bar_properties_fixed_material(designs: ArrayLike, definition: TrussApplicationDefinition, density: ArrayLike, yield_strength: ArrayLike, *, material_feasibility_estimator: Callable[[FloatArray, FloatArray], ArrayLike] | None = None, material_feasibility_estimator_batch: Callable[[FloatArray, FloatArray], ArrayLike] | None = None, keep_diagnostics: bool = False, workers: int = 1, condition_method: Literal['exact', 'hager-higham-estimate'] = 'exact', nonfinite_material_policy: Literal['raise', 'reject'] = 'raise') -> TrussMappingResult: ...
+def evaluate_truss_bar_properties_movable_nodes(designs: ArrayLike, definition: TrussApplicationDefinition, *, density: ArrayLike | Callable[[FloatArray], ArrayLike], yield_strength: ArrayLike | Callable[[FloatArray], ArrayLike], poisson_ratio: ArrayLike | Callable[[FloatArray], ArrayLike] | None = None, material_feasibility_estimator: Callable[[FloatArray, FloatArray], ArrayLike] | None = None, material_feasibility_estimator_batch: Callable[[FloatArray, FloatArray], ArrayLike] | None = None, keep_diagnostics: bool = False, workers: int = 1, condition_method: Literal['exact', 'hager-higham-estimate'] = 'exact', nonfinite_material_policy: Literal['raise', 'reject'] = 'raise') -> TrussMappingResult: ...
+def tube_section_properties(radius: ArrayLike, thickness: ArrayLike) -> TubeSectionProperties: ...
+def truss_topology(name: str) -> TrussTopology: ...
+def bar_property_truss_study(name: str) -> BarPropertyTrussStudy: ...
+def movable_node_truss_study(name: str) -> MovableNodeTrussStudy: ...
+TRUSS_TOPOLOGY_NAMES: tuple[str, ...]
+BAR_PROPERTY_TRUSS_STUDY_NAMES: tuple[str, ...]
+MOVABLE_NODE_TRUSS_STUDY_NAMES: tuple[str, ...]
 def evaluate_movable_node_truss(designs: ArrayLike, definition: TrussApplicationDefinition, cross_section_areas: ArrayLike, young_moduli: ArrayLike, *, density: ArrayLike | None = None, moments_of_inertia: ArrayLike | None = None, keep_diagnostics: bool = False, workers: int = 1, condition_method: Literal['exact', 'hager-higham-estimate'] = 'exact') -> TrussMappingResult: ...
 
 class TrussEvaluationDiagnostics(TypedDict):
@@ -1483,6 +1640,19 @@ The estimate saves solves on large structures. Accepted rows keep their measures
 Their performance columns are displacement, optional mass, absolute stresses, and optional buckling ratios.
 Density enables mass. Moments of inertia enable buckling ratios. Missing optional properties omit those columns.
 Euler ratios assume straight elastic bars with pinned ends. They do not describe post-buckling response.
+
+`nonfinite_material_policy` governs NaN and infinite material values of the tube evaluations. `'raise'` (default) is an
+input error. `'reject'` marks a design physically infeasible for NaN or positive infinity, and negative infinity stays
+satisfied. `evaluate_truss_bar_properties_movable_nodes` evaluates `[radius, thickness, Young_modulus]` per element
+followed by the movable coordinates. `density`, `yield_strength`, and the optional `poisson_ratio` are fixed values
+(scalar, per element, or per design) or material relations `f(modulus) -> property`, called once per nonempty batch
+with the sample-by-element modulus matrix, in that order. A Poisson ratio adds one local buckling ratio per element;
+`truss_performance_names(..., local_buckling=True)` gives those column names. `tube_section_properties` returns the area
+`pi*t*(2r - t)`, the second moment `area*(r^2 + (r - t)^2)/4` (NaN where the section is invalid), and the wall deficit
+`t - r` (positive infinity for a radius or thickness that is not positive and finite). `truss_topology`,
+`bar_property_truss_study`, and `movable_node_truss_study` return the teaching catalogues; `TRUSS_TOPOLOGY_NAMES`,
+`BAR_PROPERTY_TRUSS_STUDY_NAMES`, and `MOVABLE_NODE_TRUSS_STUDY_NAMES` list their names, and an unknown name is a
+`ValueError`.
 
 Accepted structural-rejection entries are negative infinity. Rejected rows have positive-infinity performance and structural deficits.
 A rejected row has no mechanical response in diagnostics. Disabled diagnostics remain None.
@@ -2052,6 +2222,9 @@ Setting the cadence to one requests a detailed check at every eligible update.
 Planar `redundancy_rule` is `"exact"` by default: a cut without a witness is removed only with a linear-program proof.
 `"witness"` removes older cuts without a projected-evidence witness with no proof. It solves no linear program, but it can remove a cut
 that still bounds the region, so the region can accept bad designs and run statuses can change.
+`witness_source` selects the rows that the witness rule projects: `"evidence"` (default; the region evidence, the update
+samples, and the current anchors) or `"anchors"` (the anchors only). `"anchors"` projects fewer rows and costs less work,
+but it usually removes more older cuts without proof, so the region grows more and can accept more bad designs.
 
 `GeometryWorkPolicy.planar_vertex_method` is `"enumeration"` by default: a convex comparison solves every choice of `k`
 boundary rows of a planar region. `"incremental"` is the opt-in double description method. It inserts one cut at a time,
@@ -2094,3 +2267,133 @@ The rule applies to trials that rank a proposal. Proposal generation, evidence r
 A hull fit failure on full-rank rows, such as a construction tolerance or a consistency check, stays an unavailable trial.
 The counts count executed trial attempts. Trimming skips a repeated retained mask before its trial, so the repeat adds to no count; a custom cut ranker turns that skip off. Leanness does not skip repeated masks, so each repeated leanness trial counts. No shortcut gives a membership to a rank-deficient trial.
 These counters do not describe private work inside a custom whole-trimmer callback. That work remains unavailable unless reported separately.
+
+## Region descriptions, point hulls, custom base samplers, and evaluator metadata
+
+```python
+def describe_geometry(region: CandidateRegion, *, geometry: GeometryWorkPolicy | None = None) -> GeometryDescription: ...
+def compute_convex_hull(points: ArrayLike, *, geometry: GeometryWorkPolicy | None = None) -> ConvexHullFacets: ...
+def find_facet_reference_point_normal(facet_vertices: ArrayLike, facet_indices: ArrayLike, *, face_point_preference: Literal["center", "vertex"] = "center") -> FacetReferences: ...
+def find_convex_hull_facet_normal_inside(points: ArrayLike, *, geometry: GeometryWorkPolicy | None = None) -> InwardHullFacets: ...
+def is_in_convex_hull_with_facet_normal(facet_points: ArrayLike, inward_normals: ArrayLike, query_points: ArrayLike, *, options: FacetMembershipOptions | None = None, variant_good: VariantScoreCallback | None = None, variant_bad: VariantScoreCallback | None = None) -> RegionClassification: ...
+def is_in_convex_hull_linear_programming(hull_points: ArrayLike, query_points: ArrayLike, *, options: LinearProgrammingMembershipOptions | None = None, geometry: GeometryWorkPolicy | None = None) -> LinearProgrammingMembership: ...
+# New keywords of existing functions:
+def sample_individual_feasible(..., sampler: Callable[[DesignBox, int, int], ArrayLike] | None = None) -> RegionSamplingResult: ...
+def sample_all_feasible(..., sampler: Callable[[DesignBox, int, int], ArrayLike] | None = None) -> RegionSamplingResult: ...
+
+class GeometryDescription(TypedDict):
+    kind: Literal["box", "convex", "corner"]
+    bounds: FloatArray | None
+    boundary: FloatArray | None
+    complete: bool
+    status: GeometryUnavailableStatus | None
+
+class PlanarHullEvidence(TypedDict):
+    vertices: FloatArray | None
+    simplices: RegionIndexArray | None
+    measure: float | None
+    complete: bool
+    status: Literal["complete", "undefined", "work-limit", "arithmetic-unavailable"]
+
+class ConvexHullFacets(TypedDict):
+    facet_indices: RegionIndexArray
+    measure: float
+
+class FacetReferences(TypedDict):
+    reference_points: FloatArray
+    normals: FloatArray
+
+class InwardHullFacets(TypedDict):
+    facet_points: FloatArray
+    inward_normals: FloatArray
+    facet_indices: RegionIndexArray
+    measure: float
+    facet_offsets: FloatArray
+
+class FacetMembershipOptions(TypedDict, total=False):
+    tolerance: float | None
+    facet_offset: ArrayLike | None
+    coordinate_range: ArrayLike | None
+    scoring: RegionScoringOptions
+    membership_batch_size: int | None
+
+class LinearProgrammingMembershipOptions(TypedDict, total=False):
+    tolerance: float
+    hull_vertices_only: bool
+
+class LinearProgrammingMembership(TypedDict):
+    is_inside: BoolArray
+    score: FloatArray
+    linear_programs: int
+    pivots: int
+    elapsed_seconds: float
+
+class MultiFidelityEvaluationMetadata(TypedDict):
+    is_uncertain: BoolArray
+    low_fidelity_evaluation_metadata: object | None
+    high_fidelity_evaluation_metadata: object | None
+
+StartBatchRowMetadata: TypeAlias = Callable[[object, int], object | None]
+```
+
+`describe_geometry` returns the normalized description that `geometry_change` and `is_subset` compare.
+Coordinates are normalized to the declared domain, `(x - lower) / width`, and rounded to `precision_digits` decimal places.
+A bounding box, an unfitted hull, and a planar region without cuts are `"box"`: `boundary` holds the lower and upper endpoints.
+A fitted hull and a planar region with cuts are `"convex"`: `boundary` holds the sorted unique vertices.
+A corner-removal region is `"corner"`: each row of `boundary` is one merged exposed face (face axis, plane coordinate,
+then the lower and upper limits of the other coordinates). A work cap or unavailable arithmetic is not an error: the record
+has `complete=False`, no arrays, and the geometry status, for example `"work-limit"` when the planar reconstruction needs more
+than `maximum_combinations` plane choices. A dynamic region has no native description and raises `ValueError`.
+One normalized format lets one metric compare different representations, because a box enters a comparison with convex
+geometry as its corners, and a convex set is the convex hull of its vertices.
+
+`CandidateRegion.convex_hull_evidence` (planar regions only) returns the vertices, the facets (`simplices`, rows of vertex
+indices), and the measure of the region or of one slice. `fixed_variables` holds one value per coordinate, NaN for a free
+coordinate; the slice lives in the free coordinates, so its vertices have one column per free coordinate. An empty slice is
+complete with measure 0, and a lower-dimensional slice has vertices, no facet, and measure 0. The method enumerates the
+vertices: it solves every choice of `active` plane rows and keeps the solutions that satisfy every cut within `tolerance`.
+Its work is the binomial count of plane choices, so `maximum_candidates` caps it before any solve and gives `"work-limit"`
+with no arrays. A region without evidence and without an explicit envelope gives `"undefined"`.
+Other region kinds raise `ValueError`.
+
+The point-hull functions work on plain point matrices, without a design domain or a region object.
+`compute_convex_hull` returns zero-based facet row indices (one facet of `d` rows per row) and the measure in `[0, +inf]`;
+`+inf` means only that the measure exceeds the float64 range. Boundary points that are not vertices are dropped, and the facet
+order is not part of the contract. Points of affine rank below `d` raise `RuntimeError` with `geometry_status="degenerate"`.
+`find_facet_reference_point_normal` returns one reference point (the facet center, or with `face_point_preference="vertex"`
+the first indexed vertex) and one unit normal of arbitrary sign per facet. `find_convex_hull_facet_normal_inside` turns every
+normal into the hull and returns `facet_offsets`, the nonnegative outward plane shifts that keep every input point inside.
+`is_in_convex_hull_with_facet_normal` labels a query inside when it passes every facet within the tolerance: `tolerance`
+(None, the default, selects an automatic tolerance from the floating-point spacing of each projection), `facet_offset`
+(the offsets above), `coordinate_range` (the width of the automatic tolerance), `scoring` (a region scoring record), and
+`membership_batch_size` (rows per deficit matrix). With `scoring.enabled`, the optional `variant_good` and `variant_bad`
+callables `(deficits, weights) -> scores` replace the built-in variant score; they rank rows and never change labels.
+`is_in_convex_hull_linear_programming` solves one feasibility linear program per query: the query is inside exactly when
+nonnegative weights that sum to one reproduce it from the hull points (barycentric weights). The test also decides point sets
+of lower dimension, such as a segment in a plane. A score of -1 is a feasible program, 1 is certified infeasibility, and NaN
+is inconclusive (a pivot cap or a numerical failure); NaN does not prove that the query is outside.
+`hull_vertices_only=True` (default `False`) first reduces the points to the hull vertices, so each program is smaller and
+faster. Tradeoff: the solver works on another program, so a query within the tolerance of the boundary can change its label,
+and an inconclusive result can appear or disappear.
+
+`sample_individual_feasible(..., sampler=f)` and `sample_all_feasible(..., sampler=f)` take a custom base sampler with the
+form of the box SSO `sampler`: `f(bounds, count, seed)` returns `(count, width)` rows in the `DesignBox` `bounds`.
+The individual sampler calls it with the proposal box of one component for every proposal batch and padding filler; the
+joint sampler calls it with the combined proposal box of complete designs. Native code rejects rows of another shape,
+nonfinite values (`"sampler must return finite samples with the requested shape"`), and rows outside the box
+(`"sampler samples must lie within the proposal box"`), all as `ValueError`. An exception of `f` propagates unchanged.
+Rejection keeps the distribution of the sampler restricted to the region, so only a uniform sampler gives uniform samples.
+
+Evaluator metadata. A Python `DesignEvaluation(..., metadata=obj)` keeps `obj` by identity. Native metadata must be
+`Send + Sync`, and a Python object handle is both, so the object itself travels with the evaluation and comes back
+unchanged wherever a record keeps the metadata. The composite native evaluators attach their own records:
+a multi-fidelity evaluation has the `MultiFidelityEvaluationMetadata` record `{is_uncertain, low_fidelity_evaluation_metadata,
+high_fidelity_evaluation_metadata}` (the performance selection and the member metadata of both calls, None when a call did not
+run or attached none), and a compensation evaluation has its `CompensationDiagnostics` record. These records convert to new
+dictionaries at each read. Each retained compensation base record (`retention={"base_evaluations": True}`) holds
+`evaluation_metadata`, the metadata of its verified base evaluation, or None.
+With `options={"batch_start_evaluation": True}` (and `do_not_optimize_if_initial_is_valid=False`), one base call evaluates all
+starts of an A-space row, so the call metadata describes the whole batch. `NativeEvaluator.compensation(...,
+start_batch_row_metadata=f)` then calls `f(call_metadata, row)` with the zero-based row of each start in that call; the start,
+and a selected evaluation that came from it, keeps the returned object (None for no metadata). Without `f`, a batched start
+has no metadata; a call without metadata makes no call of `f`. One-row calls keep their own metadata and never call `f`.
