@@ -898,11 +898,12 @@ const HISTORY_MARKER_RADIUS: f64 = 3.0;
 /// markers from 0 upward (scores are nonnegative by the solver contract), y label `largest` /
 /// `acquisition`, panel title `largest acquisition value among the candidates of each
 /// iteration`, and x label `iteration` with whole-number ticks. Lines follow
-/// [`BayesianHistory::segments`], so retention gaps and unavailable values break them. Without
-/// records, the lower panel notes `no retained acquisition iteration`. The legend (with
-/// `include_legend`) lists `best objective` and `largest acquisition value` above the upper
-/// panel. `plotted` counts the drawn points of both panels, `skipped` the points with a
-/// nonfinite value, such as a missing initial value or a record without candidates.
+/// [`BayesianHistory::segments`], so retention gaps break both lines, and an unavailable value
+/// breaks only its own line: a record without candidate scores breaks the acquisition line, not
+/// the best-objective line. Without records, the lower panel notes `no retained acquisition
+/// iteration`. The legend (with `include_legend`) lists `best objective` and `largest acquisition
+/// value` above the upper panel. `plotted` counts the drawn points of both panels, `skipped` the
+/// points with a nonfinite value, such as a missing initial value or a record without candidates.
 ///
 /// Theory: the best objective is the incumbent of the run after each iteration, the best
 /// observation with feasible designs first, so the step line holds it until the next retained

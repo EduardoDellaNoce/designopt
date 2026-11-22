@@ -231,9 +231,15 @@ pub struct BayesianProgressFigure {
 ///
 /// Order of the checks: `options.validate()`, `plot.validate()`, one design variable in `bounds`
 /// and in `evaluated_points` with `lower < upper`, aligned observations, the objective rule, the
-/// initial evidence, the retained models of the initial frame and of every selected record, and
-/// the item budget of the largest frame against `plot.max_points`. Then the objective is called
-/// once. A call that fails a check therefore makes no objective call.
+/// initial evidence, the retained models of the initial frame and of every selected record, the
+/// item budget of the largest frame against `plot.max_points`, the layout dry run, and the grid.
+/// The layout dry run draws a stand-in frame of each legend layout with `bayesian_frame_svg`: two
+/// grid points, zero values, and the texts of the drawn frames. The renderer checks that read
+/// only `plot` and the frame texts (linear axes, and room for the title, the legend, and the axes)
+/// do not depend on the drawn values, so a stand-in fails them exactly when a drawn frame would.
+/// Then the objective is called once. A call that fails a check therefore makes no objective call
+/// and no model call. The finite scale of the expected-improvement zero test is checked after the
+/// objective call, because an evaluated curve sets it, and before any model call.
 ///
 /// Errors:
 ///
@@ -247,10 +253,17 @@ pub struct BayesianProgressFigure {
 ///   does not retain its initial design of experiments"); a missing model ("the result does not
 ///   retain a surrogate for this frame; rerun the optimization with
 ///   BayesianOptions::retain_surrogates set and retained iteration history"); a frame with more
-///   grid points, curve points, and designs than `plot.max_points`; and the errors of
-///   `bayesian_frame_svg`, such as an overflowing 95 % band, or an objective range that
-///   overflows to infinity (objective values near the largest `f64`), which leaves the
-///   expected-improvement zero test without a finite scale.
+///   grid points, curve points, and designs than `plot.max_points`; from the layout dry run, a
+///   `plot.x_scale` or `plot.y_scale` that is not linear ("this plot draws linear axes only: set
+///   x_scale and y_scale to linear") and a figure too small for its title, legend, and axes; a
+///   design interval without a finite, strictly increasing grid of `number_evaluation_points`
+///   designs, as for a very narrow or a very wide interval ("the design interval gives no finite,
+///   strictly increasing grid of number_evaluation_points designs: rescale the design variable or
+///   use fewer grid points"); an objective range that overflows to infinity (objective values near
+///   the largest `f64`), which leaves the expected-improvement zero test without a finite scale
+///   ("the objective range overflows to infinity, so the expected-improvement zero test has no
+///   finite scale"); and the errors of `bayesian_frame_svg` on the drawn values, such as an
+///   overflowing 95 % band.
 /// - `Evaluation`: a failing objective, model, or acquisition (propagated); an objective that
 ///   does not return one finite value per grid point ("objective must return one finite scalar
 ///   per evaluation point"); a model that does not predict one value per grid point; and an
@@ -349,9 +362,62 @@ pub fn bayesian_progress_1d(
             "the Bayesian frame has {largest_frame} grid points, curve points, and designs, more than plot.max_points"
         ));
     }
-
-    // Every check passed; the grid and the one objective call follow.
+    // Layout dry run: the linear-axes rule and the room for the title, the legend, and the axes
+    // depend only on `plot` and on the frame texts, not on the drawn values. A stand-in frame of
+    // each legend layout (two grid points, zero values, the texts of the frame) therefore fails
+    // these checks of `bayesian_frame_svg` exactly when a drawn frame would.
+    let curve_label = match &options.objective_curve {
+        ObjectiveCurve::Evaluate => Some(EVALUATED_CURVE_LABEL),
+        ObjectiveCurve::Omit => None,
+        ObjectiveCurve::Supplied(_) => Some(SUPPLIED_CURVE_LABEL),
+    };
+    let stand_in_panel = acquisition_panel(acquisition_function, 1.0);
+    let dry_run = |iteration: Option<usize>, new_design: bool| -> Result<()> {
+        let (title, mean_label, earlier_label) = frame_texts(iteration, initial_count);
+        let stand_in = BayesianFrame {
+            title,
+            design: vec![lower, upper],
+            mean: vec![0.0; 2],
+            standard_deviation: vec![0.0; 2],
+            mean_label: mean_label.into(),
+            objective_curve: curve_label.map(|label| BayesianCurve {
+                label: label.into(),
+                points: Vec::new(),
+            }),
+            earlier_designs: Vec::new(),
+            earlier_label: earlier_label.into(),
+            new_designs: if new_design {
+                vec![[lower, 0.0]]
+            } else {
+                Vec::new()
+            },
+            acquisition: BayesianAcquisitionPanel {
+                values: iteration.map(|_| vec![0.0; 2]),
+                ..stand_in_panel.clone()
+            },
+        };
+        bayesian_frame_svg(&stand_in, &options.figure, plot).map(drop)
+    };
+    dry_run(None, false)?;
+    // An iteration frame lists `new design` in its legend only when its record evaluated a design.
+    for new_design in [true, false] {
+        if let Some(record) = selected
+            .iter()
+            .find(|record| (record.evaluated_points.nrows() > 0) == new_design)
+        {
+            dry_run(Some(record.iteration), new_design)?;
+        }
+    }
+    // Evenly spaced points of a very narrow interval can round to one value, and the step of a
+    // very wide interval overflows. Such a grid has no drawable design axis.
     let design = linspace(lower, upper, n);
+    if design.iter().any(|v| !v.is_finite()) || design.windows(2).any(|w| w[0] >= w[1]) {
+        return input_error(
+            "the design interval gives no finite, strictly increasing grid of number_evaluation_points designs: rescale the design variable or use fewer grid points",
+        );
+    }
+
+    // Every input check passed; the one objective call follows.
     let grid = Array2::from_shape_vec((n, 1), design.clone()).expect("one grid row per design");
     let objective_curve = match (&options.objective_curve, objective) {
         (ObjectiveCurve::Evaluate, Some(objective)) => {
@@ -362,12 +428,12 @@ pub fn bayesian_progress_1d(
                 ));
             }
             Some(BayesianCurve {
-                label: "objective (true)".into(),
+                label: EVALUATED_CURVE_LABEL.into(),
                 points: design.iter().zip(&values).map(|(&x, &y)| [x, y]).collect(),
             })
         }
         (ObjectiveCurve::Supplied(curve), _) => Some(BayesianCurve {
-            label: "objective (supplied)".into(),
+            label: SUPPLIED_CURVE_LABEL.into(),
             points: curve
                 .rows()
                 .into_iter()
@@ -387,6 +453,18 @@ pub fn bayesian_progress_1d(
         _ => 1.0,
     };
     let panel = acquisition_panel(acquisition_function, objective_scale);
+    // Objective values near the largest f64 give a range that overflows to infinity. The zero
+    // test then has no finite scale. The check runs here, before any model call; only an
+    // evaluated objective curve must come first, because its values set the range.
+    if panel
+        .zero_test
+        .as_ref()
+        .is_some_and(|test| !test.scale.is_finite())
+    {
+        return input_error(
+            "the objective range overflows to infinity, so the expected-improvement zero test has no finite scale",
+        );
+    }
     // The digits of the largest retained iteration number, so Iteration-005 sorts before
     // Iteration-100 also in a sparse history.
     let digits = records
@@ -404,15 +482,16 @@ pub fn bayesian_progress_1d(
 
     let mut figures = Vec::with_capacity(selected.len() + 1);
     let (mean, standard_deviation) = prediction(initial_model, grid.view())?;
+    let (title, mean_label, earlier_label) = frame_texts(None, initial_count);
     let frame = BayesianFrame {
-        title: format!("Bayesian optimization, initial data ({initial_count} designs)"),
+        title,
         design: design.clone(),
         mean,
         standard_deviation,
-        mean_label: "surrogate mean".into(),
+        mean_label: mean_label.into(),
         objective_curve: objective_curve.clone(),
         earlier_designs: designs(initial_count),
-        earlier_label: "evaluated design".into(),
+        earlier_label: earlier_label.into(),
         new_designs: Vec::new(),
         acquisition: panel.clone(),
     };
@@ -428,15 +507,16 @@ pub fn bayesian_progress_1d(
         )?;
         let (mean, standard_deviation) =
             prediction(retained_model(&record.surrogate)?, grid.view())?;
+        let (title, mean_label, earlier_label) = frame_texts(Some(record.iteration), initial_count);
         let frame = BayesianFrame {
-            title: format!("Bayesian optimization, iteration {}", record.iteration),
+            title,
             design: design.clone(),
             mean,
             standard_deviation,
-            mean_label: "surrogate mean (updated)".into(),
+            mean_label: mean_label.into(),
             objective_curve: objective_curve.clone(),
             earlier_designs: designs(record.evaluation_offset),
-            earlier_label: "earlier design".into(),
+            earlier_label: earlier_label.into(),
             new_designs: record
                 .evaluated_points
                 .rows()
@@ -477,6 +557,35 @@ pub fn bayesian_history(result: &BayesianOptimizationResult) -> BayesianHistory 
             })
             .collect(),
         n_iterations: result.n_iterations,
+    }
+}
+
+/// Legend text of an evaluated objective curve.
+const EVALUATED_CURVE_LABEL: &str = "objective (true)";
+/// Legend text of a supplied objective curve.
+const SUPPLIED_CURVE_LABEL: &str = "objective (supplied)";
+
+/// Return the title and the legend texts of the mean and of the earlier designs of a frame.
+///
+/// Inputs: `None` for the initial frame or `Some(i)` for the frame of iteration `i`, and the
+/// number of initial designs. Output: `(title, mean label, earlier-design label)`. The drawn
+/// frames and the stand-in frames of the layout dry run use the same texts, so the dry run checks
+/// the layout that is drawn.
+fn frame_texts(
+    iteration: Option<usize>,
+    initial_count: usize,
+) -> (String, &'static str, &'static str) {
+    match iteration {
+        None => (
+            format!("Bayesian optimization, initial data ({initial_count} designs)"),
+            "surrogate mean",
+            "evaluated design",
+        ),
+        Some(iteration) => (
+            format!("Bayesian optimization, iteration {iteration}"),
+            "surrogate mean (updated)",
+            "earlier design",
+        ),
     }
 }
 

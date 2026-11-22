@@ -12,7 +12,7 @@ use designopt_core::{DesignBox, DesignOptError, Result};
 use designopt_examples::bayesian_progress::{
     BayesianProgressFigure, BayesianProgressOptions, ObjectiveCurve, bayesian_progress_1d,
 };
-use designopt_plotting::PlotOptions;
+use designopt_plotting::{AxisScale, PlotOptions};
 use designopt_point::bayesian::{
     AcquisitionFunction, BayesianIteration, BayesianOptimizationResult, GaussianProcessPrediction,
     SurrogateModel, UncertaintyKind,
@@ -321,23 +321,29 @@ fn stub_models_give_the_reference_frame_names_and_splits() -> Result<()> {
     Ok(())
 }
 
-/// Missing models and evidence, another dimension, and an objective that the curve source does
-/// not match are input errors before any objective call; a record that the stride skips needs
-/// no model.
+/// Missing models and evidence, another dimension, an objective that the curve source does not
+/// match, plot options that no frame can draw, a design interval without a drawable grid, and an
+/// objective range without a finite zero-test scale are input errors before any objective call
+/// and before any model call; a record that the stride skips needs no model.
 ///
 /// Fixture: the fixture chronology of `stage_result` with records at iterations 1, 2, and 3 and
-/// unit models, a five-point grid, and a counting objective. Each failing case changes one
-/// input: no initial model, no updated or previous model of a drawn record, no initial points, a
-/// two-variable box, two-column evaluated points, `Evaluate` without an objective, and an
-/// objective with `Omit`. With `frame_stride = 2`, the frames draw records 1 and 3, so record 2
-/// may lack its models.
+/// one unit model that records its calls, a five-point grid, and a counting objective. Each
+/// failing case changes one input: no initial model, no updated or previous model of a drawn
+/// record, no initial points, a two-variable box, two-column evaluated points, `Evaluate` without
+/// an objective, an objective with `Omit`, a logarithmic vertical plot axis, a 240 by 200 pixel
+/// figure (too small for the title, the legend, and the axes), the interval `[1, 1 + ε]` (the
+/// five grid points round to repeated values), the interval `[-f64::MAX, f64::MAX]` (the grid
+/// step overflows), and with `Omit` the evaluated objectives `-f64::MAX` and `f64::MAX` (their
+/// range overflows). With `frame_stride = 2`, the frames draw records 1 and 3, so record 2 may
+/// lack its models.
 ///
 /// Regression: a frame drawn without its model (or with another record's model), a silently
-/// ignored objective, or objective work before the inputs are known to be complete.
+/// ignored objective, or objective or model work before the inputs are known to be complete,
+/// such as a full objective evaluation before the frame renderer rejects the plot options.
 #[test]
 fn missing_models_are_input_errors() -> Result<()> {
-    let model: Rc<dyn SurrogateModel> = ConstantSurrogate::shared(0.0, 1.0);
-    let base = stage_result(&[1, 2, 3], model);
+    let model = ConstantSurrogate::shared(0.0, 1.0);
+    let base = stage_result(&[1, 2, 3], model.clone());
     let calls = RefCell::new(Vec::new());
     let mut objective = counting_objective(&calls);
     let plot = PlotOptions::default();
@@ -347,11 +353,19 @@ fn missing_models_are_input_errors() -> Result<()> {
         DesignBox,
         ObjectiveCurve,
         bool,
+        PlotOptions,
     )> = Vec::new();
     let mut changed = |what, change: fn(&mut BayesianOptimizationResult)| {
         let mut result = base.clone();
         change(&mut result);
-        cases.push((what, result, interval(), ObjectiveCurve::Evaluate, true));
+        cases.push((
+            what,
+            result,
+            interval(),
+            ObjectiveCurve::Evaluate,
+            true,
+            PlotOptions::default(),
+        ));
     };
     changed("no initial model", |r| r.initial_surrogate = None);
     changed("no updated model", |r| r.history[2].surrogate = None);
@@ -363,28 +377,87 @@ fn missing_models_are_input_errors() -> Result<()> {
         r.evaluated_points = Array2::zeros((6, 2));
     });
     let square = DesignBox::new(array![-1.0, -1.0], array![1.0, 1.0])?;
-    cases.push((
-        "two variables",
-        base.clone(),
-        square,
-        ObjectiveCurve::Evaluate,
-        true,
-    ));
-    cases.push((
-        "no objective",
-        base.clone(),
-        interval(),
-        ObjectiveCurve::Evaluate,
-        false,
-    ));
-    cases.push((
-        "unused objective",
-        base.clone(),
-        interval(),
-        ObjectiveCurve::Omit,
-        true,
-    ));
-    for (what, result, bounds, curve, with_objective) in &cases {
+    let narrow = DesignBox::new(array![1.0], array![1.0 + f64::EPSILON])?;
+    let wide = DesignBox::new(array![-f64::MAX], array![f64::MAX])?;
+    let mut overflowing = base.clone();
+    overflowing.evaluated_objectives[0] = -f64::MAX;
+    overflowing.evaluated_objectives[1] = f64::MAX;
+    let logarithmic = PlotOptions {
+        y_scale: AxisScale::Log,
+        ..PlotOptions::default()
+    };
+    let small = PlotOptions {
+        width: 240,
+        height: 200,
+        ..PlotOptions::default()
+    };
+    cases.extend([
+        (
+            "two variables",
+            base.clone(),
+            square,
+            ObjectiveCurve::Evaluate,
+            true,
+            PlotOptions::default(),
+        ),
+        (
+            "no objective",
+            base.clone(),
+            interval(),
+            ObjectiveCurve::Evaluate,
+            false,
+            PlotOptions::default(),
+        ),
+        (
+            "unused objective",
+            base.clone(),
+            interval(),
+            ObjectiveCurve::Omit,
+            true,
+            PlotOptions::default(),
+        ),
+        (
+            "logarithmic axis",
+            base.clone(),
+            interval(),
+            ObjectiveCurve::Evaluate,
+            true,
+            logarithmic,
+        ),
+        (
+            "small figure",
+            base.clone(),
+            interval(),
+            ObjectiveCurve::Evaluate,
+            true,
+            small,
+        ),
+        (
+            "narrow interval",
+            base.clone(),
+            narrow,
+            ObjectiveCurve::Evaluate,
+            true,
+            PlotOptions::default(),
+        ),
+        (
+            "wide interval",
+            base.clone(),
+            wide,
+            ObjectiveCurve::Evaluate,
+            true,
+            PlotOptions::default(),
+        ),
+        (
+            "objective range",
+            overflowing,
+            interval(),
+            ObjectiveCurve::Omit,
+            false,
+            PlotOptions::default(),
+        ),
+    ]);
+    for (what, result, bounds, curve, with_objective, plot) in &cases {
         let passed: Option<&mut dyn Objective> = if *with_objective {
             Some(&mut objective)
         } else {
@@ -396,7 +469,7 @@ fn missing_models_are_input_errors() -> Result<()> {
             passed,
             &mut AcquisitionFunction::default(),
             &five_points(curve.clone()),
-            &plot,
+            plot,
         );
         assert!(
             matches!(drawn, Err(DesignOptError::InvalidInput(_))),
@@ -404,6 +477,7 @@ fn missing_models_are_input_errors() -> Result<()> {
             drawn.map(|figures| figures.len())
         );
         assert!(calls.borrow().is_empty(), "{what}: no objective call");
+        assert!(model.kinds.borrow().is_empty(), "{what}: no model call");
     }
     let mut sparse = base.clone();
     sparse.history[1].surrogate = None;

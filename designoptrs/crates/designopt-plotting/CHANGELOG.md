@@ -95,10 +95,10 @@
   `AxisScale::Log` exactly when `BayesianHistory::objective_axis_is_logarithmic` holds (the DesignOptPy wide-range
   rule); the lower panel draws the largest acquisition value of each record from 0 upward, or the note `no retained
   acquisition iteration`. Lines join only neighbors one iteration apart with finite values
-  (`BayesianHistory::segments`), so retention gaps and records without candidates break them. The title names the
-  retained and completed iteration counts. `objective_points` and `acquisition_points` return the drawn points. The
-  view chooses its own scales, so a `plot.x_scale` or `plot.y_scale` that is not linear is an input error. It needs no
-  model. Result signal: none; this is a new figure.
+  (`BayesianHistory::segments`), so retention gaps break both lines, and a record without candidate scores breaks only
+  the acquisition line. The title names the retained and completed iteration counts. `objective_points` and
+  `acquisition_points` return the drawn points. The view chooses its own scales, so a `plot.x_scale` or `plot.y_scale`
+  that is not linear is an input error. It needs no model. Result signal: none; this is a new figure.
 - The rustdoc of `bayesian_frame_svg` and `population_stage_svg` now names the input error for a `plot.x_scale` or
   `plot.y_scale` that is not linear, which both figures already returned.
 - Add the internal marker shapes plus and star and an open marker drawing (outline, width, dash) for
