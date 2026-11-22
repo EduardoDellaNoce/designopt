@@ -69,12 +69,12 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
       ``selected_observation_index``. Its constraint row qualifies the design, with or without a
       budget, so the final check spends no constraint row. A sampling verdict also requires the
       finite objective of the documented sampling feasibility rule.
-    - Under a finite evaluation budget, other results take the witness in this order: (1) the
-      result's own record of the returned design, ``final_constraints`` of a constrained,
-      pattern-search, Nelder-Mead, or covariance matrix adaptation evolution strategy (CMA-ES)
-      result; (2) the verified observations of the returned design from all batches, for
-      example for a population member found in an earlier generation, when they all agree on
-      one feasibility verdict.
+    - Under a finite evaluation budget (a ``problem.evaluation_budget`` with a numeric
+      ``total``), other results take the witness in this order: (1) the result's own record of
+      the returned design, ``final_constraints`` of a constrained, pattern-search, Nelder-Mead,
+      or covariance matrix adaptation evolution strategy (CMA-ES) result; (2) the verified
+      observations of the returned design from all batches, for example for a population member
+      found in an earlier generation, when they all agree on one feasibility verdict.
 
       An objective batch whose constraint rows were also observed is verified evidence,
       whatever the number of objective columns and whether or not its values are finite. A
@@ -106,8 +106,10 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
       certifies nothing, and the query runs or ends in the budget stop below. Each callback
       reserves its own row, so the budget can deny the equality callback after the inequality
       callback has spent its row. Objective rows and runs without a budget do not change.
-    - Without a budget, or without such an observation, final residual qualification makes
-      another counted constraint call: a fresh query can differ for a noisy or stateful callback.
+    - Without a finite budget (no budget, or ``EvaluationBudget(total=None)``, which is
+      unlimited), or without such an observation, final residual qualification makes another
+      counted constraint call: a fresh query can differ for a noisy or stateful callback. An
+      unlimited budget therefore counts the same rows as no budget.
       A finite budget that denies this query gives the budget-stop result described below.
 
     A workflow can pass the keyword ``return_constraint_tolerance`` to the wrapped function. The
@@ -350,10 +352,10 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
                 The function rejects a batch before invocation when its rows exceed the remaining
                 total limit, the limit minus the rows of both callback kinds so far.
                 It records work at the callback boundary, so rejected batches spend no model rows.
-                With an evaluation budget, it keeps the latest design rows and output of this
-                callback kind. A budget stop can then report the best feasible design seen so far
-                (the incumbent), and the final check can reuse the observed constraint rows of the
-                returned design.
+                With a finite evaluation budget (a numeric ``total``), it keeps the latest design
+                rows and output of this callback kind. A budget stop can then report the best
+                feasible design seen so far (the incumbent), and the final check can reuse the
+                observed constraint rows of the returned design.
 
                 Parameters
                 ----------
@@ -384,7 +386,8 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
                 rows[kind] += sample_count
                 batches[kind] += 1
                 output = callback(points)
-                if budget is not None:
+                # Only a finite budget uses this evidence, and only a finite budget bounds it.
+                if limit is not None:
                     evidence = (validated.copy(), output)
                     if kind == "objective":
                         last_objective = evidence
@@ -469,6 +472,10 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
             # denied fresh final observation also leaves it unavailable. In both cases the
             # solver already reports MAX_EVALUATIONS.
             evidence_unavailable = bool(np.isnan(result.objective_value))
+            # The witness rules apply only under a finite budget, a numeric total. A budget
+            # without a total is unlimited and counts the same rows as no budget.
+            problem_budget = problem.evaluation_budget
+            finite_budget = problem_budget is not None and problem_budget.total is not None
             if isinstance(result, (BayesianOptimizationResult, SamplingResult)):
                 # These results identify the observation of the returned design by row, so
                 # select its constraint row, with or without a budget. A fresh constraint-only
@@ -499,21 +506,13 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
                         result.selected_constraints.feasible(tolerance)[0]
                     ) and bool(np.isfinite(result.objective_value))
                     evidence_excess = float(result.selected_constraints.violation(0.0)[0])
-            elif (
-                tightened_refinement is not None
-                and problem.evaluation_budget is not None
-                and not evidence_unavailable
-            ):
+            elif tightened_refinement is not None and finite_budget and not evidence_unavailable:
                 # The original-constraint query of the returned tightened refinement phase is the
                 # witness of this design. A second query would describe the same design again
                 # and could exhaust a budget that admitted the first one.
                 captured_feasibility = tightened_refinement.feasible
                 evidence_excess = tightened_refinement.constraint_violation
-            elif (
-                problem.evaluation_budget is not None
-                and not evidence_unavailable
-                and not original_query
-            ):
+            elif finite_budget and not evidence_unavailable and not original_query:
                 # Under a finite budget, take the constraint witness of the returned design in
                 # this order: (1) the result's own record of that design (final_constraints of
                 # a constrained, pattern-search, Nelder-Mead, or CMA-ES result), the witness of

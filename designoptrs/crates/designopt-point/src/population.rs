@@ -2624,8 +2624,9 @@ pub enum FeasiblePopulationStop {
     /// front nor Pareto stationarity.
     ArchiveStall,
     /// Every coordinate has only one admissible represented value, and that value was evaluated.
-    /// In differential evolution, particle swarm, and the genetic algorithm, the design also has a
-    /// finite ranked value or a skipped objective; otherwise they stop with `NoFiniteCandidate`.
+    /// In differential evolution, particle swarm, the genetic algorithm, and CMA-ES, the design
+    /// also has a finite ranked value or a skipped objective; otherwise they stop with
+    /// `NoFiniteCandidate`.
     FixedDomain,
     /// A physically feasible incumbent with a finite ranked scalar reached the objective
     /// threshold: the direct-sampling threshold, the `PopulationOptions::objective_threshold` of
@@ -2646,8 +2647,9 @@ pub enum FeasiblePopulationStop {
     NumericalError,
     /// No current member has a finite ranked value (the original objective, or the merit under
     /// `ScalarMerit`). The genetic algorithm stops so before parent selection, and an earlier
-    /// incumbent remains available. Differential evolution, particle swarm, and the genetic
-    /// algorithm also stop so at a fixed domain whose only design has no finite ranked value.
+    /// incumbent remains available. Differential evolution, particle swarm, the genetic
+    /// algorithm, and CMA-ES also stop so at a fixed domain whose only design has no finite
+    /// ranked value.
     NoFiniteCandidate,
     /// CMA-ES had fewer finite offspring than its positive-weight parent count.
     InsufficientValidOffspring,
@@ -5533,12 +5535,10 @@ pub fn covariance_matrix_adaptation_with_callbacks(
     state.push(run.evaluate(problem, &domain, initial_mean.to_owned())?);
     let initial_state = state.clone();
     if d == 0 {
-        return Ok(run.finish(
-            problem,
-            initial_state,
-            state,
-            FeasiblePopulationStop::FixedDomain,
-        ));
+        // No generation can change the only design. The other population methods use the same
+        // rule: `NoFiniteCandidate` when that design has no finite ranked value.
+        let stop = fixed_domain_stop(&state, feasibility.constraint_selection);
+        return Ok(run.finish(problem, initial_state, state, stop));
     }
     let dimension = d as f64;
     let mu = n / 2;

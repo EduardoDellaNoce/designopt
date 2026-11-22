@@ -1885,6 +1885,40 @@ def test_two_dimensional_progress_draws_both_limit_contours() -> None:
             assert_sum_contour(contour, level)
 
 
+@pytest.mark.parametrize("domain", ["training", "design_space"])
+def test_progress_snapshot_without_training_designs_is_rejected(domain: str) -> None:
+    """A model snapshot with zero training designs raises a ValueError before any figure.
+
+    Parameters
+    ----------
+    domain : str
+        Plot domain, ``"training"`` or ``"design_space"``; both reject the snapshot.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The snapshot model of the one round holds training designs of shape ``(0, 2)``. It has no
+    training range and no training markers, so the call raises with the text of DesignOptRs
+    and opens no figure.
+
+    Regression: The training domain failed with a NumPy reduction error, and the design-space
+    domain drew a figure from a model without training designs.
+    """
+    result = single_iteration_result(2)
+    empty = CoordinateSumModel(np.empty((0, 2)))
+    snapshot = replace(result.iterations[0], model_before_update=empty)
+    before = set(plt.get_fignums())
+    with pytest.raises(ValueError, match="progress snapshots must hold at least one training"):
+        plot_top_down_iteration_progress(
+            replace(result, iterations=(snapshot,)), plot_domain=domain, interpolation_points=5
+        )
+    assert set(plt.get_fignums()) == before
+
+
 def test_three_dimensional_progress_draws_both_limit_boundaries() -> None:
     """Finite lower and upper limits become isosurfaces with their own artist options.
 

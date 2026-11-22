@@ -480,6 +480,10 @@ _MARKER_SIZES = {
 # Dark grey of a reference run in the final-value views: a run that the others are compared
 # to, not a good or bad result.
 _REFERENCE_RUN_COLOR = "#222222"
+# Role suffixes that the history views add to a case ID in a legend label. The end labels
+# remove exactly these, so a case ID that contains " (" keeps its full name.
+_REFERENCE_SUFFIX = " (reference)"
+_NON_DOMINATED_SUFFIX = " (non-dominated)"
 _MEASURE_NOTE = r"$V$: measure before trimming, in the units of the design space"
 _CONTEXT_COLOR = TOL_BRIGHT["grey"]
 # Characters that the Computer Modern text font (cmr10) lacks or draws as another glyph,
@@ -1506,7 +1510,7 @@ def _plot_curve(
 _DEGREE_NOTE = r"$^{\circ}$ after a name: last sample purity below 1"
 
 
-def _open_name(name: str, purity: np.ndarray) -> str:
+def _open_name(name: str, purity: np.ndarray, *, method_tag: bool = True) -> str:
     """Return a run name with a degree sign when the last sample purity is below 1.
 
     Parameters
@@ -1516,6 +1520,9 @@ def _open_name(name: str, purity: np.ndarray) -> str:
     purity : numpy.ndarray
         Sample purity of the run in each iteration; an empty history or an unavailable
         (not finite) last purity adds no sign.
+    method_tag : bool, default=True
+        True when a final part in parentheses is a method tag. False when ``name`` is a whole
+        case ID, which can itself end in parentheses; the sign then follows the whole name.
 
     Returns
     -------
@@ -1531,7 +1538,8 @@ def _open_name(name: str, purity: np.ndarray) -> str:
     # An unavailable last purity is not "below 1": it gets no sign.
     if not purity.size or not np.isfinite(purity[-1]) or float(purity[-1]) >= 1.0:
         return name
-    base, separator, tag = name.rpartition(" (") if name.endswith(")") else (name, "", "")
+    tagged = method_tag and name.endswith(")")
+    base, separator, tag = name.rpartition(" (") if tagged else (name, "", "")
     return base + r"$^{\circ}$" + separator + tag
 
 
@@ -2414,9 +2422,9 @@ def _history_styles(
                 line_style = _LINE_STYLES[position % len(_LINE_STYLES)]
                 position += 1
             suffix = (
-                " (reference)"
+                _REFERENCE_SUFFIX
                 if reference
-                else " (non-dominated)"
+                else _NON_DOMINATED_SUFFIX
                 if many and index in shown
                 else ""
             )
@@ -3372,14 +3380,20 @@ def _comparison_figures(
     bottom.set_xlim(left=0.0)
     # The named runs (references, highlighted runs, and the box run) are named again at
     # their ends, where their end markers often coincide.
+    # The end label names a run by its full case ID: the legend label adds a role suffix,
+    # such as " (reference)", which the case ID itself may also contain. The box run keeps
+    # its legend label.
+    run_names = [str(style["label"]) for _, style in runs[: len(runs) - len(cases)]] + [
+        _identifier(case.id) for case in cases
+    ]
     named = [
-        (item, style)
-        for item, style in runs
+        (item, style, name)
+        for (item, style), name in zip(runs, run_names, strict=True)
         if not str(style.get("label", "_")).startswith("_") and item.purity.size
     ]
     # A degree sign after a name marks a last sample purity below 1, also when the open end
     # marker hides under another marker.
-    marked_names = len(named) <= 8 and any(float(item.purity[-1]) < 1.0 for item, _ in named)
+    marked_names = len(named) <= 8 and any(float(item.purity[-1]) < 1.0 for item, _, _ in named)
     if len(named) <= 8:
         _end_labels(
             top,
@@ -3387,10 +3401,10 @@ def _comparison_figures(
                 (
                     float(item.cumulative_evaluations[-1]),
                     float(measure(item)[-1]),
-                    _open_name(str(style["label"]).split(" (")[0], item.purity),
+                    _open_name(name, item.purity, method_tag=False),
                     style["color"],
                 )
-                for item, style in named
+                for item, style, name in named
             ],
         )
     # The unit rule reads the finite counts only: an unavailable count draws nothing.

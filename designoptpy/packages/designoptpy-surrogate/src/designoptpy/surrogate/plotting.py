@@ -2390,10 +2390,12 @@ def plot_top_down_iteration_progress(
     ValueError
         If resolutions, plot_domain, or the design dimension are invalid, or if
         ``result.iterations`` is empty (a run with ``retain_trace=False`` or zero
-        rounds). If a measure index lies outside the output columns, if an iteration
-        number matches no record, if a name sequence has the wrong length, if
-        ``slices``, ``max_columns``, ``maximum_figures``, or ``prediction_batch_size`` is
-        below one, or if the selection requests more than ``maximum_figures`` figures.
+        rounds), or if a model snapshot holds zero training designs ("progress snapshots
+        must hold at least one training design"). If a measure index lies outside the
+        output columns, if an iteration number matches no record, if a name sequence has
+        the wrong length, if ``slices``, ``max_columns``, ``maximum_figures``, or
+        ``prediction_batch_size`` is below one, or if the selection requests more than
+        ``maximum_figures`` figures.
         Also if a prediction batch is not a ``Prediction``, has another row count than
         its query, or another column count than ``result.measures``.
     TypeError
@@ -2534,6 +2536,10 @@ def plot_top_down_iteration_progress(
         )
     selected_measures = _selection(measure_indices, measure_count, "measure_indices")
     snapshots = [_record_snapshot(result, record) for record in result.iterations]
+    # A snapshot with zero training rows has no training range and no training markers, so
+    # no record may hold one. The check comes before any selection or prediction.
+    if any(snapshot is not None and snapshot[1].shape[0] == 0 for snapshot in snapshots):
+        raise ValueError("progress snapshots must hold at least one training design")
     if iterations is None:
         # A round without a novel design made no update and holds no new state. A record
         # with a snapshot stays selected, also without designs, so a hand-built history

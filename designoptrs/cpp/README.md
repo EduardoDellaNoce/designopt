@@ -352,10 +352,10 @@ foreach ($designoptStandard in @(17, 20)) {
     New-Item -ItemType Directory -Path $designoptCmakeOutput -ErrorAction Stop | Out-Null
     Write-Host "Configure and build C++$designoptStandard."
     cmake -S designoptrs/cpp -B $designoptCmakeOutput `
-        -DCMAKE_CXX_STANDARD=$designoptStandard -DCMAKE_CXX_STANDARD_REQUIRED=ON `
-        -DDESIGNOPT_LIBRARY="$PWD/designoptrs/target/release/designopt_c.dll.lib" `
-        -DDESIGNOPT_RUNTIME_LIBRARY="$PWD/designoptrs/target/release/designopt_c.dll" `
-        -DDESIGNOPT_CPP_BUILD_TESTS=ON `
+        "-DCMAKE_CXX_STANDARD=$designoptStandard" "-DCMAKE_CXX_STANDARD_REQUIRED=ON" `
+        "-DDESIGNOPT_LIBRARY=$PWD/designoptrs/target/release/designopt_c.dll.lib" `
+        "-DDESIGNOPT_RUNTIME_LIBRARY=$PWD/designoptrs/target/release/designopt_c.dll" `
+        "-DDESIGNOPT_CPP_BUILD_TESTS=ON" `
         1> "$designoptCmakeOutput/configure.stdout.log" 2> "$designoptCmakeOutput/configure.stderr.log"
     if ($LASTEXITCODE -ne 0) { throw "C++$designoptStandard configuration failed." }
     cmake --build $designoptCmakeOutput --config Release `
@@ -367,6 +367,10 @@ foreach ($designoptStandard in @(17, 20)) {
     if ($LASTEXITCODE -ne 0) { throw "C++$designoptStandard behavior tests failed." }
 }
 ```
+
+Each `-D` argument is one double-quoted string. Windows PowerShell 5.1 passes an unquoted argument that starts with
+`-` and contains `=` without expanding its variables, so `-DCMAKE_CXX_STANDARD=$designoptStandard` would reach CMake
+as written. The quotes make PowerShell 5.1 and PowerShell 7 expand `$designoptStandard` and `$PWD` first.
 
 Run both educational executables from each build as separate package checks. Retain their output and exit codes.
 Keep static, behavior, and package qualification logs separate within the dated artifact folder.

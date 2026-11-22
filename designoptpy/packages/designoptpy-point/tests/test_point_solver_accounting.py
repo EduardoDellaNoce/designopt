@@ -957,6 +957,87 @@ def test_finite_budget_qualifies_a_constrained_result_by_its_own_record() -> Non
     assert result.counts.constraints == 2
 
 
+def test_unlimited_budget_counts_the_same_rows_as_no_budget() -> None:
+    """``EvaluationBudget()`` (no total) counts the same callback rows as no budget.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The fixture solver observes x = 0.5 once and records its constraint residuals in
+    ``final_constraints``. Only a finite budget lets the final check reuse that record.
+    Without a numeric total, the final check makes one counted constraint query, as it does
+    without a budget: one objective row and two constraint rows in both runs.
+
+    Regression: Prevent an unlimited ``EvaluationBudget()`` from applying the finite-budget
+    witness rules and so skipping the final counted query.
+    """
+
+    def solver(problem: OptimizationProblem) -> ConstrainedOptimizationResult:
+        """Observe one design and return it with its constraint record.
+
+        Parameters
+        ----------
+        problem : OptimizationProblem
+            Optimization problem whose callbacks the fixture calls once at x = 0.5.
+
+        Returns
+        -------
+        ConstrainedOptimizationResult
+            Converged result at x = 0.5 whose ``final_constraints`` hold the observed residuals.
+        """
+        point = np.array([0.5])
+        rows = point.reshape(1, -1)
+        value = float(np.asarray(problem.objective(rows)).reshape(-1)[0])
+        return ConstrainedOptimizationResult(
+            problem=problem,
+            point=point,
+            objective_value=value,
+            status=OptimizationStatus.CONVERGED,
+            success=True,
+            message="fixture",
+            n_iterations=1,
+            counts=EvaluationCounts(),
+            initial_point=point,
+            initial_objective_value=value,
+            final_constraints=problem.evaluate_constraints(rows),
+        )
+
+    def run(budget: EvaluationBudget | None) -> OptimizationResult:
+        """Solve the fixture problem x**2 subject to x - 1 <= 0 with one budget setting.
+
+        Parameters
+        ----------
+        budget : EvaluationBudget | None
+            Evaluation budget of the problem, or None for no budget.
+
+        Returns
+        -------
+        OptimizationResult
+            Accounted result of the fixture solver.
+        """
+        problem = OptimizationProblem(
+            lambda points: points[:, 0] ** 2,
+            [[0.5]],
+            Bounds([0.0], [1.0]),
+            NonlinearConstraints(inequality=lambda points: points[:, 0] - 1.0),
+            evaluation_budget=budget,
+        )
+        return solve(problem, solver)
+
+    unbudgeted = run(None)
+    unlimited = run(EvaluationBudget())
+    assert unbudgeted.feasible is True
+    assert unlimited.feasible is True
+    assert (unbudgeted.counts.objective, unbudgeted.counts.constraints) == (1, 2)
+    assert unlimited.counts == unbudgeted.counts
+
+
 def test_non_finite_objective_batch_still_counts_as_feasibility_evidence() -> None:
     """A batch with a non-finite objective value still records the constraint rows it
     observed.

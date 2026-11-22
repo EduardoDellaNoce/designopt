@@ -154,6 +154,37 @@ class NativeConstrainedCallbackBehavior(unittest.TestCase):
         self.assertGreater(linear_calls, 0)
         self.assertGreater(quadratic_calls, 0)
 
+    def test_partial_simplex_records_keep_the_simplex_defaults_of_their_holder(self) -> None:
+        """A partial simplex_options record keeps the simplex default of the record that holds it.
+
+        The SLP record sets only retain_history, so each program still receives the sequential tolerances 1e-6.
+        The stationarity record sets only max_iterations, so its program keeps no pivot records
+        (retain_history=False); its program makes one pivot.
+        Regression: the binding read both records over the generic simplex defaults, so SLP received the
+        tolerances 1e-10 and the stationarity program kept its pivot record.
+        """
+        received: list[SimplexOptions] = []
+
+        def linear(program: LinearProgram, options: SimplexOptions) -> ProgramResult:
+            """Record the received options, then solve the program with them."""
+            received.append(options)
+            return solve_linear_program(program, options=options)
+
+        result = optimize_constrained("slp", lambda point: float((point[0] - 1.0) ** 2),
+            lambda point: ConstraintResiduals([point[0] - 0.5]), [0.0], DesignBox([-2.0], [2.0]),
+            inequality_tolerances=[1e-6], callbacks={"linear_solver": linear},
+            options={"simplex_options": {"retain_history": True},
+                     "common": {"stationarity": {"simplex_options": {"max_iterations": 100}}}})
+        self.assertTrue(received)
+        for options in received:
+            self.assertEqual((options["feasibility_tolerance"], options["optimality_tolerance"]), (1e-6, 1e-6))
+        evidence = result["stationarity_evidence"]
+        assert evidence is not None
+        program = evidence["linear_program"]
+        assert program is not None
+        self.assertEqual(program["n_iterations"], 1)
+        self.assertEqual(program["history"], [])
+
     def test_custom_program_replies_keep_tableaus_and_infeasibility_candidates(self) -> None:
         """A custom linear solver reply keeps its retained tableaus and its tested Phase-I candidates.
 

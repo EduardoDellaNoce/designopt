@@ -697,7 +697,10 @@ fn py_solve_linear<'py>(
 ) -> PyResult<Bound<'py, PyDict>> {
     let bounds = ProgramBounds::new(lower.0, upper.0).map_err(native_error)?;
     let options = callback_options(options)?;
-    let solver_options = super::programming::simplex_options(solver_options)?;
+    let solver_options = super::programming::simplex_options(
+        solver_options,
+        programming::SimplexOptions::default(),
+    )?;
     let errors = RefCell::new(None);
     let mut scalar =
         |points: ArrayView2<'_, f64>| evaluate_function(py, &objective, points, &errors);

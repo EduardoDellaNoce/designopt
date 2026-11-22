@@ -269,9 +269,12 @@ fn stationarity_options(dictionary: &Bound<'_, PyDict>) -> PyResult<Stationarity
                 options.active_set_tolerance = super::scalars::checked_extract(&value)?
             }
             "radius" => options.radius = super::scalars::checked_extract(&value)?,
+            // An omitted simplex key keeps the stationarity default, which keeps no pivot records.
             "simplex_options" => {
-                options.simplex_options =
-                    super::programming::simplex_options(Some(value.cast::<PyDict>()?))?
+                options.simplex_options = super::programming::simplex_options(
+                    Some(value.cast::<PyDict>()?),
+                    options.simplex_options.clone(),
+                )?
             }
             _ => {
                 return Err(PyValueError::new_err(format!(
@@ -308,9 +311,12 @@ fn sequential_option(
         "optimality_tolerance" => {
             options.optimality_tolerance = super::scalars::checked_extract(value)?
         }
+        // An omitted simplex key keeps the sequential default (tolerances 1e-6).
         "simplex_options" => {
-            options.simplex_options =
-                super::programming::simplex_options(Some(value.cast::<PyDict>()?))?
+            options.simplex_options = super::programming::simplex_options(
+                Some(value.cast::<PyDict>()?),
+                options.simplex_options.clone(),
+            )?
         }
         "use_bfgs" => options.use_bfgs = super::scalars::checked_extract(value)?,
         "curvature_policy" => {
@@ -1055,19 +1061,19 @@ fn optimize_constrained<'py>(
         .map(|dictionary| dictionary.get_item("common"))
         .transpose()?
         .flatten();
+    // Omitted common keys keep the native default of the selected method, for example 100 outer
+    // iterations for penalty and barrier, not the 50 of the generic `ConstrainedOptions`.
     let common = common_options(
         common_dictionary
             .as_ref()
             .map(|value| value.cast::<PyDict>())
             .transpose()?,
-        if matches!(method, "slp" | "sqp") {
-            SequentialOptions::default().common
-        } else if method == "mma" {
-            MovingAsymptotesOptions::default().common
-        } else if method == "augmented-lagrangian" {
-            AugmentedLagrangianOptions::default().common
-        } else {
-            ConstrainedOptions::default()
+        match method {
+            "slp" | "sqp" => SequentialOptions::default().common,
+            "mma" => MovingAsymptotesOptions::default().common,
+            "augmented-lagrangian" => AugmentedLagrangianOptions::default().common,
+            "penalty" | "barrier" => PenaltyOptions::default().common,
+            _ => unreachable!("validated constrained method"),
         },
     )?;
     let mut penalty = PenaltyOptions {

@@ -41,6 +41,18 @@
 
 ## Unreleased
 
+- Result signal: `optimize_constrained` with `method="penalty"` or `"barrier"` keeps the native 100 outer iterations when
+  `common.max_iterations` is omitted. Before, both methods stopped after 50 outer iterations, with or without a `common`
+  record. A run that reached 50 outer iterations can now run up to 100 and report another point, status, and counts.
+- Result signal: a partial `simplex_options` record keeps the simplex default of the record that holds it: the tolerances
+  1e-6 of `slp` and `sqp`, and `retain_history=False` of `common.stationarity`. Before, the omitted keys took the
+  standalone simplex defaults (tolerances 1e-10, `retain_history=True`), so SLP and SQP subproblems could take other
+  pivots and give another status, and the stationarity program kept its pivot records.
+- Typed records: `ComponentIterationRecord` declares `number_good` and `number_physically_feasible`, which the runtime
+  already returned. `ConstrainedCommonOptions.inner_solver` lists the four accepted inner solvers
+  (`differential-evolution`, `quasi-newton`, `limited-memory-bfgs`, `pattern-search`) and None, and `inner_options`
+  lists their option records, with the new `InnerDifferentialEvolutionOptions`. Before, the types named only the
+  limited-memory BFGS and pattern-search solvers. Runtime behavior does not change.
 - **Breaking.** The `convergence` callback of `optimize_gradient` and the `convergence` field of
   `ConstrainedCallbacks` receive one `ConvergenceState` record (`iteration`, `point`, `starting_point`,
   `objective_value`, `starting_objective_value`, `tolerance`, `constraints`) instead of the positional

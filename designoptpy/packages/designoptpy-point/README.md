@@ -543,7 +543,8 @@ Constraint selection:
   Each entry is the record of the observation behind the value at the same index, so `population_evaluations[i].objective == population_objectives[i]`; a kept member, a trial equal to its target, and a reused design keep the record of their original observation.
   A `None` entry marks an objective that `skip_infeasible_objectives` skipped. The records come from the same callback batches and change no count, draw, design, or status.
   Tradeoff: the penalty and barrier policies run for every evaluated row, also with `penalty_constant=0`, and memory grows with one record per row.
-- A fixed box stops after the initial evaluation, with `CONVERGED` and zero generations.
+- A fixed box stops after the initial evaluation with zero generations, in all four methods.
+  The status is `CONVERGED`, or `NO_FINITE_CANDIDATE` with `success=False` when the only design has no finite merit, for example at a barrier that rejects it.
 - `skip_infeasible_objectives` (default False, `"feasible-first"` only) evaluates the constraints of each batch first and the objective only at the feasible rows.
   Feasible-first selection reads the objective of an infeasible design only to break an exact excess tie, so the objective rows drop by the infeasible share.
   A skipped row has the value positive infinity (unavailable), and its positive excess marks it.
@@ -1766,7 +1767,7 @@ A deterministic method records `None`. A nested result, such as `inner_result`, 
 | `OBJECTIVE_THRESHOLD` | A feasible objective reached the requested threshold. |
 | `MAX_ITERATIONS`, `MAX_EVALUATIONS` | An iteration or evaluation budget ended the run; `budget_exhausted` is `True`. `sampling_optimization` with `max_evaluations=0` also reports `MAX_EVALUATIONS`: it evaluates nothing and returns a placeholder design with a NaN objective and `feasible=None`. |
 | `EVALUATIONS_COMPLETED` | `sampling_optimization` evaluated every supplied point, fewer than `max_evaluations`, without reaching its threshold. It is not a budget stop. |
-| `NO_FINITE_CANDIDATE` | `genetic_algorithm` found no member with a finite objective, for example because a barrier rejected every member, so selection could not continue. The returned incumbent can still be finite. |
+| `NO_FINITE_CANDIDATE` | `genetic_algorithm` found no member with a finite objective, for example because a barrier rejected every member, so selection could not continue. The returned incumbent can still be finite. A population method on a fixed box also reports it when the only design has no finite merit. |
 | `FINAL_OBJECTIVE_THRESHOLD_FAILED` | A fresh final observation is feasible but above the threshold that the run reached: in `bayesian_optimization` (`reevaluate_final_candidate=True`) or in a noisy mapped workflow. |
 | `REJECTED_DESIGN` | The model rejected the observation that qualifies the returned design of a mapped workflow (raw `+inf`). The reported objective is `inf`. |
 | `FINAL_FEASIBILITY_FAILED` | The observation that qualifies the returned design violates a requirement: a positive raw physical deficit, a noisy mapped residual above `constraint_tolerance`, or a Bayesian fresh final observation that violates the constraints. |
@@ -1938,7 +1939,7 @@ Returned design after a denial:
 The observation whose constraint rows qualify the returned design is its constraint witness.
 The reported objective and the feasibility verdict should come from that one observation.
 A Bayesian or sampling result qualifies its design from the row of `selected_observation_index`, with or without a budget, so the final check needs no new row.
-Under a finite budget, other results take the witness in this order:
+Under a finite budget (an `EvaluationBudget` with a numeric `total`), other results take the witness in this order:
 
 1. The result's own record of the returned design: `final_constraints` of a constrained, pattern-search, `nelder_mead`, or `covariance_matrix_adaptation` result.
 2. The recorded observations of the returned design, when they all agree on one feasibility verdict.
@@ -1964,7 +1965,8 @@ Cost of the final check:
 
 - A completed query costs one constraint row per nonlinear callback: one row for a `combined` callback, and two rows for separate `inequality` and `equality` callbacks.
 - Each callback reserves its own row, so the budget can deny the equality callback after the inequality callback has spent its row. Objective rows do not change.
-- Without a budget, the final check queries the constraints again, because a noisy or stateful callback can return another value.
+- Without a finite budget, the final check queries the constraints again, because a noisy or stateful callback can return another value.
+  `EvaluationBudget()` (a total of None) is unlimited, so it counts the same rows as no budget.
 - When the budget denies the final feasibility check, the accounting boundary returns the design with `feasible=None`, `success=False`, and `MAX_EVALUATIONS`. `solver_status` keeps the nominal solver termination.
 
 The constrained methods `sequential_linear_programming`, `sequential_quadratic_programming`, `method_of_moving_asymptotes`, `penalty_barrier`, and `augmented_lagrangian` follow the same contract.

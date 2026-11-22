@@ -1535,6 +1535,57 @@ fn penalty_methods_take_none_for_the_native_penalty_formulas() {
     }
 }
 
+/// Penalty and barrier start their `common` controls from `PenaltyOptions::default()`, so a partial
+/// `common` record keeps 100 outer iterations. The penalty run has the constant violated residual
+/// `0.5`, so it is never feasible and never converges. The barrier run has the inactive residual
+/// `x - 1.9` and `duality_gap_tolerance = 0`, so its positive duality gap never passes. Both runs
+/// therefore stop at the outer iteration limit.
+///
+/// Regression: the bridge starts the `common` record of penalty and barrier from the generic
+/// `ConstrainedOptions::default()`, so both methods stop after 50 outer iterations.
+#[test]
+fn penalty_and_barrier_keep_the_native_outer_iteration_limit() {
+    let registry = Registry::standard();
+    for (method, constraints, keywords) in [
+        (
+            "penalty",
+            Value::Callback(CallbackCell::new(PlainResidual { record: false })),
+            vec![],
+        ),
+        (
+            "barrier",
+            Value::Callback(CallbackCell::new(InactiveLimit)),
+            vec![("duality_gap_tolerance", Value::Real(0.0))],
+        ),
+    ] {
+        let mut entries = vec![(
+            "common",
+            record(vec![
+                ("inner_solver", Value::Text("quasi-newton".into())),
+                ("retain_inner_results", Value::Bool(false)),
+            ]),
+        )];
+        entries.extend(keywords);
+        let result = constrained_square(
+            &registry,
+            method,
+            constraints,
+            vec![("options", record(entries))],
+        )
+        .unwrap_or_else(|error| panic!("{method}: {}", error.message));
+        assert_eq!(
+            required(&result, "n_iterations").as_uint().unwrap(),
+            100,
+            "{method}"
+        );
+        assert_eq!(
+            required(&result, "status").as_text().unwrap(),
+            "max_iterations",
+            "{method}"
+        );
+    }
+}
+
 /// Host linear solver that forwards each SLP program to the native simplex solve with the options it
 /// receives, or returns the native result of the infeasible program `x <= -1`, `x >= 1` on `[-2, 2]`.
 struct ForwardingLinearSolver {
@@ -1640,6 +1691,68 @@ fn host_linear_solver_results_keep_the_tableaus_and_the_infeasibility_candidates
                 .is_finite()
         );
     }
+}
+
+/// Host linear solver that records the tolerances of the simplex options it receives and forwards each
+/// SLP program to the native simplex solve with those options.
+struct RecordingLinearSolver {
+    tolerances: Rc<std::cell::RefCell<Vec<(f64, f64)>>>,
+}
+impl HostCallback for RecordingLinearSolver {
+    /// Record `(feasibility_tolerance, optimality_tolerance)` and return the native program result.
+    fn call(&self, args: Value, _: &mut CallScope<'_>) -> Result<Value, HostFailure> {
+        let args = args.as_list().unwrap();
+        let tolerance = |name: &str| required(&args[1], name).as_real().unwrap();
+        self.tolerances.borrow_mut().push((
+            tolerance("feasibility_tolerance"),
+            tolerance("optimality_tolerance"),
+        ));
+        Registry::standard()
+            .call(
+                "solve_linear_program",
+                &arguments(vec![args[0].clone()], vec![("options", args[1].clone())]),
+            )
+            .map(|output| output.value)
+            .map_err(|error| HostFailure::new(error.message))
+    }
+}
+
+/// A supplied SLP `simplex_options` record keeps the sequential simplex defaults for its omitted keys:
+/// with only `retain_history`, each elastic program still receives the tolerances 1e-6 of
+/// `SequentialOptions::default()`.
+///
+/// Regression: the bridge reads a supplied `simplex_options` record over the generic
+/// `SimplexOptions::default()`, so the programs receive the tolerances 1e-10 instead.
+#[test]
+fn a_partial_simplex_record_keeps_the_sequential_simplex_defaults() {
+    let registry = Registry::standard();
+    let tolerances = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let options = record(vec![
+        ("common", record(vec![("max_iterations", Value::UInt(2))])),
+        (
+            "simplex_options",
+            record(vec![("retain_history", Value::Bool(false))]),
+        ),
+    ]);
+    let callbacks = record(vec![(
+        "linear_solver",
+        Value::Callback(CallbackCell::new(RecordingLinearSolver {
+            tolerances: Rc::clone(&tolerances),
+        })),
+    )]);
+    constrained_square(
+        &registry,
+        "slp",
+        Value::Callback(CallbackCell::new(LowerLimit)),
+        vec![("options", options), ("callbacks", callbacks)],
+    )
+    .unwrap();
+    let tolerances = tolerances.borrow();
+    assert!(!tolerances.is_empty(), "SLP solves at least one program");
+    assert!(
+        tolerances.iter().all(|&pair| pair == (1e-6, 1e-6)),
+        "{tolerances:?}"
+    );
 }
 
 /// Record each objective point and return `x^power` of the one coordinate.

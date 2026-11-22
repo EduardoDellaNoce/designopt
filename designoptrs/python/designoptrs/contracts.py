@@ -736,16 +736,28 @@ ConvergenceCallback: TypeAlias = Callable[[ConvergenceState], bool]
 ConjugacyCallback: TypeAlias = Callable[[FloatArray, FloatArray], float]
 GradientProgress: TypeAlias = Callable[[GradientIteration], bool]
 
+class InnerDifferentialEvolutionOptions(TypedDict, total=False):
+    """Control the differential-evolution inner solver: the base seed of its streams and its population controls."""
+    seed: int
+    population: PopulationOptions
+    mutation_factor: float
+    crossover_probability: float
+    crossover: Literal['whole-vector', 'binomial']
+
 class ConstrainedCommonOptions(TypedDict, total=False):
-    """Control physical verification, outer budgets, and a native bounded inner solver."""
+    """Control physical verification, outer budgets, and a native bounded inner solver.
+
+    inner_solver None keeps the inner solver of the method. inner_options needs a named inner_solver and matches it:
+    InnerDifferentialEvolutionOptions, LocalOptions (quasi-Newton), LimitedMemoryBfgsOptions, or PatternSearchOptions.
+    """
     max_iterations: int
     max_evaluations: int | None
     gradient_step: float
     jacobian_step: float
     stationarity_tolerance: float
     complementarity_tolerance: float
-    inner_solver: Literal['limited-memory-bfgs', 'pattern-search']
-    inner_options: LimitedMemoryBfgsOptions | PatternSearchOptions
+    inner_solver: Literal['differential-evolution', 'quasi-newton', 'limited-memory-bfgs', 'pattern-search'] | None
+    inner_options: InnerDifferentialEvolutionOptions | LocalOptions | LimitedMemoryBfgsOptions | PatternSearchOptions
     retain_history: bool
     history_stride: int
     history_limit: int | None
@@ -3156,6 +3168,8 @@ class ComponentIterationRecord(TypedDict):
     phase: Literal['exploration', 'consolidation']
     number_samples: int
     number_acceptable: int
+    number_good: int
+    number_physically_feasible: int
     number_useful: int
     number_joint: int
     purity: float

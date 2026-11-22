@@ -823,3 +823,17 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   that calls `solve` with its own back-off. Before, only the UAV lesson tightened its constraints, with a local recipe. Reason: a design that
   meets the tightened problem keeps the margin `s - s_min / 10` to each original requirement. Tradeoff: the design can cost more than
   a design on the original boundary, and the original-constraint check of each tightened phase can cost one more counted query.
+- Result signal: the accounting boundary applies its finite-budget witness rules only when `evaluation_budget` has a numeric `total`.
+  Before, `EvaluationBudget()` (a total of None, which is unlimited) also let the final feasibility check reuse `final_constraints`,
+  matching observations, or the verdict of a tightened refinement phase. Now such a run makes the final counted constraint query,
+  as a run without a budget does, so it can report one more constraint row per nonlinear callback. The boundary also keeps no
+  callback evidence under an unlimited budget. Runs with a numeric total and runs without a budget do not change.
+- Result signal: `covariance_matrix_adaptation` on a fixed box (every coordinate fixed) uses the fixed-domain status rule of
+  `differential_evolution`, `particle_swarm`, and `genetic_algorithm`. When the only design has no finite merit, for example
+  because a barrier of `options.evaluation` rejects it under `"scalar-merit"`, the run stops with `NO_FINITE_CANDIDATE` and
+  `success=False`. Before, it reported `CONVERGED` with `success=True` and an infinite `objective_value`. A design with a finite
+  merit, or with an objective that `skip_infeasible_objectives` skipped, keeps `CONVERGED`.
+- Plots: `plot_point_optimization_results` with `gradient_policy="retained"` draws a saved gradient whose entries are tiny but
+  nonzero, for example 1e-170. Before, the squared norm of such entries underflowed to zero, so the record was skipped as a zero
+  gradient. The arrow direction now divides by the largest entry before the norm, so it is exact for every finite nonzero
+  gradient, and the arrow key uses the same nonzero test. Figures only; no result signal changes.

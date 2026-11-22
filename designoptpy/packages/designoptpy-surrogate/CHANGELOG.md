@@ -597,3 +597,7 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   another kind raise `TypeError`; a NaN label or a class that equals no label raises `ValueError`.
   `plot_classifier_slices` uses the default class and the texts of the whole data set in every slice, so a slab
   without the positive class does not select another one.
+- `plot_top_down_iteration_progress` raises `ValueError("progress snapshots must hold at least one training design")` when a
+  model snapshot of any record holds zero training designs, before any selection, prediction, or figure, with the text of
+  DesignOptRs. Before, the training domain failed with a NumPy reduction error, and the design-space domain drew a figure
+  from a model without training designs.

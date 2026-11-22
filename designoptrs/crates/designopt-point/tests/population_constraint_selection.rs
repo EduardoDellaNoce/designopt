@@ -756,18 +756,19 @@ fn custom_convergence_waits_for_a_feasible_population() {
 /// Under scalar-merit, a fixed domain whose only design has an infinite merit has no finite
 /// candidate. The bounds `[0, 0]` leave one design, with objective 1 and inequality residual 0.
 /// The design is physically feasible, but the logarithmic barrier rejects the boundary, so its
-/// merit is `+inf`. Differential evolution, particle swarm, and the genetic algorithm then stop
-/// with `NoFiniteCandidate` and no success, as DesignOptPy does. With the residual -0.5 the merit
-/// `1 + ln 2` is finite, and the same runs stop with a successful `FixedDomain`.
+/// merit is `+inf`. Differential evolution, particle swarm, the genetic algorithm, and CMA-ES then
+/// stop with `NoFiniteCandidate` and no success, as DesignOptPy does. With the residual -0.5 the
+/// merit `1 + ln 2` is finite, and the same runs stop with a successful `FixedDomain`.
 ///
 /// Regression: the fixed-domain stop qualifies the run with the finite original objective only, so
-/// a run whose only design has an infinite merit reports `Converged` with `success == true`.
+/// a run whose only design has an infinite merit reports `Converged` with `success == true`. CMA-ES
+/// (method 3) stopped with `FixedDomain` without the fixed-domain rule of the other methods.
 fn scalar_merit_fixed_domain_without_a_finite_merit_finds_no_candidate() {
     let bounds = DesignBox::new(array![0.0], array![0.0]).unwrap();
     let mut feasibility = selection_options(ConstraintSelection::ScalarMerit);
     feasibility.evaluation.penalty_constant = 1.0;
     feasibility.evaluation.inequality_barrier = Some(PenaltyFunction::new(logarithmic_barrier));
-    for method in 0..3 {
+    for method in 0..4 {
         for residual in [0.0, -0.5] {
             let mut objective = |_x: ArrayView1<'_, f64>| -> Result<f64> { Ok(1.0) };
             let mut residuals =

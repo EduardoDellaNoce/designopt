@@ -6,6 +6,15 @@
 
 ## Unreleased
 
+- Result signal: `optimize_constrained` with `method="penalty"` or `"barrier"` starts the `common` controls from the native
+  `PenaltyOptions::default().common`, so an omitted `max_iterations` keeps 100 outer iterations. Before, both methods started
+  from the generic `ConstrainedOptions::default()` and stopped after 50 outer iterations, with or without a `common` record.
+  A run that reached 50 outer iterations can now run up to 100 and report another point, status, and counts.
+- Result signal: a supplied `simplex_options` record of `slp` and `sqp` starts from `SequentialOptions::default().simplex_options`
+  (tolerances 1e-6), and a supplied `stationarity.simplex_options` record starts from the stationarity default (no pivot
+  records). Before, both started from `SimplexOptions::default()` (tolerances 1e-10, `retain_history=True`), so a record that
+  set one key also changed the others: SLP and SQP subproblems used the tighter tolerances and could take other pivots and
+  give another status, and the stationarity program kept its pivot records.
 - New `solve` (native `workflow::solve` with every `PointSolver` name, the `WorkflowOptions` keywords, and the
   `SolveResult` envelope with the evaluation logs, the phase results, `feasibility_result`, `constraint_violation`,
   and `details`), `optimize_quantities_of_interest` (with `combined` and the `evaluation` record with a Python

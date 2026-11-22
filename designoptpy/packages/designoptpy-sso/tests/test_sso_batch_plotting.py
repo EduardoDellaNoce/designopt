@@ -1111,3 +1111,41 @@ def test_one_tolerance_decides_the_line_and_the_mark_of_a_clipped_growth_rate() 
     (figure,) = plot_batch_box_metrics(cases, (box, near), plot_families=("sensitivity",))
     assert "clipped rate" in _caption_text(figure)
     assert figure.axes[-1].get_xlabel().endswith("(declared, before clipping)")
+
+
+def test_end_labels_keep_case_ids_that_contain_parentheses() -> None:
+    """The end labels of the comparison views name each run by its full case ID.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The case IDs contain ``" ("``, and some end in a role suffix themselves, such as
+    ``variant (reference)`` for a run that is not the reference. The legend labels add the role
+    suffix ``" (reference)"`` to the reference run. Each end label is the full case ID followed
+    by the degree sign, because the last sample purity of :func:`_metric_fixture` is 0.8,
+    below 1.
+
+    Regression: The end labels cut a case ID at its first ``" ("``, or removed a role suffix
+    that belongs to the case ID, so they read ``base`` and ``variant``.
+    """
+    _, box, _ = _metric_fixture()
+    for reference_id, other_id in (
+        ("base (fast)", "variant (slow)"),
+        ("base (non-dominated)", "variant (reference)"),
+        ("base (reference)", "variant (non-dominated)"),
+    ):
+        cases = (
+            BatchCase(reference_id, reference_id, {"growth": 0.1}),
+            BatchCase(other_id, reference_id, {"growth": 0.2}),
+        )
+        figures = plot_batch_box_metrics(cases, (box, box), plot_families=("comparison",))
+        texts = {
+            text.get_text() for figure in figures for axes in figure.axes for text in axes.texts
+        }
+        assert {reference_id + r"$^{\circ}$", other_id + r"$^{\circ}$"} <= texts

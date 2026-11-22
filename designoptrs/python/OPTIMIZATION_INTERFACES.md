@@ -422,11 +422,19 @@ Preserve selected-term evidence, missing interpolation values, custom phases, wo
 
 Existing `optimize_constrained` adds method literals `slp`, `sqp`, and `mma`.
 Current signatures use point bounds and optional qualified feasibility.
-Sequential methods default to 100 outer iterations. Moving asymptotes defaults to 1,000.
+Penalty, barrier, and the sequential methods default to 100 outer iterations, augmented Lagrangian to 50, and
+moving asymptotes to 1,000. A supplied `common` record keeps the default of the selected method for each omitted key.
 Penalty, barrier, and augmented-Lagrangian methods retain their explicit transformation controls.
 
 ```python
 OptimizationStatus: TypeAlias = Literal['converged', 'optimal', 'objective_threshold', 'max_iterations', 'max_evaluations', 'infeasible', 'unbounded', 'no_feasible_step', 'no_representable_progress', 'stalled', 'stopped', 'numerical_error', 'evaluations_completed', 'no_finite_candidate', 'final_objective_threshold_failed', 'rejected_design', 'final_feasibility_failed', 'best_feasible_selected']
+
+class InnerDifferentialEvolutionOptions(TypedDict, total=False):
+    seed: int
+    population: PopulationOptions
+    mutation_factor: float
+    crossover_probability: float
+    crossover: Literal['whole-vector', 'binomial']
 
 class ConstrainedCommonOptions(TypedDict, total=False):
     max_iterations: int
@@ -436,7 +444,7 @@ class ConstrainedCommonOptions(TypedDict, total=False):
     stationarity_tolerance: float
     complementarity_tolerance: float
     inner_solver: Literal['differential-evolution', 'quasi-newton', 'limited-memory-bfgs', 'pattern-search'] | None
-    inner_options: LimitedMemoryBfgsOptions | PatternSearchOptions
+    inner_options: InnerDifferentialEvolutionOptions | LocalOptions | LimitedMemoryBfgsOptions | PatternSearchOptions
     retain_history: bool
     history_stride: int
     history_limit: int | None
@@ -611,6 +619,8 @@ The perturbed optimality-system solver defaults to artificial costs 1,000/one, t
 Fixed coordinates are excluded from reciprocal sums. Diagnostics include `free_coordinates: list[int]`.
 Approximation callback counts remain inside `approximation_result`. Physical result counts contain original-model work.
 Optional nested subproblem settings preserve the native tighter approximation defaults when fields are omitted.
+A partial nested record keeps the default of the record that holds it: an SLP or SQP `simplex_options` record keeps the
+sequential tolerances `1e-6`, and a `common.stationarity.simplex_options` record keeps `retain_history=False`.
 Omitting `common.inner_solver` follows DesignOptPy: penalty and barrier use differential evolution, and augmented Lagrangian uses quasi-Newton.
 Differential evolution needs finite bounds and draws from a seeded stream. Its `inner_options` hold `seed`, `population`, `mutation_factor`, `crossover_probability`, and `crossover`.
 Quasi-Newton uses 300 iterations and objective tolerance `1e-12`. Its `inner_options` use the local gradient controls.
