@@ -29,6 +29,8 @@ use designopt_plotting::output::{create_run_folder, open_in_default_viewer, writ
 use ndarray::{Array2, ArrayView2};
 
 pub mod bayesian;
+// Progress frames of retained one-variable runs of `designopt_point::bayesian`.
+pub mod bayesian_progress;
 pub mod bead;
 pub mod beam_point;
 pub mod continuous_area_stiffness;

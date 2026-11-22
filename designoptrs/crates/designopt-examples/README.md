@@ -518,8 +518,23 @@ particle swarm) in the run, then call `population_stage_view(&result, &bounds, o
   `out.write_svg("differential_evolution_progress.svg", ...)` and, for an animation, as numbered frames in the folder
   `differential_evolution_progress`.
 
-`designopt_plotting::bayesian_frame_svg` draws one frame of a one-variable Bayesian progress view (model mean, 95 %
-band, observations, and the acquisition of the previous model) from a `BayesianFrame` that the caller fills.
+The `bayesian_progress` module draws a retained one-variable run of `designopt_point::bayesian`, the port of the
+DesignOptPy `plot_bayesian_progress_1d` frames. Keep `BayesianOptions::retain_surrogates` (the default) and the
+iteration history, then call
+`bayesian_progress_1d(&result, &bounds, Some(&mut objective), &mut AcquisitionFunction::default(), &options, &plot)`:
+
+- Each `BayesianProgressFigure` holds its file stem (`InitialData`, `Iteration-<n>` padded to the digits of the largest
+  retained iteration number), the drawn `BayesianFrame`, and the SVG. Save each with
+  `out.write_svg(&format!("{}.svg", figure.name), &figure.plot)`.
+- The upper panel draws the model of the frame (mean and 95 % band, response uncertainty), the objective curve, and
+  the earlier and new designs. The lower panel draws the acquisition of the model before the iteration, with the
+  previous best value and the exploration of the record. Pass the acquisition of the run: `ExpectedImprovement`
+  (default), `ProbabilityOfImprovement`, or the `Custom` callback; the panel texts and the numerically-zero test follow
+  the choice.
+- `BayesianProgressOptions` sets `number_evaluation_points` (1000) and its cap `max_evaluation_points` (1000000),
+  `objective_curve`, and `frame_stride`. `ObjectiveCurve::Evaluate` (default) evaluates the objective once with all
+  grid rows; `Omit` draws no curve and `Supplied(curve)` draws a given `(n, 2)` curve, and both need `None` as the
+  objective. Every check runs before that call, and the plot calls are outside the solver counts.
 
 ## Read numerical result signals
 

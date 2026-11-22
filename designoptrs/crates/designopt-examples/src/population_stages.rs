@@ -141,7 +141,10 @@ pub fn population_stage_history<'a>(
 }
 
 /// Return evenly spaced nodes from `low` to `high`, both included, as NumPy `linspace`.
-fn linspace(low: f64, high: f64, count: usize) -> Vec<f64> {
+///
+/// Input: finite bounds and `count >= 2`. Output: `low + k (high - low) / (count - 1)` for
+/// `k < count - 1`, then exactly `high`. The Bayesian progress grid uses the same rule.
+pub(crate) fn linspace(low: f64, high: f64, count: usize) -> Vec<f64> {
     let step = (high - low) / (count - 1) as f64;
     (0..count)
         .map(|k| {

@@ -35,6 +35,23 @@
   animation frame. Missing details, covariance matrix adaptation records, particle-swarm records without populations, a
   contour request without the objective, and an objective without a contour are input errors. Result signal: none;
   runs and their counts do not change.
+- Add the module `bayesian_progress` with `bayesian_progress_1d(result, bounds, objective, acquisition_function,
+  options, plot)`, the port of DesignOptPy `plot_bayesian_progress_1d`. It reads a retained one-variable
+  `designopt_point::bayesian` result and returns one `BayesianProgressFigure` for the initial design and one for each
+  selected record: the file stem (`InitialData`, `Iteration-<n>` padded to the digits of the largest retained iteration
+  number, so sparse histories sort in iteration order), the drawn `BayesianFrame`, and the SVG of
+  `designopt_plotting::bayesian_frame_svg`. `BayesianProgressOptions` sets `number_evaluation_points` (default 1000, at
+  least 2), `max_evaluation_points` (default 1000000; a larger grid is an input error before the grid exists),
+  `objective_curve` (`ObjectiveCurve::Evaluate`, the default, calls the objective once with every grid row; `Omit` and
+  `Supplied(curve)` call nothing), `frame_stride` (default 1; the last record is always drawn), and the legend. The
+  acquisition panel draws the scores of `acquisition_function` with the model before each iteration:
+  `ExpectedImprovement` (default; zero test against the objective range), `ProbabilityOfImprovement` (zero test
+  against 1), or a `Custom` callback (named a supplied function, no zero test). Every check runs before the one
+  objective call: missing initial evidence or models, another dimension, `Evaluate` without the objective, and an
+  objective with `Omit` or `Supplied` are input errors; invalid objective, model, or acquisition output is an
+  evaluation error. The plot calls are outside the solver counts. `designopt_examples::bayesian` and its seeded
+  results do not change. Result signal: none.
+- Add the reference vector `G103-bayesian-frames.json` to the test data (a copy of the `designopt-plotting` file).
 
 ### Tutorial 06 dashboard
 

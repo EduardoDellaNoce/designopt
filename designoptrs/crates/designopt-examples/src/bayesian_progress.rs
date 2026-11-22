@@ -1,0 +1,538 @@
+//! Convert retained one-variable runs of `designopt_point::bayesian` into the progress frames of
+//! `designopt-plotting`.
+//!
+//! Behavior: [`bayesian_progress_1d`] reads a `BayesianOptimizationResult` and the design box of
+//! the run. It returns one [`BayesianProgressFigure`] for the initial design and one for each
+//! selected iteration record. Each figure holds its file stem (`InitialData`, `Iteration-<n>`),
+//! the frame record that it draws, and the SVG figure of `designopt_plotting::bayesian_frame_svg`.
+//! The upper panel draws the retained model of the frame on an evenly spaced grid of the design
+//! interval: its mean, its 95 % band, the objective curve of [`ObjectiveCurve`], the earlier
+//! designs, and the new designs. The lower panel draws the acquisition of the model before the
+//! iteration. [`BayesianProgressOptions`] sets the grid size and its cap, the objective-curve
+//! source, the frame stride, and the legend. The caller saves the figures:
+//!
+//! ```rust,ignore
+//! let figures = bayesian_progress_1d(&result, &bounds, Some(&mut objective),
+//!     &mut AcquisitionFunction::default(), &BayesianProgressOptions::default(), &plot)?;
+//! for figure in &figures {
+//!     out.write_svg(&format!("{}.svg", figure.name), &figure.plot)?;
+//! }
+//! ```
+//!
+//! Theory: the model before an iteration chose that iteration's new design, so the acquisition
+//! panel shows the acquisition of `previous_surrogate`, with the previous best value and the
+//! exploration offset of the record. The upper panel shows the model updated with the new
+//! observation. The band `mean ± 1.96 standard deviations` is the central 95 % interval of the
+//! Gaussian prediction with response uncertainty; it shows the predictive spread of the model,
+//! not a calibrated probability. The acquisition uses the latent uncertainty, as the solver does.
+//! The frames read retained evidence only: they never refit a model and never rerun an
+//! acquisition search. The objective curve and the acquisition evaluations are plot work outside
+//! the solver, so they do not change the counts of the result. The port follows DesignOptPy
+//! `plot_bayesian_progress_1d`.
+
+// Copyright 2026 Eduardo Rodrigues Della Noce
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+use std::rc::Rc;
+
+use designopt_core::{DesignBox, DesignOptError, Result};
+use designopt_plotting::{
+    AcquisitionZeroTest, BayesianAcquisitionPanel, BayesianCurve, BayesianFigureOptions,
+    BayesianFrame, PlotOptions, SvgPlot, bayesian_frame_svg,
+};
+use designopt_point::Objective;
+use designopt_point::bayesian::{
+    AcquisitionFunction, BayesianOptimizationResult, SurrogateModel, UncertaintyKind,
+    expected_improvement, probability_of_improvement,
+};
+use ndarray::{Array2, ArrayView2};
+
+use crate::population_stages::linspace;
+
+/// Source of the objective curve of the Bayesian progress frames.
+///
+/// The DesignOptPy names of the choices are `evaluate`, `omit`, and an array.
+#[derive(Debug, Clone, Default)]
+pub enum ObjectiveCurve {
+    /// `evaluate`: call the objective once with every grid row and draw the values as
+    /// `objective (true)`. This is the default.
+    #[default]
+    Evaluate,
+    /// `omit`: draw no objective curve and call nothing.
+    Omit,
+    /// A supplied curve of shape `(n, 2)`, `n >= 2`, with finite entries: column 0 holds designs
+    /// and column 1 objective values. It is drawn in row order as `objective (supplied)`, and
+    /// nothing is called.
+    Supplied(Array2<f64>),
+}
+
+/// Controls of [`bayesian_progress_1d`]. Size, title, and item budget come from `PlotOptions`.
+#[derive(Debug, Clone)]
+pub struct BayesianProgressOptions {
+    /// Grid points of every drawn curve, evenly spaced from the lower to the upper bound, both
+    /// included. At least 2; default 1000.
+    pub number_evaluation_points: usize,
+    /// Largest accepted `number_evaluation_points`, at least 1; default 1000000. A larger grid is
+    /// an input error before the grid exists and before any call, so a mistyped size cannot start
+    /// a long computation.
+    pub max_evaluation_points: usize,
+    /// Source of the objective curve; default [`ObjectiveCurve::Evaluate`].
+    pub objective_curve: ObjectiveCurve,
+    /// Positive record stride, default 1: the frames show record `k` (zero-based, in the retained
+    /// history) when `k % frame_stride == 0`, and always the last record.
+    pub frame_stride: usize,
+    /// Legend switch of every frame.
+    pub figure: BayesianFigureOptions,
+}
+
+impl Default for BayesianProgressOptions {
+    /// Return the DesignOptPy defaults: 1000 grid points, the cap 1000000, the evaluated
+    /// objective curve, every record, and a legend.
+    fn default() -> Self {
+        Self {
+            number_evaluation_points: 1000,
+            max_evaluation_points: 1_000_000,
+            objective_curve: ObjectiveCurve::Evaluate,
+            frame_stride: 1,
+            figure: BayesianFigureOptions::default(),
+        }
+    }
+}
+
+impl BayesianProgressOptions {
+    /// Check the controls that need no result.
+    ///
+    /// Errors (`InvalidInput`), in this order: `frame_stride` zero ("frame_stride must be a
+    /// positive integer"); `number_evaluation_points` below 2 ("number_evaluation_points must be at
+    /// least two"); `max_evaluation_points` zero ("max_evaluation_points must be a positive
+    /// integer"); a supplied curve that is not finite, not two columns wide, or shorter than two
+    /// rows ("objective_curve must be 'evaluate', 'omit', or a finite array with two columns and
+    /// at least two rows"); and `number_evaluation_points > max_evaluation_points`
+    /// ("number_evaluation_points exceeds max_evaluation_points"). The texts are the DesignOptPy
+    /// texts without the final period.
+    pub fn validate(&self) -> Result<()> {
+        if self.frame_stride == 0 {
+            return input_error("frame_stride must be a positive integer");
+        }
+        if self.number_evaluation_points < 2 {
+            return input_error("number_evaluation_points must be at least two");
+        }
+        if self.max_evaluation_points == 0 {
+            return input_error("max_evaluation_points must be a positive integer");
+        }
+        if let ObjectiveCurve::Supplied(curve) = &self.objective_curve
+            && (curve.ncols() != 2 || curve.nrows() < 2 || curve.iter().any(|v| !v.is_finite()))
+        {
+            return input_error(
+                "objective_curve must be 'evaluate', 'omit', or a finite array with two columns and at least two rows",
+            );
+        }
+        // The cap is checked before the grid exists, so no allocation or call precedes it.
+        if self.number_evaluation_points > self.max_evaluation_points {
+            return input_error("number_evaluation_points exceeds max_evaluation_points");
+        }
+        Ok(())
+    }
+}
+
+/// One drawn progress frame of [`bayesian_progress_1d`].
+#[derive(Debug, Clone)]
+pub struct BayesianProgressFigure {
+    /// File stem: `InitialData`, or `Iteration-<n>` with the iteration number padded with zeros
+    /// to the digits of the largest retained iteration number, such as `Iteration-007`. The names
+    /// therefore sort in iteration order. Save the figure as `<name>.svg`.
+    pub name: String,
+    /// The frame record that `plot` draws: grid, prediction, objective curve, designs, and the
+    /// acquisition panel with its values and zero test. Tests and callers read the drawn numbers
+    /// here instead of from the SVG text.
+    pub frame: BayesianFrame,
+    /// The SVG figure of `designopt_plotting::bayesian_frame_svg`.
+    pub plot: SvgPlot,
+}
+
+/// Draw the progress frames of a retained one-variable Bayesian optimization run.
+///
+/// Inputs:
+///
+/// - `result`: a result of `designopt_point::bayesian` with one design variable. The frames need
+///   `initial_points`, `initial_surrogate`, and, for each selected record, `surrogate` and
+///   `previous_surrogate` (`BayesianOptions::retain_surrogates`, the default, and retained
+///   iteration history). The first `initial_points.nrows()` rows of `evaluated_points` are the
+///   initial designs; record `r` shows the first `r.evaluation_offset` rows as earlier designs (all
+///   rows when the offset is larger) and its own `evaluated_points` as new designs.
+/// - `bounds`: the design box of the run, which the result does not keep; one variable with
+///   `lower < upper`. The grid holds `number_evaluation_points` evenly spaced designs from the
+///   lower to the upper bound, both included.
+/// - `objective`: the objective of the run, needed exactly for [`ObjectiveCurve::Evaluate`] and
+///   `None` otherwise. It receives every grid row in one `evaluate_rows` call.
+/// - `acquisition_function`: the acquisition of the run. Each selected record calls it once on
+///   the grid as `(grid, previous_surrogate, previous_best_value, exploration)`.
+///   `ExpectedImprovement` (the default) calls `expected_improvement` and is named `expected
+///   improvement (EI)` with the zero test against the objective scale (`objective range`);
+///   `ProbabilityOfImprovement` calls `probability_of_improvement` and is named `probability of
+///   improvement (PI)` with the zero test against 1 (`scale`); `Custom(callback)` calls the
+///   callback and is named `acquisition` of a `supplied function`, without a zero test, because
+///   its scale is unknown. The curve is truthful only when this is the acquisition of the run;
+///   the result does not record which function the run used.
+/// - `options`: grid size and cap, objective-curve source, frame stride, and legend.
+/// - `plot`: size, title, and item budget of every frame (see `bayesian_frame_svg`).
+///
+/// Output: the initial frame, then one frame per selected record in record order. The initial
+/// frame is titled `Bayesian optimization, initial data (<n> designs)` and shows the initial
+/// model and designs; an iteration frame is titled `Bayesian optimization, iteration <i>`, with
+/// the actual iteration number of the record, and shows the updated model. Each band uses
+/// `predict(grid, UncertaintyKind::Response)`. The objective scale of the expected-improvement
+/// zero test is the range (largest minus smallest value) of the drawn objective curve; without a
+/// curve, of the finite `evaluated_objectives` of the result (a fresh final observation
+/// included); 1 when that range is zero. The objective and acquisition calls are outside the
+/// solver counts.
+///
+/// Order of the checks: `options.validate()`, `plot.validate()`, one design variable in `bounds`
+/// and in `evaluated_points` with `lower < upper`, aligned observations, the objective rule, the
+/// initial evidence, the retained models of the initial frame and of every selected record, and
+/// the item budget of the largest frame against `plot.max_points`. Then the objective is called
+/// once. A call that fails a check therefore makes no objective call.
+///
+/// Errors:
+///
+/// - `InvalidInput`: the errors of [`BayesianProgressOptions::validate`] and of
+///   `PlotOptions::validate`; another dimension ("Bayesian progress frames need one design
+///   variable"); a fixed design variable; `evaluated_objectives` or a record's
+///   `evaluated_objectives` without one value per evaluated row; `Evaluate` without an objective
+///   ("objective_curve Evaluate needs the objective; pass it"); an objective with `Omit` or
+///   `Supplied` ("the objective is used only for objective_curve Evaluate; pass None");
+///   `initial_points` `None` ("initial DOE evidence is unavailable") or without rows ("the result
+///   does not retain its initial design of experiments"); a missing model ("the result does not
+///   retain a surrogate for this frame; rerun the optimization with
+///   BayesianOptions::retain_surrogates set and retained iteration history"); a frame with more
+///   grid points, curve points, and designs than `plot.max_points`; and the errors of
+///   `bayesian_frame_svg`, such as an overflowing 95 % band.
+/// - `Evaluation`: a failing objective, model, or acquisition (propagated); an objective that
+///   does not return one finite value per grid point ("objective must return one finite scalar
+///   per evaluation point"); a model that does not predict one value per grid point; and an
+///   acquisition that does not return one finite nonnegative value per grid point
+///   ("acquisition_function must return one finite nonnegative value per grid point").
+///
+/// The modeled-feasibility label rule of a later package is not part of these frames: they name
+/// the plain acquisition.
+pub fn bayesian_progress_1d(
+    result: &BayesianOptimizationResult,
+    bounds: &DesignBox,
+    objective: Option<&mut dyn Objective>,
+    acquisition_function: &mut AcquisitionFunction<'_>,
+    options: &BayesianProgressOptions,
+    plot: &PlotOptions,
+) -> Result<Vec<BayesianProgressFigure>> {
+    options.validate()?;
+    plot.validate()?;
+    if bounds.dimension() != 1 || result.evaluated_points.ncols() != 1 {
+        return input_error("Bayesian progress frames need one design variable");
+    }
+    let (lower, upper) = (bounds.lower()[0], bounds.upper()[0]);
+    if lower >= upper {
+        return input_error(
+            "Bayesian progress frames need lower < upper of the design variable, so the grid spans an interval",
+        );
+    }
+    let evaluated = &result.evaluated_points;
+    let objectives = &result.evaluated_objectives;
+    if objectives.len() != evaluated.nrows() {
+        return input_error(
+            "evaluated_objectives of the result must hold one value per evaluated point",
+        );
+    }
+    let objective = match (&options.objective_curve, objective) {
+        (ObjectiveCurve::Evaluate, Some(objective)) => Some(objective),
+        (ObjectiveCurve::Evaluate, None) => {
+            return input_error("objective_curve Evaluate needs the objective; pass it");
+        }
+        (_, Some(_)) => {
+            return input_error(
+                "the objective is used only for objective_curve Evaluate; pass None",
+            );
+        }
+        (_, None) => None,
+    };
+    let initial_count = match &result.initial_points {
+        None => return input_error("initial DOE evidence is unavailable"),
+        Some(points) if points.nrows() == 0 => {
+            return input_error("the result does not retain its initial design of experiments");
+        }
+        Some(points) => points.nrows(),
+    };
+    let initial_model = retained_model(&result.initial_surrogate)?;
+    // A record is drawn when its index is a multiple of the stride, and the last record always.
+    let records = &result.history;
+    let selected: Vec<_> = records
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| index % options.frame_stride == 0 || index + 1 == records.len())
+        .map(|(_, record)| record)
+        .collect();
+    for record in &selected {
+        retained_model(&record.surrogate)?;
+        retained_model(&record.previous_surrogate)?;
+        if record.evaluated_points.ncols() != 1
+            || record.evaluated_objectives.len() != record.evaluated_points.nrows()
+        {
+            return input_error(
+                "the evaluated points of a record need one design variable and one objective per row",
+            );
+        }
+    }
+    let n = options.number_evaluation_points;
+    let curve_points = match &options.objective_curve {
+        ObjectiveCurve::Evaluate => n,
+        ObjectiveCurve::Omit => 0,
+        ObjectiveCurve::Supplied(curve) => curve.nrows(),
+    };
+    // Each frame draws the grid, the curve, and its designs; the largest frame decides the budget.
+    let largest_frame = selected
+        .iter()
+        .map(|record| {
+            record
+                .evaluation_offset
+                .min(evaluated.nrows())
+                .saturating_add(record.evaluated_points.nrows())
+        })
+        .chain([initial_count.min(evaluated.nrows())])
+        .max()
+        .unwrap_or(0)
+        .saturating_add(n)
+        .saturating_add(curve_points);
+    if largest_frame > plot.max_points {
+        return input_error(&format!(
+            "the Bayesian frame has {largest_frame} grid points, curve points, and designs, more than plot.max_points"
+        ));
+    }
+
+    // Every check passed; the grid and the one objective call follow.
+    let design = linspace(lower, upper, n);
+    let grid = Array2::from_shape_vec((n, 1), design.clone()).expect("one grid row per design");
+    let objective_curve = match (&options.objective_curve, objective) {
+        (ObjectiveCurve::Evaluate, Some(objective)) => {
+            let values = objective.evaluate_rows(grid.view())?;
+            if values.len() != n || values.iter().any(|v| !v.is_finite()) {
+                return Err(DesignOptError::Evaluation(
+                    "objective must return one finite scalar per evaluation point".into(),
+                ));
+            }
+            Some(BayesianCurve {
+                label: "objective (true)".into(),
+                points: design.iter().zip(&values).map(|(&x, &y)| [x, y]).collect(),
+            })
+        }
+        (ObjectiveCurve::Supplied(curve), _) => Some(BayesianCurve {
+            label: "objective (supplied)".into(),
+            points: curve
+                .rows()
+                .into_iter()
+                .map(|row| [row[0], row[1]])
+                .collect(),
+        }),
+        _ => None,
+    };
+    // The zero test of expected improvement compares with the range of the drawn objective;
+    // without a curve, with the range of the observed objectives.
+    let scale_values: Vec<f64> = match &objective_curve {
+        Some(curve) => curve.points.iter().map(|p| p[1]).collect(),
+        None => objectives.to_vec(),
+    };
+    let objective_scale = match finite_range(&scale_values) {
+        range if range > 0.0 => range,
+        _ => 1.0,
+    };
+    let panel = acquisition_panel(acquisition_function, objective_scale);
+    // The digits of the largest retained iteration number, so Iteration-005 sorts before
+    // Iteration-100 also in a sparse history.
+    let digits = records
+        .iter()
+        .map(|record| record.iteration)
+        .max()
+        .unwrap_or(0)
+        .to_string()
+        .len();
+    let designs = |count: usize| -> Vec<[f64; 2]> {
+        (0..count.min(evaluated.nrows()))
+            .map(|row| [evaluated[[row, 0]], objectives[row]])
+            .collect()
+    };
+
+    let mut figures = Vec::with_capacity(selected.len() + 1);
+    let (mean, standard_deviation) = prediction(initial_model, grid.view())?;
+    let frame = BayesianFrame {
+        title: format!("Bayesian optimization, initial data ({initial_count} designs)"),
+        design: design.clone(),
+        mean,
+        standard_deviation,
+        mean_label: "surrogate mean".into(),
+        objective_curve: objective_curve.clone(),
+        earlier_designs: designs(initial_count),
+        earlier_label: "evaluated design".into(),
+        new_designs: Vec::new(),
+        acquisition: panel.clone(),
+    };
+    figures.push(drawn("InitialData".into(), frame, options, plot)?);
+    for record in selected {
+        let previous_model = retained_model(&record.previous_surrogate)?;
+        let values = acquisition_scores(
+            acquisition_function,
+            grid.view(),
+            previous_model,
+            record.previous_best_value,
+            record.exploration,
+        )?;
+        let (mean, standard_deviation) =
+            prediction(retained_model(&record.surrogate)?, grid.view())?;
+        let frame = BayesianFrame {
+            title: format!("Bayesian optimization, iteration {}", record.iteration),
+            design: design.clone(),
+            mean,
+            standard_deviation,
+            mean_label: "surrogate mean (updated)".into(),
+            objective_curve: objective_curve.clone(),
+            earlier_designs: designs(record.evaluation_offset),
+            earlier_label: "earlier design".into(),
+            new_designs: record
+                .evaluated_points
+                .rows()
+                .into_iter()
+                .zip(&record.evaluated_objectives)
+                .map(|(row, &value)| [row[0], value])
+                .collect(),
+            acquisition: BayesianAcquisitionPanel {
+                values: Some(values),
+                ..panel.clone()
+            },
+        };
+        let name = format!("Iteration-{:0digits$}", record.iteration);
+        figures.push(drawn(name, frame, options, plot)?);
+    }
+    Ok(figures)
+}
+
+/// Return an `InvalidInput` error with the given message.
+fn input_error<T>(message: &str) -> Result<T> {
+    Err(DesignOptError::InvalidInput(message.into()))
+}
+
+/// Return the retained model, or the input error that names the retention option.
+fn retained_model(model: &Option<Rc<dyn SurrogateModel>>) -> Result<&dyn SurrogateModel> {
+    model.as_deref().ok_or_else(|| {
+        DesignOptError::InvalidInput(
+            "the result does not retain a surrogate for this frame; rerun the optimization with BayesianOptions::retain_surrogates set and retained iteration history".into(),
+        )
+    })
+}
+
+/// Return the mean and the response standard deviation of `model` on the grid.
+///
+/// Errors: the model error, or `Evaluation` when the prediction does not hold one value per grid
+/// point.
+fn prediction(
+    model: &dyn SurrogateModel,
+    grid: ArrayView2<'_, f64>,
+) -> Result<(Vec<f64>, Vec<f64>)> {
+    let prediction = model.predict(grid, UncertaintyKind::Response)?;
+    if prediction.mean().len() != grid.nrows() {
+        return Err(DesignOptError::Evaluation(
+            "surrogate model prediction must hold one value per query row".into(),
+        ));
+    }
+    Ok((
+        prediction.mean().to_vec(),
+        prediction.standard_deviation().to_vec(),
+    ))
+}
+
+/// Return the acquisition scores of the previous model on the grid.
+///
+/// Inputs: the acquisition, the grid rows, the model before the iteration, its incumbent
+/// objective (`previous_best_value`), and the exploration offset of the record.
+/// Errors: the acquisition or model error, or `Evaluation` when the scores are not one finite
+/// nonnegative value per grid point (the score contract of the solver).
+fn acquisition_scores(
+    acquisition: &mut AcquisitionFunction<'_>,
+    grid: ArrayView2<'_, f64>,
+    model: &dyn SurrogateModel,
+    previous_best_value: f64,
+    exploration: f64,
+) -> Result<Vec<f64>> {
+    let scores = match acquisition {
+        AcquisitionFunction::ExpectedImprovement => {
+            expected_improvement(grid, model, previous_best_value, exploration)?
+        }
+        AcquisitionFunction::ProbabilityOfImprovement => {
+            probability_of_improvement(grid, model, previous_best_value, exploration)?
+        }
+        AcquisitionFunction::Custom(callback) => {
+            (**callback)(grid, model, previous_best_value, exploration)?
+        }
+    };
+    if scores.len() != grid.nrows() || scores.iter().any(|v| !(v.is_finite() && *v >= 0.0)) {
+        return Err(DesignOptError::Evaluation(
+            "acquisition_function must return one finite nonnegative value per grid point".into(),
+        ));
+    }
+    Ok(scores.to_vec())
+}
+
+/// Return the acquisition panel without values: the name, the abbreviation, and the zero test
+/// that the acquisition decides.
+///
+/// Expected improvement is in objective units, so its rounding noise is small compared with the
+/// objective range (`objective_scale`, finite and positive). Probability of improvement lies in
+/// `[0, 1]`, so its scale is 1. A custom acquisition has an unknown scale and no zero test.
+fn acquisition_panel(
+    acquisition: &AcquisitionFunction<'_>,
+    objective_scale: f64,
+) -> BayesianAcquisitionPanel {
+    let (name, abbreviation, zero_test) = match acquisition {
+        AcquisitionFunction::ExpectedImprovement => (
+            "expected improvement",
+            Some("EI"),
+            Some((objective_scale, "objective range")),
+        ),
+        AcquisitionFunction::ProbabilityOfImprovement => (
+            "probability of improvement",
+            Some("PI"),
+            Some((1.0, "scale")),
+        ),
+        AcquisitionFunction::Custom(_) => ("acquisition", None, None),
+    };
+    BayesianAcquisitionPanel {
+        name: name.into(),
+        abbreviation: abbreviation.map(Into::into),
+        values: None,
+        zero_test: zero_test.map(|(scale, label)| AcquisitionZeroTest {
+            scale,
+            scale_label: label.into(),
+        }),
+    }
+}
+
+/// Return the largest minus the smallest finite value, or 0 without a finite value.
+fn finite_range(values: &[f64]) -> f64 {
+    let (low, high) = values
+        .iter()
+        .filter(|v| v.is_finite())
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), &v| {
+            (low.min(v), high.max(v))
+        });
+    if low.is_finite() { high - low } else { 0.0 }
+}
+
+/// Draw one frame and keep its name and record.
+fn drawn(
+    name: String,
+    frame: BayesianFrame,
+    options: &BayesianProgressOptions,
+    plot: &PlotOptions,
+) -> Result<BayesianProgressFigure> {
+    let svg = bayesian_frame_svg(&frame, &options.figure, plot)?;
+    Ok(BayesianProgressFigure {
+        name,
+        frame,
+        plot: svg,
+    })
+}
