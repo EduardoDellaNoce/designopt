@@ -1,0 +1,369 @@
+{
+  "description": "_load_arrows(positions, forces, indices, load_length, three_dimensional): the load arrows of the truss figures before the drawing adjustments (the 3-D tip gap and the 2-D shrink at the node marker). The loads are divided by their largest absolute component, and their norms use hypot. Nodes with a nonzero load are loaded, in increasing order. The largest load gets the length load_length, or, when it is null, 0.08 (2-D) or 0.16 (three_dimensional) times the largest coordinate span (max over columns of max - min); the other arrows are proportional. A pushing arrow runs from node - v to the node. When the pushing shaft direction -v/|v| has a cosine above cos(15 degrees) with the unit direction from the node to another node of one of its bars, the arrow pulls instead: it runs from the node to node + v. connectivity is zero-based (Python passes it as indices). Outputs: loaded (zero-based node indices), starts, ends, pulls. Tolerance: absolute 1e-12 times the largest coordinate span for starts and ends; loaded and pulls exact.",
+  "cases": [
+    {
+      "name": "1: 4-bar initial geometry, load at node 1 along the bar to node 2 (pull)",
+      "positions": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          1.0,
+          0.5
+        ],
+        [
+          1.0,
+          1.0
+        ],
+        [
+          0.0,
+          1.0
+        ]
+      ],
+      "forces": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          -60000.0
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0
+        ]
+      ],
+      "connectivity": [
+        [
+          0,
+          1
+        ],
+        [
+          1,
+          2
+        ],
+        [
+          2,
+          3
+        ],
+        [
+          1,
+          3
+        ]
+      ],
+      "load_length": null,
+      "three_dimensional": false,
+      "loaded": [
+        1
+      ],
+      "starts": [
+        [
+          1.0,
+          0.5
+        ]
+      ],
+      "ends": [
+        [
+          1.0,
+          0.42
+        ]
+      ],
+      "pulls": [
+        true
+      ]
+    },
+    {
+      "name": "2: two-bar truss, inclined load whose pushing shaft lies along the bar to node 0 (pull)",
+      "positions": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0
+        ],
+        [
+          1.0,
+          0.5
+        ]
+      ],
+      "forces": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          2.0,
+          1.0
+        ]
+      ],
+      "connectivity": [
+        [
+          0,
+          2
+        ],
+        [
+          1,
+          2
+        ]
+      ],
+      "load_length": null,
+      "three_dimensional": false,
+      "loaded": [
+        2
+      ],
+      "starts": [
+        [
+          1.0,
+          0.5
+        ]
+      ],
+      "ends": [
+        [
+          1.0715541752799933,
+          0.5357770876399967
+        ]
+      ],
+      "pulls": [
+        true
+      ]
+    },
+    {
+      "name": "3: 12-bar initial geometry, tip load, load_length 0.3, 3-D (push)",
+      "positions": [
+        [
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.5,
+          1.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          1.0,
+          0.5,
+          1.0
+        ],
+        [
+          1.0,
+          1.0,
+          0.0
+        ],
+        [
+          2.0,
+          0.5,
+          0.5
+        ]
+      ],
+      "forces": [
+        [
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          -60000.0
+        ]
+      ],
+      "connectivity": [
+        [
+          0,
+          3
+        ],
+        [
+          1,
+          4
+        ],
+        [
+          2,
+          5
+        ],
+        [
+          0,
+          4
+        ],
+        [
+          2,
+          3
+        ],
+        [
+          2,
+          4
+        ],
+        [
+          3,
+          4
+        ],
+        [
+          4,
+          5
+        ],
+        [
+          3,
+          5
+        ],
+        [
+          3,
+          6
+        ],
+        [
+          4,
+          6
+        ],
+        [
+          5,
+          6
+        ]
+      ],
+      "load_length": 0.3,
+      "three_dimensional": true,
+      "loaded": [
+        6
+      ],
+      "starts": [
+        [
+          2.0,
+          0.5,
+          0.8
+        ]
+      ],
+      "ends": [
+        [
+          2.0,
+          0.5,
+          0.5
+        ]
+      ],
+      "pulls": [
+        false
+      ]
+    },
+    {
+      "name": "4: case 1 with every load multiplied by 1e200",
+      "positions": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          1.0,
+          0.5
+        ],
+        [
+          1.0,
+          1.0
+        ],
+        [
+          0.0,
+          1.0
+        ]
+      ],
+      "forces": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          -6e+204
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0
+        ]
+      ],
+      "connectivity": [
+        [
+          0,
+          1
+        ],
+        [
+          1,
+          2
+        ],
+        [
+          2,
+          3
+        ],
+        [
+          1,
+          3
+        ]
+      ],
+      "load_length": null,
+      "three_dimensional": false,
+      "loaded": [
+        1
+      ],
+      "starts": [
+        [
+          1.0,
+          0.5
+        ]
+      ],
+      "ends": [
+        [
+          1.0,
+          0.42
+        ]
+      ],
+      "pulls": [
+        true
+      ]
+    }
+  ]
+}

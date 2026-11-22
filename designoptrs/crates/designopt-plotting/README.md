@@ -210,6 +210,7 @@ below the current folder, write `index.html`, and open it. `--output DIRECTORY` 
 | `scene3d_svg` | Inspectable points, lines, triangles, and labels under an orthographic camera, with tick values on the edges of the data bounding box. |
 | `azimuth_rotation_frame` | Frame k of one full azimuth turn of a 3D scene; every frame has one scale and size. |
 | `truss_diagnostic_svg` | Undeformed/deformed overlays, area widths with smallest and largest area keys, member response colors, scalar key, and optional member numbers. Optional layer line styles and a member-number text style override the defaults in a fixed precedence. A plane truss without a camera uses Cartesian axes like `truss_svg`; other trusses are 3D scenes. |
+| `truss_structure_svg` | A movable-node truss (`TrussStructureData`: base nodes with NaN at the movable coordinates, members, loads, supports, areas, designs, and displacements) and `TrussStructureOptions`: the initial, optimized, and sampled trusses with their magnified deformed copies, the support wall, load arrows, optional support triangles, and a legend. Two-column nodes use 2D axes with one scale; three-column nodes are 3D scenes. See "Truss structure figure". |
 | `scatter_matrix_svg` | Pairwise sample-column projections in a bounded panel grid; optional good/bad classes and a projected box in every pair panel; the full matrix shows a histogram of each variable on its diagonal. |
 | `svg_grid` | A grid of generated numerical SVG panels with independent clipping and summed counts. |
 | `ellipse_svg` | Rotated ellipse or circle from center, radii, and explicit chord count. |
@@ -668,6 +669,63 @@ Layer and label styles change the look of the diagram, not its data. The default
   mappings; this crate takes the typed subset of color, width, and pattern for lines and size, color, and box for text.
 The complete generated primitive count must still fit `max_points`.
 
+### Truss structure figure
+
+`truss_structure_svg(data, style, options)` draws the structure figure of a truss with movable nodes, the port of
+DesignOptPy `plot_truss_structure`. It shows the initial structure, the optimized structure, how a load deforms them
+(magnified), where the structure is supported, where the load acts, and how much sampled designs vary.
+
+- `TrussStructureData` borrows the base node rows (NaN marks a movable coordinate), the members, optional loads,
+  prescribed displacements (finite: supported coordinate; NaN: free), areas, the designs, and the displacements.
+  `TrussStructureData::new(nodes, members)` sets every optional field to `None`.
+- A design holds one finite value per NaN coordinate and fills them in row-major order (node rows first, then
+  coordinate columns), the rule of `designopt_truss::movable_node_positions`.
+- Trusses: one sampled truss per row of `sample_designs`; the initial truss with `initial_design`, or without it
+  when the base has no NaN; the optimized truss only with `optimized_design`. Nothing to draw is an input error.
+- `TrussDeformationOptions` styles one truss with the DesignOptPy keys: `deformation_scale` (default 25),
+  `minimum_linewidth`, `maximum_linewidth` (default 4.2 pixels), the layer styles of `truss_diagnostic_svg`,
+  `show_bar_numbers`, `bar_number_options`, and `node_markers`. With displacements, the undeformed layer is a light grey
+  reference at half the widths, dashed for at most 60 members. Widths follow the areas without a display floor.
+- `TrussStructureOptions` holds the three truss options (the initial truss defaults to `PHASE_COLOR`), `sample_colors`
+  (default: cyan, yellow, purple; blue stays for the optimized truss), `show_wall`, `wall_position`,
+  `wall_margin_fraction`, `show_loads`, `load_length`, `show_supports`, `show_axes`, `show_legend`, and `camera`
+  (three-column nodes only). Each field states when it is used.
+- Reference geometry: the wall, supports, and loads sit at the optimized geometry, else the initial geometry, else the
+  first sampled geometry.
+- Wall: an illustration in the plane x = `wall_position`, not a support model. Along each wall-parallel axis it spans
+  the supported nodes (all nodes when none is supported) plus 10 % (2D) or 50 % (3D) of their range. A zero range uses
+  the largest coordinate span, or 1. A truss supported at y and z in [0, 1] gets [-0.1, 1.1] in 2D and [-0.5, 1.5]
+  squared in 3D.
+- Loads: one common scale keeps the load ratios; the largest arrow is `load_length` long, by default 8 % (2D) or 16 %
+  (3D) of the largest coordinate span. An arrow pushes on its node, or pulls when it would lie within 15 degrees of a
+  bar of the node, so the bar does not hide it. Arrows are dark grey, because loads are inputs.
+- Supports: a triangle with its apex at the node, filled for a pinned node and white for a roller node.
+- 2D paint order: wall; reference layers; supports; loads; result layers with their node markers; member numbers.
+  The ranges add 3 % of the largest coordinate span on each side. 3D scenes depth-sort; `show_axes: false` hides the
+  box axes.
+- `plotted` counts the member segments of the displayed layers; the note reads "trusses shown: k; members per truss: m".
+
+```rust
+use designopt_plotting::{PlotOptions, TrussStructureData, TrussStructureOptions, truss_structure_svg};
+use ndarray::array;
+
+// Node 1 is movable; the design [1.5, 0.8] places it. Nodes 0 and 3 are pinned.
+let free = f64::NAN;
+let nodes = array![[0.0, 0.0], [free, free], [1.0, 1.0], [0.0, 1.0]];
+let prescribed = array![[0.0, 0.0], [free, free], [free, free], [0.0, 0.0]];
+let forces = array![[0.0, 0.0], [0.0, -60000.0], [0.0, 0.0], [0.0, 0.0]];
+let data = TrussStructureData {
+    node_forces: Some(forces.view()),
+    prescribed_displacements: Some(prescribed.view()),
+    optimized_design: Some(&[1.5, 0.8]),
+    ..TrussStructureData::new(nodes.view(), &[[0, 1], [1, 2], [2, 3], [1, 3]])
+};
+let style = TrussStructureOptions { show_legend: true, ..TrussStructureOptions::default() };
+let plot = truss_structure_svg(&data, &style, &PlotOptions::default())?;
+assert_eq!(plot.plotted, 4);
+# Ok::<(), designopt_core::DesignOptError>(())
+```
+
 ## Point-optimization result views
 
 `point_optimization_results_svg(data, style, options)` draws the result dashboard of one point-optimization run.
@@ -1018,7 +1076,7 @@ Heatmaps display supplied cell values without interpolation.
 The color-key variant uses the same finite scalar extrema. All-missing fields have no numerical color key.
 Population ranks come from the caller. The plot does not compute dominance.
 Surrogate intervals show one supplied standard deviation. They do not prove probability calibration.
-Truss plots display supplied member data and displacements. They do not solve structural equations.
+Truss plots display supplied member data, displacements, loads, and supports. They do not solve structural equations.
 All projected plots hide unselected coordinates. They cannot certify a full-dimensional feasible region.
 
 ## Local qualification

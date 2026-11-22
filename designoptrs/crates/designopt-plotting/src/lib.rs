@@ -53,6 +53,8 @@ pub mod style;
 // Model-driven surrogate figures that query a prediction closure.
 mod surrogate_views;
 mod truss_diagnostic;
+// Truss structure figure with wall, loads, supports, and sampled trusses (G284).
+mod truss_structure;
 
 pub use bayesian_progress::{
     AcquisitionZeroTest, BayesianAcquisitionPanel, BayesianCurve, BayesianFigureOptions,
@@ -122,6 +124,9 @@ use std::io::Write as _;
 pub use surrogate_views::{SectionPlotOptions, SectionPrediction, surrogate_sections_svg};
 pub use truss_diagnostic::{
     TrussData, TrussLineStyle, TrussPlotOptions, TrussTextStyle, truss_diagnostic_svg,
+};
+pub use truss_structure::{
+    TrussDeformationOptions, TrussStructureData, TrussStructureOptions, truss_structure_svg,
 };
 
 /// Cartesian plot appearance, axis scales, and resource limits.

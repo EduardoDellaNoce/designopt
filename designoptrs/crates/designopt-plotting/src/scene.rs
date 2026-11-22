@@ -577,11 +577,29 @@ pub(crate) struct SceneRenderExtras {
     /// replaces the fitted extent of the view, and the camera note wraps as if its azimuth had its
     /// widest text, so every frame of the turn has one size. Default: false.
     pub(crate) turn_frame: bool,
+    /// Support triangles at supported nodes, drawn in screen space with
+    /// [`crate::frame::support_svg`] (apex at the node). They are depth-sorted with the scene
+    /// points: like a point marker, a support at a segment end sorts just after the nearest
+    /// segment it joins, and it is drawn before a point marker at the same node, so the marker
+    /// stays on top. The box covers their positions. Default: none, which draws nothing.
+    pub(crate) supports: Vec<SceneSupport>,
+    /// Draw the bounding-box axes with their ticks and axis names. False leaves them out, for
+    /// figures that hide their axes; the camera note stays. Default: true.
+    pub(crate) box_axes: bool,
+}
+
+/// One support triangle of a scene, for [`SceneRenderExtras::supports`].
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SceneSupport {
+    /// Finite node position. A nonfinite position draws nothing.
+    pub(crate) position: [f64; 3],
+    /// True for a pinned support (filled triangle), false for a roller support (open triangle).
+    pub(crate) filled: bool,
 }
 
 impl Default for SceneRenderExtras {
-    /// Add no legend, color key, or note, draw 12-pixel neutral grey labels on white chips, and
-    /// fit the window to the view.
+    /// Add no legend, color key, note, or supports, draw 12-pixel neutral grey labels on white
+    /// chips, draw the box axes, and fit the window to the view.
     fn default() -> Self {
         Self {
             legend: Vec::new(),
@@ -592,14 +610,17 @@ impl Default for SceneRenderExtras {
             label_color: crate::style::NEUTRAL_COLOR,
             label_chip: true,
             turn_frame: false,
+            supports: Vec::new(),
+            box_axes: true,
         }
     }
 }
 
 /// Draw a scene with the additions of `extras`: extra legend entries, an optional color key, an
 /// optional escaped note that follows the camera note, an optional count note that replaces the
-/// note of the scene primitives, the label text style, and the frame rule of an azimuth turn.
-/// See [`scene3d_svg`] for the drawing rules.
+/// note of the scene primitives, the label text style, the frame rule of an azimuth turn, support
+/// triangles, and the switch of the box axes. See [`scene3d_svg`] for the drawing rules.
+/// Support triangles do not enter the counts or the primitive limit; the caller counts them.
 pub(crate) fn render_scene(
     scene: &Scene3d,
     camera: &Camera3d,
@@ -615,6 +636,8 @@ pub(crate) fn render_scene(
         label_color,
         label_chip,
         turn_frame,
+        supports,
+        box_axes,
     } = extras;
     // The scene title is the plot title. A figure has one title line, so only one of the two
     // titles may be set.
@@ -764,6 +787,12 @@ pub(crate) fn render_scene(
                 .iter()
                 .filter(|l| finite(&l.position))
                 .map(|l| l.position),
+        )
+        .chain(
+            supports
+                .iter()
+                .filter(|s| finite(&s.position))
+                .map(|s| s.position),
         )
         .collect();
     // The box covers the supplied axis limits and the data.
@@ -941,25 +970,41 @@ pub(crate) fn render_scene(
     };
     let mut canvas = Canvas::new(options, x, y, &decor)?;
     // The box axes lie under the data, outside the clipped data group, so labels stay whole.
-    canvas.svg.push_str("</g>");
-    draw_box_axes(&mut canvas, &axes, camera, &project);
-    canvas.svg.push_str("<g clip-path=\"url(#data)\">");
-    let mut draw = Vec::with_capacity(count);
+    if box_axes {
+        canvas.svg.push_str("</g>");
+        draw_box_axes(&mut canvas, &axes, camera, &project);
+        canvas.svg.push_str("<g clip-path=\"url(#data)\">");
+    }
+    let mut draw = Vec::with_capacity(count + supports.len());
+    // A marker at a segment end sorts just after the nearest segment that it joins, so a node
+    // always lies on top of its own members.
+    let joined_depth = |position: &[f64; 3]| {
+        scene
+            .lines
+            .iter()
+            .filter(|l| l.points.iter().all(finite) && l.points.contains(position))
+            .map(|l| {
+                let [a, b] = l.points.map(project);
+                (a[2] + b[2]) / 2.0
+            })
+            .fold(f64::NEG_INFINITY, f64::max)
+    };
+    // Supports enter the list before the points; the stable sort keeps that order at equal
+    // depth, so the marker of a supported node is drawn on top of its support triangle.
+    for support in &supports {
+        if finite(&support.position) {
+            let q = project(support.position);
+            let depth = q[2].max(joined_depth(&support.position) + 1e-9);
+            draw.push((depth, Primitive::Support(q, support.filled)));
+        }
+    }
     for p in &scene.points {
         if finite(&p.position) {
             let q = project(p.position);
-            // A marker at a segment end sorts just after the nearest segment that it joins, so
-            // a node always lies on top of its own members.
-            let joined = scene
-                .lines
-                .iter()
-                .filter(|l| l.points.iter().all(finite) && l.points.contains(&p.position))
-                .map(|l| {
-                    let [a, b] = l.points.map(project);
-                    (a[2] + b[2]) / 2.0
-                })
-                .fold(f64::NEG_INFINITY, f64::max);
-            draw.push((q[2].max(joined + 1e-9), Primitive::Point(q, p)));
+            draw.push((
+                q[2].max(joined_depth(&p.position) + 1e-9),
+                Primitive::Point(q, p),
+            ));
         }
     }
     for l in &scene.lines {
@@ -1053,6 +1098,10 @@ pub(crate) fn render_scene(
     };
     for (depth, primitive) in &draw {
         match primitive {
+            Primitive::Support(p, filled) => {
+                let (px, py) = canvas.point(p[0], p[1]);
+                crate::frame::support_svg(&mut canvas.svg, px, py, *filled);
+            }
             Primitive::Point(p, style) => {
                 let (px, py) = canvas.point(p[0], p[1]);
                 let shape = if style.color == BAD_COLOR {
@@ -1705,6 +1754,8 @@ enum Primitive<'a> {
     /// outer surface that encloses it.
     Surface(Vec<([[f64; 3]; 3], f64)>, [u8; 3], f64),
     Label([f64; 3], &'a Label3d),
+    /// A support triangle in screen space: the projected node and whether it is filled (pinned).
+    Support([f64; 3], bool),
 }
 
 /// Test all coordinates of one spatial point.

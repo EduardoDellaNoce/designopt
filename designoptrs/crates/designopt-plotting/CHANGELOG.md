@@ -241,6 +241,22 @@
   (no case folding, no aliases), the names that the Python interface shares.
 - Result signal: none. `TrussPlotOptions::default()` draws the same SVG text as before; `plotted`, `skipped`, and
   the count notes do not change.
+- Add `truss_structure_svg(data, style, options)`, `TrussStructureData`, `TrussDeformationOptions`, and
+  `TrussStructureOptions`, the port of DesignOptPy `plot_truss_structure` (and of `plot_truss_samples` and
+  `plot_truss_wall` through its inputs and switches). It draws the initial, optimized, and sampled trusses of a
+  movable-node truss with their magnified deformed copies (default scale 25, widths up to 4.2 pixels), the illustrative
+  support wall (`show_wall`, on), the load arrows (`show_loads`, on), the support triangles (`show_supports`, off), and a
+  legend (`show_legend`, off); `show_axes` (off) keeps the axes. Designs fill the NaN coordinates of the base in
+  row-major order. The wall, supports, and loads sit at the optimized, else the initial, else the first sampled
+  geometry. Tradeoffs: the sample colors are cyan, yellow, and purple, which leave out blue (the optimized truss) and
+  red and green (bad and good designs); the arrows are dark grey with lengths in proportion to the loads, because a
+  load is an input; an arrow that would lie along a bar pulls instead of pushes, so the bar does not hide it; the wall
+  extent follows the supported nodes, so it fits trusses of any size; a camera is an input error for a plane truss,
+  whose wall, support, and load rules in a 3D view are not defined. Every input is checked before drawing, including
+  the nothing-to-draw rule, linear axis scales, displacements of trusses that are not drawn, and `max_points`.
+  `plotted` counts the displayed member segments.
+- The crate-private scene renderer gains support triangles (depth-sorted with the node markers) and a switch for the
+  box axes, both off by default. Result signal: none; every existing figure draws the same SVG text as before.
 
 ### Convex hull figures
 

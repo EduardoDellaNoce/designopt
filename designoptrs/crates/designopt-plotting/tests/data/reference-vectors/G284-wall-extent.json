@@ -1,0 +1,152 @@
+{
+  "description": "_wall_extent(positions, supported, margin_fraction): extent of the support wall along each axis parallel to the wall plane x = position (y in 2-D; y, then z in 3-D). The covered nodes are the supported nodes, or all nodes when none is supported. For each axis, lo and hi are the smallest and largest covered coordinates and r = hi - lo; a zero r becomes the largest coordinate span of all nodes, or 1 when that is zero too. The extent is [lo - f r, hi + f r] with f = margin_fraction, or 0.1 (2-D) or 0.5 (3-D) when margin_fraction is null. extent holds one [lower, upper] pair per wall-parallel axis. Tolerance: absolute 1e-12.",
+  "cases": [
+    {
+      "name": "1: two-bar 2-D truss, nodes 0 and 1 covered",
+      "positions": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0
+        ],
+        [
+          1.0,
+          0.5
+        ]
+      ],
+      "supported": [
+        true,
+        true,
+        false
+      ],
+      "margin_fraction": null,
+      "extent": [
+        [
+          -0.1,
+          1.1
+        ]
+      ]
+    },
+    {
+      "name": "2: 12-bar initial geometry, nodes 0 to 2 covered",
+      "positions": [
+        [
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.5,
+          1.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          1.0,
+          0.5,
+          1.0
+        ],
+        [
+          1.0,
+          1.0,
+          0.0
+        ],
+        [
+          2.0,
+          0.5,
+          0.5
+        ]
+      ],
+      "supported": [
+        true,
+        true,
+        true,
+        false,
+        false,
+        false,
+        false
+      ],
+      "margin_fraction": null,
+      "extent": [
+        [
+          -0.5,
+          1.5
+        ],
+        [
+          -0.5,
+          1.5
+        ]
+      ]
+    },
+    {
+      "name": "3: one covered node with zero range; largest span 2",
+      "positions": [
+        [
+          0.0,
+          0.5
+        ],
+        [
+          2.0,
+          0.5
+        ],
+        [
+          2.0,
+          1.5
+        ]
+      ],
+      "supported": [
+        true,
+        false,
+        false
+      ],
+      "margin_fraction": null,
+      "extent": [
+        [
+          0.3,
+          0.7
+        ]
+      ]
+    },
+    {
+      "name": "4: case 1 with margin_fraction 0",
+      "positions": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0
+        ],
+        [
+          1.0,
+          0.5
+        ]
+      ],
+      "supported": [
+        true,
+        true,
+        false
+      ],
+      "margin_fraction": 0.0,
+      "extent": [
+        [
+          0.0,
+          1.0
+        ]
+      ]
+    }
+  ]
+}

@@ -117,6 +117,9 @@ pub(crate) enum Handle {
     /// A short arrow pointing right, for vector arrows such as gradients: a 20-pixel shaft and a
     /// 9-pixel head.
     VectorArrow { color: [u8; 3] },
+    /// A support triangle with its apex up, as [`support_svg`] draws it at a supported node:
+    /// filled for a pinned support, white inside for a roller support.
+    Support { filled: bool },
 }
 
 /// Shape of an open marker: white inside with a colored outline, drawn by [`open_shape_svg`].
@@ -1690,6 +1693,7 @@ fn handle_width(handle: &Handle) -> f64 {
         | Handle::OpenMarker { .. }
         | Handle::OpenShapeMarker { .. }
         | Handle::ErrorBar { .. }
+        | Handle::Support { .. }
         | Handle::Ring => 14.0,
         Handle::Line { .. }
         | Handle::Ramp { .. }
@@ -1901,7 +1905,44 @@ fn draw_handle(svg: &mut String, handle: &Handle, x: f64, middle: f64, marker: O
             )
             .unwrap();
         }
+        Handle::Support { filled } => {
+            // The apex sits half the triangle height above the row middle, so the key is centered.
+            support_svg(svg, x + 7.0, middle - SUPPORT_HEIGHT / 2.0, *filled);
+        }
     }
+}
+
+/// Height, in pixels, of a support triangle: from its apex at the node down to its base.
+pub(crate) const SUPPORT_HEIGHT: f64 = 7.7;
+/// Base width, in pixels, of a support triangle.
+pub(crate) const SUPPORT_WIDTH: f64 = 9.2;
+
+/// Draw one support triangle with its apex at the screen point `(x, y)` and its base
+/// [`SUPPORT_HEIGHT`] pixels below, [`SUPPORT_WIDTH`] pixels wide, with a 1.4-pixel
+/// `NEUTRAL_COLOR` outline.
+///
+/// A pinned support (every coordinate of the node prescribed) is `filled` with `NEUTRAL_COLOR`; a
+/// roller support (only some coordinates prescribed) is white inside. The fill tells the two
+/// kinds apart also in grayscale. The triangle hangs below the node, so the node and its bars
+/// stay visible. The size ports the DesignOptPy support marker: an 11-point marker whose path is
+/// normalized to half its size, so 5.5 points high and 6.6 points wide, times 1.4 pixels per point.
+pub(crate) fn support_svg(svg: &mut String, x: f64, y: f64, filled: bool) {
+    let edge = hex(crate::style::NEUTRAL_COLOR);
+    let fill = if filled {
+        edge.clone()
+    } else {
+        BACKGROUND.into()
+    };
+    let half = SUPPORT_WIDTH / 2.0;
+    write!(
+        svg,
+        "<path d=\"M{x:.2},{y:.2}L{:.2},{:.2}L{:.2},{:.2}Z\" fill=\"{fill}\" stroke=\"{edge}\" stroke-width=\"1.4\" stroke-linejoin=\"round\"/>",
+        x - half,
+        y + SUPPORT_HEIGHT,
+        x + half,
+        y + SUPPORT_HEIGHT
+    )
+    .unwrap();
 }
 
 /// Draw a vertical color key with ticks and a rotated label.
