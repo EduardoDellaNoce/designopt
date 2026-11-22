@@ -146,6 +146,13 @@ pub(super) fn sso_options(dictionary: Option<&Value>) -> BridgeResult<BoxSsoOpti
                     options.trimming_order = TrimmingOrderMode::from_name(choice)
                         .ok_or_else(|| invalid_choice("trimming_order", choice))?;
                 }
+                "leanness_order" => {
+                    let choice = value.as_text()?;
+                    options.leanness_order = TrimmingOrderMode::from_name(choice)
+                        .ok_or_else(|| invalid_choice("leanness_order", choice))?;
+                }
+                "minimum_growth_exponent" => options.minimum_growth_exponent = read(value)?,
+                "save_evaluation_metadata" => options.save_evaluation_metadata = read(value)?,
                 "trimming" => options.trimming = trim_options(Some(value))?,
                 "apply_leanness" => {
                     let choice = value.as_text()?;
@@ -175,12 +182,20 @@ pub(super) fn options_value(options: &BoxSsoOptions) -> BridgeResult<Value> {
     to_value(options)
 }
 /// Preserve selected native trimming geometry and actual search-completeness evidence.
+///
+/// The record also has `all_requested_exclusions_removed`: true when `residual_exclusion_indices` is
+/// empty. Serde does not write the native method, so the bridge adds the key.
 pub(super) fn trim_value(result: &TrimResult) -> BridgeResult<Value> {
     let mut value = to_value_replacing(result, &["candidate_box"])?;
     set(
         &mut value,
         "candidate_box",
         box_value(&result.candidate_box),
+    )?;
+    set(
+        &mut value,
+        "all_requested_exclusions_removed",
+        Value::Bool(result.all_requested_exclusions_removed()),
     )?;
     Ok(value)
 }
@@ -233,6 +248,12 @@ fn iteration_value(record: &BoxIterationRecord) -> BridgeResult<Value> {
             .transpose()?
             .unwrap_or(Value::None),
     )?;
+    // Serde skips the shared metadata, so the bridge adds the key.
+    set(
+        &mut value,
+        "evaluation_metadata",
+        crate::ops::metadata::to_host(record.evaluation_metadata.as_ref())?,
+    )?;
     Ok(value)
 }
 /// Copy a native candidate result without inventing an optimality or feasibility signal.
@@ -262,6 +283,11 @@ pub(super) fn result_value(result: &BoxOptimizationResult) -> BridgeResult<Value
     set(&mut value, "options", options_value(&result.options)?)?;
     set(
         &mut value,
+        "evaluator_snapshot",
+        crate::ops::metadata::to_host(result.evaluator_snapshot.as_ref())?,
+    )?;
+    set(
+        &mut value,
         "iterations",
         Value::List(
             result
@@ -274,9 +300,35 @@ pub(super) fn result_value(result: &BoxOptimizationResult) -> BridgeResult<Value
     Ok(value)
 }
 /// Supply custom samples using an independent seed drawn from the optimizer's explicit generator.
-struct HostSampler {
+///
+/// The host callback receives `[box, count, seed]`: the proposal box, the positive row count, and a
+/// `u64` seed that the native generator draws for this call. It returns a `(count, dimension)` real
+/// matrix. Native code checks the shape, finiteness, and box membership of the rows. The box run,
+/// the component runs, and the component feasible samplers share this protocol.
+pub(super) struct HostSampler {
     callback: CallbackRef,
     slot: LatchSlot,
+}
+impl HostSampler {
+    /// Read an optional host sampler callback and attach it to the operation latch.
+    ///
+    /// Input: the omitted, None, or callback argument and the operation context. Output: `None`
+    /// for an omitted or None argument, else the adapter; a non-callback value is a type error.
+    pub(super) fn optional(
+        value: Option<&Value>,
+        context: &CallContext,
+    ) -> BridgeResult<Option<Self>> {
+        value
+            .map(|value| {
+                let slot = LatchSlot::default();
+                slot.activate(context);
+                Ok(Self {
+                    callback: value.as_callback()?.clone(),
+                    slot,
+                })
+            })
+            .transpose()
+    }
 }
 impl BoxSampler for HostSampler {
     /// Copy bounds, count, and native-derived u64 seed. Native code validates returned rows and containment.
@@ -305,7 +357,11 @@ struct HostTrimmer {
     slot: LatchSlot,
 }
 impl BoxTrimmer for HostTrimmer {
-    /// Require every TrimResult field. Native controls remain authoritative after this proposal.
+    /// Read the host reply: the five required keys `candidate_box`, `measure`, `passes_completed`,
+    /// `search_complete`, and `residual_exclusions`. The keys `residual_exclusion_indices` and
+    /// `all_requested_exclusions_removed` of a `trim_box` result are accepted and ignored, so a
+    /// returned `trim_box` result is a valid reply. The workflow recounts the residual rows and their
+    /// count for every trimmer, so these native counts stay authoritative. Another key is an error.
     fn trim(
         &mut self,
         samples: ArrayView2<'_, f64>,
@@ -333,6 +389,8 @@ impl BoxTrimmer for HostTrimmer {
                     "passes_completed",
                     "search_complete",
                     "residual_exclusions",
+                    "residual_exclusion_indices",
+                    "all_requested_exclusions_removed",
                 ]
                 .contains(&key.as_str())
                 {
@@ -358,7 +416,11 @@ fn optimize(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
     let initial = design_box(args.required("initial")?)?;
     let domain = design_box(args.required("domain")?)?;
     let options = sso_options(args.optional("options"))?;
-    let mut evaluator = Evaluator::new(args.required("evaluator")?, context)?;
+    let mut evaluator = Evaluator::new(args.required("evaluator")?, context)?.with_snapshot(
+        args.optional("evaluator_snapshot"),
+        args.required("evaluator")?,
+        context,
+    )?;
     let seed = default(args, "seed", 0u64)?;
     let mut rng = ChaCha8Rng::seed_from_u64(seed);
     let slot = LatchSlot::default();
@@ -515,11 +577,16 @@ fn optimize(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
 fn trim(args: &Args, _context: &mut CallContext) -> BridgeResult<Value> {
     let samples = matrix(args.required("samples")?)?;
     let viable: Array1<bool> = read(args.required("viable")?)?;
+    // Without a candidate, trimming starts from the bounding box of all sample rows.
+    let candidate = match args.optional("candidate") {
+        Some(value) => design_box(value)?,
+        None => designopt_sso::trimming_bounding_box(samples.view())?,
+    };
     trim_value(&trim_box(
         samples.view(),
         viable.view(),
         &read::<Vec<Vec<usize>>>(args.required("orders")?)?,
-        &design_box(args.required("candidate")?)?,
+        &candidate,
         &trim_options(args.optional("options"))?,
     )?)
 }
@@ -542,12 +609,12 @@ pub(super) fn register(registry: &mut Registry) {
             Operation {
                 name: "trim_box",
                 family: "sso_regions",
-                doc: "Greedily trim finite sample rows. Return candidate geometry, native measure, actual passes, completeness, and residual exclusions.",
+                doc: "Greedily trim finite sample rows. Return candidate geometry, native measure, actual passes, completeness, and residual exclusions: the count residual_exclusions, the zero-based ascending rows residual_exclusion_indices, and all_requested_exclusions_removed (True when no requested exclusion row remains inside). Without a candidate (None), trimming starts from the bounding box of all sample rows.",
                 params: &[
                     p("samples", RealArray),
                     p("viable", BoolArray),
                     p("orders", List),
-                    p("candidate", Object),
+                    o("candidate", Optional(&Object), "None"),
                     k("options", Optional(&Record), "None"),
                 ],
                 run: trim,
@@ -555,7 +622,7 @@ pub(super) fn register(registry: &mut Registry) {
             Operation {
                 name: "optimize_box",
                 family: "sso_regions",
-                doc: "Run native grow/sample/evaluate/trim box optimization. Callbacks receive owned values. Progress True stops normally. Native termination never certifies global optimality or unsampled feasibility.",
+                doc: "Run native grow/sample/evaluate/trim box optimization. Callbacks receive owned values. Progress True stops normally. Native termination never certifies global optimality or unsampled feasibility. evaluator_snapshot (default None) is called once as evaluator_snapshot(evaluator), after the input checks and before the first batch, and returns a plain value or None for the result key evaluator_snapshot. Each iteration record has evaluation_metadata: the metadata of its batch (DesignEvaluation metadata) when options.save_evaluation_metadata or the evaluation retention is true, else None. A trimmer receives [samples, viable, orders, candidate, options] and returns a trim_box result record; the run recounts residual_exclusions and residual_exclusion_indices for every trimmer, so these reply values are not used.",
                 params: &[
                     p("evaluator", Any),
                     p("initial", Object),
@@ -571,6 +638,7 @@ pub(super) fn register(registry: &mut Registry) {
                     k("scorers", Optional(&Record), "None"),
                     k("ordering", Optional(&Callback), "None"),
                     k("leanness_ordering", Optional(&Callback), "None"),
+                    k("evaluator_snapshot", Optional(&Callback), "None"),
                 ],
                 run: optimize,
             },

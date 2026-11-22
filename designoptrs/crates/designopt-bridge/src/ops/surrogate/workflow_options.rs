@@ -8,6 +8,8 @@ pub(super) struct StrategySettings {
     pub(super) individual_limit_cadence: IndividualLimitCadence,
     pub(super) exploration_cadence: Option<usize>,
     pub(super) exploration_factor: f64,
+    /// Preset of the default regional selectors of a scheduled top-down run. None keeps the native default.
+    pub(super) model_type: Option<TopDownModelType>,
 }
 
 /// Parse workflow_options with unchanged lifecycle defaults and explicit applicability checks.
@@ -119,6 +121,7 @@ pub(super) fn strategy_options(
         individual_limit_cadence: IndividualLimitCadence::Every(3),
         exploration_cadence: None,
         exploration_factor: 0.5,
+        model_type: None,
     };
     if !matches!(strategy, "uncertainty" | "distance" | "scheduled_top_down") {
         return Err(BridgeError::invalid(
@@ -131,7 +134,10 @@ pub(super) fn strategy_options(
             if (name == "region" && strategy == "scheduled_top_down")
                 || (matches!(
                     name.as_str(),
-                    "individual_limit_cadence" | "exploration_cadence" | "exploration_factor"
+                    "individual_limit_cadence"
+                        | "exploration_cadence"
+                        | "exploration_factor"
+                        | "model_type"
                 ) && strategy != "scheduled_top_down")
             {
                 return Err(BridgeError::invalid(format!(
@@ -167,6 +173,16 @@ pub(super) fn strategy_options(
                 }
                 "exploration_cadence" => options.exploration_cadence = checked_extract(value)?,
                 "exploration_factor" => options.exploration_factor = checked_extract(value)?,
+                "model_type" => {
+                    options.model_type = Some(
+                        TopDownModelType::from_name(&checked_extract::<String>(value)?)
+                            .ok_or_else(|| {
+                                BridgeError::invalid(
+                                    "model_type must be 'gaussian' or 'point-prediction'",
+                                )
+                            })?,
+                    )
+                }
                 _ => {
                     return Err(BridgeError::invalid(format!(
                         "unknown workflow strategy option: {name}"

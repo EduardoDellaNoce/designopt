@@ -6,6 +6,59 @@ pub(in crate::ops::surrogate) enum NativeClassifier {
     Logistic(Box<LogisticClassifier>),
 }
 
+/// Read the SVM hyperparameter-search validation record.
+///
+/// Input: `{method: "k-fold", fold_count = 5, repartition = false}`, `{method: "holdout", fraction,
+/// repartition = false}`, or `{method: "partition", folds}` with one zero-based fold per training row.
+/// Output: the native validation; the native fit checks the domains (`fold_count >= 2`, `fraction`
+/// in (0, 1), folds that each validate once). Errors: an unknown method, a key of another method, or
+/// a missing required key.
+fn search_validation(value: &Value) -> BridgeResult<SvmSearchValidation> {
+    let method = value
+        .field("method")?
+        .map(checked_extract::<String>)
+        .transpose()?
+        .unwrap_or_else(|| "k-fold".into());
+    let keys: &[&str] = match method.as_str() {
+        "k-fold" => &["method", "fold_count", "repartition"],
+        "holdout" => &["method", "fraction", "repartition"],
+        "partition" => &["method", "folds"],
+        _ => {
+            return Err(BridgeError::invalid(
+                "search_validation method must be k-fold, holdout, or partition",
+            ));
+        }
+    };
+    Args::options(value, "SVM search validation", keys)?;
+    let required = |name: &str| {
+        value.field(name)?.ok_or_else(|| {
+            BridgeError::invalid(format!("{method} search_validation requires {name}"))
+        })
+    };
+    let repartition = value
+        .field("repartition")?
+        .map(checked_extract::<bool>)
+        .transpose()?
+        .unwrap_or(false);
+    Ok(match method.as_str() {
+        "k-fold" => SvmSearchValidation::KFold {
+            fold_count: value
+                .field("fold_count")?
+                .map(checked_extract::<usize>)
+                .transpose()?
+                .unwrap_or(5),
+            repartition,
+        },
+        "holdout" => SvmSearchValidation::Holdout {
+            fraction: checked_extract(required("fraction")?)?,
+            repartition,
+        },
+        _ => SvmSearchValidation::Partition {
+            folds: ndarray::Array1::from_vec(checked_extract::<Vec<usize>>(required("folds")?)?),
+        },
+    })
+}
+
 /// Construct the chosen native classifier with exact family-specific controls.
 pub(super) fn construct_classifier(
     kind: &str,
@@ -50,6 +103,9 @@ pub(super) fn construct_classifier(
                         }
                         "retain_history" => settings.retain_history = checked_extract(value)?,
                         "workers" => settings.workers = super::construct::worker_count(value)?,
+                        "search_validation" => {
+                            settings.search_validation = search_validation(value)?
+                        }
                         _ => {
                             return Err(BridgeError::invalid(format!(
                                 "unknown SVM classifier option: {name}"

@@ -131,6 +131,113 @@ impl FamilyContinuousOptimizer for HostOptimizer {
         })
     }
 }
+/// Host outer assignment search of the `custom` family search (the step protocol).
+///
+/// Behavior: the family call invokes the host callback once as `metaheuristic(lower_bounds,
+/// upper_bounds[, metaheuristic_options])`. For `n` products both bounds are index arrays with `n - 1`
+/// entries: zeros and `[1, ..., n - 1]`. During that call the host asks for the cost of one label
+/// vector at a time with the scope service `sso_regions.assignment_cost`. Its argument is a list or an
+/// index array of labels: `n - 1` reduced labels inside the bounds, or `n` full labels. The reply is
+/// the verified finite cost of the decoded assignment, or `+inf` when it has no verified design or the
+/// call already stopped (budget or cancellation). Invalid labels and model failures make the request
+/// fail; the family call then returns that first error, also when the host ignores it. The callback
+/// returns the record `{assignment_values, output}`: the selected labels (same forms) and optional
+/// text (or None).
+///
+/// Theory: the native objective is a borrowed closure that lives only during `search`, so it cannot
+/// become a stored host callable. A scope service gives the host the same objective as a counted
+/// probe that expires with the callback. The native code still decodes, canonicalizes, budgets, and
+/// memoizes every request, so the host cannot change an assignment cost.
+pub(super) struct HostMetaheuristic {
+    callback: CallbackRef,
+    options: Option<Value>,
+    latch: FailureLatch,
+}
+impl HostMetaheuristic {
+    /// Retain the host search callback, its optional options record, and the operation latch.
+    pub(super) fn new(
+        callback: &Value,
+        options: Option<&Value>,
+        context: &CallContext,
+    ) -> BridgeResult<Self> {
+        if let Some(options) = options {
+            options.as_record()?;
+        }
+        Ok(Self {
+            callback: callback.as_callback()?.clone(),
+            options: options.cloned(),
+            latch: context.failure_latch.clone(),
+        })
+    }
+}
+/// Read the `{assignment_values, output}` reply of a host outer search.
+fn metaheuristic_report(value: &Value) -> BridgeResult<AssignmentMetaheuristicResult> {
+    let mut output = AssignmentMetaheuristicResult::default();
+    let mut labels = false;
+    for (key, value) in value.as_record()? {
+        match key.as_str() {
+            "assignment_values" => {
+                output.assignment_values = read(value)?;
+                labels = true;
+            }
+            "output" => output.output = read(value)?,
+            name => {
+                return Err(BridgeError::invalid(format!(
+                    "unknown metaheuristic result field: {name}"
+                )));
+            }
+        }
+    }
+    if !labels {
+        return Err(BridgeError::invalid(
+            "metaheuristic result requires assignment_values",
+        ));
+    }
+    Ok(output)
+}
+/// Copy zero-based label bounds into a one-dimensional index array.
+fn label_bounds(values: &[usize]) -> Value {
+    Value::IndexArray {
+        shape: vec![values.len()],
+        data: values.iter().map(|value| *value as u64).collect(),
+    }
+}
+impl AssignmentMetaheuristic for HostMetaheuristic {
+    /// Call the host once and answer its `sso_regions.assignment_cost` requests with the native objective.
+    fn search(
+        &mut self,
+        objective: &mut dyn FnMut(&[usize]) -> designopt_core::Result<f64>,
+        lower_bounds: &[usize],
+        upper_bounds: &[usize],
+    ) -> designopt_core::Result<AssignmentMetaheuristicResult> {
+        let mut values = vec![label_bounds(lower_bounds), label_bounds(upper_bounds)];
+        if let Some(options) = &self.options {
+            values.push(options.clone());
+        }
+        let mut services = Services(|name: &str, args: &Value| {
+            if name != "sso_regions.assignment_cost" {
+                return Err(BridgeError::invalid(format!(
+                    "unknown metaheuristic service: {name}"
+                )));
+            }
+            let labels: Vec<usize> = read(args)?;
+            objective(&labels)
+                .map(Value::Real)
+                .map_err(BridgeError::from)
+        });
+        let result = self
+            .callback
+            .call(
+                Value::List(values),
+                &mut CallScope::new(self.latch.clone(), Some(&mut services)),
+            )
+            .and_then(|value| metaheuristic_report(&value));
+        result.map_err(|error| {
+            self.latch.capture(HostFailure::new(error.message.clone()));
+            native_callback(error)
+        })
+    }
+}
 /// Parse canonical prepared assignments, optional checked bounds, and finite starts for native dimension validation.
 pub(super) fn prepared_assignments(
     values: Option<&Value>,

@@ -8,16 +8,34 @@ use crate::{
 use designopt_point::programming::*;
 use ndarray::{Array1, Array2};
 
-option_record!(SimplexOptions, "simplex" { pivot_rule, max_iterations, feasibility_tolerance, optimality_tolerance, retain_history });
+option_record!(SimplexOptions, "simplex" { pivot_rule, max_iterations, feasibility_tolerance, optimality_tolerance, retain_history,
+    retain_tableau, history_limit });
 option_record!(ActiveSetOptions, "active-set" { max_iterations, feasibility_max_iterations,
-    feasibility_tolerance, optimality_tolerance, rank_tolerance, tangent_basis, retain_history });
+    feasibility_tolerance, optimality_tolerance, rank_tolerance, tangent_basis, retain_history,
+    lagrange_tolerance });
 named_enum!(TangentBasis { "gram-schmidt" => GramSchmidt, "householder" => Householder });
+value_record!(InfeasibilityCandidate {
+    separation,
+    inequality_multipliers,
+    equality_multipliers,
+    contradiction,
+    stationarity_residual
+});
+read_record!(InfeasibilityCandidate {
+    separation,
+    inequality_multipliers,
+    equality_multipliers,
+    contradiction,
+    stationarity_residual
+});
 value_record!(SimplexOptions {
     max_iterations,
     pivot_rule,
     feasibility_tolerance,
     optimality_tolerance,
-    retain_history
+    retain_history,
+    retain_tableau,
+    history_limit
 });
 value_record!(ActiveSetOptions {
     max_iterations,
@@ -26,6 +44,7 @@ value_record!(ActiveSetOptions {
     optimality_tolerance,
     rank_tolerance,
     tangent_basis,
+    lagrange_tolerance,
     retain_history
 });
 value_record!(LinearConstraints {
@@ -57,12 +76,14 @@ value_record!(ProgramIteration {
     objective_value,
     active_inequalities,
     basis,
-    step_size
+    step_size,
+    tableau
 });
 impl FromValue for ProgramIteration {
     /// Read the listed keys of a host pivot record exactly as `read_record!` does.
     ///
-    /// A host record carries no native tableau, so `tableau` is `None` and no `tableau` key is required.
+    /// `tableau` is optional: an omitted key or None gives `None`, and a real matrix is kept unchanged,
+    /// so a forwarded native record keeps its tableau. Native code does not interpret a host tableau.
     fn read(value: &Value) -> BridgeResult<Self> {
         Ok(Self {
             iteration: FromValue::read(field(value, "iteration")?)?,
@@ -72,7 +93,11 @@ impl FromValue for ProgramIteration {
             active_inequalities: FromValue::read(field(value, "active_inequalities")?)?,
             basis: FromValue::read(field(value, "basis")?)?,
             step_size: FromValue::read(field(value, "step_size")?)?,
-            tableau: None,
+            tableau: value
+                .field("tableau")?
+                .map(FromValue::read)
+                .transpose()?
+                .flatten(),
         })
     }
 }
@@ -89,8 +114,9 @@ read_record!(InfeasibilityCertificate {
 impl FromValue for ProgramResult {
     /// Read the listed keys of a host program result exactly as `read_record!` does.
     ///
-    /// A host result carries no native Phase-I candidates, so `infeasibility_candidates` is empty and no
-    /// `infeasibility_candidates` key is required.
+    /// `infeasibility_candidates` is optional: an omitted key gives an empty list, and a list of
+    /// `InfeasibilityCandidate` records is kept unchanged, so a forwarded native result keeps its
+    /// Phase-I candidates. Native code does not interpret host candidates.
     fn read(value: &Value) -> BridgeResult<Self> {
         Ok(Self {
             point: FromValue::read(field(value, "point")?)?,
@@ -116,7 +142,11 @@ impl FromValue for ProgramResult {
             minimum_scaled_eigenvalue: FromValue::read(field(value, "minimum_scaled_eigenvalue")?)?,
             elapsed_seconds: FromValue::read(field(value, "elapsed_seconds")?)?,
             history: FromValue::read(field(value, "history")?)?,
-            infeasibility_candidates: Vec::new(),
+            infeasibility_candidates: value
+                .field("infeasibility_candidates")?
+                .map(FromValue::read)
+                .transpose()?
+                .unwrap_or_default(),
         })
     }
 }
@@ -196,6 +226,7 @@ impl ToValue for ProgramResult {
             evidence,
             unbounded_ray,
             infeasibility_certificate,
+            infeasibility_candidates,
             minimum_scaled_eigenvalue,
             elapsed_seconds,
             history

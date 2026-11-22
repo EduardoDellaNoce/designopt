@@ -80,6 +80,7 @@ pub(super) fn population_options(
             "invalid_objective",
             "sampling",
             "history",
+            "objective_threshold",
         ],
     )? {
         match name.as_str() {
@@ -95,6 +96,7 @@ pub(super) fn population_options(
             "invalid_objective" => options.invalid_objective = InvalidObjectivePolicy::read(value)?,
             "sampling" => options.sampling = PopulationSampling::read(value)?,
             "history" => options.history = PopulationHistoryOptions::read(value)?,
+            "objective_threshold" => options.objective_threshold = Option::<f64>::read(value)?,
             _ => unreachable!("validated population control"),
         }
     }
@@ -335,7 +337,7 @@ pub(super) fn register(registry: &mut Registry) {
                 k("vectorized", K::Bool, "False"),
             ]
         },
-        "Run native differential-evolution, particle-swarm, or genetic-algorithm with preserved method defaults. Return actual counts, seed provenance, optional populations and variation diagnostics. Velocity sampling receives lower, upper, count, child_seed, payload. With vectorized=True the objective receives one matrix of design rows per generation and returns one value per row.",
+        "Run native differential-evolution, particle-swarm, or genetic-algorithm with preserved method defaults. Return actual counts, seed provenance, optional populations and variation diagnostics. Velocity sampling receives lower, upper, count, child_seed, payload. With vectorized=True the objective receives one matrix of design rows per generation and returns one value per row. Population options accept objective_threshold (None disables it; the run stops when its best acceptable member reaches the target). Differential-evolution details report base_vectors, difference_vectors, recombination_factors, and trial_evaluations; genetic details report crossover_factors and mutation_factors. Results report initial_rng_state {seed, stream, word_pos}, the generator before the first draw.",
         solve,
     );
 }

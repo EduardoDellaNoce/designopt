@@ -5,6 +5,7 @@
 
 #[macro_use]
 mod support;
+mod bayesian;
 mod constrained;
 mod constrained_callbacks;
 mod gradient;
@@ -12,6 +13,7 @@ mod gradient;
 mod limited_memory_bfgs;
 mod line_search;
 mod local_methods;
+mod merit;
 mod pattern;
 mod pattern_constraints;
 mod point_bounds;
@@ -22,6 +24,7 @@ mod population_operators;
 mod population_records;
 mod programming;
 mod programming_callbacks;
+mod workflow;
 
 use crate::Registry;
 
@@ -38,8 +41,10 @@ pub(crate) fn register(registry: &mut Registry) {
     programming_callbacks::register(registry);
     constrained::register(registry);
     constrained_callbacks::register(registry);
+    bayesian::register(registry);
     population::register(registry);
     population_domain::register(registry);
     population_extra::register(registry);
     population_operators::register(registry);
+    workflow::register(registry);
 }

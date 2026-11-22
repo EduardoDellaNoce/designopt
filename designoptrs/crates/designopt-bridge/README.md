@@ -26,7 +26,7 @@ Solution space optimization (SSO) combines box and component workflows.
 | Family | Native workflows |
 | --- | --- |
 | Core | Checked arrays, boxes, geometry, measures, distances, mappings, sampling, derivatives, filters, and integration. |
-| Point | Local, population, constrained, linear/quadratic, least-squares, and multiobjective optimization. |
+| Point | Local, population, constrained, Bayesian, linear/quadratic, least-squares, and multiobjective optimization; the `solve` workflow and the mapped quantity workflows. |
 | Regions and SSO | Region lifecycles, custom providers, box/component search, evaluators, families, and numerical batch studies. |
 | Surrogates | Regression, classification, uncertainty, validation, selection, acquisitions, sampling, and learning. |
 | Truss | Sparse analysis, prepared geometry, parametric batches, and truss definitions. A rejected design has the error detail `truss_rejection`. |
@@ -47,6 +47,10 @@ These copies prevent callback mutations from changing retained algorithm state. 
 Real values preserve NaN and signed infinity. Missing values remain `Value::None`.
 Boolean scalars do not count as real numbers. Integer controls require integer values.
 `PlainValue` excludes objects and callbacks and can cross threads as owned data.
+Evaluator metadata uses it. A host attaches a plain tree to a `DesignEvaluation` (`metadata` keyword) or returns one
+from `evaluator_snapshot` and `start_batch_row_metadata`. Native run records must be able to move between threads,
+so the bridge stores the tree as `PlainValue` and returns the same tree in `evaluation_metadata`,
+`evaluator_snapshot`, and the `metadata` getter. An object or a callback in the tree is a type error.
 
 A completed bridge call does not imply optimization success.
 Read the native `status`, `solver_status`, `success`, `feasible`, and `message` fields.
@@ -75,10 +79,23 @@ or a record with the keys `inequality` and `equality`.
 The plain forms pass the same constructor checks. They avoid one nested constructor call per evaluation.
 The point operations `optimize_population`, `covariance_matrix_adaptation`, `sampling`, `pareto_search`,
 `optimize_population_domain`, `pareto_search_domain`, `optimize_gradient`, `limited_memory_bfgs`,
-`pattern_search`, `pattern_search_with_constraints`, and `optimize_constrained` accept `vectorized=False` by default.
+`pattern_search`, `pattern_search_with_constraints`, `optimize_constrained`, `verify_constrained_stationarity`, `bayesian_optimization`, and `solve` accept `vectorized=False` by default.
 Other point operations do not accept the keyword.
 With `vectorized=True`, the objective receives one real matrix with one design per row and returns one value per row.
 A Pareto objective returns one objective row per design. A constraints callback returns a list with one residual reply per row.
+A convergence callback of `optimize_gradient` and of the constrained methods receives one state record
+`{iteration, point, starting_point, objective_value, starting_objective_value, tolerance, constraints}` and returns a Boolean stop request.
+A custom `acquisition_function` of `bayesian_optimization` uses `point.surrogate_prediction` with a design matrix
+or `{points, uncertainty_kind}` and receives `{mean, standard_deviation, uncertainty_kind}` from the model fitted before
+that acquisition. The native solver lends the model only for that call, so a scope service, not an object, carries it.
+The `evaluation` merit record of the gradient, L-BFGS, trust-region, and domain population operations takes host callbacks:
+`scalarizer` maps objective rows to one value per row, and the penalties and the barrier map a one-row residual matrix to a matrix of the same shape.
+
+Other host callbacks return plain values. A distance function in a metric position maps `[first, second]` to the distance matrix.
+A variant scorer (`variant_good`, `variant_bad`) maps `[deficits, weights]` to one score per row.
+A stencil model or adapter may return a `FunctionEvaluation` object, whose string metadata the result keeps per call.
+A truss modulus function maps the modulus matrix to a matrix of the same shape.
+A `training_weight_function` maps `[measures, lower_limits, upper_limits]` to one weight per fit row.
 The native solvers then send each complete independent batch in one call: a population generation, a derivative stencil, or a complete poll.
 This saves one host crossing per design. The counted rows stay the same; `objective_batches` and `constraint_batches` count calls.
 A denied probe returns None. The callback must immediately return None.
@@ -89,6 +106,11 @@ Its supplied native callables use the active `bridge.callback` scope service.
 
 Component rankers can request lazy native measures through their scope.
 Family optimizers use `evaluate` with a real sample matrix.
+A family `metaheuristic` uses `sso_regions.assignment_cost` with one label vector (a list or an index array).
+It returns the verified finite cost of the decoded assignment, or `+inf` for an assignment without a verified design
+and after a budget or cancellation stop. Invalid labels fail the request. The family call then returns that first error,
+also when the callback catches it. This is a step protocol: the host drives the outer search one cost request at a time,
+while the native family call keeps the label decoding, the memo, and the budget.
 These services join the owning native ledger. They do not make hidden uncounted model calls.
 Foreign family callbacks receive supplied option channels as separate appended records.
 This replaces Python keyword expansion while preserving every supplied option.

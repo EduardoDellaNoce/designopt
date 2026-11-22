@@ -5,6 +5,7 @@
 pub(crate) mod core;
 pub(crate) mod evidence;
 pub(crate) mod foundation;
+pub(crate) mod metadata;
 pub(crate) mod point;
 pub(crate) mod sso_regions;
 pub(crate) mod surrogate;

@@ -126,11 +126,12 @@ pub(super) fn register(registry: &mut Registry) {
     add_class(
         registry,
         "DesignEvaluation",
-        "Signed deficit matrices. Nonpositive deficits satisfy requirements. NaN is invalid; signed infinity is preserved.",
+        "Signed deficit matrices. Nonpositive deficits satisfy requirements. NaN is invalid; signed infinity is preserved. metadata (default None) is an evaluator metadata value of one batch: a plain tree of None, scalars, text, lists, records, and arrays, without objects or callbacks. Native workflows keep it unchanged and return it in the metadata getter, in evaluation_metadata of the SSO iteration records (with save_evaluation_metadata), and in the compensation base records.",
         const {
             &[
                 req("performance_deficit", ParamKind::RealArray),
                 opt("physical_feasibility_deficit", ParamKind::Any, "None"),
+                kw("metadata", ParamKind::Any, "None"),
             ]
         },
         |a, _| {
@@ -140,9 +141,14 @@ pub(super) fn register(registry: &mut Registry) {
                 .map(a2)
                 .transpose()?
                 .unwrap_or_else(|| Array2::zeros((p.nrows(), 0)));
+            let metadata = a
+                .get("metadata")
+                .map(crate::ops::metadata::from_host)
+                .transpose()?
+                .flatten();
             Ok(Value::Object(ObjectCell::new(
                 "DesignEvaluation",
-                DesignEvaluation::new(p, f)?,
+                DesignEvaluation::new(p, f)?.with_metadata(metadata),
             )))
         },
         &[],
@@ -166,6 +172,15 @@ pub(super) fn register(registry: &mut Registry) {
                     "n_samples",
                     "Actual evaluated row count, including zero.",
                     |o, _| o.with::<DesignEvaluation, _>(|s| Ok(Value::UInt(s.n_samples() as u64))),
+                ),
+                getter(
+                    "metadata",
+                    "Evaluator metadata of this evaluation: the plain tree that the host attached, the record of a multi-fidelity or compensation evaluator, or None when none was attached.",
+                    |o, _| {
+                        o.with::<DesignEvaluation, _>(|s| {
+                            crate::ops::metadata::to_host(s.metadata())
+                        })
+                    },
                 ),
             ]
         },

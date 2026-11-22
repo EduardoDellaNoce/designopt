@@ -2,11 +2,25 @@
 
 use super::*;
 use designopt_core::{
-    StencilDifferentiationOptions, StencilDifferentiationPlan, StencilEvaluationAdapter,
-    StencilFunction, StencilStepSize,
+    FunctionEvaluation, StencilDifferentiationOptions, StencilDifferentiationPlan,
+    StencilEvaluationAdapter, StencilFunction, StencilStepSize,
 };
+use std::collections::BTreeMap;
 
-/// Parse native offsets, step selection, bounds, and retained traces before any model call.
+/// Read an optional nonnegative row count. None keeps the native "no limit" or "one call" meaning.
+fn optional_count(value: &Value) -> BridgeResult<Option<usize>> {
+    match value {
+        Value::None => Ok(None),
+        _ => value.as_usize().map(Some),
+    }
+}
+
+/// Parse native offsets, step selection, bounds, evaluation controls, a known base value, and
+/// retained traces before any model call.
+///
+/// `max_evaluations` and `evaluation_batch_size` are None or nonnegative integers; the native plan
+/// rejects `evaluation_batch_size = 0`. `base_value` is None or a list of finite real vectors, one
+/// per output group, at the single design sample. Unknown keys fail with `unknown stencil option`.
 fn settings(value: Option<&Value>) -> BridgeResult<StencilDifferentiationOptions> {
     let mut o = StencilDifferentiationOptions::default();
     for (key, v) in options(
@@ -20,6 +34,9 @@ fn settings(value: Option<&Value>) -> BridgeResult<StencilDifferentiationOptions
             "lower_bound",
             "upper_bound",
             "retain_evaluation_trace",
+            "max_evaluations",
+            "evaluation_batch_size",
+            "base_value",
         ],
     )? {
         match key.as_str() {
@@ -46,6 +63,14 @@ fn settings(value: Option<&Value>) -> BridgeResult<StencilDifferentiationOptions
             "lower_bound" => o.lower_bound = scalar_vector(Some(v), key)?,
             "upper_bound" => o.upper_bound = scalar_vector(Some(v), key)?,
             "retain_evaluation_trace" => o.retain_evaluation_trace = v.as_bool()?,
+            "max_evaluations" => o.max_evaluations = optional_count(v)?,
+            "evaluation_batch_size" => o.evaluation_batch_size = optional_count(v)?,
+            "base_value" => {
+                o.base_value = match v {
+                    Value::None => None,
+                    _ => Some(v.as_list()?.iter().map(a1).collect::<BridgeResult<_>>()?),
+                }
+            }
             _ => unreachable!("checked keys"),
         }
     }
@@ -70,18 +95,69 @@ impl crate::ScopeServices for ModelService<'_> {
     }
 }
 
+/// Read one host response of a model or adapter call.
+///
+/// Input: a list of finite sample-major response matrices, or a `FunctionEvaluation` object (point
+/// family constructor) whose `values` are those matrices and whose string `metadata` the plan keeps
+/// once per call in `batch_metadata`. Output: the native call record; a list has empty metadata.
+fn response(value: Value) -> BridgeResult<FunctionEvaluation> {
+    match value {
+        Value::Object(object) => object.with::<FunctionEvaluation, _>(|state| Ok(state.clone())),
+        other => Ok(FunctionEvaluation {
+            values: other
+                .as_list()?
+                .iter()
+                .map(a2)
+                .collect::<BridgeResult<Vec<_>>>()?,
+            metadata: BTreeMap::new(),
+        }),
+    }
+}
+
+/// Host model of one stencil evaluation: one host call per native model call, with metadata.
+struct HostModel<'a> {
+    model: &'a CallbackRef,
+    context: &'a CallContext,
+}
+impl StencilFunction for HostModel<'_> {
+    /// Return the response groups of one host call and drop its metadata.
+    fn evaluate(
+        &mut self,
+        samples: ndarray::ArrayView2<'_, f64>,
+    ) -> designopt_core::Result<Vec<Array2<f64>>> {
+        Ok(self.evaluate_with_metadata(samples)?.values)
+    }
+
+    /// Pass [points] to the host. A host failure is latched and reaches native code as an evaluation error.
+    fn evaluate_with_metadata(
+        &mut self,
+        samples: ndarray::ArrayView2<'_, f64>,
+    ) -> designopt_core::Result<FunctionEvaluation> {
+        invoke(self.model, vec![real(&samples)], self.context, response)
+    }
+}
+
 struct HostAdapter<'a> {
     host: &'a CallbackRef,
     original: &'a CallbackRef,
     context: &'a CallContext,
 }
 impl StencilEvaluationAdapter for HostAdapter<'_> {
-    /// Pass [original_model, points] and permit scope.request("model", points) during this synchronous adapter call.
+    /// Return the response groups of one adapter call and drop its metadata.
     fn evaluate(
         &mut self,
         model: &mut dyn StencilFunction,
         points: ndarray::ArrayView2<'_, f64>,
     ) -> designopt_core::Result<Vec<Array2<f64>>> {
+        Ok(self.evaluate_with_metadata(model, points)?.values)
+    }
+
+    /// Pass [original_model, points] and permit scope.request("model", points) during this synchronous adapter call.
+    fn evaluate_with_metadata(
+        &mut self,
+        model: &mut dyn StencilFunction,
+        points: ndarray::ArrayView2<'_, f64>,
+    ) -> designopt_core::Result<FunctionEvaluation> {
         let mut services = ModelService { model };
         let mut scope = self.context.callback_scope(Some(&mut services));
         self.host
@@ -89,12 +165,7 @@ impl StencilEvaluationAdapter for HostAdapter<'_> {
                 Value::List(vec![Value::Callback(self.original.clone()), real(&points)]),
                 &mut scope,
             )
-            .and_then(|v| {
-                v.as_list()?
-                    .iter()
-                    .map(a2)
-                    .collect::<BridgeResult<Vec<_>>>()
-            })
+            .and_then(response)
             .map_err(|e| {
                 self.context
                     .failure_latch
@@ -105,27 +176,23 @@ impl StencilEvaluationAdapter for HostAdapter<'_> {
 }
 
 /// Evaluate a native plan once. The optional adapter receives [original_callback, points] and the synchronous model scope service.
+///
+/// The model and the adapter return a list of response matrices or a `FunctionEvaluation`; the
+/// result keeps the metadata of each call in `batch_metadata` when the plan retains its trace.
 fn evaluate(plan: &StencilDifferentiationPlan, a: &Args, c: &CallContext) -> BridgeResult<Value> {
     let model = a.callback("model")?;
     let adapter = a.optional("adapter").map(Value::as_callback).transpose()?;
-    let mut callback = |points: ndarray::ArrayView2<'_, f64>| {
-        invoke(model, vec![real(&points)], c, |v| {
-            v.as_list()?
-                .iter()
-                .map(a2)
-                .collect::<BridgeResult<Vec<_>>>()
-        })
-    };
+    let mut host = HostModel { model, context: c };
     let result = match adapter {
-        Some(host) => plan.evaluate(
-            &mut callback,
+        Some(host_adapter) => plan.evaluate(
+            &mut host,
             Some(&mut HostAdapter {
-                host,
+                host: host_adapter,
                 original: model,
                 context: c,
             }),
         ),
-        None => plan.evaluate(&mut callback, None),
+        None => plan.evaluate(&mut host, None),
     };
     evidence(&result?)
 }
@@ -166,6 +233,26 @@ pub(super) fn register(registry: &mut Registry) {
                     },
                 ),
                 method(
+                    "from_group_values",
+                    "Reconstruct finite row-aligned responses of zero-based output group `group`. With a known base_value, the group's known row is checked and inserted as planned row 0 when the plan replaced that row; without it, the group index is unused. Return the from_function_values record.",
+                    const {
+                        &[
+                            req("group", ParamKind::UInt),
+                            req("values", ParamKind::RealArray),
+                        ]
+                    },
+                    |o, a, _| {
+                        o.with::<StencilDifferentiationPlan, _>(|s| {
+                            evidence(
+                                &s.from_group_values(
+                                    a.usize("group")?,
+                                    v2(a.required("values")?)?,
+                                )?,
+                            )
+                        })
+                    },
+                ),
+                method(
                     "evaluate",
                     "Evaluate one nonempty list of finite matrix groups. Adapter receives [model, points]; callbacks and object borrowing remain synchronous.",
                     const {
@@ -185,6 +272,15 @@ pub(super) fn register(registry: &mut Registry) {
                     "Copied sample-first model evaluation rows.",
                     |o, _| {
                         o.with::<StencilDifferentiationPlan, _>(|s| Ok(real(s.evaluation_points())))
+                    },
+                ),
+                getter(
+                    "replaces_base_row",
+                    "Whether the known base_value replaced planned row 0, so evaluation_points omits that row.",
+                    |o, _| {
+                        o.with::<StencilDifferentiationPlan, _>(|s| {
+                            Ok(Value::Bool(s.replaces_base_row()))
+                        })
                     },
                 ),
                 getter(
@@ -230,7 +326,7 @@ pub(super) fn register(registry: &mut Registry) {
     add_op(
         registry,
         "differentiate_stencil",
-        "Plan and synchronously evaluate grouped finite responses. Preserve optional Hessians, fitted stencils, conditioning, and copied traces.",
+        "Plan and synchronously evaluate grouped finite responses. Preserve optional Hessians, fitted stencils, conditioning, and copied traces. Options: relative_points, step_size, use_relative_step_size (default true), typical_x, lower_bound, upper_bound, retain_evaluation_trace, max_evaluations (None: no row cap), evaluation_batch_size (None: one call), and base_value (None, or one known row per output group). The model and the adapter return a list of matrices or a FunctionEvaluation, whose metadata reaches batch_metadata; the result also reports evaluations.",
         const {
             &[
                 req("samples", ParamKind::RealArray),

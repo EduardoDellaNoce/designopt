@@ -42,7 +42,8 @@ population_result_record!(PopulationResult {
     elapsed_seconds,
     initial_population,
     final_population,
-    history
+    history,
+    initial_rng_state
 });
 value_record!(MultiobjectivePopulation { points, objectives });
 value_record!(ParetoIteration {
@@ -55,6 +56,7 @@ value_record!(ParetoIteration {
     pareto_designs,
     pareto_objectives,
     population,
+    offspring,
     selection_ranks,
     selection_crowding,
     elapsed_seconds
@@ -77,7 +79,8 @@ population_result_record!(ParetoResult {
     final_population,
     history,
     final_hypervolume,
-    hypervolume_target
+    hypervolume_target,
+    initial_rng_state
 });
 value_record!(FeasiblePopulationCandidate {
     point,
@@ -87,7 +90,9 @@ value_record!(FeasiblePopulationCandidate {
     domain_feasible,
     physically_feasible,
     raw_violation,
-    violation
+    violation,
+    merit,
+    evaluation
 });
 value_record!(FeasiblePopulationIteration {
     iteration,
@@ -95,11 +100,13 @@ value_record!(FeasiblePopulationIteration {
     best_violation,
     best_infeasible,
     best_objective,
+    best_merit,
     counts,
     invalid_objectives,
     population_spread_satisfied,
     all_physical_feasible,
     population,
+    evaluation,
     details,
     elapsed_seconds
 });
@@ -129,7 +136,11 @@ population_result_record!(FeasiblePopulationResult {
     initial_population,
     final_population,
     history,
-    elapsed_seconds
+    elapsed_seconds,
+    constraint_violation,
+    best_merit,
+    final_evaluation,
+    initial_rng_state
 });
 value_record!(FeasibleParetoCandidate {
     point,
@@ -150,6 +161,7 @@ value_record!(FeasibleParetoIteration {
     hypervolume,
     archive,
     population,
+    offspring,
     selection_ranks,
     selection_crowding,
     elapsed_seconds
@@ -181,7 +193,9 @@ population_result_record!(FeasibleParetoResult {
     history,
     elapsed_seconds,
     final_hypervolume,
-    hypervolume_target
+    hypervolume_target,
+    constraint_violation,
+    initial_rng_state
 });
 value_name!(PopulationStop, FeasiblePopulationStop);
 
@@ -200,14 +214,17 @@ impl ToValue for PopulationDetails {
             Self::DifferentialEvolution {
                 starting_population,
                 donor_indices,
+                base_vectors,
+                difference_vectors,
                 donors,
                 trials,
+                trial_evaluations,
                 donor_coordinates,
+                recombination_factors,
                 forced_coordinates,
                 accepted,
-                ..
             } => {
-                details!("differential-evolution"; starting_population, donor_indices, donors, trials, donor_coordinates, forced_coordinates, accepted)
+                details!("differential-evolution"; starting_population, donor_indices, base_vectors, difference_vectors, donors, trials, trial_evaluations, donor_coordinates, recombination_factors, forced_coordinates, accepted)
             }
             Self::ParticleSwarm {
                 starting_population,
@@ -226,13 +243,14 @@ impl ToValue for PopulationDetails {
                 offspring,
                 candidates,
                 crossed,
+                crossover_factors,
                 mutated,
+                mutation_factors,
                 evaluation_is_reused,
                 accepted,
                 ages,
-                ..
             } => {
-                details!("genetic-algorithm"; starting_population, fitness, parent_indices, offspring, candidates, crossed, mutated, evaluation_is_reused, accepted, ages)
+                details!("genetic-algorithm"; starting_population, fitness, parent_indices, offspring, candidates, crossed, crossover_factors, mutated, mutation_factors, evaluation_is_reused, accepted, ages)
             }
             Self::CovarianceMatrixAdaptation {
                 free_indices,

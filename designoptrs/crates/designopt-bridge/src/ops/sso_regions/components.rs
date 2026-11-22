@@ -6,6 +6,7 @@ use super::evaluators::Evaluator;
 use super::regions::{geometry_options, measure_options, sampling_options};
 use super::regions::{region_values, regions_value};
 use super::shared::*;
+use super::sso::HostSampler;
 use crate::ops::evidence::{array_value, to_value, to_value_replacing};
 use crate::*;
 use designopt_regions::{
@@ -13,7 +14,7 @@ use designopt_regions::{
 };
 use designopt_sso::component_strategies::*;
 use designopt_sso::components::*;
-use designopt_sso::{BoxOrdering, RandomProvenance};
+use designopt_sso::{BoxOrdering, BoxSampler, RandomProvenance};
 use designopt_sso::{
     GrowthAdaptation, LeannessPolicy, RequirementSpace, TrimmingOrderMode, TrimmingPasses,
 };
@@ -159,6 +160,14 @@ pub(super) fn trimming_options(
                         BridgeError::invalid(format!("invalid order: {}", choice))
                     })?;
                 }
+                "leanness_order" => {
+                    let choice = value.as_text()?;
+                    options.leanness_order =
+                        TrimmingOrderMode::from_name(choice).ok_or_else(|| {
+                            BridgeError::invalid(format!("invalid leanness_order: {}", choice))
+                        })?;
+                }
+                "defer_leanness_updates" => options.defer_leanness_updates = read(value)?,
                 "maximum_passes" => options.maximum_passes = read(value)?,
                 "planar" => options.planar = planar_options(Some(value))?,
                 "corner" => options.corner = corner_options(Some(value))?,
@@ -226,6 +235,8 @@ pub(super) fn sso_options(dictionary: Option<&Value>) -> BridgeResult<ComponentS
                 }
                 "minimum_growth_factor" => options.minimum_growth_factor = read(value)?,
                 "maximum_growth_factor" => options.maximum_growth_factor = read(value)?,
+                "minimum_growth_exponent" => options.minimum_growth_exponent = read(value)?,
+                "save_evaluation_metadata" => options.save_evaluation_metadata = read(value)?,
                 "growth_adaptation" => {
                     let choice = value.as_text()?;
                     options.growth_adaptation =
@@ -348,12 +359,19 @@ pub(super) fn layout(value: &Value) -> BridgeResult<ComponentLayout> {
 }
 /// Preserve all native trimming evidence, including timings and applied_box_components from Wave 1.
 /// Each replaced field is serialized once: as a typed conversion, not first through serde.
+/// The record also has `all_requested_exclusions_removed`: true when `residual_exclusion_indices` is
+/// empty. Serde does not write the native method, so the bridge adds the key.
 pub(super) fn trim_value(result: &ComponentTrimResult) -> BridgeResult<Value> {
     let mut value = to_value_replacing(result, &["candidate_regions"])?;
     set(
         &mut value,
         "candidate_regions",
         regions_value(&result.candidate_regions),
+    )?;
+    set(
+        &mut value,
+        "all_requested_exclusions_removed",
+        Value::Bool(result.all_requested_exclusions_removed()),
     )?;
     Ok(value)
 }
@@ -369,6 +387,9 @@ fn lean_value(result: &ComponentLeannessResult) -> BridgeResult<Value> {
 }
 /// Copy actual iteration work and timings. Disabled optional evidence remains None.
 /// Each replaced field is serialized once: as a typed conversion, not first through serde.
+/// The record also has `all_requested_exclusions_removed`: true when `residual_exclusion_indices` is
+/// empty, false when a row remains, and None when trimming did not run. Serde does not write the
+/// native method, so the bridge adds the key.
 fn iteration_value(result: &ComponentIterationRecord) -> BridgeResult<Value> {
     let mut value = to_value_replacing(
         result,
@@ -427,6 +448,19 @@ fn iteration_value(result: &ComponentIterationRecord) -> BridgeResult<Value> {
             .transpose()?
             .unwrap_or(Value::None),
     )?;
+    // Serde skips the shared metadata, so the bridge adds the key.
+    set(
+        &mut value,
+        "evaluation_metadata",
+        crate::ops::metadata::to_host(result.evaluation_metadata.as_ref())?,
+    )?;
+    set(
+        &mut value,
+        "all_requested_exclusions_removed",
+        result
+            .all_requested_exclusions_removed()
+            .map_or(Value::None, Value::Bool),
+    )?;
     Ok(value)
 }
 /// Copy complete native component results without changing optional measures or result signals.
@@ -480,14 +514,29 @@ pub(super) fn result_value(result: &ComponentOptimizationResult) -> BridgeResult
                 .collect::<BridgeResult<_>>()?,
         ),
     )?;
+    set(
+        &mut value,
+        "evaluator_snapshot",
+        crate::ops::metadata::to_host(result.evaluator_snapshot.as_ref())?,
+    )?;
     Ok(value)
 }
 /// Validate a nonempty complete disjoint coordinate partition and retain local coordinate order.
+///
+/// With `require_complete` false (default true), the components may leave design variables uncovered; such a
+/// partial layout serves the individual sampler only.
 fn layout_new(args: &Args, _context: &mut CallContext) -> BridgeResult<Value> {
-    Ok(layout_value(&ComponentLayout::new(
-        read(args.required("indices")?)?,
-        args.usize("dimension")?,
-    )?))
+    let indices = read(args.required("indices")?)?;
+    let dimension = args.usize("dimension")?;
+    Ok(layout_value(&if default(args, "require_complete", true)? {
+        ComponentLayout::new(indices, dimension)?
+    } else {
+        ComponentLayout::new_partial(indices, dimension)?
+    }))
+}
+/// Return whether the layout must cover every design variable.
+fn layout_require_complete(object: &ObjectRef, _context: &mut CallContext) -> BridgeResult<Value> {
+    object.with::<ComponentLayout, _>(|value| to_value(&value.require_complete()))
 }
 /// Return copied ordered full-design coordinate lists.
 fn layout_indices(object: &ObjectRef, _context: &mut CallContext) -> BridgeResult<Value> {
@@ -599,13 +648,50 @@ fn trim(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
 fn sample(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
     let regions = prepared_regions(args.required("regions")?, context)?;
     let layout = layout(args.required("layout")?)?;
-    to_value(&sample_individual_feasible(
+    let individual = IndividualSamplingOptions {
+        sample_design_space: default(args, "sample_design_space", false)?,
+        maximum_evaluations_per_component: default(
+            args,
+            "maximum_evaluations_per_component",
+            None,
+        )?,
+        require_complete_component_partition: default(
+            args,
+            "require_complete_component_partition",
+            true,
+        )?,
+    };
+    let mut sampler = HostSampler::optional(args.optional("sampler"), context)?;
+    let result = sample_individual_feasible_with(
         &regions,
         &layout,
         args.usize("count")?,
         &mut ChaCha8Rng::seed_from_u64(default(args, "seed", 0u64)?),
         &sampling_options(args.optional("options"))?,
-    )?)
+        &individual,
+        sampler.as_mut().map(|value| value as &mut dyn BoxSampler),
+    );
+    context.failure_latch.check()?;
+    to_value(&result?)
+}
+/// Draw full designs from the product of the component proposals and keep rows that every region accepts.
+fn sample_joint(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
+    let regions = prepared_regions(args.required("regions")?, context)?;
+    let layout = layout(args.required("layout")?)?;
+    let mut sampler = HostSampler::optional(args.optional("sampler"), context)?;
+    let result = sample_all_feasible_with(
+        &regions,
+        &layout,
+        args.usize("count")?,
+        &mut ChaCha8Rng::seed_from_u64(default(args, "seed", 0u64)?),
+        &sampling_options(args.optional("options"))?,
+        &JointSamplingOptions {
+            sample_design_space: default(args, "sample_design_space", false)?,
+        },
+        sampler.as_mut().map(|value| value as &mut dyn BoxSampler),
+    );
+    context.failure_latch.check()?;
+    to_value(&result?)
 }
 /// Assemble auxiliary boundary-evidence rows through native simple or advanced complement sampling.
 fn shapes(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
@@ -685,7 +771,11 @@ fn run_optimization(
     let layout = layout(args.required("layout")?)?;
     let domain = design_box(args.required("domain")?)?;
     let options = sso_options(args.optional("options"))?;
-    let mut evaluator = Evaluator::new(args.required("evaluator")?, context)?;
+    let mut evaluator = Evaluator::new(args.required("evaluator")?, context)?.with_snapshot(
+        args.optional("evaluator_snapshot"),
+        args.required("evaluator")?,
+        context,
+    )?;
     let seed = default(args, "seed", 0u64)?;
     let mut rng = ChaCha8Rng::seed_from_u64(seed);
     let latch = context.failure_latch.clone();
@@ -858,8 +948,8 @@ pub(super) fn register(registry: &mut Registry) {
             constructor: Some(Operation {
                 name: "ComponentLayout",
                 family: "sso_regions",
-                doc: "Validate nonempty components covering each coordinate exactly once.",
-                params: &[p("indices", List), p("dimension", UInt)],
+                doc: "Validate nonempty disjoint components. With require_complete (default true) they must cover each coordinate exactly once; false permits uncovered coordinates for the individual sampler.",
+                params: &[p("indices", List), p("dimension", UInt), k("require_complete", Bool, "true")],
                 run: layout_new,
             }),
             methods: &[Method {
@@ -873,6 +963,11 @@ pub(super) fn register(registry: &mut Registry) {
                     name: "indices",
                     doc: "Independent ordered coordinate lists.",
                     get: layout_indices,
+                },
+                Getter {
+                    name: "require_complete",
+                    doc: "Whether the layout must cover every design variable.",
+                    get: layout_require_complete,
                 },
                 Getter {
                     name: "dimension",
@@ -919,7 +1014,7 @@ pub(super) fn register(registry: &mut Registry) {
             Operation {
                 name: "trim_components",
                 family: "sso_regions",
-                doc: "Trim native component geometry against finite aligned evidence. Return actual work, timings, residuals, and completeness.",
+                doc: "Trim native component geometry against finite aligned evidence. Return actual work, timings, residuals (residual_exclusions, residual_exclusion_indices, and all_requested_exclusions_removed), and completeness.",
                 params: &[
                     p("regions", List),
                     p("layout", Object),
@@ -935,15 +1030,34 @@ pub(super) fn register(registry: &mut Registry) {
             Operation {
                 name: "sample_individual_feasible",
                 family: "sso_regions",
-                doc: "Draw region-feasible full designs and preserve partial output plus actual local work.",
+                doc: "Draw region-feasible full designs and preserve partial output plus actual local work. options are the region sampling options (maximum_evaluations, maximum_batches, maximum_refill_batch_size, adaptive_batch_size, maximum_padding, retain_history). sample_design_space (default false) proposes from the declared domain instead of the region envelopes; maximum_evaluations_per_component (None: no cap) caps the membership rows of one component; require_complete_component_partition (default true) rejects a partial layout. sampler (default None: uniform proposals) is a host base sampler [box, count, seed] -> (count, box width) real matrix that draws every proposal and padding filler of a component in its proposal box; native code rejects rows with another shape, nonfinite values, or rows outside the box. Rejection keeps the sampler distribution restricted to the region, so only a uniform sampler gives uniform samples.",
                 params: &[
                     p("regions", List),
                     p("layout", Object),
                     p("count", UInt),
                     k("options", Optional(&Record), "None"),
                     k("seed", UInt, "0"),
+                    k("sample_design_space", Bool, "false"),
+                    k("maximum_evaluations_per_component", Optional(&UInt), "None"),
+                    k("require_complete_component_partition", Bool, "true"),
+                    k("sampler", Optional(&Callback), "None"),
                 ],
                 run: sample,
+            },
+            Operation {
+                name: "sample_all_feasible",
+                family: "sso_regions",
+                doc: "Draw full designs from the product of the component proposals and keep the rows that every region accepts, with complete-design rejection and refills of at most maximum_refill_batch_size rows. One unit of work is one component membership test. Needs a complete layout. sample_design_space (default false) proposes from the declared domain. A partial sample reports its termination. sampler (default None: uniform proposals) is a host base sampler [box, count, seed] -> (count, dimension) real matrix that draws the complete proposal designs in the combined proposal box; native code rejects rows with another shape, nonfinite values, or rows outside the box.",
+                params: &[
+                    p("regions", List),
+                    p("layout", Object),
+                    p("count", UInt),
+                    k("options", Optional(&Record), "None"),
+                    k("seed", UInt, "0"),
+                    k("sample_design_space", Bool, "false"),
+                    k("sampler", Optional(&Callback), "None"),
+                ],
+                run: sample_joint,
             },
             Operation {
                 name: "sample_component_shapes",
@@ -977,7 +1091,7 @@ pub(super) fn register(registry: &mut Registry) {
             Operation {
                 name: "optimize_components",
                 family: "sso_regions",
-                doc: "Run native component growth, sampling, evaluation, and trimming. Lazy ranking probes use synchronous callback scope requests. Finite sampled purity never certifies unsampled feasibility.",
+                doc: "Run native component growth, sampling, evaluation, and trimming. Lazy ranking probes use synchronous callback scope requests. Finite sampled purity never certifies unsampled feasibility. evaluator_snapshot (default None) is called once as evaluator_snapshot(evaluator) before the first batch; its plain value or None is the result key evaluator_snapshot. Each iteration record has evaluation_metadata (DesignEvaluation metadata of its batch) when options.save_evaluation_metadata or retain_evaluations is true, else None. Each iteration record has all_requested_exclusions_removed: True when residual_exclusion_indices is empty, False when a row remains, and None when trimming did not run.",
                 params: &[
                     p("evaluator", Any),
                     p("initial_regions", List),
@@ -993,6 +1107,7 @@ pub(super) fn register(registry: &mut Registry) {
                     k("ordering", Optional(&Callback), "None"),
                     k("leanness_ordering", Optional(&Callback), "None"),
                     k("geometry_change", Optional(&Callback), "None"),
+                    k("evaluator_snapshot", Optional(&Callback), "None"),
                 ],
                 run: optimize,
             },
@@ -1016,6 +1131,7 @@ pub(super) fn register(registry: &mut Registry) {
                     k("ordering", Optional(&Callback), "None"),
                     k("leanness_ordering", Optional(&Callback), "None"),
                     k("geometry_change", Optional(&Callback), "None"),
+                    k("evaluator_snapshot", Optional(&Callback), "None"),
                 ],
                 run: optimize_from_box,
             },

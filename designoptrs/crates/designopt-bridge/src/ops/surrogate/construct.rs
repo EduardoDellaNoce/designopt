@@ -297,6 +297,12 @@ pub(crate) fn construct(kind: &str, dictionary: Option<&Value>) -> BridgeResult<
                             settings.allow_nonconvergence = checked_extract(value)?
                         }
                         "retain_history" => settings.retain_history = checked_extract(value)?,
+                        "validation_fraction" => {
+                            settings.validation_fraction = checked_extract(value)?
+                        }
+                        "validation_patience" => {
+                            settings.validation_patience = checked_extract(value)?
+                        }
                         "activation" => {
                             settings.activation = match checked_extract::<String>(value)?.as_str() {
                                 "tanh" => NeuralActivation::Tanh,
@@ -345,12 +351,23 @@ pub(crate) fn construct(kind: &str, dictionary: Option<&Value>) -> BridgeResult<
                     let name = key.clone();
                     match name.as_str() {
                         "initial_parameters" => {
-                            // One float list: empty keeps the automatic start, a nonempty list is shared by every output.
-                            let start: Vec<f64> = checked_extract(value)?;
-                            settings.initial_parameters = if start.is_empty() {
-                                NonlinearInitialParameters::Automatic
+                            // A list of float lists gives one start per output. One float list: empty keeps
+                            // the automatic start, a nonempty list is shared by every output.
+                            let per_output = matches!(
+                                value,
+                                Value::List(items) if items.first().is_some_and(|item| {
+                                    matches!(item, Value::List(_) | Value::RealArray { .. })
+                                })
+                            );
+                            settings.initial_parameters = if per_output {
+                                NonlinearInitialParameters::PerOutput(checked_extract(value)?)
                             } else {
-                                NonlinearInitialParameters::Shared(start)
+                                let start: Vec<f64> = checked_extract(value)?;
+                                if start.is_empty() {
+                                    NonlinearInitialParameters::Automatic
+                                } else {
+                                    NonlinearInitialParameters::Shared(start)
+                                }
                             };
                         }
                         "parameter_bounds" => settings.parameter_bounds = checked_extract(value)?,

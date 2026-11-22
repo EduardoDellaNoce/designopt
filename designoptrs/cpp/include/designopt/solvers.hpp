@@ -30,6 +30,26 @@ public:
         args.kw("options", options_).kw("gradient", std::move(gradient)).kw("progress", std::move(progress));
         return call("limited_memory_bfgs", args);
     }
+    /// Minimize the merit of options["evaluation"] (default: the raw objective) subject to host constraints.
+    /// constraints returns ConstraintResiduals, [inequality, equality], or a record with these keys; inequalities
+    /// are feasible at or below zero. The tolerances are None or one nonnegative value per residual, and
+    /// nonfinite_policy is "error" or "reject". A supplied gradient is the merit gradient. feasible, success,
+    /// status, and constraint_violation come from the residuals of the returned design.
+    Value minimize_with_constraints(const Callback& objective, const Callback& constraints,
+                                   const std::vector<double>& initial_point, const Object& bounds,
+                                   Value gradient = Value::none(), Value progress = Value::none(),
+                                   Value inequality_tolerances = Value::none(),
+                                   Value equality_tolerances = Value::none(),
+                                   const std::string& nonfinite_policy = "error") const {
+        Args args;
+        args.pos(objective.value()).pos(Value::real_array(initial_point)).pos(Value(bounds));
+        args.kw("options", options_).kw("gradient", std::move(gradient)).kw("progress", std::move(progress));
+        args.kw("constraints", constraints.value())
+            .kw("inequality_tolerances", std::move(inequality_tolerances))
+            .kw("equality_tolerances", std::move(equality_tolerances))
+            .kw("nonfinite_policy", Value(nonfinite_policy));
+        return call("limited_memory_bfgs", args);
+    }
 private:
     Value options_;
 };

@@ -58,6 +58,7 @@ fn collaborators(value: Option<&Value>) -> BridgeResult<Vec<(String, Option<Call
     let names = [
         "initial_sampler",
         "fitter",
+        "training_weight_function",
         "parameter_snapshotter",
         "model_snapshotter",
         "trace_sink",
@@ -95,9 +96,24 @@ pub(super) fn with_callbacks<M: WorkflowModel, A, R>(
     };
     let initial_sampler = get("initial_sampler");
     let fitter = get("fitter");
+    let weight_function = get("training_weight_function");
     let parameters = get("parameter_snapshotter");
     let snapshot = get("model_snapshotter");
     let trace = get("trace_sink");
+    let weight_limits = match weight_function {
+        None => None,
+        Some(_) if fitter.is_some() => {
+            return Err(BridgeError::invalid(
+                "training_weight_function and fitter both set observation weights; supply one",
+            ));
+        }
+        Some(_) => Some(
+            args.optional("limits")
+                .map(super::acquisition::limits_value)
+                .transpose()?
+                .ok_or_else(|| BridgeError::invalid("training_weight_function requires limits"))?,
+        ),
+    };
     if initial_sampler.is_some()
         && args
             .get("initialization")
@@ -214,12 +230,34 @@ pub(super) fn with_callbacks<M: WorkflowModel, A, R>(
             .and_then(|value| require_none(value, "trace_sink"));
         host_result(&latch, result)
     };
+    // Host weight rule: [measures, lower_limits, upper_limits] -> one weight per fit row.
+    let mut weights = |measures: ArrayView2<'_, f64>, limits: &ResponseLimits| {
+        host_result(
+            &latch,
+            invoke_host(
+                weight_function.expect("installed training weight function"),
+                &latch,
+                vec![
+                    measures.to_value(),
+                    limits.lower.to_value(),
+                    limits.upper.to_value(),
+                ],
+                None,
+            )
+            .and_then(|value| checked_extract::<Vec<f64>>(&value))
+            .map(ndarray::Array1::from_vec),
+        )
+    };
+    let mut weighted_fit =
+        weight_limits.map(|limits| TrainingWeightFitter::new(limits, &mut weights));
     let mut callbacks = LearningWorkflowCallbacks::default();
     if initial_sampler.is_some() {
         callbacks.initial_sampler = Some(&mut sample);
     }
     if fitter.is_some() {
         callbacks.fitter = Some(&mut fit);
+    } else if let Some(fitter) = &mut weighted_fit {
+        callbacks.fitter = Some(fitter);
     }
     if parameters.is_some() {
         callbacks.parameter_snapshotter = Some(&mut parameter_snapshot);
@@ -314,6 +352,22 @@ pub(super) fn with_strategy<R>(
         };
         return run(&mut selected);
     }
+    // A model-type preset installs its default selector on each route that has no supplied selector.
+    // The point-prediction pool takes its size from candidate_count.
+    let preset = |kind: TopDownModelType| match kind {
+        TopDownModelType::Gaussian => TopDownSelector::optimal(),
+        TopDownModelType::PointPrediction => {
+            TopDownSelector::regional_pool(settings.candidate_count)
+        }
+    };
+    let mut limit_preset = settings
+        .model_type
+        .filter(|_| limit_adapter.is_none())
+        .map(preset);
+    let mut exploration_preset = settings
+        .model_type
+        .filter(|_| exploration_adapter.is_none())
+        .map(preset);
     let mut selected = ScheduledTopDownStrategy::new(
         limits.ok_or_else(|| BridgeError::invalid("scheduled_top_down requires limits"))?,
     );
@@ -324,9 +378,13 @@ pub(super) fn with_strategy<R>(
     selected.retain_candidates = settings.retain_candidates;
     if let Some(adapter) = &mut limit_adapter {
         selected.limit_selector = Some(adapter);
+    } else if let Some(selector) = &mut limit_preset {
+        selected.limit_selector = Some(selector);
     }
     if let Some(adapter) = &mut exploration_adapter {
         selected.exploration_selector = Some(adapter);
+    } else if let Some(selector) = &mut exploration_preset {
+        selected.exploration_selector = Some(selector);
     }
     run(&mut selected)
 }

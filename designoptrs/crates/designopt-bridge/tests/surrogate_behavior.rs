@@ -239,3 +239,35 @@ fn bayesian_uncertainty_learning_rejects_batch_size_before_evaluation() -> Bridg
     assert_eq!(calls.get(), 0);
     Ok(())
 }
+
+/// The SVM search-validation record is parsed by the bridge and an unknown method fails before any fit.
+///
+/// Regression: a typo in the bridge parser of `search_validation` fails only for C, C++, and Julia
+/// callers, or an unknown method silently keeps the default k-fold search.
+#[test]
+fn svm_search_validation_rejects_an_unknown_method() -> BridgeResult<()> {
+    let registry = Registry::standard();
+    let construct = |method: &str| {
+        registry.new_object(
+            "Classifier",
+            &arguments(
+                vec![Value::Text("svm".into())],
+                vec![(
+                    "options",
+                    Value::Record(vec![(
+                        "search_validation".into(),
+                        Value::Record(vec![("method".into(), Value::Text(method.into()))]),
+                    )]),
+                )],
+            ),
+        )
+    };
+    assert!(construct("k-fold").is_ok());
+    let error = construct("leave-one-out").unwrap_err();
+    assert_eq!(error.kind, ErrorKind::InvalidInput);
+    assert_eq!(
+        error.message,
+        "search_validation method must be k-fold, holdout, or partition"
+    );
+    Ok(())
+}

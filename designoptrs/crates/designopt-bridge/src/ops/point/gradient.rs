@@ -4,13 +4,16 @@ use super::support::*;
 use crate::{Args, BridgeError, BridgeResult, CallContext, ParamKind as K, Registry, Value};
 use designopt_point::differentiation::{Hessian, ObjectiveHessian};
 use designopt_point::gradient_methods::*;
+use designopt_point::line_search::LineSearch;
 use designopt_point::{ConvergenceState, Gradient, Objective, ObjectiveGradient};
 use ndarray::{Array1, Array2, ArrayView1};
+use std::rc::Rc;
 
 option_record!(LocalOptions, "local gradient" { max_iterations, max_evaluations,
     objective_tolerance, gradient_tolerance, gradient_step, hessian_step, typical_x,
     curvature_tolerance, normalize_direction, line_search, retain_history, retain_derivatives,
-    retain_line_search, history_stride, history_limit });
+    retain_line_search, history_stride, history_limit,
+    objective_relative_tolerance, gradient_relative_points, hessian_relative_points, use_relative_step_size, evaluation_batch_size, retain_derivative_records });
 value_name!(GradientMethod);
 value_record!(GradientIteration {
     iteration,
@@ -28,6 +31,8 @@ value_record!(GradientIteration {
     restarted,
     inverse_hessian,
     hessian,
+    gradient_record,
+    hessian_record,
     curvature,
     update_applied,
     hessian_shift,
@@ -45,6 +50,7 @@ value_record!(GradientOptimizationResult {
     solver_status,
     success,
     feasible,
+    constraint_violation,
     message,
     n_iterations,
     counts,
@@ -99,13 +105,34 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
     }
     let domain = bounds(args.required("bounds")?)?;
     let initial = Array1::read(args.required("initial_point")?)?;
-    let settings = options::<LocalOptions>(args)?;
-    let callbacks = Callbacks::new(context);
+    let (record, evaluation) = super::merit::split_evaluation(args.optional("options"))?;
+    super::merit::require_constraints(args, evaluation.as_ref())?;
+    let settings = record
+        .as_ref()
+        .map(LocalOptions::read)
+        .transpose()?
+        .unwrap_or_default();
+    let callbacks = Rc::new(Callbacks::new(context));
+    let policy = super::merit::evaluation_options(evaluation.as_ref(), &callbacks)?;
+    let constraint = args
+        .optional("constraints")
+        .map(Value::as_callback)
+        .transpose()?;
+    let rows = vectorized(args)?;
+    let mut residual = constraint.map(|callback| HostConstraints {
+        callbacks: &callbacks,
+        callback,
+        vectorized: rows,
+    });
+    let mut nonlinear = residual
+        .as_mut()
+        .map(|residual| super::constrained::nonlinear_constraints(args, residual))
+        .transpose()?;
     let objective = args.callback("objective")?;
     let mut scalar = HostObjective {
         callbacks: &callbacks,
         callback: objective,
-        vectorized: vectorized(args)?,
+        vectorized: rows,
     };
     let mut derivative = ObjectiveGradient::new(
         |objective: &mut dyn Objective, point: ArrayView1<'_, f64>| {
@@ -129,16 +156,12 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
             )
         },
     );
-    // The host callback keeps its arguments `(previous, next, iteration)` until the binding exposes the state.
+    // The host callback receives one state record with both designs and returns a Boolean stop request.
     let mut stop = |state: &ConvergenceState<'_>| {
         callbacks
             .call::<bool>(
                 convergence.expect("supplied convergence"),
-                vec![
-                    state.starting_objective_value.value(),
-                    state.objective_value.value(),
-                    state.iteration.value(),
-                ],
+                vec![state.value()],
                 None,
             )
             .unwrap_or(true)
@@ -174,7 +197,31 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
     };
     let coefficient = conjugacy.map(|_| &mut coefficient as &mut ConjugacyCoefficientCallback<'_>);
     let second = hessian.map(|_| &mut second as &mut dyn Hessian);
-    let result = if line.is_some() {
+    let result = if let Some(nonlinear) = nonlinear.as_mut() {
+        // With constraints, the native method minimizes the merit of the evaluation policy and qualifies
+        // the returned design with the residuals.
+        let kind = match method {
+            "steepest-descent" => GradientMethod::SteepestDescent,
+            "conjugate-gradient" => GradientMethod::ConjugateGradient,
+            "quasi-newton" => GradientMethod::QuasiNewton,
+            _ => GradientMethod::ModifiedNewton,
+        };
+        gradient_method_with_constraints(
+            kind,
+            &mut scalar,
+            initial.view(),
+            &domain,
+            nonlinear,
+            &settings,
+            &policy,
+            hooks,
+            GradientMethodHooks {
+                hessian: second,
+                conjugacy_coefficient: coefficient,
+                line_search: line.map(|_| &mut custom_line as &mut dyn LineSearch),
+            },
+        )
+    } else if line.is_some() {
         match method {
             "steepest-descent" => steepest_descent_with_line_search(
                 &mut scalar,
@@ -257,9 +304,13 @@ pub(super) fn register(registry: &mut Registry) {
                 k("conjugacy_coefficient", K::Any, "None"),
                 k("line_search", K::Any, "None"),
                 k("vectorized", K::Bool, "False"),
+                k("constraints", K::Any, "None"),
+                k("inequality_tolerances", K::Any, "None"),
+                k("equality_tolerances", K::Any, "None"),
+                k("nonfinite_policy", K::Text, "error"),
             ]
         },
-        "Select steepest-descent, conjugate-gradient, quasi-newton, or modified-newton. Derivative and custom line scopes expose point.objective(vector)->real. Native verification owns stationarity and accepted observation reuse. With vectorized=True the objective receives one matrix of design rows per call and returns one value per row; derivative stencils then form one call.",
+        "Select steepest-descent, conjugate-gradient, quasi-newton, or modified-newton. Derivative and custom line scopes expose point.objective(vector)->real. Native verification owns stationarity and accepted observation reuse. With vectorized=True the objective receives one matrix of design rows per call and returns one value per row; derivative stencils then form one call. convergence receives one state record {iteration, point, starting_point, objective_value, starting_objective_value, tolerance, constraints=None} and returns a Boolean stop request. Options include objective_relative_tolerance, gradient_relative_points, hessian_relative_points, use_relative_step_size, evaluation_batch_size, and retain_derivative_records; iterations report gradient_record and hessian_record, and the result reports constraint_violation. With a constraints callback (ConstraintResiduals replies, physical tolerances, and nonfinite_policy as in optimize_constrained), the method minimizes the merit of options.evaluation (an EvaluationOptions record; default: the raw objective) and qualifies the returned design with the residuals: feasible, success, status, and constraint_violation come from that qualification, and objective values report the merit. options.evaluation and tolerances without constraints fail.",
         solve,
     );
 }

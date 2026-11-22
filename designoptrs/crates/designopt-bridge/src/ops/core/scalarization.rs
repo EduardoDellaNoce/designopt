@@ -49,7 +49,7 @@ pub(super) fn register(registry: &mut Registry) {
     add_op(
         registry,
         "objective_base_terms",
-        "Return [raw, nominal, lower, upper] weighted term matrices. Missing families retain NaN; outward limits retain zero violations.",
+        "Return the record {raw, nominal, lower, upper, has_nominal, has_lower, has_upper}: four weighted term matrices and three Boolean masks with one entry per response column. A mask is true where its target is defined (not NaN); a term of an undefined target is NaN, and outward limits retain zero violations. The masks exist also for a zero-row batch.",
         const {
             &[
                 req("values", ParamKind::RealArray),
@@ -61,11 +61,14 @@ pub(super) fn register(registry: &mut Registry) {
                 responses(a.required("values")?)?.view(),
                 Some(&settings(a.optional("options"))?),
             )?;
-            Ok(Value::List(vec![
-                real(&t.raw),
-                real(&t.nominal),
-                real(&t.lower),
-                real(&t.upper),
+            Ok(record([
+                ("raw", real(&t.raw)),
+                ("nominal", real(&t.nominal)),
+                ("lower", real(&t.lower)),
+                ("upper", real(&t.upper)),
+                ("has_nominal", boolean(&t.has_nominal)),
+                ("has_lower", boolean(&t.has_lower)),
+                ("has_upper", boolean(&t.has_upper)),
             ]))
         },
     );

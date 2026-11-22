@@ -269,22 +269,13 @@ pub(super) fn with_callbacks<T>(
             Err(error) => callbacks.fail(error),
         }
     };
-    // The host callback keeps its arguments `(previous, next, residuals, iteration, tolerance)` until the binding
-    // exposes the state. Constrained methods always pass the endpoint residuals.
+    // The host callback receives one state record with both designs and the endpoint residuals, which
+    // constrained methods always pass, and returns a Boolean stop request.
     let mut stop = |state: &ConvergenceState<'_>| {
         callbacks
             .call::<bool>(
                 convergence.as_ref().expect("supplied convergence"),
-                vec![
-                    state.starting_objective_value.value(),
-                    state.objective_value.value(),
-                    state
-                        .constraints
-                        .expect("constrained methods pass endpoint residuals")
-                        .value(),
-                    state.iteration.value(),
-                    state.tolerance.value(),
-                ],
+                vec![state.value()],
                 None,
             )
             .unwrap_or(true)

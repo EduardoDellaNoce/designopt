@@ -2,7 +2,75 @@
 
 use super::*;
 
+/// Shared failure latch of one surrogate object's host callbacks.
+type Session = Rc<RefCell<FailureLatch>>;
+
+/// Wrap a host covariance `[left, right, length_scales] -> matrix` as a native covariance callback.
+fn host_covariance(
+    callback: CallbackRef,
+    session: Session,
+) -> impl Fn(
+    ArrayView2<'_, f64>,
+    ArrayView2<'_, f64>,
+    ArrayView1<'_, f64>,
+) -> designopt_core::Result<Array2<f64>>
++ 'static {
+    move |left: ArrayView2<'_, f64>, right: ArrayView2<'_, f64>, scales: ArrayView1<'_, f64>| {
+        let latch = session.borrow().clone();
+        host_result(
+            &latch,
+            invoke_host(
+                &callback,
+                &latch,
+                vec![left.to_value(), right.to_value(), scales.to_value()],
+                None,
+            )
+            .and_then(owned_matrix),
+        )
+    }
+}
+
+/// Wrap a host trend `[samples] -> basis matrix` as a native trend callback.
+fn host_trend(
+    callback: CallbackRef,
+    session: Session,
+) -> impl Fn(ArrayView2<'_, f64>) -> designopt_core::Result<Array2<f64>> + 'static {
+    move |samples: ArrayView2<'_, f64>| {
+        let latch = session.borrow().clone();
+        host_result(
+            &latch,
+            invoke_host(&callback, &latch, vec![samples.to_value()], None).and_then(owned_matrix),
+        )
+    }
+}
+
+/// Return a Gaussian candidate list of the options record when one of its entries is a host callback.
+///
+/// Input: the constructor options and the key `kernel_candidates` or `basis_candidates`. Output: the
+/// list entries, or None when the key is absent, None, or holds built-in names only (the options
+/// reader then sets the native list).
+fn callback_candidates<'a>(
+    options: Option<&'a Value>,
+    key: &str,
+) -> BridgeResult<Option<&'a [Value]>> {
+    let Some(list) = options.map(|value| value.field(key)).transpose()?.flatten() else {
+        return Ok(None);
+    };
+    if matches!(list, Value::None) {
+        return Ok(None);
+    }
+    let entries = list.as_list()?;
+    Ok(entries
+        .iter()
+        .any(|entry| matches!(entry, Value::Callback(_)))
+        .then_some(entries))
+}
+
 /// Construct one native family and install explicit covariance, trend, or nonlinear callbacks.
+///
+/// `kernel_candidates` and `basis_candidates` of the gaussian-process options may mix built-in names
+/// with host callbacks; callback entry `k` gets the name `python_covariance_<k>` or `python_trend_<k>`
+/// (its list position). A fixed `covariance` or `trend` together with a callback list of its axis fails.
 fn new(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
     let kind = args
         .get("kind")
@@ -13,6 +81,48 @@ fn new(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
     let session = Rc::new(RefCell::new(context.failure_latch.clone()));
     let covariance = callback(args, "covariance")?;
     let trend = callback(args, "trend")?;
+    let kernel_list = callback_candidates(args.optional("options"), "kernel_candidates")?;
+    let basis_list = callback_candidates(args.optional("options"), "basis_candidates")?;
+    if (covariance.is_some() && kernel_list.is_some()) || (trend.is_some() && basis_list.is_some())
+    {
+        return Err(BridgeError::invalid(
+            "a fixed covariance or trend replaces a callback candidate list of its axis; supply one",
+        ));
+    }
+    if let NativeFamily::Gaussian(model) = &mut family {
+        if let Some(entries) = kernel_list {
+            let candidates = entries
+                .iter()
+                .enumerate()
+                .map(|(k, entry)| match entry {
+                    Value::Callback(callback) => Ok(GaussianKernelCandidate::callback(
+                        format!("python_covariance_{k}"),
+                        host_covariance(callback.clone(), session.clone()),
+                    )),
+                    _ => Ok(GaussianKernelCandidate::Builtin(gaussian_options::kernel(
+                        entry,
+                    )?)),
+                })
+                .collect::<BridgeResult<Vec<_>>>()?;
+            **model = (**model).clone().with_kernel_candidates(candidates)?;
+        }
+        if let Some(entries) = basis_list {
+            let candidates = entries
+                .iter()
+                .enumerate()
+                .map(|(k, entry)| match entry {
+                    Value::Callback(callback) => Ok(GaussianBasisCandidate::callback(
+                        format!("python_trend_{k}"),
+                        host_trend(callback.clone(), session.clone()),
+                    )),
+                    _ => Ok(GaussianBasisCandidate::Builtin(gaussian_options::basis(
+                        entry,
+                    )?)),
+                })
+                .collect::<BridgeResult<Vec<_>>>()?;
+            **model = (**model).clone().with_basis_candidates(candidates)?;
+        }
+    }
     if covariance.is_some() || trend.is_some() {
         let NativeFamily::Gaussian(model) = &mut family else {
             return Err(BridgeError::invalid(
@@ -20,39 +130,15 @@ fn new(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
             ));
         };
         if let Some(callback) = covariance {
-            let session = session.clone();
             **model = (**model).clone().with_covariance(
                 "python_covariance",
-                move |left: ArrayView2<'_, f64>,
-                      right: ArrayView2<'_, f64>,
-                      scales: ArrayView1<'_, f64>| {
-                    let latch = session.borrow().clone();
-                    host_result(
-                        &latch,
-                        invoke_host(
-                            &callback,
-                            &latch,
-                            vec![left.to_value(), right.to_value(), scales.to_value()],
-                            None,
-                        )
-                        .and_then(owned_matrix),
-                    )
-                },
+                host_covariance(callback, session.clone()),
             )?;
         }
         if let Some(callback) = trend {
-            let session = session.clone();
-            **model = (**model).clone().with_trend(
-                "python_trend",
-                move |samples: ArrayView2<'_, f64>| {
-                    let latch = session.borrow().clone();
-                    host_result(
-                        &latch,
-                        invoke_host(&callback, &latch, vec![samples.to_value()], None)
-                            .and_then(owned_matrix),
-                    )
-                },
-            )?;
+            **model = (**model)
+                .clone()
+                .with_trend("python_trend", host_trend(callback, session.clone()))?;
         }
     }
     let response = callback(args, "response")?;

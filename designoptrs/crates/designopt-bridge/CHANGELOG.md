@@ -2,6 +2,176 @@
 
 ## Unreleased
 
+### Host protocols of the first parity wave
+
+These entries complete the exposure of the first parity wave. Results of existing calls do not change.
+
+- sso_regions family: `optimize_product_family` takes `metaheuristic` (host callback, default None) and
+  `metaheuristic_options` (record, default None), and `options.assignment_search` accepts `custom`. The callback
+  replaces the outer assignment search: it is called once as `metaheuristic(lower_bounds, upper_bounds[, options])`
+  (index arrays of `n - 1` zeros and `[1, ..., n - 1]`), asks the cost of one label vector with the new scope service
+  `sso_regions.assignment_cost(labels) -> real`, and returns `{assignment_values, output}`. A metaheuristic selects
+  `custom`; with another explicit search the call fails with `metaheuristic needs assignment_search custom`, and
+  `custom` without one fails with `assignment_search custom needs a metaheuristic`. The result reports
+  `selected_assignment` as an `AssignmentScheme` object.
+- sso_regions family: `sample_individual_feasible` and `sample_all_feasible` take `sampler` (host callback, default
+  None: uniform proposals). It uses the base-sampler protocol of `optimize_box`: `[box, count, seed] -> (count, box
+  width)` real matrix. It draws every proposal (and every padding filler of the individual sampler) in the proposal
+  box. Native code rejects another shape or nonfinite rows (`sampler must return finite samples with the requested
+  shape`) and rows outside the box (`sampler samples must lie within the proposal box`). Rejection keeps the sampler
+  distribution restricted to the regions, so only a uniform sampler gives uniform samples.
+- Evaluator metadata: the `DesignEvaluation` constructor takes `metadata` (default None), a plain value tree without
+  objects or callbacks, and the class has the getter `metadata`. The bridge stores the tree as plain data and returns
+  it unchanged: in `evaluation_metadata` of the box and component iteration records (with
+  `save_evaluation_metadata` or evaluation retention), and of the compensation base records, and in the `metadata`
+  getter of retained evaluations. Multi-fidelity evaluations report `{is_uncertain,
+  low_fidelity_evaluation_metadata, high_fidelity_evaluation_metadata}`; compensation evaluations report their
+  diagnostics record. `optimize_box`, `optimize_components`, and `optimize_components_from_box` take
+  `evaluator_snapshot` (host callback, default None), called once as `evaluator_snapshot(evaluator)` before the first
+  batch; the result key `evaluator_snapshot` holds its plain value, or None. `NativeEvaluator.compensation` takes
+  `start_batch_row_metadata` (host callback, default None): with `batch_start_evaluation`, it maps `[call metadata,
+  row]` to the metadata of one start. Without metadata nothing changes.
+- Point family: new operation `bayesian_optimization(objective, bounds, *, initial_design=None, options=None,
+  seed=0, vectorized=False, constraints=None, inequality_tolerances=None, equality_tolerances=None,
+  nonfinite_policy="error", sampling_function=None, acquisition_function="expected_improvement",
+  exploration_update=None, stop_callback=None)` on a finite `DesignBox`. `options` holds the `BayesianOptions`
+  fields without `evaluation_ledger` (unknown keys fail as `unknown bayesian option: <name>`). The native
+  Gaussian-process trainer and the native SQP acquisition search always run; host model trainers and acquisition
+  optimizers are not exposed. `acquisition_function` is `expected_improvement`, `probability_of_improvement`, or a
+  host callback `(designs, current_best, exploration) -> scores` that queries the current model through the new scope
+  service `point.surrogate_prediction`. The result and the iteration records keep the native fields; fitted models
+  are objects of the new factory-only class `BayesianSurrogate` with `predict(points, *,
+  uncertainty_kind="response")`.
+- Point family: new operation `solve(objective, initial_design, bounds, *, solver="sqp", options=None, ...)` with every
+  native solver name (`sqp`, `slp`, `augmented-lagrangian`, `mma`, `pattern-search`, `nelder-mead`,
+  `differential-evolution`, `particle-swarm`, `genetic-algorithm`, `covariance-matrix-adaptation`, `sampling`,
+  `bayesian`, `steepest-descent`, `conjugate-gradient`, `quasi-newton`, `modified-newton`, `limited-memory-bfgs`,
+  `trust-region`) and the workflow keywords `log_evaluations`, `log_history_limit`, `return_best_feasible`,
+  `reuse_history_residuals`, `refinement`, `refinement_options`, `feasible_start`, `return_constraint_tolerance`,
+  `constraint_backoff`, and `backoff_tolerance` with the DesignOptPy defaults, plus `constraints`, the tolerances,
+  `integer_variables`, `evaluation_budget`, and `vectorized`. `options` mirrors the native solver variant: the
+  options record itself for the first six names, `{options, feasibility, seed}` for the population methods,
+  `{options, direct, feasibility, points, seed}` for `sampling`, `{options, seed}` for `bayesian`, and `{options,
+  evaluation}` for the gradient methods. A `common` record of `sqp`, `slp`, `augmented-lagrangian`, and `mma` starts
+  from the common defaults of that method, as in `optimize_constrained`: an omitted key keeps 100 outer iterations
+  for SQP and SLP, 1000 for MMA, and the 1e-6 derivative steps of the augmented Lagrangian method.
+  The default `sqp` is the native analog of the DesignOptPy SciPy default.
+  The result is the native `SolveResult` record (`constraint_violation`, `feasibility_result`, the phase results, the
+  logs) with `details: {kind, result}`. Unknown names fail as `unknown solver: <name>`.
+- Point family: new operations `optimize_quantities_of_interest`, `optimize_performance_score`, and
+  `optimize_quantities_of_interest_pareto` with host mappings (`MappingResponse` replies), host evaluators
+  (`DesignEvaluation` replies), and host mappers, including `combined` (one call for `[inequality, equality]`;
+  together with a separate constraint mapper it is an input error). Keywords and results have the native names.
+- Point family: `golden_section_search` and `backtracking_search` take `constraints`, `inequality_tolerances`,
+  `equality_tolerances`, `nonfinite_policy`, and `evaluation`. With constraints or a merit record they run the
+  evaluator form of the native searches and report `accepted_evaluation`; the plain form does not change.
+
+### Native options, records, and operations of the first parity wave
+
+The operation `doc` strings of `Registry::describe()` give the domain and the default of each new keyword.
+
+- **Breaking.** Renamed keys, without aliases: the stencil and `differentiate` options take `use_relative_step_size`
+  instead of `relative_step`; the region sampling options take `maximum_evaluations` and `maximum_refill_batch_size`
+  instead of `maximum_proposals` and `batch_size`; the common-design options take `physical_linear_inequalities`
+  instead of `physical_linear_rows` (its errors name the new key). An old key fails as an unknown option.
+- **Breaking.** Common-design results serialize the native records, so the DesignOptPy spellings of the native
+  renames reach hosts without bridge code: the reasons `disjoint-bounds`, `certified-infeasible-subset`,
+  `linear-program`, and `linear-program-certificate` (before `empty-bound-intersection`,
+  `contains-certified-infeasible-subset`, `linear-program-witness`, and `certified-empty-linear-program`), and the
+  linear-program evidence keys `row_count`, `solver_status` (the status name of the last program, or None), and `core`
+  (before `number_rows`, `program_status`, and `certificate_regions`).
+- **Breaking.** `objective_base_terms` returns the record `{raw, nominal, lower, upper, has_nominal, has_lower,
+  has_upper}` instead of the list of four matrices. The masks are true where a target is defined.
+- **Breaking.** A `convergence` callback of `optimize_gradient` and of the constrained methods (`callbacks.convergence`)
+  receives one state record `{iteration, point, starting_point, objective_value, starting_objective_value, tolerance,
+  constraints}` instead of separate scalars. `constraints` is None for the gradient methods.
+- Core family: stencil options `max_evaluations` (None or a row cap), `evaluation_batch_size` (None or a positive row
+  count per call), and `base_value` (known rows, one per output group); the plan getter `replaces_base_row` and the
+  method `from_group_values(group, values)`. A stencil model or adapter may return a `FunctionEvaluation`, whose
+  `metadata` reaches `batch_metadata`. New operations `compute_affine_rank` (None when unavailable),
+  `convert_index_base` (None for an unavailable position), `bfgs_inverse_update_with_record`, and
+  `objective_change_within_tolerance` (keyword defaults `absolute_tolerance=1e-6`, `relative_tolerance=0.0`, as
+  DesignOptPy). `distance.metric` of `closest_points_with_different_labels`, `options.distance.metric` of
+  `select_max_distance` and `sort_min_distance`, and an entry of `boundary_samples` `metrics` may be a host callback
+  `[first, second] -> distance matrix`. `thinning_distance_metric` of hit-and-run accepts `source: pooled`.
+  `SurrogateMapping` takes `performance_measure_index` and `feasibility_measure_index` and checks the group
+  requirements after its models attach; a range or an index without its model fails at construction. The functional
+  setup takes `free_interpolation_nodes`.
+- Point family: the derivative controls `gradient_relative_points`, `hessian_relative_points`,
+  `jacobian_relative_points`, `use_relative_step_size`, `typical_x`, `evaluation_batch_size`, and
+  `retain_derivative_records` of the local, L-BFGS, trust-region, least-squares, SQP, and constrained options, with the
+  records `gradient_record`, `hessian_record`, `jacobian_record`, and `constraint_jacobian_record`;
+  `objective_relative_tolerance`; `retain_derivatives` and `retain_inner_results`; `lagrange_tolerance`;
+  `retain_tableau`, `history_limit`, and the iteration `tableau` of the simplex method; `infeasibility_candidates` of
+  program results; the coefficient probe cap `max_evaluations` and the evidence `bounds`; `equality_penalty_function`
+  of penalty and barrier; `equality_residual_weight` of `find_feasible_start`; `final_damping`; the line-search fields
+  `accepted_trial`, `last_rejected_trial`, and `accepted_evaluation`; and `constraint_violation` of every
+  constrained and gradient-family result. New operations `verify_constrained_stationarity`,
+  `nonlinear_constraint_violation`, and `backed_off_bounds`. `optimize_gradient`, `limited_memory_bfgs`, and
+  `trust_region` take `constraints`, `inequality_tolerances`, `equality_tolerances`, `nonfinite_policy`, and the
+  options key `evaluation` (an `EvaluationOptions` record whose scalarizer, penalties, and barrier are host
+  callbacks); a policy or tolerances without `constraints` fail. Population options take `objective_threshold`;
+  domain feasibility options take `constraint_selection` (`feasible-first` or `scalar-merit`), `evaluation`, and
+  `retain_evaluations`; direct sampling takes `lazy_sampling`; Nelder-Mead takes `retain_evaluations`. Records add
+  `merit`, `best_merit`, `evaluation`, `final_evaluation`, `offspring`, the DE vectors and factors, the GA factors, the
+  initial simplex, and `initial_rng_state` (`{seed, stream, word_pos}`) of the population and Pareto results.
+- Point family: the quasi-Newton `inner_options` of the constrained methods, `find_feasible_start`, and the `solve`
+  workflow take the derivative controls of the `optimize_gradient` options (`objective_relative_tolerance`,
+  `gradient_relative_points`, `hessian_relative_points`, `use_relative_step_size`, `evaluation_batch_size`, and
+  `retain_derivative_records`) over the inner defaults; before, they failed as unknown inner quasi-Newton options.
+  An explicit None for `penalty_function`, `barrier_function`, or `equality_penalty_function` of penalty and barrier
+  keeps the native formula (squared penalty, natural-log barrier, or squared equality penalty), as an omitted key
+  does; before, it failed with `expected a callback`. A retained quasi-Newton inner result has one `method` key
+  (`quasi-newton`); before, the record had two, so `optimize_constrained` with the default `augmented-lagrangian`
+  options, with penalty or barrier and `inner_solver` `quasi-newton`, and `solve` with `augmented-lagrangian` failed
+  with `duplicate record key: method`. A reply of a host `linear_solver` or
+  `quadratic_solver` keeps a supplied pivot `tableau` (a real matrix or None) and supplied `infeasibility_candidates`
+  (a list of `InfeasibilityCandidate` records); both keys stay optional. Before, the bridge replaced them with None
+  and an empty list.
+- Result signal: a supplied `stationarity.simplex_options` record now starts from the stationarity default, which keeps
+  no pivot records, so `retain_history` is false unless the record sets it. Before, it started from the simplex default.
+- sso_regions family: region option keys `linear_program_tolerance` (geometry), `evaluation_batch_size` (measure),
+  `witness_source` (planar), and `sampling_box_slack` (box and hull); box options `minimum_growth_exponent`,
+  `save_evaluation_metadata`, and `leanness_order`; component options `minimum_growth_exponent` and
+  `save_evaluation_metadata`; component trimming options `leanness_order` and `defer_leanness_updates`; common and
+  family options `variant_score_policy` and `variant_score_weights`, with the host scorers `variant_good` and
+  `variant_bad` (`[deficits, weights] -> scores`) of `find_common_design`, `group_regions`,
+  `validate_component_commonality`, `optimize_product_family`, and `optimize_product_family_runs`. `trim_box` takes
+  `candidate=None` (the bounding box of the samples). `ComponentLayout` takes `require_complete` (default true) and
+  has the getter `require_complete`; `sample_individual_feasible` takes `sample_design_space`,
+  `maximum_evaluations_per_component`, and `require_complete_component_partition`. New operations
+  `sample_all_feasible`, `describe_geometry`, `enumerate_assignment_schemes`, `compute_convex_hull`,
+  `find_facet_reference_point_normal`, `find_convex_hull_facet_normal_inside`, `is_in_convex_hull_with_facet_normal`,
+  and `is_in_convex_hull_linear_programming`, and the planar region method `convex_hull_evidence`. The new result
+  fields of the box, component, common-design, and family records (for example `effective_options`,
+  `operation_summary`, `finalization_timings`, `initial_rng_state`, `equality_count`, `minimax_point`,
+  `pooled_rows`, `final_status`, and `selected_assignment`) reach hosts through serde.
+- sso_regions family: the box and component trim results and the component iteration records have the key
+  `all_requested_exclusions_removed` of the native method: true when `residual_exclusion_indices` is empty, and None
+  in a component record without a trim. A host box `trimmer` may return a `trim_box` result unchanged: the keys
+  `residual_exclusion_indices` and `all_requested_exclusions_removed` are accepted and ignored, because the run
+  recounts the residual rows for every trimmer. Before, the reply failed as `unknown trim result field`.
+- Surrogate family: strategy option `model_type` (`gaussian` or `point-prediction`) of `scheduled_top_down`; callbacks
+  key `training_weight_function` (`[measures, lower_limits, upper_limits] -> weights`, needs `limits`, excludes
+  `fitter`); SVM option `search_validation` (`{method: k-fold | holdout | partition, ...}`); neural options
+  `validation_fraction` and `validation_patience`; a per-output list of lists for nonlinear `initial_parameters`;
+  host callbacks in `kernel_candidates` and `basis_candidates` (named `python_covariance_<k>` and
+  `python_trend_<k>`); uncertainty-search options `measure_choice` and `deficit_weight` with the new result and
+  history fields. Native and callback models report their sample-weight capability; a host-callback model reports
+  true, and its `fit` callback must apply the weights.
+- Truss family: `tube_section_properties`, `evaluate_truss_bar_properties_movable_nodes` (host modulus functions for
+  the material properties), `nonfinite_material_policy` (`raise` or `reject`) of the three bar-property
+  evaluations, `local_buckling` of `truss_performance_names`, and `truss_topology`, `bar_property_truss_study`,
+  `movable_node_truss_study` with their name lists `truss_topology_names`, `bar_property_truss_study_names`, and
+  `movable_node_truss_study_names`.
+- Result signal: native result signals of this wave reach bridge hosts unchanged: corner proposals come in the
+  DesignOptPy order (`designopt-regions`); component leanness applies one update per removal by default, box records
+  keep the trimmed box in `trimming`, component measure seeds are `seed + i`, leanness counts every update after a
+  fallback, stage times that did not run are None, and batch change ratios after a zero, NaN, or infinite predecessor
+  are undefined (`designopt-sso`); a feasible population-spread stop reports success, and a true custom convergence
+  decision does not stop a population that has an infeasible incumbent (`designopt-point`); and the optimal-acquisition
+  samplers follow the DesignOptPy start replacement rule (`designopt-surrogate`).
+
 ### Performance work from the audit of 2026-11-11
 
 These changes implement findings of the read-only performance audit of DesignOptRs. Entries marked "result signal" change a counter, a record, a status, or a seeded result; all other entries keep every output bit-identical.

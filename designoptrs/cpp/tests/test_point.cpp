@@ -1,5 +1,6 @@
 // Point behavior over the public C++ API.
 #include <designopt/designopt.hpp>
+#include <designopt/solvers.hpp>
 #include <cassert>
 #include <cstddef>
 #include <memory>
@@ -85,5 +86,19 @@ int main() {
     assert(mma["success"].is_none());
     assert(mma["iterations"].is_none());
     assert(mma["residual_norm"].is_none());
+
+    // The facade forwards host constraints; the residuals of x >= 0.5 qualify the returned design.
+    // Regression: the hand-written LBFGS facade cannot reach the constraints route of limited_memory_bfgs.
+    Callback lower_limit(Callback::Function([](const Value& args, Scope&) {
+        const auto point = args[std::size_t{0}].as_real_array();
+        auto residuals = Value::list();
+        residuals.push(Value::real_array({0.5 - point.data[0]}, {1})).push(Value::real_array({}, {0}));
+        return residuals;
+    }));
+    const designopt::LBFGS solver;
+    const auto constrained = solver.minimize_with_constraints(objective, lower_limit, {1.0}, bounds);
+    assert(constrained["feasible"].kind() == DOPT_BOOL);
+    assert(constrained["constraint_violation"].kind() == DOPT_REAL);
+    assert(constrained["constraint_violation"].as_real() >= 0.0);
     return 0;
 }

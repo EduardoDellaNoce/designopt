@@ -221,6 +221,68 @@ pub(super) fn register(registry: &mut Registry) {
     );
     add_op(
         registry,
+        "bfgs_inverse_update_with_record",
+        "Return [matrix, record] for the native BFGS inverse update. The record holds applied, skip_reason (None when applied; else no-change, curvature, or nonfinite), curvature s^T y, curvature_threshold, and first_term, second_term, third_term (None unless include_terms is true and the update arithmetic ran). The matrix equals that of bfgs_inverse_update.",
+        const {
+            &[
+                req("inverse_hessian", ParamKind::RealArray),
+                req("step", ParamKind::RealArray),
+                req("gradient_change", ParamKind::RealArray),
+                kw("curvature_tolerance", ParamKind::Real, "1e-12"),
+                kw("include_terms", ParamKind::Bool, "false"),
+            ]
+        },
+        |a, _| {
+            let (m, r) = d::bfgs_inverse_update_with_record(
+                &a2(a.required("inverse_hessian")?)?,
+                v1(a.required("step")?)?,
+                v1(a.required("gradient_change")?)?,
+                real_or(a, "curvature_tolerance", 1e-12)?,
+                bool_or(a, "include_terms", false)?,
+            )?;
+            let term = |value: &Option<Array2<f64>>| maybe(value.as_ref(), real);
+            Ok(Value::List(vec![
+                real(&m),
+                record([
+                    ("applied", Value::Bool(r.applied)),
+                    (
+                        "skip_reason",
+                        maybe(r.skip_reason, |reason| Value::Text(reason.as_str().into())),
+                    ),
+                    ("curvature", Value::Real(r.curvature)),
+                    ("curvature_threshold", Value::Real(r.curvature_threshold)),
+                    ("first_term", term(&r.first_term)),
+                    ("second_term", term(&r.second_term)),
+                    ("third_term", term(&r.third_term)),
+                ]),
+            ]))
+        },
+    );
+    add_op(
+        registry,
+        "objective_change_within_tolerance",
+        "Return whether two successive objective values differ by at most absolute_tolerance + relative_tolerance * max(|previous|, |current|), evaluated in scaled form so that it cannot overflow. With relative_tolerance = 0 the test is |current - previous| <= absolute_tolerance. A nonfinite value gives false. Tolerances are finite and nonnegative; a small change shows stagnation, not stationarity.",
+        const {
+            &[
+                req("previous_value", ParamKind::Real),
+                req("current_value", ParamKind::Real),
+                kw("absolute_tolerance", ParamKind::Real, "1e-6"),
+                kw("relative_tolerance", ParamKind::Real, "0.0"),
+            ]
+        },
+        |a, _| {
+            Ok(Value::Bool(
+                gradient_methods::objective_change_within_tolerance(
+                    a.real("previous_value")?,
+                    a.real("current_value")?,
+                    real_or(a, "absolute_tolerance", 1e-6)?,
+                    real_or(a, "relative_tolerance", 0.0)?,
+                )?,
+            ))
+        },
+    );
+    add_op(
+        registry,
         "damped_bfgs_hessian_update",
         "Return [matrix, diagnostics] for the native Powell-damped direct Hessian update. Preserve skipped, damping, curvature, and model_curvature.",
         const {

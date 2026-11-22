@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- The native names, options, and operations of the first parity wave (`designoptrs/crates/designopt-bridge/CHANGELOG.md`) reach C++
+  through the runtime operation metadata, including the breaking key renames, the record form of `objective_base_terms`, and
+  the state record of convergence callbacks. `LBFGS::minimize_with_constraints` forwards host constraints, residual
+  tolerances, and `nonfinite_policy` to `limited_memory_bfgs`; `minimize` does not change.
+- The host protocols that complete the first parity wave reach C++ through the runtime operation metadata and the
+  existing scope services (`Scope::request`): the `solve` workflow with every native solver, the three mapped
+  workflows, `bayesian_optimization` with the `BayesianSurrogate` class and the `point.surrogate_prediction` service,
+  the evaluator form of the line searches, the family `metaheuristic` with the `sso_regions.assignment_cost` service,
+  host base samplers of the component feasible samplers, and plain evaluator metadata. No C++ source changes.
 - Error messages name DesignOptRs instead of DesignOpt, for example `DesignOptRs binding failed with status N`,
   `DesignOptRs C++ wrapper requires C ABI major version 1`, and the compile-time texts
   `unsupported DesignOptRs value conversion` and `Build plain-assert DesignOptRs tests without NDEBUG.`

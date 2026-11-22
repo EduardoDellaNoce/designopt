@@ -46,6 +46,7 @@ value_record!(ConstrainedPatternSearchResult {
     solver_status,
     success,
     feasible,
+    constraint_violation,
     message,
     n_iterations,
     counts,

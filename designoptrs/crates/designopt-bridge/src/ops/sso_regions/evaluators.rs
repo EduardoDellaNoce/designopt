@@ -430,6 +430,8 @@ pub(super) struct CallbackSet {
     physical_bad: Option<HostScore>,
     /// A pair or batch host distance. The two host forms have different callback signatures.
     distance: Option<Box<dyn CompensationDistance>>,
+    /// Host metadata of one start of a batched base call: `[call metadata, row] -> metadata or None`.
+    start_batch_row_metadata: Option<Box<StartBatchRowMetadata<'static>>>,
 }
 impl CallbackSet {
     /// Parse independent scorer keys and preserve None for omitted hooks.
@@ -507,7 +509,10 @@ impl CallbackSet {
                 .distance
                 .as_mut()
                 .map(|v| &mut **v as &mut dyn CompensationDistance),
-            start_batch_row_metadata: None,
+            start_batch_row_metadata: self
+                .start_batch_row_metadata
+                .as_mut()
+                .map(|v| &mut **v as &mut StartBatchRowMetadata<'_>),
         }
     }
 }
@@ -583,31 +588,72 @@ impl DesignEvaluator for Node {
     }
 }
 /// Ordinary callback or shared native evaluator for optimization and batch callers.
-pub(super) enum Evaluator {
+///
+/// An optional host snapshot callable supplies `DesignEvaluator::snapshot`: the run calls
+/// `evaluator_snapshot(evaluator)` once, with the evaluator argument as the host passed it, and
+/// keeps the returned plain value (or None) in `evaluator_snapshot` (see `ops::metadata`).
+pub(super) struct Evaluator {
+    source: EvaluatorSource,
+    snapshot: Option<HostSnapshot>,
+}
+/// The evaluating part of an `Evaluator`.
+enum EvaluatorSource {
     Leaf(HostLeaf),
     Native {
         evaluator: SharedEvaluator,
         _activation: Activation,
     },
 }
+/// A host snapshot callable and the evaluator value that it receives.
+struct HostSnapshot {
+    callback: CallbackRef,
+    evaluator: Value,
+    slot: LatchSlot,
+}
 impl Evaluator {
     /// Validate the native class or callback and activate this operation's failure latch.
     pub(super) fn new(value: &Value, context: &CallContext) -> BridgeResult<Self> {
-        if let Value::Object(object) = value {
+        let source = if let Value::Object(object) = value {
             let handle = SharedEvaluator(object.clone());
             let activation = handle.activate(context)?;
-            Ok(Self::Native {
+            EvaluatorSource::Native {
                 evaluator: handle,
                 _activation: activation,
-            })
+            }
         } else {
             let slot = LatchSlot::default();
             slot.activate(context);
-            Ok(Self::Leaf(HostLeaf {
+            EvaluatorSource::Leaf(HostLeaf {
                 callback: value.as_callback()?.clone(),
                 slot,
-            }))
+            })
+        };
+        Ok(Self {
+            source,
+            snapshot: None,
+        })
+    }
+
+    /// Attach an optional host `evaluator_snapshot` callable that receives `evaluator`.
+    ///
+    /// Inputs: the omitted or None snapshot argument (no snapshot), or a callback; the evaluator
+    /// argument of the run; and the operation context. Output: this evaluator with the snapshot.
+    pub(super) fn with_snapshot(
+        mut self,
+        snapshot: Option<&Value>,
+        evaluator: &Value,
+        context: &CallContext,
+    ) -> BridgeResult<Self> {
+        if let Some(callback) = snapshot {
+            let slot = LatchSlot::default();
+            slot.activate(context);
+            self.snapshot = Some(HostSnapshot {
+                callback: callback.as_callback()?.clone(),
+                evaluator: evaluator.clone(),
+                slot,
+            });
         }
+        Ok(self)
     }
 }
 impl DesignEvaluator for Evaluator {
@@ -616,10 +662,22 @@ impl DesignEvaluator for Evaluator {
         &mut self,
         samples: ArrayView2<'_, f64>,
     ) -> designopt_core::Result<DesignEvaluation> {
-        match self {
-            Self::Leaf(value) => value.evaluate(samples),
-            Self::Native { evaluator, .. } => evaluator.evaluate(samples),
+        match &mut self.source {
+            EvaluatorSource::Leaf(value) => value.evaluate(samples),
+            EvaluatorSource::Native { evaluator, .. } => evaluator.evaluate(samples),
         }
+    }
+
+    /// Call the host snapshot once with the evaluator, or return `None` without one.
+    fn snapshot(&self) -> designopt_core::Result<Option<designopt_core::EvaluationMetadata>> {
+        let Some(snapshot) = &self.snapshot else {
+            return Ok(None);
+        };
+        snapshot
+            .slot
+            .invoke(&snapshot.callback, vec![snapshot.evaluator.clone()])
+            .and_then(|value| crate::ops::metadata::from_host(&value))
+            .map_err(native_callback)
     }
 }
 /// Own one concrete native evaluator and its shared observational latch.
@@ -805,6 +863,19 @@ fn compensation(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
         }) as Box<dyn CompensationDistance>),
         (None, None) => None,
     };
+    // Host metadata of one start of a batched base call: the call metadata and the zero-based row.
+    if let Some(value) = args.optional("start_batch_row_metadata") {
+        let callback = value.as_callback()?.clone();
+        let slot = slot.clone();
+        callbacks.start_batch_row_metadata = Some(Box::new(
+            move |metadata: &designopt_core::EvaluationMetadata, row: usize| {
+                crate::ops::metadata::to_host(Some(metadata))
+                    .and_then(|value| slot.invoke(&callback, vec![value, Value::UInt(row as u64)]))
+                    .and_then(|value| crate::ops::metadata::from_host(&value))
+                    .map_err(native_callback)
+            },
+        ));
+    }
     let precomputed = args
         .optional("precomputed_designs")
         .map(matrix)
@@ -823,7 +894,12 @@ fn compensation(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
     ))
 }
 /// Copy compensation diagnostics while retaining optional selected evaluations as canonical native state.
-fn compensation_diagnostics(value: &CompensationDiagnostics) -> BridgeResult<Value> {
+///
+/// Each retained base record also gets the key `evaluation_metadata`: the metadata of its verified base
+/// evaluation (see `ops::metadata::to_host`), or None. Serde skips that field, so the bridge adds it.
+pub(crate) fn compensation_diagnostics_value(
+    value: &CompensationDiagnostics,
+) -> BridgeResult<Value> {
     let mut record = to_value(value)?;
     let rows = value
         .samples
@@ -838,6 +914,25 @@ fn compensation_diagnostics(value: &CompensationDiagnostics) -> BridgeResult<Val
                     .map(evaluation_value)
                     .unwrap_or(Value::None),
             )?;
+            if let Some(records) = &row.base_evaluation_records_optimization {
+                let values = records
+                    .iter()
+                    .map(|base| {
+                        let mut entry = to_value(base)?;
+                        set(
+                            &mut entry,
+                            "evaluation_metadata",
+                            crate::ops::metadata::to_host(base.evaluation_metadata.as_ref())?,
+                        )?;
+                        Ok(entry)
+                    })
+                    .collect::<BridgeResult<Vec<_>>>()?;
+                set(
+                    &mut item,
+                    "base_evaluation_records_optimization",
+                    Value::List(values),
+                )?;
+            }
             Ok(item)
         })
         .collect::<BridgeResult<Vec<_>>>()?;
@@ -881,7 +976,7 @@ fn diagnostics_value(node: &Node) -> BridgeResult<Value> {
             .map(|value| value.unwrap_or(Value::None)),
         Node::Compensation { evaluator, .. } => evaluator
             .diagnostics()
-            .map(compensation_diagnostics)
+            .map(compensation_diagnostics_value)
             .transpose()
             .map(|value| value.unwrap_or(Value::None)),
     }
@@ -1057,7 +1152,7 @@ pub(super) fn register(registry: &mut Registry) {
             Operation {
                 name: "NativeEvaluator.compensation",
                 family: "sso_regions",
-                doc: "Optimize native B-space coordinates for fixed A-space rows with the sequential solver. A selected row is an evaluated start or a verified refinement. A custom distance is either distance(first, second) -> real, called once per A-space pair, or distance_batch(query, candidates) -> one real per candidate row, called once per native request. Supply at most one form.",
+                doc: "Optimize native B-space coordinates for fixed A-space rows with the sequential solver. A selected row is an evaluated start or a verified refinement. A custom distance is either distance(first, second) -> real, called once per A-space pair, or distance_batch(query, candidates) -> one real per candidate row, called once per native request. Supply at most one form. With options.batch_start_evaluation, one base call evaluates all starts of an A-space row; start_batch_row_metadata(call_metadata, row) -> metadata or None then gives each start its own metadata (row is zero-based within that call). Without it a batched start has no metadata. A call without metadata makes no callback call.",
                 params: &[
                     p("base", Object),
                     p("a_mask", BoolArray),
@@ -1068,6 +1163,7 @@ pub(super) fn register(registry: &mut Registry) {
                     k("distance", Optional(&Callback), "None"),
                     k("distance_batch", Optional(&Callback), "None"),
                     k("scorers", Optional(&Record), "None"),
+                    k("start_batch_row_metadata", Optional(&Callback), "None"),
                 ],
                 run: compensation,
             },

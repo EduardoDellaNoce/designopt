@@ -1,7 +1,7 @@
 //! Native family options and operation handlers.
 
 use super::components::prepared_regions;
-use super::family_execution::{HostOptimizer, prepared_assignments};
+use super::family_execution::{HostMetaheuristic, HostOptimizer, prepared_assignments};
 use super::shared::*;
 use crate::ops::evidence::{array_value, to_value};
 use crate::*;
@@ -93,6 +93,10 @@ fn common_options(dictionary: Option<&Value>) -> BridgeResult<CommonDesignOption
                 | "score_optimizer_options" => {}
                 "check_existing_samples" => options.check_existing_samples = read(value)?,
                 "use_variant_score" => options.use_variant_score = read(value)?,
+                "variant_score_policy" => {
+                    options.variant_score_policy = super::sso::scoring_from_value(value)?
+                }
+                "variant_score_weights" => options.variant_score_weights = scalar_vector(value)?,
                 "feasibility_tolerance" => options.feasibility_tolerance = read(value)?,
                 "search" => options.search = continuous_options(Some(value))?,
                 "check_with_linear_program" => options.check_with_linear_program = read(value)?,
@@ -205,6 +209,9 @@ fn family_options(dictionary: Option<&Value>) -> BridgeResult<FamilyOptimization
                         .is_ok_and(|name| name == "exhaustive")
                     {
                         FamilyAssignmentSearch::Exhaustive
+                    } else if value.as_text().is_ok_and(|name| name == "custom") {
+                        // The host `metaheuristic` callback proposes the labels.
+                        FamilyAssignmentSearch::Custom
                     } else {
                         let dictionary = value;
                         if dictionary.as_record()?.len() != 1 {
@@ -223,6 +230,10 @@ fn family_options(dictionary: Option<&Value>) -> BridgeResult<FamilyOptimization
                 "common_design" => options.common_design = common_options(Some(value))?,
                 "feasibility_tolerance" => options.feasibility_tolerance = read(value)?,
                 "use_variant_score" => options.use_variant_score = read(value)?,
+                "variant_score_policy" => {
+                    options.variant_score_policy = super::sso::scoring_from_value(value)?
+                }
+                "variant_score_weights" => options.variant_score_weights = scalar_vector(value)?,
                 "retain_candidates" => options.retain_candidates = read(value)?,
                 "reuse_evaluated_costs" => options.reuse_evaluated_costs = read(value)?,
                 "assignment_streams" => options.assignment_streams = assignment_streams(value)?,
@@ -856,6 +867,33 @@ fn common_workflow(
             "sampler applies only to random grouping",
         ));
     }
+    // Host variant scorers: [deficits, weights] -> one finite score per row.
+    let variant_good_callback = args.optional("variant_good");
+    let variant_bad_callback = args.optional("variant_bad");
+    let mut variant_good = |deficits: ArrayView2<'_, f64>, weights: ArrayView1<'_, f64>| {
+        callback_result(
+            callback_value(
+                variant_good_callback.expect("supplied variant_good callback"),
+                vec![array_value(&deficits), array_value(&weights)],
+                None,
+                &latch,
+            )
+            .and_then(|value| vector(&value)),
+            &latch,
+        )
+    };
+    let mut variant_bad = |deficits: ArrayView2<'_, f64>, weights: ArrayView1<'_, f64>| {
+        callback_result(
+            callback_value(
+                variant_bad_callback.expect("supplied variant_bad callback"),
+                vec![array_value(&deficits), array_value(&weights)],
+                None,
+                &latch,
+            )
+            .and_then(|value| vector(&value)),
+            &latch,
+        )
+    };
     let common = CommonDesignExecution {
         constraint: constraint.map(|_| &mut physical_callback as &mut VariantConstraint<'_>),
         score: score_callback.map(|_| &mut score as &mut CommonScore<'_>),
@@ -864,7 +902,12 @@ fn common_workflow(
         optimizer: optimizer
             .as_mut()
             .map(|value| value as &mut dyn FamilyContinuousOptimizer),
-        variant_scorers: Default::default(),
+        variant_scorers: designopt_sso::family::VariantScorers {
+            variant_good: variant_good_callback
+                .map(|_| &mut variant_good as &mut dyn designopt_core::DeficitScore),
+            variant_bad: variant_bad_callback
+                .map(|_| &mut variant_bad as &mut dyn designopt_core::DeficitScore),
+        },
     };
     match workflow {
         CommonWorkflow::Find => {
@@ -1091,6 +1134,15 @@ fn family_search(
             HostOptimizer::new(value, setting(nested, "score_optimizer_options")?, context)
         })
         .transpose()?;
+    let mut metaheuristic = args
+        .optional("metaheuristic")
+        .map(|value| HostMetaheuristic::new(value, args.optional("metaheuristic_options"), context))
+        .transpose()?;
+    if metaheuristic.is_none() && args.optional("metaheuristic_options").is_some() {
+        return Err(BridgeError::invalid(
+            "metaheuristic_options needs a metaheuristic",
+        ));
+    }
     let cost = args.required("cost")?;
     let constraint = args.optional("constraint");
     let family_constraint = args.optional("family_constraint");
@@ -1172,6 +1224,33 @@ fn family_search(
             &latch,
         )
     };
+    // Host variant scorers: [deficits, weights] -> one finite score per row.
+    let variant_good_callback = args.optional("variant_good");
+    let variant_bad_callback = args.optional("variant_bad");
+    let mut variant_good = |deficits: ArrayView2<'_, f64>, weights: ArrayView1<'_, f64>| {
+        callback_result(
+            callback_value(
+                variant_good_callback.expect("supplied variant_good callback"),
+                vec![array_value(&deficits), array_value(&weights)],
+                None,
+                &latch,
+            )
+            .and_then(|value| vector(&value)),
+            &latch,
+        )
+    };
+    let mut variant_bad = |deficits: ArrayView2<'_, f64>, weights: ArrayView1<'_, f64>| {
+        callback_result(
+            callback_value(
+                variant_bad_callback.expect("supplied variant_bad callback"),
+                vec![array_value(&deficits), array_value(&weights)],
+                None,
+                &latch,
+            )
+            .and_then(|value| vector(&value)),
+            &latch,
+        )
+    };
     let mut execution = FamilyExecution {
         prepared_assignments: prepared_assignments(args.optional("prepared_assignments"))?,
         optimizer: optimizer
@@ -1188,13 +1267,44 @@ fn family_search(
                 optimizer: common_optimizer
                     .as_mut()
                     .map(|value| value as &mut dyn FamilyContinuousOptimizer),
-                variant_scorers: Default::default(),
+                variant_scorers: designopt_sso::family::VariantScorers {
+                    variant_good: variant_good_callback
+                        .map(|_| &mut variant_good as &mut dyn designopt_core::DeficitScore),
+                    variant_bad: variant_bad_callback
+                        .map(|_| &mut variant_bad as &mut dyn designopt_core::DeficitScore),
+                },
             },
             finder: finder_callback.map(|_| &mut configured_finder as &mut CommonDesignFinder<'_>),
         },
-        metaheuristic: None,
+        metaheuristic: metaheuristic
+            .as_mut()
+            .map(|value| value as &mut dyn AssignmentMetaheuristic),
     };
-    let family_options = family_options(options)?;
+    let mut family_options = family_options(options)?;
+    // A host metaheuristic selects the custom search, as in DesignOptPy. Another explicit search
+    // would leave the callback unused, and the custom search has no proposals without one.
+    let custom = matches!(
+        family_options.assignment_search,
+        FamilyAssignmentSearch::Custom
+    );
+    match (
+        execution.metaheuristic.is_some(),
+        setting(options, "assignment_search")?.is_some(),
+        custom,
+    ) {
+        (true, false, _) => family_options.assignment_search = FamilyAssignmentSearch::Custom,
+        (true, true, false) => {
+            return Err(BridgeError::invalid(
+                "metaheuristic needs assignment_search custom",
+            ));
+        }
+        (false, _, true) => {
+            return Err(BridgeError::invalid(
+                "assignment_search custom needs a metaheuristic",
+            ));
+        }
+        _ => {}
+    }
     let variant_constraint =
         constraint.map(|_| &mut physical_callback as &mut VariantConstraint<'_>);
     let cancellation_callback = cancellation.map(|_| &mut cancel as &mut dyn FnMut() -> bool);
@@ -1269,6 +1379,15 @@ fn family_result_value(result: &FamilyOptimizationResult) -> BridgeResult<Value>
         "subset_results",
         subsets_value(&result.subset_results)?,
     )?;
+    // The custom search reports its selection as an assignment object, as `best.assignment` is.
+    set(
+        &mut output,
+        "selected_assignment",
+        result
+            .selected_assignment
+            .as_ref()
+            .map_or(Value::None, assignment_value),
+    )?;
     set(
         &mut output,
         "assignment_results",
@@ -1295,6 +1414,20 @@ fn restricted(args: &Args, _context: &mut CallContext) -> BridgeResult<Value> {
     to_value(&restricted_assignment_schemes(
         &read::<Vec<usize>>(args.required("n_variants")?)?,
         &read::<Vec<Vec<Vec<bool>>>>(args.required("patterns_by_component")?)?,
+        assignment_order(
+            args.optional("order")
+                .map(Value::as_text)
+                .transpose()?
+                .unwrap_or("by-groups"),
+        )?,
+        args.optional("evaluation_budget").map(read).transpose()?,
+    )?)
+}
+
+/// Enumerate every set partition of `n_variants` variants in the selected order under an optional state budget.
+fn enumerate(args: &Args, _context: &mut CallContext) -> BridgeResult<Value> {
+    to_value(&enumerate_assignment_schemes(
+        args.usize("n_variants")?,
         assignment_order(
             args.optional("order")
                 .map(Value::as_text)
@@ -1369,6 +1502,8 @@ pub(super) fn register(registry: &mut Registry) {
                     k("constraint", Optional(&Callback), "None"),
                     k("constraint_options", Optional(&Record), "None"),
                     k("cancellation", Optional(&Callback), "None"),
+                    k("variant_good", Optional(&Callback), "None"),
+                    k("variant_bad", Optional(&Callback), "None"),
                     k("optimizer", Optional(&Callback), "None"),
                 ],
                 run: find_common,
@@ -1386,6 +1521,8 @@ pub(super) fn register(registry: &mut Registry) {
                     k("constraint", Optional(&Callback), "None"),
                     k("constraint_options", Optional(&Record), "None"),
                     k("cancellation", Optional(&Callback), "None"),
+                    k("variant_good", Optional(&Callback), "None"),
+                    k("variant_bad", Optional(&Callback), "None"),
                     k("finder", Optional(&Callback), "None"),
                     k("sampler", Optional(&Callback), "None"),
                 ],
@@ -1404,6 +1541,8 @@ pub(super) fn register(registry: &mut Registry) {
                     k("constraint", Optional(&Callback), "None"),
                     k("constraint_options", Optional(&Record), "None"),
                     k("cancellation", Optional(&Callback), "None"),
+                    k("variant_good", Optional(&Callback), "None"),
+                    k("variant_bad", Optional(&Callback), "None"),
                     k("finder", Optional(&Callback), "None"),
                 ],
                 run: commonality,
@@ -1411,7 +1550,7 @@ pub(super) fn register(registry: &mut Registry) {
             Operation {
                 name: "optimize_product_family",
                 family: "sso_regions",
-                doc: "Optimize native packed family costs with separate group inequalities and complete-family residual channels. High-level native local constrained defaults stay unchanged. Final native checks qualify every host proposal.",
+                doc: "Optimize native packed family costs with separate group inequalities and complete-family residual channels. High-level native local constrained defaults stay unchanged. Final native checks qualify every host proposal. options.assignment_search is exhaustive (default), {genetic: {...}}, or custom. A metaheuristic callback selects custom (another explicit search is an input error) and replaces the outer search: it is called once as metaheuristic(lower_bounds, upper_bounds[, metaheuristic_options]) with index arrays of n - 1 zeros and [1, ..., n - 1] for n products, asks for the cost of one label vector with the scope service sso_regions.assignment_cost(labels) -> real (n - 1 reduced labels inside the bounds or n full labels; +inf for an assignment without a verified design or after a budget or cancellation stop; invalid labels fail the request and the call), and returns {assignment_values, output=None}. The result then reports selected_assignment (an AssignmentScheme) and metaheuristic_output; both are None for the built-in searches.",
                 params: &[
                     p("cost", Callback),
                     k("boxes", Optional(&List), "None"),
@@ -1425,11 +1564,15 @@ pub(super) fn register(registry: &mut Registry) {
                     k("family_constraint", Optional(&Callback), "None"),
                     k("family_constraint_options", Optional(&Record), "None"),
                     k("cancellation", Optional(&Callback), "None"),
+                    k("variant_good", Optional(&Callback), "None"),
+                    k("variant_bad", Optional(&Callback), "None"),
                     k("prepared_assignments", Optional(&List), "None"),
                     k("optimizer", Optional(&Callback), "None"),
                     k("optimizer_options", Optional(&Record), "None"),
                     k("common_optimizer", Optional(&Callback), "None"),
                     k("finder", Optional(&Callback), "None"),
+                    k("metaheuristic", Optional(&Callback), "None"),
+                    k("metaheuristic_options", Optional(&Record), "None"),
                 ],
                 run: optimize_family,
             },
@@ -1449,10 +1592,23 @@ pub(super) fn register(registry: &mut Registry) {
                     k("family_constraint", Optional(&Callback), "None"),
                     k("family_constraint_options", Optional(&Record), "None"),
                     k("cancellation", Optional(&Callback), "None"),
+                    k("variant_good", Optional(&Callback), "None"),
+                    k("variant_bad", Optional(&Callback), "None"),
                     k("prepared_assignments", Optional(&List), "None"),
                     k("finder", Optional(&Callback), "None"),
                 ],
                 run: optimize_family_runs,
+            },
+            Operation {
+                name: "enumerate_assignment_schemes",
+                family: "sso_regions",
+                doc: "Enumerate every set partition of n_variants variants (order by-groups or restricted-growth) as canonical assignments. Return {schemes, complete, stop_reason, visited_states}; with evaluation_budget (None: no limit) the search stops after that many entered states and keeps the prefix it found (complete false, stop_reason evaluation-budget).",
+                params: &[
+                    p("n_variants", UInt),
+                    k("order", Text, "by-groups"),
+                    k("evaluation_budget", Optional(&UInt), "None"),
+                ],
+                run: enumerate,
             },
             Operation {
                 name: "restricted_assignment_schemes",

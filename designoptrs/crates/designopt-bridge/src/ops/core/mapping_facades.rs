@@ -443,7 +443,7 @@ pub(super) fn register(registry: &mut Registry) {
     add_class(
         registry,
         "SurrogateMapping",
-        "Native prediction/default channels with independent trusted ranges. Present models override defaults; skipped rows get positive infinity and explicit skip masks. mean_only=True predicts model means only; the retained Predictions then have no deviations.",
+        "Native prediction/default channels with independent trusted ranges. Present models override defaults; skipped rows get positive infinity and explicit skip masks. mean_only=True predicts model means only; the retained Predictions then have no deviations. performance_measure_index and feasibility_measure_index (None: every column; else a nonempty list of zero-based prediction columns, in order) select model columns. A trusted range or a measure index without the model of its group fails at construction.",
         const {
             &[
                 kw("performance_model", ParamKind::Any, "None"),
@@ -453,6 +453,8 @@ pub(super) fn register(registry: &mut Registry) {
                 kw("performance_trusted_range", ParamKind::Any, "None"),
                 kw("feasibility_trusted_range", ParamKind::Any, "None"),
                 kw("mean_only", ParamKind::Bool, "false"),
+                kw("performance_measure_index", ParamKind::Any, "None"),
+                kw("feasibility_measure_index", ParamKind::Any, "None"),
             ]
         },
         |a, _| {
@@ -482,6 +484,16 @@ pub(super) fn register(registry: &mut Registry) {
                     a.optional("feasibility_trusted_range")
                         .map(a2)
                         .transpose()?,
+                )?
+                .with_performance_measure_index(
+                    a.optional("performance_measure_index")
+                        .map(indices)
+                        .transpose()?,
+                )?
+                .with_feasibility_measure_index(
+                    a.optional("feasibility_measure_index")
+                        .map(indices)
+                        .transpose()?,
                 )?;
             let inner = match (performance, feasibility) {
                 (None, None) => SurrogateInner::Neither(native),
@@ -491,6 +503,8 @@ pub(super) fn register(registry: &mut Registry) {
                     SurrogateInner::Both(native.with_performance_model(p).with_feasibility_model(f))
                 }
             };
+            // The models attach after the ranges and indices, so check the group requirements now.
+            surrogate!(&inner, mapping, mapping.validate())?;
             Ok(Value::Object(ObjectCell::new(
                 "SurrogateMapping",
                 SurrogateState {

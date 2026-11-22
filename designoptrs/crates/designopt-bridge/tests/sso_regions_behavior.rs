@@ -5,7 +5,10 @@ use designopt_bridge::{
 };
 use designopt_core::{DesignBox, DesignEvaluation};
 use ndarray::{Array1, Array2};
-use std::{cell::Cell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 /// Build the bridge argument envelope with copied positional and keyword values.
 fn arguments(positional: Vec<Value>, keywords: Vec<(&str, Value)>) -> Value {
@@ -814,4 +817,858 @@ fn host_regions_cross_threads_but_call_hosts_only_on_their_owner_thread() {
         &Rc::new(Cell::new(false)),
     );
     assert!(released.get());
+}
+
+/// Sampler options take the DesignOptPy names of B1 rename 2, and the old names fail.
+///
+/// Regression: the bridge reads `maximum_proposals` or `batch_size` again, so C, C++, and Julia callers
+/// use a spelling that DesignOptPy and the Python binding do not have.
+#[test]
+fn region_sampler_options_use_the_shared_names() {
+    let registry = Registry::standard();
+    let region = registry
+        .call(
+            "CandidateRegion.box_region",
+            &arguments(vec![unit_box()], vec![]),
+        )
+        .expect("native region")
+        .value;
+    let options = Value::Record(vec![
+        ("maximum_evaluations".into(), Value::UInt(100)),
+        ("maximum_refill_batch_size".into(), Value::UInt(2)),
+    ]);
+    let result = registry
+        .call(
+            "sample_region",
+            &arguments(
+                vec![region.clone(), Value::UInt(3)],
+                vec![("options", options)],
+            ),
+        )
+        .expect("renamed options")
+        .value;
+    assert_eq!(
+        field(&result, "samples").as_real_array().expect("rows").0,
+        &[3, 1]
+    );
+    for old in ["maximum_proposals", "batch_size"] {
+        let error = registry
+            .call(
+                "sample_region",
+                &arguments(
+                    vec![region.clone(), Value::UInt(3)],
+                    vec![("options", Value::Record(vec![(old.into(), Value::UInt(5))]))],
+                ),
+            )
+            .expect_err("old sampler name");
+        assert_eq!(error.kind, ErrorKind::InvalidInput);
+        assert!(error.message.contains(old), "{}", error.message);
+    }
+}
+
+/// Cost of a family design: the number of groups of its assignment, so fewer groups cost less.
+struct GroupCount;
+impl HostCallback for GroupCount {
+    /// Read the group count of the `AssignmentScheme` object that follows the design vector.
+    fn call(&self, args: Value, _scope: &mut CallScope<'_>) -> Result<Value, HostFailure> {
+        let values = args
+            .as_list()
+            .map_err(|error| HostFailure::new(error.message))?;
+        let groups = values[1]
+            .as_object()
+            .and_then(|object| {
+                object.with::<designopt_sso::family::AssignmentScheme, _>(|assignment| {
+                    Ok(assignment.number_of_groups())
+                })
+            })
+            .map_err(|error| HostFailure::new(error.message))?;
+        Ok(Value::Real(groups as f64))
+    }
+}
+
+/// Host outer search that asks the native cost of fixed label vectors through the scope service.
+///
+/// It records the bounds and the costs, ignores failed requests (to show that the native error wins),
+/// and returns the first cheapest proposal with an output text.
+struct FixedProposals {
+    proposals: Vec<Vec<u64>>,
+    bounds: Rc<RefCell<Vec<Vec<u64>>>>,
+    costs: Rc<RefCell<Vec<Option<f64>>>>,
+}
+impl HostCallback for FixedProposals {
+    /// Request each proposal once and select the cheapest answered one.
+    fn call(&self, args: Value, scope: &mut CallScope<'_>) -> Result<Value, HostFailure> {
+        let values = args
+            .as_list()
+            .map_err(|error| HostFailure::new(error.message))?;
+        for bound in values {
+            let (_, data) = bound
+                .as_index_array()
+                .map_err(|error| HostFailure::new(error.message))?;
+            self.bounds.borrow_mut().push(data.to_vec());
+        }
+        let mut best: Option<(f64, &Vec<u64>)> = None;
+        for labels in &self.proposals {
+            let request = Value::index_array(vec![labels.len()], labels.clone())
+                .map_err(|error| HostFailure::new(error.message))?;
+            let cost = scope
+                .request("sso_regions.assignment_cost", &request)
+                .and_then(|value| value.as_real())
+                .ok();
+            self.costs.borrow_mut().push(cost);
+            if let Some(cost) = cost
+                && best.is_none_or(|(lowest, _)| cost < lowest)
+            {
+                best = Some((cost, labels));
+            }
+        }
+        let selected = best.map_or_else(Vec::new, |(_, labels)| labels.clone());
+        Ok(Value::Record(vec![
+            (
+                "assignment_values".into(),
+                Value::index_array(vec![selected.len()], selected)
+                    .map_err(|error| HostFailure::new(error.message))?,
+            ),
+            ("output".into(), Value::Text("fixed proposals".into())),
+        ]))
+    }
+}
+
+/// Outcome of one custom family search: the result, the bounds that the host saw, and its costs.
+type CustomSearch = (
+    designopt_bridge::BridgeResult<Value>,
+    Vec<Vec<u64>>,
+    Vec<Option<f64>>,
+);
+
+/// Run a family search over three intervals with a host outer search and an optional explicit search.
+///
+/// Only products 0 and 1 overlap, so `[0, 0, 1]` (two groups) is the cheapest feasible assignment.
+fn custom_family_search(proposals: Vec<Vec<u64>>, assignment_search: Option<&str>) -> CustomSearch {
+    let registry = Registry::standard();
+    let boxes = [[0.0, 1.0], [0.5, 1.5], [2.0, 3.0]]
+        .into_iter()
+        .map(|[lower, upper]| {
+            Value::Object(ObjectCell::new(
+                "DesignBox",
+                DesignBox::new(Array1::from_vec(vec![lower]), Array1::from_vec(vec![upper]))
+                    .expect("interval"),
+            ))
+        })
+        .collect();
+    let bounds = Rc::new(RefCell::new(Vec::new()));
+    let costs = Rc::new(RefCell::new(Vec::new()));
+    let mut options = vec![(
+        "continuous".to_string(),
+        Value::Record(vec![
+            ("method".into(), Value::Text("coordinate-poll".into())),
+            ("maximum_iterations".into(), Value::UInt(20)),
+        ]),
+    )];
+    if let Some(search) = assignment_search {
+        options.push(("assignment_search".into(), Value::Text(search.into())));
+    }
+    let result = registry
+        .call(
+            "optimize_product_family",
+            &arguments(
+                vec![Value::Callback(CallbackCell::new(GroupCount))],
+                vec![
+                    ("boxes", Value::List(boxes)),
+                    ("options", Value::Record(options)),
+                    ("seed", Value::UInt(3)),
+                    (
+                        "metaheuristic",
+                        Value::Callback(CallbackCell::new(FixedProposals {
+                            proposals,
+                            bounds: Rc::clone(&bounds),
+                            costs: Rc::clone(&costs),
+                        })),
+                    ),
+                ],
+            ),
+        )
+        .map(|output| output.value);
+    let bounds = bounds.borrow().clone();
+    let costs = costs.borrow().clone();
+    (result, bounds, costs)
+}
+
+/// A host metaheuristic selects the custom family search, receives the reduced label bounds, asks the
+/// cost of reduced and full labels through `sso_regions.assignment_cost`, and gets its selection back
+/// as an `AssignmentScheme` object. A failed cost request is the error of the call, also when the host
+/// ignores it, and another explicit search with a metaheuristic is an input error.
+///
+/// Regression: C, C++, and Julia callers cannot replace the outer assignment search, receive other
+/// bounds or costs than the native custom search defines, or have invalid labels pass silently.
+#[test]
+fn host_metaheuristic_asks_assignment_costs_through_the_scope_service() {
+    let (result, bounds, costs) = custom_family_search(
+        vec![
+            vec![0, 1],
+            vec![1, 0],
+            vec![5, 5, 9],
+            vec![1, 2],
+            vec![0, 0],
+        ],
+        None,
+    );
+    let result = result.expect("custom family search");
+    assert_eq!(bounds, vec![vec![0, 0], vec![1, 2]]);
+    assert_eq!(
+        costs,
+        vec![
+            Some(2.0),
+            Some(f64::INFINITY),
+            Some(2.0),
+            Some(3.0),
+            Some(f64::INFINITY)
+        ]
+    );
+    assert_eq!(
+        field(&result, "assignment_search").as_text().expect("name"),
+        "custom"
+    );
+    let groups = field(&result, "selected_assignment")
+        .as_object()
+        .expect("assignment object")
+        .with::<designopt_sso::family::AssignmentScheme, _>(|assignment| {
+            Ok(assignment.groups().to_vec())
+        })
+        .expect("groups");
+    assert_eq!(groups, vec![0, 0, 1]);
+    assert_eq!(
+        field(&result, "metaheuristic_output")
+            .as_text()
+            .expect("text"),
+        "fixed proposals"
+    );
+
+    // Reduced labels [2, 0] exceed the upper bound 1 of product 1.
+    let (result, _, costs) = custom_family_search(vec![vec![2, 0], vec![0, 1]], None);
+    let error = result.expect_err("invalid labels");
+    assert_eq!(error.kind, ErrorKind::InvalidInput);
+    assert!(
+        error
+            .message
+            .ends_with("metaheuristic assignment is outside its integer bounds"),
+        "{}",
+        error.message
+    );
+    // The first error also answers every later request.
+    assert_eq!(costs, vec![None, None]);
+
+    let (result, _, _) = custom_family_search(vec![vec![0, 1]], Some("exhaustive"));
+    let error = result.expect_err("unused metaheuristic");
+    assert_eq!(error.kind, ErrorKind::InvalidInput);
+    assert_eq!(
+        error.message,
+        "metaheuristic needs assignment_search custom"
+    );
+}
+
+/// Host base sampler that fills every requested row with one value and counts its calls.
+struct ConstantSampler {
+    value: f64,
+    calls: Rc<Cell<usize>>,
+}
+impl HostCallback for ConstantSampler {
+    /// Reply to `[box, count, seed]` with a `(count, box width)` matrix of one constant value.
+    fn call(&self, args: Value, _scope: &mut CallScope<'_>) -> Result<Value, HostFailure> {
+        self.calls.set(self.calls.get() + 1);
+        let values = args
+            .as_list()
+            .map_err(|error| HostFailure::new(error.message))?;
+        let width = values[0]
+            .as_object()
+            .and_then(|object| object.with::<DesignBox, _>(|bounds| Ok(bounds.dimension())))
+            .map_err(|error| HostFailure::new(error.message))?;
+        let count = values[1]
+            .as_usize()
+            .map_err(|error| HostFailure::new(error.message))?;
+        Value::real_array(vec![count, width], vec![self.value; count * width])
+            .map_err(|error| HostFailure::new(error.message))
+    }
+}
+
+/// Run one component feasible sampler on the unit interval with a constant host base sampler.
+fn constant_component_samples(
+    operation: &str,
+    value: f64,
+) -> (designopt_bridge::BridgeResult<Value>, usize) {
+    let registry = Registry::standard();
+    let region = registry
+        .call(
+            "CandidateRegion.box_region",
+            &arguments(vec![unit_box()], vec![]),
+        )
+        .expect("native region")
+        .value;
+    let layout = Value::Object(
+        registry
+            .new_object(
+                "ComponentLayout",
+                &arguments(
+                    vec![
+                        Value::List(vec![Value::List(vec![Value::UInt(0)])]),
+                        Value::UInt(1),
+                    ],
+                    vec![],
+                ),
+            )
+            .expect("layout")
+            .object,
+    );
+    let calls = Rc::new(Cell::new(0));
+    let sampler = Value::Callback(CallbackCell::new(ConstantSampler {
+        value,
+        calls: Rc::clone(&calls),
+    }));
+    let result = registry
+        .call(
+            operation,
+            &arguments(
+                vec![Value::List(vec![region]), layout, Value::UInt(3)],
+                vec![("sampler", sampler)],
+            ),
+        )
+        .map(|output| output.value);
+    (result, calls.get())
+}
+
+/// A host base sampler draws the proposals of both component feasible samplers, and native code still
+/// rejects rows outside the proposal box.
+///
+/// Regression: C, C++, and Julia callers cannot replace the uniform proposals of
+/// `sample_individual_feasible` and `sample_all_feasible`, or a sampler row outside the box passes.
+#[test]
+fn component_feasible_samplers_draw_proposals_from_a_host_sampler() {
+    for operation in ["sample_individual_feasible", "sample_all_feasible"] {
+        let (result, calls) = constant_component_samples(operation, 0.25);
+        let result = result.expect("host proposals");
+        assert!(calls > 0, "{operation}");
+        let (shape, data) = field(&result, "samples").as_real_array().expect("rows");
+        assert_eq!(shape, &[3, 1], "{operation}");
+        assert!(data.iter().all(|value| *value == 0.25), "{operation}");
+
+        let (result, _) = constant_component_samples(operation, 2.0);
+        let error = result.expect_err("rows outside the box");
+        assert_eq!(error.kind, ErrorKind::InvalidInput, "{operation}");
+        assert!(
+            error
+                .message
+                .contains("sampler samples must lie within the proposal box"),
+            "{operation}: {}",
+            error.message
+        );
+    }
+}
+
+/// Host evaluator that attaches a plain metadata record `{call, rows}` to every batch.
+struct MetadataLeaf {
+    calls: Rc<Cell<usize>>,
+}
+impl HostCallback for MetadataLeaf {
+    /// Build the evaluation through the registry constructor with its `metadata` keyword.
+    fn call(&self, args: Value, _scope: &mut CallScope<'_>) -> Result<Value, HostFailure> {
+        self.calls.set(self.calls.get() + 1);
+        let rows = args
+            .as_list()
+            .map_err(|error| HostFailure::new(error.message))?[0]
+            .as_real_array()
+            .map_err(|error| HostFailure::new(error.message))?
+            .0[0];
+        let metadata = Value::Record(vec![
+            ("call".into(), Value::UInt(self.calls.get() as u64)),
+            ("rows".into(), Value::UInt(rows as u64)),
+        ]);
+        Registry::shared()
+            .new_object(
+                "DesignEvaluation",
+                &arguments(
+                    vec![Value::RealArray {
+                        shape: vec![rows, 1],
+                        data: vec![-1.0; rows],
+                    }],
+                    vec![("metadata", metadata)],
+                ),
+            )
+            .map(|output| Value::Object(output.object))
+            .map_err(|error| HostFailure::new(error.message))
+    }
+}
+
+/// Host snapshot that checks that it receives the evaluator argument and returns a plain record.
+struct Snapshot {
+    calls: Rc<Cell<usize>>,
+}
+impl HostCallback for Snapshot {
+    /// Return `{label, evaluator_is_callback}` for the one evaluator argument.
+    fn call(&self, args: Value, _scope: &mut CallScope<'_>) -> Result<Value, HostFailure> {
+        self.calls.set(self.calls.get() + 1);
+        let values = args
+            .as_list()
+            .map_err(|error| HostFailure::new(error.message))?;
+        Ok(Value::Record(vec![
+            ("label".into(), Value::Text("leaf".into())),
+            (
+                "evaluator_is_callback".into(),
+                Value::Bool(values.len() == 1 && matches!(values[0], Value::Callback(_))),
+            ),
+            ("scale".into(), Value::Real(f64::NEG_INFINITY)),
+        ]))
+    }
+}
+
+/// Plain host metadata travels unchanged from the evaluator to the box iteration records, and a host
+/// `evaluator_snapshot` runs once with the evaluator and fills the result key.
+///
+/// Regression: C, C++, and Julia callers lose the metadata that their evaluator attaches, get no
+/// snapshot record, or the bridge changes a returned plain value (for example a signed infinity).
+#[test]
+fn plain_evaluator_metadata_and_snapshot_reach_the_box_records() {
+    let registry = Registry::standard();
+    let calls = Rc::new(Cell::new(0));
+    let snapshots = Rc::new(Cell::new(0));
+    let evaluator = Value::Callback(CallbackCell::new(MetadataLeaf {
+        calls: Rc::clone(&calls),
+    }));
+    let domain = Value::Object(ObjectCell::new(
+        "DesignBox",
+        DesignBox::new(Array1::from_vec(vec![-1.0]), Array1::from_vec(vec![2.0])).expect("domain"),
+    ));
+    let options = Value::Record(vec![
+        ("number_samples".into(), Value::UInt(4)),
+        ("maximum_iterations".into(), Value::UInt(2)),
+        ("save_evaluation_metadata".into(), Value::Bool(true)),
+    ]);
+    let result = registry
+        .call(
+            "optimize_box",
+            &arguments(
+                vec![evaluator, unit_box(), domain],
+                vec![
+                    ("options", options),
+                    (
+                        "evaluator_snapshot",
+                        Value::Callback(CallbackCell::new(Snapshot {
+                            calls: Rc::clone(&snapshots),
+                        })),
+                    ),
+                ],
+            ),
+        )
+        .expect("box run")
+        .value;
+    assert_eq!(snapshots.get(), 1);
+    let snapshot = field(&result, "evaluator_snapshot");
+    assert_eq!(field(snapshot, "label").as_text().expect("label"), "leaf");
+    assert!(
+        field(snapshot, "evaluator_is_callback")
+            .as_bool()
+            .expect("flag")
+    );
+    assert_eq!(
+        field(snapshot, "scale").as_real().expect("scale"),
+        f64::NEG_INFINITY
+    );
+    let iterations = field(&result, "iterations").as_list().expect("records");
+    assert!(!iterations.is_empty());
+    for (index, record) in iterations.iter().enumerate() {
+        let metadata = field(record, "evaluation_metadata");
+        assert_eq!(
+            field(metadata, "call").as_uint().expect("call"),
+            index as u64 + 1
+        );
+        assert_eq!(field(metadata, "rows").as_uint().expect("rows"), 4);
+    }
+    assert_eq!(calls.get(), iterations.len());
+
+    // Without the option the records keep no metadata and the result keeps no snapshot.
+    let result = registry
+        .call(
+            "optimize_box",
+            &arguments(
+                vec![
+                    Value::Callback(CallbackCell::new(MetadataLeaf {
+                        calls: Rc::new(Cell::new(0)),
+                    })),
+                    unit_box(),
+                    Value::Object(ObjectCell::new(
+                        "DesignBox",
+                        DesignBox::new(Array1::from_vec(vec![-1.0]), Array1::from_vec(vec![2.0]))
+                            .expect("domain"),
+                    )),
+                ],
+                vec![(
+                    "options",
+                    Value::Record(vec![
+                        ("number_samples".into(), Value::UInt(4)),
+                        ("maximum_iterations".into(), Value::UInt(1)),
+                    ]),
+                )],
+            ),
+        )
+        .expect("box run")
+        .value;
+    assert!(matches!(field(&result, "evaluator_snapshot"), Value::None));
+    for record in field(&result, "iterations").as_list().expect("records") {
+        assert!(matches!(field(record, "evaluation_metadata"), Value::None));
+    }
+}
+
+/// Host start-row metadata: `[call metadata, row] -> {row, call_rows}` from the batch record.
+struct StartRows {
+    calls: Rc<Cell<usize>>,
+}
+impl HostCallback for StartRows {
+    /// Copy the batch row count of the call metadata and add the zero-based start row.
+    fn call(&self, args: Value, _scope: &mut CallScope<'_>) -> Result<Value, HostFailure> {
+        self.calls.set(self.calls.get() + 1);
+        let values = args
+            .as_list()
+            .map_err(|error| HostFailure::new(error.message))?;
+        let call_rows = values[0]
+            .field("rows")
+            .map_err(|error| HostFailure::new(error.message))?
+            .cloned()
+            .unwrap_or(Value::None);
+        Ok(Value::Record(vec![
+            ("row".into(), values[1].clone()),
+            ("call_rows".into(), call_rows),
+        ]))
+    }
+}
+
+/// With batched start evaluation, the host `start_batch_row_metadata` callback gives each start its own
+/// metadata from the plain metadata of the one base call, and the selected evaluation keeps it.
+///
+/// Regression: C, C++, and Julia callers cannot derive start metadata from a batched base call, or the
+/// selected compensation evaluation loses the metadata that the host derived.
+#[test]
+fn batched_compensation_starts_take_host_row_metadata() {
+    let registry = Registry::standard();
+    let base = registry
+        .call(
+            "NativeEvaluator.leaf",
+            &arguments(
+                vec![Value::Callback(CallbackCell::new(MetadataLeaf {
+                    calls: Rc::new(Cell::new(0)),
+                }))],
+                vec![],
+            ),
+        )
+        .expect("native leaf")
+        .value;
+    let derived = Rc::new(Cell::new(0));
+    let options = Value::Record(vec![
+        (
+            "additional_starts".into(),
+            Value::List(vec![
+                Value::real_array(vec![1], vec![0.25]).expect("start"),
+                Value::real_array(vec![1], vec![0.75]).expect("start"),
+            ]),
+        ),
+        ("use_closest".into(), Value::Bool(false)),
+        ("use_current".into(), Value::Bool(false)),
+        ("batch_start_evaluation".into(), Value::Bool(true)),
+        (
+            "do_not_optimize_if_initial_is_valid".into(),
+            Value::Bool(false),
+        ),
+        ("maximum_optimizations".into(), Value::UInt(0)),
+        (
+            "retention".into(),
+            Value::Record(vec![("evaluations".into(), Value::Bool(true))]),
+        ),
+    ]);
+    let evaluator = registry
+        .call(
+            "NativeEvaluator.compensation",
+            &arguments(
+                vec![
+                    base,
+                    Value::bool_array(vec![2], vec![true, false]).expect("mask"),
+                    Value::real_array(vec![1], vec![0.0]).expect("lower"),
+                    Value::real_array(vec![1], vec![1.0]).expect("upper"),
+                ],
+                vec![
+                    ("options", options),
+                    (
+                        "start_batch_row_metadata",
+                        Value::Callback(CallbackCell::new(StartRows {
+                            calls: Rc::clone(&derived),
+                        })),
+                    ),
+                ],
+            ),
+        )
+        .expect("compensation evaluator")
+        .value;
+    let object = evaluator.as_object().expect("evaluator object");
+    registry
+        .call_method(
+            object,
+            "evaluate",
+            &arguments(
+                vec![Value::real_array(vec![1, 1], vec![0.5]).expect("A-space row")],
+                vec![],
+            ),
+        )
+        .expect("evaluated row");
+    // The center and the two additional starts form one base call of three rows.
+    assert_eq!(derived.get(), 3);
+    let diagnostics = registry
+        .call_method(object, "diagnostics", &arguments(vec![], vec![]))
+        .expect("diagnostics")
+        .value;
+    let samples = field(&diagnostics, "samples").as_list().expect("rows");
+    let selected = field(&samples[0], "selected_evaluation")
+        .as_object()
+        .expect("selected evaluation");
+    let metadata = registry
+        .call_method(selected, "metadata", &arguments(vec![], vec![]))
+        .expect("metadata getter")
+        .value;
+    assert!(field(&metadata, "row").as_uint().expect("row") < 3);
+    assert_eq!(field(&metadata, "call_rows").as_uint().expect("rows"), 3);
+}
+
+/// Read a list of zero-based row indices from a result record.
+fn row_indices(value: &Value) -> Vec<u64> {
+    value
+        .as_list()
+        .expect("row list")
+        .iter()
+        .map(|row| row.as_uint().expect("row index"))
+        .collect()
+}
+
+/// Check that `all_requested_exclusions_removed` is true exactly when no residual exclusion row remains.
+fn assert_exclusion_signal(record: &Value) {
+    let rows = row_indices(field(record, "residual_exclusion_indices"));
+    assert_eq!(
+        field(record, "all_requested_exclusions_removed")
+            .as_bool()
+            .expect("signal"),
+        rows.is_empty()
+    );
+    assert_eq!(
+        field(record, "residual_exclusions")
+            .as_usize()
+            .expect("count"),
+        rows.len()
+    );
+}
+
+/// Host evaluator with the performance deficit `x - 0.5`: rows with `x <= 0.5` are good.
+struct HalfDeficit;
+impl HostCallback for HalfDeficit {
+    /// Return one deficit per copied sample row.
+    fn call(&self, args: Value, _scope: &mut CallScope<'_>) -> Result<Value, HostFailure> {
+        let values = args
+            .as_list()
+            .map_err(|error| HostFailure::new(error.message))?;
+        let (shape, data) = values[0]
+            .as_real_array()
+            .map_err(|error| HostFailure::new(error.message))?;
+        let deficits = Array2::from_shape_vec(
+            (shape[0], 1),
+            data.iter().map(|value| value - 0.5).collect(),
+        )
+        .map_err(|error| HostFailure::new(error.to_string()))?;
+        let evaluation = DesignEvaluation::new(deficits, Array2::zeros((shape[0], 0)))
+            .map_err(|error| HostFailure::new(error.to_string()))?;
+        Ok(Value::Object(ObjectCell::new(
+            "DesignEvaluation",
+            evaluation,
+        )))
+    }
+}
+
+/// Host box trimmer that forwards its five arguments to `trim_box` and returns the result unchanged.
+struct ForwardingTrimmer {
+    calls: Rc<Cell<usize>>,
+}
+impl HostCallback for ForwardingTrimmer {
+    /// Call `trim_box(samples, viable, orders, candidate, options=options)` and count the call.
+    fn call(&self, args: Value, _scope: &mut CallScope<'_>) -> Result<Value, HostFailure> {
+        self.calls.set(self.calls.get() + 1);
+        let values = args
+            .as_list()
+            .map_err(|error| HostFailure::new(error.message))?;
+        Registry::standard()
+            .call(
+                "trim_box",
+                &arguments(values[..4].to_vec(), vec![("options", values[4].clone())]),
+            )
+            .map(|output| output.value)
+            .map_err(|error| HostFailure::new(error.message))
+    }
+}
+
+/// A `trim_box` result reports `all_requested_exclusions_removed` with its residual rows, and a host
+/// trimmer that returns such a result unchanged runs inside `optimize_box`, whose trim records report
+/// the same key with the native recount.
+///
+/// Regression: the box trim converter omits `all_requested_exclusions_removed` (a native method, which
+/// serde does not write), or the host trimmer reader rejects the `trim_box` keys
+/// `residual_exclusion_indices` and `all_requested_exclusions_removed`, so a forwarded native result
+/// fails the run with "unknown trim result field".
+#[test]
+fn box_trim_results_report_removed_exclusions_and_reenter_as_trimmer_replies() {
+    let registry = Registry::standard();
+    // Row 2 is the only requested exclusion, and the trimmed box can leave it out.
+    let trimmed = registry
+        .call(
+            "trim_box",
+            &arguments(
+                vec![
+                    Value::real_array(vec![3, 1], vec![0.2, 0.4, 0.8]).expect("samples"),
+                    Value::bool_array(vec![3], vec![true, true, false]).expect("viable"),
+                    Value::List(vec![Value::List(vec![Value::UInt(2)])]),
+                ],
+                vec![],
+            ),
+        )
+        .expect("trim")
+        .value;
+    assert_exclusion_signal(&trimmed);
+    assert!(
+        field(&trimmed, "all_requested_exclusions_removed")
+            .as_bool()
+            .expect("signal")
+    );
+
+    let calls = Rc::new(Cell::new(0));
+    let options = Value::Record(vec![
+        ("number_samples".into(), Value::UInt(8)),
+        ("maximum_iterations".into(), Value::UInt(2)),
+    ]);
+    let result = registry
+        .call(
+            "optimize_box",
+            &arguments(
+                vec![
+                    Value::Callback(CallbackCell::new(HalfDeficit)),
+                    unit_box(),
+                    unit_box(),
+                ],
+                vec![
+                    ("options", options),
+                    ("seed", Value::UInt(2)),
+                    (
+                        "trimmer",
+                        Value::Callback(CallbackCell::new(ForwardingTrimmer {
+                            calls: Rc::clone(&calls),
+                        })),
+                    ),
+                ],
+            ),
+        )
+        .expect("box run with a forwarding trimmer")
+        .value;
+    assert!(calls.get() >= 1);
+    let trims: Vec<&Value> = field(&result, "iterations")
+        .as_list()
+        .expect("records")
+        .iter()
+        .map(|record| field(record, "trimming"))
+        .filter(|trim| !matches!(trim, Value::None))
+        .collect();
+    assert_eq!(trims.len(), calls.get());
+    for trim in trims {
+        assert_exclusion_signal(trim);
+    }
+}
+
+/// Component trim results and component iteration records report `all_requested_exclusions_removed`:
+/// true or false with the residual rows after a trim, and None in a record without a trim.
+///
+/// Regression: the component trim converter or the component iteration converter omits the key, because
+/// serde does not write the native methods.
+#[test]
+fn component_trim_records_report_removed_exclusions() {
+    let registry = Registry::standard();
+    let region = registry
+        .call(
+            "CandidateRegion.box_region",
+            &arguments(vec![unit_box()], vec![]),
+        )
+        .expect("region")
+        .value;
+    let layout = Value::Object(
+        registry
+            .new_object(
+                "ComponentLayout",
+                &arguments(
+                    vec![
+                        Value::List(vec![Value::List(vec![Value::UInt(0)])]),
+                        Value::UInt(1),
+                    ],
+                    vec![],
+                ),
+            )
+            .expect("layout")
+            .object,
+    );
+    let trimmed = registry
+        .call(
+            "trim_components",
+            &arguments(
+                vec![
+                    Value::List(vec![region]),
+                    layout.clone(),
+                    Value::real_array(vec![3, 1], vec![0.2, 0.4, 0.8]).expect("samples"),
+                    Value::bool_array(vec![3], vec![true, true, false]).expect("acceptable"),
+                    Value::bool_array(vec![3], vec![true, true, true]).expect("useful"),
+                    Value::real_array(vec![3], vec![-1.0, -1.0, 1.0]).expect("scores"),
+                ],
+                vec![("seed", Value::UInt(1))],
+            ),
+        )
+        .expect("component trim")
+        .value;
+    assert_exclusion_signal(&trimmed);
+
+    let result = registry
+        .call(
+            "optimize_components_from_box",
+            &arguments(
+                vec![
+                    Value::Callback(CallbackCell::new(HalfDeficit)),
+                    unit_box(),
+                    unit_box(),
+                    layout,
+                ],
+                vec![
+                    (
+                        "options",
+                        Value::Record(vec![
+                            ("number_samples".into(), Value::UInt(8)),
+                            ("maximum_iterations".into(), Value::UInt(2)),
+                        ]),
+                    ),
+                    ("seed", Value::UInt(2)),
+                ],
+            ),
+        )
+        .expect("component run")
+        .value;
+    let records = field(&result, "iterations").as_list().expect("records");
+    assert!(!records.is_empty());
+    for record in records {
+        match field(record, "residual_exclusion_indices") {
+            Value::None => assert!(matches!(
+                field(record, "all_requested_exclusions_removed"),
+                Value::None
+            )),
+            rows => assert_eq!(
+                field(record, "all_requested_exclusions_removed")
+                    .as_bool()
+                    .expect("signal"),
+                row_indices(rows).is_empty()
+            ),
+        }
+    }
 }
