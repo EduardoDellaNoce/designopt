@@ -95,14 +95,14 @@ const FAMILY_MARKERS: [[MarkerShape; 6]; 2] = [
 ];
 
 /// Default dash patterns of the box runs, in multiples of the line width.
-const BOX_DASHES: [&[f64]; 4] = [
+pub(crate) const BOX_DASHES: [&[f64]; 4] = [
     &[3.7, 1.6],
     &[8.0, 3.0],
     &[6.4, 1.6, 1.0, 1.6],
     &[8.0, 2.5, 1.5, 2.5],
 ];
 /// Default dash patterns of the component runs, in multiples of the line width.
-const COMPONENT_DASHES: [&[f64]; 6] = [
+pub(crate) const COMPONENT_DASHES: [&[f64]; 6] = [
     &[],
     &[1.0, 1.65],
     &[5.0, 1.5, 1.0, 1.5, 1.0, 1.5],
@@ -111,7 +111,7 @@ const COMPONENT_DASHES: [&[f64]; 6] = [
     &[3.0, 1.0, 1.0, 1.0],
 ];
 /// Caption of the degree sign after a run name.
-const DEGREE_NOTE: &str = "° after a name: last sample purity below 1";
+pub(crate) const DEGREE_NOTE: &str = "° after a name: last sample purity below 1";
 /// Iterations of the longest run above which only the last point keeps its marker.
 const DENSE_POINTS: usize = 40;
 
@@ -453,7 +453,7 @@ pub(crate) fn peak_break(curves: &[Vec<f64>], dense: bool) -> Option<(f64, f64)>
 }
 
 /// Return whether positive values span more than a factor of 100 (the logarithmic-scale rule).
-fn is_wide(values: &[f64]) -> bool {
+pub(crate) fn is_wide(values: &[f64]) -> bool {
     let finite: Vec<f64> = values.iter().copied().filter(|v| v.is_finite()).collect();
     !finite.is_empty()
         && finite.iter().all(|v| *v > 0.0)
@@ -462,18 +462,145 @@ fn is_wide(values: &[f64]) -> bool {
 }
 
 /// The vertical rule of one history quantity: scale, break, and limits.
-struct Scale {
-    log: bool,
+pub(crate) struct Scale {
+    /// The main axis is logarithmic.
+    pub(crate) log: bool,
     /// Break value and largest value of an axis break with an upper panel.
-    strip: Option<(f64, f64)>,
+    pub(crate) strip: Option<(f64, f64)>,
     /// One value above the break, drawn as an edge arrow: run, iteration, value.
-    single: Option<(usize, f64, f64)>,
+    pub(crate) single: Option<(usize, f64, f64)>,
     /// Limits of the main panel.
-    main: [f64; 2],
+    pub(crate) main: [f64; 2],
     /// Limits and log flag of the upper panel.
-    upper: Option<([f64; 2], bool)>,
+    pub(crate) upper: Option<([f64; 2], bool)>,
     /// Caption of the break.
-    note: Option<String>,
+    pub(crate) note: Option<String>,
+}
+
+/// Return the vertical rule of a history quantity: log scale, axis break, and limits.
+///
+/// Inputs: the curves as horizontal and vertical values; `allow_break`, whether the axis may
+/// break; `log_rule`, whether the logarithmic rule applies; `fixed_break`, a value that switches the
+/// break on instead of [`peak_break`]; `dense`, whether the curves mark only their last point.
+/// Output: the [`Scale`]. The logarithmic rule tests the last finite value of each curve with
+/// [`is_wide`]. The SSO comparison and batch views share this one rule.
+pub(crate) fn history_scale(
+    curves: &[(Vec<f64>, Vec<f64>)],
+    allow_break: bool,
+    log_rule: bool,
+    fixed_break: Option<f64>,
+    dense: bool,
+) -> Scale {
+    let ys: Vec<Vec<f64>> = curves.iter().map(|c| c.1.clone()).collect();
+    let finite: Vec<f64> = ys
+        .iter()
+        .flatten()
+        .copied()
+        .filter(|v| v.is_finite())
+        .collect();
+    let lasts: Vec<f64> = ys
+        .iter()
+        .filter_map(|values| values.iter().rev().find(|v| v.is_finite()).copied())
+        .collect();
+    let log = fixed_break.is_none() && allow_break && log_rule && is_wide(&lasts);
+    let mut peaks = if !allow_break {
+        None
+    } else if let Some(fixed) = fixed_break {
+        let largest = finite.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        (largest > fixed).then(|| (widest_gap(&finite, 0.75 * fixed), largest))
+    } else if !log {
+        peak_break(&ys, dense)
+    } else {
+        None
+    };
+    let mut single = None;
+    if let Some((threshold, _)) = peaks {
+        let above: Vec<(usize, f64, f64)> = curves
+            .iter()
+            .enumerate()
+            .flat_map(|(i, (x, y))| {
+                x.iter()
+                    .zip(y)
+                    .filter(|(_, v)| v.is_finite() && **v > threshold)
+                    .map(move |(a, b)| (i, *a, *b))
+            })
+            .collect();
+        if above.len() == 1 {
+            single = Some(above[0]);
+        }
+    }
+    // A logarithmic axis has no place for zero, so its lower limit comes from the smallest
+    // positive value: a history that starts at zero keeps its positive values on the axis.
+    let low_all = if log {
+        finite_min(finite.iter().copied().filter(|v| *v > 0.0))
+    } else {
+        finite_min(finite.iter().copied())
+    }
+    .unwrap_or(0.0);
+    let high_all = finite_max(finite.iter().copied()).unwrap_or(1.0);
+    let bottom = if log {
+        low_all / 1.3
+    } else if low_all >= 0.0 {
+        0.0
+    } else {
+        low_all - 0.05 * (high_all - low_all).abs().max(1e-12)
+    };
+    let mut note = None;
+    let mut upper = None;
+    let main = if log {
+        [bottom, high_all * 1.3]
+    } else if let (Some((threshold, _)), Some(_)) = (peaks, single) {
+        note =
+            Some("arrow at the top edge: one value above the axis, written above the arrow".into());
+        [bottom, threshold + 0.08 * (threshold - bottom)]
+    } else if let Some((threshold, largest)) = peaks {
+        let lower: Vec<f64> = finite.iter().copied().filter(|v| *v <= threshold).collect();
+        let upper_values: Vec<f64> = finite.iter().copied().filter(|v| *v > threshold).collect();
+        let below_top = finite_max(lower.iter().copied()).unwrap_or(threshold);
+        let smallest = finite_min(upper_values.iter().copied()).unwrap_or(threshold);
+        upper = Some(if largest > 10.0 * smallest {
+            (
+                [
+                    (smallest / 1.3).max(threshold + 0.5 * (smallest - threshold)),
+                    largest * 1.3,
+                ],
+                true,
+            )
+        } else {
+            let spread = if largest > smallest {
+                largest - smallest
+            } else {
+                0.2 * smallest
+            };
+            (
+                [
+                    (smallest - 0.15 * spread).max(threshold + 0.5 * (smallest - threshold)),
+                    largest + 0.1 * spread,
+                ],
+                false,
+            )
+        });
+        note = Some(format!(
+            "axis break: values above {} in the upper panel (largest {})",
+            number(threshold),
+            number(largest)
+        ));
+        [bottom, below_top + 0.05 * (below_top - bottom)]
+    } else {
+        let top = high_all + 0.05 * (high_all - bottom).abs().max(1e-12);
+        [bottom, if top > bottom { top } else { bottom + 1.0 }]
+    };
+    if single.is_some() {
+        peaks = peaks.map(|(t, _)| (t, t));
+    }
+    Scale {
+        log,
+        strip: if single.is_some() { None } else { peaks },
+        single,
+        main,
+        upper,
+        note,
+    }
 }
 
 impl<'a> Ctx<'a> {
@@ -855,7 +982,8 @@ impl<'a> Ctx<'a> {
         marks
     }
 
-    /// Return the vertical rule of a quantity: log scale, axis break, and limits.
+    /// Return the vertical rule of a quantity: log scale, axis break, and limits
+    /// ([`history_scale`] with the density of this comparison).
     fn scale(
         &self,
         curves: &[(Vec<f64>, Vec<f64>)],
@@ -863,118 +991,7 @@ impl<'a> Ctx<'a> {
         log_rule: bool,
         fixed_break: Option<f64>,
     ) -> Scale {
-        let ys: Vec<Vec<f64>> = curves.iter().map(|c| c.1.clone()).collect();
-        let finite: Vec<f64> = ys
-            .iter()
-            .flatten()
-            .copied()
-            .filter(|v| v.is_finite())
-            .collect();
-        let lasts: Vec<f64> = ys
-            .iter()
-            .filter_map(|values| values.iter().rev().find(|v| v.is_finite()).copied())
-            .collect();
-        let log = fixed_break.is_none() && allow_break && log_rule && is_wide(&lasts);
-        let mut peaks = if !allow_break {
-            None
-        } else if let Some(fixed) = fixed_break {
-            let largest = finite.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-            (largest > fixed).then(|| (widest_gap(&finite, 0.75 * fixed), largest))
-        } else if !log {
-            peak_break(&ys, self.dense)
-        } else {
-            None
-        };
-        let mut single = None;
-        if let Some((threshold, _)) = peaks {
-            let above: Vec<(usize, f64, f64)> = curves
-                .iter()
-                .enumerate()
-                .flat_map(|(i, (x, y))| {
-                    x.iter()
-                        .zip(y)
-                        .filter(|(_, v)| v.is_finite() && **v > threshold)
-                        .map(move |(a, b)| (i, *a, *b))
-                })
-                .collect();
-            if above.len() == 1 {
-                single = Some(above[0]);
-            }
-        }
-        // A logarithmic axis has no place for zero, so its lower limit comes from the smallest
-        // positive value: a history that starts at zero keeps its positive values on the axis.
-        let low_all = if log {
-            finite_min(finite.iter().copied().filter(|v| *v > 0.0))
-        } else {
-            finite_min(finite.iter().copied())
-        }
-        .unwrap_or(0.0);
-        let high_all = finite_max(finite.iter().copied()).unwrap_or(1.0);
-        let bottom = if log {
-            low_all / 1.3
-        } else if low_all >= 0.0 {
-            0.0
-        } else {
-            low_all - 0.05 * (high_all - low_all).abs().max(1e-12)
-        };
-        let mut note = None;
-        let mut upper = None;
-        let main = if log {
-            [bottom, high_all * 1.3]
-        } else if let (Some((threshold, _)), Some(_)) = (peaks, single) {
-            note = Some(
-                "arrow at the top edge: one value above the axis, written above the arrow".into(),
-            );
-            [bottom, threshold + 0.08 * (threshold - bottom)]
-        } else if let Some((threshold, largest)) = peaks {
-            let lower: Vec<f64> = finite.iter().copied().filter(|v| *v <= threshold).collect();
-            let upper_values: Vec<f64> =
-                finite.iter().copied().filter(|v| *v > threshold).collect();
-            let below_top = finite_max(lower.iter().copied()).unwrap_or(threshold);
-            let smallest = finite_min(upper_values.iter().copied()).unwrap_or(threshold);
-            upper = Some(if largest > 10.0 * smallest {
-                (
-                    [
-                        (smallest / 1.3).max(threshold + 0.5 * (smallest - threshold)),
-                        largest * 1.3,
-                    ],
-                    true,
-                )
-            } else {
-                let spread = if largest > smallest {
-                    largest - smallest
-                } else {
-                    0.2 * smallest
-                };
-                (
-                    [
-                        (smallest - 0.15 * spread).max(threshold + 0.5 * (smallest - threshold)),
-                        largest + 0.1 * spread,
-                    ],
-                    false,
-                )
-            });
-            note = Some(format!(
-                "axis break: values above {} in the upper panel (largest {})",
-                number(threshold),
-                number(largest)
-            ));
-            [bottom, below_top + 0.05 * (below_top - bottom)]
-        } else {
-            let top = high_all + 0.05 * (high_all - bottom).abs().max(1e-12);
-            [bottom, if top > bottom { top } else { bottom + 1.0 }]
-        };
-        if single.is_some() {
-            peaks = peaks.map(|(t, _)| (t, t));
-        }
-        Scale {
-            log,
-            strip: if single.is_some() { None } else { peaks },
-            single,
-            main,
-            upper,
-            note,
-        }
+        history_scale(curves, allow_break, log_rule, fixed_break, self.dense)
     }
 
     /// Return the end-name marks of the curves of a panel and the room they need.
@@ -2011,7 +2028,7 @@ pub(crate) fn fixed_decimals(values: &[f64]) -> Vec<String> {
 }
 
 /// Add the finite and nonfinite counts of values to a figure.
-fn count_into(figure: &mut FigureSpec, values: &[f64]) {
+pub(crate) fn count_into(figure: &mut FigureSpec, values: &[f64]) {
     let finite = values.iter().filter(|v| v.is_finite()).count();
     figure.plotted += finite;
     figure.skipped += values.len() - finite;

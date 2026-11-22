@@ -670,7 +670,7 @@ fn vertical_count(height: f64) -> usize {
 }
 
 /// Return the left margin of a panel: tick labels and axis label.
-fn left_margin(panel: &Panel, height: f64) -> f64 {
+pub(crate) fn left_margin(panel: &Panel, height: f64) -> f64 {
     let ticks = tick_width(&panel.y, vertical_count(height));
     8.0 + if ticks > 0.0 { ticks + 9.0 } else { 0.0 }
         + lines(&panel.y.label) as f64 * (LABEL_SIZE + 4.0)
@@ -678,7 +678,7 @@ fn left_margin(panel: &Panel, height: f64) -> f64 {
 }
 
 /// Return the right margin of a panel: right axis and room for direct labels.
-fn right_margin(panel: &Panel, height: f64) -> f64 {
+pub(crate) fn right_margin(panel: &Panel, height: f64) -> f64 {
     let axis = panel.right.as_ref().map_or(0.0, |right| {
         tick_width(right, vertical_count(height))
             + 9.0

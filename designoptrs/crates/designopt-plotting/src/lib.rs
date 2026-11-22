@@ -18,6 +18,8 @@
 pub mod animation;
 // Progress frames of one-variable Bayesian optimization.
 mod bayesian_progress;
+// Batch comparison and sensitivity figures of several SSO runs, and their export folder names (G040).
+pub mod batch;
 mod candidate;
 mod chart;
 mod diagnostic;
