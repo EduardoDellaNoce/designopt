@@ -18,7 +18,12 @@
 - Add `batch::export_component(name)`, the portable export folder name of DesignOptPy `_export_component`; it hashes
   long names with `designopt_core::sha256_hex`. Add `batch::identifier(text)`, the figure text of a case ID.
 - The SSO comparison views now share their history scale rule (`history_scale`) with the batch views. Result signal:
-  none; every SSO comparison view keeps its output.
+  none; every SSO comparison view keeps its output, except one fix: a logarithmic history axis whose upper limit
+  (1.3 times the largest value) would exceed the largest `f64` value now ends at the largest value. Before, the
+  infinite limit gave a default range of one decade, which hid the values above it although they counted as plotted.
+- The logarithmic axes of the batch views compute their margin from a difference of logarithms, so two values whose
+  ratio exceeds the `f64` range (for example `1e-200` and `1e200`) keep their places on the axis. A widened limit that
+  no positive finite `f64` holds stays at the extreme value of its side.
 
 ### SSO, evolution, box, and projection figures
 

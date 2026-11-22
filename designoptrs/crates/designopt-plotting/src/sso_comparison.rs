@@ -461,6 +461,25 @@ pub(crate) fn is_wide(values: &[f64]) -> bool {
             > 100.0 * finite.iter().copied().fold(f64::INFINITY, f64::min)
 }
 
+/// Return the limits `[low / pad, high * pad]` of a logarithmic axis over the values `low` to
+/// `high`. The factor `pad` widens each side by the same distance on the axis, `log10(pad)`
+/// decades.
+///
+/// Input: finite values `0 < low <= high` and a factor `pad >= 1`. Output: positive finite limits
+/// that hold `[low, high]`. A widened limit without a positive finite `f64` value (the quotient
+/// underflows to zero, or the product overflows to infinity) is replaced by the value limit of its
+/// side. That side then has no margin, but every finite value keeps its place on the axis.
+/// [`AxisSpec::log`] would replace a zero or infinite limit with a default range that hides the
+/// values.
+pub(crate) fn log_limits(low: f64, high: f64, pad: f64) -> [f64; 2] {
+    let representable = |limit: f64| limit.is_finite() && limit > 0.0;
+    let (below, above) = (low / pad, high * pad);
+    [
+        if representable(below) { below } else { low },
+        if representable(above) { above } else { high },
+    ]
+}
+
 /// The vertical rule of one history quantity: scale, break, and limits.
 pub(crate) struct Scale {
     /// The main axis is logarithmic.
@@ -483,7 +502,8 @@ pub(crate) struct Scale {
 /// break; `log_rule`, whether the logarithmic rule applies; `fixed_break`, a value that switches the
 /// break on instead of [`peak_break`]; `dense`, whether the curves mark only their last point.
 /// Output: the [`Scale`]. The logarithmic rule tests the last finite value of each curve with
-/// [`is_wide`]. The SSO comparison and batch views share this one rule.
+/// [`is_wide`]. A logarithmic main or upper panel widens its value range by the factor 1.3 on
+/// each side with [`log_limits`]. The SSO comparison and batch views share this one rule.
 pub(crate) fn history_scale(
     curves: &[(Vec<f64>, Vec<f64>)],
     allow_break: bool,
@@ -538,9 +558,8 @@ pub(crate) fn history_scale(
     }
     .unwrap_or(0.0);
     let high_all = finite_max(finite.iter().copied()).unwrap_or(1.0);
-    let bottom = if log {
-        low_all / 1.3
-    } else if low_all >= 0.0 {
+    // Lower limit of a linear main axis; a logarithmic one takes its limits from `log_limits`.
+    let bottom = if low_all >= 0.0 {
         0.0
     } else {
         low_all - 0.05 * (high_all - low_all).abs().max(1e-12)
@@ -548,7 +567,7 @@ pub(crate) fn history_scale(
     let mut note = None;
     let mut upper = None;
     let main = if log {
-        [bottom, high_all * 1.3]
+        log_limits(low_all, high_all, 1.3)
     } else if let (Some((threshold, _)), Some(_)) = (peaks, single) {
         note =
             Some("arrow at the top edge: one value above the axis, written above the arrow".into());
@@ -559,11 +578,9 @@ pub(crate) fn history_scale(
         let below_top = finite_max(lower.iter().copied()).unwrap_or(threshold);
         let smallest = finite_min(upper_values.iter().copied()).unwrap_or(threshold);
         upper = Some(if largest > 10.0 * smallest {
+            let [below, above] = log_limits(smallest, largest, 1.3);
             (
-                [
-                    (smallest / 1.3).max(threshold + 0.5 * (smallest - threshold)),
-                    largest * 1.3,
-                ],
+                [below.max(threshold + 0.5 * (smallest - threshold)), above],
                 true,
             )
         } else {

@@ -1095,7 +1095,11 @@ Rules of every batch view: the measure of a run is `measure_before_trim` divided
 `relative measure V / V_box`, the note `V_box: <source>, <value>`, and the guide `V = V_box`). A last purity below 1
 gives an open (white) marker and the legend key `open: last sample purity below 1`. A nonfinite value draws no marker,
 no line segment, and no text, keeps its row, and counts in `skipped`; the evaluation axes take only finite totals. The
-logarithmic rule, the axis break, and the edge arrow are those of the SSO comparison views. Validation comes first:
+logarithmic rule, the axis break, and the edge arrow are those of the SSO comparison views. A logarithmic axis widens
+its value range by a margin in decades: 10 % of the span on the final-value measure axis, 6 % on the option axis, and
+the factor 1.3 on the history axes. The span is a difference of logarithms, so values such as `1e-200` and `1e200`,
+whose ratio exceeds the `f64` range, keep their places. A widened limit that no positive finite `f64` holds stays at
+the extreme value of its side, so every finite value stays on the axis. Validation comes first:
 `max_points must be positive`, `measure normalization must be finite and positive`, the history contract,
 `cannot plot batch results with empty measure`, `value_source must be executed or declared`, the label check, and
 `view records exceed max_points`.
@@ -1174,7 +1178,8 @@ above the component runs on one scale, each block with the minimum-to-maximum ra
 band. The band follows the drawn line segments of the other method's runs, so an iteration that none of them
 records leaves a gap in it. A measure axis is logarithmic when the last values span more than a factor of 100; its
 lower limit lies below the smallest positive value, so a run that starts at zero keeps its positive values on the
-axis. Otherwise an early peak
+axis. In the history views, an upper limit that would exceed the largest `f64` value stays at the largest measure.
+Otherwise an early peak
 far above the settled values moves to an upper panel (an axis break), and a single value above the break is an
 arrow at the top edge with its value. An open end marker and a degree sign after a name mean a last sample purity
 below 1. When no run has an iteration, the function returns no view after its validation. `SsoComparisonOptions`

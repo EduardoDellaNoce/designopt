@@ -29,6 +29,7 @@
 use crate::frame::{GlyphPaint, Ticks, text_width};
 use crate::sso_comparison::{
     BOX_DASHES, COMPONENT_DASHES, DEGREE_NOTE, count_into, fixed_decimals, history_scale, is_wide,
+    log_limits,
 };
 use crate::sso_frame::{
     Anchor, AxisSpec, FigureSpec, Fill, Hatch, Key, Mark, Panel, PanelRow, Pos, Stroke, TickSpec,
@@ -1618,8 +1619,12 @@ fn final_view(
     let measure_axis = if wide {
         let low = finite_min(measures.iter().copied()).unwrap_or(1.0);
         let high = finite_max(measures.iter().copied()).unwrap_or(10.0);
-        let pad = (high / low).powf(0.1);
-        AxisSpec::log(low / pad, high * pad, &measure_label)
+        // A margin of 10 % of the span in decades (DesignOptPy `margins(x=0.1)` on a logarithmic
+        // axis). The span is a difference of logarithms: the ratio `high / low` can overflow
+        // although the widened limits exist.
+        let pad = 10f64.powf(0.1 * (high.log10() - low.log10()));
+        let [left, right] = log_limits(low, high, pad);
+        AxisSpec::log(left, right, &measure_label)
     } else {
         let guide_values: Vec<f64> = guides.iter().map(|g| g.0).collect();
         let spanned: Vec<f64> = measures
@@ -1937,8 +1942,10 @@ fn sensitivity_figure(
         if any_clipped { ", before clipping" } else { "" }
     );
     let mut x_axis = if wide {
-        let pad = (high / low).powf(0.06);
-        AxisSpec::log(low / pad, high * pad, &label)
+        // A margin of 6 % of the span in decades, computed as in the final-value view.
+        let pad = 10f64.powf(0.06 * (high.log10() - low.log10()));
+        let [left, right] = log_limits(low, high, pad);
+        AxisSpec::log(left, right, &label)
     } else {
         let span = high - low;
         let pad = if span > 0.0 {

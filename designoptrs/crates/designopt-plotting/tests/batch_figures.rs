@@ -1,6 +1,6 @@
 //! Behavior tests of the batch comparison and sensitivity figures and of the export folder names:
-//! view set, run names, roles, value source, clipped growth rates, tied fronts, and the
-//! DesignOptPy reference vector of the folder names.
+//! view set, run names, roles, value source, clipped growth rates, tied fronts, logarithmic axis
+//! limits at the ends of the `f64` range, and the DesignOptPy reference vector of the folder names.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -54,6 +54,56 @@ fn parsed(svg: &str) -> &str {
         }
     }
     svg
+}
+
+/// Return a box history with the given measures, 10 evaluations per iteration, and purity 1; every
+/// per-iteration series has one value per measure (the history contract).
+fn history(measures: &[f64]) -> SsoRunHistory {
+    let n = measures.len();
+    SsoRunHistory {
+        kind: SsoRunKind::Box,
+        phase: vec![SsoPhase::Exploration; n],
+        evaluations: vec![10; n],
+        cumulative_evaluations: (1..=n).map(|k| 10 * k).collect(),
+        purity: vec![1.0; n],
+        measure_before_trim: measures.to_vec(),
+        measure_after_trim: measures.to_vec(),
+        growth_rate: vec![f64::NAN; n],
+        cumulative_time: vec![0.0; n],
+        ..SsoRunHistory::default()
+    }
+}
+
+/// Return the number of circle markers of panel `index` of an SVG view whose center lies inside
+/// the data rectangle of that panel (its clip rectangle), with a tolerance of 0.01 pixel for the
+/// rounding of the SVG coordinates. A panel can draw a marker outside its rectangle; the clip path
+/// then hides it.
+fn circles_inside(svg: &str, index: usize) -> usize {
+    let number = |tag: &str, name: &str| -> f64 {
+        let value = tag.split(&format!(" {name}=\"")).nth(1).expect(name);
+        value.split('"').next().unwrap().parse().expect(name)
+    };
+    let clip = svg
+        .split(&format!("<clipPath id=\"panel-{index}\"><rect"))
+        .nth(1)
+        .expect("clip rectangle");
+    let [x, y, width, height] = ["x", "y", "width", "height"].map(|name| number(clip, name));
+    let group = svg
+        .split(&format!("<g clip-path=\"url(#panel-{index})\">"))
+        .nth(1)
+        .expect("panel group");
+    group
+        .split("</g>")
+        .next()
+        .unwrap()
+        .split("<circle")
+        .skip(1)
+        .filter(|tag| {
+            let (cx, cy) = (number(tag, "cx"), number(tag, "cy"));
+            (x - 0.01..=x + width + 0.01).contains(&cx)
+                && (y - 0.01..=y + height + 0.01).contains(&cy)
+        })
+        .count()
 }
 
 /// Return whether an SVG holds a nonfinite number as a word (`NaN`, `inf`).
@@ -249,6 +299,86 @@ fn one_tolerance_decides_the_line_and_the_mark_of_a_clipped_growth_rate() {
     let svg = parsed(&plot.svg);
     assert!(svg.contains("(declared, before clipping)</text>"));
     assert!(svg.contains("clipped rate"));
+}
+
+/// The logarithmic axes of the final-value view and of the sensitivity view hold two values whose
+/// ratio `1e400` exceeds the `f64` range: the last measures `1e-200` and `1e200` of the runs `a`
+/// and `b`, and the option values `1e-200` (reference) and `1e200` (individual run). The widened
+/// limits (about `1e-240` to `1e240`, and `1e-224` to `1e224`) exist, so every circle marker of the
+/// measure panel (2) and of the top sensitivity panel (2 grey and 2 blue) lies inside its panel.
+///
+/// Regression: the margin factor `(high / low)^m` overflowed to infinity, so the axis took the
+/// default range `0.001` to `0.01`, and the markers lay outside the panel although they counted as
+/// plotted.
+#[test]
+fn logarithmic_axes_hold_values_whose_ratio_overflows() {
+    let histories = [history(&[1e-200]), history(&[1e200])];
+    let views = batch_comparison_svgs(
+        &batch(&["a", "b"], &histories),
+        None,
+        &BatchMeasureScale::default(),
+        &BatchViewOptions::default(),
+    )
+    .unwrap();
+    let final_view = views
+        .iter()
+        .find(|view| view.name == "PerformanceComparisonFinal")
+        .unwrap();
+    assert_eq!(circles_inside(parsed(&final_view.plot.svg), 0), 2);
+
+    let reference = point(1e-200, 1.0, 40.0, 1.0);
+    let individual = [reference, point(1e200, 2.0, 40.0, 1.0)];
+    let view = SensitivityView {
+        option_name: "gain",
+        reference_id: "base",
+        value_source: "declared",
+        reference,
+        individual: &individual,
+        others: &[],
+    };
+    let plot = batch_sensitivity_svg(
+        &view,
+        &BatchMeasureScale::default(),
+        &BatchViewOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(circles_inside(parsed(&plot.svg), 0), 4);
+}
+
+/// The logarithmic measure axes of the evaluation view hold values above the largest `f64`
+/// divided by 1.3, the padding factor of their upper limit. (1) Main axis: run `a` has the
+/// measures `1` and `1.5e308`, run `b` the measures `1` and `1`; the last values span more than a
+/// factor of 100, so the axis is logarithmic, and both circle markers of `a` lie inside the
+/// measure panel. (2) Upper panel of an axis break: run `a` starts with `1e300` and `1.5e308`,
+/// then has eight measures `1`; run `b` has ten measures `1`. The two start values lie above the
+/// break and more than a factor of 10 apart, so the upper panel is logarithmic, and both of their
+/// circle markers lie inside it.
+///
+/// Regression: the upper limit `largest * 1.3` overflowed to infinity, so the axis took a default
+/// range of one decade above its lower limit, and the largest value lay outside the panel although
+/// it counted as plotted.
+#[test]
+fn history_log_axes_hold_values_near_the_largest_f64() {
+    let evaluation_view = |histories: &[SsoRunHistory]| {
+        batch_comparison_svgs(
+            &batch(&["a", "b"], histories),
+            None,
+            &BatchMeasureScale::default(),
+            &BatchViewOptions::default(),
+        )
+        .unwrap()
+        .remove(0)
+        .plot
+        .svg
+    };
+    let main = evaluation_view(&[history(&[1.0, 1.5e308]), history(&[1.0, 1.0])]);
+    assert_eq!(circles_inside(parsed(&main), 0), 2, "main panel");
+
+    let mut peaks = vec![1.0; 10];
+    peaks[..2].copy_from_slice(&[1e300, 1.5e308]);
+    let strip = evaluation_view(&[history(&peaks), history(&[1.0; 10])]);
+    assert!(strip.contains("axis break: values above"));
+    assert_eq!(circles_inside(parsed(&strip), 0), 2, "upper panel");
 }
 
 /// `export_component` equals DesignOptPy `_export_component` on every case of
