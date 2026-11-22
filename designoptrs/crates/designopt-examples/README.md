@@ -522,12 +522,36 @@ particle swarm) in the run, then call `population_stage_view(&result, &bounds, o
   `contour_resolution` (default 100) nodes per variable, in one `evaluate_rows` call. These calls are outside the
   solver counts. Pass the objective exactly when a contour is drawn, and `None` otherwise.
 - `view.svg(None, &plot)` draws the static view of the last record, zoomed to the designs; `view.svg(Some(k), &plot)`
-  draws frame `k` of `view.frame_count()` frames, one per retained record, all of one size. Save them with
-  `out.write_svg("differential_evolution_progress.svg", ...)` and, for an animation, as numbered frames in the folder
-  `differential_evolution_progress`.
+  draws frame `k` of `view.frame_count()` frames, one per retained record, all of one size. Save the static view with
+  `out.write_svg("differential_evolution_progress.svg", ...)`. For an animation,
+  `designopt_plotting::animation::write_frame_sequence(folder, "differential_evolution_progress", view.frame_count(),
+  &animation, |k| view.svg(Some(k), &plot))` writes `frame_0000.svg`, ... and the manifest `frames.json` into the
+  folder `differential_evolution_progress`; the `index.html` of the run folder plays them with a slider.
+- With the Cargo feature `gif-export` (`cargo build -p designopt-examples --features gif-export`), which turns on the
+  feature of `designopt-plotting`, `designopt_plotting::animation::write_gif` also exports the frames as a GIF file.
+  Default builds do not render GIF files.
 
-`designopt_plotting::bayesian_frame_svg` draws one frame of a one-variable Bayesian progress view (model mean, 95 %
-band, observations, and the acquisition of the previous model) from a `BayesianFrame` that the caller fills.
+The `bayesian_progress` module draws a retained one-variable run of `designopt_point::bayesian`, the port of the
+DesignOptPy `plot_bayesian_progress_1d` frames. Keep `BayesianOptions::retain_surrogates` (the default) and the
+iteration history, then call
+`bayesian_progress_1d(&result, &bounds, Some(&mut objective), &mut AcquisitionFunction::default(), &options, &plot)`:
+
+- Each `BayesianProgressFigure` holds its file stem (`InitialData`, `Iteration-<n>` padded to the digits of the largest
+  retained iteration number), the drawn `BayesianFrame`, and the SVG. Save each with
+  `out.write_svg(&format!("{}.svg", figure.name), &figure.plot)`.
+- The upper panel draws the model of the frame (mean and 95 % band, response uncertainty), the objective curve, and
+  the earlier and new designs. The lower panel draws the acquisition of the model before the iteration, with the
+  previous best value and the exploration of the record. Pass the acquisition of the run: `ExpectedImprovement`
+  (default), `ProbabilityOfImprovement`, or the `Custom` callback; the panel texts and the numerically-zero test follow
+  the choice.
+- `BayesianProgressOptions` sets `number_evaluation_points` (1000) and its cap `max_evaluation_points` (1000000),
+  `objective_curve`, and `frame_stride`. `ObjectiveCurve::Evaluate` (default) evaluates the objective once with all
+  grid rows; `Omit` draws no curve and `Supplied(curve)` draws a given `(n, 2)` curve, and both need `None` as the
+  objective. Every check runs before that call, and the plot calls are outside the solver counts.
+- `bayesian_history(&result)` reads the scalar history of a run of any dimension without a model:
+  `designopt_plotting::bayesian_history_svg` draws the best objective after each retained iteration (on a logarithmic
+  axis for a wide positive history) and the largest acquisition value of each iteration. Retention gaps break both
+  lines.
 
 ## Read numerical result signals
 

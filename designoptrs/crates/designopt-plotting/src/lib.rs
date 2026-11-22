@@ -58,7 +58,8 @@ mod truss_diagnostic;
 
 pub use bayesian_progress::{
     AcquisitionZeroTest, BayesianAcquisitionPanel, BayesianCurve, BayesianFigureOptions,
-    BayesianFrame, bayesian_frame_svg,
+    BayesianFrame, BayesianHistory, BayesianHistoryRecord, bayesian_frame_svg,
+    bayesian_history_svg,
 };
 pub use candidate::{
     CandidateGridPlan, CandidatePlotOptions, CandidateSliceData, candidate_slice,

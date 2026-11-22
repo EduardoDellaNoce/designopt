@@ -1,12 +1,14 @@
 //! Bayesian progress frames: band, numerically-zero test, acquisition limit, and texts against
-//! the DesignOptPy reference vector; vertical range, frame size, and band domain.
+//! the DesignOptPy reference vector; vertical range, frame size, and band domain. Bayesian
+//! history view: points, gaps, title, and objective-axis scale against the reference vector.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use designopt_plotting::{
-    AcquisitionZeroTest, BayesianAcquisitionPanel, BayesianCurve, BayesianFigureOptions,
-    BayesianFrame, DesignOptError, PlotOptions, bayesian_frame_svg,
+    AcquisitionZeroTest, AxisScale, BayesianAcquisitionPanel, BayesianCurve, BayesianFigureOptions,
+    BayesianFrame, BayesianHistory, BayesianHistoryRecord, DesignOptError, PlotOptions,
+    bayesian_frame_svg, bayesian_history_svg,
 };
 use serde_json::Value;
 use std::path::Path;
@@ -42,6 +44,45 @@ fn pairs(value: &Value) -> Vec<[f64; 2]> {
                 p[1].as_f64().expect("number"),
             ]
         })
+        .collect()
+}
+
+/// Return a number of a reference vector; the tag `{"state": "nonfinite", "value": "nan"}`
+/// stands for NaN.
+fn tagged_number(value: &Value) -> f64 {
+    match value.get("value").and_then(Value::as_str) {
+        Some("nan") => f64::NAN,
+        Some(other) => panic!("unknown nonfinite tag {other}"),
+        None => value.as_f64().expect("number"),
+    }
+}
+
+/// Return a JSON list of `[x, y]` pairs whose entries may be NaN tags.
+fn tagged_pairs(value: &Value) -> Vec<[f64; 2]> {
+    value
+        .as_array()
+        .expect("pairs")
+        .iter()
+        .map(|p| [tagged_number(&p[0]), tagged_number(&p[1])])
+        .collect()
+}
+
+/// Return the centers of the circles of the first SVG group with the given class.
+fn group_circles(svg: &str, class: &str) -> Vec<(f64, f64)> {
+    let start = svg
+        .find(&format!("<g class=\"{class}\">"))
+        .unwrap_or_else(|| panic!("the SVG has a {class} group"));
+    let group = &svg[start..start + svg[start..].find("</g>").expect("group end")];
+    let attribute = |circle: &str, name: &str| -> f64 {
+        let from = circle.find(&format!("{name}=\"")).expect("attribute") + name.len() + 2;
+        circle[from..from + circle[from..].find('"').expect("quote")]
+            .parse()
+            .expect("number")
+    };
+    group
+        .split("<circle ")
+        .skip(1)
+        .map(|circle| (attribute(circle, "cx"), attribute(circle, "cy")))
         .collect()
 }
 
@@ -276,4 +317,140 @@ fn frame_band_and_acquisition_decisions_match_the_reference_vector() {
             }
         }
     }
+}
+
+/// The history view has the points, line segments, title, and objective-axis scale of
+/// DesignOptPy `plot_bayesian_history`, and a wide positive history is drawn on a logarithmic axis.
+///
+/// Fixture: `G104-bayesian-history.json`: a dense history (iterations 1 to 3), a sparse one
+/// (1, 3, 4), an empty one, one with a record without candidates, and a wide positive one (1000,
+/// 10, 0.5). Points compare with absolute tolerance `1e-12` (NaN matches NaN); segments, the
+/// title, and the flags exactly. Each panel path has one move command per segment of at least two
+/// points, so no line crosses a gap. The note `no retained acquisition iteration` appears exactly
+/// for the empty history. In the wide case the three objective markers are spaced by decades: the
+/// screen distance from 10 to 0.5 is `log10(20) / 2` times the distance from 1000 to 10, within
+/// 0.02 pixel (centers carry two decimals); on a linear axis the ratio would be about 0.01.
+///
+/// Regression: lines across retention gaps, a zero instead of an unavailable largest value, or an
+/// objective axis scale that differs from DesignOptPy.
+#[test]
+fn history_points_and_gaps_match_the_reference_vector() {
+    for case in vector("G104-bayesian-history.json")["cases"]
+        .as_array()
+        .expect("cases")
+    {
+        let name = text(&case["name"]);
+        let history = BayesianHistory {
+            initial_objective_value: case["initial_objective_value"].as_f64(),
+            records: case["records"]
+                .as_array()
+                .expect("records")
+                .iter()
+                .map(|record| BayesianHistoryRecord {
+                    iteration: record["iteration"].as_u64().expect("iteration") as usize,
+                    objective_value: record["objective_value"].as_f64().expect("value"),
+                    predicted_improvement: numbers(&record["predicted_improvement"]),
+                })
+                .collect(),
+            n_iterations: case["n_iterations"].as_u64().expect("count") as usize,
+        };
+        let flat = |points: &[[f64; 2]]| points.iter().flatten().copied().collect::<Vec<f64>>();
+        for (points, key) in [
+            (history.objective_points(), "objective"),
+            (history.acquisition_points(), "acquisition"),
+        ] {
+            let expected = tagged_pairs(&case[format!("{key}_points")]);
+            let (actual, wanted) = (flat(&points), flat(&expected));
+            assert_eq!(actual.len(), wanted.len(), "{name}: {key} points");
+            for (a, e) in actual.iter().zip(&wanted) {
+                assert!(
+                    (a.is_nan() && e.is_nan()) || (a - e).abs() <= 1e-12,
+                    "{name}: {key} point {a} differs from {e}"
+                );
+            }
+            let segments: Vec<Vec<usize>> =
+                serde_json::from_value(case[format!("{key}_segments")].clone()).expect("segments");
+            assert_eq!(
+                BayesianHistory::segments(&points),
+                segments,
+                "{name}: {key}"
+            );
+        }
+        assert_eq!(
+            history.objective_axis_is_logarithmic(),
+            case["objective_axis_logarithmic"].as_bool().expect("flag"),
+            "{name}"
+        );
+        let svg = bayesian_history_svg(
+            &history,
+            &BayesianFigureOptions::default(),
+            &PlotOptions::default(),
+        )
+        .unwrap()
+        .svg;
+        assert!(
+            svg.contains(&format!(">{}<", text(&case["title"]))),
+            "{name}"
+        );
+        assert_eq!(
+            svg.contains(">no retained acquisition iteration<"),
+            case["no_record_note"].as_bool().expect("flag"),
+            "{name}"
+        );
+        for (class, points) in [
+            ("best-objective-line", history.objective_points()),
+            ("largest-acquisition-line", history.acquisition_points()),
+        ] {
+            let lines = BayesianHistory::segments(&points)
+                .iter()
+                .filter(|segment| segment.len() > 1)
+                .count();
+            assert_eq!(
+                path_of(&svg, class).matches('M').count(),
+                lines,
+                "{name}: {class}"
+            );
+        }
+        if history.objective_axis_is_logarithmic() {
+            let markers = group_circles(&svg, "best-objective");
+            assert_eq!(markers.len(), 3, "{name}");
+            let (first, second) = (markers[1].1 - markers[0].1, markers[2].1 - markers[1].1);
+            assert!(first > 0.0, "{name}: {markers:?}");
+            assert!(
+                (second - first * 20f64.log10() / 2.0).abs() <= 0.02,
+                "{name}: {markers:?}"
+            );
+        }
+    }
+}
+
+/// The history view chooses its own axis scales, so a caller scale that is not linear is an
+/// input error.
+///
+/// Fixture: an initial value and one record with two candidate scores, drawn with `y_scale`
+/// `Log` and with the default options. The default drawing shows three points and omits none.
+///
+/// Regression: a caller scale that the view silently ignores or applies to both panels.
+#[test]
+fn history_view_rejects_a_caller_axis_scale() {
+    let history = BayesianHistory {
+        initial_objective_value: Some(0.8),
+        records: vec![BayesianHistoryRecord {
+            iteration: 1,
+            objective_value: 0.5,
+            predicted_improvement: vec![0.3, 0.2],
+        }],
+        n_iterations: 1,
+    };
+    let options = BayesianFigureOptions::default();
+    let logarithmic = PlotOptions {
+        y_scale: AxisScale::Log,
+        ..PlotOptions::default()
+    };
+    assert!(matches!(
+        bayesian_history_svg(&history, &options, &logarithmic),
+        Err(DesignOptError::InvalidInput(_))
+    ));
+    let plot = bayesian_history_svg(&history, &options, &PlotOptions::default()).unwrap();
+    assert_eq!((plot.plotted, plot.skipped), (3, 0));
 }

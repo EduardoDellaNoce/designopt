@@ -69,6 +69,11 @@ module designoptpy.point.plotting):
   plot_bayesian_progress_1d and expected_improvement. The test
   frame_band_and_acquisition_decisions_match_the_reference_vector in
   tests/bayesian_progress_frames.rs reads it (values 1e-12, flags and texts exact).
+- G104-bayesian-history.json: the line data, title, objective-axis scale, and
+  empty-history note of plot_bayesian_history for hand-built Bayesian records.
+  The test history_points_and_gaps_match_the_reference_vector in
+  tests/bayesian_progress_frames.rs reads it (points 1e-12; segments, texts,
+  and flags exact).
 
 Point-optimization result views (package designoptpy-point, modules
 designoptpy.point.plotting.results and designoptpy.point.plotting.base):

@@ -1,0 +1,531 @@
+{
+ "description": "Controls of plot_bayesian_progress_1d of DesignOptPy. frame_names: file stems of the saved frames (Python writes <stem>.png, DesignOptRs names its figures <stem>) for retained iterations [1, 5, 10, 100] and several frame strides; a stride keeps record index k when k % stride == 0 or k is the last index, and Iteration-<n> is padded with zeros to the digits of the largest retained iteration number. objective_curve: the fixture chronology (bayesian_stage_result: objective (x - 0.25)^2 on [-1, 1], initial designs -0.5, 0, 0.5, records at iterations 1 and 2) with number_evaluation_points=5 and a counting objective; objective_calls lists the row count of every objective call of the whole frame sequence; curve_points are the drawn objective curve; objective_scale is the scale of the expected-improvement zero test, read from the zero note of the same mode with a model of mean 10 and deviation 0.001. grid_cap: number_evaluation_points above max_evaluation_points is an error before any objective call. acquisition: the fixture chronology with number_evaluation_points=5 for the default acquisition (expected improvement), probability_of_improvement, and a custom callable, each with a unit model (mean 0, deviation 1) and a flat model (mean 10, deviation 0.001); per iteration frame the panel title lines, y label lines, line label (unavailable when the panel shows the zero note), the numerically-zero flag, the y upper limit, and the drawn scores on linspace(-1, 1, 5). A zero note stores its first and last lines as text and its middle line as values (largest score, scale label, scale), because the number text differs between implementations. Compare texts, names, flags, and call counts exactly; scores, scales, and limits with absolute tolerance 1e-12. Generated with Python 3.13.5, NumPy 2.5.2, Matplotlib 3.11.1.",
+ "source": "DesignOptPy designoptpy.point.plotting.bayesian, commit 6e2f1e039 (branch work/w2a/P23-python, base 612b43c14)",
+ "frame_names": [
+  {
+   "retained_iterations": [
+    1,
+    5,
+    10,
+    100
+   ],
+   "frame_stride": 1,
+   "frame_names": [
+    "InitialData",
+    "Iteration-001",
+    "Iteration-005",
+    "Iteration-010",
+    "Iteration-100"
+   ]
+  },
+  {
+   "retained_iterations": [
+    1,
+    5,
+    10,
+    100
+   ],
+   "frame_stride": 2,
+   "frame_names": [
+    "InitialData",
+    "Iteration-001",
+    "Iteration-010",
+    "Iteration-100"
+   ]
+  },
+  {
+   "retained_iterations": [
+    1,
+    5,
+    10,
+    100
+   ],
+   "frame_stride": 3,
+   "frame_names": [
+    "InitialData",
+    "Iteration-001",
+    "Iteration-100"
+   ]
+  },
+  {
+   "retained_iterations": [
+    1,
+    5,
+    10,
+    100
+   ],
+   "frame_stride": 4,
+   "frame_names": [
+    "InitialData",
+    "Iteration-001",
+    "Iteration-100"
+   ]
+  }
+ ],
+ "objective_curve": [
+  {
+   "name": "evaluate",
+   "objective_curve": "evaluate",
+   "objective_calls": [
+    5
+   ],
+   "curve_label": "objective (true)",
+   "curve_points": [
+    [
+     -1.0,
+     1.5625
+    ],
+    [
+     -0.5,
+     0.5625
+    ],
+    [
+     0.0,
+     0.0625
+    ],
+    [
+     0.5,
+     0.0625
+    ],
+    [
+     1.0,
+     0.5625
+    ]
+   ],
+   "objective_scale": 1.5,
+   "objective_scale_rule": "range of the evaluated objective curve"
+  },
+  {
+   "name": "omit",
+   "objective_curve": "omit",
+   "objective_calls": [],
+   "curve_label": {
+    "state": "unavailable"
+   },
+   "curve_points": [],
+   "objective_scale": 0.5625,
+   "objective_scale_rule": "range of the finite evaluated objectives of the result"
+  },
+  {
+   "name": "supplied",
+   "objective_curve": [
+    [
+     -1.0,
+     1.0
+    ],
+    [
+     0.0,
+     0.0
+    ],
+    [
+     1.0,
+     1.0
+    ]
+   ],
+   "objective_calls": [],
+   "curve_label": "objective (supplied)",
+   "curve_points": [
+    [
+     -1.0,
+     1.0
+    ],
+    [
+     0.0,
+     0.0
+    ],
+    [
+     1.0,
+     1.0
+    ]
+   ],
+   "objective_scale": 1.0,
+   "objective_scale_rule": "range of column 1 of the supplied curve"
+  }
+ ],
+ "grid_cap": [
+  {
+   "number_evaluation_points": 11,
+   "max_evaluation_points": 10,
+   "error": "number_evaluation_points exceeds max_evaluation_points.",
+   "objective_calls": []
+  },
+  {
+   "number_evaluation_points": 5,
+   "max_evaluation_points": 5,
+   "error": {
+    "state": "unavailable"
+   },
+   "objective_calls": [
+    5
+   ]
+  }
+ ],
+ "acquisition": [
+  {
+   "name": "default-unit-model",
+   "acquisition_function": "None (expected_improvement)",
+   "model": "mean 0, standard deviation 1",
+   "initial_frame_note": "expected improvement is not evaluated during initialization",
+   "initial_panel_title": "acquisition",
+   "frames": [
+    {
+     "title": "Bayesian optimization, iteration 1",
+     "panel_title_lines": [
+      "acquisition: expected improvement (EI) of the previous model",
+      "dotted line: selected design"
+     ],
+     "y_label_lines": [
+      "expected",
+      "improvement"
+     ],
+     "line_label": "expected improvement (previous model)",
+     "numerically_zero": false,
+     "upper_limit": 0.35065548123428797,
+     "iteration": 1,
+     "previous_best_value": 0.0625,
+     "exploration": 0.2,
+     "scores": [
+      0.3339576011755123,
+      0.3339576011755123,
+      0.3339576011755123,
+      0.3339576011755123,
+      0.3339576011755123
+     ]
+    },
+    {
+     "title": "Bayesian optimization, iteration 2",
+     "panel_title_lines": [
+      "acquisition: expected improvement (EI) of the previous model",
+      "dotted line: selected design"
+     ],
+     "y_label_lines": [
+      "expected",
+      "improvement"
+     ],
+     "line_label": "expected improvement (previous model)",
+     "numerically_zero": false,
+     "upper_limit": 0.3222393676564403,
+     "iteration": 2,
+     "previous_best_value": 0.0,
+     "exploration": 0.2,
+     "scores": [
+      0.3068946358632765,
+      0.3068946358632765,
+      0.3068946358632765,
+      0.3068946358632765,
+      0.3068946358632765
+     ]
+    }
+   ]
+  },
+  {
+   "name": "probability_of_improvement-unit-model",
+   "acquisition_function": "probability_of_improvement",
+   "model": "mean 0, standard deviation 1",
+   "initial_frame_note": "probability of improvement is not evaluated during initialization",
+   "initial_panel_title": "acquisition",
+   "frames": [
+    {
+     "title": "Bayesian optimization, iteration 1",
+     "panel_title_lines": [
+      "acquisition: probability of improvement (PI) of the previous model",
+      "dotted line: selected design"
+     ],
+     "y_label_lines": [
+      "probability of",
+      "improvement"
+     ],
+     "line_label": "probability of improvement (previous model)",
+     "numerically_zero": false,
+     "upper_limit": 0.4675836861910545,
+     "iteration": 1,
+     "previous_best_value": 0.0625,
+     "exploration": 0.2,
+     "scores": [
+      0.44531779637243285,
+      0.44531779637243285,
+      0.44531779637243285,
+      0.44531779637243285,
+      0.44531779637243285
+     ]
+    },
+    {
+     "title": "Bayesian optimization, iteration 2",
+     "panel_title_lines": [
+      "acquisition: probability of improvement (PI) of the previous model",
+      "dotted line: selected design"
+     ],
+     "y_label_lines": [
+      "probability of",
+      "improvement"
+     ],
+     "line_label": "probability of improvement (previous model)",
+     "numerically_zero": false,
+     "upper_limit": 0.4417773050889418,
+     "iteration": 2,
+     "previous_best_value": 0.0,
+     "exploration": 0.2,
+     "scores": [
+      0.42074029056089696,
+      0.42074029056089696,
+      0.42074029056089696,
+      0.42074029056089696,
+      0.42074029056089696
+     ]
+    }
+   ]
+  },
+  {
+   "name": "custom-unit-model",
+   "acquisition_function": "custom callable returning 0.5 * (x + 1)",
+   "model": "mean 0, standard deviation 1",
+   "initial_frame_note": "acquisition is not evaluated during initialization",
+   "initial_panel_title": "acquisition",
+   "frames": [
+    {
+     "title": "Bayesian optimization, iteration 1",
+     "panel_title_lines": [
+      "acquisition: supplied function of the previous model",
+      "dotted line: selected design"
+     ],
+     "y_label_lines": [
+      "acquisition"
+     ],
+     "line_label": "acquisition (previous model)",
+     "numerically_zero": false,
+     "upper_limit": 1.05,
+     "iteration": 1,
+     "previous_best_value": 0.0625,
+     "exploration": 0.2,
+     "scores": [
+      0.0,
+      0.25,
+      0.5,
+      0.75,
+      1.0
+     ]
+    },
+    {
+     "title": "Bayesian optimization, iteration 2",
+     "panel_title_lines": [
+      "acquisition: supplied function of the previous model",
+      "dotted line: selected design"
+     ],
+     "y_label_lines": [
+      "acquisition"
+     ],
+     "line_label": "acquisition (previous model)",
+     "numerically_zero": false,
+     "upper_limit": 1.05,
+     "iteration": 2,
+     "previous_best_value": 0.0,
+     "exploration": 0.2,
+     "scores": [
+      0.0,
+      0.25,
+      0.5,
+      0.75,
+      1.0
+     ]
+    }
+   ]
+  },
+  {
+   "name": "default-flat-model",
+   "acquisition_function": "None (expected_improvement)",
+   "model": "mean 10, standard deviation 0.001",
+   "initial_frame_note": "expected improvement is not evaluated during initialization",
+   "initial_panel_title": "acquisition",
+   "frames": [
+    {
+     "title": "Bayesian optimization, iteration 1",
+     "panel_title_lines": [
+      "acquisition: expected improvement (EI) of the previous model",
+      "dotted line: selected design"
+     ],
+     "y_label_lines": [
+      "expected",
+      "improvement"
+     ],
+     "line_label": {
+      "state": "unavailable"
+     },
+     "numerically_zero": true,
+     "upper_limit": 1.0,
+     "iteration": 1,
+     "previous_best_value": 0.0625,
+     "exploration": 0.2,
+     "scores": [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+     ],
+     "zero_note_first_line": "expected improvement numerically zero on the whole grid",
+     "zero_note_last_line": "the search still returns its candidate with the largest value",
+     "zero_note_largest": 0.0,
+     "zero_note_scale_label": "objective range",
+     "zero_note_scale": 1.5
+    },
+    {
+     "title": "Bayesian optimization, iteration 2",
+     "panel_title_lines": [
+      "acquisition: expected improvement (EI) of the previous model",
+      "dotted line: selected design"
+     ],
+     "y_label_lines": [
+      "expected",
+      "improvement"
+     ],
+     "line_label": {
+      "state": "unavailable"
+     },
+     "numerically_zero": true,
+     "upper_limit": 1.0,
+     "iteration": 2,
+     "previous_best_value": 0.0,
+     "exploration": 0.2,
+     "scores": [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+     ],
+     "zero_note_first_line": "expected improvement numerically zero on the whole grid",
+     "zero_note_last_line": "the search still returns its candidate with the largest value",
+     "zero_note_largest": 0.0,
+     "zero_note_scale_label": "objective range",
+     "zero_note_scale": 1.5
+    }
+   ]
+  },
+  {
+   "name": "probability_of_improvement-flat-model",
+   "acquisition_function": "probability_of_improvement",
+   "model": "mean 10, standard deviation 0.001",
+   "initial_frame_note": "probability of improvement is not evaluated during initialization",
+   "initial_panel_title": "acquisition",
+   "frames": [
+    {
+     "title": "Bayesian optimization, iteration 1",
+     "panel_title_lines": [
+      "acquisition: probability of improvement (PI) of the previous model",
+      "dotted line: selected design"
+     ],
+     "y_label_lines": [
+      "probability of",
+      "improvement"
+     ],
+     "line_label": {
+      "state": "unavailable"
+     },
+     "numerically_zero": true,
+     "upper_limit": 1.0,
+     "iteration": 1,
+     "previous_best_value": 0.0625,
+     "exploration": 0.2,
+     "scores": [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+     ],
+     "zero_note_first_line": "probability of improvement numerically zero on the whole grid",
+     "zero_note_last_line": "the search still returns its candidate with the largest value",
+     "zero_note_largest": 0.0,
+     "zero_note_scale_label": "scale",
+     "zero_note_scale": 1.0
+    },
+    {
+     "title": "Bayesian optimization, iteration 2",
+     "panel_title_lines": [
+      "acquisition: probability of improvement (PI) of the previous model",
+      "dotted line: selected design"
+     ],
+     "y_label_lines": [
+      "probability of",
+      "improvement"
+     ],
+     "line_label": {
+      "state": "unavailable"
+     },
+     "numerically_zero": true,
+     "upper_limit": 1.0,
+     "iteration": 2,
+     "previous_best_value": 0.0,
+     "exploration": 0.2,
+     "scores": [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+     ],
+     "zero_note_first_line": "probability of improvement numerically zero on the whole grid",
+     "zero_note_last_line": "the search still returns its candidate with the largest value",
+     "zero_note_largest": 0.0,
+     "zero_note_scale_label": "scale",
+     "zero_note_scale": 1.0
+    }
+   ]
+  },
+  {
+   "name": "custom-flat-model",
+   "acquisition_function": "custom callable returning 0.5 * (x + 1)",
+   "model": "mean 10, standard deviation 0.001",
+   "initial_frame_note": "acquisition is not evaluated during initialization",
+   "initial_panel_title": "acquisition",
+   "frames": [
+    {
+     "title": "Bayesian optimization, iteration 1",
+     "panel_title_lines": [
+      "acquisition: supplied function of the previous model",
+      "dotted line: selected design"
+     ],
+     "y_label_lines": [
+      "acquisition"
+     ],
+     "line_label": "acquisition (previous model)",
+     "numerically_zero": false,
+     "upper_limit": 1.05,
+     "iteration": 1,
+     "previous_best_value": 0.0625,
+     "exploration": 0.2,
+     "scores": [
+      0.0,
+      0.25,
+      0.5,
+      0.75,
+      1.0
+     ]
+    },
+    {
+     "title": "Bayesian optimization, iteration 2",
+     "panel_title_lines": [
+      "acquisition: supplied function of the previous model",
+      "dotted line: selected design"
+     ],
+     "y_label_lines": [
+      "acquisition"
+     ],
+     "line_label": "acquisition (previous model)",
+     "numerically_zero": false,
+     "upper_limit": 1.05,
+     "iteration": 2,
+     "previous_best_value": 0.0,
+     "exploration": 0.2,
+     "scores": [
+      0.0,
+      0.25,
+      0.5,
+      0.75,
+      1.0
+     ]
+    }
+   ]
+  }
+ ]
+}

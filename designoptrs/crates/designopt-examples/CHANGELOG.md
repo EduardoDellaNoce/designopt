@@ -56,6 +56,37 @@
   animation frame. Missing details, covariance matrix adaptation records, particle-swarm records without populations, a
   contour request without the objective, and an objective without a contour are input errors. Result signal: none;
   runs and their counts do not change.
+- Add the module `bayesian_progress` with `bayesian_progress_1d(result, bounds, objective, acquisition_function,
+  options, plot)`, the port of DesignOptPy `plot_bayesian_progress_1d`. It reads a retained one-variable
+  `designopt_point::bayesian` result and returns one `BayesianProgressFigure` for the initial design and one for each
+  selected record: the file stem (`InitialData`, `Iteration-<n>` padded to the digits of the largest retained iteration
+  number, so sparse histories sort in iteration order), the drawn `BayesianFrame`, and the SVG of
+  `designopt_plotting::bayesian_frame_svg`. `BayesianProgressOptions` sets `number_evaluation_points` (default 1000, at
+  least 2), `max_evaluation_points` (default 1000000; a larger grid is an input error before the grid exists),
+  `objective_curve` (`ObjectiveCurve::Evaluate`, the default, calls the objective once with every grid row; `Omit` and
+  `Supplied(curve)` call nothing), `frame_stride` (default 1; the last record is always drawn), and the legend. The
+  acquisition panel draws the scores of `acquisition_function` with the model before each iteration:
+  `ExpectedImprovement` (default; zero test against the objective range), `ProbabilityOfImprovement` (zero test
+  against 1), or a `Custom` callback (named a supplied function, no zero test). Every input check runs before the one
+  objective call and before any model call: missing initial evidence or models, another dimension, `Evaluate` without
+  the objective, an objective with `Omit` or `Supplied`, a design interval without a finite, strictly increasing grid,
+  and, found by a layout dry run of stand-in frames, a plot axis that is not linear or a figure too small for its
+  title, legend, and axes are input errors. An objective range that overflows to infinity is an input error before any
+  model call. Invalid objective, model, or acquisition output is an evaluation error. The plot calls are outside the
+  solver counts. `designopt_examples::bayesian` and its seeded results do not change. Result signal: none.
+- Add the reference vector `G103-bayesian-frames.json` to the test data (a copy of the `designopt-plotting` file).
+- Add `bayesian_progress::bayesian_history(result)`, which copies the initial incumbent, the iteration number, best
+  objective, and candidate scores of each retained record, and the completed iteration count of a
+  `designopt_point::bayesian` result of any dimension into the `BayesianHistory` of
+  `designopt_plotting::bayesian_history_svg` (DesignOptPy `plot_bayesian_history`). It needs no model, calls nothing,
+  and cannot fail. Result signal: none.
+- Add the reference vector `G104-progress-controls.json` (frame names, objective-curve modes, grid cap, and
+  acquisition texts and scores) to the test data.
+- Add the Cargo feature `gif-export` (off by default), which turns on `designopt-plotting/gif-export`, so programs of
+  this crate can export frame sequences, such as the population stage frames, as GIF files with
+  `designopt_plotting::animation::write_gif`. It adds no dependency of its own. The module documentation of
+  `population_stages` and `bayesian_progress` now holds compiled examples; the stage example writes the frames with
+  `animation::write_frame_sequence`. Result signal: none.
 
 ### Tutorial 06 dashboard
 

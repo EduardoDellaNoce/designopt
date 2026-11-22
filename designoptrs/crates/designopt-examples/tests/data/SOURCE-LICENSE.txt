@@ -7,6 +7,23 @@ sources of the same repository:
   designoptpy.sso.regions.BoundingBoxRegion. The test
   evolution_sample_classes_match_the_reference_vectors in tests/sso_figures.rs
   reads it; the tolerance is stated in the description field and in that test.
+- G103-bayesian-frames.json: the frames of plot_bayesian_progress_1d of
+  designoptpy.point.plotting.bayesian (number_evaluation_points=5) on the test
+  fixture bayesian_stage_result, with the expected improvement of
+  designoptpy.point.methods.bayesian_optimization. The test
+  stub_models_give_the_reference_frame_names_and_splits in
+  tests/bayesian_progress_figures.rs reads its record chronology, titles,
+  predictions, earlier and new designs, and acquisition values (values absolute
+  1e-12; names, texts, and flags exact). The same file is in the test data of
+  designopt-plotting.
+- G104-progress-controls.json: the frame names, objective-curve modes with their
+  objective calls, grid cap, and acquisition texts and scores of
+  plot_bayesian_progress_1d of designoptpy.point.plotting.bayesian, with
+  expected_improvement and probability_of_improvement of
+  designoptpy.point.methods.bayesian_optimization. The test
+  objective_curve_and_grid_cap_match_the_reference_vector in
+  tests/bayesian_progress_figures.rs reads it (scores, scales, and limits
+  absolute 1e-12; names, texts, flags, and call counts exact).
 
 The native tests read these files, so DesignOptRs keeps the DesignOptPy
 behavior without a Python runtime.

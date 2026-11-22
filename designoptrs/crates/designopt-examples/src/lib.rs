@@ -31,6 +31,8 @@ use ndarray::{Array2, ArrayView2};
 pub mod bayesian;
 // Per-run, comparison, and sensitivity figures of SSO batches (P21).
 pub mod batch_figures;
+// Progress frames of retained one-variable runs of `designopt_point::bayesian`.
+pub mod bayesian_progress;
 pub mod bead;
 pub mod beam_point;
 pub mod continuous_area_stiffness;
