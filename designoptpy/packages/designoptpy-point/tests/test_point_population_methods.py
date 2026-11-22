@@ -2584,6 +2584,66 @@ def test_fixed_box_stops_at_initialization_with_success(
         assert result.n_iterations == 0
 
 
+@pytest.mark.parametrize(
+    ("method", "controls"),
+    [
+        (differential_evolution, DifferentialEvolutionOptions),
+        (particle_swarm, ParticleSwarmOptions),
+        (genetic_algorithm, GeneticAlgorithmOptions),
+        (covariance_matrix_adaptation, CovarianceMatrixAdaptationOptions),
+    ],
+)
+def test_fixed_box_without_a_finite_merit_finds_no_candidate(
+    method: Callable[..., OptimizationResult], controls: Callable[..., object]
+) -> None:
+    """A fixed box whose only design has an infinite merit reports NO_FINITE_CANDIDATE.
+
+    Parameters
+    ----------
+    method : Callable[..., OptimizationResult]
+        Population method under test, CMA-ES included.
+    controls : Callable[..., object]
+        Options constructor of ``method``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The bounds [0, 0] leave one design, with objective 1. With the inequality residual 0
+    the design is feasible, but the logarithmic barrier rejects the boundary, so its merit
+    is positive infinity. With the residual -0.5 the merit ``1 + ln 2`` is finite, and the
+    run converges.
+
+    Regression: CMA-ES reported CONVERGED with ``success`` True for a fixed box without a
+    finite merit, while the other population methods reported NO_FINITE_CANDIDATE.
+    """
+    evaluation = EvaluationOptions(penalty_constant=1.0, inequality_barrier=logarithmic_barrier)
+    options = controls(
+        population_size=4, rng=2, constraint_selection="scalar-merit", evaluation=evaluation
+    )
+    for residual, status in (
+        (0.0, OptimizationStatus.NO_FINITE_CANDIDATE),
+        (-0.5, OptimizationStatus.CONVERGED),
+    ):
+        problem = OptimizationProblem.from_bounds(
+            lambda points: np.ones(points.shape[0]),
+            [[0.0]],
+            [0.0],
+            [0.0],
+            constraints=NonlinearConstraints(
+                inequality=lambda points, value=residual: np.full(points.shape[0], value)
+            ),
+        )
+        result = method(problem, options=options)
+        assert result.status is status
+        assert result.success is (status is OptimizationStatus.CONVERGED)
+        assert result.feasible is True
+        assert result.n_iterations == 0
+
+
 def test_binomial_crossover_with_zero_rate_takes_only_the_forced_coordinate() -> None:
     """A draw of exactly zero is not below CR = 0, so only j_rand comes from the donor.
 

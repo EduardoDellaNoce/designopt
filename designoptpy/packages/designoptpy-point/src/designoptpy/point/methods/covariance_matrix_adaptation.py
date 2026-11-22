@@ -88,6 +88,7 @@ from designoptpy.point.evaluation import EvaluationOptions, ObjectiveEvaluator
 from designoptpy.point.methods.population import (
     EvaluationRecords,
     _evaluate_batch,
+    _fixed_domain_status,
     _ranks_before,
     _selection_excess,
 )
@@ -321,6 +322,9 @@ def covariance_matrix_adaptation(
         - CONVERGED, the only success: the two-part spread test passed in a population
           without an infeasible member (or every coordinate is fixed), and the returned
           design is feasible.
+        - NO_FINITE_CANDIDATE: every coordinate is fixed, and the only design has no finite
+          merit, for example because a barrier of ``options.evaluation`` rejects it. The
+          population methods use the same fixed-domain rule. ``success`` is False.
         - INFEASIBLE: the test passed, but the final check found the design infeasible.
         - MAX_ITERATIONS: ``max_iterations`` ended the run. An infeasible design keeps this
           status, with ``feasible`` False.
@@ -468,7 +472,22 @@ def _bounded_covariance_matrix_adaptation(
     status, message = OptimizationStatus.MAX_ITERATIONS, "Maximum generations reached."
     completed = 0
     if dimension == 0:
-        status, message = OptimizationStatus.CONVERGED, "All coordinates are fixed."
+        # No generation can change the only design of a fixed domain. The other population
+        # methods use the same rule: CONVERGED, or NO_FINITE_CANDIDATE when that design has no
+        # finite merit, for example at a barrier that rejects it. A skipped objective (an
+        # infeasible design) keeps CONVERGED, and the final check reports the design infeasible.
+        fixed_status = _fixed_domain_status(
+            problem,
+            initial_value,
+            objective_skipped=options.skip_infeasible_objectives and best_excess > 0.0,
+        )
+        if fixed_status is OptimizationStatus.NO_FINITE_CANDIDATE:
+            status, message = (
+                OptimizationStatus.NO_FINITE_CANDIDATE,
+                "All coordinates are fixed, and the only design has no finite objective value.",
+            )
+        else:
+            status, message = OptimizationStatus.CONVERGED, "All coordinates are fixed."
     else:
         population_size = options.population_size or 4 + int(3 * np.log(dimension))
         parent_count = population_size // 2

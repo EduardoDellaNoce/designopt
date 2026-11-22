@@ -828,3 +828,8 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   matching observations, or the verdict of a tightened refinement phase. Now such a run makes the final counted constraint query,
   as a run without a budget does, so it can report one more constraint row per nonlinear callback. The boundary also keeps no
   callback evidence under an unlimited budget. Runs with a numeric total and runs without a budget do not change.
+- Result signal: `covariance_matrix_adaptation` on a fixed box (every coordinate fixed) uses the fixed-domain status rule of
+  `differential_evolution`, `particle_swarm`, and `genetic_algorithm`. When the only design has no finite merit, for example
+  because a barrier of `options.evaluation` rejects it under `"scalar-merit"`, the run stops with `NO_FINITE_CANDIDATE` and
+  `success=False`. Before, it reported `CONVERGED` with `success=True` and an infinite `objective_value`. A design with a finite
+  merit, or with an objective that `skip_infeasible_objectives` skipped, keeps `CONVERGED`.

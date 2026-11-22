@@ -543,7 +543,8 @@ Constraint selection:
   Each entry is the record of the observation behind the value at the same index, so `population_evaluations[i].objective == population_objectives[i]`; a kept member, a trial equal to its target, and a reused design keep the record of their original observation.
   A `None` entry marks an objective that `skip_infeasible_objectives` skipped. The records come from the same callback batches and change no count, draw, design, or status.
   Tradeoff: the penalty and barrier policies run for every evaluated row, also with `penalty_constant=0`, and memory grows with one record per row.
-- A fixed box stops after the initial evaluation, with `CONVERGED` and zero generations.
+- A fixed box stops after the initial evaluation with zero generations, in all four methods.
+  The status is `CONVERGED`, or `NO_FINITE_CANDIDATE` with `success=False` when the only design has no finite merit, for example at a barrier that rejects it.
 - `skip_infeasible_objectives` (default False, `"feasible-first"` only) evaluates the constraints of each batch first and the objective only at the feasible rows.
   Feasible-first selection reads the objective of an infeasible design only to break an exact excess tie, so the objective rows drop by the infeasible share.
   A skipped row has the value positive infinity (unavailable), and its positive excess marks it.
@@ -1766,7 +1767,7 @@ A deterministic method records `None`. A nested result, such as `inner_result`, 
 | `OBJECTIVE_THRESHOLD` | A feasible objective reached the requested threshold. |
 | `MAX_ITERATIONS`, `MAX_EVALUATIONS` | An iteration or evaluation budget ended the run; `budget_exhausted` is `True`. `sampling_optimization` with `max_evaluations=0` also reports `MAX_EVALUATIONS`: it evaluates nothing and returns a placeholder design with a NaN objective and `feasible=None`. |
 | `EVALUATIONS_COMPLETED` | `sampling_optimization` evaluated every supplied point, fewer than `max_evaluations`, without reaching its threshold. It is not a budget stop. |
-| `NO_FINITE_CANDIDATE` | `genetic_algorithm` found no member with a finite objective, for example because a barrier rejected every member, so selection could not continue. The returned incumbent can still be finite. |
+| `NO_FINITE_CANDIDATE` | `genetic_algorithm` found no member with a finite objective, for example because a barrier rejected every member, so selection could not continue. The returned incumbent can still be finite. A population method on a fixed box also reports it when the only design has no finite merit. |
 | `FINAL_OBJECTIVE_THRESHOLD_FAILED` | A fresh final observation is feasible but above the threshold that the run reached: in `bayesian_optimization` (`reevaluate_final_candidate=True`) or in a noisy mapped workflow. |
 | `REJECTED_DESIGN` | The model rejected the observation that qualifies the returned design of a mapped workflow (raw `+inf`). The reported objective is `inf`. |
 | `FINAL_FEASIBILITY_FAILED` | The observation that qualifies the returned design violates a requirement: a positive raw physical deficit, a noisy mapped residual above `constraint_tolerance`, or a Bayesian fresh final observation that violates the constraints. |
