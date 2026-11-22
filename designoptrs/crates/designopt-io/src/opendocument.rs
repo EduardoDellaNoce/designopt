@@ -17,7 +17,11 @@
 //!    must hold exactly `application/vnd.oasis.opendocument.spreadsheet`, so a template fails. The members
 //!    `META-INF/manifest.xml` and `content.xml` must exist, and the manifest must hold no
 //!    `manifest:encryption-data` element (a password-protected package). Every parsed XML part must be UTF-8
-//!    text without a document type declaration.
+//!    text without a document type declaration (`declares a document type`), and it must be well-formed XML
+//!    (`is not well-formed XML`): only XML 1.0 characters, one root element with only white space, comments, and
+//!    processing instructions outside it, the XML declaration only at the start, matching end tags, and valid
+//!    attributes on every element, also on one that the scan does not read (quoted values without a raw `<`, no
+//!    repeated name, and only predefined entities and valid character references).
 //! 3. Sheets. Each `table:table` element of `content.xml` is one sheet, in document order, named by
 //!    `table:name`. A sheet without a name or with an empty name, two sheets with one name, a table inside a
 //!    table, more than `max_sheets` sheets, and a file without a sheet are errors.
@@ -49,9 +53,12 @@
 //! 10. Values. After the preflight, calamine parses the same bytes. Its sheet names must equal the preflight
 //!     names in order. A float, percentage, or currency cell gives `Number`, a Boolean `Bool`, a date or time
 //!     `DateTime` (the ISO text), nonempty text `Text` (with the marker rule of XLSX), and a blank cell, an empty
-//!     text, or a formula without a saved result `Empty`. An error cell gives `Error` with the parser text, also
-//!     empty text; an error cell of a decoded row beyond the parser grid gives `Error("")`, so it never reads as
-//!     blank. A parser failure gives `Io("parse ODS workbook: ...")`.
+//!     text, or a formula without a saved result `Empty`. An error cell gives `Error` with the text that
+//!     DesignOptPy writes for its parser value: a text as it is, also empty text; a number in the Python form,
+//!     such as `1.0` or `1e+16`; a Boolean as `True` or `False`; a date or time value as the ISO text of the file
+//!     (DesignOptPy writes its converted date or time object, such as `2024-01-02 03:04:05`). An error cell of a
+//!     decoded row beyond the parser grid gives `Error("")`, so it never reads as blank. A parser failure gives
+//!     `Io("parse ODS workbook: ...")`.
 //! 11. Fills (only when a reader asks for the fills of one sheet). The `style:style` elements with
 //!     `style:family="table-cell"` of `office:automatic-styles` in `content.xml` come first, then those of
 //!     `office:styles` and `office:automatic-styles` in the optional `styles.xml`; the first definition of a name
@@ -64,7 +71,9 @@
 //!
 //! The scan compares qualified names, such as `table:table-row` and `table:name`, because calamine compares the
 //! raw names too. DesignOptPy applies the same rules with the same messages to the same files. It counts text in
-//! characters, where this reader counts UTF-8 bytes.
+//! characters, where this reader counts UTF-8 bytes. Its XML parser (Expat) also rejects a few rare syntax errors
+//! that this reader accepts: an invalid element or attribute name, `]]>` in character data, `--` inside a
+//! comment, and two attributes without white space between them.
 //!
 //! Theory: the repeat attributes compress a grid, so a short file can describe a very large one, and a `text:s`
 //! element can describe a very long text. Only a scan of the XML can bound what the parser builds. The set of
@@ -287,7 +296,22 @@ pub(crate) fn preflight(
     })
 }
 
+/// Return whether `character` is not an XML 1.0 character: a control character other than tab, line feed, and
+/// carriage return, or U+FFFE or U+FFFF. A Rust `char` is never a surrogate, so this covers every other exclusion.
+fn is_not_xml_character(character: char) -> bool {
+    matches!(
+        character,
+        '\u{0}'..='\u{8}' | '\u{B}' | '\u{C}' | '\u{E}'..='\u{1F}' | '\u{FFFE}' | '\u{FFFF}'
+    )
+}
+
 /// A streaming reader of one XML member that maps every XML failure to the shared messages.
+///
+/// quick-xml checks the tag syntax, the end-tag names, and the references that the caller resolves. This reader
+/// adds the well-formedness rules that quick-xml leaves to the caller, so that it rejects what the DesignOptPy
+/// parser (Expat) rejects in the common cases: the XML characters, the one root element with only white space,
+/// comments, and processing instructions outside it, the XML declaration only at the start, and every attribute
+/// of every element, also one that the scan does not read.
 struct Part<'a> {
     /// The quick-xml reader over the member bytes.
     reader: quick_xml::Reader<&'a [u8]>,
@@ -295,52 +319,76 @@ struct Part<'a> {
     member: &'static str,
     /// The count of open elements.
     depth: usize,
-    /// Whether an element occurred, so that an empty document fails.
+    /// Whether the root element occurred, so that an empty document and a second root element fail.
     seen_element: bool,
+    /// Whether an event occurred, so that an XML declaration after the start fails.
+    started: bool,
 }
 
 impl<'a> Part<'a> {
-    /// Start a reader of one member. The bytes must be UTF-8 text.
+    /// Start a reader of one member. The bytes must be UTF-8 text of XML 1.0 characters.
     ///
     /// Inputs: the member bytes and its name. Output: the reader.
-    /// Errors: the not-well-formed message for bytes that are not UTF-8.
+    /// Errors: the not-well-formed message for bytes that are not UTF-8, or for a character that XML 1.0 excludes,
+    /// such as a control character other than tab, line feed, and carriage return.
     fn new(bytes: &'a [u8], member: &'static str) -> Result<Self> {
-        std::str::from_utf8(bytes).map_err(|_| malformed(member))?;
+        let text = std::str::from_utf8(bytes).map_err(|_| malformed(member))?;
+        if text.chars().any(is_not_xml_character) {
+            return Err(malformed(member));
+        }
         Ok(Self {
             reader: quick_xml::Reader::from_reader(bytes),
             member,
             depth: 0,
             seen_element: false,
+            started: false,
         })
     }
 
     /// Return the next XML event.
     ///
     /// Output: the event; `Eof` only after every element has closed.
-    /// Errors: the document-type message for a `DOCTYPE`; the not-well-formed message for a quick-xml error, a
-    /// mismatched end tag, an unclosed element at the end, or a document without an element.
+    /// Errors: the document-type message for a `DOCTYPE` before the root element; the not-well-formed message for
+    /// a quick-xml error, a mismatched end tag, an unclosed element at the end, a document without an element, a
+    /// second root element, text other than white space, a reference, or character data outside the root element,
+    /// an XML declaration after the start, a `DOCTYPE` after the start of the root element, and an invalid attribute.
     fn next(&mut self) -> Result<Event<'a>> {
         let event = self
             .reader
             .read_event()
             .map_err(|_| malformed(self.member))?;
+        let first = !std::mem::replace(&mut self.started, true);
+        let outside = self.depth == 0;
         match &event {
+            Event::DocType(_) if self.seen_element => return Err(malformed(self.member)),
             Event::DocType(_) => {
                 return Err(invalid(format!(
                     "the .ods workbook member {} declares a document type, which the reader rejects",
                     self.member
                 )));
             }
-            Event::Start(_) => {
+            Event::Decl(_) if !first => return Err(malformed(self.member)),
+            Event::Start(tag) => {
+                self.element(tag)?;
                 self.depth += 1;
-                self.seen_element = true;
             }
-            Event::Empty(_) => self.seen_element = true,
+            Event::Empty(tag) => self.element(tag)?,
             Event::End(_) => {
                 self.depth = self
                     .depth
                     .checked_sub(1)
                     .ok_or_else(|| malformed(self.member))?;
+            }
+            Event::Text(text)
+                if outside
+                    && !text
+                        .iter()
+                        .all(|byte| matches!(byte, b' ' | b'\t' | b'\r' | b'\n')) =>
+            {
+                return Err(malformed(self.member));
+            }
+            Event::CData(_) | Event::GeneralRef(_) if outside => {
+                return Err(malformed(self.member));
             }
             Event::Eof if self.depth != 0 || !self.seen_element => {
                 return Err(malformed(self.member));
@@ -348,6 +396,28 @@ impl<'a> Part<'a> {
             _ => {}
         }
         Ok(event)
+    }
+
+    /// Check one start or empty element: it is not a second root element, and every attribute is valid.
+    ///
+    /// Input: the element. A valid attribute has the quoted syntax and a name that the element does not repeat,
+    /// and its value holds no raw `<` and only predefined entities and valid character references.
+    /// Errors: the not-well-formed message.
+    fn element(&mut self, tag: &BytesStart<'_>) -> Result<()> {
+        if self.depth == 0 && self.seen_element {
+            return Err(malformed(self.member));
+        }
+        self.seen_element = true;
+        for attribute in tag.attributes() {
+            let attribute = attribute.map_err(|_| malformed(self.member))?;
+            if attribute.value.contains(&b'<') {
+                return Err(malformed(self.member));
+            }
+            attribute
+                .unescape_value()
+                .map_err(|_| malformed(self.member))?;
+        }
+        Ok(())
     }
 
     /// Return the UTF-8 byte length of a general reference, or the not-well-formed error.
@@ -1125,6 +1195,47 @@ fn cell_value(cell: &Data, limits: &WorkbookLimits) -> Result<CellValue> {
     })
 }
 
+/// Return the text of an error cell, as DesignOptPy writes the parser value with Python `str`.
+///
+/// Input: the parser value at an error position. Output: a text as it is, also empty text; a number as
+/// `python_float_text` writes it, such as `1.0`; a Boolean as `True` or `False`. A date or time value keeps the ISO
+/// text of the file. DesignOptPy writes its converted date or time object there instead, such as
+/// `2024-01-02 03:04:05` for `2024-01-02T03:04:05`; that conversion is not reproduced.
+fn error_text(cell: &Data) -> String {
+    match cell {
+        Data::Float(value) => python_float_text(*value),
+        Data::Bool(true) => "True".to_owned(),
+        Data::Bool(false) => "False".to_owned(),
+        other => other.to_string(),
+    }
+}
+
+/// Return the text that Python `str` gives for a float.
+///
+/// Input: any `f64`. Output: `nan`, `inf`, or `-inf` for a nonfinite value. A finite value gets the shortest
+/// decimal digits that read back as the same value. Zero and a magnitude of at least 1e-4 and below 1e16 are
+/// written as a fixed-point number with at least one decimal, such as `1.0`, `-0.0`, or `0.0001`. Other magnitudes
+/// use an exponent with a sign and at least two digits, such as `1e+16` or `1.5e-07`.
+///
+/// Theory: the Rust `Debug` text of `f64` has the same shortest digits, the same nonfinite texts except `NaN`, and
+/// the same switch to the exponent form. Only its exponent differs, such as `1e16` and `1.5e-7`, so the function
+/// rewrites the exponent.
+fn python_float_text(value: f64) -> String {
+    if value.is_nan() {
+        return "nan".to_owned();
+    }
+    let text = format!("{value:?}");
+    match text.split_once('e') {
+        Some((mantissa, exponent)) => {
+            let (sign, digits) = exponent
+                .strip_prefix('-')
+                .map_or(('+', exponent), |digits| ('-', digits));
+            format!("{mantissa}e{sign}{digits:0>2}")
+        }
+        None => text,
+    }
+}
+
 /// Decode one parsed sheet into a dense grid from cell A1, and mark its error cells.
 ///
 /// Inputs: the parser range, the scan record of the sheet, the limits, and the running totals of the read.
@@ -1154,7 +1265,7 @@ fn decode_sheet(
             add_decoded_text(totals, text_len, limits)?;
             let position = (start_row as usize + row, start_col as usize + col);
             rows[position.0][position.1] = if scanned.errors.contains(&position) {
-                CellValue::Error(cell.to_string())
+                CellValue::Error(error_text(cell))
             } else {
                 cell_value(cell, limits)?
             };

@@ -178,7 +178,8 @@ fn content(tables: &str) -> String {
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?><office:document-content \
          xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" \
          xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\" \
-         xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\">\
+         xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\" \
+         xmlns:calcext=\"urn:org:documentfoundation:names:experimental:calc:xmlns:calcext:1.0\">\
          <office:automatic-styles></office:automatic-styles><office:body><office:spreadsheet>{tables}\
          </office:spreadsheet></office:body></office:document-content>"
     )
@@ -342,6 +343,93 @@ fn unreadable_opendocument_archive_gives_the_shared_message() {
         read_workbook(folder.path().join("missing.ods"), &limits),
         Err(DesignOptError::Io(_))
     ));
+}
+
+/// A parsed XML part that is not well-formed returns `InvalidInput` with the message shared with DesignOptPy, which
+/// names the member: a second root element after `content.xml` or after the manifest, text after the root element,
+/// an XML declaration after white space, and, on a cell attribute that the scan does not read, an undefined entity,
+/// a raw `<`, a repeated name, and a control character. White space, a comment, and a processing instruction after
+/// the root element stay valid.
+/// Regression: the preflight accepts a part that DesignOptPy rejects as not well-formed XML.
+#[test]
+fn malformed_opendocument_xml_gives_the_shared_message() {
+    let folder = tempfile::tempdir().unwrap();
+    let limits = WorkbookLimits::default();
+    let mimetype = "application/vnd.oasis.opendocument.spreadsheet";
+    let manifest = "<manifest:manifest/>";
+    let with_cell = |attributes: &str| content(&sheet("Data", &row(&number_cell(attributes), "")));
+    let valid = with_cell("");
+    let two_root_manifest = format!("{manifest}<extra/>");
+    let cases = [
+        (manifest, format!("{valid}<extra/>"), "content.xml"),
+        (
+            two_root_manifest.as_str(),
+            valid.clone(),
+            "META-INF/manifest.xml",
+        ),
+        (manifest, format!("{valid}text"), "content.xml"),
+        (manifest, format!(" {valid}"), "content.xml"),
+        (
+            manifest,
+            with_cell("table:unread=\"&unknown;\""),
+            "content.xml",
+        ),
+        (manifest, with_cell("table:unread=\"<\""), "content.xml"),
+        (
+            manifest,
+            with_cell("table:unread=\"1\" table:unread=\"2\""),
+            "content.xml",
+        ),
+        (manifest, with_cell("table:unread=\"\u{1}\""), "content.xml"),
+    ];
+    for (index, (manifest, content, member)) in cases.iter().enumerate() {
+        let path = folder.path().join(format!("malformed-{index}.ods"));
+        std::fs::write(&path, archive(mimetype, Some(manifest), content, None)).unwrap();
+        match read_workbook(&path, &limits) {
+            Err(DesignOptError::InvalidInput(text)) => assert_eq!(
+                text,
+                format!("the .ods workbook member {member} is not well-formed XML"),
+                "{index}"
+            ),
+            other => panic!("{index}: unexpected result {other:?}"),
+        }
+    }
+    let path = folder.path().join("trailing.ods");
+    let trailing = format!("{valid}\n<!-- note --><?note text?>\n");
+    std::fs::write(&path, archive(mimetype, Some(manifest), &trailing, None)).unwrap();
+    assert!(read_workbook(&path, &limits).is_ok());
+}
+
+/// Error cells (`calcext:value-type="error"`) with a number or a Boolean read as `CellValue::Error` with the text
+/// that DesignOptPy writes for the parser value with Python `str`: `1.0`, `1e+16`, `1e-05`, `True`, and `False`.
+/// Regression: a nontext error cell reads as the Rust text of its value, such as `1` or `true`.
+#[test]
+fn nontext_opendocument_error_cells_read_as_the_python_text() {
+    let folder = tempfile::tempdir().unwrap();
+    let error_cell =
+        |attributes: &str| format!("<table:table-cell {attributes} calcext:value-type=\"error\"/>");
+    let cells = [
+        "office:value-type=\"float\" office:value=\"1\"",
+        "office:value-type=\"float\" office:value=\"1e16\"",
+        "office:value-type=\"float\" office:value=\"0.00001\"",
+        "office:value-type=\"boolean\" office:boolean-value=\"true\"",
+        "office:value-type=\"boolean\" office:boolean-value=\"false\"",
+    ]
+    .map(error_cell)
+    .concat();
+    let path = folder.path().join("errors.ods");
+    let bytes = archive(
+        "application/vnd.oasis.opendocument.spreadsheet",
+        Some("<manifest:manifest/>"),
+        &content(&sheet("Errors", &row(&cells, ""))),
+        None,
+    );
+    std::fs::write(&path, bytes).unwrap();
+    let data = read_workbook(&path, &WorkbookLimits::default()).unwrap();
+    let expected = ["1.0", "1e+16", "1e-05", "True", "False"]
+        .map(|text| CellValue::Error(text.to_owned()))
+        .to_vec();
+    assert_eq!(data.sheets[0].rows, vec![expected]);
 }
 
 /// The `model-data` case of `G332-opendocument-readers.json` read with `read_workbook_model_data`, quantity column 1,

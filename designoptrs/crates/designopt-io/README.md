@@ -185,7 +185,8 @@ So the reader runs a bounded preflight first, on the same bytes that calamine th
    Bytes that are not a readable ZIP archive give `the .ods workbook is not a readable ZIP archive`.
    The `mimetype` member must hold exactly `application/vnd.oasis.opendocument.spreadsheet`.
    `META-INF/manifest.xml` and `content.xml` must exist. An encrypted package is rejected.
-   A parsed XML part must not declare a document type.
+   A parsed XML part must not declare a document type, and it must be well-formed XML.
+   The well-formedness check covers the XML characters, one root element, and every attribute of every element.
 2. Sheets. Each `table:table` is one sheet, in document order. A sheet needs a unique, nonempty `table:name`.
    A table inside a table, more than `max_sheets` sheets, and a file without a sheet are errors.
 3. Positions and extent. Rows and cells advance by their repeat counts, also inside row groups.
@@ -208,6 +209,9 @@ A date or a time gives `DateTime` with its ISO text. Nonempty text gives `Text`,
 A blank cell, an empty text, and a formula without a saved result give `Empty`.
 OpenDocument has no error value type. A program that saves an error result writes text with
 `calcext:value-type="error"`. Such a cell gives `Error` with its text, such as `#DIV/0!`.
+A number or Boolean with this attribute gives the text that DesignOptPy writes, such as `1.0`, `1e+16`, or `True`.
+A date or time with it keeps the ISO text of the file.
+DesignOptPy writes its converted date or time there instead, such as `2024-01-02 03:04:05`.
 Formulas are not recalculated.
 
 Fills: a cell with `table:style-name` follows the `style:parent-style-name` chain of its table-cell styles.

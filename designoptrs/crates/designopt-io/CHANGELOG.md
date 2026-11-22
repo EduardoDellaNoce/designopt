@@ -19,20 +19,23 @@
   rule. `.ots` and `.fods` are not read, and `write_xlsx` still writes XLSX only. calamine 0.37, already a dependency,
   parses the file; DesignOptPy uses the same calamine version through python-calamine 0.9.1.
 - Add a bounded OpenDocument preflight before the parse, on the same bytes: the ZIP limits and the expansion of every
-  entry, the exact `mimetype`, the manifest and content members, no encryption, no document type, a scan of
+  entry, the exact `mimetype`, the manifest and content members, no encryption, no document type, well-formed XML
+  (XML characters, one root element, the declaration at the start, and every attribute of every element), a scan of
   `content.xml` that counts repeated rows and cells, the grid rule (no occupied position at row 1,048,576 or
   column 16,384 or later, because calamine would drop it silently), `max_rows` and `max_columns` per sheet, the sum
   of the sheet rectangles against `max_cells`, and the cell text and the total text, formula copies included. The
   format messages are shared with DesignOptPy. New limit messages: `workbook sheets exceed max_cells together` and
   `workbook text exceeds zip.max_total_bytes`.
 - An OpenDocument error result (`calcext:value-type="error"`) reads as `CellValue::Error` with its text, an empty text
-  as `Empty`, and the background color of a cell style chain as a `read_cell_fills` entry. Result signal: none for
-  XLSX files; `.ods` files were rejected by the XLSX preflight before.
+  as `Empty`, and the background color of a cell style chain as a `read_cell_fills` entry. A number or Boolean error
+  result gets the DesignOptPy text, such as `1.0` or `True`; a date or time error result keeps the ISO text.
+  Result signal: none for XLSX files; `.ods` files were rejected by the XLSX preflight before.
 - Add the reference-vector tests `opendocument_cells_follow_the_python_reference_vector`,
   `opendocument_model_workbook_follows_the_python_reference_vector`, and the private
   `opendocument_scan_follows_the_python_reference_vector`, with the files `G332-opendocument-cells.json` and
-  `G332-opendocument-readers.json`, and the tests `opendocument_preflight_bounds_repeats_and_text_before_parsing` and
-  `unreadable_opendocument_archive_gives_the_shared_message`.
+  `G332-opendocument-readers.json`, and the tests `opendocument_preflight_bounds_repeats_and_text_before_parsing`,
+  `unreadable_opendocument_archive_gives_the_shared_message`, `malformed_opendocument_xml_gives_the_shared_message`,
+  and `nontext_opendocument_error_cells_read_as_the_python_text`.
 
 ### Workbook import row diagnostics (P15)
 
