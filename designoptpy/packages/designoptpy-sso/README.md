@@ -1562,7 +1562,7 @@ Memoization:
   The repeated search reuses the linear-program test of the miss, because that test depends only on the regions, their common bounds, and the caller rows.
 - `reuse_search_misses=True` (default `False`) on the component optimizers and on `CliqueSearchOptions` returns the stored miss of the call instead of a new search.
   The default search is deterministic, so outcomes stay identical. A stochastic score optimizer or a caller finder loses its retries and can find fewer witnesses.
-  A reused miss counts in `cache_hits`. It never prunes a group and never enters `subset_results`.
+  A reused miss counts in `cache_hits`, not in `search_misses`. It never prunes a group and never enters `subset_results`.
 - Nothing is reused across calls: a second call on the same problem repeats its numerical work, and a changed problem never meets an obsolete answer.
 - `optimize_component_product_family_metaheuristic_runs` repeats the metaheuristic search in one call, one run per generator of `rngs`, in order.
   Each run has its own common-design memo, diagnostics, and result, and `diagnostics.elapsed_seconds` holds its run time.
@@ -1633,6 +1633,10 @@ Budget and stop reasons:
 - A singleton is searched once. When its search finds no witness, `clique_compatible_groups` raises `ValueError` at once, also at an exhausted budget.
 - `SearchDiagnostics.singleton_fallbacks` counts completed clique-selection passes that query a singleton while several variants remain.
   It counts grouping decisions, not new physical evaluations.
+- `SearchDiagnostics.search_misses` counts the common-design searches of the call that ended as a search miss: neither a verified witness nor a proof of infeasibility.
+  Every search ends in one of these three ways, so `common_design_evaluations - search_misses` is the number of conclusive searches.
+  The count cannot be derived from the memo: pruned supersets and, with `store_certificate_core`, stored certificate cores enter it without a search.
+  A search that an inner cancellation stopped without a witness also counts, because it decided nothing. The family optimizers count their searches in the same field.
 
 Random grouping:
 

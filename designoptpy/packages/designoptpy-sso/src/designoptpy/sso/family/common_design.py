@@ -1749,7 +1749,7 @@ class _SubsetSearch:
       search. A later search of the same subset reuses it: the test depends only on the regions,
       their common bounds, and the caller rows, so it gives the same decision. This reuse is
       exact and always on.
-    - ``search_misses`` keeps the missed result itself when ``reuse_search_misses`` is set. A
+    - ``stored_misses`` keeps the missed result itself when ``reuse_search_misses`` is set. A
       later query of the same subset then returns it without a new search.
 
     Attributes
@@ -1775,7 +1775,7 @@ class _SubsetSearch:
     reuse_search_misses : bool
         Whether a repeated query of a missed subset returns the stored miss without a new
         search. A cancelled search is never reused.
-    search_misses : dict[PatternKey, CommonDesignResult]
+    stored_misses : dict[PatternKey, CommonDesignResult]
         Missed results of this call, kept only with ``reuse_search_misses``.
     linear_programs : dict[PatternKey, PolyhedralIntersection]
         Linear-program tests of the missed subsets of this call.
@@ -1793,7 +1793,7 @@ class _SubsetSearch:
     pattern_checks: int = 0
     common_design_evaluations: int = 0
     reuse_search_misses: bool = False
-    search_misses: dict[PatternKey, CommonDesignResult] = field(default_factory=dict)
+    stored_misses: dict[PatternKey, CommonDesignResult] = field(default_factory=dict)
     linear_programs: dict[PatternKey, PolyhedralIntersection] = field(default_factory=dict)
     bounds_by_members: dict[PatternKey, tuple[FloatArray, FloatArray] | None] = field(
         default_factory=dict
@@ -1917,7 +1917,9 @@ class _SubsetSearch:
         be shared by the smaller subset. A search miss is not stored in the memo, so a later
         query searches again, with the stored linear-program test of the miss. With
         ``reuse_search_misses``, a later query returns the stored miss instead and counts as a
-        cache hit.
+        cache hit. Each actual search that ends as a miss adds one to
+        ``SearchDiagnostics.search_misses``, also when an inner cancellation then stops the
+        workflow.
 
         Parameters
         ----------
@@ -1956,9 +1958,9 @@ class _SubsetSearch:
             memo.store_common_design(members, result)
             return result
         key = _pattern_key(members)
-        if key in self.search_misses:
+        if key in self.stored_misses:
             memo.diagnostics.cache_hits += 1
-            return self.search_misses[key]
+            return self.stored_misses[key]
         self._check_stop(before_search=True)
         self.common_design_evaluations += 1
         selected = [self.regions[index] for index in members]
@@ -1974,6 +1976,10 @@ class _SubsetSearch:
         memo.diagnostics.design_point_evaluations += result.evaluations
         memo.diagnostics.pooled_rows += result.pooled_rows
         memo.diagnostics.pooled_member_rows += result.pooled_member_rows
+        # The finder's own outcome decides: a claimed witness is verified below, and a
+        # witness that fails the check raises instead of becoming a miss.
+        if result.search_miss:
+            memo.diagnostics.search_misses += 1
         if self.stop_on_inner_cancellation and result.reason == "cancelled":
             raise GroupingLimitReachedError("cancelled")
         if result.feasible:
@@ -1982,7 +1988,7 @@ class _SubsetSearch:
             if self.finder is None and result.linear_program is not None:
                 self.linear_programs[key] = result.linear_program
             if self.reuse_search_misses:
-                self.search_misses[key] = result
+                self.stored_misses[key] = result
         memo.store_common_design(members, result)
         if (
             self.options is not None

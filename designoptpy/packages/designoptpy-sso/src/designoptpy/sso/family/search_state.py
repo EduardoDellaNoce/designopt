@@ -474,6 +474,14 @@ class SearchDiagnostics:
         answers of earlier runs.
     common_design_evaluations : int
         Common-design searches performed.
+    search_misses : int
+        Common-design searches of this call that ended as a search miss: neither a verified
+        witness nor a proof of infeasibility. Counted with ``common_design_evaluations``. A
+        reused miss (``reuse_search_misses``) is a cache hit and does not count again. A search
+        that a cancellation stopped without a witness counts here too, because it decided
+        nothing. Each search of the call ends as a verified witness, a proof of infeasibility,
+        or a search miss, so ``common_design_evaluations`` minus ``search_misses`` is the
+        number of conclusive searches.
     design_point_evaluations : int
         Scored design rows in common-design searches. Random grouping instead counts row-region
         classification cells.
@@ -502,6 +510,7 @@ class SearchDiagnostics:
 
     assignment_evaluations: int = 0
     common_design_evaluations: int = 0
+    search_misses: int = 0
     design_point_evaluations: int = 0
     pooled_rows: int = 0
     pooled_member_rows: int = 0
