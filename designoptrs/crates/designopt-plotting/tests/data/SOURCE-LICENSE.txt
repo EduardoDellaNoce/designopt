@@ -118,9 +118,9 @@ Surrogate model sections (package designoptpy-surrogate):
   section_queries_match_the_reference_vector in tests/surrogate_views.rs reads
   it (absolute 1e-12, call counts exact).
 
-Color palettes, figure sizes, azimuth rotation, and axis scales (packages
-designoptpy-core and designoptpy-point, and the Matplotlib 3.11.1 scales that
-DesignOptPy uses):
+Color palettes, figure sizes, azimuth rotation and its GIF timing, and axis
+scales (packages designoptpy-core and designoptpy-point, and the Matplotlib
+3.11.1 scales that DesignOptPy uses):
 
 - G190-palette-tables.json: color_palette_ibm, color_palette_okabe_ito, and
   color_palette_tol of designoptpy.core.plotting.colors, with the color names of
@@ -140,6 +140,12 @@ DesignOptPy uses):
   view_init calls of the axes. The test
   rotation_views_match_the_reference_schedule in tests/azimuth_rotation.rs
   reads it; the tolerance is stated in the description field and in that test.
+- G199-rotation-gif-timing.json: save_gif_video_3d_azimuth_rotation of
+  designoptpy.core.plotting.figures (Matplotlib 3.11.1, Pillow 13.0.0), read
+  back with Pillow: frame count, stored delays, and loop count. The test
+  rotation_gif_timing_matches_the_reference_vector in
+  tests/azimuth_rotation_gif.rs reads it (exact); it runs with the gif-export
+  feature.
 - G347-axis-scales.json: the Matplotlib 3.11.1 "log" and "symlog" (linscale
   0.6) axis transforms that designoptpy.point.plotting sets, and _log_if_wide of
   designoptpy.point.plotting.base, checked against _is_wide of

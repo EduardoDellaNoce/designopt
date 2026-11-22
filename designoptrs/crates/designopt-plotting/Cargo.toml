@@ -32,5 +32,9 @@ serde_json = { workspace = true, features = ["float_roundtrip"] }
 name = "gif_export"
 required-features = ["gif-export"]
 
+[[test]]
+name = "azimuth_rotation_gif"
+required-features = ["gif-export"]
+
 [lints]
 workspace = true

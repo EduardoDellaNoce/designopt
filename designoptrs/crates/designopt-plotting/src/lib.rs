@@ -112,6 +112,9 @@ pub use scene::{
     Scene3d, SceneLegendEntry, SceneSymbol, Triangle3d, azimuth_rotation_frame, isosurface_scene,
     scene3d_svg,
 };
+// The GIF file of a turn needs the GIF writer of the `gif-export` feature.
+#[cfg(feature = "gif-export")]
+pub use scene::azimuth_rotation_gif;
 pub use sso_comparison::{SsoComparisonOptions, SsoComparisonRun, sso_comparison_views};
 pub use sso_history::{
     BOX_TIME_STAGES, COMPONENT_TIME_STAGES, GrowthTarget, NamedPlot, SsoBoxBounds, SsoPhase,

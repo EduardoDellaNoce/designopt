@@ -229,6 +229,12 @@
   inch, rounded to whole pixels; sizes under 240 by 200 pixels are an input error).
 - Legend entry texts carry an explicit `font-size` (the legend size); before, they took the 14-pixel size of the
   root group. The SSO multi-panel frame writes the size of its panel titles too. Result signal: none.
+- Add `azimuth_rotation_gif` (feature `gif-export`): writes one full azimuth turn as a looping GIF through
+  `animation::write_gif`, one frame at a time, without a frame-count limit; by default the frame delay is
+  `round(1000 / frames_per_second)` milliseconds, stored in hundredths, as in DesignOptPy. `GifOptions` gives an
+  explicit delay, the loop count, and the comment. The rotation and plot options are checked before any file work,
+  and a failed export keeps the previous file. The README rotation example now writes the frames with
+  `animation::write_frame_sequence`, so the run-folder index plays them with a slider.
 - Visible change: a `ColorCategory` or `SceneLegendEntry` with an empty label gets no legend entry, as series and
   boxes already did. The same holds for an empty Bayesian curve, mean, or earlier-design label and for a projection
   layer with an empty label. The samples and marks stay drawn.

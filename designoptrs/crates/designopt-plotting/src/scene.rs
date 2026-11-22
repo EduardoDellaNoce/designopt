@@ -552,6 +552,98 @@ pub fn azimuth_rotation_frame(
     })
 }
 
+/// Write one full azimuth turn of a scene as a looping GIF file, one frame at a time.
+///
+/// Needs the Cargo feature `gif-export`. The function renders the frames of
+/// [`azimuth_rotation_frame`] and streams them through [`crate::animation::write_gif`]: each frame
+/// is rasterized, quantized to at most 256 colors, and written before the next frame is rendered.
+///
+/// Inputs: `scene`, `camera`, `rotation`, and `options` as for [`azimuth_rotation_frame`]; `gif`,
+/// the GIF options, or `None` for [`crate::animation::GifOptions::default`]; and `path`, the file
+/// to write, whose parent folder must exist. The function writes exactly to `path`: it does not
+/// change the suffix, as [`SvgPlot::write`] does not.
+/// Output: the [`crate::animation::GifSummary`] of the published file, with
+/// `rotation.frame_count()` frames.
+///
+/// Timing: the playback rate is `rotation.frames_per_second`. Every frame has the delay
+/// `gif.frame_delay_milliseconds`, or else `round(1000 / frames_per_second)` milliseconds with ties
+/// to even, stored as `floor(delay / 10)` hundredths of a second: 30 frames per second give 3
+/// hundredths and 60 give 1. This is the DesignOptPy rule, where `gif_options["duration"]`
+/// replaces the rate-based delay. Loop: `gif.loop_count` 0 (default) repeats forever, as
+/// DesignOptPy `gif_options["loop"]` 0 does; `n > 0` repeats `n` times after the first play.
+///
+/// Memory: the writer holds one raster frame, and each frame call keeps nothing, so memory does
+/// not grow with the frame count and the frame count has no limit. A long turn takes a long time
+/// and makes a large file.
+///
+/// Errors (`InvalidInput`), before any file work, in this order: the errors of
+/// [`AzimuthRotationOptions::validate`]; the errors of [`PlotOptions::validate`]; the errors of
+/// [`crate::animation::GifOptions::validate`]; a resolved delay above 655350 milliseconds, the
+/// 16-bit GIF field ("GIF delay must be positive, finite, and at most 655350 milliseconds", the
+/// DesignOptPy message), which a rate below about 0.0015 frames per second gives; and a missing
+/// parent folder. Then the frame errors of [`azimuth_rotation_frame`] and the raster, size, and
+/// file errors of the GIF writer. A failed export keeps the previous file at `path` and removes
+/// its temporary file.
+///
+/// ```no_run
+/// use designopt_plotting::animation::GifOptions;
+/// use designopt_plotting::{
+///     AzimuthRotationOptions, Camera3d, Line3d, LinePattern, PlotOptions, Scene3d,
+///     azimuth_rotation_gif,
+/// };
+///
+/// let scene = Scene3d {
+///     lines: vec![Line3d {
+///         points: [[0.0, 0.0, 0.0], [1.0, 1.0, 0.5]],
+///         color: designopt_plotting::style::BLUE,
+///         width: 1.8,
+///         pattern: LinePattern::Solid,
+///     }],
+///     ..Scene3d::default()
+/// };
+/// let rotation = AzimuthRotationOptions { duration: 2.0, frames_per_second: 12.0, ..Default::default() };
+/// let gif = GifOptions { scale: 0.5, ..GifOptions::default() };
+/// let summary = azimuth_rotation_gif(
+///     &scene,
+///     &Camera3d::default(),
+///     &rotation,
+///     &PlotOptions::default(),
+///     Some(&gif),
+///     "rotation.gif",
+/// )?;
+/// assert_eq!(summary.frame_count, 24);
+/// # Ok::<(), designopt_core::DesignOptError>(())
+/// ```
+#[cfg(feature = "gif-export")]
+pub fn azimuth_rotation_gif(
+    scene: &Scene3d,
+    camera: &Camera3d,
+    rotation: &AzimuthRotationOptions,
+    options: &PlotOptions,
+    gif: Option<&crate::animation::GifOptions>,
+    path: impl AsRef<std::path::Path>,
+) -> Result<crate::animation::GifSummary> {
+    // The writer checks the GIF options and the resolved delay before it opens its temporary file;
+    // these two checks would otherwise run only in the first frame, after that file exists.
+    let frame_count = rotation.frame_count()?;
+    options.validate()?;
+    let defaults;
+    let gif = match gif {
+        Some(gif) => gif,
+        None => {
+            defaults = crate::animation::GifOptions::default();
+            &defaults
+        }
+    };
+    crate::animation::write_gif(
+        path,
+        frame_count,
+        rotation.frames_per_second,
+        gif,
+        |frame| Ok(azimuth_rotation_frame(scene, camera, rotation, options, frame)?.plot),
+    )
+}
+
 /// Widest camera-note text of an azimuth in [0, 360): three significant digits and a three-digit
 /// exponent, such as 1.11×10⁻¹⁰⁰. Every other azimuth text of [`crate::frame::number`] is shorter.
 const WIDEST_AZIMUTH: f64 = 1.11e-100;

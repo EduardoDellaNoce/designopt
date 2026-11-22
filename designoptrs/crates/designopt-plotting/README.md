@@ -263,6 +263,7 @@ below the current folder, write `index.html`, and open it. `--output DIRECTORY` 
 | `contour_svg` | Extracted two-dimensional scalar-level segments with per-level legend labels and one inline label per connected curve. Signed levels use the diverging map; negative levels are dashed. |
 | `scene3d_svg` | Inspectable points, lines, triangles, and labels under an orthographic camera, with tick values on the edges of the data bounding box. |
 | `azimuth_rotation_frame` | Frame k of one full azimuth turn of a 3D scene; every frame has one scale and size. |
+| `azimuth_rotation_gif` | One full azimuth turn of a 3D scene as a looping GIF file, written one frame at a time (feature `gif-export`). |
 | `truss_diagnostic_svg` | Undeformed/deformed overlays, area widths with smallest and largest area keys, member response colors, scalar key, and optional member numbers. Optional layer line styles and a member-number text style override the defaults in a fixed precedence. A plane truss without a camera uses Cartesian axes like `truss_svg`; other trusses are 3D scenes. |
 | `scatter_matrix_svg` | Pairwise sample-column projections in a bounded panel grid; optional good/bad classes and a projected box in every pair panel; the full matrix shows a histogram of each variable on its diagonal. |
 | `svg_grid` | A grid of generated numerical SVG panels with independent clipping and summed counts. |
@@ -652,9 +653,18 @@ into [0, 360), so the last frame stops one step before the start view and a loop
 Every frame uses one fixed window: the sphere through the corners of the data bounding box, which no
 orthographic view leaves, with the tick-label room of `scene3d_svg`. So all frames of one turn have
 one scale and one root size. Each call renders one frame and keeps nothing, so memory does not depend
-on the frame count. The run-folder index lists the frames as separate files.
+on the frame count. `animation::write_frame_sequence` writes the frames with their manifest, and the run-folder
+index plays the folder with a frame slider.
+
+With the `gif-export` feature, `azimuth_rotation_gif(scene, camera, rotation, options, gif, path)` writes the whole
+turn as a looping GIF file through `animation::write_gif`, one frame at a time, so the frame count has no limit. The
+playback rate is `rotation.frames_per_second`; by default every frame has the delay `round(1000 / frames_per_second)`
+milliseconds, stored in hundredths of a second, and the animation repeats forever, as in DesignOptPy.
+`GifOptions::frame_delay_milliseconds` and `loop_count` replace them. The rustdoc of `azimuth_rotation_gif` has an
+example.
 
 ```rust,no_run
+use designopt_plotting::animation::{AnimationOptions, write_frame_sequence};
 use designopt_plotting::output::{create_run_folder, write_gallery_index};
 use designopt_plotting::{
     AzimuthRotationOptions, Camera3d, Line3d, LinePattern, PlotOptions, Scene3d,
@@ -672,13 +682,15 @@ let scene = Scene3d {
 };
 let camera = Camera3d::default();
 let rotation = AzimuthRotationOptions { duration: 2.0, frames_per_second: 12.0, ..Default::default() };
+let plot = PlotOptions::default();
 let folder = create_run_folder("RESULTS", "rotation_study")?;
-std::fs::create_dir_all(folder.join("rotation"))
-    .map_err(|error| designopt_core::DesignOptError::Io(error.to_string()))?;
-for k in 0..rotation.frame_count()? {
-    let frame = azimuth_rotation_frame(&scene, &camera, &rotation, &PlotOptions::default(), k)?;
-    frame.plot.write(folder.join("rotation").join(format!("frame_{k:04}.svg")))?;
-}
+let animation = AnimationOptions {
+    frames_per_second: rotation.frames_per_second,
+    ..Default::default()
+};
+write_frame_sequence(&folder, "rotation", rotation.frame_count()?, &animation, |k| {
+    Ok(azimuth_rotation_frame(&scene, &camera, &rotation, &plot, k)?.plot)
+})?;
 write_gallery_index(&folder, "Rotation study")?;
 # Ok::<(), designopt_core::DesignOptError>(())
 ```
@@ -1057,7 +1069,8 @@ sequences that the figure index plays with a slider, and, with the `gif-export` 
 The population stage views and the Bayesian progress frames draw retained records as static SVG
 views and as animation frames of one size, one per retained record.
 The point-result views draw supplied trajectories; `designopt_point::trajectory` converts solver results.
-`azimuth_rotation_frame` renders one full azimuth turn frame by frame.
+`azimuth_rotation_frame` renders one full azimuth turn frame by frame; with `gif-export`, `azimuth_rotation_gif`
+also writes the turn as a GIF file.
 No Python runtime is required. The existing record-index history and projected-truss APIs retain their original behavior.
 
 ## Numerical interpretation
