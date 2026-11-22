@@ -1,0 +1,266 @@
+{
+ "description": "Value rules of a DesignOptPy objective landscape (LandscapeGrid(values=...) and every computed landscape): values[row, column] at (x[column], y[row]). NaN or negative infinity anywhere gives 'nan-or-negative-infinity' (checked first); otherwise no finite value gives 'no-finite-value'; otherwise 'ok', and unavailable_points counts the positive infinities (unavailable values, masked in the plots). Compare exactly. Generated with Python 3.13.5, NumPy 2.5.2, Matplotlib 3.11.1.",
+ "source": "DesignOptPy designoptpy.point.plotting.LandscapeGrid (_check_landscape_values), commit 6e91647f3 (branch work/w2a/P25-python, base 612b43c14)",
+ "cases": [
+  {
+   "name": "finite",
+   "x": [
+    0.0,
+    1.0
+   ],
+   "y": [
+    0.0,
+    1.0
+   ],
+   "values": [
+    [
+     0.0,
+     1.0
+    ],
+    [
+     2.0,
+     3.0
+    ]
+   ],
+   "outcome": "ok",
+   "unavailable_points": 0
+  },
+  {
+   "name": "unavailable center",
+   "x": [
+    0.0,
+    1.0,
+    2.0
+   ],
+   "y": [
+    0.0,
+    1.0,
+    2.0
+   ],
+   "values": [
+    [
+     0.0,
+     1.0,
+     2.0
+    ],
+    [
+     1.0,
+     {
+      "state": "nonfinite",
+      "value": "positive_infinity"
+     },
+     3.0
+    ],
+    [
+     2.0,
+     3.0,
+     4.0
+    ]
+   ],
+   "outcome": "ok",
+   "unavailable_points": 1
+  },
+  {
+   "name": "unavailable row",
+   "x": [
+    0.0,
+    1.0,
+    2.0
+   ],
+   "y": [
+    0.0,
+    1.0
+   ],
+   "values": [
+    [
+     {
+      "state": "nonfinite",
+      "value": "positive_infinity"
+     },
+     {
+      "state": "nonfinite",
+      "value": "positive_infinity"
+     },
+     {
+      "state": "nonfinite",
+      "value": "positive_infinity"
+     }
+    ],
+    [
+     1.0,
+     2.0,
+     3.0
+    ]
+   ],
+   "outcome": "ok",
+   "unavailable_points": 3
+  },
+  {
+   "name": "every value unavailable",
+   "x": [
+    0.0,
+    1.0
+   ],
+   "y": [
+    0.0,
+    1.0
+   ],
+   "values": [
+    [
+     {
+      "state": "nonfinite",
+      "value": "positive_infinity"
+     },
+     {
+      "state": "nonfinite",
+      "value": "positive_infinity"
+     }
+    ],
+    [
+     {
+      "state": "nonfinite",
+      "value": "positive_infinity"
+     },
+     {
+      "state": "nonfinite",
+      "value": "positive_infinity"
+     }
+    ]
+   ],
+   "outcome": "no-finite-value",
+   "unavailable_points": {
+    "state": "unavailable"
+   }
+  },
+  {
+   "name": "one NaN",
+   "x": [
+    0.0,
+    1.0
+   ],
+   "y": [
+    0.0,
+    1.0
+   ],
+   "values": [
+    [
+     0.0,
+     {
+      "state": "nonfinite",
+      "value": "nan"
+     }
+    ],
+    [
+     2.0,
+     3.0
+    ]
+   ],
+   "outcome": "nan-or-negative-infinity",
+   "unavailable_points": {
+    "state": "unavailable"
+   }
+  },
+  {
+   "name": "one negative infinity",
+   "x": [
+    0.0,
+    1.0
+   ],
+   "y": [
+    0.0,
+    1.0
+   ],
+   "values": [
+    [
+     0.0,
+     1.0
+    ],
+    [
+     {
+      "state": "nonfinite",
+      "value": "negative_infinity"
+     },
+     3.0
+    ]
+   ],
+   "outcome": "nan-or-negative-infinity",
+   "unavailable_points": {
+    "state": "unavailable"
+   }
+  },
+  {
+   "name": "NaN among unavailable values",
+   "x": [
+    0.0,
+    1.0
+   ],
+   "y": [
+    0.0,
+    1.0
+   ],
+   "values": [
+    [
+     {
+      "state": "nonfinite",
+      "value": "positive_infinity"
+     },
+     {
+      "state": "nonfinite",
+      "value": "positive_infinity"
+     }
+    ],
+    [
+     {
+      "state": "nonfinite",
+      "value": "nan"
+     },
+     {
+      "state": "nonfinite",
+      "value": "positive_infinity"
+     }
+    ]
+   ],
+   "outcome": "nan-or-negative-infinity",
+   "unavailable_points": {
+    "state": "unavailable"
+   }
+  },
+  {
+   "name": "negative infinity among unavailable values",
+   "x": [
+    0.0,
+    1.0
+   ],
+   "y": [
+    0.0,
+    1.0
+   ],
+   "values": [
+    [
+     {
+      "state": "nonfinite",
+      "value": "positive_infinity"
+     },
+     {
+      "state": "nonfinite",
+      "value": "negative_infinity"
+     }
+    ],
+    [
+     {
+      "state": "nonfinite",
+      "value": "positive_infinity"
+     },
+     {
+      "state": "nonfinite",
+      "value": "positive_infinity"
+     }
+    ]
+   ],
+   "outcome": "nan-or-negative-infinity",
+   "unavailable_points": {
+    "state": "unavailable"
+   }
+  }
+ ]
+}

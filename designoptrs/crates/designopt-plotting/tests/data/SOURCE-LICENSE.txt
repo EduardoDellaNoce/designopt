@@ -111,6 +111,31 @@ designoptpy.point.plotting.base; commit 612b43c14, Python 3.13.5, Matplotlib
 Each of these files states its tolerance in its description field and in the
 test that reads it.
 
+Population progress and objective landscapes (package designoptpy-point,
+modules designoptpy.point.plotting.population, designoptpy.point.plotting.stages,
+and designoptpy.point.plotting.base; commit 6e91647f3, Python 3.13.5, Matplotlib
+3.11.1, NumPy 2.5.2):
+
+- G129-population-matrix-pairs.json: _population_matrix, MAX_MATRIX_VARIABLES,
+  and _marker_area of plot_population_progress. The test
+  population_matrix_pairs_match_reference_vectors in tests/progress_figures.rs
+  reads the pairs, the cap, and the title notes (exact); the test
+  marker_areas_match_reference_vectors in
+  tests/private/population_marker_area.rs reads the marker areas (relative
+  1e-12).
+- G131-landscape-budget.json: _check_landscape_budget and _landscape_batches.
+  The test landscape_batches_follow_reference_vectors in
+  tests/objective_landscape.rs reads it (exact).
+- G131-landscape-grid-nodes.json: the nodes of objective_landscape
+  (LandscapeGrid.x). The test landscape_nodes_follow_reference_vectors in
+  tests/objective_landscape.rs reads it (relative 1e-12).
+- G131-landscape-values.json: the value rules of LandscapeGrid
+  (_check_landscape_values). The test landscape_values_follow_reference_vectors
+  in tests/objective_landscape.rs reads it (exact).
+- G131-contour-quantile-levels.json: _contour_levels. The test
+  quantile_levels_follow_reference_vectors in tests/objective_landscape.rs reads
+  it (relative 1e-12).
+
 Surrogate model sections (package designoptpy-surrogate):
 
 - G149-section-queries.json: the section queries that plot_surrogate_sections

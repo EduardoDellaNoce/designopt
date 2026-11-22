@@ -459,9 +459,33 @@ pub(crate) fn check_contour(data: &ContourData) -> Result<()> {
     Ok(())
 }
 
-/// Draw a contour background into the data group of `canvas`: the omitted source cells as a grey
-/// hatch, then thin lines of each level in the level colors of `contour_svg`. Contours are
-/// references, not records, so they add no count.
+/// Return the legend entry of the grey hatch over unavailable objective values: "objective
+/// unavailable" (the DesignOptPy label). A view adds it once, to the legend that names its
+/// background, when a drawn background has an omitted cell. The panel that draws that legend
+/// defines the hatch pattern ([`draw_contour_background`] or [`draw_unavailable_pattern`]).
+pub(crate) fn unavailable_entry() -> LegendEntry {
+    entry(
+        "objective unavailable",
+        Handle::Patch {
+            fill: "url(#missing)".into(),
+            opacity: 1.0,
+            stroke: Some(PHASE_COLOR),
+        },
+    )
+}
+
+/// Define the grey hatch pattern of [`unavailable_entry`] in a panel that draws that entry, unless
+/// its own background `own` has omitted cells, for which [`draw_contour_background`] defines it.
+pub(crate) fn draw_unavailable_pattern(canvas: &mut Canvas, own: Option<&ContourData>) {
+    if own.is_none_or(|data| data.omitted_cells.is_empty()) {
+        crate::chart::missing_pattern(&mut canvas.svg);
+    }
+}
+
+/// Draw a contour background into the data group of `canvas`: the omitted source cells (cells with
+/// an unavailable or nonfinite corner) as a grey hatch in a group of class `objective-unavailable`,
+/// then thin lines of each level in the level colors of `contour_svg`. Contours are references,
+/// not records, so they add no count.
 pub(crate) fn draw_contour_background(canvas: &mut Canvas, data: &ContourData) {
     if !data.omitted_cells.is_empty() {
         crate::chart::missing_pattern(&mut canvas.svg);
@@ -477,7 +501,7 @@ pub(crate) fn draw_contour_background(canvas: &mut Canvas, data: &ContourData) {
             )
             .unwrap();
         }
-        canvas.svg.push_str(&cells);
+        group(&mut canvas.svg, "objective-unavailable", &cells);
     }
     let mut levels: Vec<f64> = Vec::new();
     for segment in &data.segments {

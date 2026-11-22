@@ -1,0 +1,689 @@
+{
+ "description": "Quantile contour levels of DesignOptPy (_contour_levels, used by every objective background): the finite samples; count evenly spaced interior quantiles (linspace(0, 1, count + 2)[1:-1], NumPy linear interpolation); each rounded to three significant digits as Python float(f'{value:.3g}') does (correct rounding of the binary value, ties to even: the quantile 1.125 of the 'decimal tie' case gives 1.12); unique and sorted; only levels strictly inside the sampled finite range; returned when at least two remain. An unavailable 'levels' marks the fallback (count below one, a constant field, or fewer than two levels), where the plotting library chooses the levels. Compare with relative tolerance 1e-12. Generated with Python 3.13.5, NumPy 2.5.2, Matplotlib 3.11.1.",
+ "source": "DesignOptPy designoptpy.point.plotting.base._contour_levels, commit 6e91647f3 (branch work/w2a/P25-python, base 612b43c14)",
+ "cases": [
+  {
+   "name": "smooth",
+   "values": [
+    2.0,
+    1.25,
+    1.0,
+    1.25,
+    2.0,
+    1.25,
+    0.5,
+    0.25,
+    0.5,
+    1.25,
+    1.0,
+    0.25,
+    0.0,
+    0.25,
+    1.0,
+    1.25,
+    0.5,
+    0.25,
+    0.5,
+    1.25,
+    2.0,
+    1.25,
+    1.0,
+    1.25,
+    2.0
+   ],
+   "count": 0,
+   "levels": {
+    "state": "unavailable"
+   }
+  },
+  {
+   "name": "smooth",
+   "values": [
+    2.0,
+    1.25,
+    1.0,
+    1.25,
+    2.0,
+    1.25,
+    0.5,
+    0.25,
+    0.5,
+    1.25,
+    1.0,
+    0.25,
+    0.0,
+    0.25,
+    1.0,
+    1.25,
+    0.5,
+    0.25,
+    0.5,
+    1.25,
+    2.0,
+    1.25,
+    1.0,
+    1.25,
+    2.0
+   ],
+   "count": 1,
+   "levels": {
+    "state": "unavailable"
+   }
+  },
+  {
+   "name": "smooth",
+   "values": [
+    2.0,
+    1.25,
+    1.0,
+    1.25,
+    2.0,
+    1.25,
+    0.5,
+    0.25,
+    0.5,
+    1.25,
+    1.0,
+    0.25,
+    0.0,
+    0.25,
+    1.0,
+    1.25,
+    0.5,
+    0.25,
+    0.5,
+    1.25,
+    2.0,
+    1.25,
+    1.0,
+    1.25,
+    2.0
+   ],
+   "count": 6,
+   "levels": [
+    0.25,
+    0.5,
+    1.0,
+    1.25,
+    1.68
+   ]
+  },
+  {
+   "name": "smooth",
+   "values": [
+    2.0,
+    1.25,
+    1.0,
+    1.25,
+    2.0,
+    1.25,
+    0.5,
+    0.25,
+    0.5,
+    1.25,
+    1.0,
+    0.25,
+    0.0,
+    0.25,
+    1.0,
+    1.25,
+    0.5,
+    0.25,
+    0.5,
+    1.25,
+    2.0,
+    1.25,
+    1.0,
+    1.25,
+    2.0
+   ],
+   "count": 10,
+   "levels": [
+    0.25,
+    0.341,
+    0.5,
+    0.864,
+    1.0,
+    1.25
+   ]
+  },
+  {
+   "name": "smooth",
+   "values": [
+    2.0,
+    1.25,
+    1.0,
+    1.25,
+    2.0,
+    1.25,
+    0.5,
+    0.25,
+    0.5,
+    1.25,
+    1.0,
+    0.25,
+    0.0,
+    0.25,
+    1.0,
+    1.25,
+    0.5,
+    0.25,
+    0.5,
+    1.25,
+    2.0,
+    1.25,
+    1.0,
+    1.25,
+    2.0
+   ],
+   "count": 12,
+   "levels": [
+    0.25,
+    0.5,
+    1.0,
+    1.23,
+    1.25,
+    1.48
+   ]
+  },
+  {
+   "name": "constant",
+   "values": [
+    2.0,
+    2.0,
+    2.0,
+    2.0,
+    2.0,
+    2.0,
+    2.0,
+    2.0,
+    2.0
+   ],
+   "count": 0,
+   "levels": {
+    "state": "unavailable"
+   }
+  },
+  {
+   "name": "constant",
+   "values": [
+    2.0,
+    2.0,
+    2.0,
+    2.0,
+    2.0,
+    2.0,
+    2.0,
+    2.0,
+    2.0
+   ],
+   "count": 1,
+   "levels": {
+    "state": "unavailable"
+   }
+  },
+  {
+   "name": "constant",
+   "values": [
+    2.0,
+    2.0,
+    2.0,
+    2.0,
+    2.0,
+    2.0,
+    2.0,
+    2.0,
+    2.0
+   ],
+   "count": 6,
+   "levels": {
+    "state": "unavailable"
+   }
+  },
+  {
+   "name": "constant",
+   "values": [
+    2.0,
+    2.0,
+    2.0,
+    2.0,
+    2.0,
+    2.0,
+    2.0,
+    2.0,
+    2.0
+   ],
+   "count": 10,
+   "levels": {
+    "state": "unavailable"
+   }
+  },
+  {
+   "name": "constant",
+   "values": [
+    2.0,
+    2.0,
+    2.0,
+    2.0,
+    2.0,
+    2.0,
+    2.0,
+    2.0,
+    2.0
+   ],
+   "count": 12,
+   "levels": {
+    "state": "unavailable"
+   }
+  },
+  {
+   "name": "skewed",
+   "values": [
+    1.0,
+    1.4918246976412703,
+    2.225540928492468,
+    3.320116922736548,
+    4.953032424395115,
+    7.38905609893065,
+    11.023176380641605,
+    16.444646771097055,
+    24.532530197109352,
+    36.59823444367799,
+    54.598150033144236,
+    81.45086866496814,
+    121.51041751873497,
+    181.27224187515122,
+    270.42640742615276,
+    403.4287934927351
+   ],
+   "count": 0,
+   "levels": {
+    "state": "unavailable"
+   }
+  },
+  {
+   "name": "skewed",
+   "values": [
+    1.0,
+    1.4918246976412703,
+    2.225540928492468,
+    3.320116922736548,
+    4.953032424395115,
+    7.38905609893065,
+    11.023176380641605,
+    16.444646771097055,
+    24.532530197109352,
+    36.59823444367799,
+    54.598150033144236,
+    81.45086866496814,
+    121.51041751873497,
+    181.27224187515122,
+    270.42640742615276,
+    403.4287934927351
+   ],
+   "count": 1,
+   "levels": {
+    "state": "unavailable"
+   }
+  },
+  {
+   "name": "skewed",
+   "values": [
+    1.0,
+    1.4918246976412703,
+    2.225540928492468,
+    3.320116922736548,
+    4.953032424395115,
+    7.38905609893065,
+    11.023176380641605,
+    16.444646771097055,
+    24.532530197109352,
+    36.59823444367799,
+    54.598150033144236,
+    81.45086866496814,
+    121.51041751873497,
+    181.27224187515122,
+    270.42640742615276,
+    403.4287934927351
+   ],
+   "count": 6,
+   "levels": [
+    2.38,
+    5.65,
+    13.3,
+    31.4,
+    73.8,
+    173.0
+   ]
+  },
+  {
+   "name": "skewed",
+   "values": [
+    1.0,
+    1.4918246976412703,
+    2.225540928492468,
+    3.320116922736548,
+    4.953032424395115,
+    7.38905609893065,
+    11.023176380641605,
+    16.444646771097055,
+    24.532530197109352,
+    36.59823444367799,
+    54.598150033144236,
+    81.45086866496814,
+    121.51041751873497,
+    181.27224187515122,
+    270.42640742615276,
+    403.4287934927351
+   ],
+   "count": 10,
+   "levels": [
+    1.76,
+    3.02,
+    5.17,
+    9.04,
+    15.5,
+    26.7,
+    46.4,
+    79.0,
+    138.0,
+    238.0
+   ]
+  },
+  {
+   "name": "skewed",
+   "values": [
+    1.0,
+    1.4918246976412703,
+    2.225540928492468,
+    3.320116922736548,
+    4.953032424395115,
+    7.38905609893065,
+    11.023176380641605,
+    16.444646771097055,
+    24.532530197109352,
+    36.59823444367799,
+    54.598150033144236,
+    81.45086866496814,
+    121.51041751873497,
+    181.27224187515122,
+    270.42640742615276,
+    403.4287934927351
+   ],
+   "count": 12,
+   "levels": [
+    1.6,
+    2.56,
+    4.07,
+    6.45,
+    10.2,
+    16.0,
+    25.5,
+    40.8,
+    64.9,
+    103.0,
+    163.0,
+    257.0
+   ]
+  },
+  {
+   "name": "partly unavailable",
+   "values": [
+    2.0,
+    1.25,
+    1.0,
+    {
+     "state": "nonfinite",
+     "value": "positive_infinity"
+    },
+    {
+     "state": "nonfinite",
+     "value": "positive_infinity"
+    },
+    1.25,
+    0.5,
+    0.25,
+    {
+     "state": "nonfinite",
+     "value": "positive_infinity"
+    },
+    {
+     "state": "nonfinite",
+     "value": "positive_infinity"
+    },
+    1.0,
+    0.25,
+    0.0,
+    0.25,
+    1.0,
+    1.25,
+    0.5,
+    0.25,
+    0.5,
+    1.25,
+    2.0,
+    1.25,
+    1.0,
+    1.25,
+    2.0
+   ],
+   "count": 0,
+   "levels": {
+    "state": "unavailable"
+   }
+  },
+  {
+   "name": "partly unavailable",
+   "values": [
+    2.0,
+    1.25,
+    1.0,
+    {
+     "state": "nonfinite",
+     "value": "positive_infinity"
+    },
+    {
+     "state": "nonfinite",
+     "value": "positive_infinity"
+    },
+    1.25,
+    0.5,
+    0.25,
+    {
+     "state": "nonfinite",
+     "value": "positive_infinity"
+    },
+    {
+     "state": "nonfinite",
+     "value": "positive_infinity"
+    },
+    1.0,
+    0.25,
+    0.0,
+    0.25,
+    1.0,
+    1.25,
+    0.5,
+    0.25,
+    0.5,
+    1.25,
+    2.0,
+    1.25,
+    1.0,
+    1.25,
+    2.0
+   ],
+   "count": 1,
+   "levels": {
+    "state": "unavailable"
+   }
+  },
+  {
+   "name": "partly unavailable",
+   "values": [
+    2.0,
+    1.25,
+    1.0,
+    {
+     "state": "nonfinite",
+     "value": "positive_infinity"
+    },
+    {
+     "state": "nonfinite",
+     "value": "positive_infinity"
+    },
+    1.25,
+    0.5,
+    0.25,
+    {
+     "state": "nonfinite",
+     "value": "positive_infinity"
+    },
+    {
+     "state": "nonfinite",
+     "value": "positive_infinity"
+    },
+    1.0,
+    0.25,
+    0.0,
+    0.25,
+    1.0,
+    1.25,
+    0.5,
+    0.25,
+    0.5,
+    1.25,
+    2.0,
+    1.25,
+    1.0,
+    1.25,
+    2.0
+   ],
+   "count": 6,
+   "levels": [
+    0.25,
+    0.5,
+    1.0,
+    1.11,
+    1.25,
+    1.36
+   ]
+  },
+  {
+   "name": "partly unavailable",
+   "values": [
+    2.0,
+    1.25,
+    1.0,
+    {
+     "state": "nonfinite",
+     "value": "positive_infinity"
+    },
+    {
+     "state": "nonfinite",
+     "value": "positive_infinity"
+    },
+    1.25,
+    0.5,
+    0.25,
+    {
+     "state": "nonfinite",
+     "value": "positive_infinity"
+    },
+    {
+     "state": "nonfinite",
+     "value": "positive_infinity"
+    },
+    1.0,
+    0.25,
+    0.0,
+    0.25,
+    1.0,
+    1.25,
+    0.5,
+    0.25,
+    0.5,
+    1.25,
+    2.0,
+    1.25,
+    1.0,
+    1.25,
+    2.0
+   ],
+   "count": 10,
+   "levels": [
+    0.25,
+    0.5,
+    0.636,
+    1.0,
+    1.25
+   ]
+  },
+  {
+   "name": "partly unavailable",
+   "values": [
+    2.0,
+    1.25,
+    1.0,
+    {
+     "state": "nonfinite",
+     "value": "positive_infinity"
+    },
+    {
+     "state": "nonfinite",
+     "value": "positive_infinity"
+    },
+    1.25,
+    0.5,
+    0.25,
+    {
+     "state": "nonfinite",
+     "value": "positive_infinity"
+    },
+    {
+     "state": "nonfinite",
+     "value": "positive_infinity"
+    },
+    1.0,
+    0.25,
+    0.0,
+    0.25,
+    1.0,
+    1.25,
+    0.5,
+    0.25,
+    0.5,
+    1.25,
+    2.0,
+    1.25,
+    1.0,
+    1.25,
+    2.0
+   ],
+   "count": 12,
+   "levels": [
+    0.25,
+    0.404,
+    0.5,
+    0.846,
+    1.0,
+    1.25
+   ]
+  },
+  {
+   "name": "decimal tie",
+   "values": [
+    0.0,
+    1.0,
+    1.25,
+    4.0
+   ],
+   "count": 3,
+   "levels": [
+    0.75,
+    1.12,
+    1.94
+   ]
+  }
+ ]
+}

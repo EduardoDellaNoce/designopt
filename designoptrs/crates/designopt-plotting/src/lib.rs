@@ -27,6 +27,8 @@ mod evolution;
 mod field;
 mod frame;
 mod geometry;
+// Objective landscapes on a grid of two coordinates: evaluation cap, batches, reuse, and masking.
+mod landscape;
 pub mod output;
 // Colorblind-safe categorical palettes: IBM, Okabe-Ito, and Paul Tol.
 pub mod palettes;
@@ -86,6 +88,7 @@ pub(crate) use frame::{Canvas, Decor};
 pub use geometry::{
     BoxSceneStyle, box_scene, convex_hull_scene, convex_hull_svg, ellipse_svg, ellipsoid_scene,
 };
+pub use landscape::{LandscapeGrid, LandscapeOptions, check_landscape_budget, objective_landscape};
 pub use panels::{box_history_svg, scatter_matrix_svg, svg_grid};
 pub use point_results::{
     ContourLevels, GradientArrow, LandscapeData, ParetoArchiveData, ParetoArchivePlotOptions,

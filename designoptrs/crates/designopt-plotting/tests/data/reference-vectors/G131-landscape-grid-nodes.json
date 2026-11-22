@@ -1,0 +1,519 @@
+{
+ "description": "Grid nodes of one landscape coordinate from objective_landscape(result, resolution=..., use_design_space_limits=...) of DesignOptPy: clip(linspace(limits, resolution), lower, upper), where limits are the display limits of the coordinate from its bounds and its recorded history (initial design first; the rule of G130-design-limits.json). Clipping can repeat a node (fixed coordinate, or a constant history next to a bound). Compare with relative tolerance 1e-12. Generated with Python 3.13.5, NumPy 2.5.2, Matplotlib 3.11.1.",
+ "source": "DesignOptPy designoptpy.point.plotting.objective_landscape (LandscapeGrid.x), commit 6e91647f3 (branch work/w2a/P25-python, base 612b43c14)",
+ "cases": [
+  {
+   "name": "bounded",
+   "lower": -1.0,
+   "upper": 2.0,
+   "history": [
+    0.5,
+    0.2,
+    -0.3
+   ],
+   "use_design_space_limits": true,
+   "resolution": 2,
+   "nodes": [
+    -1.0,
+    2.0
+   ]
+  },
+  {
+   "name": "bounded",
+   "lower": -1.0,
+   "upper": 2.0,
+   "history": [
+    0.5,
+    0.2,
+    -0.3
+   ],
+   "use_design_space_limits": true,
+   "resolution": 5,
+   "nodes": [
+    -1.0,
+    -0.25,
+    0.5,
+    1.25,
+    2.0
+   ]
+  },
+  {
+   "name": "bounded",
+   "lower": -1.0,
+   "upper": 2.0,
+   "history": [
+    0.5,
+    0.2,
+    -0.3
+   ],
+   "use_design_space_limits": true,
+   "resolution": 11,
+   "nodes": [
+    -1.0,
+    -0.7,
+    -0.4,
+    -0.10000000000000009,
+    0.19999999999999996,
+    0.5,
+    0.7999999999999998,
+    1.1,
+    1.4,
+    1.6999999999999997,
+    2.0
+   ]
+  },
+  {
+   "name": "bounded, history limits",
+   "lower": -1.0,
+   "upper": 1.0,
+   "history": [
+    0.2,
+    0.6,
+    0.4
+   ],
+   "use_design_space_limits": false,
+   "resolution": 2,
+   "nodes": [
+    0.2,
+    0.6
+   ]
+  },
+  {
+   "name": "bounded, history limits",
+   "lower": -1.0,
+   "upper": 1.0,
+   "history": [
+    0.2,
+    0.6,
+    0.4
+   ],
+   "use_design_space_limits": false,
+   "resolution": 5,
+   "nodes": [
+    0.2,
+    0.3,
+    0.4,
+    0.5,
+    0.6
+   ]
+  },
+  {
+   "name": "bounded, history limits",
+   "lower": -1.0,
+   "upper": 1.0,
+   "history": [
+    0.2,
+    0.6,
+    0.4
+   ],
+   "use_design_space_limits": false,
+   "resolution": 11,
+   "nodes": [
+    0.2,
+    0.24,
+    0.28,
+    0.32,
+    0.36,
+    0.39999999999999997,
+    0.43999999999999995,
+    0.48,
+    0.52,
+    0.5599999999999999,
+    0.6
+   ]
+  },
+  {
+   "name": "lower bound only",
+   "lower": 0.0,
+   "upper": {
+    "state": "nonfinite",
+    "value": "positive_infinity"
+   },
+   "history": [
+    1.0,
+    3.0,
+    2.0
+   ],
+   "use_design_space_limits": true,
+   "resolution": 2,
+   "nodes": [
+    0.0,
+    3.1
+   ]
+  },
+  {
+   "name": "lower bound only",
+   "lower": 0.0,
+   "upper": {
+    "state": "nonfinite",
+    "value": "positive_infinity"
+   },
+   "history": [
+    1.0,
+    3.0,
+    2.0
+   ],
+   "use_design_space_limits": true,
+   "resolution": 5,
+   "nodes": [
+    0.0,
+    0.775,
+    1.55,
+    2.325,
+    3.1
+   ]
+  },
+  {
+   "name": "lower bound only",
+   "lower": 0.0,
+   "upper": {
+    "state": "nonfinite",
+    "value": "positive_infinity"
+   },
+   "history": [
+    1.0,
+    3.0,
+    2.0
+   ],
+   "use_design_space_limits": true,
+   "resolution": 11,
+   "nodes": [
+    0.0,
+    0.31,
+    0.62,
+    0.9299999999999999,
+    1.24,
+    1.55,
+    1.8599999999999999,
+    2.17,
+    2.48,
+    2.79,
+    3.1
+   ]
+  },
+  {
+   "name": "upper bound only",
+   "lower": {
+    "state": "nonfinite",
+    "value": "negative_infinity"
+   },
+   "upper": 1.0,
+   "history": [
+    -2.0,
+    0.5,
+    0.0
+   ],
+   "use_design_space_limits": true,
+   "resolution": 2,
+   "nodes": [
+    -2.125,
+    1.0
+   ]
+  },
+  {
+   "name": "upper bound only",
+   "lower": {
+    "state": "nonfinite",
+    "value": "negative_infinity"
+   },
+   "upper": 1.0,
+   "history": [
+    -2.0,
+    0.5,
+    0.0
+   ],
+   "use_design_space_limits": true,
+   "resolution": 5,
+   "nodes": [
+    -2.125,
+    -1.34375,
+    -0.5625,
+    0.21875,
+    1.0
+   ]
+  },
+  {
+   "name": "upper bound only",
+   "lower": {
+    "state": "nonfinite",
+    "value": "negative_infinity"
+   },
+   "upper": 1.0,
+   "history": [
+    -2.0,
+    0.5,
+    0.0
+   ],
+   "use_design_space_limits": true,
+   "resolution": 11,
+   "nodes": [
+    -2.125,
+    -1.8125,
+    -1.5,
+    -1.1875,
+    -0.875,
+    -0.5625,
+    -0.25,
+    0.0625,
+    0.375,
+    0.6875,
+    1.0
+   ]
+  },
+  {
+   "name": "unbounded",
+   "lower": {
+    "state": "nonfinite",
+    "value": "negative_infinity"
+   },
+   "upper": {
+    "state": "nonfinite",
+    "value": "positive_infinity"
+   },
+   "history": [
+    -1.0,
+    3.0
+   ],
+   "use_design_space_limits": true,
+   "resolution": 2,
+   "nodes": [
+    -1.2,
+    3.2
+   ]
+  },
+  {
+   "name": "unbounded",
+   "lower": {
+    "state": "nonfinite",
+    "value": "negative_infinity"
+   },
+   "upper": {
+    "state": "nonfinite",
+    "value": "positive_infinity"
+   },
+   "history": [
+    -1.0,
+    3.0
+   ],
+   "use_design_space_limits": true,
+   "resolution": 5,
+   "nodes": [
+    -1.2,
+    -0.09999999999999987,
+    1.0000000000000002,
+    2.1000000000000005,
+    3.2
+   ]
+  },
+  {
+   "name": "unbounded",
+   "lower": {
+    "state": "nonfinite",
+    "value": "negative_infinity"
+   },
+   "upper": {
+    "state": "nonfinite",
+    "value": "positive_infinity"
+   },
+   "history": [
+    -1.0,
+    3.0
+   ],
+   "use_design_space_limits": true,
+   "resolution": 11,
+   "nodes": [
+    -1.2,
+    -0.7599999999999999,
+    -0.31999999999999984,
+    0.12000000000000033,
+    0.5600000000000003,
+    1.0000000000000002,
+    1.4400000000000006,
+    1.8800000000000006,
+    2.3200000000000003,
+    2.7600000000000007,
+    3.2
+   ]
+  },
+  {
+   "name": "fixed coordinate",
+   "lower": 0.5,
+   "upper": 0.5,
+   "history": [
+    0.5,
+    0.5
+   ],
+   "use_design_space_limits": true,
+   "resolution": 2,
+   "nodes": [
+    0.5,
+    0.5
+   ]
+  },
+  {
+   "name": "fixed coordinate",
+   "lower": 0.5,
+   "upper": 0.5,
+   "history": [
+    0.5,
+    0.5
+   ],
+   "use_design_space_limits": true,
+   "resolution": 5,
+   "nodes": [
+    0.5,
+    0.5,
+    0.5,
+    0.5,
+    0.5
+   ]
+  },
+  {
+   "name": "fixed coordinate",
+   "lower": 0.5,
+   "upper": 0.5,
+   "history": [
+    0.5,
+    0.5
+   ],
+   "use_design_space_limits": true,
+   "resolution": 11,
+   "nodes": [
+    0.5,
+    0.5,
+    0.5,
+    0.5,
+    0.5,
+    0.5,
+    0.5,
+    0.5,
+    0.5,
+    0.5,
+    0.5
+   ]
+  },
+  {
+   "name": "constant history, history limits",
+   "lower": -1.0,
+   "upper": 1.0,
+   "history": [
+    0.3,
+    0.3
+   ],
+   "use_design_space_limits": false,
+   "resolution": 2,
+   "nodes": [
+    0.25,
+    0.35
+   ]
+  },
+  {
+   "name": "constant history, history limits",
+   "lower": -1.0,
+   "upper": 1.0,
+   "history": [
+    0.3,
+    0.3
+   ],
+   "use_design_space_limits": false,
+   "resolution": 5,
+   "nodes": [
+    0.25,
+    0.275,
+    0.3,
+    0.32499999999999996,
+    0.35
+   ]
+  },
+  {
+   "name": "constant history, history limits",
+   "lower": -1.0,
+   "upper": 1.0,
+   "history": [
+    0.3,
+    0.3
+   ],
+   "use_design_space_limits": false,
+   "resolution": 11,
+   "nodes": [
+    0.25,
+    0.26,
+    0.27,
+    0.27999999999999997,
+    0.29,
+    0.3,
+    0.31,
+    0.32,
+    0.32999999999999996,
+    0.33999999999999997,
+    0.35
+   ]
+  },
+  {
+   "name": "constant history near a bound, upper bound infinite",
+   "lower": 0.0,
+   "upper": {
+    "state": "nonfinite",
+    "value": "positive_infinity"
+   },
+   "history": [
+    0.02,
+    0.02
+   ],
+   "use_design_space_limits": true,
+   "resolution": 2,
+   "nodes": [
+    0.0,
+    0.07
+   ]
+  },
+  {
+   "name": "constant history near a bound, upper bound infinite",
+   "lower": 0.0,
+   "upper": {
+    "state": "nonfinite",
+    "value": "positive_infinity"
+   },
+   "history": [
+    0.02,
+    0.02
+   ],
+   "use_design_space_limits": true,
+   "resolution": 5,
+   "nodes": [
+    0.0,
+    0.0175,
+    0.035,
+    0.052500000000000005,
+    0.07
+   ]
+  },
+  {
+   "name": "constant history near a bound, upper bound infinite",
+   "lower": 0.0,
+   "upper": {
+    "state": "nonfinite",
+    "value": "positive_infinity"
+   },
+   "history": [
+    0.02,
+    0.02
+   ],
+   "use_design_space_limits": true,
+   "resolution": 11,
+   "nodes": [
+    0.0,
+    0.007000000000000001,
+    0.014000000000000002,
+    0.021000000000000005,
+    0.028000000000000004,
+    0.035,
+    0.04200000000000001,
+    0.04900000000000001,
+    0.05600000000000001,
+    0.06300000000000001,
+    0.07
+   ]
+  }
+ ]
+}

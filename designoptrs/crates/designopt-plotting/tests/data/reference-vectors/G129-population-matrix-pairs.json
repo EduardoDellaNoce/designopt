@@ -1,0 +1,342 @@
+{
+ "description": "Panels of the generic current/next population matrix of plot_population_progress(stage='none', selected_variables=...) of DesignOptPy: zero-based (across, up) variable pairs in panel order, zero-based (row, column) matrix cells, and the title note, for the default selection (the first matrix_cap variables) and for explicit selections. k shown variables s_0..s_{k-1} give cell (i - 1, j) for 1 <= i < k, 0 <= j < i, plotting s_j across and s_i up, in row-major order. The marker areas (square points) of the current population are 30 for at most 40 initial members, else max(8, 30 sqrt(40 / count)); the next population takes 0.8 of it. Compare pairs, cells, notes, and the cap exactly; areas with relative tolerance 1e-12. Generated with Python 3.13.5, NumPy 2.5.2, Matplotlib 3.11.1.",
+ "source": "DesignOptPy designoptpy.point.plotting.population._population_matrix (used by plot_population_progress), MAX_MATRIX_VARIABLES, and designoptpy.point.plotting.stages._marker_area, commit 6e91647f3 (branch work/w2a/P25-python, base 612b43c14)",
+ "matrix_cap": 6,
+ "cases": [
+  {
+   "dimension": 2,
+   "selected_variables": {
+    "state": "unavailable"
+   },
+   "pairs": [
+    [
+     0,
+     1
+    ]
+   ],
+   "cells": [
+    [
+     0,
+     0
+    ]
+   ],
+   "title_note": ""
+  },
+  {
+   "dimension": 4,
+   "selected_variables": {
+    "state": "unavailable"
+   },
+   "pairs": [
+    [
+     0,
+     1
+    ],
+    [
+     0,
+     2
+    ],
+    [
+     1,
+     2
+    ],
+    [
+     0,
+     3
+    ],
+    [
+     1,
+     3
+    ],
+    [
+     2,
+     3
+    ]
+   ],
+   "cells": [
+    [
+     0,
+     0
+    ],
+    [
+     1,
+     0
+    ],
+    [
+     1,
+     1
+    ],
+    [
+     2,
+     0
+    ],
+    [
+     2,
+     1
+    ],
+    [
+     2,
+     2
+    ]
+   ],
+   "title_note": ""
+  },
+  {
+   "dimension": 8,
+   "selected_variables": {
+    "state": "unavailable"
+   },
+   "pairs": [
+    [
+     0,
+     1
+    ],
+    [
+     0,
+     2
+    ],
+    [
+     1,
+     2
+    ],
+    [
+     0,
+     3
+    ],
+    [
+     1,
+     3
+    ],
+    [
+     2,
+     3
+    ],
+    [
+     0,
+     4
+    ],
+    [
+     1,
+     4
+    ],
+    [
+     2,
+     4
+    ],
+    [
+     3,
+     4
+    ],
+    [
+     0,
+     5
+    ],
+    [
+     1,
+     5
+    ],
+    [
+     2,
+     5
+    ],
+    [
+     3,
+     5
+    ],
+    [
+     4,
+     5
+    ]
+   ],
+   "cells": [
+    [
+     0,
+     0
+    ],
+    [
+     1,
+     0
+    ],
+    [
+     1,
+     1
+    ],
+    [
+     2,
+     0
+    ],
+    [
+     2,
+     1
+    ],
+    [
+     2,
+     2
+    ],
+    [
+     3,
+     0
+    ],
+    [
+     3,
+     1
+    ],
+    [
+     3,
+     2
+    ],
+    [
+     3,
+     3
+    ],
+    [
+     4,
+     0
+    ],
+    [
+     4,
+     1
+    ],
+    [
+     4,
+     2
+    ],
+    [
+     4,
+     3
+    ],
+    [
+     4,
+     4
+    ]
+   ],
+   "title_note": ", first 6 of 8 variables"
+  },
+  {
+   "dimension": 8,
+   "selected_variables": [
+    0,
+    3,
+    7
+   ],
+   "pairs": [
+    [
+     0,
+     3
+    ],
+    [
+     0,
+     7
+    ],
+    [
+     3,
+     7
+    ]
+   ],
+   "cells": [
+    [
+     0,
+     0
+    ],
+    [
+     1,
+     0
+    ],
+    [
+     1,
+     1
+    ]
+   ],
+   "title_note": ", 3 of 8 variables"
+  },
+  {
+   "dimension": 9,
+   "selected_variables": [
+    8,
+    0,
+    4,
+    2
+   ],
+   "pairs": [
+    [
+     8,
+     0
+    ],
+    [
+     8,
+     4
+    ],
+    [
+     0,
+     4
+    ],
+    [
+     8,
+     2
+    ],
+    [
+     0,
+     2
+    ],
+    [
+     4,
+     2
+    ]
+   ],
+   "cells": [
+    [
+     0,
+     0
+    ],
+    [
+     1,
+     0
+    ],
+    [
+     1,
+     1
+    ],
+    [
+     2,
+     0
+    ],
+    [
+     2,
+     1
+    ],
+    [
+     2,
+     2
+    ]
+   ],
+   "title_note": ", 4 of 9 variables"
+  }
+ ],
+ "marker_area_cases": [
+  {
+   "population_size": 10,
+   "current_area": 30.0,
+   "next_area": 24.0
+  },
+  {
+   "population_size": 40,
+   "current_area": 30.0,
+   "next_area": 24.0
+  },
+  {
+   "population_size": 41,
+   "current_area": 29.631887899487687,
+   "next_area": 23.70551031959015
+  },
+  {
+   "population_size": 400,
+   "current_area": 9.486832980505138,
+   "next_area": 7.589466384404111
+  },
+  {
+   "population_size": 10000,
+   "current_area": 8.0,
+   "next_area": 6.4
+  }
+ ]
+}
