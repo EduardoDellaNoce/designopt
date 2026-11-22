@@ -42,7 +42,9 @@ use crate::style::{
     FigureColumn, GUIDE_COLOR, ITEM_COLORS, MarkerShape, NEUTRAL_COLOR, PHASE_COLOR, darker_color,
     is_light_color, item_color,
 };
-use crate::{Axis, NamedPlot, Result, SsoRunHistory, SvgPlot, invalid, invalid_xml_character};
+use crate::{
+    Axis, FigureText, NamedPlot, Result, SsoRunHistory, SvgPlot, invalid, invalid_xml_character,
+};
 use designopt_core::sha256_hex;
 
 /// One run of the batch comparison views.
@@ -547,7 +549,7 @@ fn guide_name(
     width: f64,
     height: f64,
 ) -> Mark {
-    let text_size = 12.0;
+    let text_size = FigureText::STANDARD.text;
     let w = text_width(&crate::escape(name), text_size);
     let screen_points: Vec<(f64, f64)> = points
         .iter()
@@ -1131,7 +1133,7 @@ fn evaluations_view(
             },
             anchor: Anchor::Middle,
             color: DARK_TEXT,
-            size: 12.0,
+            size: FigureText::STANDARD.text,
             clip: false,
         });
     }
@@ -1164,7 +1166,7 @@ fn evaluations_view(
             if run.open() {
                 name.push('°');
             }
-            room = room.max(text_width(&crate::escape(&name), 12.0) + 10.0);
+            room = room.max(text_width(&crate::escape(&name), FigureText::STANDARD.text) + 10.0);
             main.marks.push(Mark::Text {
                 x: Pos::Frac(1.0),
                 y: Pos::Frac(placed),
@@ -1177,7 +1179,7 @@ fn evaluations_view(
                 } else {
                     color
                 },
-                size: 12.0,
+                size: FigureText::STANDARD.text,
                 clip: false,
             });
         }
@@ -1458,7 +1460,7 @@ fn cost_view(
     let mut labels = Vec::new();
     for i in priority {
         let Some((px, py)) = place(i) else { continue };
-        let text_size = 12.0;
+        let text_size = FigureText::STANDARD.text;
         let w = text_width(&crate::escape(&runs[i].name), text_size);
         let candidates = [
             (11.0, 4.0, Anchor::Start),
@@ -1771,7 +1773,7 @@ fn final_view(
             let Some(fraction) = panels[index].x.fraction(values[i]) else {
                 continue;
             };
-            let needed = text_width(&crate::escape(&text), 12.0) + 9.0;
+            let needed = text_width(&crate::escape(&text), FigureText::STANDARD.text) + 9.0;
             let dot = fraction * panel_width;
             let right = if single {
                 let (fits_right, fits_left) = (dot + needed <= panel_width, dot - needed >= 0.0);
@@ -1787,7 +1789,7 @@ fn final_view(
                 text,
                 anchor: if right { Anchor::Start } else { Anchor::End },
                 color: VALUE_TEXT,
-                size: 12.0,
+                size: FigureText::STANDARD.text,
                 clip: false,
             });
         }
@@ -1803,7 +1805,7 @@ fn final_view(
                 text: format!("{purity:.3}"),
                 anchor: Anchor::End,
                 color: DARK_TEXT,
-                size: 12.0,
+                size: FigureText::STANDARD.text,
                 clip: false,
             });
         }
@@ -2067,7 +2069,7 @@ fn sensitivity_figure(
                     text: format!("ran at {}", number(rate(i))),
                     anchor: Anchor::Middle,
                     color: NEUTRAL_COLOR,
-                    size: 12.0,
+                    size: FigureText::STANDARD.text,
                     clip: true,
                 });
             }
@@ -2134,7 +2136,7 @@ fn sensitivity_figure(
             text: format!("initial growth capped at {}", general(limit)),
             anchor: if inside { Anchor::Start } else { Anchor::End },
             color: NEUTRAL_COLOR,
-            size: 12.0,
+            size: FigureText::STANDARD.text,
             clip: true,
         });
         mark_notes.push(format!(
@@ -2217,7 +2219,7 @@ fn sensitivity_figure(
                 text: format!("{:.3}", point[3]),
                 anchor: Anchor::Middle,
                 color: DARK_TEXT,
-                size: 12.0,
+                size: FigureText::STANDARD.text,
                 clip: false,
             });
         }
@@ -2250,7 +2252,8 @@ fn sensitivity_figure(
                 text: format!("+{hidden}"),
                 anchor: Anchor::Start,
                 color: NEUTRAL_COLOR,
-                size: 11.0,
+                // 11 pixels beside the 12-pixel general text.
+                size: FigureText::STANDARD.text * 11.0 / 12.0,
                 clip: false,
             });
         }
