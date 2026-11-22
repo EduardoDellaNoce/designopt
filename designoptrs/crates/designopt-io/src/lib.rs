@@ -13,8 +13,12 @@ mod bounded_zip;
 pub mod csv;
 pub mod literals;
 pub mod model_data;
+// Bounded OpenDocument spreadsheet input, reached through the format-neutral readers of `workbook`.
+mod opendocument;
 pub mod outputs;
 pub mod workbook;
+// XML 1.0 syntax checks for the parts that the OpenDocument preflight reads.
+mod xml_syntax;
 
 pub use bounded_zip::ZipLimits;
 pub use designopt_core::{DesignOptError, Result};

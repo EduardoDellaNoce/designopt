@@ -557,3 +557,306 @@ fn monitor_and_grid_plans_preserve_requested_display_semantics() {
     assert_eq!(columns(1000.0), 3);
     assert_eq!(columns(600.0), 2);
 }
+
+/// A unique temporary folder that a test owns and removes when it ends.
+struct TemporaryFolder(std::path::PathBuf);
+
+impl TemporaryFolder {
+    /// Create an empty folder below the operating system temporary folder, named after `label`.
+    fn new(label: &str) -> Self {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "designopt-xray-{label}-{}-{stamp}",
+            std::process::id()
+        ));
+        std::fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+}
+
+impl Drop for TemporaryFolder {
+    /// Remove only this folder and the files that the test wrote into it.
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Decode a vector number: a JSON number, or the nonfinite tag.
+fn vector_number(value: &serde_json::Value) -> f64 {
+    match value.get("state") {
+        None => value.as_f64().unwrap(),
+        Some(_) => match value["value"].as_str().unwrap() {
+            "nan" => f64::NAN,
+            "positive_infinity" => f64::INFINITY,
+            "negative_infinity" => f64::NEG_INFINITY,
+            other => panic!("unknown nonfinite tag {other}"),
+        },
+    }
+}
+
+/// Decode a vector matrix of numbers and nonfinite tags.
+fn vector_matrix(value: &serde_json::Value) -> ndarray::Array2<f64> {
+    let rows = value.as_array().unwrap();
+    let width = rows[0].as_array().unwrap().len();
+    ndarray::Array2::from_shape_fn((rows.len(), width), |(row, column)| {
+        vector_number(&rows[row][column])
+    })
+}
+
+/// Return a current stored session of two variables `names` on [0, 1], the quantity `q` (unit `N`, upper limit 1),
+/// one physical measure with upper limit 0, and the given stored rows.
+fn stored_results_session(
+    names: [&str; 2],
+    units: [&str; 2],
+    designs: ndarray::Array2<f64>,
+    measures: ndarray::Array2<f64>,
+    physical: ndarray::Array2<f64>,
+) -> XRaySession {
+    let variables = names
+        .into_iter()
+        .zip(units)
+        .map(|(name, unit)| {
+            let mut variable =
+                designopt_xray::DesignVariable::new(name, 0.0, 1.0, 0.0, 1.0).unwrap();
+            variable.unit = unit.into();
+            variable
+        })
+        .collect();
+    let mut quantity =
+        designopt_xray::QuantityOfInterest::new("q", f64::NEG_INFINITY, 1.0).unwrap();
+    quantity.unit = "N".into();
+    let mut config =
+        designopt_xray::XRayConfig::new(variables, vec![quantity], "unused-model").unwrap();
+    config
+        .physical_quantities
+        .push(designopt_xray::QuantityOfInterest::new("physical", f64::NEG_INFINITY, 0.0).unwrap());
+    let data = designopt_xray::XRaySampleData::new(
+        designs.view(),
+        measures.view(),
+        Some(physical.view()),
+        vec![],
+        vec![],
+    )
+    .unwrap();
+    let domain = XRayDomain::from_samples(config, data).unwrap();
+    let result =
+        designopt_xray::compute_stored_projections(&domain, 0, &JobControl::new(30.0).unwrap())
+            .unwrap();
+    let mut session = XRaySession::new(domain);
+    session.commit_projections(result).unwrap();
+    session
+}
+
+/// Write the results workbook of `session` to `folder/<name>` and read every sheet back without marker decoding.
+fn written_results_workbook(
+    session: &XRaySession,
+    folder: &std::path::Path,
+    name: &str,
+) -> designopt_io::workbook::WorkbookData {
+    let path = folder.join(name);
+    session.export_results_workbook(&path).unwrap();
+    let limits = designopt_io::workbook::WorkbookLimits {
+        decode_markers: false,
+        ..Default::default()
+    };
+    designopt_io::workbook::read_workbook(&path, &limits).unwrap()
+}
+
+/// The results workbook of the stored session of `G050-results-workbook.json` holds the cells of DesignOptPy in
+/// its `Results` and `Columns` sheets: the panel index, the axis names, the designs, the raw measure, the deficit,
+/// the classification, the four Booleans, `inf` and `-inf` texts for nonfinite values, the apostrophe before the
+/// name `=y`, and blank `index` and `unit` cells. The stored row outside the design space is not shown.
+/// Comparison: numbers within relative `1e-15`; text, Booleans, and blanks exactly (a missing tail cell is blank).
+/// Regression: a column, a value, a Boolean, or a nonfinite token of the Rust file differs from the DesignOptPy file.
+#[test]
+fn results_workbook_matches_the_python_reference_cells() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/data/reference-vectors/G050-results-workbook.json");
+    let vector: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let domain = &vector["domain"];
+    let variables = domain["variables"].as_array().unwrap();
+    for variable in variables {
+        for (key, value) in [
+            ("lower", 0.0),
+            ("upper", 1.0),
+            ("box_lower", 0.0),
+            ("box_upper", 1.0),
+        ] {
+            assert_eq!(variable[key].as_f64().unwrap(), value, "fixture bounds");
+        }
+    }
+    let quantity = &domain["quantities"][0];
+    assert_eq!(quantity["name"], "q");
+    assert_eq!(quantity["unit"], "N");
+    assert_eq!(vector_number(&quantity["lower"]), f64::NEG_INFINITY);
+    assert_eq!(vector_number(&quantity["upper"]), 1.0);
+    assert_eq!(vector_number(&domain["physical_lower"]), f64::NEG_INFINITY);
+    assert_eq!(vector_number(&domain["physical_upper"]), 0.0);
+    assert_eq!(vector["pairs"], serde_json::json!([[0, 1]]));
+    let rows = &domain["stored_rows"];
+    let names = [0, 1].map(|index| variables[index]["name"].as_str().unwrap());
+    let units = [0, 1].map(|index| variables[index]["unit"].as_str().unwrap());
+    let session = stored_results_session(
+        names,
+        units,
+        vector_matrix(&rows["design_samples"]),
+        vector_matrix(&rows["performance_measures"]),
+        vector_matrix(&rows["physical_measures"]),
+    );
+    let folder = TemporaryFolder::new("results-workbook");
+    let workbook = written_results_workbook(&session, &folder.0, "results.xlsx");
+    let sheet_names: Vec<&str> = workbook
+        .sheets
+        .iter()
+        .map(|sheet| sheet.name.as_str())
+        .collect();
+    assert_eq!(sheet_names, ["Results", "Columns"]);
+    for sheet in &workbook.sheets {
+        let expected = vector["expected"][&sheet.name].as_array().unwrap();
+        assert_eq!(sheet.rows.len(), expected.len(), "{}", sheet.name);
+        for (row_index, (row, expected_row)) in sheet.rows.iter().zip(expected).enumerate() {
+            let expected_row = expected_row.as_array().unwrap();
+            assert!(
+                row.len() <= expected_row.len(),
+                "{} row {row_index}",
+                sheet.name
+            );
+            for (column, expected_cell) in expected_row.iter().enumerate() {
+                let cell = row
+                    .get(column)
+                    .unwrap_or(&designopt_io::workbook::CellValue::Empty);
+                let place = format!("{} row {row_index} column {column}", sheet.name);
+                match (expected_cell, cell) {
+                    (serde_json::Value::Null, designopt_io::workbook::CellValue::Empty) => {}
+                    (
+                        serde_json::Value::Bool(value),
+                        designopt_io::workbook::CellValue::Bool(cell),
+                    ) => {
+                        assert_eq!(cell, value, "{place}");
+                    }
+                    (
+                        serde_json::Value::String(value),
+                        designopt_io::workbook::CellValue::Text(cell),
+                    ) => {
+                        assert_eq!(cell, value, "{place}");
+                    }
+                    (
+                        serde_json::Value::Number(value),
+                        designopt_io::workbook::CellValue::Number(cell),
+                    ) => {
+                        let value = value.as_f64().unwrap();
+                        assert!(
+                            (cell - value).abs() <= 1e-15 * value.abs(),
+                            "{place}: {cell} {value}"
+                        );
+                    }
+                    (expected_cell, cell) => {
+                        panic!("{place}: {cell:?} differs from {expected_cell}")
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A variable named `#N/A` or `#DIV/0!`, which equal Excel error values, stays a text cell in every header and
+/// axis cell of the results workbook and in the `Columns` sheet. Fixture: a stored session of two rows, read back
+/// without marker decoding.
+/// Regression: a name that equals an Excel error value becomes an error cell.
+#[test]
+fn results_workbook_keeps_names_that_equal_error_values_as_text() {
+    let session = stored_results_session(
+        ["#N/A", "#DIV/0!"],
+        ["", ""],
+        ndarray::array![[0.2, 0.2], [0.4, 0.6]],
+        ndarray::array![[0.5], [2.0]],
+        ndarray::array![[-1.0], [-1.0]],
+    );
+    let folder = TemporaryFolder::new("error-names");
+    let workbook = written_results_workbook(&session, &folder.0, "results.xlsx");
+    let text = |value: &str| designopt_io::workbook::CellValue::Text(value.into());
+    let results = &workbook.sheets[0].rows;
+    assert_eq!(results[0][3], text("#N/A"));
+    assert_eq!(results[0][4], text("#DIV/0!"));
+    for row in &results[1..] {
+        assert_eq!(row[1], text("#N/A"));
+        assert_eq!(row[2], text("#DIV/0!"));
+    }
+    let columns = &workbook.sheets[1].rows;
+    assert_eq!(columns[4][0], text("#N/A"));
+    assert_eq!(columns[4][2], text("#N/A"));
+    assert_eq!(columns[5][0], text("#DIV/0!"));
+    assert_eq!(columns[5][2], text("#DIV/0!"));
+}
+
+/// A name whose cell text has more than 32,767 characters after the apostrophe rule fails with the message of
+/// DesignOptPy, before any file is created. Cases: a name of 32,768 characters, and a name of 32,767 characters
+/// that starts with `=` (32,768 with the apostrophe).
+/// Regression: `rust_xlsxwriter` fails late with an `Io` text instead of the shared message.
+#[test]
+fn results_workbook_rejects_names_longer_than_a_text_cell() {
+    let folder = TemporaryFolder::new("long-names");
+    for (index, name) in ["a".repeat(32_768), format!("={}", "b".repeat(32_766))]
+        .iter()
+        .enumerate()
+    {
+        let session = stored_results_session(
+            [name.as_str(), "y"],
+            ["", ""],
+            ndarray::array![[0.2, 0.2]],
+            ndarray::array![[0.5]],
+            ndarray::array![[-1.0]],
+        );
+        let path = folder.0.join(format!("long-{index}.xlsx"));
+        let start: String = apostrophe_rule_text(name).chars().take(40).collect();
+        match session.export_results_workbook(&path) {
+            Err(XRayError::InvalidInput(message)) => assert_eq!(
+                message,
+                format!(
+                    "the results workbook holds at most 32,767 characters in a text cell; \
+                     rename '{start}...', which has 32,768 characters"
+                ),
+                "{index}"
+            ),
+            other => panic!("{index}: unexpected result {other:?}"),
+        }
+        assert!(!path.exists(), "{index}");
+    }
+}
+
+/// Return the cell text of a name after the apostrophe rule of the results workbook, for the expected message.
+fn apostrophe_rule_text(name: &str) -> String {
+    if name
+        .trim_start_matches(' ')
+        .starts_with(['=', '+', '-', '@', '\t', '\r', '\n'])
+    {
+        format!("'{name}")
+    } else {
+        name.to_owned()
+    }
+}
+
+/// Exporting a results workbook to an existing path returns `Io` and leaves the file unchanged.
+/// Regression: an export overwrites a file that holds earlier evidence.
+#[test]
+fn results_workbook_refuses_an_existing_file() {
+    let session = stored_results_session(
+        ["x", "y"],
+        ["", ""],
+        ndarray::array![[0.2, 0.2]],
+        ndarray::array![[0.5]],
+        ndarray::array![[-1.0]],
+    );
+    let folder = TemporaryFolder::new("existing-results");
+    let path = folder.0.join("results.xlsx");
+    std::fs::write(&path, b"earlier evidence").unwrap();
+    assert!(matches!(
+        session.export_results_workbook(&path),
+        Err(XRayError::Io(_))
+    ));
+    assert_eq!(std::fs::read(&path).unwrap(), b"earlier evidence");
+}

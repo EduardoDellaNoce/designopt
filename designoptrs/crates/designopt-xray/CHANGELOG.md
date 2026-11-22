@@ -17,6 +17,47 @@
 - Session files of earlier runs still load, because the session check reads only whether a random marker names a
   violated column; it does not replay the draw. Reason: the separate marker stream of DesignOptPy `marker_generator`.
 
+### Results workbook export
+
+- Add `XRaySession::results_workbook() -> Result<Vec<u8>>` and `XRaySession::export_results_workbook(path)`, the XLSX
+  results workbook of DesignOptPy `XRaySession.export_results_workbook`: sheet `Results` (and `Results 2`, ... after
+  1,048,575 data rows, each with the header) with the panel index, the axis names, the designs, the raw measures
+  when retained, the deficits, the classification, and four Booleans; and sheet `Columns` with the `column`, `kind`,
+  `source`, `index`, and `unit` of each column. Nonfinite numbers are the texts `inf`, `-inf`, and `nan`; names and
+  units are text cells after the apostrophe rule, so a name such as `#N/A` stays text. A table wider than 16,384
+  columns, a control character in a name or unit, and a name cell of more than 32,767 characters fail before any
+  file is written, with the DesignOptPy messages. The export needs current projections (`StaleResult` otherwise)
+  and a new destination (`Io` otherwise). Memory: the cell table and the archive both stay in memory. The window and
+  the bundle do not change. Result signal: none.
+- Add the tests `results_workbook_matches_the_python_reference_cells` (with `G050-results-workbook.json`),
+  `results_workbook_keeps_names_that_equal_error_values_as_text`, `results_workbook_rejects_names_longer_than_a_text_cell`,
+  `results_workbook_refuses_an_existing_file`, and the private `rows_continue_on_new_sheets`.
+
+### Imported-workbook identity
+
+- Add `SourceWorkbook { path, size_bytes, modified_utc, sha256 }` and the field `XRayConfig::source_workbook: Option<SourceWorkbook>`
+  (default `None`; saved records without the field read back with `None`). The workbook file readers set it: the
+  canonical path without a Windows verbatim prefix, the file size, the modification time as UTC text with nine
+  fraction digits (`None` before 1970 or after 9999-12-31T23:59:59.999999999Z), and the SHA-256 digest of the file,
+  streamed in 1 MiB chunks within `zip.max_file_bytes`. DesignOptPy writes the same text for the same file. A value tree
+  and `configuration_workbook` give `None`. Result signal: none; `numerical_configuration` leaves the record out, so it
+  never makes evidence stale. The session schema stays version 5.
+- Add the tests `reading_a_workbook_file_records_its_path_size_time_and_digest` and
+  `workbook_identity_does_not_change_the_numerical_configuration`.
+
+### OpenDocument workbook input
+
+- `read_xray_workbook`, `read_xray_workbook_choosing_evaluator`, and `read_xray_workbook_with_samples` read
+  OpenDocument spreadsheets (`.ods`, in any letter case) through the renamed `designopt_io::workbook` readers, after the
+  bounded OpenDocument preflight. A blank `Color of points where violated` cell of an `.ods` workbook gives the
+  background color of its cell style chain, as in DesignOptPy. Every other path stays an XLSX workbook, so an `.xlsx`
+  read does not change. Result signal: none for XLSX files.
+- The window file browser lists `.ods` files for an input, and its hints name both formats. Saving a workbook stays
+  `.xlsx`, because the writer writes XLSX only.
+- Add the test `opendocument_workbook_follows_the_python_reference_vector` with the file
+  `G332-opendocument-readers.json`, and the dev-dependency `zip` 9 (the version and features of `designopt-io`, no new
+  crate in `Cargo.lock`), which builds the test archives.
+
 ### Styled projection export
 
 - Add `projection_style(config)` and `XRaySession::projection_svg_with_style(index, style, options)`: a projection

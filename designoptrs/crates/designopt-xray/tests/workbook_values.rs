@@ -437,3 +437,291 @@ fn color_none_is_rejected() {
         );
     }
 }
+
+/// A unique temporary folder that a test owns and removes when it ends.
+struct TemporaryFolder(std::path::PathBuf);
+
+impl TemporaryFolder {
+    /// Create an empty folder below the operating system temporary folder, named after `label`.
+    fn new(label: &str) -> Self {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "designopt-xray-{label}-{}-{stamp}",
+            std::process::id()
+        ));
+        std::fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+}
+
+impl Drop for TemporaryFolder {
+    /// Remove only this folder and the files that the test wrote into it.
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Write the OpenDocument archive of one G332 vector case: `mimetype` first and stored, then the other members with
+/// deflate. A `null` member text writes no member.
+fn write_opendocument_case(path: &std::path::Path, case: &serde_json::Value) {
+    use std::io::Write;
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let stored =
+        zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    let deflated = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated);
+    zip.start_file("mimetype", stored).unwrap();
+    zip.write_all(case["mimetype"].as_str().unwrap().as_bytes())
+        .unwrap();
+    for (member, key) in [
+        ("META-INF/manifest.xml", "manifest_xml"),
+        ("content.xml", "content_xml"),
+        ("styles.xml", "styles_xml"),
+    ] {
+        if let Some(text) = case[key].as_str() {
+            zip.start_file(member, deflated).unwrap();
+            zip.write_all(text.as_bytes()).unwrap();
+        }
+    }
+    std::fs::write(path, zip.finish().unwrap().into_inner()).unwrap();
+}
+
+/// Decode a vector number: a JSON number, or the nonfinite tag.
+fn vector_number(value: &serde_json::Value) -> f64 {
+    match value.get("state") {
+        None => value.as_f64().unwrap(),
+        Some(_) => match value["value"].as_str().unwrap() {
+            "nan" => f64::NAN,
+            "positive_infinity" => f64::INFINITY,
+            "negative_infinity" => f64::NEG_INFINITY,
+            other => panic!("unknown nonfinite tag {other}"),
+        },
+    }
+}
+
+/// The `xray-workbook` case of `G332-opendocument-readers.json`, read from an `.ods` file with `read_xray_workbook`,
+/// gives the configuration of DesignOptPy: the variable names, design and solution bounds, quantity names and
+/// limits (a blank lower limit is `-inf`), the desired pair, `number_samples_per_plot`, and the violation color of
+/// the blank color cell from the background of the parent common style of its automatic style. The case has no
+/// Stored Samples sheet, so the reader records the evaluator ID `examples.constant_force_crash` and binds no model.
+/// Comparison: numbers exact; the color as the bytes `round(255 * rgb)` of the Python channels.
+/// Regression: an `.ods` X-Ray workbook is rejected, or its fill colors become the default red.
+#[test]
+fn opendocument_workbook_follows_the_python_reference_vector() {
+    let folder = TemporaryFolder::new("opendocument");
+    let vector = reference_vector("G332-opendocument-readers.json");
+    let case = vector["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| case["name"] == "xray-workbook")
+        .unwrap();
+    let path = folder.0.join("xray-workbook.ods");
+    write_opendocument_case(&path, case);
+    let config = designopt_xray::workbook::read_xray_workbook(
+        &path,
+        "examples.constant_force_crash",
+        "1",
+        &XRayResourceLimits::default(),
+        &designopt_io::workbook::WorkbookLimits::default(),
+    )
+    .unwrap();
+    let expected = &case["expected"];
+    let numbers = |key: &str| -> Vec<f64> {
+        expected[key]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(vector_number)
+            .collect()
+    };
+    let texts = |key: &str| -> Vec<String> {
+        expected[key]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|value| value.as_str().unwrap().to_owned())
+            .collect()
+    };
+    let variables = &config.variables;
+    assert_eq!(
+        variables.iter().map(|v| v.name.clone()).collect::<Vec<_>>(),
+        texts("variable_names")
+    );
+    assert_eq!(
+        variables.iter().map(|v| v.lower).collect::<Vec<_>>(),
+        numbers("design_lower")
+    );
+    assert_eq!(
+        variables.iter().map(|v| v.upper).collect::<Vec<_>>(),
+        numbers("design_upper")
+    );
+    assert_eq!(
+        variables.iter().map(|v| v.box_lower).collect::<Vec<_>>(),
+        numbers("solution_lower")
+    );
+    assert_eq!(
+        variables.iter().map(|v| v.box_upper).collect::<Vec<_>>(),
+        numbers("solution_upper")
+    );
+    let quantities = &config.quantities;
+    assert_eq!(
+        quantities
+            .iter()
+            .map(|q| q.name.clone())
+            .collect::<Vec<_>>(),
+        texts("quantity_names")
+    );
+    assert_eq!(
+        quantities.iter().map(|q| q.lower).collect::<Vec<_>>(),
+        numbers("quantity_lower")
+    );
+    assert_eq!(
+        quantities.iter().map(|q| q.upper).collect::<Vec<_>>(),
+        numbers("quantity_upper")
+    );
+    let colors = expected["violation_colors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|rgb| {
+            let channels = rgb.as_array().unwrap();
+            [0, 1, 2].map(|index| (255.0 * channels[index].as_f64().unwrap()).round() as u8)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        quantities
+            .iter()
+            .map(|q| q.violation_color)
+            .collect::<Vec<_>>(),
+        colors
+    );
+    let pairs = expected["desired_pairs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|pair| [0, 1].map(|index| pair[index].as_u64().unwrap() as usize))
+        .collect::<Vec<_>>();
+    assert_eq!(config.desired_pairs, pairs);
+    assert_eq!(
+        config.samples_per_pair as u64,
+        expected["number_samples_per_plot"].as_u64().unwrap()
+    );
+    // An `.ods` file gets the identity record of an `.xlsx` file.
+    let record = config.source_workbook.unwrap();
+    assert_eq!(record.size_bytes, std::fs::metadata(&path).unwrap().len());
+    assert_eq!(record.sha256.len(), 64);
+}
+
+/// Copy the crash workbook of this crate into `folder` as `name`, set its modification time to
+/// 2000-02-29T12:34:56.1234567Z (a multiple of 100 nanoseconds, the Windows file-time resolution), and return the path.
+fn timed_crash_workbook(folder: &std::path::Path, name: &str) -> std::path::PathBuf {
+    let source =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/XRayInputCarCrash.xlsx");
+    let path = folder.join(name);
+    std::fs::copy(source, &path).unwrap();
+    let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+    file.set_modified(std::time::UNIX_EPOCH + std::time::Duration::new(951_827_696, 123_456_700))
+        .unwrap();
+    path
+}
+
+/// Read a workbook file with the registered crash evaluator ID, which binds no model.
+fn read_crash_workbook(path: &std::path::Path) -> XRayConfig {
+    designopt_xray::workbook::read_xray_workbook(
+        path,
+        "examples.constant_force_crash",
+        "1",
+        &XRayResourceLimits::default(),
+        &designopt_io::workbook::WorkbookLimits::default(),
+    )
+    .unwrap()
+}
+
+/// Reading a copy of the crash workbook records its identity as DesignOptPy records it: the absolute path of the
+/// copy without a Windows verbatim prefix, the file size, the modification time `2000-02-29T12:34:56.123456700Z`, and
+/// the SHA-256 digest of the bytes. The session JSON holds the record in its configuration, and a restored session
+/// keeps it. Fixture: `tests/data/XRayInputCarCrash.xlsx`, 14,441 bytes, whose digest was computed with Python
+/// `hashlib.sha256`. Comparison: exact.
+/// Regression: the import loses its provenance or writes another time format than DesignOptPy.
+#[test]
+fn reading_a_workbook_file_records_its_path_size_time_and_digest() {
+    let folder = TemporaryFolder::new("identity");
+    let path = timed_crash_workbook(&folder.0, "crash.xlsx");
+    let config = read_crash_workbook(&path);
+    let record = config.source_workbook.clone().unwrap();
+    assert!(!record.path.starts_with(r"\\?\"), "{}", record.path);
+    assert!(std::path::Path::new(&record.path).is_absolute());
+    assert_eq!(
+        std::fs::canonicalize(&record.path).unwrap(),
+        std::fs::canonicalize(&path).unwrap()
+    );
+    assert_eq!(record.size_bytes, 14_441);
+    assert_eq!(
+        record.modified_utc.as_deref(),
+        Some("2000-02-29T12:34:56.123456700Z")
+    );
+    assert_eq!(
+        record.sha256,
+        "88a16476fe63a2a032d357f45f6f4bed4decb9a21d2f77188a3423d702a1f6f1"
+    );
+    let session =
+        designopt_xray::XRaySession::new(designopt_xray::XRayDomain::new(config).unwrap());
+    let bytes = session.session_json().unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        json["configuration"]["source_workbook"]["modified_utc"],
+        "2000-02-29T12:34:56.123456700Z"
+    );
+    let restored = designopt_xray::XRaySession::from_session_json(
+        &bytes,
+        &XRayResourceLimits::default(),
+        &designopt_xray::SessionInputLimits::default(),
+    )
+    .unwrap();
+    assert_eq!(restored.domain.config().source_workbook, Some(record));
+}
+
+/// Two copies of one workbook at different paths give different identity records and the same numerical
+/// configuration, the text that the freshness checks compare. A workbook value tree gives no record, also when its
+/// `Native Configuration` JSON holds one.
+/// Regression: provenance makes evidence stale, or a value tree carries a record that no file read made.
+#[test]
+fn workbook_identity_does_not_change_the_numerical_configuration() {
+    let folder = TemporaryFolder::new("identity-copies");
+    let first = read_crash_workbook(&timed_crash_workbook(&folder.0, "first.xlsx"));
+    let second = read_crash_workbook(&timed_crash_workbook(&folder.0, "second.xlsx"));
+    assert_ne!(first.source_workbook, second.source_workbook);
+    assert_eq!(
+        first.source_workbook.as_ref().unwrap().sha256,
+        second.source_workbook.as_ref().unwrap().sha256
+    );
+    assert_eq!(
+        first.numerical_configuration().unwrap(),
+        second.numerical_configuration().unwrap()
+    );
+    let mut native = configuration_workbook(&first).unwrap();
+    let native_sheet = native
+        .sheets
+        .iter_mut()
+        .find(|sheet| sheet.name == "Native Configuration")
+        .unwrap();
+    // A hand-written native record with an identity does not reach the value-tree result.
+    let CellValue::Text(json) = &native_sheet.rows[1][1] else {
+        panic!("native configuration cell is text");
+    };
+    let mut record: serde_json::Value = serde_json::from_str(json).unwrap();
+    record["source_workbook"] = serde_json::to_value(&first.source_workbook).unwrap();
+    native_sheet.rows[1][1] = CellValue::Text(record.to_string());
+    let tree = configuration_from_workbook(
+        &native,
+        "examples.constant_force_crash",
+        "1",
+        &XRayResourceLimits::default(),
+    )
+    .unwrap();
+    assert_eq!(tree.source_workbook, None);
+}

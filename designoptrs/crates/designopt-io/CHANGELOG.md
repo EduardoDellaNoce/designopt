@@ -2,6 +2,45 @@
 
 ## Unreleased
 
+### In-memory XLSX encoding
+
+- Add `workbook::encode_xlsx(data, limits) -> Result<Vec<u8>>`: the checks and the encoding of `write_xlsx`, without
+  the file write. `write_xlsx` now calls it and writes the bytes; its output, checks, and errors do not change.
+  X-Ray uses it to write a results workbook into a file that it creates exclusively. Result signal: none.
+
+### OpenDocument workbook input (breaking)
+
+- **Breaking:** rename `read_xlsx` to `read_workbook`, `read_xlsx_without_sheets` to `read_workbook_without_sheets`,
+  `read_xlsx_sheet` to `read_workbook_sheet`, and `read_xlsx_with_cell_fills` to `read_workbook_with_cell_fills`,
+  without aliases. Each reader now reads two formats, so a name of one format would be wrong. `read_cell_fills` keeps
+  its name. The signatures, inputs, outputs, and XLSX behavior do not change. Update a call by its new name.
+- Read OpenDocument spreadsheets (`.ods`). Every workbook reader selects the format from the suffix: `.ods` in any
+  letter case is OpenDocument, every other path stays Office Open XML. `read_workbook_model_data` follows the same
+  rule. `.ots` and `.fods` are not read, and `write_xlsx` still writes XLSX only. calamine 0.37, already a dependency,
+  parses the file; DesignOptPy uses the same calamine version through python-calamine 0.9.1.
+- Add a bounded OpenDocument preflight before the parse, on the same bytes: the ZIP limits and the expansion of every
+  entry, the exact `mimetype`, the manifest and content members, no encryption, no document type, well-formed
+  XML 1.0 (one root element, the declaration at the start, and the syntax of every piece of markup, with the name
+  classes of XML 1.0 Appendix B and without namespace processing, as the XML parser of DesignOptPy; every part must
+  be UTF-8 text, and a declared encoding must be UTF-8, or, for a part of ASCII bytes only, an ASCII-compatible
+  encoding that DesignOptPy knows, such as `UTF8`, `US-ASCII`, or `ISO-8859-1`), a scan of `content.xml` that counts repeated rows and
+  cells, the grid rule (no occupied position at row 1,048,576 or column 16,384 or later, because calamine would
+  drop it silently), `max_rows` and `max_columns` per sheet, the sum of the sheet rectangles against `max_cells`,
+  and the cell text and the total text, formula copies included. The format messages are shared with DesignOptPy.
+  New limit messages: `workbook sheets exceed max_cells together` and `workbook text exceeds zip.max_total_bytes`.
+- An OpenDocument error result (`calcext:value-type="error"`) reads as `CellValue::Error` with its text, an empty text
+  as `Empty`, and the background color of a cell style chain as a `read_cell_fills` entry. A number or Boolean error
+  result gets the DesignOptPy text, such as `1.0` or `True`. A date or time error result gets the Python text of the
+  value that python-calamine converts, such as `2024-01-02 03:04:05` for `2024-01-02T03:04:05` and `03:04:05` for
+  `PT03H04M05S`; a text that it cannot convert stays as it is.
+  Result signal: none for XLSX files; `.ods` files were rejected by the XLSX preflight before.
+- Add the reference-vector tests `opendocument_cells_follow_the_python_reference_vector`,
+  `opendocument_model_workbook_follows_the_python_reference_vector`, and the private
+  `opendocument_scan_follows_the_python_reference_vector`, with the files `G332-opendocument-cells.json` and
+  `G332-opendocument-readers.json`, and the tests `opendocument_preflight_bounds_repeats_and_text_before_parsing`,
+  `unreadable_opendocument_archive_gives_the_shared_message`, `malformed_opendocument_xml_gives_the_shared_message`,
+  and `nontext_opendocument_error_cells_read_as_the_python_text`.
+
 ### Workbook import row diagnostics (P15)
 
 - Add the `WorkbookModelData` methods `invalid_design_rows`, `invalid_measure_rows`, `complete_rows`,

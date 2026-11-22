@@ -3,7 +3,9 @@
 
 //! Paired design/response samples from bounded value workbooks.
 
-use crate::workbook::{CellValue, Sheet, WorkbookData, WorkbookLimits, read_xlsx, validate_data};
+use crate::workbook::{
+    CellValue, Sheet, WorkbookData, WorkbookLimits, read_workbook, validate_data,
+};
 use crate::{Result, invalid};
 use ndarray::{Array2, Axis};
 use std::collections::BTreeSet;
@@ -110,7 +112,9 @@ fn nonfinite_rows_by_column(matrix: &Array2<f64>) -> Vec<Vec<usize>> {
         .collect()
 }
 
-/// Read a bounded one- or two-sheet XLSX training workbook.
+/// Read a bounded one- or two-sheet XLSX or ODS training workbook.
+/// A path whose suffix is `.ods` in any letter case is an OpenDocument spreadsheet, read with the preflight of
+/// `workbook::read_workbook`; every other path is an Office Open XML workbook.
 /// One sheet uses unique zero-based response columns; the other columns remain design variables.
 /// Two sheets contain designs then responses; selectors are ignored except for duplicate validation.
 /// `has_header` explicitly selects names in the first row. Formulas use saved results only.
@@ -121,7 +125,7 @@ pub fn read_workbook_model_data(
     limits: &WorkbookLimits,
 ) -> Result<WorkbookModelData> {
     workbook_model_data(
-        &read_xlsx(path, limits)?,
+        &read_workbook(path, limits)?,
         quantity_columns,
         has_header,
         limits,

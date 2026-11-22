@@ -111,7 +111,7 @@ fn hash_value_sequence<'a>(hash: &mut Sha256, values: impl Iterator<Item = &'a f
 }
 
 /// Write bytes as lowercase hexadecimal digits, two per byte.
-fn hexadecimal(bytes: &[u8]) -> String {
+pub(crate) fn hexadecimal(bytes: &[u8]) -> String {
     const DIGITS: &[u8; 16] = b"0123456789abcdef";
     let mut text = String::with_capacity(2 * bytes.len());
     for byte in bytes {

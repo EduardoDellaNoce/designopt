@@ -1,4 +1,4 @@
-//! Export validated current evidence using native CSV, SVG, and versioned JSON records.
+//! Export validated current evidence using native CSV, XLSX, SVG, and versioned JSON records.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -9,6 +9,8 @@ use crate::{
     MarkerStyleOptions, OptimizationResult, PaintColor, Projection, ProjectionResult, Result,
     XRayConfig, XRayDomain, XRayError, XRaySession,
 };
+use designopt_io::ZipLimits;
+use designopt_io::workbook::{CellValue, Sheet, WorkbookData, WorkbookLimits, encode_xlsx};
 use designopt_plotting::style::{BAD_COLOR, MarkerShape};
 use designopt_plotting::{
     BoxOverlay, LegendOptions, LineOptions, MarkerOptions, PlotOptions, ProjectionData,
@@ -17,6 +19,7 @@ use designopt_plotting::{
 use ndarray::Array2;
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::BTreeSet,
     fs::{self, OpenOptions},
     io::{Read, Write},
     path::{Path, PathBuf},
@@ -30,6 +33,13 @@ use std::{
 /// projection record leaves the observations out, and the reader takes them from the session
 /// configuration. Other versions are rejected.
 const SESSION_SCHEMA_VERSION: u32 = 5;
+
+/// Data rows of one results sheet: the XLSX grid holds 1,048,576 rows, and the first row is the header.
+const WORKSHEET_DATA_ROWS: usize = 1_048_575;
+/// Columns of the XLSX grid.
+const WORKSHEET_COLUMNS: usize = 16_384;
+/// Characters (Unicode code points) of one XLSX text cell.
+const TEXT_CELL_CHARACTERS: usize = 32_767;
 
 /// The read form of a portable session. Numerical declarations include the owned model or stored observation source.
 #[derive(Deserialize)]
@@ -432,6 +442,64 @@ impl XRaySession {
         let svg = self.projection_svg(projection_index, width, height)?.svg;
         write_new(path.as_ref(), svg.as_bytes())
     }
+    /// Encode the current projections as an XLSX results workbook, the file that DesignOptPy
+    /// `XRaySession.export_results_workbook` writes.
+    ///
+    /// Output: the workbook bytes. Sheet `Results` holds a header row and one row per projection row, panel by
+    /// panel in the order of the projections, and rows in panel order (a stored panel: ascending source row).
+    /// Rows continue on `Results 2`, `Results 3`, and so on after 1,048,575 data rows; each continuation sheet
+    /// repeats the header. The columns are `projection` (the zero-based panel index), `x_variable` and `y_variable`
+    /// (the names of the panel axes), one design column per variable (header: the variable name), `measure_<q>` per
+    /// quantity when the projections retain raw performance measures, `deficit_<q>` per quantity (the raw
+    /// normalized deficit, without activation), `classification` (`Rejected` if model rejected, else
+    /// `PhysicallyInfeasible` if not physically feasible, else `Valid` if good, else `Bad`), and the Booleans
+    /// `is_good_performance`, `is_physically_feasible`, `is_valid` (good, physically feasible, and not rejected),
+    /// and `model_rejected`. A header that equals an earlier header after `to_lowercase` gets the first free suffix
+    /// `_1`, `_2`, and so on. The last sheet, `Columns`, describes each results column: `column` (its header),
+    /// `kind` (`projection`, `axis`, `design`, `measure`, `deficit`, or `label`), `source` (the variable or
+    /// quantity name, or the reserved name), `index` (the zero-based variable or quantity index of a design,
+    /// measure, or deficit column, else blank), and `unit` (the variable unit of a design column or the quantity
+    /// unit of a measure column, else blank).
+    ///
+    /// Cells: a finite number is a numeric cell, and a nonfinite number is the text `inf`, `-inf`, or `nan`. Every
+    /// name and unit is a text cell after the spreadsheet-safe rule of `results_csv` (an apostrophe before text that
+    /// starts with `=`, `+`, `-`, `@`, a tab, or a line break after leading spaces), so a name such as `#N/A` never
+    /// becomes an error value and a name such as `=y` never runs as a formula.
+    ///
+    /// Errors, in this order: `StaleResult` without current projections; `InvalidInput("the results workbook
+    /// holds at most 16,384 columns; this table has N")`; `InvalidInput("the results workbook cannot store
+    /// control characters; rename <text>")` for a header, source, unit, or variable name with a C0 control
+    /// character other than tab, line feed, and carriage return; and `InvalidInput("the results workbook holds at
+    /// most 32,767 characters in a text cell; rename '<first 40 characters>...', which has N characters")` for a
+    /// name or unit cell longer than an XLSX text cell after the apostrophe rule, counted in Unicode code points.
+    /// The messages are those of DesignOptPy.
+    ///
+    /// Theory: an XLSX numeric cell cannot hold infinity or NaN, so these values become fixed texts that a reader
+    /// can tell apart from a blank cell. Limits: a name that starts with the reserved marker of `designopt-io`
+    /// (`__designopt_io_v1__:`) is written escaped, so its cell differs from the DesignOptPy file. Memory: the
+    /// cell table and the archive, which `rust_xlsxwriter` builds in memory, both stay in memory, about twice the
+    /// table; DesignOptPy streams its rows. An archive that needs ZIP64 addressing fails. No row limit applies.
+    pub fn results_workbook(&self) -> Result<Vec<u8>> {
+        if !self.projections_current() {
+            return Err(XRayError::StaleResult);
+        }
+        let result = self
+            .projection_result
+            .as_ref()
+            .expect("current projections exist");
+        let data = results_workbook_data(self.domain.config(), result, WORKSHEET_DATA_ROWS)?;
+        Ok(encode_xlsx(&data, &results_workbook_limits(&data))?)
+    }
+
+    /// Write the results workbook of `results_workbook` to a new file.
+    ///
+    /// Input: the destination path, which must not exist. The errors of `results_workbook` come first, so a
+    /// rejected export creates no file. Then an existing destination returns `Io` and stays unchanged; a write
+    /// failure removes the incomplete file. The memory limit of `results_workbook` applies.
+    pub fn export_results_workbook(&self, path: impl AsRef<Path>) -> Result<()> {
+        write_new(path.as_ref(), &self.results_workbook()?)
+    }
+
     /// Write a versioned session to a new path. Refuse existing files and remove incomplete writes.
     pub fn export_session(&self, path: impl AsRef<Path>) -> Result<()> {
         write_new(path.as_ref(), &self.session_json()?)
@@ -968,6 +1036,348 @@ fn results_csv_of(config: &XRayConfig, result: &ProjectionResult) -> Vec<u8> {
     bytes
 }
 
+/// One column of the results workbook, before the uniqueness suffix of its header.
+struct ResultsColumn {
+    /// The header before the suffix, such as `deficit_q`.
+    name: String,
+    /// `projection`, `axis`, `design`, `measure`, `deficit`, or `label`.
+    kind: &'static str,
+    /// The variable or quantity name, or the reserved name of a projection, axis, or label column.
+    source: String,
+    /// The zero-based variable or quantity index of a design, measure, or deficit column.
+    index: Option<usize>,
+    /// The unit of a design or measure column; empty text is no unit.
+    unit: String,
+}
+
+impl ResultsColumn {
+    /// Return a column without an index or a unit, whose source is its name.
+    fn reserved(name: &str, kind: &'static str) -> Self {
+        Self {
+            name: name.to_owned(),
+            kind,
+            source: name.to_owned(),
+            index: None,
+            unit: String::new(),
+        }
+    }
+}
+
+/// Return the columns of the results workbook in table order, aligned with the projection rows.
+///
+/// The deficit columns use the quantity names, and columns beyond the named quantities use
+/// `performance_<index>`. Measure columns exist when the first projection retains raw performance measures.
+fn results_columns(config: &XRayConfig, result: &ProjectionResult) -> Vec<ResultsColumn> {
+    let first_row = result.projections.iter().find(|panel| !panel.is_empty());
+    let deficit_width = first_row.map_or(config.quantities.len(), |panel| {
+        panel.performance_deficit_row(0).len()
+    });
+    let raw_p = result
+        .projections
+        .first()
+        .is_some_and(Projection::has_performance_measure);
+    let measure_width = if raw_p {
+        first_row
+            .and_then(|panel| panel.performance_measure_row(0))
+            .map_or(config.quantities.len(), |row| row.len())
+    } else {
+        0
+    };
+    let quantity_name = |index: usize| {
+        config.quantities.get(index).map_or_else(
+            || format!("performance_{index}"),
+            |quantity| quantity.name.clone(),
+        )
+    };
+    let mut columns = vec![
+        ResultsColumn::reserved("projection", "projection"),
+        ResultsColumn::reserved("x_variable", "axis"),
+        ResultsColumn::reserved("y_variable", "axis"),
+    ];
+    columns.extend(
+        config
+            .variables
+            .iter()
+            .enumerate()
+            .map(|(index, variable)| ResultsColumn {
+                name: variable.name.clone(),
+                kind: "design",
+                source: variable.name.clone(),
+                index: Some(index),
+                unit: variable.unit.clone(),
+            }),
+    );
+    columns.extend((0..measure_width).map(|index| {
+        let name = quantity_name(index);
+        ResultsColumn {
+            name: format!("measure_{name}"),
+            kind: "measure",
+            source: name,
+            index: Some(index),
+            unit: config
+                .quantities
+                .get(index)
+                .map_or_else(String::new, |quantity| quantity.unit.clone()),
+        }
+    }));
+    columns.extend((0..deficit_width).map(|index| {
+        let name = quantity_name(index);
+        ResultsColumn {
+            name: format!("deficit_{name}"),
+            kind: "deficit",
+            source: name,
+            index: Some(index),
+            unit: String::new(),
+        }
+    }));
+    columns.extend(
+        [
+            "classification",
+            "is_good_performance",
+            "is_physically_feasible",
+            "is_valid",
+            "model_rejected",
+        ]
+        .map(|name| ResultsColumn::reserved(name, "label")),
+    );
+    columns
+}
+
+/// Return the headers with a numeric suffix on every repeat.
+///
+/// A header equal to an earlier output header after `to_lowercase` gets the first free suffix `_1`, `_2`, and so
+/// on. DesignOptPy compares with `str.casefold`; both agree for ASCII names.
+fn unique_headers(names: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut used = BTreeSet::new();
+    let mut output = Vec::new();
+    for name in names {
+        let mut candidate = name.clone();
+        let mut counter = 1;
+        while used.contains(&candidate.to_lowercase()) {
+            candidate = format!("{name}_{counter}");
+            counter += 1;
+        }
+        used.insert(candidate.to_lowercase());
+        output.push(candidate);
+    }
+    output
+}
+
+/// Return whether `text` holds a C0 control character other than tab, line feed, and carriage return, which an
+/// XLSX text cell cannot store: U+0000 to U+0008, U+000B, U+000C, and U+000E to U+001F. U+007F and the C1 controls
+/// pass, as in DesignOptPy.
+fn has_control_character(text: &str) -> bool {
+    text.chars()
+        .any(|character| character < ' ' && !matches!(character, '\t' | '\n' | '\r'))
+}
+
+/// Write a count with a comma between each group of three digits, such as `16,385`.
+fn with_thousands(count: usize) -> String {
+    let digits = count.to_string();
+    let mut text = String::with_capacity(digits.len() + digits.len() / 3);
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            text.push(',');
+        }
+        text.push(digit);
+    }
+    text
+}
+
+/// Return one table number in its results-workbook cell form: a finite number unchanged, and a nonfinite one
+/// as the text `inf`, `-inf`, or `nan`, because an XLSX numeric cell cannot hold it.
+fn number_cell(value: f64) -> CellValue {
+    if value.is_finite() {
+        CellValue::Number(value)
+    } else if value.is_nan() {
+        CellValue::Text("nan".into())
+    } else if value > 0.0 {
+        CellValue::Text("inf".into())
+    } else {
+        CellValue::Text("-inf".into())
+    }
+}
+
+/// Build the sheets of the results workbook of `result` with the names of `config`, `rows_per_sheet` data rows
+/// per results sheet.
+///
+/// Inputs: the current configuration, its current projections, and a positive row count per sheet
+/// (`WORKSHEET_DATA_ROWS` for an export). Output: the sheets `Results`, `Results 2`, ..., and `Columns`, with the
+/// cells of `XRaySession::results_workbook`. Errors: the column, control-character, and text-length errors of
+/// `XRaySession::results_workbook`, in that order, before any row is built. No freshness check runs here.
+fn results_workbook_data(
+    config: &XRayConfig,
+    result: &ProjectionResult,
+    rows_per_sheet: usize,
+) -> Result<WorkbookData> {
+    let columns = results_columns(config, result);
+    if columns.len() > WORKSHEET_COLUMNS {
+        return Err(XRayError::InvalidInput(format!(
+            "the results workbook holds at most 16,384 columns; this table has {}",
+            with_thousands(columns.len())
+        )));
+    }
+    let headers = unique_headers(columns.iter().map(|column| column.name.clone()));
+    let variable_names = config
+        .variables
+        .iter()
+        .map(|variable| variable.name.as_str());
+    for text in headers
+        .iter()
+        .map(String::as_str)
+        .chain(columns.iter().map(|column| column.source.as_str()))
+        .chain(columns.iter().map(|column| column.unit.as_str()))
+        .chain(variable_names)
+    {
+        if has_control_character(text) {
+            return Err(XRayError::InvalidInput(format!(
+                "the results workbook cannot store control characters; rename {text}"
+            )));
+        }
+    }
+    let header_row: Vec<String> = headers
+        .iter()
+        .map(|header| spreadsheet_safe(header))
+        .collect();
+    let axis_names: Vec<String> = config
+        .variables
+        .iter()
+        .map(|variable| spreadsheet_safe(&variable.name))
+        .collect();
+    let sources: Vec<String> = columns
+        .iter()
+        .map(|column| spreadsheet_safe(&column.source))
+        .collect();
+    let units: Vec<Option<String>> = columns
+        .iter()
+        .map(|column| (!column.unit.is_empty()).then(|| spreadsheet_safe(&column.unit)))
+        .collect();
+    for text in header_row
+        .iter()
+        .chain(&axis_names)
+        .chain(&sources)
+        .chain(units.iter().flatten())
+    {
+        let characters = text.chars().count();
+        if characters > TEXT_CELL_CHARACTERS {
+            let start: String = text.chars().take(40).collect();
+            return Err(XRayError::InvalidInput(format!(
+                "the results workbook holds at most 32,767 characters in a text cell; \
+                 rename '{start}...', which has {} characters",
+                with_thousands(characters)
+            )));
+        }
+    }
+    let text = |value: &str| CellValue::Text(value.to_owned());
+    let header_cells: Vec<CellValue> = header_row.iter().map(|header| text(header)).collect();
+    let mut sheets = vec![Sheet {
+        name: "Results".into(),
+        rows: vec![header_cells.clone()],
+    }];
+    let mut written = 0;
+    for (panel_index, panel) in result.projections.iter().enumerate() {
+        let x_name = &axis_names[panel.pair[0]];
+        let y_name = &axis_names[panel.pair[1]];
+        for row in 0..panel.len() {
+            if written == rows_per_sheet {
+                sheets.push(Sheet {
+                    name: format!("Results {}", sheets.len() + 1),
+                    rows: vec![header_cells.clone()],
+                });
+                written = 0;
+            }
+            let mut cells = Vec::with_capacity(columns.len());
+            cells.push(CellValue::Number(panel_index as f64));
+            cells.push(text(x_name));
+            cells.push(text(y_name));
+            cells.extend(panel.sample_row(row).iter().copied().map(number_cell));
+            if let Some(measures) = panel.performance_measure_row(row) {
+                cells.extend(measures.iter().copied().map(number_cell));
+            }
+            cells.extend(
+                panel
+                    .performance_deficit_row(row)
+                    .iter()
+                    .copied()
+                    .map(number_cell),
+            );
+            let labels = panel.row_labels(row);
+            let classification = if labels.model_rejected {
+                "Rejected"
+            } else if !labels.is_physically_feasible {
+                "PhysicallyInfeasible"
+            } else if labels.is_good_performance {
+                "Valid"
+            } else {
+                "Bad"
+            };
+            cells.push(text(classification));
+            cells.push(CellValue::Bool(labels.is_good_performance));
+            cells.push(CellValue::Bool(labels.is_physically_feasible));
+            cells.push(CellValue::Bool(
+                labels.is_good_performance
+                    && labels.is_physically_feasible
+                    && !labels.model_rejected,
+            ));
+            cells.push(CellValue::Bool(labels.model_rejected));
+            sheets
+                .last_mut()
+                .expect("the first results sheet exists")
+                .rows
+                .push(cells);
+            written += 1;
+        }
+    }
+    let mut description = vec![
+        ["column", "kind", "source", "index", "unit"]
+            .map(text)
+            .to_vec(),
+    ];
+    for (((header, column), source), unit) in
+        header_row.iter().zip(&columns).zip(&sources).zip(&units)
+    {
+        description.push(vec![
+            text(header),
+            text(column.kind),
+            text(source),
+            column
+                .index
+                .map_or(CellValue::Empty, |index| CellValue::Number(index as f64)),
+            unit.as_deref().map_or(CellValue::Empty, text),
+        ]);
+    }
+    sheets.push(Sheet {
+        name: "Columns".into(),
+        rows: description,
+    });
+    Ok(WorkbookData { sheets })
+}
+
+/// Return the writer limits of one results workbook: its sheet, row, and column counts, and the largest accepted
+/// cell, text, and ZIP bounds, so no limit rejects an export that the XLSX grid can hold.
+fn results_workbook_limits(data: &WorkbookData) -> WorkbookLimits {
+    let rows = data.sheets.iter().map(|sheet| sheet.rows.len()).max();
+    let columns = data
+        .sheets
+        .iter()
+        .flat_map(|sheet| sheet.rows.iter().map(Vec::len))
+        .max();
+    WorkbookLimits {
+        zip: ZipLimits {
+            max_file_bytes: usize::MAX - 1,
+            max_entry_bytes: usize::MAX - 1,
+            max_total_bytes: usize::MAX - 1,
+            max_entries: usize::MAX,
+        },
+        max_sheets: data.sheets.len().max(1),
+        max_rows: rows.unwrap_or(1).max(1),
+        max_columns: columns.unwrap_or(1).max(1),
+        max_cells: usize::MAX,
+        max_text_bytes: usize::MAX - 1,
+        decode_markers: true,
+    }
+}
+
 /// Serialize one session archive as pretty JSON. No freshness check runs here.
 fn session_json_of(archive: &SessionArchiveRef<'_>) -> Result<Vec<u8>> {
     serde_json::to_vec_pretty(archive).map_err(|error| XRayError::InvalidInput(error.to_string()))
@@ -1074,3 +1484,7 @@ impl<'a> CsvRow<'a> {
         self.output.push(b'\n');
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/private/results_rows_continue_on_new_sheets.rs"]
+mod results_rows_continue_on_new_sheets;

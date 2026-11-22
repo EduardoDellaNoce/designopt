@@ -95,7 +95,7 @@ A blank value, `[]`, and `{}` mean no physical columns. Each name must match a `
 Missing measures fail instead of becoming satisfying evidence.
 `read_xray_workbook_with_samples` reads a file and uses explicit replacement data. It leaves the Stored Samples sheet unread.
 A large or malformed stored sheet cannot block the replacement, and its physical-column option is not parsed.
-The file-level ZIP preflight still counts every worksheet entry, so the byte and total cell limits apply to the whole file.
+The file-level preflight still counts every worksheet entry (XLSX) or every sheet (ODS), so the byte and total cell limits apply to the whole file.
 `configuration_from_workbook_with_samples` does the same for a workbook that the caller already read.
 `has_stored_samples` tells whether a workbook needs a model. The command line uses it, so a stored workbook runs without `--evaluator`.
 `read_xray_workbook_choosing_evaluator` passes `has_stored_samples` of the workbook to a caller function that returns the evaluator ID.
@@ -707,6 +707,20 @@ Headless calculations and rendering never enumerate displays or request window p
 ## Native exports and workbooks
 
 `export_csv` writes full sample designs, all labels, scores, raw normalized primary deficits, and available raw measures.
+
+`XRaySession::results_workbook()` encodes the current projections as the XLSX results workbook of DesignOptPy
+`XRaySession.export_results_workbook`, and `export_results_workbook(path)` writes it to a new file; an existing file
+returns `Io` and stays unchanged. Sheet `Results` holds one row per projection row with the columns `projection`,
+`x_variable`, `y_variable`, one column per design variable, `measure_<q>` when raw performance measures are retained,
+`deficit_<q>`, `classification` (`Rejected`, `PhysicallyInfeasible`, `Bad`, or `Valid`), `is_good_performance`,
+`is_physically_feasible`, `is_valid`, and `model_rejected`. Rows continue on `Results 2`, `Results 3`, and so on
+after 1,048,575 data rows, each with the header row. The last sheet, `Columns`, gives each column its `kind`,
+`source` name, zero-based `index`, and `unit`. A nonfinite number is the text `inf`, `-inf`, or `nan`, because an
+XLSX numeric cell cannot hold it. Names and units are text cells after the apostrophe rule of `export_csv`. A table
+wider than 16,384 columns, a name with a control character, and a name cell longer than 32,767 characters fail
+before any file is written, with the messages of DesignOptPy. The cell table and the archive stay in memory, about
+twice the table; DesignOptPy streams its rows. The window and `export_bundle` write `results.csv` and do not write
+this workbook.
 `export_svg` writes one projection with category colors and a solution rectangle.
 `XRaySession::projection_svg_with_style(index, style, options)` draws one projection with a
 `designopt_plotting::ProjectionStyle`: physically infeasible rings, one marker layer per violated performance
@@ -786,7 +800,12 @@ Closing the window waits for a running save to end.
 Current projections are required for tables and SVG.
 Combined sessions also require any retained optimization evidence to be current.
 
-The native workbook adapter reads these shared sheets:
+The native workbook adapter reads XLSX and OpenDocument (`.ods`) workbooks, as DesignOptPy does. The file suffix
+selects the format: `.ods` in any letter case is an OpenDocument spreadsheet, and every other path is an Office Open
+XML workbook. An `.ods` file passes the bounded OpenDocument preflight of `designopt-io` first, which checks every
+sheet, because the parser builds every sheet when it opens the file. The window file browser lists `.xlsx`, `.ods`,
+and `.json` files for an input; it saves workbooks as `.xlsx`, because the writer writes XLSX only.
+It reads these shared sheets:
 
 - `Design Variables`.
 - `Constant Parameters`.
@@ -967,10 +986,21 @@ Any other name fails, even with a blank value, because the reader cannot honor i
 A repeated name fails too.
 A row whose name cell is empty or only white space is ignored. A blank value, `[]`, or `[ ]` keeps the default.
 Only for `retain_raw_measures` is the default the value of the `Native Configuration` sheet when it exists.
-`read_xray_workbook` reads a blank `Color of points where violated` cell from its fill, including `rgb`, `indexed`, and tinted `theme` colors. A cell without a fill gives red, as in DesignOptPy.
+`read_xray_workbook` reads a blank `Color of points where violated` cell from its fill, including `rgb`, `indexed`, and tinted `theme` colors. An OpenDocument cell gives the background color of its cell style chain (`fo:background-color`), without a theme or tint. A cell without a fill gives red, as in DesignOptPy.
 The value-tree route `configuration_from_workbook` has no fills, so a blank color is red. The reader does not import
 Python literals, and it reads only the portable keys of the plotting options.
 It reads cached formula results and never calculates workbook formulas.
+
+The file readers `read_xray_workbook`, `read_xray_workbook_choosing_evaluator`, and `read_xray_workbook_with_samples`
+record the identity of the file in `XRayConfig::source_workbook`, a `SourceWorkbook` with four fields, as DesignOptPy
+records it: `path` (the canonical absolute path, without a Windows `\\?\` prefix), `size_bytes`, `modified_utc`
+(`YYYY-MM-DDTHH:MM:SS.fffffffffZ` with exact nanoseconds, or `None` before 1970 or after 9999-12-31), and `sha256` (64
+lowercase hexadecimal digits of the file bytes). The record is provenance, the origin of the imported values. A path,
+a size, and a time do not identify content, so the digest identifies the bytes that the reader read. The reader
+computes the record after the bounded workbook read, from a second chunked read of the file. The record is not a
+numerical input: `numerical_configuration` leaves it out, so it never makes evidence stale, and an edit keeps it. A
+value tree read with `configuration_from_workbook` has `None`. The session JSON writes it inside `configuration`, and
+the schema version stays 5; a session without the field reads back with `None`.
 `ConfigurationSource` provides an extension interface for other configuration loaders.
 
 ## Work limits and qualification

@@ -1,6 +1,6 @@
 //! Shared limits for ZIP containers. No archive entry is extracted onto the filesystem.
 
-use crate::{Result, invalid, io_error};
+use crate::{DesignOptError, Result, invalid, io_error};
 use std::collections::BTreeSet;
 use std::io::{Cursor, Read};
 use zip::ZipArchive;
@@ -144,11 +144,36 @@ pub(crate) fn checked_zip<'a>(
     Ok(archive)
 }
 
+/// Message of `check_directory_bounds` for input shorter than a ZIP end record.
+const END_RECORD_MISSING: &str = "ZIP end record is missing";
+/// Message of `check_directory_bounds` for input without a valid ZIP end record.
+const END_RECORD_INVALID: &str = "ZIP end record is invalid";
+/// Message of `check_directory_bounds` for a central directory outside the input.
+const DIRECTORY_OUTSIDE: &str = "ZIP directory lies outside its container";
+
+/// Return whether `error` of `checked_zip`, `read_bounded`, or a ZIP entry read means that the bytes are not a
+/// readable ZIP archive, as opposed to a limit or safety rule.
+///
+/// Input: an error of those functions. Output: true for every `Io` error (the ZIP library could not open or
+/// inflate the data) and for the three structural messages of `check_directory_bounds` (end record missing or
+/// invalid, central directory outside the input). False for every limit, entry-name, duplicate-name, link, and
+/// ZIP64 rule, whose own messages stay more precise. A reader with a shared "not a readable archive" message
+/// uses this test, so the messages of this module keep one source.
+pub(crate) fn is_unreadable_archive(error: &DesignOptError) -> bool {
+    match error {
+        DesignOptError::Io(_) => true,
+        DesignOptError::InvalidInput(message) => {
+            [END_RECORD_MISSING, END_RECORD_INVALID, DIRECTORY_OUTSIDE].contains(&message.as_str())
+        }
+        _ => false,
+    }
+}
+
 /// Bound the ZIP end record before the dependency allocates its central-directory table.
 /// Accept single-disk, non-ZIP64 containers. Current byte limits do not require ZIP64 addressing.
 fn check_directory_bounds(bytes: &[u8], limits: &ZipLimits) -> Result<()> {
     if bytes.len() < 22 {
-        return Err(invalid("ZIP end record is missing"));
+        return Err(invalid(END_RECORD_MISSING));
     }
     let first = bytes.len().saturating_sub(22 + 65_535);
     let mut record = None;
@@ -162,7 +187,7 @@ fn check_directory_bounds(bytes: &[u8], limits: &ZipLimits) -> Result<()> {
             break;
         }
     }
-    let record = record.ok_or_else(|| invalid("ZIP end record is invalid"))?;
+    let record = record.ok_or_else(|| invalid(END_RECORD_INVALID))?;
     let read_u16 = |offset: usize| u16::from_le_bytes([record[offset], record[offset + 1]]);
     let read_u32 = |offset: usize| {
         u32::from_le_bytes(
@@ -190,7 +215,7 @@ fn check_directory_bounds(bytes: &[u8], limits: &ZipLimits) -> Result<()> {
         .checked_add(length)
         .is_none_or(|end| end > bytes.len())
     {
-        return Err(invalid("ZIP directory lies outside its container"));
+        return Err(invalid(DIRECTORY_OUTSIDE));
     }
     Ok(())
 }

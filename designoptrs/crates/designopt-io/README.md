@@ -1,6 +1,7 @@
 # Native numerical input and output
 
 `designopt-io` reads and writes run archives, XLSX cell tables, and comma-separated value (CSV) tables.
+It also reads OpenDocument spreadsheet (ODS) cell tables.
 It uses Rust libraries. It does not start Python, Excel, or a browser.
 Every entry point returns `designopt_core::Result` and reports invalid input separately from file failures.
 
@@ -29,7 +30,8 @@ It rejects empty matrix shapes other than 0-by-0 because the grammar cannot reta
 Use run archives for those shapes and for floating-point bit identity.
 Raw blank cells and quoted empty text are distinct. Callers own inheritance rules for blank configuration cells.
 
-`model_data::read_workbook_model_data(path, quantity_columns, has_header, &WorkbookLimits)` imports paired training samples.
+`model_data::read_workbook_model_data(path, quantity_columns, has_header, &WorkbookLimits)` imports paired training samples
+from an XLSX or ODS workbook, with the format rule of the workbook readers.
 `workbook_model_data(&WorkbookData, ...)` converts an existing typed workbook with the same limits.
 One sheet uses unique zero-based response columns in the requested order.
 Remaining columns become design variables in original order.
@@ -112,25 +114,34 @@ assert!(restored.arrays["history"].values[1].is_nan());
 # Ok::<(), designopt_core::DesignOptError>(())
 ```
 
-## XLSX workbooks
+## XLSX and ODS workbooks
 
-Use `workbook::{CellValue, Sheet, WorkbookData, WorkbookLimits, read_xlsx, write_xlsx}`.
+Use `workbook::{CellValue, Sheet, WorkbookData, WorkbookLimits, read_workbook, write_xlsx}`.
+Format rule: every reader selects the format from the file suffix.
+A path whose suffix is `.ods` in any letter case is an OpenDocument spreadsheet.
+Every other path is an Office Open XML workbook (`.xlsx`, `.xlsm`, `.xltx`, `.xltm`).
+`.ots` templates and `.fods` flat XML files are not read. The writer writes XLSX only.
 `WorkbookData { sheets }` retains sheet order.
 `Sheet { name, rows }` uses nested row vectors from cell A1.
 `CellValue` contains `Empty`, `Number(f64)`, `Text(String)`, `Bool(bool)`, `Error(String)`, or `DateTime(String)`.
 Leading blanks keep their positions. Trailing blank rows and columns are omitted when reading.
 Missing cells remain `Empty`. They do not become zero or NaN.
 
-`read_xlsx_sheet(path, &limits, SheetSelection::First)` or `SheetSelection::Named(name)` decodes one sheet only.
-It returns `None` when no sheet matches. The file-level ZIP preflight still inspects every entry.
+`read_workbook_sheet(path, &limits, SheetSelection::First)` or `SheetSelection::Named(name)` decodes one sheet only.
+It returns `None` when no sheet matches. The file-level preflight still inspects every entry or sheet.
 The other sheets are not decoded, so their per-sheet and retained-text limits do not apply.
-`read_xlsx_without_sheets` instead names the sheets to leave unread.
+`read_workbook_without_sheets` instead names the sheets to leave unread.
 `read_cell_fills` reads the fill color of each cell of one sheet as a `CellFills` map.
-`read_xlsx_with_cell_fills` returns the values of `read_xlsx_without_sheets` and the fills of one sheet from one read of the file.
+`read_workbook_with_cell_fills` returns the values of `read_workbook_without_sheets` and the fills of one sheet from one read of the file.
 Its errors keep the order of the two separate readers.
+For an `.ods` file, the preflight also checks `styles.xml` when the fill sheet exists, so that error comes first.
+The four readers were named `read_xlsx`, `read_xlsx_without_sheets`, `read_xlsx_sheet`, and `read_xlsx_with_cell_fills`.
+They read both formats now, so a name of one format would be wrong. `read_cell_fills` keeps its name.
 
 The reader uses [calamine](https://docs.rs/calamine/0.37.0/calamine/).
 The writer uses [rust_xlsxwriter](https://docs.rs/rust_xlsxwriter/0.101.0/rust_xlsxwriter/).
+`encode_xlsx(&data, &limits)` returns the bytes that `write_xlsx` writes, with the same checks.
+A caller that must not replace an existing file can then store the bytes in a file that it creates exclusively.
 Both are native Rust libraries. These dependency APIs were checked against their official documentation.
 
 Excel cannot store NaN or infinity as ordinary numbers.
@@ -162,6 +173,59 @@ Retained output text across all cells must fit `zip.max_total_bytes`, including 
 Default bounds allow 64 sheets, 100000 rows, 4096 columns, and two million dense cells across sheets.
 Text allows 128 KiB per cell. Excel's own 32767-character limit also applies to writing.
 The ZIP defaults match archive defaults.
+
+### OpenDocument spreadsheets
+
+An OpenDocument spreadsheet is a ZIP archive. Its `content.xml` member holds every sheet.
+The attributes `table:number-rows-repeated` and `table:number-columns-repeated` repeat a row or a cell.
+A short file can therefore describe a very large grid. calamine also builds every sheet when it opens the file.
+So the reader runs a bounded preflight first, on the same bytes that calamine then parses:
+
+1. Archive. The ZIP limits apply, and every entry is expanded within its limits, as for XLSX.
+   Bytes that are not a readable ZIP archive give `the .ods workbook is not a readable ZIP archive`.
+   The `mimetype` member must hold exactly `application/vnd.oasis.opendocument.spreadsheet`.
+   `META-INF/manifest.xml` and `content.xml` must exist. An encrypted package is rejected.
+   A parsed XML part must not declare a document type, and it must be well-formed XML 1.0.
+   The check covers one root element, the declaration at the start, and every piece of markup:
+   characters, names, attributes, references, character data, comments, and processing instructions.
+   Names use the character classes of XML 1.0 Appendix B (fourth edition), and prefixes are not resolved,
+   as in the XML parser of DesignOptPy. The reader reads every part as UTF-8, so a declared encoding must be UTF-8.
+   A part of ASCII bytes only may also declare an ASCII-compatible encoding, such as `UTF8`, `US-ASCII`, or `ISO-8859-1`.
+2. Sheets. Each `table:table` is one sheet, in document order. A sheet needs a unique, nonempty `table:name`.
+   A table inside a table, more than `max_sheets` sheets, and a file without a sheet are errors.
+3. Positions and extent. Rows and cells advance by their repeat counts, also inside row groups.
+   A repeat count is 1 to 4,300 ASCII digits with a value of at least 1.
+   A cell with a value, a value type, or a formula is occupied. A styled blank cell is not.
+   The extent runs from A1 to the last occupied position.
+4. Grid and limits. An occupied position at row 1,048,576 or column 16,384 or later is an error.
+   calamine would drop it with a log warning only, so the check comes before every limit.
+   Each extent must meet `max_rows` and `max_columns`. The sum of the sheet rectangles must meet `max_cells`.
+5. Text. Each cell text must meet `max_text_bytes`. The text of all repeated positions, and each formula text
+   once per position, must meet `zip.max_total_bytes` together.
+
+The messages of the format checks are shared with DesignOptPy, which applies the same preflight.
+DesignOptPy counts text in characters. This reader counts UTF-8 bytes.
+DesignOptPy can also decode a part in another encoding, such as UTF-16, or a part with bytes above 127 that declares
+ISO-8859-1. This reader rejects such a part.
+After the preflight, calamine parses the bytes. Its sheet names must equal the preflight names.
+A parser failure gives `Io("parse ODS workbook: ...")`. White space between the cells of a row is such a failure.
+
+Values: a float, percentage, or currency cell gives `Number`. A Boolean gives `Bool`.
+A date or a time gives `DateTime` with its ISO text. Nonempty text gives `Text`, with the marker rule above.
+A blank cell, an empty text, and a formula without a saved result give `Empty`.
+OpenDocument has no error value type. A program that saves an error result writes text with
+`calcext:value-type="error"`. Such a cell gives `Error` with its text, such as `#DIV/0!`.
+A number, Boolean, date, or time with this attribute gives the text that DesignOptPy writes with Python `str`,
+such as `1.0`, `1e+16`, `True`, `2024-01-02 03:04:05` for `2024-01-02T03:04:05`, or `03:04:05` for `PT03H04M05S`.
+A date or time text that python-calamine cannot convert stays as it is, such as `PT36H00M00S`.
+Formulas are not recalculated.
+
+Fills: a cell with `table:style-name` follows the `style:parent-style-name` chain of its table-cell styles.
+The first style with `fo:background-color` decides. `#` and six hexadecimal digits is the fill.
+`transparent` or another value is no fill. A missing name, a cycle, or more than 16 styles give no fill.
+Automatic styles of `content.xml` come first, then the styles of the optional `styles.xml`.
+Only positions inside the sheet extent get a fill. Column default styles, row styles, and conditional formats
+are not resolved, as for XLSX.
 
 ## CSV and optional numbers
 

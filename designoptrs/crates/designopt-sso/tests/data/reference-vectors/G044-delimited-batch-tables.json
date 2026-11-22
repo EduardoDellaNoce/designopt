@@ -1,0 +1,176 @@
+{
+ "description": "read_batch_cases on delimited-text batch tables (designoptpy.sso.batch). Write 'text' exactly (UTF-8, no newline translation; U+FEFF is a byte order mark) to a file named 'table' + suffix and read it with the given delimiter (null = suffix rule: .csv comma, .tsv tab, .txt and .dat detected from the header line: the most frequent of tab, semicolon, comma, and vertical bar outside double quotes, ties in that order). 'expected' lists id, reference_id (empty text = no reference, Rust None), and the option values (number = parsed float, string = text, Boolean, null = blank cell). 'error': true means the read fails with ValueError (Rust InvalidInput). Compare exactly. Generated with Python 3.13.5.",
+ "cases": [
+  {
+   "name": "csv-comma",
+   "suffix": ".csv",
+   "delimiter": null,
+   "text": "id,reference_id,number_samples\nA,,100\nB,A,200\n",
+   "expected": [
+    {
+     "id": "A",
+     "reference_id": "",
+     "options": {
+      "number_samples": 100.0
+     }
+    },
+    {
+     "id": "B",
+     "reference_id": "A",
+     "options": {
+      "number_samples": 200.0
+     }
+    }
+   ]
+  },
+  {
+   "name": "tsv-tab",
+   "suffix": ".tsv",
+   "delimiter": null,
+   "text": "id\treference_id\tnumber_samples\nA\t\t100\nB\tA\t200\n",
+   "expected": [
+    {
+     "id": "A",
+     "reference_id": "",
+     "options": {
+      "number_samples": 100.0
+     }
+    },
+    {
+     "id": "B",
+     "reference_id": "A",
+     "options": {
+      "number_samples": 200.0
+     }
+    }
+   ]
+  },
+  {
+   "name": "txt-semicolon",
+   "suffix": ".txt",
+   "delimiter": null,
+   "text": "id;reference_id;trimming_slack\nA;;0.25\n",
+   "expected": [
+    {
+     "id": "A",
+     "reference_id": "",
+     "options": {
+      "trimming_slack": 0.25
+     }
+    }
+   ]
+  },
+  {
+   "name": "dat-tab",
+   "suffix": ".dat",
+   "delimiter": null,
+   "text": "id\treference_id\tgrowth_rate\r\nA\t\t0.1\r\n",
+   "expected": [
+    {
+     "id": "A",
+     "reference_id": "",
+     "options": {
+      "growth_rate": 0.1
+     }
+    }
+   ]
+  },
+  {
+   "name": "txt-bar",
+   "suffix": ".txt",
+   "delimiter": null,
+   "text": "id|reference_id|mode\nA||alpha\nB|A|true\n",
+   "expected": [
+    {
+     "id": "A",
+     "reference_id": "",
+     "options": {
+      "mode": "alpha"
+     }
+    },
+    {
+     "id": "B",
+     "reference_id": "A",
+     "options": {
+      "mode": true
+     }
+    }
+   ]
+  },
+  {
+   "name": "txt-tie-tab-before-comma",
+   "suffix": ".txt",
+   "delimiter": null,
+   "text": "id\treference_id,x\nA\tB,1\n",
+   "error": true
+  },
+  {
+   "name": "txt-quoted-comma",
+   "suffix": ".txt",
+   "delimiter": null,
+   "text": "\"a,b\";id;reference_id\n1;A;\n",
+   "expected": [
+    {
+     "id": "A",
+     "reference_id": "",
+     "options": {
+      "a,b": 1.0
+     }
+    }
+   ]
+  },
+  {
+   "name": "txt-blank-option",
+   "suffix": ".txt",
+   "delimiter": null,
+   "text": "id;reference_id;number_samples;trimming_slack\nA;;;0.5\n",
+   "expected": [
+    {
+     "id": "A",
+     "reference_id": "",
+     "options": {
+      "number_samples": null,
+      "trimming_slack": 0.5
+     }
+    }
+   ]
+  },
+  {
+   "name": "txt-no-delimiter",
+   "suffix": ".txt",
+   "delimiter": null,
+   "text": "id reference_id\nA \n",
+   "error": true
+  },
+  {
+   "name": "csv-explicit-semicolon",
+   "suffix": ".csv",
+   "delimiter": ";",
+   "text": "id;reference_id;number_samples\nA;;100\n",
+   "expected": [
+    {
+     "id": "A",
+     "reference_id": "",
+     "options": {
+      "number_samples": 100.0
+     }
+    }
+   ]
+  },
+  {
+   "name": "dat-bom",
+   "suffix": ".dat",
+   "delimiter": null,
+   "text": "﻿id;reference_id;number_samples\nA;;7\n",
+   "expected": [
+    {
+     "id": "A",
+     "reference_id": "",
+     "options": {
+      "number_samples": 7.0
+     }
+    }
+   ]
+  }
+ ]
+}

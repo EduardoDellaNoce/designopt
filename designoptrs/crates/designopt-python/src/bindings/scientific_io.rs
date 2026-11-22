@@ -375,7 +375,7 @@ impl PyWorkbook {
     #[pyo3(signature=(path, *, limits=None))]
     fn read(path: PathBuf, limits: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
         Ok(Self {
-            inner: read_xlsx(path, &workbook_limits(limits)?).map_err(native_error)?,
+            inner: read_workbook(path, &workbook_limits(limits)?).map_err(native_error)?,
         })
     }
     /// Write literal XLSX values with reserved markers retaining nonfinite numbers, errors, and dates.

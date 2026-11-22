@@ -26,7 +26,7 @@ use designopt_core::{DesignBox, DesignEvaluator, DesignOptError, Result};
 use designopt_io::csv::{CsvOptions, read_csv, write_csv};
 use designopt_io::literals::{LiteralLimits, SpreadsheetValue, parse_spreadsheet_value};
 use designopt_io::workbook::{
-    CellValue, Sheet, SheetSelection, WorkbookData, WorkbookLimits, read_xlsx_sheet, write_xlsx,
+    CellValue, Sheet, SheetSelection, WorkbookData, WorkbookLimits, read_workbook_sheet, write_xlsx,
 };
 use designopt_regions::{
     BoundingBoxRegion, ConvexHullRegion, CornerRemovalRegion, GeometryStatus, MeasureEstimate,
@@ -102,24 +102,34 @@ pub enum BatchOptionValue {
 /// Literal option values keyed by batch-table column. SSO tables use the option names of DesignOptPy, such as `number_samples`.
 pub type BatchConfiguration = BTreeMap<String, BatchOptionValue>;
 
-/// Native table resource bounds and workbook selection. Limits include the header row.
+/// Native table resource bounds, the text delimiter, and workbook selection. Limits include the header row.
 #[derive(Debug, Clone)]
 pub struct BatchTableOptions {
-    /// CSV byte, row, column, and decoded field bounds. Rectangular records are always required.
+    /// Delimited-text byte, row, column, and decoded field bounds. Its `delimiter` and `rectangular` fields are
+    /// not used: the delimiter comes from `delimiter`, and rows are always rectangular. `validate` rejects a
+    /// `csv.delimiter` other than the default comma, so that a delimiter set there is never ignored silently.
     pub csv: CsvOptions,
-    /// XLSX archive, expanded worksheet, cell, and text bounds.
+    /// Delimiter of a delimited-text table: one ASCII byte other than a double quote, a carriage return, a line
+    /// feed, or NUL. `None` (the default) selects by suffix: comma for `.csv`, tab for `.tsv`, and detection from
+    /// the header line for `.txt` and `.dat` (see `read_batch_cases`). `Some` replaces the suffix rule for every
+    /// delimited-text suffix. A workbook path with `Some` is an input error, and `write_batch_cases` rejects
+    /// `Some`. DesignOptPy has the same option as the `delimiter` keyword of `read_batch_cases`.
+    pub delimiter: Option<u8>,
+    /// XLSX and ODS archive, expanded worksheet, cell, and text bounds.
     pub workbook: WorkbookLimits,
-    /// Select an exact workbook sheet name. `None` uses the first sheet in workbook order.
+    /// Select an exact workbook sheet name. `None` uses the first sheet in workbook (XLSX) or document (ODS) order.
     pub sheet: Option<String>,
     /// Shared native literal byte, nesting-depth, and scalar-element limits.
     pub literals: LiteralLimits,
 }
 
 impl Default for BatchTableOptions {
-    /// Use native IO table limits, the first sheet, 32 literal levels, and 100000 scalar elements per cell.
+    /// Use native IO table limits, the suffix delimiter rule, the first sheet, 32 literal levels, and 100000 scalar
+    /// elements per cell.
     fn default() -> Self {
         Self {
             csv: CsvOptions::default(),
+            delimiter: None,
             workbook: WorkbookLimits::default(),
             sheet: None,
             literals: LiteralLimits::default(),
@@ -128,13 +138,85 @@ impl Default for BatchTableOptions {
 }
 
 impl BatchTableOptions {
-    /// Validate native table and literal bounds before reading or formatting any cells.
+    /// Validate native table and literal bounds and the delimiter before reading or formatting any cells.
+    ///
+    /// Errors: the bound errors of `CsvOptions`, `WorkbookLimits`, and `LiteralLimits`;
+    /// `delimiter must be one ASCII character other than a double quote, a line break, or NUL` for an invalid
+    /// `delimiter` (the message of DesignOptPy); and an error for a `csv.delimiter` other than the comma.
     pub fn validate(&self) -> Result<()> {
         self.csv.validate()?;
+        if self
+            .delimiter
+            .is_some_and(|byte| !byte.is_ascii() || matches!(byte, 0 | b'"' | b'\r' | b'\n'))
+        {
+            return Err(DesignOptError::InvalidInput(
+                "delimiter must be one ASCII character other than a double quote, a line break, or NUL"
+                    .into(),
+            ));
+        }
+        if self.csv.delimiter != b',' {
+            return Err(DesignOptError::InvalidInput(
+                "batch tables take their delimiter from BatchTableOptions::delimiter; \
+                 leave csv.delimiter at its default comma"
+                    .into(),
+            ));
+        }
         self.workbook.validate()?;
         let _ = parse_spreadsheet_value("", &self.literals)?;
         Ok(())
     }
+}
+
+/// The delimiter candidates of the header detection, in tie order: tab, semicolon, comma, and vertical bar.
+/// A space is never a delimiter.
+const DELIMITER_CANDIDATES: [u8; 4] = *b"\t;,|";
+
+/// Return the delimiter of a `.txt` or `.dat` batch table from its header line.
+///
+/// Input: the bounded file bytes. A leading UTF-8 byte order mark is skipped. The header line is the bytes before
+/// the first carriage return or line feed. Output: the candidate (tab, semicolon, comma, or vertical bar) that
+/// occurs most often outside double-quoted text; a tie selects the earlier candidate in that order. A double quote
+/// toggles the quoted state, so a doubled quote inside quoted text changes nothing.
+/// Errors: `InvalidInput` with the detection message of DesignOptPy when no candidate occurs.
+///
+/// Theory: the header holds names only, so a comma or a semicolon inside a matrix literal of a data row cannot
+/// affect the choice. Every valid table has the two headers `id` and `reference_id`, so its header holds at least
+/// one delimiter. DesignOptPy counts decoded characters; the counts are equal, because every candidate and the
+/// double quote are ASCII and no byte of a multi-byte UTF-8 sequence is ASCII.
+fn detect_delimiter(bytes: &[u8]) -> Result<u8> {
+    let text = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
+    let header = text
+        .split(|byte| matches!(byte, b'\r' | b'\n'))
+        .next()
+        .unwrap_or_default();
+    let mut counts = [0usize; DELIMITER_CANDIDATES.len()];
+    let mut quoted = false;
+    for &byte in header {
+        if byte == b'"' {
+            quoted = !quoted;
+        } else if !quoted
+            && let Some(index) = DELIMITER_CANDIDATES
+                .iter()
+                .position(|&candidate| candidate == byte)
+        {
+            counts[index] += 1;
+        }
+    }
+    // A strictly larger count replaces the choice, so the first of equal counts wins.
+    let mut best = 0;
+    for index in 1..counts.len() {
+        if counts[index] > counts[best] {
+            best = index;
+        }
+    }
+    if counts[best] == 0 {
+        return Err(DesignOptError::InvalidInput(
+            "cannot detect the delimiter of the batch table header; separate the header names with a tab, \
+             semicolon, comma, or vertical bar, or pass delimiter"
+                .into(),
+        ));
+    }
+    Ok(DELIMITER_CANDIDATES[best])
 }
 
 /// Parse one bounded spreadsheet literal without executing an expression.
@@ -164,11 +246,39 @@ fn batch_literal_value(value: SpreadsheetValue) -> BatchOptionValue {
     }
 }
 
-/// Read literal batch configurations from native CSV or XLSX/XLSM tables.
+/// Read literal batch configurations from a native delimited-text or workbook table.
+///
+/// The file suffix, compared without ASCII letter case, selects the reader:
+///
+/// | Suffix | Reader | Delimiter when `options.delimiter` is `None` |
+/// | --- | --- | --- |
+/// | `.csv` | delimited text | comma |
+/// | `.tsv` | delimited text | tab |
+/// | `.txt`, `.dat` | delimited text | detected from the header line |
+/// | `.xlsx`, `.xlsm`, `.xltx`, `.xltm` | Office Open XML workbook, `options.sheet` or the first sheet | not applicable |
+/// | `.ods` | OpenDocument workbook, `options.sheet` or the first sheet in document order | not applicable |
+///
+/// `.xltx` and `.xltm` are Excel templates in the archive format of `.xlsx` and `.xlsm`. Reading `.xlsm` and
+/// `.xltm` runs no macros. An explicit `options.delimiter` replaces the suffix rule for every delimited-text
+/// suffix. Detection (`.txt` and `.dat`): skip a UTF-8 byte order mark, take the bytes before the first carriage
+/// return or line feed, and count tab, semicolon, comma, and vertical bar outside double-quoted text; the largest
+/// count wins, and a tie selects the earlier one in that order. A space is never a delimiter, because a matrix
+/// literal such as `[1 2]` holds spaces. The rule reads only the header, which holds names, so a comma inside a
+/// matrix literal of a data row cannot change the choice. Delimited text then follows the CSV rules: a double quote
+/// quotes a field, a doubled quote is one quote, rows are rectangular, and `options.csv` bounds the bytes, rows,
+/// columns, and fields.
+///
 /// Require unique exact `id` and `reference_id` headers. Trim identifiers and retain source-row order.
 /// A blank or repeated `id` fails. A nonblank `reference_id` must name an `id` of the same table.
 /// Workbook selection is explicit or uses the first sheet. Only the selected sheet is decoded; the file-level
-/// workbook preflight still checks every entry. Readers never evaluate formulas or launch external programs.
+/// workbook preflight still checks every entry or sheet. Readers never evaluate formulas or launch external programs.
+///
+/// Errors (`InvalidInput`, with the messages of DesignOptPy for the first three): an unsupported suffix, such as a
+/// legacy `.xls` or binary `.xlsb` workbook, gives `batch tables must be delimited text (.csv, .tsv, .txt, .dat)
+/// or workbooks (.xlsx, .xlsm, .xltx, .xltm, .ods); save a .xls or .xlsb workbook as .xlsx`, also with a
+/// delimiter; a workbook suffix with `Some` delimiter gives `delimiter applies only to delimited text tables
+/// (.csv, .tsv, .txt, .dat)`; a header without a candidate gives the detection error; and the option, limit,
+/// header, identifier, and cell errors of the table rules. A file that cannot be opened or read is `Io`.
 pub fn read_batch_cases(
     path: impl AsRef<Path>,
     options: &BatchTableOptions,
@@ -181,25 +291,37 @@ pub fn read_batch_cases(
         .unwrap_or("")
         .to_ascii_lowercase();
     let rows = match extension.as_str() {
-        "csv" => {
-            let file = std::fs::File::open(path)
-                .map_err(|error| DesignOptError::Io(format!("open batch CSV: {error}")))?;
+        "csv" | "tsv" | "txt" | "dat" => {
+            let bytes = read_text_table(path, options.csv.max_bytes)?;
+            let delimiter = match (options.delimiter, extension.as_str()) {
+                (Some(delimiter), _) => delimiter,
+                (None, "csv") => b',',
+                (None, "tsv") => b'\t',
+                (None, _) => detect_delimiter(&bytes)?,
+            };
             let csv = CsvOptions {
+                delimiter,
                 rectangular: true,
                 ..options.csv.clone()
             };
-            read_csv(file, &csv)?
+            read_csv(bytes.as_slice(), &csv)?
                 .into_iter()
                 .map(|row| row.into_iter().map(CellValue::Text).collect())
                 .collect::<Vec<Vec<CellValue>>>()
         }
-        "xlsx" | "xlsm" => {
+        "xlsx" | "xlsm" | "xltx" | "xltm" | "ods" => {
+            if options.delimiter.is_some() {
+                return Err(DesignOptError::InvalidInput(
+                    "delimiter applies only to delimited text tables (.csv, .tsv, .txt, .dat)"
+                        .into(),
+                ));
+            }
             // Decode only the selected sheet. The file-level preflight still checks the whole workbook.
             let selection = match &options.sheet {
                 Some(name) => SheetSelection::Named(name),
                 None => SheetSelection::First,
             };
-            read_xlsx_sheet(path, &options.workbook, selection)?
+            read_workbook_sheet(path, &options.workbook, selection)?
                 .ok_or_else(|| {
                     DesignOptError::InvalidInput("batch workbook has no selected sheet".into())
                 })?
@@ -207,11 +329,35 @@ pub fn read_batch_cases(
         }
         _ => {
             return Err(DesignOptError::InvalidInput(
-                "batch tables require CSV, XLSX, or XLSM input".into(),
+                "batch tables must be delimited text (.csv, .tsv, .txt, .dat) or workbooks \
+                 (.xlsx, .xlsm, .xltx, .xltm, .ods); save a .xls or .xlsb workbook as .xlsx"
+                    .into(),
             ));
         }
     };
     batch_cases_from_rows(&rows, options)
+}
+
+/// Read the bytes of a delimited-text batch table once, bounded by `max_bytes`.
+///
+/// Inputs: the file path and the byte limit of `BatchTableOptions::csv`. Output: the file bytes, which the
+/// delimiter detection and the CSV parser both use. Errors: `Io` when the file cannot be opened or read, and
+/// `InvalidInput("input exceeds its byte limit")`, the message of the native CSV reader, for a larger file.
+fn read_text_table(path: &Path, max_bytes: usize) -> Result<Vec<u8>> {
+    use std::io::Read;
+    let file = std::fs::File::open(path)
+        .map_err(|error| DesignOptError::Io(format!("open batch table: {error}")))?;
+    let mut bytes = Vec::new();
+    // `CsvOptions::validate` keeps `max_bytes` below `usize::MAX`, so the sentinel byte fits.
+    file.take(max_bytes as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| DesignOptError::Io(format!("read batch table: {error}")))?;
+    if bytes.len() > max_bytes {
+        return Err(DesignOptError::InvalidInput(
+            "input exceeds its byte limit".into(),
+        ));
+    }
+    Ok(bytes)
 }
 
 /// Convert a bounded literal cell grid into configurations. Missing workbook tail cells inherit fixed options.
@@ -1470,12 +1616,23 @@ fn format_batch_literal(value: &BatchOptionValue, limits: &LiteralLimits) -> Res
 /// Write literal batch configurations as native CSV or XLSX tables with exact `id` and `reference_id` columns.
 /// Use the union of option names in sorted order. Missing options write blank inheritance cells.
 /// XLSX uses `options.sheet` or `Batch`. Output limits are checked by the native IO writer.
+/// A `.csv` table is always comma-separated. `options.delimiter` applies only to reading, so `Some` returns
+/// `InvalidInput("delimiter applies only to reading batch tables; write_batch_cases writes comma-separated .csv
+/// tables")`, and `validate` rejects a `csv.delimiter` other than the comma; neither creates a file.
+/// DesignOptPy has no batch writer, so this is native behavior only.
 pub fn write_batch_cases(
     path: impl AsRef<Path>,
     cases: &[BatchCase<BatchConfiguration>],
     options: &BatchTableOptions,
 ) -> Result<()> {
     options.validate()?;
+    if options.delimiter.is_some() {
+        return Err(DesignOptError::InvalidInput(
+            "delimiter applies only to reading batch tables; \
+             write_batch_cases writes comma-separated .csv tables"
+                .into(),
+        ));
+    }
     validate_batch_cases(cases, |_| Ok(()))?;
     if cases.iter().any(|case| {
         case.id != case.id.trim()
@@ -1534,6 +1691,7 @@ pub fn write_batch_cases(
                 &mut bytes,
                 &rows,
                 &CsvOptions {
+                    delimiter: b',',
                     rectangular: true,
                     ..options.csv.clone()
                 },

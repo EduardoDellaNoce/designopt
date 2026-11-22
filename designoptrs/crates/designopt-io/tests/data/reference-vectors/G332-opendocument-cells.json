@@ -1,0 +1,464 @@
+{
+ "description": "load_opendocument_workbook (designoptpy.core.io) on hand-written OpenDocument archives with InputLimits() defaults. Write 'mimetype' first and uncompressed, then META-INF/manifest.xml ('manifest_xml', null = no member), content.xml, and styles.xml (null = no member) with deflate. 'manifest_xml' is the exact member text; 'encrypted' is true when it already holds manifest:encryption-data. 'fill_worksheets' names the sheets whose fills are resolved (a name without a sheet, such as 'Absent', is ignored). Each sheet gives the preflight extent and the sorted A1 coordinates of the formula, uncached formula, and error cells; 'rows' is the parser grid from A1 (kinds empty, number, text, bool, date-time without a value, and error); 'fills' maps each filled grid cell to #rrggbb. 'error' holds the shared message (Python ValueError, Rust InvalidInput), or {'parse': true} for a parser error. Compare exactly (numbers come from one parser). Generated with Python 3.13.5 and python-calamine 0.9.1 (calamine 0.37.0).",
+ "parser": "calamine 0.37.0 (python-calamine 0.9.1)",
+ "cases": [
+  {
+   "name": "values",
+   "mimetype": "application/vnd.oasis.opendocument.spreadsheet",
+   "manifest_xml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><manifest:manifest xmlns:manifest=\"urn:oasis:names:tc:opendocument:xmlns:manifest:1.0\"><manifest:file-entry manifest:full-path=\"/\" manifest:media-type=\"application/vnd.oasis.opendocument.spreadsheet\"/><manifest:file-entry manifest:full-path=\"content.xml\" manifest:media-type=\"text/xml\"></manifest:file-entry></manifest:manifest>",
+   "content_xml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><office:document-content xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:style=\"urn:oasis:names:tc:opendocument:xmlns:style:1.0\" xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\" xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\" xmlns:fo=\"urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0\" xmlns:calcext=\"urn:org:documentfoundation:names:experimental:calc:xmlns:calcext:1.0\"><office:automatic-styles></office:automatic-styles><office:body><office:spreadsheet><table:table table:name=\"Values\"><table:table-row ><table:table-cell/></table:table-row><table:table-row ><table:table-cell/><table:table-cell office:value-type=\"string\" ><text:p>name</text:p></table:table-cell><table:table-cell office:value-type=\"string\" ><text:p>number</text:p></table:table-cell><table:table-cell office:value-type=\"string\" ><text:p>check</text:p></table:table-cell><table:table-cell office:value-type=\"string\" ><text:p>saved</text:p></table:table-cell><table:table-cell office:value-type=\"string\" ><text:p>pending</text:p></table:table-cell><table:table-cell office:value-type=\"string\" ><text:p>noted</text:p></table:table-cell></table:table-row><table:table-row ><table:table-cell/><table:table-cell office:value-type=\"string\"><text:p>a<text:s text:c=\"3\"/>b</text:p><text:p>c</text:p></table:table-cell><table:table-cell office:value-type=\"float\" office:value=\"1.5\" /><table:table-cell office:value-type=\"string\" office:string-value=\"#DIV/0!\" calcext:value-type=\"error\"><text:p>#DIV/0!</text:p></table:table-cell><table:table-cell table:formula=\"of:=1+1\" office:value-type=\"float\" office:value=\"2\"/><table:table-cell table:formula=\"of:=[.C3]*2\"/><table:table-cell office:value-type=\"float\" office:value=\"7\"><office:annotation><text:p>note</text:p></office:annotation><text:p>7</text:p></table:table-cell></table:table-row><table:table-row ><table:table-cell/><table:table-cell office:value-type=\"percentage\" office:value=\"0.25\"/><table:table-cell office:value-type=\"currency\" office:value=\"3.5\"/><table:table-cell office:value-type=\"float\" office:value=\"100\" /><table:table-cell office:value-type=\"boolean\" office:boolean-value=\"true\"/><table:table-cell office:value-type=\"date\" office:date-value=\"2020-01-02\"/><table:table-cell office:value-type=\"time\" office:time-value=\"PT01H02M03S\"/></table:table-row><table:table-row ><table:table-cell/><table:table-cell office:value-type=\"string\"/><table:covered-table-cell/><table:table-cell office:value-type=\"float\" office:value=\"9\" /></table:table-row><table:table-row table:number-rows-repeated=\"2\"><table:table-cell/><table:table-cell office:value-type=\"float\" office:value=\"4\" table:number-columns-repeated=\"2\"/></table:table-row><table:table-row ><table:table-cell table:style-name=\"ce1\" table:number-columns-repeated=\"1000\"/></table:table-row><table:table-row table:number-rows-repeated=\"1000000\"><table:table-cell table:style-name=\"ce1\"/></table:table-row></table:table></office:spreadsheet></office:body></office:document-content>",
+   "styles_xml": null,
+   "encrypted": false,
+   "fill_worksheets": [
+    "Values"
+   ],
+   "expected": {
+    "sheets": [
+     {
+      "name": "Values",
+      "maximum_row": 7,
+      "maximum_column": 7,
+      "formula_coordinates": [
+       "E3",
+       "F3"
+      ],
+      "uncached_formula_coordinates": [
+       "F3"
+      ],
+      "error_coordinates": [
+       "D3"
+      ],
+      "rows": [
+       [
+        {
+         "kind": "empty"
+        },
+        {
+         "kind": "empty"
+        },
+        {
+         "kind": "empty"
+        },
+        {
+         "kind": "empty"
+        },
+        {
+         "kind": "empty"
+        },
+        {
+         "kind": "empty"
+        },
+        {
+         "kind": "empty"
+        }
+       ],
+       [
+        {
+         "kind": "empty"
+        },
+        {
+         "kind": "text",
+         "value": "name"
+        },
+        {
+         "kind": "text",
+         "value": "number"
+        },
+        {
+         "kind": "text",
+         "value": "check"
+        },
+        {
+         "kind": "text",
+         "value": "saved"
+        },
+        {
+         "kind": "text",
+         "value": "pending"
+        },
+        {
+         "kind": "text",
+         "value": "noted"
+        }
+       ],
+       [
+        {
+         "kind": "empty"
+        },
+        {
+         "kind": "text",
+         "value": "a   b\nc"
+        },
+        {
+         "kind": "number",
+         "value": 1.5
+        },
+        {
+         "kind": "error",
+         "value": "#DIV/0!"
+        },
+        {
+         "kind": "number",
+         "value": 2.0
+        },
+        {
+         "kind": "empty"
+        },
+        {
+         "kind": "number",
+         "value": 7.0
+        }
+       ],
+       [
+        {
+         "kind": "empty"
+        },
+        {
+         "kind": "number",
+         "value": 0.25
+        },
+        {
+         "kind": "number",
+         "value": 3.5
+        },
+        {
+         "kind": "number",
+         "value": 100.0
+        },
+        {
+         "kind": "bool",
+         "value": true
+        },
+        {
+         "kind": "date-time"
+        },
+        {
+         "kind": "date-time"
+        }
+       ],
+       [
+        {
+         "kind": "empty"
+        },
+        {
+         "kind": "empty"
+        },
+        {
+         "kind": "empty"
+        },
+        {
+         "kind": "number",
+         "value": 9.0
+        },
+        {
+         "kind": "empty"
+        },
+        {
+         "kind": "empty"
+        },
+        {
+         "kind": "empty"
+        }
+       ],
+       [
+        {
+         "kind": "empty"
+        },
+        {
+         "kind": "number",
+         "value": 4.0
+        },
+        {
+         "kind": "number",
+         "value": 4.0
+        },
+        {
+         "kind": "empty"
+        },
+        {
+         "kind": "empty"
+        },
+        {
+         "kind": "empty"
+        },
+        {
+         "kind": "empty"
+        }
+       ],
+       [
+        {
+         "kind": "empty"
+        },
+        {
+         "kind": "number",
+         "value": 4.0
+        },
+        {
+         "kind": "number",
+         "value": 4.0
+        },
+        {
+         "kind": "empty"
+        },
+        {
+         "kind": "empty"
+        },
+        {
+         "kind": "empty"
+        },
+        {
+         "kind": "empty"
+        }
+       ]
+      ],
+      "fills": {}
+     }
+    ]
+   }
+  },
+  {
+   "name": "two-sheets",
+   "mimetype": "application/vnd.oasis.opendocument.spreadsheet",
+   "manifest_xml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><manifest:manifest xmlns:manifest=\"urn:oasis:names:tc:opendocument:xmlns:manifest:1.0\"><manifest:file-entry manifest:full-path=\"/\" manifest:media-type=\"application/vnd.oasis.opendocument.spreadsheet\"/><manifest:file-entry manifest:full-path=\"content.xml\" manifest:media-type=\"text/xml\"></manifest:file-entry></manifest:manifest>",
+   "content_xml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><office:document-content xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:style=\"urn:oasis:names:tc:opendocument:xmlns:style:1.0\" xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\" xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\" xmlns:fo=\"urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0\" xmlns:calcext=\"urn:org:documentfoundation:names:experimental:calc:xmlns:calcext:1.0\"><office:automatic-styles></office:automatic-styles><office:body><office:spreadsheet><table:table table:name=\"Zeta\"><table:table-row ><table:table-cell office:value-type=\"float\" office:value=\"1\" /></table:table-row></table:table><table:table table:name=\"Alpha\"><table:table-row ><table:table-cell office:value-type=\"float\" office:value=\"2\" /></table:table-row></table:table></office:spreadsheet></office:body></office:document-content>",
+   "styles_xml": null,
+   "encrypted": false,
+   "fill_worksheets": [],
+   "expected": {
+    "sheets": [
+     {
+      "name": "Zeta",
+      "maximum_row": 1,
+      "maximum_column": 1,
+      "formula_coordinates": [],
+      "uncached_formula_coordinates": [],
+      "error_coordinates": [],
+      "rows": [
+       [
+        {
+         "kind": "number",
+         "value": 1.0
+        }
+       ]
+      ],
+      "fills": {}
+     },
+     {
+      "name": "Alpha",
+      "maximum_row": 1,
+      "maximum_column": 1,
+      "formula_coordinates": [],
+      "uncached_formula_coordinates": [],
+      "error_coordinates": [],
+      "rows": [
+       [
+        {
+         "kind": "number",
+         "value": 2.0
+        }
+       ]
+      ],
+      "fills": {}
+     }
+    ]
+   }
+  },
+  {
+   "name": "fills",
+   "mimetype": "application/vnd.oasis.opendocument.spreadsheet",
+   "manifest_xml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><manifest:manifest xmlns:manifest=\"urn:oasis:names:tc:opendocument:xmlns:manifest:1.0\"><manifest:file-entry manifest:full-path=\"/\" manifest:media-type=\"application/vnd.oasis.opendocument.spreadsheet\"/><manifest:file-entry manifest:full-path=\"content.xml\" manifest:media-type=\"text/xml\"></manifest:file-entry></manifest:manifest>",
+   "content_xml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><office:document-content xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:style=\"urn:oasis:names:tc:opendocument:xmlns:style:1.0\" xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\" xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\" xmlns:fo=\"urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0\" xmlns:calcext=\"urn:org:documentfoundation:names:experimental:calc:xmlns:calcext:1.0\"><office:automatic-styles><style:style style:name=\"ce1\" style:family=\"table-cell\"><style:table-cell-properties fo:background-color=\"#4477aa\"/></style:style><style:style style:name=\"ce2\" style:family=\"table-cell\" style:parent-style-name=\"Bad\"/><style:style style:name=\"ce3\" style:family=\"table-cell\"><style:table-cell-properties fo:background-color=\"transparent\"/></style:style><style:style style:name=\"ce4\" style:family=\"table-cell\" style:parent-style-name=\"ce5\"/><style:style style:name=\"ce5\" style:family=\"table-cell\" style:parent-style-name=\"ce4\"/><style:style style:name=\"ce6\" style:family=\"table-cell\" style:parent-style-name=\"Missing\"/></office:automatic-styles><office:body><office:spreadsheet><table:table table:name=\"Colors\"><table:table-row ><table:table-cell office:value-type=\"string\" table:style-name=\"ce1\"><text:p>a</text:p></table:table-cell><table:table-cell office:value-type=\"string\" table:style-name=\"ce2\"><text:p>b</text:p></table:table-cell><table:table-cell office:value-type=\"string\" table:style-name=\"ce3\"><text:p>c</text:p></table:table-cell><table:table-cell office:value-type=\"string\" table:style-name=\"ce4\"><text:p>d</text:p></table:table-cell><table:table-cell office:value-type=\"string\" table:style-name=\"ce6\"><text:p>e</text:p></table:table-cell><table:table-cell table:style-name=\"ce2\"/></table:table-row><table:table-row ><table:table-cell table:number-columns-repeated=\"5\"/><table:table-cell office:value-type=\"string\" ><text:p>f</text:p></table:table-cell><table:table-cell table:style-name=\"ce1\"/></table:table-row></table:table></office:spreadsheet></office:body></office:document-content>",
+   "styles_xml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><office:document-styles xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:style=\"urn:oasis:names:tc:opendocument:xmlns:style:1.0\" xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\" xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\" xmlns:fo=\"urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0\" xmlns:calcext=\"urn:org:documentfoundation:names:experimental:calc:xmlns:calcext:1.0\"><office:styles><style:style style:name=\"Bad\" style:family=\"table-cell\"><style:table-cell-properties fo:background-color=\"#EE6677\"/></style:style></office:styles></office:document-styles>",
+   "encrypted": false,
+   "fill_worksheets": [
+    "Colors",
+    "Absent"
+   ],
+   "expected": {
+    "sheets": [
+     {
+      "name": "Colors",
+      "maximum_row": 2,
+      "maximum_column": 6,
+      "formula_coordinates": [],
+      "uncached_formula_coordinates": [],
+      "error_coordinates": [],
+      "rows": [
+       [
+        {
+         "kind": "text",
+         "value": "a"
+        },
+        {
+         "kind": "text",
+         "value": "b"
+        },
+        {
+         "kind": "text",
+         "value": "c"
+        },
+        {
+         "kind": "text",
+         "value": "d"
+        },
+        {
+         "kind": "text",
+         "value": "e"
+        },
+        {
+         "kind": "empty"
+        }
+       ],
+       [
+        {
+         "kind": "empty"
+        },
+        {
+         "kind": "empty"
+        },
+        {
+         "kind": "empty"
+        },
+        {
+         "kind": "empty"
+        },
+        {
+         "kind": "empty"
+        },
+        {
+         "kind": "text",
+         "value": "f"
+        }
+       ]
+      ],
+      "fills": {
+       "A1": "#4477aa",
+       "B1": "#ee6677",
+       "F1": "#ee6677"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "name": "template-mimetype",
+   "mimetype": "application/vnd.oasis.opendocument.spreadsheet-template",
+   "manifest_xml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><manifest:manifest xmlns:manifest=\"urn:oasis:names:tc:opendocument:xmlns:manifest:1.0\"><manifest:file-entry manifest:full-path=\"/\" manifest:media-type=\"application/vnd.oasis.opendocument.spreadsheet\"/><manifest:file-entry manifest:full-path=\"content.xml\" manifest:media-type=\"text/xml\"></manifest:file-entry></manifest:manifest>",
+   "content_xml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><office:document-content xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:style=\"urn:oasis:names:tc:opendocument:xmlns:style:1.0\" xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\" xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\" xmlns:fo=\"urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0\" xmlns:calcext=\"urn:org:documentfoundation:names:experimental:calc:xmlns:calcext:1.0\"><office:automatic-styles></office:automatic-styles><office:body><office:spreadsheet><table:table table:name=\"Data\"><table:table-row ><table:table-cell office:value-type=\"float\" office:value=\"1\" /></table:table-row></table:table></office:spreadsheet></office:body></office:document-content>",
+   "styles_xml": null,
+   "encrypted": false,
+   "fill_worksheets": [],
+   "error": {
+    "message": "an .ods workbook must declare the media type application/vnd.oasis.opendocument.spreadsheet in its mimetype member"
+   }
+  },
+  {
+   "name": "missing-manifest",
+   "mimetype": "application/vnd.oasis.opendocument.spreadsheet",
+   "manifest_xml": null,
+   "content_xml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><office:document-content xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:style=\"urn:oasis:names:tc:opendocument:xmlns:style:1.0\" xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\" xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\" xmlns:fo=\"urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0\" xmlns:calcext=\"urn:org:documentfoundation:names:experimental:calc:xmlns:calcext:1.0\"><office:automatic-styles></office:automatic-styles><office:body><office:spreadsheet><table:table table:name=\"Data\"><table:table-row ><table:table-cell office:value-type=\"float\" office:value=\"1\" /></table:table-row></table:table></office:spreadsheet></office:body></office:document-content>",
+   "styles_xml": null,
+   "encrypted": false,
+   "fill_worksheets": [],
+   "error": {
+    "message": "the .ods workbook has no META-INF/manifest.xml member"
+   }
+  },
+  {
+   "name": "encrypted",
+   "mimetype": "application/vnd.oasis.opendocument.spreadsheet",
+   "manifest_xml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><manifest:manifest xmlns:manifest=\"urn:oasis:names:tc:opendocument:xmlns:manifest:1.0\"><manifest:file-entry manifest:full-path=\"/\" manifest:media-type=\"application/vnd.oasis.opendocument.spreadsheet\"/><manifest:file-entry manifest:full-path=\"content.xml\" manifest:media-type=\"text/xml\"><manifest:encryption-data manifest:checksum=\"AA==\"/></manifest:file-entry></manifest:manifest>",
+   "content_xml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><office:document-content xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:style=\"urn:oasis:names:tc:opendocument:xmlns:style:1.0\" xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\" xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\" xmlns:fo=\"urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0\" xmlns:calcext=\"urn:org:documentfoundation:names:experimental:calc:xmlns:calcext:1.0\"><office:automatic-styles></office:automatic-styles><office:body><office:spreadsheet><table:table table:name=\"Data\"><table:table-row ><table:table-cell office:value-type=\"float\" office:value=\"1\" /></table:table-row></table:table></office:spreadsheet></office:body></office:document-content>",
+   "styles_xml": null,
+   "encrypted": true,
+   "fill_worksheets": [],
+   "error": {
+    "message": "the .ods workbook is encrypted; save it without a password"
+   }
+  },
+  {
+   "name": "no-sheet",
+   "mimetype": "application/vnd.oasis.opendocument.spreadsheet",
+   "manifest_xml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><manifest:manifest xmlns:manifest=\"urn:oasis:names:tc:opendocument:xmlns:manifest:1.0\"><manifest:file-entry manifest:full-path=\"/\" manifest:media-type=\"application/vnd.oasis.opendocument.spreadsheet\"/><manifest:file-entry manifest:full-path=\"content.xml\" manifest:media-type=\"text/xml\"></manifest:file-entry></manifest:manifest>",
+   "content_xml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><office:document-content xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:style=\"urn:oasis:names:tc:opendocument:xmlns:style:1.0\" xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\" xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\" xmlns:fo=\"urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0\" xmlns:calcext=\"urn:org:documentfoundation:names:experimental:calc:xmlns:calcext:1.0\"><office:automatic-styles></office:automatic-styles><office:body><office:spreadsheet></office:spreadsheet></office:body></office:document-content>",
+   "styles_xml": null,
+   "encrypted": false,
+   "fill_worksheets": [],
+   "error": {
+    "message": "the .ods workbook has no sheet"
+   }
+  },
+  {
+   "name": "unnamed-sheet",
+   "mimetype": "application/vnd.oasis.opendocument.spreadsheet",
+   "manifest_xml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><manifest:manifest xmlns:manifest=\"urn:oasis:names:tc:opendocument:xmlns:manifest:1.0\"><manifest:file-entry manifest:full-path=\"/\" manifest:media-type=\"application/vnd.oasis.opendocument.spreadsheet\"/><manifest:file-entry manifest:full-path=\"content.xml\" manifest:media-type=\"text/xml\"></manifest:file-entry></manifest:manifest>",
+   "content_xml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><office:document-content xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:style=\"urn:oasis:names:tc:opendocument:xmlns:style:1.0\" xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\" xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\" xmlns:fo=\"urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0\" xmlns:calcext=\"urn:org:documentfoundation:names:experimental:calc:xmlns:calcext:1.0\"><office:automatic-styles></office:automatic-styles><office:body><office:spreadsheet><table:table><table:table-row ><table:table-cell office:value-type=\"float\" office:value=\"1\" /></table:table-row></table:table></office:spreadsheet></office:body></office:document-content>",
+   "styles_xml": null,
+   "encrypted": false,
+   "fill_worksheets": [],
+   "error": {
+    "message": "the .ods workbook has a sheet without a name"
+   }
+  },
+  {
+   "name": "duplicate-sheet",
+   "mimetype": "application/vnd.oasis.opendocument.spreadsheet",
+   "manifest_xml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><manifest:manifest xmlns:manifest=\"urn:oasis:names:tc:opendocument:xmlns:manifest:1.0\"><manifest:file-entry manifest:full-path=\"/\" manifest:media-type=\"application/vnd.oasis.opendocument.spreadsheet\"/><manifest:file-entry manifest:full-path=\"content.xml\" manifest:media-type=\"text/xml\"></manifest:file-entry></manifest:manifest>",
+   "content_xml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><office:document-content xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:style=\"urn:oasis:names:tc:opendocument:xmlns:style:1.0\" xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\" xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\" xmlns:fo=\"urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0\" xmlns:calcext=\"urn:org:documentfoundation:names:experimental:calc:xmlns:calcext:1.0\"><office:automatic-styles></office:automatic-styles><office:body><office:spreadsheet><table:table table:name=\"Data\"><table:table-row ><table:table-cell office:value-type=\"float\" office:value=\"1\" /></table:table-row></table:table><table:table table:name=\"Data\"><table:table-row ><table:table-cell office:value-type=\"float\" office:value=\"2\" /></table:table-row></table:table></office:spreadsheet></office:body></office:document-content>",
+   "styles_xml": null,
+   "encrypted": false,
+   "fill_worksheets": [],
+   "error": {
+    "message": "the .ods workbook has two sheets named 'Data'"
+   }
+  },
+  {
+   "name": "nested-table",
+   "mimetype": "application/vnd.oasis.opendocument.spreadsheet",
+   "manifest_xml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><manifest:manifest xmlns:manifest=\"urn:oasis:names:tc:opendocument:xmlns:manifest:1.0\"><manifest:file-entry manifest:full-path=\"/\" manifest:media-type=\"application/vnd.oasis.opendocument.spreadsheet\"/><manifest:file-entry manifest:full-path=\"content.xml\" manifest:media-type=\"text/xml\"></manifest:file-entry></manifest:manifest>",
+   "content_xml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><office:document-content xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:style=\"urn:oasis:names:tc:opendocument:xmlns:style:1.0\" xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\" xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\" xmlns:fo=\"urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0\" xmlns:calcext=\"urn:org:documentfoundation:names:experimental:calc:xmlns:calcext:1.0\"><office:automatic-styles></office:automatic-styles><office:body><office:spreadsheet><table:table table:name=\"Outer\"><table:table table:name=\"Inner\"><table:table-row ><table:table-cell office:value-type=\"float\" office:value=\"1\" /></table:table-row></table:table></table:table></office:spreadsheet></office:body></office:document-content>",
+   "styles_xml": null,
+   "encrypted": false,
+   "fill_worksheets": [],
+   "error": {
+    "message": "the .ods workbook has a table inside a table; the reader supports plain sheets only"
+   }
+  },
+  {
+   "name": "invalid-repeat",
+   "mimetype": "application/vnd.oasis.opendocument.spreadsheet",
+   "manifest_xml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><manifest:manifest xmlns:manifest=\"urn:oasis:names:tc:opendocument:xmlns:manifest:1.0\"><manifest:file-entry manifest:full-path=\"/\" manifest:media-type=\"application/vnd.oasis.opendocument.spreadsheet\"/><manifest:file-entry manifest:full-path=\"content.xml\" manifest:media-type=\"text/xml\"></manifest:file-entry></manifest:manifest>",
+   "content_xml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><office:document-content xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:style=\"urn:oasis:names:tc:opendocument:xmlns:style:1.0\" xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\" xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\" xmlns:fo=\"urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0\" xmlns:calcext=\"urn:org:documentfoundation:names:experimental:calc:xmlns:calcext:1.0\"><office:automatic-styles></office:automatic-styles><office:body><office:spreadsheet><table:table table:name=\"Data\"><table:table-row ><table:table-cell office:value-type=\"float\" office:value=\"1\" table:number-columns-repeated=\"0\"/></table:table-row></table:table></office:spreadsheet></office:body></office:document-content>",
+   "styles_xml": null,
+   "encrypted": false,
+   "fill_worksheets": [],
+   "error": {
+    "message": "the .ods workbook has an invalid table:number-columns-repeated value '0'"
+   }
+  },
+  {
+   "name": "grid-columns",
+   "mimetype": "application/vnd.oasis.opendocument.spreadsheet",
+   "manifest_xml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><manifest:manifest xmlns:manifest=\"urn:oasis:names:tc:opendocument:xmlns:manifest:1.0\"><manifest:file-entry manifest:full-path=\"/\" manifest:media-type=\"application/vnd.oasis.opendocument.spreadsheet\"/><manifest:file-entry manifest:full-path=\"content.xml\" manifest:media-type=\"text/xml\"></manifest:file-entry></manifest:manifest>",
+   "content_xml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><office:document-content xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:style=\"urn:oasis:names:tc:opendocument:xmlns:style:1.0\" xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\" xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\" xmlns:fo=\"urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0\" xmlns:calcext=\"urn:org:documentfoundation:names:experimental:calc:xmlns:calcext:1.0\"><office:automatic-styles></office:automatic-styles><office:body><office:spreadsheet><table:table table:name=\"Wide\"><table:table-row ><table:table-cell office:value-type=\"float\" office:value=\"1\" table:number-columns-repeated=\"20000\"/></table:table-row></table:table></office:spreadsheet></office:body></office:document-content>",
+   "styles_xml": null,
+   "encrypted": false,
+   "fill_worksheets": [],
+   "error": {
+    "message": "the .ods sheet 'Wide' has a value beyond row 1,048,576 or column 16,384"
+   }
+  },
+  {
+   "name": "whitespace-in-row",
+   "mimetype": "application/vnd.oasis.opendocument.spreadsheet",
+   "manifest_xml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><manifest:manifest xmlns:manifest=\"urn:oasis:names:tc:opendocument:xmlns:manifest:1.0\"><manifest:file-entry manifest:full-path=\"/\" manifest:media-type=\"application/vnd.oasis.opendocument.spreadsheet\"/><manifest:file-entry manifest:full-path=\"content.xml\" manifest:media-type=\"text/xml\"></manifest:file-entry></manifest:manifest>",
+   "content_xml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><office:document-content xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:style=\"urn:oasis:names:tc:opendocument:xmlns:style:1.0\" xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\" xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\" xmlns:fo=\"urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0\" xmlns:calcext=\"urn:org:documentfoundation:names:experimental:calc:xmlns:calcext:1.0\"><office:automatic-styles></office:automatic-styles><office:body><office:spreadsheet><table:table table:name=\"Data\"><table:table-row> <table:table-cell office:value-type=\"float\" office:value=\"1\" /></table:table-row></table:table></office:spreadsheet></office:body></office:document-content>",
+   "styles_xml": null,
+   "encrypted": false,
+   "fill_worksheets": [],
+   "error": {
+    "parse": true
+   }
+  }
+ ]
+}
