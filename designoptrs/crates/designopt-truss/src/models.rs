@@ -8,8 +8,8 @@ use std::time::Instant;
 
 use designopt_core::parallel::{WorkerCount, try_map_ordered};
 use ndarray::{
-    Array, Array1, Array2, ArrayView, ArrayView1, ArrayView2, Axis, Dimension, Ix2, Slice, Zip,
-    array,
+    Array, Array1, Array2, Array3, ArrayView, ArrayView1, ArrayView2, Axis, Dimension, Ix2, Slice,
+    Zip, array,
 };
 use serde::Serialize;
 
@@ -101,6 +101,92 @@ impl TrussApplicationDefinition {
             .filter_map(|(index, value)| value.is_nan().then_some(index))
             .collect()
     }
+
+    /// Return the base node coordinates with the movable coordinates filled by one design row.
+    ///
+    /// Inputs: `movable`, the indices of [`Self::movable_coordinates`] in their order, and
+    /// `design`, one value per movable coordinate in that order. Output: a new node matrix in
+    /// which entry `movable[k]` holds `design[k]`; every fixed coordinate is copied unchanged.
+    /// This is the one fill rule of the crate: [`movable_node_positions`] and both movable-node
+    /// evaluators call it, so a figure shows the geometry that a model evaluates. The evaluators
+    /// call it once per design row, so a batch never holds every filled geometry at once.
+    fn filled_node_positions(
+        &self,
+        movable: &[(usize, usize)],
+        design: ArrayView1<'_, f64>,
+    ) -> Array2<f64> {
+        let mut positions = self.node_positions.clone();
+        for (column, index) in movable.iter().copied().enumerate() {
+            positions[index] = design[column];
+        }
+        positions
+    }
+}
+
+/// Fill the movable node coordinates of a truss definition with the values of each design.
+///
+/// The base geometry `definition.node_positions()` holds NaN at every movable coordinate, a node
+/// coordinate that a design chooses. Each design row supplies one finite value per NaN entry.
+/// The function returns one complete geometry per design. The movable-node evaluators use the
+/// same fill rule, so a figure of these geometries shows the geometry that a model evaluates.
+///
+/// Inputs: `designs`, shape `(n_samples, n_movable)`, finite, where `n_movable` is the number of
+/// NaN entries of `definition.node_positions()`; both counts can be zero. `definition`, the base
+/// geometry with NaN at the movable coordinates.
+///
+/// Output: a new array of shape `(n_samples, n_nodes, n_dimensions)`. Entry `i` is the base
+/// geometry with its NaN entries replaced by `designs[i]` in row-major order: node rows first,
+/// then coordinate columns within a row. This is also the node-major order of the topology
+/// catalogues: all movable coordinates of one node come before those of the next node. A node can
+/// have movable and fixed coordinates at the same time. Fixed coordinates are copied unchanged.
+///
+/// Errors: `TrussError::InvalidInput` ("designs require {n_movable} columns of finite values")
+/// for another column count or a nonfinite design value; `TrussError::InvalidInput` when the
+/// output size is not addressable. DesignOptPy `movable_node_positions` of `designoptpy.truss`
+/// has the same inputs, output, and order.
+///
+/// Example: for the base `[[0, NaN], [NaN, 2], [NaN, NaN]]`, the design row `[1, 3, 4, 5]` gives
+/// `[[0, 1], [3, 2], [4, 5]]`. The first value fills the second coordinate of node 0, the second
+/// value the first coordinate of node 1, and the last two values node 2 in column order.
+///
+/// ```
+/// use designopt_truss::{TrussApplicationDefinition, movable_node_positions};
+/// use ndarray::array;
+///
+/// let definition = TrussApplicationDefinition::new(
+///     array![[0.0, f64::NAN], [f64::NAN, 2.0], [f64::NAN, f64::NAN]],
+///     array![[0.0, 0.0], [f64::NAN, f64::NAN], [f64::NAN, f64::NAN]],
+///     ndarray::Array2::zeros((3, 2)),
+///     array![[0, 1], [1, 2]],
+/// )?;
+/// let positions = movable_node_positions(array![[1.0, 3.0, 4.0, 5.0]].view(), &definition)?;
+/// assert_eq!(positions.dim(), (1, 3, 2));
+/// assert_eq!(positions.into_raw_vec_and_offset().0, [0.0, 1.0, 3.0, 2.0, 4.0, 5.0]);
+/// # Ok::<(), designopt_truss::TrussError>(())
+/// ```
+pub fn movable_node_positions(
+    designs: ArrayView2<'_, f64>,
+    definition: &TrussApplicationDefinition,
+) -> TrussAnalysisResult<Array3<f64>> {
+    let movable = definition.movable_coordinates();
+    validate_designs(designs, movable.len())?;
+    let (nodes, dimensions) = definition.node_positions.dim();
+    let fits = designs
+        .nrows()
+        .checked_mul(nodes)
+        .and_then(|count| count.checked_mul(dimensions))
+        .and_then(|count| count.checked_mul(std::mem::size_of::<f64>()))
+        .is_some_and(|bytes| bytes <= isize::MAX as usize);
+    if !fits {
+        return Err(TrussError::InvalidInput(
+            "movable node positions exceed the addressable size".into(),
+        ));
+    }
+    let mut positions = Array3::zeros((designs.nrows(), nodes, dimensions));
+    for (mut geometry, design) in positions.outer_iter_mut().zip(designs.rows()) {
+        geometry.assign(&definition.filled_node_positions(&movable, design));
+    }
+    Ok(positions)
 }
 
 /// Fixed property values with scalar, element-vector, or sample-by-element layout.
@@ -1232,7 +1318,8 @@ fn modulus_function_values(
 
 /// Replace movable NaN coordinates in node-row order and solve each finite design row independently.
 ///
-/// Designs have one column per NaN coordinate. Fixed properties are positive finite scalar or element vectors.
+/// Designs have one column per NaN coordinate; each row fills the coordinates with the rule of
+/// [`movable_node_positions`], which returns the evaluated geometries. Fixed properties are positive finite scalar or element vectors.
 /// Return load-direction displacement, optional mass, absolute stresses, and optional Euler buckling ratios.
 /// A collapsed or nonrigid geometry rejects only its row with positive-infinity performance and physical rejection.
 pub fn evaluate_movable_node_truss(
@@ -1303,10 +1390,7 @@ pub fn evaluate_movable_node_truss_with_options(
     let movable_row =
         |_: usize, design: &ArrayView1<'_, f64>| -> TrussAnalysisResult<RowResponse> {
             // Finite design values replace every NaN placeholder, so the coordinates are finite.
-            let mut positions = definition.node_positions.clone();
-            for (column, index) in movable.iter().copied().enumerate() {
-                positions[index] = design[column];
-            }
+            let positions = definition.filled_node_positions(&movable, design.view());
             let response = (|| {
                 let geometry = TrussGeometry::new(
                     positions,
@@ -1699,10 +1783,7 @@ fn evaluate_tubes_with_movable_nodes(
             return Ok(RowResponse::Rejected(properties.rejection_reason(sample)));
         }
         // Finite design values replace every NaN placeholder, so the coordinates are finite.
-        let mut positions = definition.node_positions.clone();
-        for (column, index) in movable.iter().copied().enumerate() {
-            positions[index] = coordinates[[sample, column]];
-        }
+        let positions = definition.filled_node_positions(movable, coordinates.row(sample));
         let response = (|| {
             let geometry = TrussGeometry::new(
                 positions,

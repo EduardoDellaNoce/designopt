@@ -69,8 +69,8 @@ impl TrussLineStyle {
     ///
     /// Inputs: a layer style (`self`) and the shared style. Output: the merged style, where a
     /// layer field wins over a shared field. A field that both leave `None` stays `None`, so the
-    /// caller applies the layer default.
-    fn over_shared(&self, shared: &Self) -> Self {
+    /// caller applies the layer default. The truss structure figure uses the same rule.
+    pub(crate) fn over_shared(&self, shared: &Self) -> Self {
         Self {
             color: self.color.or(shared.color),
             linewidth: self.linewidth.or(shared.linewidth),
@@ -614,7 +614,7 @@ pub fn truss_diagnostic_svg(
             label_font_size: Some(number_size),
             label_color: number_color,
             label_chip: style.bar_number_options.bbox,
-            turn_frame: false,
+            ..SceneRenderExtras::default()
         },
     )?;
     plot.plotted = plotted;
@@ -624,7 +624,7 @@ pub fn truss_diagnostic_svg(
 
 /// Return the SVG dash attribute of a stroke pattern, with a leading space, or an empty string
 /// for a solid line.
-fn dash_attribute(pattern: LinePattern) -> String {
+pub(crate) fn dash_attribute(pattern: LinePattern) -> String {
     pattern
         .dash_array()
         .map(|dash| format!(" stroke-dasharray=\"{dash}\""))

@@ -1145,7 +1145,8 @@ pub fn candidate_slice_svg(
 }
 
 /// Light opaque tint of the good color for filled candidate regions: 40 % green, 60 % white.
-fn region_fill() -> [u8; 3] {
+/// The region overlay of `component_regions_svg` uses the same fill.
+pub(crate) fn region_fill() -> [u8; 3] {
     GOOD_COLOR.map(|channel| (channel as f64 * 0.4 + 255.0 * 0.6).round() as u8)
 }
 

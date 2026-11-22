@@ -5,7 +5,7 @@
 
 use crate::diagnostic::label_check;
 use crate::style::{BACKGROUND, FONT_FAMILY, MUTED_TEXT, TEXT};
-use crate::{FigureText, PlotOptions, Result, Series2d, SvgPlot, escape, invalid};
+use crate::{Camera3d, FigureText, PlotOptions, Result, Series2d, SvgPlot, escape, invalid};
 use ndarray::ArrayView2;
 use std::fmt::Write;
 
@@ -1033,4 +1033,579 @@ pub(crate) fn dimension(root: &str, name: &str) -> Result<u32> {
         .and_then(|(_, tail)| tail.split_once('"'))
         .and_then(|(value, _)| value.parse().ok())
         .ok_or_else(|| invalid("SVG panel has invalid dimensions"))
+}
+
+/// Arrangement and names of the per-component figures [`component_boxes_svg`] and
+/// [`component_regions_svg`].
+///
+/// A component is a group of design variables, such as the thickness and the modulus of one truss
+/// element, or the coordinates of one movable node. A component figure shows each component in its
+/// own variables: one panel per component (tiles, the default), or all components on one pair of
+/// axes or in one scene (overlay).
+#[derive(Clone, Debug, Default)]
+pub struct ComponentPlotOptions {
+    /// Draw every component on one pair of axes or in one scene (true), or one panel per component
+    /// (false, default). An overlay needs components of one coordinate count, two or three: boxes
+    /// or regions of one coordinate would all lie on one line.
+    pub overlay: bool,
+    /// Panels per row of the tile grid, within `1..=n` for `n` components. `None` (default)
+    /// selects `ceil(sqrt(n))`. Tile panels only: `Some` with an overlay is an input error.
+    pub columns: Option<usize>,
+    /// One panel title per component, or empty (default) for "component 1", "component 2", ...
+    /// Tile panels only: titles with an overlay are an input error; the overlay takes
+    /// `PlotOptions::title`.
+    pub titles: Vec<String>,
+    /// Camera of three-coordinate panels and overlays. `None` (default) uses `Camera3d::default()`.
+    /// A tile panel names its axes after the variables of its component; an overlay names them
+    /// after the first component when names are given, else keeps the camera axis labels. A
+    /// camera without a three-coordinate component is an input error.
+    pub camera: Option<Camera3d>,
+}
+
+/// Check the layout rules shared by [`component_boxes_svg`] and [`component_regions_svg`].
+///
+/// Inputs: the coordinate count of each component, the arrangement, and the figure options.
+/// Output: the number of grid columns of the tiles (1 for an overlay), or the first input error:
+/// no component; a component without one to three coordinates; for an overlay, mixed counts or
+/// counts of one, `columns`, or `titles`; for tiles, more than 64 components (the limit of
+/// [`svg_grid`]), a nonempty `options.title`, a title count other than the component count, or
+/// `columns` outside `1..=n`; an invalid title text; a camera without a three-coordinate
+/// component.
+fn component_columns(
+    counts: &[usize],
+    style: &ComponentPlotOptions,
+    options: &PlotOptions,
+) -> Result<usize> {
+    if counts.is_empty() {
+        return Err(invalid("component figures need at least one component"));
+    }
+    if counts.iter().any(|count| !(1..=3).contains(count)) {
+        return Err(invalid("each component must have one to three coordinates"));
+    }
+    let columns = if style.overlay {
+        if counts.iter().any(|&count| count != counts[0]) || counts[0] == 1 {
+            return Err(invalid(
+                "overlay needs components of two or three coordinates of one count",
+            ));
+        }
+        if style.columns.is_some() {
+            return Err(invalid(
+                "columns applies only to tile panels; set it to None for an overlay",
+            ));
+        }
+        if !style.titles.is_empty() {
+            return Err(invalid(
+                "titles apply only to tile panels; leave them empty for an overlay",
+            ));
+        }
+        1
+    } else {
+        let n = counts.len();
+        if n > 64 {
+            return Err(invalid("tile panels support at most 64 components"));
+        }
+        if !options.title.is_empty() {
+            return Err(invalid(
+                "tile panels take their titles from ComponentPlotOptions::titles",
+            ));
+        }
+        if !style.titles.is_empty() && style.titles.len() != n {
+            return Err(invalid(
+                "titles must be empty or hold one title per component",
+            ));
+        }
+        // The smallest square grid that holds every panel.
+        let columns = style
+            .columns
+            .unwrap_or_else(|| (1..=n).find(|c| c * c >= n).unwrap_or(n));
+        if !(1..=n).contains(&columns) {
+            return Err(invalid(
+                "columns must lie within one and the component count",
+            ));
+        }
+        columns
+    };
+    for title in &style.titles {
+        label_check(title)?;
+    }
+    if style.camera.is_some() && !counts.contains(&3) {
+        return Err(invalid("camera needs a component of three coordinates"));
+    }
+    Ok(columns)
+}
+
+/// Return the panel title of component `index`: its entry of `style.titles`, or
+/// "component {index + 1}".
+fn component_title(style: &ComponentPlotOptions, index: usize) -> String {
+    style
+        .titles
+        .get(index)
+        .cloned()
+        .unwrap_or_else(|| format!("component {}", index + 1))
+}
+
+/// Return `style.camera`, or the default camera, with the three axis labels `names`.
+fn named_camera(style: &ComponentPlotOptions, names: &[String]) -> Camera3d {
+    let mut camera = style.camera.clone().unwrap_or_default();
+    camera.axis_labels = std::array::from_fn(|j| names[j].clone());
+    camera
+}
+
+/// Draw the box of each component in that component's own coordinates.
+///
+/// A component solution space is a Cartesian product of component regions: each component may
+/// take any value in its own region, whatever the other components take. Its box is therefore the
+/// product of the component boxes, and each component can be shown in its own variables without a
+/// slice through the others. For example, the columns of a truss bar-property design hold one block
+/// per element, and the columns of a movable-node design one block per node. DesignOptPy
+/// `plot_component_boxes` draws the same split on Matplotlib axes.
+///
+/// Inputs: `lower` and `upper`, the finite ordered bounds of the full design (one length `d >= 1`);
+/// `component_indices`, the zero-based design-variable indices of each component, one to three
+/// distinct indices below `d` per component (`designopt_sso::ComponentLayout::indices()`; the
+/// components need not cover every variable); `variable_names`, empty or one name per design
+/// variable; `style`, the arrangement; `options`, the figure options of each panel (tiles) or of
+/// the overlay figure.
+///
+/// Tiles (default): one panel per component, titled by `style.titles` or "component i", composed
+/// with [`svg_grid`]. One coordinate: an interval row ([`crate::intervals_svg`]). Two coordinates:
+/// one blue outline box (`BLUE`, 2 pixels, no fill) on axes with the rule of the spatial views
+/// (one screen scale when both labels end with the same unit, or as `options.equal_aspect` sets
+/// it). Three coordinates: a scene of the twelve box edges ([`crate::box_scene`] with the
+/// [`crate::BoxSceneStyle`] defaults). Axis labels: the names of the component's variables, or
+/// "x{j+1}" for the zero-based variable j. Overlay: every component box on one pair of axes (two
+/// coordinates) or in one scene (three); the axis labels are the names of the first component
+/// when names are given, else `options.x_label` and `options.y_label` (the camera labels in 3D).
+///
+/// Counts: tiles sum the panel counts, as `svg_grid` does (one interval, one box, or twelve box
+/// edges per panel); an overlay counts boxes, with the note "boxes shown: n; omitted as
+/// nonfinite: 0". Every box is finite, so `skipped` is 0.
+///
+/// Errors (`InvalidInput`), before the first panel: invalid `options`; a scale that is not linear
+/// ("this plot draws linear axes only: set x_scale and y_scale to linear"); bounds that are empty,
+/// of unequal length, not finite, or reversed; the layout errors of [`ComponentPlotOptions`]
+/// ("each component must have one to three coordinates", "overlay needs components of two or
+/// three coordinates of one count", "tile panels support at most 64 components", "tile panels take
+/// their titles from ComponentPlotOptions::titles"); an index outside the box or repeated in one
+/// component; `variable_names` that is neither empty nor one name per variable, or invalid text;
+/// an overlay of more boxes than `options.max_points`. A panel can still return its own error, for
+/// example when `options.width` leaves it too small.
+pub fn component_boxes_svg(
+    lower: &[f64],
+    upper: &[f64],
+    component_indices: &[Vec<usize>],
+    variable_names: &[String],
+    style: &ComponentPlotOptions,
+    options: &PlotOptions,
+) -> Result<SvgPlot> {
+    options.validate()?;
+    crate::frame::require_linear_scales(options)?;
+    let dimension = lower.len();
+    if dimension == 0
+        || upper.len() != dimension
+        || lower
+            .iter()
+            .zip(upper)
+            .any(|(low, high)| !low.is_finite() || !high.is_finite() || low > high)
+    {
+        return Err(invalid(
+            "component boxes need finite ordered lower and upper bounds of one length",
+        ));
+    }
+    let counts: Vec<usize> = component_indices.iter().map(Vec::len).collect();
+    let columns = component_columns(&counts, style, options)?;
+    if component_indices.iter().any(|indices| {
+        indices.iter().any(|&j| j >= dimension)
+            || indices
+                .iter()
+                .enumerate()
+                .any(|(k, j)| indices[..k].contains(j))
+    }) {
+        return Err(invalid(
+            "each component must hold distinct coordinate indices below the box dimension",
+        ));
+    }
+    if !variable_names.is_empty() && variable_names.len() != dimension {
+        return Err(invalid(
+            "variable_names must be empty or name every box coordinate",
+        ));
+    }
+    for name in variable_names {
+        label_check(name)?;
+    }
+    let names = |indices: &[usize]| -> Vec<String> {
+        indices
+            .iter()
+            .map(|&j| {
+                variable_names
+                    .get(j)
+                    .cloned()
+                    .unwrap_or_else(|| format!("x{}", j + 1))
+            })
+            .collect()
+    };
+    let corners = |indices: &[usize]| -> ([f64; 2], [f64; 2]) {
+        (
+            [lower[indices[0]], lower[indices[1]]],
+            [upper[indices[0]], upper[indices[1]]],
+        )
+    };
+    let box_edges = |indices: &[usize]| {
+        crate::box_scene(
+            lower,
+            upper,
+            Some([indices[0], indices[1], indices[2]]),
+            &crate::BoxSceneStyle::default(),
+        )
+    };
+    if style.overlay {
+        let first = &component_indices[0];
+        let count = component_indices.len();
+        if counts[0] == 2 {
+            if count > options.max_points {
+                return Err(invalid("component boxes exceed max_points"));
+            }
+            let labeled = if variable_names.is_empty() {
+                options.clone()
+            } else {
+                let names = names(first);
+                PlotOptions {
+                    x_label: names[0].clone(),
+                    y_label: names[1].clone(),
+                    ..options.clone()
+                }
+            };
+            let boxes: Vec<([f64; 2], [f64; 2])> = component_indices
+                .iter()
+                .map(|indices| corners(indices))
+                .collect();
+            return box_outlines_svg(&boxes, &labeled);
+        }
+        let mut scene = crate::Scene3d::default();
+        for indices in component_indices {
+            scene.lines.extend(box_edges(indices)?.lines);
+        }
+        let camera = if variable_names.is_empty() {
+            style.camera.clone().unwrap_or_default()
+        } else {
+            named_camera(style, &names(first))
+        };
+        let mut plot = crate::scene::render_scene(
+            &scene,
+            &camera,
+            options,
+            crate::scene::SceneRenderExtras {
+                count_note: Some(crate::frame::count_note("boxes", count, 0)),
+                ..crate::scene::SceneRenderExtras::default()
+            },
+        )?;
+        plot.plotted = count;
+        plot.skipped = 0;
+        return Ok(plot);
+    }
+    let panels = component_indices
+        .iter()
+        .enumerate()
+        .map(|(index, indices)| {
+            let names = names(indices);
+            let panel = PlotOptions {
+                title: component_title(style, index),
+                x_label: names[0].clone(),
+                y_label: names.get(1).cloned().unwrap_or_default(),
+                ..options.clone()
+            };
+            match indices.len() {
+                1 => crate::intervals_svg(&[lower[indices[0]]], &[upper[indices[0]]], &panel),
+                2 => box_outlines_svg(&[corners(indices)], &panel),
+                _ => crate::scene3d_svg(&box_edges(indices)?, &named_camera(style, &names), &panel),
+            }
+        })
+        .collect::<Result<Vec<_>>>()?;
+    svg_grid(&panels, columns)
+}
+
+/// Draw two-coordinate boxes as blue outlines (`BLUE`, 2 pixels, no fill) on one pair of axes.
+///
+/// Inputs: the finite ordered `(lower, upper)` corners of each box and the figure options.
+/// Output: the figure; `plotted` counts the boxes. The ranges cover every box plus 4 % on each
+/// side, or follow explicit limits; one screen scale applies by the rule of the spatial views. A
+/// box with a zero-width side is drawn as a line, and a box without width and height as a dot
+/// (round line caps), so no supplied box disappears.
+fn box_outlines_svg(boxes: &[([f64; 2], [f64; 2])], options: &PlotOptions) -> Result<SvgPlot> {
+    let x = crate::Axis::from_values(
+        boxes.iter().flat_map(|(low, high)| [low[0], high[0]]),
+        options.x_limits,
+    );
+    let y = crate::Axis::from_values(
+        boxes.iter().flat_map(|(low, high)| [low[1], high[1]]),
+        options.y_limits,
+    );
+    let decor = crate::Decor {
+        items: "boxes",
+        equal_aspect: crate::frame::spatial_equal_aspect(options),
+        ..crate::Decor::default()
+    };
+    let mut canvas = crate::Canvas::new(options, x, y, &decor)?;
+    let stroke = crate::style::hex(crate::style::BLUE);
+    for (low, high) in boxes {
+        let (left, bottom) = canvas.point(low[0], low[1]);
+        let (right, top) = canvas.point(high[0], high[1]);
+        write!(
+            canvas.svg,
+            "<path d=\"M{left:.3},{bottom:.3}H{right:.3}V{top:.3}H{left:.3}Z\" fill=\"none\" stroke=\"{stroke}\" stroke-width=\"2\" stroke-linejoin=\"round\" stroke-linecap=\"round\"/>"
+        )
+        .unwrap();
+    }
+    Ok(canvas.finish(boxes.len(), 0))
+}
+
+/// Draw the candidate region of each component in that component's own coordinates.
+///
+/// Component optimization returns one candidate region per component, in the component's own
+/// coordinates. A component solution space is a Cartesian product of these regions, so each region
+/// can be shown in its own variables without a slice through the others. This function draws
+/// precomputed slices: the caller runs [`crate::candidate_slice`] once per component with its
+/// classifier and grid options (all displayed coordinates of that component); no model query
+/// happens here. DesignOptPy `plot_component_regions` draws the same split on Matplotlib axes.
+///
+/// Inputs: `slices`, one slice per component with one to three displayed coordinates; for a slice
+/// of a component region in its own coordinates, `fixed_variables` has one entry per component
+/// coordinate. `variable_names`, empty or one list per slice, each empty or one name per entry of
+/// that slice's `fixed_variables` (the rule of [`crate::candidate_slice_svg`]); `style`, the
+/// arrangement; `options`, the figure options of each panel (tiles) or of the overlay figure.
+///
+/// Tiles (default): one panel per component, titled by `style.titles` or "component i", composed
+/// with [`svg_grid`]: [`crate::candidate_slice_svg`] for one or two displayed coordinates, and
+/// [`crate::scene3d_svg`] of [`crate::candidate_slice_scene`] at opacity 0.25 for three. Axis
+/// labels: the slice's names of the displayed coordinates, or "x{j+1}" for the zero-based slice
+/// coordinate j. Overlay: the filled regions and the dashed envelope frames of every slice on one
+/// pair of axes (two coordinates), with the rendering rules of `candidate_slice_svg`, or the
+/// merged scenes of `candidate_slice_scene` (three); the axis labels are the names of the first
+/// slice when names are given, else `options.x_label` and `options.y_label` (the camera labels in
+/// 3D). The overlay note states the classified grid points of all slices.
+///
+/// Counts: tiles sum the panel counts, as `svg_grid` does; an overlay counts region triangles,
+/// with the note "triangles shown: n; omitted as nonfinite: 0".
+///
+/// Errors (`InvalidInput`), before the first panel: invalid `options`; a scale that is not linear;
+/// the layout errors of [`ComponentPlotOptions`]; `variable_names` that is neither empty nor one
+/// list per slice, a list that is neither empty nor one name per design coordinate of its slice,
+/// or invalid text; for an overlay, nonfinite region geometry or invalid face indices. A tile
+/// panel returns the errors of its renderer.
+pub fn component_regions_svg(
+    slices: &[crate::CandidateSliceData],
+    variable_names: &[Vec<String>],
+    style: &ComponentPlotOptions,
+    options: &PlotOptions,
+) -> Result<SvgPlot> {
+    options.validate()?;
+    crate::frame::require_linear_scales(options)?;
+    let counts: Vec<usize> = slices.iter().map(|slice| slice.dimensions.len()).collect();
+    let columns = component_columns(&counts, style, options)?;
+    if !variable_names.is_empty() && variable_names.len() != slices.len() {
+        return Err(invalid(
+            "variable_names must be empty or hold one name list per slice",
+        ));
+    }
+    for (slice, names) in slices.iter().zip(variable_names) {
+        if !names.is_empty() && names.len() != slice.fixed_variables.len() {
+            return Err(invalid(
+                "each name list must be empty or name every design coordinate of its slice",
+            ));
+        }
+        for name in names {
+            label_check(name)?;
+        }
+    }
+    // Names of the displayed coordinates of slice `index`.
+    let names = |index: usize| -> Vec<String> {
+        slices[index]
+            .dimensions
+            .iter()
+            .map(|&j| {
+                variable_names
+                    .get(index)
+                    .and_then(|names| names.get(j))
+                    .cloned()
+                    .unwrap_or_else(|| format!("x{}", j + 1))
+            })
+            .collect()
+    };
+    if style.overlay {
+        let first = names(0);
+        if counts[0] == 2 {
+            let labeled = if variable_names.is_empty() {
+                options.clone()
+            } else {
+                PlotOptions {
+                    x_label: first[0].clone(),
+                    y_label: first[1].clone(),
+                    ..options.clone()
+                }
+            };
+            return region_overlay_svg(slices, &labeled);
+        }
+        let mut scene = crate::Scene3d::default();
+        for slice in slices {
+            let part = crate::candidate_slice_scene(slice, 0.25)?;
+            scene.triangles.extend(part.triangles);
+            scene.lines.extend(part.lines);
+            for entry in part.legend {
+                if !scene.legend.iter().any(|known| known.label == entry.label) {
+                    scene.legend.push(entry);
+                }
+            }
+        }
+        let camera = if variable_names.is_empty() {
+            style.camera.clone().unwrap_or_default()
+        } else {
+            named_camera(style, &first)
+        };
+        let triangles = scene.triangles.len();
+        let mut plot = crate::scene::render_scene(
+            &scene,
+            &camera,
+            options,
+            crate::scene::SceneRenderExtras {
+                count_note: Some(crate::frame::count_note("triangles", triangles, 0)),
+                ..crate::scene::SceneRenderExtras::default()
+            },
+        )?;
+        plot.plotted = triangles;
+        plot.skipped = 0;
+        return Ok(plot);
+    }
+    let panels = slices
+        .iter()
+        .enumerate()
+        .map(|(index, slice)| {
+            let names = names(index);
+            let panel = PlotOptions {
+                title: component_title(style, index),
+                x_label: names[0].clone(),
+                y_label: names.get(1).cloned().unwrap_or_default(),
+                ..options.clone()
+            };
+            let slice_names = variable_names.get(index).map_or(&[][..], Vec::as_slice);
+            if slice.dimensions.len() < 3 {
+                crate::candidate_slice_svg(slice, slice_names, &panel)
+            } else {
+                let scene = crate::candidate_slice_scene(slice, 0.25)?;
+                crate::scene3d_svg(&scene, &named_camera(style, &names), &panel)
+            }
+        })
+        .collect::<Result<Vec<_>>>()?;
+    svg_grid(&panels, columns)
+}
+
+/// Draw the two-coordinate regions of several slices on one pair of axes.
+///
+/// Inputs: slices with two displayed coordinates each, and the figure options. Output: the
+/// figure, with the rendering rules of [`crate::candidate_slice_svg`]: each region filled in the
+/// light green of accepted designs with a dark-green boundary, and each valid queried envelope as
+/// a dashed grey frame. The automatic ranges cover every envelope and region; one screen scale
+/// applies by the rule of the spatial views. `plotted` counts the region triangles; the note
+/// states the classified grid points of all slices. Nonfinite region geometry is an input error.
+fn region_overlay_svg(
+    slices: &[crate::CandidateSliceData],
+    options: &PlotOptions,
+) -> Result<SvgPlot> {
+    use crate::frame::{Handle, LegendEntry};
+    use crate::style::{GOOD_COLOR, NEUTRAL_COLOR, hex};
+    if slices
+        .iter()
+        .flat_map(|slice| slice.filled_triangles.iter().flatten().flatten())
+        .any(|value| !value.is_finite())
+    {
+        return Err(invalid("candidate slice geometry must be finite"));
+    }
+    let envelopes: Vec<[[f64; 2]; 2]> = slices
+        .iter()
+        .filter(|slice| {
+            slice.envelope.len() == 2
+                && slice
+                    .envelope
+                    .iter()
+                    .all(|[low, high]| low.is_finite() && high.is_finite() && low <= high)
+        })
+        .map(|slice| [slice.envelope[0], slice.envelope[1]])
+        .collect();
+    let values = |axis: usize| {
+        envelopes
+            .iter()
+            .flat_map(move |envelope| envelope[axis])
+            .chain(
+                slices
+                    .iter()
+                    .flat_map(|slice| slice.filled_triangles.iter().flatten())
+                    .map(move |point| point[axis]),
+            )
+    };
+    let x = crate::Axis::from_values(values(0), options.x_limits);
+    let y = crate::Axis::from_values(values(1), options.y_limits);
+    let fill = hex(crate::candidate::region_fill());
+    let mut legend = vec![LegendEntry {
+        text: "classifier-accepted region (interpolated boundary)".into(),
+        handle: Handle::Patch {
+            fill: fill.clone(),
+            opacity: 1.0,
+            stroke: Some(GOOD_COLOR),
+        },
+    }];
+    if !envelopes.is_empty() {
+        legend.push(LegendEntry {
+            text: "queried envelope".into(),
+            handle: Handle::Line {
+                color: NEUTRAL_COLOR,
+                width: 1.2,
+                dash: Some("6 4"),
+                marker: None,
+            },
+        });
+    }
+    let classified: usize = slices.iter().map(|slice| slice.query_count).sum();
+    let decor = crate::Decor {
+        legend,
+        note: format!("{classified} grid points classified"),
+        equal_aspect: crate::frame::spatial_equal_aspect(options),
+        items: "triangles",
+        ..crate::Decor::default()
+    };
+    let mut canvas = crate::Canvas::new(options, x, y, &decor)?;
+    for [horizontal, vertical] in &envelopes {
+        let (left, bottom) = canvas.point(horizontal[0], vertical[0]);
+        let (right, top) = canvas.point(horizontal[1], vertical[1]);
+        write!(
+            canvas.svg,
+            "<path d=\"M{left:.3},{bottom:.3}H{right:.3}V{top:.3}H{left:.3}Z\" fill=\"none\" stroke=\"{}\" stroke-width=\"1.2\" stroke-dasharray=\"6 4\"/>",
+            hex(NEUTRAL_COLOR)
+        )
+        .unwrap();
+    }
+    let mut triangles = 0;
+    for slice in slices {
+        // One path per region avoids the seams of separately anti-aliased triangles; the wide
+        // dark-green stroke under the opaque fill leaves only the region boundary visible.
+        let mut path = String::new();
+        for triangle in &slice.filled_triangles {
+            let [a, b, c] = triangle.map(|point| canvas.point(point[0], point[1]));
+            write!(
+                path,
+                "M{:.3},{:.3}L{:.3},{:.3}L{:.3},{:.3}Z",
+                a.0, a.1, b.0, b.1, c.0, c.1
+            )
+            .unwrap();
+        }
+        triangles += slice.filled_triangles.len();
+        if path.is_empty() {
+            continue;
+        }
+        write!(
+            canvas.svg,
+            "<path d=\"{path}\" fill=\"none\" stroke=\"{}\" stroke-width=\"3\" stroke-linejoin=\"round\"/><path d=\"{path}\" fill=\"{fill}\" fill-rule=\"nonzero\" stroke=\"{fill}\" stroke-width=\"0.3\"/>",
+            hex(GOOD_COLOR)
+        )
+        .unwrap();
+    }
+    Ok(canvas.finish(triangles, 0))
 }

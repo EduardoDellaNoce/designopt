@@ -675,11 +675,46 @@ pub(crate) struct SceneRenderExtras {
     /// replaces the fitted extent of the view, and the camera note wraps as if its azimuth had its
     /// widest text, so every frame of the turn has one size. Default: false.
     pub(crate) turn_frame: bool,
+    /// Support triangles at supported nodes, drawn in screen space with
+    /// [`crate::frame::support_svg`] (apex at the node). They are depth-sorted with the scene
+    /// points: like a point marker, a support at a segment end sorts just after the nearest
+    /// segment it joins, and it is drawn before a point marker at the same node, so the marker
+    /// stays on top. The box covers their positions. Default: none, which draws nothing.
+    pub(crate) supports: Vec<SceneSupport>,
+    /// Draw the bounding-box axes with their ticks and axis names. False leaves them out, for
+    /// figures that hide their axes; the camera note stays. Default: true.
+    pub(crate) box_axes: bool,
+    /// Text style of each scene label, in the order of `Scene3d::labels`, so labels of several
+    /// sources (such as the member numbers of several trusses) keep their own styles. A label
+    /// without an entry uses `label_font_size`, `label_color`, and `label_chip`. The overlap test
+    /// of two labels uses the mean of their font sizes as the box height, which is the shared
+    /// size when both sizes are equal. Default: empty, so every label uses the shared style.
+    pub(crate) label_styles: Vec<SceneLabelStyle>,
+}
+
+/// Text style of one scene label, for [`SceneRenderExtras::label_styles`].
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SceneLabelStyle {
+    /// Font size in pixels, finite within (0,64].
+    pub(crate) font_size: f64,
+    /// Text color. A light color is drawn with its channels scaled by 0.6.
+    pub(crate) color: [u8; 3],
+    /// Draw a white chip (rounded box, opacity 0.92) behind the label.
+    pub(crate) chip: bool,
+}
+
+/// One support triangle of a scene, for [`SceneRenderExtras::supports`].
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SceneSupport {
+    /// Finite node position. A nonfinite position draws nothing.
+    pub(crate) position: [f64; 3],
+    /// True for a pinned support (filled triangle), false for a roller support (open triangle).
+    pub(crate) filled: bool,
 }
 
 impl Default for SceneRenderExtras {
-    /// Add no legend, color key, or note, draw neutral grey labels of the general text size on
-    /// white chips, and fit the window to the view.
+    /// Add no legend, color key, note, or supports, draw every label as neutral grey text of the
+    /// general text size on a white chip, draw the box axes, and fit the window to the view.
     fn default() -> Self {
         Self {
             legend: Vec::new(),
@@ -690,14 +725,19 @@ impl Default for SceneRenderExtras {
             label_color: crate::style::NEUTRAL_COLOR,
             label_chip: true,
             turn_frame: false,
+            supports: Vec::new(),
+            box_axes: true,
+            label_styles: Vec::new(),
         }
     }
 }
 
 /// Draw a scene with the additions of `extras`: extra legend entries, an optional color key, an
 /// optional escaped note that follows the camera note, an optional count note that replaces the
-/// note of the scene primitives, the label text style, and the frame rule of an azimuth turn.
-/// See [`scene3d_svg`] for the drawing rules.
+/// note of the scene primitives, the shared and the per-label text styles, the frame rule of an
+/// azimuth turn, support triangles, and the switch of the box axes. See [`scene3d_svg`] for the
+/// drawing rules.
+/// Support triangles do not enter the counts or the primitive limit; the caller counts them.
 pub(crate) fn render_scene(
     scene: &Scene3d,
     camera: &Camera3d,
@@ -713,6 +753,9 @@ pub(crate) fn render_scene(
         label_color,
         label_chip,
         turn_frame,
+        supports,
+        box_axes,
+        label_styles,
     } = extras;
     // The scene title is the plot title. A figure has one title line, so only one of the two
     // titles may be set.
@@ -867,6 +910,12 @@ pub(crate) fn render_scene(
                 .iter()
                 .filter(|l| finite(&l.position))
                 .map(|l| l.position),
+        )
+        .chain(
+            supports
+                .iter()
+                .filter(|s| finite(&s.position))
+                .map(|s| s.position),
         )
         .collect();
     // The box covers the supplied axis limits and the data.
@@ -1047,25 +1096,41 @@ pub(crate) fn render_scene(
     };
     let mut canvas = Canvas::new(options, x, y, &decor)?;
     // The box axes lie under the data, outside the clipped data group, so labels stay whole.
-    canvas.svg.push_str("</g>");
-    draw_box_axes(&mut canvas, &axes, camera, &project);
-    canvas.svg.push_str("<g clip-path=\"url(#data)\">");
-    let mut draw = Vec::with_capacity(count);
+    if box_axes {
+        canvas.svg.push_str("</g>");
+        draw_box_axes(&mut canvas, &axes, camera, &project);
+        canvas.svg.push_str("<g clip-path=\"url(#data)\">");
+    }
+    let mut draw = Vec::with_capacity(count + supports.len());
+    // A marker at a segment end sorts just after the nearest segment that it joins, so a node
+    // always lies on top of its own members.
+    let joined_depth = |position: &[f64; 3]| {
+        scene
+            .lines
+            .iter()
+            .filter(|l| l.points.iter().all(finite) && l.points.contains(position))
+            .map(|l| {
+                let [a, b] = l.points.map(project);
+                (a[2] + b[2]) / 2.0
+            })
+            .fold(f64::NEG_INFINITY, f64::max)
+    };
+    // Supports enter the list before the points; the stable sort keeps that order at equal
+    // depth, so the marker of a supported node is drawn on top of its support triangle.
+    for support in &supports {
+        if finite(&support.position) {
+            let q = project(support.position);
+            let depth = q[2].max(joined_depth(&support.position) + 1e-9);
+            draw.push((depth, Primitive::Support(q, support.filled)));
+        }
+    }
     for p in &scene.points {
         if finite(&p.position) {
             let q = project(p.position);
-            // A marker at a segment end sorts just after the nearest segment that it joins, so
-            // a node always lies on top of its own members.
-            let joined = scene
-                .lines
-                .iter()
-                .filter(|l| l.points.iter().all(finite) && l.points.contains(&p.position))
-                .map(|l| {
-                    let [a, b] = l.points.map(project);
-                    (a[2] + b[2]) / 2.0
-                })
-                .fold(f64::NEG_INFINITY, f64::max);
-            draw.push((q[2].max(joined + 1e-9), Primitive::Point(q, p)));
+            draw.push((
+                q[2].max(joined_depth(&p.position) + 1e-9),
+                Primitive::Point(q, p),
+            ));
         }
     }
     for l in &scene.lines {
@@ -1118,14 +1183,21 @@ pub(crate) fn render_scene(
             Primitive::Surface(faces, color, f64::from_bits(opacity)),
         ));
     }
-    for label in &scene.labels {
+    let shared_label = SceneLabelStyle {
+        font_size: label_font_size,
+        color: label_color,
+        chip: label_chip,
+    };
+    for (index, label) in scene.labels.iter().enumerate() {
         if finite(&label.position) {
             let q = project(label.position);
-            draw.push((q[2], Primitive::Label(q, label)));
+            let style = label_styles.get(index).copied().unwrap_or(shared_label);
+            draw.push((q[2], Primitive::Label(q, label, style)));
         }
     }
     draw.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let mut placed: Vec<(f64, f64, f64)> = Vec::new();
+    // Screen center, half width, and font size of each placed label.
+    let mut placed: Vec<(f64, f64, f64, f64)> = Vec::new();
     let mut hidden = 0usize;
     // Screen samples along every segment, so labels can avoid lines.
     let line_samples: Vec<(f64, f64)> = scene
@@ -1159,6 +1231,10 @@ pub(crate) fn render_scene(
     };
     for (depth, primitive) in &draw {
         match primitive {
+            Primitive::Support(p, filled) => {
+                let (px, py) = canvas.point(p[0], p[1]);
+                crate::frame::support_svg(&mut canvas.svg, px, py, *filled);
+            }
             Primitive::Point(p, style) => {
                 let (px, py) = canvas.point(p[0], p[1]);
                 let shape = if style.color == BAD_COLOR {
@@ -1215,10 +1291,10 @@ pub(crate) fn render_scene(
                 }
                 canvas.svg.push_str("</g>");
             }
-            Primitive::Label(p, label) => {
+            Primitive::Label(p, label, style) => {
                 let (mut px, mut py) = canvas.point(p[0], p[1]);
-                let half =
-                    crate::frame::text_width(&escape(&label.text), label_font_size) / 2.0 + 4.0;
+                let size = style.font_size;
+                let half = crate::frame::text_width(&escape(&label.text), size) / 2.0 + 4.0;
                 // A label at a point marker moves beside it, so it does not cover it: to the
                 // diagonal place (upper right, upper left, lower right, lower left) that the
                 // fewest segment samples cross, one label size above or below the marker.
@@ -1231,36 +1307,35 @@ pub(crate) fn render_scene(
                         line_samples
                             .iter()
                             .filter(|(sx, sy)| {
-                                (sx - cx).abs() < half && (sy - cy).abs() < 0.75 * label_font_size
+                                (sx - cx).abs() < half && (sy - cy).abs() < 0.75 * size
                             })
                             .count()
                     };
                     let (dx, dy) = [(1.0, -1.0), (-1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
                         .into_iter()
-                        .min_by_key(|(sx, sy)| {
-                            crossings(px + sx * (half + 5.0), py + sy * label_font_size)
-                        })
+                        .min_by_key(|(sx, sy)| crossings(px + sx * (half + 5.0), py + sy * size))
                         .expect("four places");
                     px += dx * (half + 5.0);
-                    py += dy * label_font_size;
+                    py += dy * size;
                 }
                 // A label that would overlap an earlier label is left out and counted. The test
-                // uses the label font size: a label box is about one font size high.
-                if placed.iter().any(|&(x, y, w): &(f64, f64, f64)| {
-                    (x - px).abs() < w + half && (y - py).abs() < label_font_size + 1.0
+                // uses the label font sizes: a label box is about one font size high, so two
+                // centers closer than the mean of their sizes (plus one pixel) overlap.
+                if placed.iter().any(|&(x, y, w, h)| {
+                    (x - px).abs() < w + half && (y - py).abs() < (h + size) / 2.0 + 1.0
                 }) {
                     hidden += 1;
                     continue;
                 }
-                placed.push((px, py, half));
-                if label_chip {
+                placed.push((px, py, half, size));
+                if style.chip {
                     crate::diagnostic::label_chip(
                         &mut canvas.svg,
                         px,
                         py,
                         &escape(&label.text),
-                        label_color,
-                        label_font_size,
+                        style.color,
+                        size,
                     );
                 } else {
                     crate::diagnostic::centered_label(
@@ -1268,8 +1343,8 @@ pub(crate) fn render_scene(
                         px,
                         py,
                         &escape(&label.text),
-                        label_color,
-                        label_font_size,
+                        style.color,
+                        size,
                     );
                 }
             }
@@ -1819,7 +1894,10 @@ enum Primitive<'a> {
     /// Its depth is that of its nearest point, so a nested inner surface is drawn before the
     /// outer surface that encloses it.
     Surface(Vec<([[f64; 3]; 3], f64)>, [u8; 3], f64),
-    Label([f64; 3], &'a Label3d),
+    /// A label at its projected position, with its resolved text style.
+    Label([f64; 3], &'a Label3d, SceneLabelStyle),
+    /// A support triangle in screen space: the projected node and whether it is filled (pinned).
+    Support([f64; 3], bool),
 }
 
 /// Test all coordinates of one spatial point.

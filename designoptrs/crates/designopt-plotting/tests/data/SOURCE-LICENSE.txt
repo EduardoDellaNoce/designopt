@@ -183,6 +183,19 @@ The test progress_axis_scales_match_reference_vectors in
 tests/private/progress_axis_scales.rs reads both files (scales and flags exact,
 numbers relative 1e-12).
 
+Truss structure figure (package designoptpy-truss):
+
+- G284-movable-node-positions.json: movable_node_positions of
+  designoptpy.truss. The test design_fill_matches_reference_vectors in
+  tests/private/truss_structure_geometry.rs reads it (exact).
+- G284-load-arrows.json: _load_arrows of designoptpy.truss.plotting. The test
+  load_arrows_match_reference_vectors in
+  tests/private/truss_structure_geometry.rs reads it (absolute 1e-12 times the
+  largest coordinate span; loaded nodes and pull flags exact).
+- G284-wall-extent.json: _wall_extent of designoptpy.truss.plotting. The test
+  wall_extent_matches_reference_vectors in
+  tests/private/truss_structure_geometry.rs reads it (absolute 1e-12).
+
 Surrogate figures and training progress (package designoptpy-surrogate):
 
 - G137-progress-selection.json: the selected figures, the snapshot fallback,

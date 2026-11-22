@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### Movable-node geometry
+
+- Add `movable_node_positions(designs, definition)`, which returns the complete node coordinates of each
+  movable-node design, shape `(n_samples, n_nodes, n_dimensions)`. Each row fills the NaN coordinates of the
+  base geometry in row-major order (node rows first, then coordinate columns) and copies the fixed coordinates.
+  A wrong column count or a nonfinite value is an input error ("designs require {n} columns of finite
+  values"). DesignOptPy `movable_node_positions` has the same rule and order.
+- `evaluate_movable_node_truss` and `evaluate_truss_bar_properties_movable_nodes` fill each row with the same
+  private per-row rule, so a figure of `movable_node_positions` shows the evaluated geometry. The evaluators
+  still build one geometry per row, so a batch never holds every filled geometry at once. Result signal: none;
+  the results are bit-identical for every worker count.
+
 ### Topology catalogues, tube sections, and local buckling
 
 - Add `tube_section_properties(radius, thickness)` and its record `TubeSectionProperties` (`area`, `moment_of_inertia`, `geometry_deficit`) for arrays of any dimension. It exposes the hollow circular section formulas of the tube evaluators: `pi*t*(2*r-t)`, `area*(r*r+(r-t)*(r-t))/4`, and the wall deficit `t-r`, which is positive infinity for a radius or thickness that is not positive and finite. Invalid sections get NaN properties. A valid section whose area or second moment of area leaves the positive finite range returns `TrussError::Numerical`. The tube evaluators now call this function; their results are bit-identical.

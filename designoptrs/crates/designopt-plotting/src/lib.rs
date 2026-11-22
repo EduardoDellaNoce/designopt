@@ -61,6 +61,8 @@ pub mod style;
 // Surrogate figures: model sections, cross-validation panels, and classifier training data.
 mod surrogate_views;
 mod truss_diagnostic;
+// Truss structure figure with wall, loads, supports, and sampled trusses (G284).
+mod truss_structure;
 
 pub use bayesian_progress::{
     AcquisitionZeroTest, BayesianAcquisitionPanel, BayesianCurve, BayesianFigureOptions,
@@ -101,7 +103,10 @@ pub use learning_progress::{
     PlotDomain, ProgressFigure, ProgressHistory, ProgressPlotOptions, ProgressRound,
     ProgressSnapshot, top_down_iteration_progress_svg,
 };
-pub use panels::{box_history_svg, scatter_matrix_svg, svg_grid};
+pub use panels::{
+    ComponentPlotOptions, box_history_svg, component_boxes_svg, component_regions_svg,
+    scatter_matrix_svg, svg_grid,
+};
 pub use point_results::{
     ContourLevels, DesignHistoryData, DesignVariableSummaryPlotOptions, GradientArrow,
     LandscapeData, ParetoArchiveData, ParetoArchivePlotOptions, PointHistoryData, PointResultData,
@@ -151,6 +156,9 @@ pub use surrogate_views::{
 };
 pub use truss_diagnostic::{
     TrussData, TrussLineStyle, TrussPlotOptions, TrussTextStyle, truss_diagnostic_svg,
+};
+pub use truss_structure::{
+    TrussDeformationOptions, TrussStructureData, TrussStructureOptions, truss_structure_svg,
 };
 
 /// Cartesian plot appearance, text sizes, axis scales, and resource limits.

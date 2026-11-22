@@ -21,10 +21,11 @@ use std::path::PathBuf;
 use designopt_plotting::output::{create_run_folder, open_in_default_viewer, write_gallery_index};
 use designopt_plotting::style::{BLUE, CYAN, NEUTRAL_COLOR, YELLOW};
 use designopt_plotting::{
-    Band2d, Camera3d, CoordinateOrder, DesignOptError, FieldLimits, PlotOptions, ReferenceLine,
-    Result, Series2d, SeriesStyle, TrussData, TrussPlotOptions, contour_svg, contours_2d,
+    Band2d, Camera3d, ComponentPlotOptions, CoordinateOrder, DesignOptError, FieldLimits,
+    PlotOptions, ReferenceLine, Result, Series2d, SeriesStyle, TrussData, TrussPlotOptions,
+    TrussStructureData, TrussStructureOptions, component_boxes_svg, contour_svg, contours_2d,
     diagnostic_svg, isosurface_scene, isosurfaces_3d, scatter_matrix_svg, scene3d_svg, svg_grid,
-    truss_diagnostic_svg,
+    truss_diagnostic_svg, truss_structure_svg,
 };
 use ndarray::{Array2, Array3, array};
 
@@ -192,6 +193,71 @@ fn main() -> Result<()> {
         },
     )?
     .write(output.join("truss-response-overlay.svg"))?;
+    // A 4-bar truss with one movable node (node 1): the initial and the optimized design, the
+    // magnified deformation of the optimized truss, three sampled designs, the support wall at
+    // x = 0, the pinned supports, and the load at the movable node.
+    let free = f64::NAN;
+    let base = array![[0.0, 0.0], [free, free], [1.0, 1.0], [0.0, 1.0]];
+    let prescribed = array![[0.0, 0.0], [free, free], [free, free], [0.0, 0.0]];
+    let forces = array![[0.0, 0.0], [0.0, -60000.0], [0.0, 0.0], [0.0, 0.0]];
+    let motion = array![[0.0, 0.0], [0.001, -0.004], [0.0005, -0.0015], [0.0, 0.0]];
+    let samples = array![[1.2, 0.6], [1.35, 0.7], [1.1, 0.75]];
+    let structure = TrussStructureData {
+        node_forces: Some(forces.view()),
+        prescribed_displacements: Some(prescribed.view()),
+        initial_design: Some(&[1.0, 0.5]),
+        optimized_design: Some(&[1.5, 0.8]),
+        optimized_displacements: Some(motion.view()),
+        sample_designs: Some(samples.view()),
+        ..TrussStructureData::new(base.view(), &[[0, 1], [1, 2], [2, 3], [1, 3]])
+    };
+    truss_structure_svg(
+        &structure,
+        &TrussStructureOptions {
+            show_supports: true,
+            show_legend: true,
+            ..TrussStructureOptions::default()
+        },
+        &PlotOptions {
+            title: "Initial, optimized, and sampled trusses".into(),
+            ..PlotOptions::default()
+        },
+    )?
+    .write(output.join("truss-structure.svg"))?;
+    // Component boxes in each component's own variables: one tile per truss element (thickness
+    // and modulus), then the boxes of two movable nodes overlaid on one pair of axes.
+    let element_tiles = component_boxes_svg(
+        &[2.0, 60.0, 3.0, 150.0],
+        &[4.0, 80.0, 5.0, 210.0],
+        &[vec![0, 1], vec![2, 3]],
+        &[
+            "thickness 1 (mm)",
+            "modulus 1 (GPa)",
+            "thickness 2 (mm)",
+            "modulus 2 (GPa)",
+        ]
+        .map(String::from),
+        &ComponentPlotOptions {
+            titles: vec!["element 1".into(), "element 2".into()],
+            ..ComponentPlotOptions::default()
+        },
+        &PlotOptions::default(),
+    )?;
+    let node_overlay = component_boxes_svg(
+        &[0.9, 0.4, 1.4, 0.7],
+        &[1.1, 0.6, 1.6, 0.9],
+        &[vec![0, 1], vec![2, 3]],
+        &["x (m)", "y (m)", "x (m)", "y (m)"].map(String::from),
+        &ComponentPlotOptions {
+            overlay: true,
+            ..ComponentPlotOptions::default()
+        },
+        &PlotOptions {
+            title: "Boxes of two movable nodes".into(),
+            ..PlotOptions::default()
+        },
+    )?;
+    svg_grid(&[element_tiles, node_overlay], 1)?.write(output.join("component-tiles.svg"))?;
     scatter_matrix_svg(
         array![[0.0, 1.0, 2.0], [0.3, 0.4, 1.0], [0.7, 0.5, 0.1]].view(),
         &["design x".into(), "design y".into(), "response".into()],

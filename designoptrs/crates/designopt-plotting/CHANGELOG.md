@@ -479,6 +479,37 @@
   (no case folding, no aliases), the names that the Python interface shares.
 - Result signal: none. `TrussPlotOptions::default()` draws the same SVG text as before; `plotted`, `skipped`, and
   the count notes do not change.
+- Add `truss_structure_svg(data, style, options)`, `TrussStructureData`, `TrussDeformationOptions`, and
+  `TrussStructureOptions`, the port of DesignOptPy `plot_truss_structure` (and of `plot_truss_samples` and
+  `plot_truss_wall` through its inputs and switches). It draws the initial, optimized, and sampled trusses of a
+  movable-node truss with their magnified deformed copies (default scale 25, widths up to 4.2 pixels), the illustrative
+  support wall (`show_wall`, on), the load arrows (`show_loads`, on), the support triangles (`show_supports`, off), and a
+  legend (`show_legend`, off); `show_axes` (off) keeps the axes. Designs fill the NaN coordinates of the base in
+  row-major order. The wall, supports, and loads sit at the optimized, else the initial, else the first sampled
+  geometry. Tradeoffs: the sample colors are cyan, yellow, and purple, which leave out blue (the optimized truss) and
+  red and green (bad and good designs); the arrows are dark grey with lengths in proportion to the loads, because a
+  load is an input; an arrow that would lie along a bar pulls instead of pushes, so the bar does not hide it; the wall
+  extent follows the supported nodes, so it fits trusses of any size; a camera is an input error for a plane truss,
+  whose wall, support, and load rules in a 3D view are not defined. Every input is checked before drawing, including
+  the nothing-to-draw rule, linear axis scales, displacements of trusses that are not drawn, and `max_points`. Style
+  fields that the drawing does not use (`deformed_options` without displacements, `bar_number_options` without
+  `show_bar_numbers`) are not checked, as in DesignOptPy. Each truss keeps its own member-number style, also in 3D.
+  `plotted` counts the displayed member segments.
+- The crate-private scene renderer gains support triangles (depth-sorted with the node markers), a switch for the box
+  axes, and one optional text style per label; the defaults draw no supports, keep the box axes, and give every label
+  the shared style. Result signal: none; every existing figure draws the same SVG text as before.
+- Add `component_boxes_svg(lower, upper, component_indices, variable_names, style, options)`,
+  `component_regions_svg(slices, variable_names, style, options)`, and `ComponentPlotOptions { overlay, columns, titles,
+  camera }`, the ports of DesignOptPy `plot_component_boxes` and `plot_component_regions`. They draw the box or the
+  precomputed candidate slice of each component (for example of each truss element or movable node) in the
+  component's own variables: one panel per component composed with `svg_grid` (default), or one overlay of components
+  with one coordinate count, two or three. Box panels are interval rows, blue 2-pixel outlines, or the twelve edges of
+  `box_scene`; region panels are `candidate_slice_svg` or the scene of `candidate_slice_scene` at opacity 0.25. Axis
+  names come from the variable names, or "x1", "x2", .... Tradeoffs: the component indices are explicit, so a box whose
+  width is not a multiple of a block size is an input error instead of a silent truncation; zero components are an
+  input error, because a figure without panels has no content; `columns` and `titles` with an overlay, and a camera
+  without a three-coordinate component, are input errors, because they would have no effect. Every layout check runs
+  before the first panel. Tiles sum the panel counts; an overlay counts boxes or region triangles.
 
 ### Convex hull figures
 
