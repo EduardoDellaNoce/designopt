@@ -18,6 +18,8 @@ binary_arguments = { application_continuous_area_stiffness = ["--fast-first-run"
 default = []
 gui = ["designopt-xray/gui"]
 catalogue-io = ["designopt-applications/catalogue-io"]
+# GIF export of figure frame sequences through designopt-plotting (resvg renders, gif encodes).
+gif-export = ["designopt-plotting/gif-export"]
 
 [dependencies]
 designopt-applications = { path = "../designopt-applications", version = "0.1.0" }

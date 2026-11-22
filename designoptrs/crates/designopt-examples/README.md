@@ -514,9 +514,14 @@ particle swarm) in the run, then call `population_stage_view(&result, &bounds, o
   `contour_resolution` (default 100) nodes per variable, in one `evaluate_rows` call. These calls are outside the
   solver counts. Pass the objective exactly when a contour is drawn, and `None` otherwise.
 - `view.svg(None, &plot)` draws the static view of the last record, zoomed to the designs; `view.svg(Some(k), &plot)`
-  draws frame `k` of `view.frame_count()` frames, one per retained record, all of one size. Save them with
-  `out.write_svg("differential_evolution_progress.svg", ...)` and, for an animation, as numbered frames in the folder
-  `differential_evolution_progress`.
+  draws frame `k` of `view.frame_count()` frames, one per retained record, all of one size. Save the static view with
+  `out.write_svg("differential_evolution_progress.svg", ...)`. For an animation,
+  `designopt_plotting::animation::write_frame_sequence(folder, "differential_evolution_progress", view.frame_count(),
+  &animation, |k| view.svg(Some(k), &plot))` writes `frame_0000.svg`, ... and the manifest `frames.json` into the
+  folder `differential_evolution_progress`; the `index.html` of the run folder plays them with a slider.
+- With the Cargo feature `gif-export` (`cargo build -p designopt-examples --features gif-export`), which turns on the
+  feature of `designopt-plotting`, `designopt_plotting::animation::write_gif` also exports the frames as a GIF file.
+  Default builds do not render GIF files.
 
 The `bayesian_progress` module draws a retained one-variable run of `designopt_point::bayesian`, the port of the
 DesignOptPy `plot_bayesian_progress_1d` frames. Keep `BayesianOptions::retain_surrogates` (the default) and the

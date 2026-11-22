@@ -5,14 +5,50 @@
 //! genetic-algorithm, or particle-swarm result, evaluates the objective once on a grid for the
 //! contour background of a two-variable problem, and returns a [`PopulationStageView`]. Its
 //! [`PopulationStageView::svg`] draws the static view (`None`) or animation frame `k`
-//! (`Some(k)`, one frame per retained record) without further objective calls:
+//! (`Some(k)`, one frame per retained record) without further objective calls.
+//! `designopt_plotting::animation::write_frame_sequence` writes the frames as a numbered sequence
+//! that the figure index of the run folder plays with a slider:
 //!
-//! ```rust,ignore
+//! ```rust,no_run
+//! use designopt_core::DesignBox;
+//! use designopt_examples::population_stages::{PopulationStageFigureOptions, population_stage_view};
+//! use designopt_plotting::PlotOptions;
+//! use designopt_plotting::animation::{AnimationOptions, write_frame_sequence};
+//! use designopt_plotting::output::{create_run_folder, write_gallery_index};
+//! use designopt_point::population::{
+//!     DifferentialEvolutionOptions, PopulationHistoryOptions, PopulationOptions,
+//!     differential_evolution,
+//! };
+//! use ndarray::{ArrayView1, array};
+//! use rand::SeedableRng;
+//! use rand_chacha::ChaCha8Rng;
+//!
+//! let bounds = DesignBox::new(array![-1.0, -1.0], array![1.0, 1.0])?;
+//! let mut objective = |x: ArrayView1<'_, f64>| -> designopt_core::Result<f64> { Ok(x.dot(&x)) };
+//! // The stage views need the algorithm details of every retained record.
+//! let options = DifferentialEvolutionOptions {
+//!     population: PopulationOptions {
+//!         history: PopulationHistoryOptions {
+//!             algorithm_details: true,
+//!             ..PopulationHistoryOptions::default()
+//!         },
+//!         ..PopulationOptions::default()
+//!     },
+//!     ..DifferentialEvolutionOptions::default()
+//! };
+//! let mut rng = ChaCha8Rng::seed_from_u64(4);
+//! let result = differential_evolution(&mut objective, &bounds, None, &mut rng, &options, None)?;
+//! // One objective call evaluates the contour grid of this two-variable problem.
+//! let figure_options = PopulationStageFigureOptions::default();
 //! let view = population_stage_view(&result, &bounds, Some(&mut objective), &figure_options)?;
-//! out.write_svg("differential_evolution_progress.svg", &view.svg(None, &plot)?)?;
-//! for k in 0..view.frame_count() {
-//!     let frame = view.svg(Some(k), &plot)?; // frame k of `differential_evolution_progress`
-//! }
+//! let plot = PlotOptions { width: 330, height: 300, ..PlotOptions::default() };
+//! let folder = create_run_folder("RESULTS", "population_stages")?;
+//! view.svg(None, &plot)?.write(folder.join("differential_evolution_progress.svg"))?;
+//! let animation = AnimationOptions::default();
+//! write_frame_sequence(&folder, "differential_evolution_progress", view.frame_count(),
+//!     &animation, |k| view.svg(Some(k), &plot))?;
+//! write_gallery_index(&folder, "Differential evolution stages")?;
+//! # Ok::<(), designopt_core::DesignOptError>(())
 //! ```
 //!
 //! Theory: the views draw the saved decisions of the run (donor indices, parent indices, masks,

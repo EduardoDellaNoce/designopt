@@ -59,6 +59,11 @@
   and cannot fail. Result signal: none.
 - Add the reference vector `G104-progress-controls.json` (frame names, objective-curve modes, grid cap, and
   acquisition texts and scores) to the test data.
+- Add the Cargo feature `gif-export` (off by default), which turns on `designopt-plotting/gif-export`, so programs of
+  this crate can export frame sequences, such as the population stage frames, as GIF files with
+  `designopt_plotting::animation::write_gif`. It adds no dependency of its own. The module documentation of
+  `population_stages` and `bayesian_progress` now holds compiled examples; the stage example writes the frames with
+  `animation::write_frame_sequence`. Result signal: none.
 
 ### Tutorial 06 dashboard
 
