@@ -6,6 +6,10 @@
 
 ## Unreleased
 
+- Result signal: `optimize_constrained` with `method="penalty"` or `"barrier"` starts the `common` controls from the native
+  `PenaltyOptions::default().common`, so an omitted `max_iterations` keeps 100 outer iterations. Before, both methods started
+  from the generic `ConstrainedOptions::default()` and stopped after 50 outer iterations, with or without a `common` record.
+  A run that reached 50 outer iterations can now run up to 100 and report another point, status, and counts.
 - New `solve` (native `workflow::solve` with every `PointSolver` name, the `WorkflowOptions` keywords, and the
   `SolveResult` envelope with the evaluation logs, the phase results, `feasibility_result`, `constraint_violation`,
   and `details`), `optimize_quantities_of_interest` (with `combined` and the `evaluation` record with a Python

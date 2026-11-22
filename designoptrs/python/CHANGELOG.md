@@ -41,6 +41,9 @@
 
 ## Unreleased
 
+- Result signal: `optimize_constrained` with `method="penalty"` or `"barrier"` keeps the native 100 outer iterations when
+  `common.max_iterations` is omitted. Before, both methods stopped after 50 outer iterations, with or without a `common`
+  record. A run that reached 50 outer iterations can now run up to 100 and report another point, status, and counts.
 - **Breaking.** The `convergence` callback of `optimize_gradient` and the `convergence` field of
   `ConstrainedCallbacks` receive one `ConvergenceState` record (`iteration`, `point`, `starting_point`,
   `objective_value`, `starting_objective_value`, `tolerance`, `constraints`) instead of the positional

@@ -1055,19 +1055,19 @@ fn optimize_constrained<'py>(
         .map(|dictionary| dictionary.get_item("common"))
         .transpose()?
         .flatten();
+    // Omitted common keys keep the native default of the selected method, for example 100 outer
+    // iterations for penalty and barrier, not the 50 of the generic `ConstrainedOptions`.
     let common = common_options(
         common_dictionary
             .as_ref()
             .map(|value| value.cast::<PyDict>())
             .transpose()?,
-        if matches!(method, "slp" | "sqp") {
-            SequentialOptions::default().common
-        } else if method == "mma" {
-            MovingAsymptotesOptions::default().common
-        } else if method == "augmented-lagrangian" {
-            AugmentedLagrangianOptions::default().common
-        } else {
-            ConstrainedOptions::default()
+        match method {
+            "slp" | "sqp" => SequentialOptions::default().common,
+            "mma" => MovingAsymptotesOptions::default().common,
+            "augmented-lagrangian" => AugmentedLagrangianOptions::default().common,
+            "penalty" | "barrier" => PenaltyOptions::default().common,
+            _ => unreachable!("validated constrained method"),
         },
     )?;
     let mut penalty = PenaltyOptions {

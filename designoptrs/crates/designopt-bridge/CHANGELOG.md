@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Follow-up fixes of the parity waves (result signal)
+
+- Result signal: `optimize_constrained` with `method="penalty"` or `"barrier"` starts the `common` record from the native
+  `PenaltyOptions::default().common`, so an omitted `max_iterations` keeps 100 outer iterations. Before, both methods started
+  from the generic `ConstrainedOptions::default()` and stopped after 50 outer iterations, with or without a `common` record.
+  A run that reached 50 outer iterations can now run up to 100 and report another point, status, and counts. C, C++, and
+  Julia callers see the same change. The other methods keep their native common defaults.
+
 ### Host protocols of the first parity wave
 
 These entries complete the exposure of the first parity wave. Results of existing calls do not change.

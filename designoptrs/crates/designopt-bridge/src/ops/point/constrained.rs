@@ -584,9 +584,10 @@ fn common(value: &Value, mut options: ConstrainedOptions) -> BridgeResult<Constr
 ///
 /// Inputs: the method options record (None when omitted) and `base`, the `common` field of the
 /// method's native default. Output: `base` with the supplied common keys. An omitted key keeps the
-/// method default, for example 100 outer iterations for SQP and SLP, 1000 for MMA, and the 1e-6
-/// gradient and Jacobian steps of the augmented Lagrangian method. The plain `ConstrainedOptions`
-/// reader starts from the generic defaults instead (50 iterations and the default steps).
+/// method default, for example 100 outer iterations for penalty, barrier, SQP, and SLP, 1000 for
+/// MMA, and the 1e-6 gradient and Jacobian steps of the augmented Lagrangian method. The plain
+/// `ConstrainedOptions` reader starts from the generic defaults instead (50 iterations and the
+/// default steps).
 pub(super) fn method_common(
     record: Option<&Value>,
     base: ConstrainedOptions,
@@ -633,11 +634,14 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
         .optional("options")
         .cloned()
         .unwrap_or_else(|| Value::Record(vec![]));
+    // Omitted common keys keep the native default of the selected method, for example 100 outer
+    // iterations for penalty and barrier, not the 50 of the generic `ConstrainedOptions`.
     let common_base = match method {
         "slp" | "sqp" => SequentialOptions::default().common,
         "mma" => MovingAsymptotesOptions::default().common,
         "augmented-lagrangian" => AugmentedLagrangianOptions::default().common,
-        _ => ConstrainedOptions::default(),
+        "penalty" | "barrier" => PenaltyOptions::default().common,
+        _ => unreachable!("validated constrained method"),
     };
     let common = method_common(Some(&settings_value), common_base)?;
     let callbacks = Rc::new(Callbacks::new(context));

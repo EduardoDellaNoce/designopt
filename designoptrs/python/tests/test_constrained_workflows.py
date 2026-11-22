@@ -120,6 +120,31 @@ class NativeConstrainedBehavior(unittest.TestCase):
                 [0.5], DesignBox([0.0], [1.0]), inequality_tolerances=[1e-6],
                 options={"common": {"inner_options": {"seed": 3}}})
 
+    def test_penalty_and_barrier_keep_the_native_outer_iteration_limit(self) -> None:
+        """A partial common record keeps the 100 outer iterations of the native penalty default.
+
+        The penalty residual 0.5 is always violated, so the run never converges. The barrier residual
+        x - 1.9 stays inactive, and duality_gap_tolerance=0 rejects its positive duality gap. Both runs
+        therefore stop at the outer iteration limit.
+
+        Regression: the binding started the common record of penalty and barrier from the generic
+        constrained defaults, so both methods stopped after 50 outer iterations.
+        """
+        residuals: dict[ConstrainedMethod, Callable[[FloatArray], ConstraintResiduals]] = {
+            "penalty": lambda x: ConstraintResiduals([0.5]),
+            "barrier": lambda x: ConstraintResiduals([x[0] - 1.9]),
+        }
+        for method, residual in residuals.items():
+            with self.subTest(method=method):
+                options: ConstrainedOptions = {"common": {"inner_solver": "quasi-newton",
+                                                          "retain_inner_results": False}}
+                if method == "barrier":
+                    options["duality_gap_tolerance"] = 0.0
+                result = optimize_constrained(method, lambda x: float(x[0] ** 2), residual, [1.0],
+                    DesignBox([-2.0], [2.0]), options=options)
+                self.assertEqual(result["n_iterations"], 100)
+                self.assertEqual(result["status"], "max_iterations")
+
     def test_outward_infinite_bounds_preserve_the_half_plane_optimum(self) -> None:
         """Finite relative moves and unbounded quadratic models reach the analytic projection."""
         methods: tuple[ConstrainedMethod, ...] = ("slp",

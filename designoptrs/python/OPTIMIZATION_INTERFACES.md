@@ -422,7 +422,8 @@ Preserve selected-term evidence, missing interpolation values, custom phases, wo
 
 Existing `optimize_constrained` adds method literals `slp`, `sqp`, and `mma`.
 Current signatures use point bounds and optional qualified feasibility.
-Sequential methods default to 100 outer iterations. Moving asymptotes defaults to 1,000.
+Penalty, barrier, and the sequential methods default to 100 outer iterations, augmented Lagrangian to 50, and
+moving asymptotes to 1,000. A supplied `common` record keeps the default of the selected method for each omitted key.
 Penalty, barrier, and augmented-Lagrangian methods retain their explicit transformation controls.
 
 ```python
