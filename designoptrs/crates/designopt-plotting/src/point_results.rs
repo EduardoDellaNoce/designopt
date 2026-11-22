@@ -1427,9 +1427,39 @@ fn cell_runs(
     path
 }
 
+/// Return the four corner values of cell `(i, j)` of a `[y, x]` matrix, bottom row first.
+fn cell_corners(values: ArrayView2<'_, f64>, i: usize, j: usize) -> [f64; 4] {
+    [
+        values[[j, i]],
+        values[[j, i + 1]],
+        values[[j + 1, i]],
+        values[[j + 1, i + 1]],
+    ]
+}
+
+/// Return whether cell `(i, j)` of a `[y, x]` objective matrix has an unavailable corner (`+inf`).
+///
+/// The check reads the corners, not their mean, so a cell of large finite values whose corner sum
+/// overflows stays available. DesignOptPy also marks the corners directly (`np.isposinf`).
+fn cell_unavailable(values: ArrayView2<'_, f64>, i: usize, j: usize) -> bool {
+    cell_corners(values, i, j).contains(&f64::INFINITY)
+}
+
 /// Return the mean of the four corner values of cell `(i, j)` of a `[y, x]` matrix.
+///
+/// Domain: finite corners give a finite mean, also when their sum exceeds the float64 range (about
+/// `1.8e308`; four corners above about `4.5e307` reach it). In that case the function sums the
+/// quarters of the corners instead: each quarter is at most a quarter of the largest float64, so
+/// no partial sum overflows. A division by four changes only the exponent of a normal float64, so
+/// both paths round the same three additions. A `+inf` corner gives `+inf`.
 fn cell_mean(values: ArrayView2<'_, f64>, i: usize, j: usize) -> f64 {
-    (values[[j, i]] + values[[j, i + 1]] + values[[j + 1, i]] + values[[j + 1, i + 1]]) / 4.0
+    let corners = cell_corners(values, i, j);
+    let sum: f64 = corners.iter().sum();
+    if sum.is_finite() {
+        sum / 4.0
+    } else {
+        corners.iter().map(|value| value / 4.0).sum()
+    }
 }
 
 /// Return the index of the band `[edges[b], edges[b + 1]]` that holds `value`, clamped to the bands.
@@ -1444,12 +1474,11 @@ fn band_index(edges: &[f64], value: f64) -> usize {
 
 /// Return the band of each cell `[j, i]` of a `[y, x]` landscape: the band of [`band_index`] that
 /// holds the mean of its four corner values, or `None` for a cell with an unavailable corner
-/// (`+inf`), whose infinite mean takes no band, so the field leaves it unshaded (masking).
+/// (`+inf`), so the field leaves it unshaded (masking).
 fn cell_bands(values: ArrayView2<'_, f64>, edges: &[f64]) -> Array2<Option<usize>> {
     let (rows, columns) = values.dim();
     Array2::from_shape_fn((rows - 1, columns - 1), |(j, i)| {
-        let mean = cell_mean(values, i, j);
-        mean.is_finite().then(|| band_index(edges, mean))
+        (!cell_unavailable(values, i, j)).then(|| band_index(edges, cell_mean(values, i, j)))
     })
 }
 
@@ -1525,7 +1554,7 @@ fn draw_contour_panel(
         .filter(|_| style.show_contour)
         .map(|values| {
             Array2::from_shape_fn((y_nodes.len() - 1, x_nodes.len() - 1), |(j, i)| {
-                !cell_mean(values, i, j).is_finite()
+                cell_unavailable(values, i, j)
             })
         })
         .filter(|cells| cells.iter().any(|&masked| masked));
@@ -1919,11 +1948,11 @@ fn draw_surface_panel(
     for j in 0..y.len() - 1 {
         for i in 0..x.len() - 1 {
             let corner = |a: usize, b: usize| [x[a], y[b], values[[b, a]]];
-            let mean = cell_mean(values, i, j);
             // A cell with an unavailable corner (`+inf`) leaves a hole in the surface.
-            if !mean.is_finite() {
+            if cell_unavailable(values, i, j) {
                 continue;
             }
+            let mean = cell_mean(values, i, j);
             let fraction = if high > low {
                 (mean - low) / (high - low)
             } else {

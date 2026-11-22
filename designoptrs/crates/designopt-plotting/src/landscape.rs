@@ -336,8 +336,11 @@ fn linspace(start: f64, stop: f64, count: usize) -> Vec<f64> {
 /// - `first`, `second`: distinct zero-based coordinates below the dimension, along `x` and `y`.
 ///   The dashboard needs `(0, 1)`.
 /// - `x_limits`, `y_limits`: finite limits `(low, high)` with `low < high`, the output domain of
-///   [`crate::design_limits`]. Pass `design_limits(lower[first], upper[first], path column,
-///   use_design_space_limits)` and the same for `second` to reproduce the DesignOptPy grid.
+///   [`crate::design_limits`], and a finite span `high - low` (at most about `1.8e308`). Pass
+///   `design_limits(lower[first], upper[first], path column, use_design_space_limits)` and the
+///   same for `second` to reproduce the DesignOptPy grid. Limits such as `(-1e308, 1e308)` are
+///   finite, but their span overflows, so the node formula has no finite value; DesignOptPy then
+///   gets a NaN node, which its `LandscapeGrid` rejects.
 /// - `lower`, `upper`: the bounds, one per coordinate, `lower <= upper`, no NaN.
 /// - `options`: resolution, cap, and batch size.
 /// - `objective`: a closure that returns one value per row of its design matrix (one design per
@@ -351,9 +354,10 @@ fn linspace(start: f64, stop: f64, count: usize) -> Vec<f64> {
 /// Errors (`InvalidInput`), in this order, all before the first call: "first and second must be
 /// distinct zero-based coordinates below the problem dimension"; bounds or a design of another
 /// length, bounds with NaN or `lower > upper`, or a nonfinite design coordinate; limits that are
-/// not finite and increasing; the errors of [`check_landscape_budget`] with one grid; and a design
-/// matrix that exceeds the memory of the platform. After the calls: "objective landscape callback
-/// returned {k} values for {n} rows", and the value rules of [`LandscapeGrid::from_values`].
+/// not finite and increasing; "the span of x_limits or y_limits exceeds the floating-point range";
+/// the errors of [`check_landscape_budget`] with one grid; and a design matrix that exceeds the
+/// memory of the platform. After the calls: "objective landscape callback returned {k} values for
+/// {n} rows", and the value rules of [`LandscapeGrid::from_values`].
 ///
 /// Cost: `resolution²` evaluations, outside the counts and the budget of the solver run.
 #[allow(
@@ -398,6 +402,15 @@ where
         if !(low.is_finite() && high.is_finite() && low < high) {
             return Err(invalid(
                 "x_limits and y_limits must be finite and strictly increasing",
+            ));
+        }
+        // The node formula `low + i (high - low) / (n - 1)` needs a finite span. An overflowed
+        // span makes node 0 NaN (`0 × inf`) and the inner nodes infinite; the clip to the bounds
+        // would then turn them into repeated bounds without notice. A finite span keeps every node
+        // between `low` and `high`.
+        if !(high - low).is_finite() {
+            return Err(invalid(
+                "the span of x_limits or y_limits exceeds the floating-point range",
             ));
         }
     }

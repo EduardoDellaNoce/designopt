@@ -252,6 +252,48 @@ fn landscape_nodes_follow_reference_vectors() {
     }
 }
 
+/// Limits `(-1e308, 1e308)` are finite and increasing, but their span `high - low` overflows, so
+/// the node formula has no finite value. `objective_landscape` returns the span error before the
+/// first call.
+///
+/// Fixture: resolution 5, bounds equal to the limits in both coordinates, and a counting closure
+/// that returns zeros.
+/// Regression: NaN and infinite nodes of an overflowed span that the clip to the bounds turned into
+/// repeated bounds (`[-1e308, 1e308, 1e308, 1e308, 1e308]`), returned as a successful grid.
+#[test]
+fn landscape_limits_with_an_overflowing_span_are_rejected() {
+    let limits = (-1e308, 1e308);
+    let (design, bound) = (array![0.0, 0.0], array![1e308, 1e308]);
+    let lower = -&bound;
+    let options = LandscapeOptions {
+        resolution: 5,
+        ..LandscapeOptions::default()
+    };
+    let mut calls = 0usize;
+    let result = objective_landscape(
+        design.view(),
+        0,
+        1,
+        limits,
+        limits,
+        lower.view(),
+        bound.view(),
+        &options,
+        |designs| {
+            calls += 1;
+            Ok(Array1::zeros(designs.nrows()))
+        },
+    );
+    let Err(DesignOptError::InvalidInput(message)) = result else {
+        panic!("an overflowing span must be an input error, got {result:?}");
+    };
+    assert_eq!(calls, 0);
+    assert_eq!(
+        message,
+        "the span of x_limits or y_limits exceeds the floating-point range"
+    );
+}
+
 /// Every case of `G131-landscape-values.json` gives the recorded outcome of
 /// `LandscapeGrid::from_values` and, for an accepted grid, the recorded count of unavailable
 /// values.
@@ -459,6 +501,52 @@ fn prepared_landscape_feeds_the_dashboard_and_masks_unavailable_values() {
         ),
         Err(DesignOptError::InvalidInput(_))
     ));
+}
+
+/// A dashboard landscape of large finite values has no unavailable cell, also when the sum of the
+/// corners of a cell exceeds the floating-point range: no `objective-unavailable` group, no legend
+/// entry "objective unavailable", and the same counts (with the two surface triangles of the cell)
+/// as the same landscape at small values.
+///
+/// Fixture: nodes `0, 1` in both coordinates, values `[[5e307, 5.2e307], [5.4e307, 5.6e307]]`
+/// (corner sum about `2.1e308`) and `[[5, 5.2], [5.4, 5.6]]`; a two-row history inside `[0, 1]^2`.
+/// Regression: a cell of finite values marked unavailable because its corner sum overflowed, so the
+/// dashboard hatched it, named it in the legend, and left out its surface triangles.
+#[test]
+fn large_finite_landscape_values_stay_available_in_the_dashboard() {
+    let designs = array![[0.2, 0.3], [0.7, 0.6]];
+    let draw = |values: Array2<f64>| {
+        let grid =
+            LandscapeGrid::from_values(0, 1, vec![0.0, 1.0], vec![0.0, 1.0], values).unwrap();
+        assert_eq!(grid.unavailable_points(), 0);
+        let data = PointResultData {
+            history: PointHistoryData {
+                iterations: &[0.0, 1.0],
+                designs: designs.view(),
+                objective_values: &[5.5, 5.1],
+                lower_bounds: &[0.0, 0.0],
+                upper_bounds: &[1.0, 1.0],
+                feasible: None,
+            },
+            landscape: Some(grid.data()),
+            gradient: None,
+        };
+        point_optimization_results_svg(
+            &data,
+            &PointResultPlotOptions::default(),
+            &PlotOptions::default(),
+        )
+        .unwrap()
+        .figure
+    };
+    let large = draw(array![[5e307, 5.2e307], [5.4e307, 5.6e307]]);
+    let small = draw(array![[5.0, 5.2], [5.4, 5.6]]);
+    assert_eq!(class_groups(&large.svg, "objective-unavailable"), 0);
+    assert_eq!(large.svg.matches(">objective unavailable<").count(), 0);
+    assert_eq!(
+        (large.plotted, large.skipped),
+        (small.plotted, small.skipped)
+    );
 }
 
 /// A population view whose background comes from a prepared grid with one unavailable value

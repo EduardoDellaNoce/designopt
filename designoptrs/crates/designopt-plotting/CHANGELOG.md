@@ -196,15 +196,18 @@
   `LandscapeGrid`, `LandscapeOptions`, and `check_landscape_budget` (DesignOptPy `objective_landscape` and
   `LandscapeGrid`): the evaluation of a caller batch closure on the grid of a two-coordinate slice, with the NumPy node
   placement clipped to the bounds, a cap on the grid points of a view (default 1,000,000; `None` removes it) checked
-  before the first call, and a batch size (default one call per grid) that changes no value. `+inf` marks an
+  before the first call, and a batch size (default one call per grid) that changes no value. Limits whose span
+  `high - low` exceeds the floating-point range are an input error before the first call. `+inf` marks an
   unavailable value and stays in the raw values; NaN, `-inf`, and a landscape without a finite value are input errors.
   `LandscapeGrid::quantile_levels` gives the DesignOptPy quantile levels, `contours` the background of the progress
   views (cells with an unavailable corner omitted, repeated nodes merged), and `unavailable_points` the count of
   unavailable values.
 - Add `LandscapeGrid::data()`: a prepared landscape feeds the point-result dashboard without a copy.
 - Interface change: `point_optimization_results_svg` accepts `+inf` landscape objective values as unavailable values;
-  it leaves their cells unshaded, hatches them in a group of class `objective-unavailable`, labels them "objective
-  unavailable", and leaves a hole in the surface. NaN and `-inf` still return an input error, now "objective landscape
+  it finds the cells with an unavailable corner from the corner values, so a cell of large finite values stays shaded
+  even when the sum of its corners overflows. It leaves those cells unshaded, hatches them in a group of class
+  `objective-unavailable`, labels them "objective unavailable", and leaves a hole in the surface. NaN and `-inf` still
+  return an input error, now "objective landscape
   values must not be NaN or negative infinity; positive infinity marks an unavailable value", and an objective without
   a finite value returns "objective landscape has no finite value". Residual matrices stay finite. Result signal: the
   surface count omits the triangles of unavailable cells.

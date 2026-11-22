@@ -1065,7 +1065,8 @@ scalar on the slice of `fixed_design` that varies coordinates `first` (across) a
 `LandscapeGrid { first, second, x, y, values }` with `values[[row, column]]` at `(x[column], y[row])`. The nodes are
 `linspace(limits, resolution)` (the NumPy placement) clipped to the bounds, so a clipped node can repeat; pass
 `design_limits(lower[k], upper[k], path column, use_design_space_limits)` as the limits to reproduce the DesignOptPy grid.
-The closure receives the designs of the grid, one per row in NumPy row order, and returns one value per row. It is the port
+Limits whose span `high - low` exceeds the floating-point range, for example `(-1e308, 1e308)`, are an input error before
+the first call, because the node formula then has no finite value. The closure receives the designs of the grid, one per row in NumPy row order, and returns one value per row. It is the port
 of DesignOptPy `objective_landscape`, with the same rules:
 
 - `LandscapeOptions { resolution: 100, max_evaluations: Some(1_000_000), batch_size: None }`. `resolution` (at least 2)

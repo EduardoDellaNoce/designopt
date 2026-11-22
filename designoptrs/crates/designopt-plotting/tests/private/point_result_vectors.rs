@@ -265,11 +265,15 @@ fn pareto_archive_rules_match_the_reference_vectors() {
 /// The field band assignment gives no band to a cell with an unavailable corner: on a 3 by 3
 /// landscape `x + y` on nodes `0, 1, 2` with `+inf` at the center node, all four cells touch the
 /// center and stay unshaded; with `+inf` at the corner node `(0, 0)` only cell `[0, 0]` stays
-/// unshaded, and the three others keep the band of their finite corner mean.
+/// unshaded, and the three others keep the band of their finite corner mean. A cell of large finite
+/// corners whose sum overflows keeps the band of its mean.
 ///
-/// Fixture: band edges `[0, 2, 4]`. Exact comparison (band indices).
+/// Fixture: band edges `[0, 2, 4]`, and edges `[0, 5e307, 1e308]` for the 2 by 2 landscape
+/// `[[5e307, 5.2e307], [5.4e307, 5.6e307]]` (mean `5.3e307`, band 1). Exact comparison (band
+/// indices).
 /// Regression: an unavailable value shaded as a band of the field, for example the darkest band of
-/// an infinite corner mean, which reads as a high value at a rejected design.
+/// an infinite corner mean, which reads as a high value at a rejected design; or a finite cell left
+/// unshaded because its corner sum overflowed.
 #[test]
 fn field_bands_leave_cells_with_unavailable_corners_unshaded() {
     let edges = [0.0, 2.0, 4.0];
@@ -285,4 +289,7 @@ fn field_bands_leave_cells_with_unavailable_corners_unshaded() {
     assert_eq!(bands[[0, 1]], Some(1));
     assert_eq!(bands[[1, 0]], Some(1));
     assert_eq!(bands[[1, 1]], Some(1));
+    let large = ndarray::array![[5e307, 5.2e307], [5.4e307, 5.6e307]];
+    let bands = cell_bands(large.view(), &[0.0, 5e307, 1e308]);
+    assert_eq!(bands[[0, 0]], Some(1));
 }
