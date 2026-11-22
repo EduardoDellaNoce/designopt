@@ -305,7 +305,7 @@ Component tables also accept these columns:
 | `shape_type`, `shape_type_exploration`, `shape_type_consolidation` | `shape_exploration`, `shape_consolidation` | `advanced` or `simple`. Applies only while the rows are on. |
 | `shape_samples_useful_exploration`, `shape_samples_useful_consolidation`, `reuse_previous_samples` | same names | Booleans. |
 | `maximum_sampler_evaluations` | `sampling.maximum_evaluations` | Proposal cap of the component sampler: a positive integer, or `Inf` or `[]` for no limit. `0` fails. |
-| `candidate_sampler_options` | `sampling.maximum_batches`, `sampling.batch_size` | Name-value cell with only the keys `maximum_batches` and `maximum_refill_batch_size`. See [Values](#values). |
+| `candidate_sampler_options` | `sampling.maximum_batches`, `sampling.maximum_refill_batch_size` | Name-value cell with only the keys `maximum_batches` and `maximum_refill_batch_size`. See [Values](#values). |
 | `save_trimming_diagnostics` | `trimming.retain_diagnostics` | Keep trimming diagnostics. |
 | `defer_leanness_updates` | `trimming.defer_leanness_updates` | Boolean. True combines the leanness cuts of exact-mask components in one update; the default false applies one update per exclusion. |
 | `save_padding_samples` | `retain_padding_samples` | Keep padding rows. |
