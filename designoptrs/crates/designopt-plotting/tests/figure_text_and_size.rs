@@ -691,3 +691,343 @@ fn text_sizes_that_cannot_fit_are_input_errors() {
         );
     }
 }
+
+/// Return the left edge of the data area of each nested panel of a composed figure: the `x` of
+/// the clip rectangle of its data area, in panel coordinates.
+fn panel_data_lefts(svg: &str) -> Vec<f64> {
+    svg.split("<svg x=\"")
+        .skip(1)
+        .map(|panel| {
+            let clip = &panel[panel.find("-data\"><rect ").expect("a data clip")..];
+            number_after(clip, "<rect", "x")
+        })
+        .collect()
+}
+
+/// The text options of a projection style replace the text sizes of the plot options, and
+/// without them the plot options reach the projection. With `label_font_size` 32 and
+/// `legend_font_size` 20 and no style text options, the axis labels are 30 pixels (15/16 of the
+/// label size) and the legend entries 20 pixels. With `axis_label_options.font_size` 18 points
+/// and `legend_options.font_size` 12 points, they are 25 and 16.67 pixels (100/72 pixels per
+/// point) beside the same plot options.
+///
+/// Fixture: three projected rows, two valid and one that violates requirement 1, with the axis
+/// labels "first" and "second". Sizes compare exactly.
+/// Regression: the merge of the styled projection text options (P20) with the G197 text sizes
+/// (P27): a style size that the plot options override, or plot option sizes that the
+/// projection ignores (fixed 15-pixel axis labels and 14-pixel legend entries).
+#[test]
+fn projection_text_options_replace_the_plot_option_sizes() {
+    use designopt_plotting::{LegendOptions, TextOptions};
+    let points = array![[0.1, 0.2], [0.5, 0.6], [0.8, 0.3]];
+    let data = ProjectionData {
+        points: points.view(),
+        is_good: &[true, false, true],
+        is_physically_feasible: &[true, true, true],
+        model_rejected: &[false, false, false],
+        violated_requirement: &[None, Some(0), None],
+        design_lower: [0.0, 0.0],
+        design_upper: [1.0, 1.0],
+        box_lower: [0.2, 0.2],
+        box_upper: [0.7, 0.7],
+        physical_feasibility_required: true,
+    };
+    let labeled = ProjectionStyle {
+        axes_labels: Some(["first".into(), "second".into()]),
+        ..ProjectionStyle::default()
+    };
+    let options = PlotOptions {
+        label_font_size: 32.0,
+        legend_font_size: 20.0,
+        ..PlotOptions::default()
+    };
+    let plain = texts(&projection_svg(&data, &labeled, &options).unwrap().svg);
+    assert_eq!(size_of(&plain, "first"), Some(30.0));
+    assert_eq!(size_of(&plain, "second"), Some(30.0));
+    assert_eq!(size_of(&plain, "valid design (2)"), Some(20.0));
+    let styled = ProjectionStyle {
+        axis_label_options: TextOptions {
+            font_size: Some(18.0),
+            color: None,
+        },
+        legend_options: LegendOptions {
+            font_size: Some(12.0),
+        },
+        ..labeled
+    };
+    let drawn = texts(&projection_svg(&data, &styled, &options).unwrap().svg);
+    assert_eq!(size_of(&drawn, "first"), Some(25.0));
+    assert_eq!(size_of(&drawn, "second"), Some(25.0));
+    assert_eq!(size_of(&drawn, "valid design (2)"), Some(16.67));
+}
+
+/// The Bayesian history view draws the text sizes of its plot options: with `text_font_size` 24
+/// and `label_font_size` 20, the lower panel title is 26 pixels (13/12 of the general size), the
+/// vertical label "best objective" 20 pixels, and the count note 24 pixels. The default options
+/// keep 13, 16, and 12 pixels.
+///
+/// Fixture: an initial value 0.8 and one record (iteration 1, objective 0.5, scores 0.3 and 0.2),
+/// without the legend, so the label text is the vertical label. Sizes compare exactly.
+/// Regression: the history view of P23, merged beside the G197 text sizes of P27, that kept the
+/// fixed 13-, 16-, and 12-pixel texts of its two-panel layout.
+#[test]
+fn bayesian_history_text_follows_the_size_options() {
+    use designopt_plotting::{
+        BayesianFigureOptions, BayesianHistory, BayesianHistoryRecord, bayesian_history_svg,
+    };
+    let history = BayesianHistory {
+        initial_objective_value: Some(0.8),
+        records: vec![BayesianHistoryRecord {
+            iteration: 1,
+            objective_value: 0.5,
+            predicted_improvement: vec![0.3, 0.2],
+        }],
+        n_iterations: 1,
+    };
+    let options = BayesianFigureOptions {
+        include_legend: false,
+    };
+    let title = "largest acquisition value among the candidates of each iteration";
+    for (plot, [title_size, label_size, note_size]) in [
+        (PlotOptions::default(), [13.0, 16.0, 12.0]),
+        (
+            PlotOptions {
+                text_font_size: 24.0,
+                label_font_size: 20.0,
+                ..PlotOptions::default()
+            },
+            [26.0, 20.0, 24.0],
+        ),
+    ] {
+        let drawn = texts(&bayesian_history_svg(&history, &options, &plot).unwrap().svg);
+        assert_eq!(size_of(&drawn, title), Some(title_size));
+        assert_eq!(size_of(&drawn, "best objective"), Some(label_size));
+        let note = drawn
+            .iter()
+            .find(|item| item.text.starts_with("points shown: "))
+            .expect("count note");
+        assert_eq!(note.size, Some(note_size));
+    }
+}
+
+/// The notes of the progress views follow the general text size: with `text_font_size` 24, the
+/// scale note of a symmetric logarithmic violation axis is 22 pixels (11/12 of the general size)
+/// and the zoom caption of a static population view 26 pixels (13/12 of it). The default options
+/// keep 11 and 13 pixels.
+///
+/// Fixture: a constraint run of five rows with objective `1e4` to `1` and violations `1e-2`,
+/// `1e-3`, `1e-4`, `0` above a `1e-6` tolerance, which draws a symmetric logarithmic violation
+/// axis; and one generation of four current and four next members of two variables inside a
+/// 4 % window of `[-1, 1]^2`, which zooms the static view. Sizes compare exactly.
+/// Regression: the P25 progress additions, merged beside the G197 text sizes of P27, that kept
+/// their fixed 11- and 13-pixel notes.
+#[test]
+fn progress_notes_follow_the_general_text_size() {
+    use designopt_plotting::{
+        ConstraintProgressData, ConstraintProgressOptions, ConstraintRecord, PopulationFrame,
+        PopulationProgressData, PopulationProgressOptions, constraint_progress_svg,
+        population_progress_svg,
+    };
+    let path = array![[0.0, 0.0], [0.2, 0.1], [0.4, 0.2], [0.6, 0.3], [0.8, 0.4]];
+    let records: Vec<ConstraintRecord> = [1e-2, 1e-3, 1e-4, 0.0]
+        .iter()
+        .enumerate()
+        .map(|(k, &violation)| ConstraintRecord {
+            path_row: k + 1,
+            violation,
+            feasible: violation <= 1e-6,
+        })
+        .collect();
+    let (lower, upper) = (array![-1.0, -1.0], array![1.0, 1.0]);
+    let constraint = ConstraintProgressData {
+        path: path.view(),
+        iterations: &[0, 1, 2, 3, 4],
+        objective: &[1e4, 1e3, 1e2, 10.0, 1.0],
+        records: &records,
+        lower: lower.view(),
+        upper: upper.view(),
+        tolerance: Some(1e-6),
+        contour: None,
+        constraints: None,
+    };
+    let current = array![[0.10, 0.20], [0.11, 0.21], [0.12, 0.22], [0.13, 0.23]];
+    let next = current.mapv(|v| v + 0.005);
+    let frames = [PopulationFrame {
+        iteration: 1,
+        current: current.view(),
+        next: next.view(),
+    }];
+    let population = PopulationProgressData {
+        frames: &frames,
+        initial_population: current.view(),
+        lower: lower.view(),
+        upper: upper.view(),
+        method: "Population",
+        contour: None,
+    };
+    for (text_font_size, [scale_size, caption_size]) in [(12.0, [11.0, 13.0]), (24.0, [22.0, 26.0])]
+    {
+        let plot = PlotOptions {
+            text_font_size,
+            ..PlotOptions::default()
+        };
+        let figure = constraint_progress_svg(
+            &constraint,
+            None,
+            &ConstraintProgressOptions::default(),
+            &plot,
+        )
+        .unwrap();
+        let note = texts(&figure.svg)
+            .into_iter()
+            .find(|item| item.text.starts_with("scale: linear up to"))
+            .expect("scale note");
+        assert_eq!(note.size, Some(scale_size));
+        let view = population_progress_svg(
+            &population,
+            None,
+            &PopulationProgressOptions::default(),
+            &plot,
+        )
+        .unwrap();
+        let caption = texts(&view.svg)
+            .into_iter()
+            .find(|item| item.text.starts_with("axes zoomed to the designs in"))
+            .expect("zoom caption");
+        assert_eq!(caption.size, Some(caption_size));
+    }
+}
+
+/// The stacked panels of a per-variable summary reserve their common left margin at the text
+/// sizes of the plot options: with `axes_font_size` 28 and `label_font_size` 24, the three data
+/// areas share one left edge, at least 20 pixels right of the shared edge at the default sizes.
+///
+/// Fixture: one variable with designs `[8, 4, 1]` at iterations `[0, 1, 2]` and bounds `[0, 10]`.
+/// Regression: the P24 stack margin, merged beside the G197 text sizes of P27, computed with
+/// 14-pixel tick labels and a 16-pixel label, so larger tick labels reach past the figure edge.
+#[test]
+fn summary_stack_margins_follow_the_text_sizes() {
+    use designopt_plotting::{
+        DesignHistoryData, DesignVariableSummaryPlotOptions, design_variable_summaries_svg,
+    };
+    let designs = array![[8.0], [4.0], [1.0]];
+    let history = DesignHistoryData {
+        iterations: &[0.0, 1.0, 2.0],
+        designs: designs.view(),
+        lower_bounds: &[0.0],
+        upper_bounds: &[10.0],
+    };
+    let lefts = |plot: &PlotOptions| {
+        let figures = design_variable_summaries_svg(
+            &history,
+            &DesignVariableSummaryPlotOptions::default(),
+            plot,
+        )
+        .unwrap();
+        panel_data_lefts(&figures[0].svg)
+    };
+    let standard = lefts(&PlotOptions::default());
+    let large = lefts(&PlotOptions {
+        axes_font_size: 28.0,
+        label_font_size: 24.0,
+        ..PlotOptions::default()
+    });
+    assert_eq!(standard.len(), 3);
+    assert_eq!(large.len(), 3);
+    assert!(
+        standard.iter().all(|&left| left == standard[0]),
+        "{standard:?}"
+    );
+    assert!(large.iter().all(|&left| left == large[0]), "{large:?}");
+    assert!(
+        large[0] >= standard[0] + 20.0,
+        "{large:?} against {standard:?}"
+    );
+}
+
+/// Member numbers without their own font size take the general text size, in a planar figure
+/// and in a 3D scene: with `text_font_size` 20, the number "1" is 20 pixels; with the default
+/// options, 12 pixels.
+///
+/// Fixture: a two-node truss, node 0 at the origin and node 1 movable along the first coordinate,
+/// with the initial design `[1]`, member numbers on, and wall, loads, and axes off, once with two
+/// and once with three coordinates.
+/// Regression: the P28 truss structure figure, merged beside the G197 text sizes of P27, that
+/// kept the fixed 12-pixel member numbers.
+#[test]
+fn truss_member_numbers_follow_the_general_text_size() {
+    use designopt_plotting::{TrussStructureData, TrussStructureOptions, truss_structure_svg};
+    let planar = array![[0.0, 0.0], [f64::NAN, 0.0]];
+    let spatial = array![[0.0, 0.0, 0.0], [f64::NAN, 0.0, 0.0]];
+    let mut style = TrussStructureOptions {
+        show_wall: false,
+        show_loads: false,
+        show_axes: false,
+        ..TrussStructureOptions::default()
+    };
+    style.initial_options.show_bar_numbers = true;
+    for nodes in [&planar, &spatial] {
+        let data = TrussStructureData {
+            initial_design: Some(&[1.0]),
+            ..TrussStructureData::new(nodes.view(), &[[0, 1]])
+        };
+        for (text_font_size, expected) in [(12.0, 12.0), (20.0, 20.0)] {
+            let plot = PlotOptions {
+                text_font_size,
+                ..PlotOptions::default()
+            };
+            let drawn = texts(&truss_structure_svg(&data, &style, &plot).unwrap().svg);
+            assert_eq!(
+                size_of(&drawn, "1"),
+                Some(expected),
+                "{} coordinates",
+                nodes.ncols()
+            );
+        }
+    }
+}
+
+/// The color key of the scalarized projection panels follows the interpreter: the scalar name
+/// "f^2" reads as a power with `TextInterpreter::Tex` and stays `recorded f^2` with
+/// `TextInterpreter::None`.
+///
+/// Fixture: three recorded rows of two objective columns (`[0, 1]`, `[0.25, 0.25]`, `[1, 0]`) with
+/// the recorded scalars `[0.5, 0.25, 0.5]` and the scalar name "f^2".
+/// Regression: the color-key label of the P24 projection panels, merged beside the interpreter of
+/// P27, that always applied the power markup.
+#[test]
+fn scalarized_color_key_follows_the_interpreter() {
+    use designopt_plotting::{
+        ScalarizedObjectiveData, ScalarizedObjectivePlotOptions, scalarized_objectives_svg,
+    };
+    let base = array![[0.0, 1.0], [0.25, 0.25], [1.0, 0.0]];
+    let data = ScalarizedObjectiveData {
+        iterations: &[0.0, 1.0, 3.0],
+        base_objectives: base.view(),
+        scalar_objectives: &[0.5, 0.25, 0.5],
+    };
+    let style = ScalarizedObjectivePlotOptions {
+        scalar_name: "f^2".into(),
+        ..ScalarizedObjectivePlotOptions::default()
+    };
+    let draw = |interpreter: TextInterpreter| {
+        let options = PlotOptions {
+            interpreter,
+            ..PlotOptions::default()
+        };
+        scalarized_objectives_svg(&data, &style, &options)
+            .unwrap()
+            .svg
+    };
+    assert!(
+        draw(TextInterpreter::Tex)
+            .contains("recorded f<tspan baseline-shift=\"super\" font-size=\"75%\">2</tspan>")
+    );
+    let literal = draw(TextInterpreter::None);
+    assert!(!literal.contains("recorded f<tspan"));
+    assert!(
+        texts(&literal)
+            .iter()
+            .any(|item| item.text == "recorded f^2")
+    );
+}
