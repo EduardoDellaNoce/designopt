@@ -216,6 +216,8 @@ below the current folder, write `index.html`, and open it. `--output DIRECTORY` 
 | `convex_hull_svg` | Points with one or two columns and supplied zero-based hull facets (one row per facet, one index per column). One coordinate: a horizontal segment at `y = 0` between the smallest and the largest indexed value. Two coordinates: one separate segment per edge, on one scale. |
 | `sso_metric_views` | One SSO run history (`SsoRunHistory`): the named single-run views of a box or component run (see "SSO run histories"). |
 | `sso_comparison_views` | Several box and component run histories (`SsoComparisonRun`): nine comparison views (see "SSO run histories"). |
+| `batch::batch_comparison_svgs` | The drawn runs of an SSO batch (`BatchFigureRun`) and an optional box-run history: the evaluation, cost, and final-value comparison views (see "Batch comparison figures"). |
+| `batch::batch_sensitivity_svg` | One one-option sensitivity selection (`SensitivityView`): last measure, total evaluations, and last purity against the option value, with the value source on the axis (see "Batch comparison figures"). |
 | `component_evolution_svg` | One component in one iteration with one or two coordinates: the region at the start, after growth or before trimming, and after trimming, with the samples by class (see "Region-state evolution"). |
 | `component_evolution_scene` | The same for three coordinates as a `Scene3d` of the grown and trimmed surfaces. |
 | `box_scene` | A three-dimensional box as a `Scene3d`: twelve edges and, with an opacity above zero, six faces. |
@@ -410,8 +412,9 @@ Reference lines are dotted, behind the data, and labeled directly at the line in
 physical unit, such as an ellipse or a boundary in millimeters, keeps its true shape. `None`, the default,
 and `Some(false)` keep independent scales, so each axis fills the data area.
 
-This route covers other histories, batch comparisons, caller-supplied sections, and uncertainty envelopes.
-Retained SSO metrics have their own view suites (see "SSO run histories").
+This route covers other histories, caller-supplied sections, and uncertainty envelopes.
+Retained SSO metrics have their own view suites (see "SSO run histories"), and SSO batches have the batch figures
+of the module `batch` (see "Batch comparison figures").
 `surrogate_sections_svg` builds the sections of a model itself (see "Surrogate model sections").
 The caller selects actual record coordinates and supplies missing evidence explicitly.
 It also selects uncertainty bounds. Shading alone does not establish probability calibration.
@@ -1057,6 +1060,74 @@ The renderer does not widen fixed geometry.
 `candidate_slice_svg` spans the queried envelope by default, draws it as a dashed frame, colors the accepted region green
 with a dark-green boundary, and names fixed coordinates of a slice through more dimensions in a note.
 Existing data-only contour and isosurface APIs keep their separate interpolation and `FieldLimits` contracts.
+
+## Batch comparison figures
+
+The module `batch` draws the figures of an SSO batch from plain records. `batch_comparison_svgs(runs, box_run,
+scale, options)` takes `BatchFigureRun { id, family, history, is_reference }` per drawn run (the P20 `SsoRunHistory`,
+at least one iteration), an optional box-run history of a component batch, a `BatchMeasureScale`, and
+`BatchViewOptions { column, max_points }` (default `FigureColumn::Full`, 100 000 records per view). It returns, as
+`NamedPlot` values:
+
+| View | Content |
+| --- | --- |
+| `PerformanceComparison-Evaluations` | Measure (top) and sample purity (bottom, `[0, 1.05]`) over the cumulative evaluations. The box run is neutral and dashed with a square end; reference runs are `#222222` with diamonds, listed first. Up to six runs, every other run has its own item color, line pattern (solid, dash-dot, dotted, dash-dot-dot), and marker (circle, triangle up, triangle down, filled plus, filled cross, hexagon). With more runs, at most four non-dominated runs of the cost view keep a color (`<ID> (non-dominated)`), and the other runs become thin light grey context lines counted in `other runs (<n>)`. |
+| `PerformanceComparison-Cost` | Only when the finite totals of the runs take more than one value: the last measure against the total evaluations (`0` to `1.1 max(1, largest finite total)`, box run included). Runs are blue circles, reference runs dark diamonds, the box run a grey square. Grey rings mark the non-dominated runs, a grey step line joins two or more distinct front points, and a dash-dot line shows the front of the runs with purity 1 when it differs. |
+| `PerformanceComparisonFinal` | A dot chart with one row per run in case order and a `box run` row at the top: last measure, last sample purity, and total evaluations, each value written beside its dot. A dashed line marks the box measure, a dotted line the measure of the only reference run; thin lines separate rows of different families. Every run is named. |
+
+`batch_sensitivity_svg(view, scale, options)` draws one `SensitivityView { option_name, reference_id, value_source,
+reference, individual, others }` of `SensitivityPoint { option_value, measure, evaluations, purity, started_rate }`
+values: the last measure, the total evaluations (`0` to `1.15 max(1, largest finite total)`), and the last sample
+purity against the option value. Grey dots show every related run (`other runs (other options differ)` when some
+other run exists), blue points joined by a line the runs that change only this option (`only <option> changed`), and a
+dark diamond the reference (`reference run <ID>`). `+n` beside the reference counts the other runs whose point lies
+within 5.5 pixels (`Full`) or 5.2 pixels (`Single`) of it in both directions, per panel. The option axis is
+logarithmic when all related values are positive and span more than a factor of 100; a linear axis puts its ticks at 2
+to 8 tested values when their smallest gap is at least 5 % of their span (`6.4 / 3.4` times that at `Single`). The
+horizontal label is `option <name> (executed)` or `option <name> (declared)`, and a caption line explains the source.
+For `growth_rate`, a run whose started rate (`started_rate`) differs from its option value by more than
+`1e-12 + 1e-9 |value|` started at a clipped rate: no line joins it, the label ends with `(<source>, before
+clipping)`, and either a hatched band beyond the common clipped rate `r` with `initial growth capped at <r>` or a
+`ran at <rate>` text marks it.
+
+Rules of every batch view: the measure of a run is `measure_before_trim` divided by `BatchMeasureScale::normalization`
+(`BatchMeasureScale::default()` keeps the raw measure, `BatchMeasureScale::relative(value, source)` gives the labels
+`relative measure V / V_box`, the note `V_box: <source>, <value>`, and the guide `V = V_box`). A last purity below 1
+gives an open (white) marker and the legend key `open: last sample purity below 1`. A nonfinite value draws no marker,
+no line segment, and no text, keeps its row, and counts in `skipped`; the evaluation axes take only finite totals. The
+logarithmic rule, the axis break, and the edge arrow are those of the SSO comparison views. Validation comes first:
+`max_points must be positive`, `measure normalization must be finite and positive`, the history contract,
+`cannot plot batch results with empty measure`, `value_source must be executed or declared`, the label check, and
+`view records exceed max_points`.
+
+`export_component(name)` returns a portable folder name: the UTF-8 bytes percent-encoded with uppercase digits
+(ASCII letters, digits, `-`, `_`, and `~` kept, so `.` becomes `%2E`), `%45` for an empty name, the prefix `%52` for a
+Windows device name in any letter case, and, above 180 characters, `%54` + the first 100 characters + `-` + the
+SHA-256 digest of the name (`designopt_core::sha256_hex`). `identifier(text)` prepares a case ID or option name as
+figure text. `designopt_examples::batch_figures` connects SSO batch cases and runs with these functions.
+
+Adaptations from DesignOptPy `plot_batch_box_metrics` and `plot_batch_component_metrics`:
+
+- Names at the line ends of the evaluation view stand at the right edge of the measure panel, stacked without
+  overlap, as in the SSO comparison views.
+- The cost view places each label right, left, above, or below its point, references first, then the front, then the
+  other runs by crowding; a run without room is named in the caption (`unlabeled (no room): <ID>; see the final-value
+  view`). It draws no cluster letters, case numbers, or key below the plot. A guide name stands above its line where it
+  covers no point (left end, right end, or middle).
+- Sizes follow the native width classes: 640 pixels (`Full`) or 453 pixels (`Single`) wide, 720 or 453 for the dot
+  chart; data heights in pixels times the height scale of the width class, with the DesignOptPy height ratios
+  (evaluation view 1.6 to 1.0; sensitivity 1.5 to 1.0 to 0.8). The dot chart has 28 pixels per row (the box row
+  counted), so its 14-pixel row names always fit, and the DesignOptPy name shrink above 30 rows is not needed.
+- At `Single`, the dot chart uses the width ratios 1.25, 0.75, 1.25, two outer ticks on a linear measure axis, and
+  axis labels broken at 14 characters; count axes have half as many ticks.
+- Identifiers: a control character or a character that XML cannot hold becomes `?`. A word joiner (U+2060, no width)
+  follows a `^` that the label rule would draw as a power, so `c^2` reads as typed; the SVG text then holds that extra
+  character. DesignOptPy also replaces format and separator characters that `str.isprintable` rejects; this crate
+  keeps them.
+- The box run is a plain `SsoRunHistory` named `box run`, not a `BatchFigureRun`: it has no family and no reference
+  role, so those fields would be unused inputs.
+- The logarithmic axes use the axis of the SSO frame and its P20 rule, not `AxisScale` of `PlotOptions`; both rules
+  take the same decision.
 
 ## SSO run histories
 

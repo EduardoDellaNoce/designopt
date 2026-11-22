@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+### Batch figures
+
+- Add the module `batch`: `batch_comparison_svgs(runs, box_run, scale, options)` draws
+  `PerformanceComparison-Evaluations`, `PerformanceComparison-Cost` (only with more than one distinct total), and
+  `PerformanceComparisonFinal` of the drawn runs of an SSO batch (`BatchFigureRun`, the P20 `SsoRunHistory`) and an
+  optional box run; `batch_sensitivity_svg(view, scale, options)` draws one one-option sensitivity view
+  (`SensitivityView`, `SensitivityPoint`) with `option <name> (executed)` or `(declared)` on its axis.
+  `BatchMeasureScale` (`default`, `relative`) holds the measure divisor, labels, notes, and guide, and
+  `BatchViewOptions` the width class and record cap. The views follow DesignOptPy `plot_batch_box_metrics` and
+  `plot_batch_component_metrics`: reference, box, colored, and context roles, open markers below purity 1, the
+  non-dominated front with every exactly tied run, the purity-1 front, the axis break and logarithmic rules of the SSO
+  comparison views, and one clipping tolerance (relative `1e-9`, absolute `1e-12`) for the line and the marks of a
+  clipped growth rate. The README lists the adaptations.
+- Add `batch::export_component(name)`, the portable export folder name of DesignOptPy `_export_component`; it hashes
+  long names with `designopt_core::sha256_hex`. Add `batch::identifier(text)`, the figure text of a case ID.
+- The SSO comparison views now share their history scale rule (`history_scale`) with the batch views. Result signal:
+  none; every SSO comparison view keeps its output.
+
 ### SSO, evolution, box, and projection figures
 
 - Add `sso_metric_views(history, options)`, the single-run views of an SSO run history (`TotalMeasure`,

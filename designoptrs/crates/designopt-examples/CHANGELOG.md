@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+### Batch figures
+
+- Add the module `batch_figures`: `batch_box_metric_svgs` and `batch_component_metric_svgs` draw the per-run views
+  (`<case>/<view>`), the comparison views, and the sensitivity views (`OptionSensitivity/<option>/<reference>/Sensitivity`)
+  of an SSO batch, as DesignOptPy `plot_batch_box_metrics` and `plot_batch_component_metrics` do.
+  `BatchFigureOptions` holds `view` (width class and record cap), `plot_families` (default all three; repeated families
+  draw once, an empty list draws nothing), and `case_ids` (default `None`, every case; exact IDs). The workflow checks
+  the full batch first (`at least one batch case is required`, `cases and metrics must have equal length`, `batch
+  identifiers must be nonblank`, `cases must have unique IDs`, also for IDs equal after `to_lowercase`), draws the
+  series of `batch_box_metric_series` or `batch_component_metric_series`, leaves out the runs without retained
+  history and names them in the comparison captions, and reads the sensitivity values from the executed options of the
+  runs. Result signal: none; no existing function changes.
+
 ### SSO figure adapters
 
 - Add the module `sso_figures`. `box_run_history`, `box_metrics_history`, `component_run_history`, and

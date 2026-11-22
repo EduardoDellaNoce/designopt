@@ -212,6 +212,14 @@ that region is not classified for them. The
 functions write nothing: a lesson saves each `NamedPlot` with `out.write_svg(&format!("{}.svg", view.name),
 &view.plot)`, which also creates the subfolders of names such as `Component0/Iteration1`.
 
+The module `batch_figures` draws the figures of an SSO batch. `batch_box_metric_svgs(cases, runs, options)` and
+`batch_component_metric_svgs(cases, runs, box_run, normalization, options)` take the declared cases and the completed
+runs, select the families (`individual`, `comparison`, `sensitivity`) and the cases of `BatchFigureOptions`, and return
+the single-run views of each drawn run below `<case>/`, the comparison views, and one
+`OptionSensitivity/<option>/<reference>/Sensitivity` view per one-option selection, read from the executed options of
+the runs. Folder names are encoded with `designopt_plotting::batch::export_component`, and a run without retained
+history is left out and named in the comparison captions.
+
 ## Continue with a bounded workflow
 
 These short lessons cover the same topics as the DesignOptPy examples.
