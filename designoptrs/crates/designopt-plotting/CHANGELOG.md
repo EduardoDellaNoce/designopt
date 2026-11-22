@@ -203,6 +203,22 @@
   `rejected (no other label)`, `accepted (no label)`), with the DesignOptPy texts and errors. The 2D figure
   rejects axis scales that are not linear. `plotted` counts the training rows. Result signal: none for existing
   functions.
+- Add `top_down_iteration_progress_svg(history, options)` with `ProgressHistory`, `ProgressRound`,
+  `ProgressSnapshot` (training data and a prediction closure), `ProgressPlotOptions`, `PlotDomain` (`"training"`,
+  `"design_space"`; `as_str`, exact `from_name`), and `ProgressFigure`, the counterpart of DesignOptPy
+  `plot_top_down_iteration_progress`. It draws one figure per selected measure and round: the predicted limit
+  contours and the hatched violation region of the model before the update (two design variables), slice maps or
+  limit isosurfaces (three), or, for a round without a model snapshot, an observation-only figure of the initial
+  designs and the designs of earlier rounds (`ProgressFigure::model_available` false; DesignOptPy warns with
+  `MissingModelSnapshotWarning`). The default selection holds the rounds that evaluated a design or keep a
+  snapshot. `maximum_figures` (default 512) bounds the figures of a call, and every input is checked before the
+  first prediction. Each grid is predicted once per round in batches of at most `prediction_batch_size` rows
+  (default 10000; `None` is one call per grid), and each batch must have one finite row per query row and one
+  column per measure. Cost: `interpolation_points²` predicted rows per map or slice, `isosurface_points³` per
+  volume. `slices` is at most 64; a grid has at most one million nodes. Result signal: none for existing
+  functions.
+- Make the 2D marching-squares fill of `candidate_slice` a crate-private helper, so the progress maps reuse it.
+  Result signal: none.
 
 ### Palettes, figure text, axis scales, and rotation frames
 

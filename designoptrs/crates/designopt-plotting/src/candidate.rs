@@ -648,7 +648,19 @@ fn zero_crossing<const K: usize>(a: [f64; K], b: [f64; K], va: f64, vb: f64) -> 
 /// Consecutive such cells in one grid row form a run. Each run gives one rectangle of two triangles.
 /// The rectangle has the same union as the cell triangles, so the filled area does not change.
 /// Cells with a crossing keep the per-cell marching-squares rule.
-fn filled_region(coordinates: &Array2<f64>, inside: &[bool], scores: &[f64]) -> Vec<[[f64; 2]; 3]> {
+///
+/// Inputs: `coordinates` holds the `n` finite, strictly increasing node coordinates of a square
+/// grid, the first axis in column 0 and the second axis in column 1. `inside` and `scores` hold
+/// one entry per node in row order (`index = j * n + i` for node `i` of the first axis and node
+/// `j` of the second); a score is negative or zero inside and positive outside, and a score whose
+/// sign disagrees with `inside` is replaced by a tiny value of the right sign. Output: the
+/// triangles of the region inside, in data coordinates; empty when no node is inside. The
+/// learning-progress maps fill their predicted limit violations with it.
+pub(crate) fn filled_region(
+    coordinates: &Array2<f64>,
+    inside: &[bool],
+    scores: &[f64],
+) -> Vec<[[f64; 2]; 3]> {
     if !inside.iter().any(|&accepted| accepted) {
         return Vec::new();
     }

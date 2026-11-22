@@ -113,6 +113,11 @@ test that reads it.
 
 Surrogate figures and training progress (package designoptpy-surrogate):
 
+- G137-progress-selection.json: the selected figures, the snapshot fallback,
+  and the observed-design counts of plot_top_down_iteration_progress of
+  designoptpy.surrogate. The test
+  progress_selection_matches_the_reference_vector in tests/learning_progress.rs
+  reads it (exact).
 - G149-section-queries.json: the section queries that plot_surrogate_sections
   of designoptpy.surrogate sends to a recording model. The test
   section_queries_match_the_reference_vector in tests/surrogate_views.rs reads
@@ -122,6 +127,11 @@ Surrogate figures and training progress (package designoptpy-surrogate):
   designoptpy.surrogate: the rows and the fold metrics of each panel. The test
   per_fold_panels_match_the_reference_vector in tests/surrogate_views.rs reads
   it (counts exact; metric texts with three significant digits).
+- G151-prediction-batches.json: the row batches of the grid predictions, from
+  the private helper _in_row_batches of designoptpy.surrogate with a recording
+  compute function. The test progress_predictions_use_bounded_batches in
+  tests/learning_progress.rs reads it for the cases whose row count is the node
+  count of a progress grid (exact call sizes).
 - G152-positive-class.json: the accepted and rejected groups and the legend
   texts of plot_classifier_training_data_2d and plot_classifier_training_data_3d
   of designoptpy.surrogate.classifier_plotting. The test

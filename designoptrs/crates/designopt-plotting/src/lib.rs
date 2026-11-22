@@ -27,6 +27,8 @@ mod evolution;
 mod field;
 mod frame;
 mod geometry;
+// Progress figures of top-down active learning from retained rounds and model snapshots.
+mod learning_progress;
 pub mod output;
 // Colorblind-safe categorical palettes: IBM, Okabe-Ito, and Paul Tol.
 pub mod palettes;
@@ -85,6 +87,10 @@ pub use field::{
 pub(crate) use frame::{Canvas, Decor};
 pub use geometry::{
     BoxSceneStyle, box_scene, convex_hull_scene, convex_hull_svg, ellipse_svg, ellipsoid_scene,
+};
+pub use learning_progress::{
+    PlotDomain, ProgressFigure, ProgressHistory, ProgressPlotOptions, ProgressRound,
+    ProgressSnapshot, top_down_iteration_progress_svg,
 };
 pub use panels::{box_history_svg, scatter_matrix_svg, svg_grid};
 pub use point_results::{
