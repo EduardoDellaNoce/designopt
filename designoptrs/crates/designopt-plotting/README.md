@@ -223,6 +223,7 @@ below the current folder, write `index.html`, and open it. `--output DIRECTORY` 
 | `population_stage_data` | A `PopulationStageHistory` of retained differential-evolution, genetic-algorithm, or particle-swarm records (borrowed arrays), a frame (`None` static, `Some(k)` animation frame), an optional `ObjectiveGrid`, and `PopulationStageOptions`. Returns the inspectable panels: layers, connectors, arrows, highlight rings and names, stack notes, legends, limits, title lines, and the static zoom. |
 | `population_stage_svg` | The same inputs and `PlotOptions` (the size of each panel): draws the stage view of `population_stage_data`. Every frame of one history has the same size. |
 | `bayesian_frame_svg` | A `BayesianFrame` of a one-variable Bayesian run (design grid, surrogate mean and standard deviation, optional objective curve, earlier and new designs, and a `BayesianAcquisitionPanel`), `BayesianFigureOptions`, and `PlotOptions`. Draws the prediction with its 95 % band (mean ± 1.96 standard deviations) above and the acquisition of the previous model below, on one design axis; an acquisition at most `1e-12` times the scale of its `AcquisitionZeroTest` shows a note instead of a curve. `interval_95`, `is_numerically_zero`, and `upper_limit` return the drawn decisions. |
+| `bayesian_history_svg` | A `BayesianHistory` of a Bayesian run of any dimension (initial incumbent, `BayesianHistoryRecord` values with iteration, best objective, and candidate scores, and the completed iteration count), `BayesianFigureOptions`, and `PlotOptions` (the size of each panel). Draws the best objective as a step line above, on a logarithmic axis when its positive values span more than two decades (`objective_axis_is_logarithmic`), and the largest acquisition value of each record from 0 below; gaps in the retained iteration numbers and records without candidates break both lines (`segments`). Needs no model. |
 | `point_optimization_results_svg` | The recorded designs and scalars of one point-optimization run, with an optional evaluated landscape and gradient arrow of a two-variable result: design and objective histories, optional normalized and per-variable panels, objective contour, and surface, in one figure grid. See "Point-optimization result views". |
 | `pareto_archive_svg` | A Pareto archive (designs and objectives), an optional final population, and the bounds: the sorted front in objective space with ringed non-archive members, and the archive designs, linked by first-objective colors. See "Point-optimization result views". |
 | `gradient_progress_svg` | Retained gradient steps of a two- or three-variable run (`GradientProgressData`): a local view of one step with the gradient and search-direction arrows, beside the accepted path in the whole design space. One frame per step. |
@@ -454,7 +455,9 @@ global best positions). `designopt_examples::population_stages` converts `design
   edge triangles for markers outside the window); panels with one screen scale zoom only when every
   variable qualifies. `frame: Some(k)` draws an animation frame: the same limits in every frame (the
   bounds, or the observed populations, without zoom), every legend entry in its slot (faded when
-  absent), and one figure size for all frames, so the frames can be written as a numbered sequence.
+  absent), and one figure size for all frames, so `animation::write_frame_sequence(folder,
+  "differential_evolution_progress", frame_count, &animation, |k| population_stage_svg(..., Some(k), ...))` writes
+  them as a numbered sequence that the run-folder `index.html` plays with a slider.
 - `plot.width` and `plot.height` are the size of each panel; about 330 by 300 pixels give the
   proportions of the DesignOptPy figure. The one-column print layout of DesignOptPy
   (`column="single"`: a four-panel cap, a two-column grid, wrapped texts, and scaled marks) is not
@@ -998,7 +1001,8 @@ This crate draws supplied records and surfaces without reconstructing missing so
 It does not emulate Matplotlib figure objects or interactive callbacks. It writes static SVG views, numbered SVG frame
 sequences that the figure index plays with a slider, and, with the `gif-export` feature, GIF files. It writes no video.
 The population stage views and the Bayesian progress frames draw retained records as static SVG
-views and as animation frames of one size, one per retained record.
+views and as animation frames of one size, one per retained record. The Bayesian history view draws
+the retained scalars of a run and breaks its lines at retention gaps.
 The point-result views draw supplied trajectories; `designopt_point::trajectory` converts solver results.
 `azimuth_rotation_frame` renders one full azimuth turn frame by frame.
 No Python runtime is required. The existing record-index history and projected-truss APIs retain their original behavior.

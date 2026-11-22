@@ -16,6 +16,14 @@ sources of the same repository:
   predictions, earlier and new designs, and acquisition values (values absolute
   1e-12; names, texts, and flags exact). The same file is in the test data of
   designopt-plotting.
+- G104-progress-controls.json: the frame names, objective-curve modes with their
+  objective calls, grid cap, and acquisition texts and scores of
+  plot_bayesian_progress_1d of designoptpy.point.plotting.bayesian, with
+  expected_improvement and probability_of_improvement of
+  designoptpy.point.methods.bayesian_optimization. The test
+  objective_curve_and_grid_cap_match_the_reference_vector in
+  tests/bayesian_progress_figures.rs reads it (scores, scales, and limits
+  absolute 1e-12; names, texts, flags, and call counts exact).
 
 The native tests read these files, so DesignOptRs keeps the DesignOptPy
 behavior without a Python runtime.

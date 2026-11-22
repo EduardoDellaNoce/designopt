@@ -1,0 +1,331 @@
+{
+ "description": "Line data of plot_bayesian_history of DesignOptPy for hand-built Bayesian records. objective_points are (0, initial_objective_value) and (iteration, objective_value) per record; acquisition_points are (iteration, max(predicted_improvement)) per record, NaN (not drawn) for an empty predicted_improvement. A segment is a maximal run of indices into the points list of finite points whose neighboring iteration numbers differ by one; a run of one point is a marker without a line. The upper panel is a step line (steps-post); the lower panel a straight line from 0 upward. title is the figure title. objective_axis_logarithmic is True when the upper-panel y scale is 'log': at least two finite objective values, all positive, and the largest more than 100 times the smallest. no_record_note is True when the lower panel shows 'no retained acquisition iteration'. Compare points with absolute tolerance 1e-12; segments, texts, and flags exactly. NaN uses the tag {\"state\": \"nonfinite\", \"value\": \"nan\"}. Generated with Python 3.13.5, NumPy 2.5.2, Matplotlib 3.11.1.",
+ "source": "DesignOptPy designoptpy.point.plotting.bayesian, commit 6e2f1e039 (branch work/w2a/P23-python, base 612b43c14)",
+ "cases": [
+  {
+   "name": "dense",
+   "initial_objective_value": 0.8,
+   "n_iterations": 3,
+   "records": [
+    {
+     "iteration": 1,
+     "objective_value": 0.5,
+     "predicted_improvement": [
+      0.3,
+      0.2
+     ]
+    },
+    {
+     "iteration": 2,
+     "objective_value": 0.25,
+     "predicted_improvement": [
+      0.1
+     ]
+    },
+    {
+     "iteration": 3,
+     "objective_value": 0.25,
+     "predicted_improvement": [
+      0.05,
+      0.07
+     ]
+    }
+   ],
+   "objective_points": [
+    [
+     0.0,
+     0.8
+    ],
+    [
+     1.0,
+     0.5
+    ],
+    [
+     2.0,
+     0.25
+    ],
+    [
+     3.0,
+     0.25
+    ]
+   ],
+   "acquisition_points": [
+    [
+     1.0,
+     0.3
+    ],
+    [
+     2.0,
+     0.1
+    ],
+    [
+     3.0,
+     0.07
+    ]
+   ],
+   "objective_segments": [
+    [
+     0,
+     1,
+     2,
+     3
+    ]
+   ],
+   "acquisition_segments": [
+    [
+     0,
+     1,
+     2
+    ]
+   ],
+   "title": "Bayesian optimization history, 3 of 3 iterations retained",
+   "objective_axis_logarithmic": false,
+   "no_record_note": false
+  },
+  {
+   "name": "sparse",
+   "initial_objective_value": 2.0,
+   "n_iterations": 4,
+   "records": [
+    {
+     "iteration": 1,
+     "objective_value": 1.5,
+     "predicted_improvement": [
+      0.4
+     ]
+    },
+    {
+     "iteration": 3,
+     "objective_value": 1.0,
+     "predicted_improvement": [
+      0.2
+     ]
+    },
+    {
+     "iteration": 4,
+     "objective_value": 0.9,
+     "predicted_improvement": [
+      0.1
+     ]
+    }
+   ],
+   "objective_points": [
+    [
+     0.0,
+     2.0
+    ],
+    [
+     1.0,
+     1.5
+    ],
+    [
+     3.0,
+     1.0
+    ],
+    [
+     4.0,
+     0.9
+    ]
+   ],
+   "acquisition_points": [
+    [
+     1.0,
+     0.4
+    ],
+    [
+     3.0,
+     0.2
+    ],
+    [
+     4.0,
+     0.1
+    ]
+   ],
+   "objective_segments": [
+    [
+     0,
+     1
+    ],
+    [
+     2,
+     3
+    ]
+   ],
+   "acquisition_segments": [
+    [
+     0
+    ],
+    [
+     1,
+     2
+    ]
+   ],
+   "title": "Bayesian optimization history, 3 of 4 iterations retained",
+   "objective_axis_logarithmic": false,
+   "no_record_note": false
+  },
+  {
+   "name": "empty-history",
+   "initial_objective_value": 3.0,
+   "n_iterations": 5,
+   "records": [],
+   "objective_points": [
+    [
+     0.0,
+     3.0
+    ]
+   ],
+   "acquisition_points": [],
+   "objective_segments": [
+    [
+     0
+    ]
+   ],
+   "acquisition_segments": [],
+   "title": "Bayesian optimization history, 0 of 5 iterations retained",
+   "objective_axis_logarithmic": false,
+   "no_record_note": true
+  },
+  {
+   "name": "empty-predicted-improvement",
+   "initial_objective_value": 1.0,
+   "n_iterations": 3,
+   "records": [
+    {
+     "iteration": 1,
+     "objective_value": 0.6,
+     "predicted_improvement": [
+      0.2
+     ]
+    },
+    {
+     "iteration": 2,
+     "objective_value": 0.6,
+     "predicted_improvement": []
+    },
+    {
+     "iteration": 3,
+     "objective_value": 0.4,
+     "predicted_improvement": [
+      0.1
+     ]
+    }
+   ],
+   "objective_points": [
+    [
+     0.0,
+     1.0
+    ],
+    [
+     1.0,
+     0.6
+    ],
+    [
+     2.0,
+     0.6
+    ],
+    [
+     3.0,
+     0.4
+    ]
+   ],
+   "acquisition_points": [
+    [
+     1.0,
+     0.2
+    ],
+    [
+     2.0,
+     {
+      "state": "nonfinite",
+      "value": "nan"
+     }
+    ],
+    [
+     3.0,
+     0.1
+    ]
+   ],
+   "objective_segments": [
+    [
+     0,
+     1,
+     2,
+     3
+    ]
+   ],
+   "acquisition_segments": [
+    [
+     0
+    ],
+    [
+     2
+    ]
+   ],
+   "title": "Bayesian optimization history, 3 of 3 iterations retained",
+   "objective_axis_logarithmic": false,
+   "no_record_note": false
+  },
+  {
+   "name": "wide-positive",
+   "initial_objective_value": 1000.0,
+   "n_iterations": 2,
+   "records": [
+    {
+     "iteration": 1,
+     "objective_value": 10.0,
+     "predicted_improvement": [
+      0.5
+     ]
+    },
+    {
+     "iteration": 2,
+     "objective_value": 0.5,
+     "predicted_improvement": [
+      0.1
+     ]
+    }
+   ],
+   "objective_points": [
+    [
+     0.0,
+     1000.0
+    ],
+    [
+     1.0,
+     10.0
+    ],
+    [
+     2.0,
+     0.5
+    ]
+   ],
+   "acquisition_points": [
+    [
+     1.0,
+     0.5
+    ],
+    [
+     2.0,
+     0.1
+    ]
+   ],
+   "objective_segments": [
+    [
+     0,
+     1,
+     2
+    ]
+   ],
+   "acquisition_segments": [
+    [
+     0,
+     1
+    ]
+   ],
+   "title": "Bayesian optimization history, 2 of 2 iterations retained",
+   "objective_axis_logarithmic": true,
+   "no_record_note": false
+  }
+ ]
+}

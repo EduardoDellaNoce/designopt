@@ -1,22 +1,61 @@
-//! Convert retained one-variable runs of `designopt_point::bayesian` into the progress frames of
-//! `designopt-plotting`.
+//! Convert retained runs of `designopt_point::bayesian` into the progress frames and the history
+//! view of `designopt-plotting`.
 //!
-//! Behavior: [`bayesian_progress_1d`] reads a `BayesianOptimizationResult` and the design box of
-//! the run. It returns one [`BayesianProgressFigure`] for the initial design and one for each
-//! selected iteration record. Each figure holds its file stem (`InitialData`, `Iteration-<n>`),
-//! the frame record that it draws, and the SVG figure of `designopt_plotting::bayesian_frame_svg`.
-//! The upper panel draws the retained model of the frame on an evenly spaced grid of the design
-//! interval: its mean, its 95 % band, the objective curve of [`ObjectiveCurve`], the earlier
-//! designs, and the new designs. The lower panel draws the acquisition of the model before the
-//! iteration. [`BayesianProgressOptions`] sets the grid size and its cap, the objective-curve
-//! source, the frame stride, and the legend. The caller saves the figures:
+//! Behavior: [`bayesian_progress_1d`] reads a one-variable `BayesianOptimizationResult` and the
+//! design box of the run. It returns one [`BayesianProgressFigure`] for the initial design and one
+//! for each selected iteration record. Each figure holds its file stem (`InitialData`,
+//! `Iteration-<n>`), the frame record that it draws, and the SVG figure of
+//! `designopt_plotting::bayesian_frame_svg`. The upper panel draws the retained model of the frame
+//! on an evenly spaced grid of the design interval: its mean, its 95 % band, the objective curve
+//! of [`ObjectiveCurve`], the earlier designs, and the new designs. The lower panel draws the
+//! acquisition of the model before the iteration. [`BayesianProgressOptions`] sets the grid size
+//! and its cap, the objective-curve source, the frame stride, and the legend. [`bayesian_history`]
+//! copies the scalar records of a run of any dimension into a `BayesianHistory` for
+//! `designopt_plotting::bayesian_history_svg`; it needs no model and calls nothing. A program
+//! saves the figures:
 //!
-//! ```rust,ignore
-//! let figures = bayesian_progress_1d(&result, &bounds, Some(&mut objective),
-//!     &mut AcquisitionFunction::default(), &BayesianProgressOptions::default(), &plot)?;
+//! ```rust,no_run
+//! use designopt_core::DesignBox;
+//! use designopt_examples::bayesian_progress::{
+//!     BayesianProgressOptions, bayesian_history, bayesian_progress_1d,
+//! };
+//! use designopt_plotting::output::create_run_folder;
+//! use designopt_plotting::{BayesianFigureOptions, PlotOptions, bayesian_history_svg};
+//! use designopt_point::bayesian::{AcquisitionFunction, BayesianOptions, bayesian_optimization};
+//! use designopt_point::population::PopulationProblem;
+//! use ndarray::{ArrayView1, array};
+//! use rand::SeedableRng;
+//! use rand_chacha::ChaCha8Rng;
+//!
+//! let bounds = DesignBox::new(array![-1.0], array![1.0])?;
+//! let mut objective = |x: ArrayView1<'_, f64>| -> designopt_core::Result<f64> {
+//!     Ok((x[0] - 0.25).powi(2))
+//! };
+//! let options = BayesianOptions {
+//!     initial_evaluations: 3,
+//!     max_iterations: 5,
+//!     ..BayesianOptions::default()
+//! };
+//! let mut problem = PopulationProblem::new(&mut objective, &bounds);
+//! let result = bayesian_optimization(&mut problem, None, &mut ChaCha8Rng::seed_from_u64(1), &options)?;
+//! drop(problem);
+//! // The frames evaluate the objective once on the grid, outside the solver counts.
+//! let figures = bayesian_progress_1d(
+//!     &result,
+//!     &bounds,
+//!     Some(&mut objective),
+//!     &mut AcquisitionFunction::default(),
+//!     &BayesianProgressOptions::default(),
+//!     &PlotOptions::default(),
+//! )?;
+//! let folder = create_run_folder("RESULTS", "bayesian_progress")?;
 //! for figure in &figures {
-//!     out.write_svg(&format!("{}.svg", figure.name), &figure.plot)?;
+//!     figure.plot.write(folder.join(format!("{}.svg", figure.name)))?;
 //! }
+//! let history_plot = PlotOptions { height: 260, ..PlotOptions::default() };
+//! bayesian_history_svg(&bayesian_history(&result), &BayesianFigureOptions::default(), &history_plot)?
+//!     .write(folder.join("bayesian_history.svg"))?;
+//! # Ok::<(), designopt_core::DesignOptError>(())
 //! ```
 //!
 //! Theory: the model before an iteration chose that iteration's new design, so the acquisition
@@ -27,8 +66,10 @@
 //! not a calibrated probability. The acquisition uses the latent uncertainty, as the solver does.
 //! The frames read retained evidence only: they never refit a model and never rerun an
 //! acquisition search. The objective curve and the acquisition evaluations are plot work outside
-//! the solver, so they do not change the counts of the result. The port follows DesignOptPy
-//! `plot_bayesian_progress_1d`.
+//! the solver, so they do not change the counts of the result. The history view draws the
+//! retained scalars only; a gap in the retained iteration numbers breaks its lines, so it does not
+//! claim values between retained records. The ports follow DesignOptPy `plot_bayesian_progress_1d`
+//! and `plot_bayesian_history`.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -38,7 +79,8 @@ use std::rc::Rc;
 use designopt_core::{DesignBox, DesignOptError, Result};
 use designopt_plotting::{
     AcquisitionZeroTest, BayesianAcquisitionPanel, BayesianCurve, BayesianFigureOptions,
-    BayesianFrame, PlotOptions, SvgPlot, bayesian_frame_svg,
+    BayesianFrame, BayesianHistory, BayesianHistoryRecord, PlotOptions, SvgPlot,
+    bayesian_frame_svg,
 };
 use designopt_point::Objective;
 use designopt_point::bayesian::{
@@ -409,6 +451,31 @@ pub fn bayesian_progress_1d(
         figures.push(drawn(name, frame, options, plot)?);
     }
     Ok(figures)
+}
+
+/// Return the scalar history of a Bayesian run for `designopt_plotting::bayesian_history_svg`.
+///
+/// Input: a result of `designopt_point::bayesian` of any dimension. Only
+/// `initial_objective_value`, `n_iterations`, and the `iteration`, `objective_value`, and
+/// `predicted_improvement` of each retained record are read; no model is needed and nothing is
+/// called. Output: the history with the records in result order. `None` stays `None` (the view
+/// draws no initial point), and nonfinite values stay nonfinite (the view breaks its lines there),
+/// as in DesignOptPy. An empty `history` gives a history without records, which the view shows
+/// with its note. The function cannot fail.
+pub fn bayesian_history(result: &BayesianOptimizationResult) -> BayesianHistory {
+    BayesianHistory {
+        initial_objective_value: result.initial_objective_value,
+        records: result
+            .history
+            .iter()
+            .map(|record| BayesianHistoryRecord {
+                iteration: record.iteration,
+                objective_value: record.objective_value,
+                predicted_improvement: record.predicted_improvement.to_vec(),
+            })
+            .collect(),
+        n_iterations: result.n_iterations,
+    }
 }
 
 /// Return an `InvalidInput` error with the given message.

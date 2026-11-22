@@ -197,6 +197,11 @@ above the threshold withdraws it with `FinalObjectiveThresholdFailed`.
 it, with the same inputs, options, and deterministic callbacks, repeats the run. The entry points therefore take
 `rng: &mut (impl Rng + 'static)`.
 
+`designopt_examples::bayesian_progress` draws the retained records of a run: `bayesian_progress_1d` draws the progress
+frames of a one-variable run from the retained models and chronology fields (`evaluation_offset`,
+`previous_best_value`), and `bayesian_history` reads the scalar history of a run of any dimension for
+`designopt_plotting::bayesian_history_svg`.
+
 ## Not ported
 
 DesignOptPy also has the fast options `likelihood_gradient="analytic"` and `acquisition_gradient="analytic"`.

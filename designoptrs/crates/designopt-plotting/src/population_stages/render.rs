@@ -84,8 +84,8 @@ const RING_DOTTED: &str = "1.7 2.3";
 /// the layout depends on the history and the options only: the bound limits, the legend slots,
 /// the title height of the longest title of all records, and a reserved line for the note
 /// `faded legend entries: not drawn in this frame`, which a frame with faded entries shows. Pass
-/// `|k| population_stage_svg(&history, Some(k), contour, &options, &plot)` to a frame writer to
-/// write an animation.
+/// `|k| population_stage_svg(&history, Some(k), contour, &options, &plot)` to
+/// [`write_frame_sequence`](crate::animation::write_frame_sequence) to write an animation.
 ///
 /// Limits (not ported from DesignOptPy): plain text instead of math text (`x1`, `×`); no filled
 /// contour field and no automatic Matplotlib contour levels; ring names and stack notes use the
@@ -95,8 +95,9 @@ const RING_DOTTED: &str = "1.7 2.3";
 /// panel size through `plot.width` and `plot.height` instead.
 ///
 /// Errors: the errors of [`population_stage_data`](super::population_stage_data), invalid `plot`
-/// options, more design markers than `plot.max_points`, and a figure wider or taller than 32768
-/// pixels.
+/// options, a `plot.x_scale` or `plot.y_scale` that is not linear ("this plot draws linear axes
+/// only: set x_scale and y_scale to linear", because the panels draw linear axes), more design
+/// markers than `plot.max_points`, and a figure wider or taller than 32768 pixels.
 pub fn population_stage_svg(
     history: &PopulationStageHistory<'_>,
     frame: Option<usize>,

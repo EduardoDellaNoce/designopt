@@ -88,6 +88,19 @@
   designs do not set the vertical range, and a band edge that overflows to an infinity is an input error.
   `BayesianFrame::interval_95`, `BayesianAcquisitionPanel::is_numerically_zero`, and `upper_limit` return the drawn
   decisions. Result signal: none; this is a new figure.
+- Add `bayesian_history_svg(history, options, plot)`, the scalar history of a Bayesian run of any dimension (the
+  DesignOptPy `plot_bayesian_history` view), from a `BayesianHistory` (`initial_objective_value: Option<f64>`,
+  `BayesianHistoryRecord` values with `iteration`, `objective_value`, and `predicted_improvement`, and
+  `n_iterations`). The upper panel draws the best objective as a step line, on the logarithmic axis of
+  `AxisScale::Log` exactly when `BayesianHistory::objective_axis_is_logarithmic` holds (the DesignOptPy wide-range
+  rule); the lower panel draws the largest acquisition value of each record from 0 upward, or the note `no retained
+  acquisition iteration`. Lines join only neighbors one iteration apart with finite values
+  (`BayesianHistory::segments`), so retention gaps and records without candidates break them. The title names the
+  retained and completed iteration counts. `objective_points` and `acquisition_points` return the drawn points. The
+  view chooses its own scales, so a `plot.x_scale` or `plot.y_scale` that is not linear is an input error. It needs no
+  model. Result signal: none; this is a new figure.
+- The rustdoc of `bayesian_frame_svg` and `population_stage_svg` now names the input error for a `plot.x_scale` or
+  `plot.y_scale` that is not linear, which both figures already returned.
 - Add the internal marker shapes plus and star and an open marker drawing (outline, width, dash) for
   the stage views. Existing figures are unchanged.
 - Add `serde_json` (with `float_roundtrip`) as a dev-dependency, so the tests read the reference

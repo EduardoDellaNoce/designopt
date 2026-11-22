@@ -52,6 +52,13 @@
   evaluation error. The plot calls are outside the solver counts. `designopt_examples::bayesian` and its seeded
   results do not change. Result signal: none.
 - Add the reference vector `G103-bayesian-frames.json` to the test data (a copy of the `designopt-plotting` file).
+- Add `bayesian_progress::bayesian_history(result)`, which copies the initial incumbent, the iteration number, best
+  objective, and candidate scores of each retained record, and the completed iteration count of a
+  `designopt_point::bayesian` result of any dimension into the `BayesianHistory` of
+  `designopt_plotting::bayesian_history_svg` (DesignOptPy `plot_bayesian_history`). It needs no model, calls nothing,
+  and cannot fail. Result signal: none.
+- Add the reference vector `G104-progress-controls.json` (frame names, objective-curve modes, grid cap, and
+  acquisition texts and scores) to the test data.
 
 ### Tutorial 06 dashboard
 

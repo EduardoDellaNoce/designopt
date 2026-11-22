@@ -535,6 +535,10 @@ iteration history, then call
   `objective_curve`, and `frame_stride`. `ObjectiveCurve::Evaluate` (default) evaluates the objective once with all
   grid rows; `Omit` draws no curve and `Supplied(curve)` draws a given `(n, 2)` curve, and both need `None` as the
   objective. Every check runs before that call, and the plot calls are outside the solver counts.
+- `bayesian_history(&result)` reads the scalar history of a run of any dimension without a model:
+  `designopt_plotting::bayesian_history_svg` draws the best objective after each retained iteration (on a logarithmic
+  axis for a wide positive history) and the largest acquisition value of each iteration. Retention gaps break both
+  lines.
 
 ## Read numerical result signals
 

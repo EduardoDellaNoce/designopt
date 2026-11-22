@@ -425,3 +425,210 @@ fn missing_models_are_input_errors() -> Result<()> {
     );
     Ok(())
 }
+
+/// The frame names, the objective-curve modes, the grid cap, and the acquisition choice follow
+/// DesignOptPy `plot_bayesian_progress_1d`.
+///
+/// Fixture: `G104-progress-controls.json` on the chronology of `stage_result` with a five-point
+/// grid. Frame names: records at iterations 1, 5, 10, and 100 with strides 1 to 4 (`Omit`, no
+/// objective). Objective curve: `Evaluate` with a counting objective, `Omit`, and the supplied
+/// curve `[[-1, 1], [0, 0], [1, 1]]`; the row counts of the objective calls, the curve label and
+/// points, and the scale of the expected-improvement zero test. Grid cap: 11 points above the cap
+/// 10 is an input error with the DesignOptPy text (without the period) and no call; 5 points at
+/// the cap 5 make one call. Acquisition: `ExpectedImprovement`, `ProbabilityOfImprovement`, and a
+/// `Custom` callback `0.5 (x + 1)`, each with a unit model (mean 0, deviation 1) and a flat model
+/// (mean 10, deviation `1e-3`): the initial-frame note, the panel title and y label lines in the
+/// SVG, the numerically-zero flag, the upper limit, the drawn scores, and for a zero note its
+/// first and last lines, its largest value, and its scale. The line label of the vector has no
+/// Rust counterpart (the frame draws no hidden label). Scores, scales, and limits compare with
+/// absolute tolerance `1e-12`; names, texts, flags, and call counts exactly.
+///
+/// Regression: hidden objective work, an unchecked grid size, unpadded names, or frames that show
+/// expected improvement for a run that used another acquisition.
+#[test]
+fn objective_curve_and_grid_cap_match_the_reference_vector() -> Result<()> {
+    let vector = vector("G104-progress-controls.json");
+    let bounds = interval();
+    let plot = PlotOptions::default();
+    let unit: Rc<dyn SurrogateModel> = ConstantSurrogate::shared(0.0, 1.0);
+    for case in vector["frame_names"].as_array().expect("frame_names") {
+        let iterations: Vec<usize> =
+            serde_json::from_value(case["retained_iterations"].clone()).expect("iterations");
+        let figures = bayesian_progress_1d(
+            &stage_result(&iterations, unit.clone()),
+            &bounds,
+            None,
+            &mut AcquisitionFunction::default(),
+            &BayesianProgressOptions {
+                frame_stride: case["frame_stride"].as_u64().expect("stride") as usize,
+                ..five_points(ObjectiveCurve::Omit)
+            },
+            &plot,
+        )?;
+        let expected: Vec<String> =
+            serde_json::from_value(case["frame_names"].clone()).expect("names");
+        assert_eq!(names(&figures), expected, "{case}");
+    }
+
+    let result = stage_result(&[1, 2], unit.clone());
+    let calls = RefCell::new(Vec::new());
+    let mut objective = counting_objective(&calls);
+    for case in vector["objective_curve"]
+        .as_array()
+        .expect("objective_curve")
+    {
+        let curve = match case["objective_curve"].as_str() {
+            Some("evaluate") => ObjectiveCurve::Evaluate,
+            Some("omit") => ObjectiveCurve::Omit,
+            _ => {
+                let rows = pairs(&case["objective_curve"]);
+                ObjectiveCurve::Supplied(Array2::from_shape_fn((rows.len(), 2), |(r, c)| {
+                    rows[r][c]
+                }))
+            }
+        };
+        let passed: Option<&mut dyn Objective> = match curve {
+            ObjectiveCurve::Evaluate => Some(&mut objective),
+            _ => None,
+        };
+        calls.borrow_mut().clear();
+        let figures = bayesian_progress_1d(
+            &result,
+            &bounds,
+            passed,
+            &mut AcquisitionFunction::default(),
+            &five_points(curve),
+            &plot,
+        )?;
+        let what = case["name"].as_str().expect("name");
+        let expected_calls: Vec<usize> =
+            serde_json::from_value(case["objective_calls"].clone()).expect("calls");
+        assert_eq!(*calls.borrow(), expected_calls, "{what}");
+        assert_eq!(figures.len(), 3, "{what}");
+        for figure in &figures {
+            let frame = &figure.frame;
+            match case["curve_label"].as_str() {
+                None => assert!(frame.objective_curve.is_none(), "{what}"),
+                Some(label) => {
+                    let drawn = frame.objective_curve.as_ref().expect("curve");
+                    assert_eq!(drawn.label, label, "{what}");
+                    assert!(figure.plot.svg.contains(&format!(">{label}<")), "{what}");
+                    assert_pairs_close(&drawn.points, &pairs(&case["curve_points"]), what);
+                }
+            }
+            let scale = frame
+                .acquisition
+                .zero_test
+                .as_ref()
+                .expect("zero test")
+                .scale;
+            assert_close(&[scale], &[case["objective_scale"].as_f64().unwrap()], what);
+        }
+    }
+
+    for case in vector["grid_cap"].as_array().expect("grid_cap") {
+        calls.borrow_mut().clear();
+        let drawn = bayesian_progress_1d(
+            &result,
+            &bounds,
+            Some(&mut objective),
+            &mut AcquisitionFunction::default(),
+            &BayesianProgressOptions {
+                number_evaluation_points: case["number_evaluation_points"].as_u64().unwrap()
+                    as usize,
+                max_evaluation_points: case["max_evaluation_points"].as_u64().unwrap() as usize,
+                ..BayesianProgressOptions::default()
+            },
+            &plot,
+        );
+        match (case["error"].as_str(), drawn) {
+            (Some(error), Err(DesignOptError::InvalidInput(message))) => {
+                assert_eq!(message, error.trim_end_matches('.'));
+            }
+            (None, Ok(figures)) => assert_eq!(figures.len(), 3),
+            (error, drawn) => panic!("{error:?}: {:?}", drawn.map(|f| f.len())),
+        }
+        let expected_calls: Vec<usize> =
+            serde_json::from_value(case["objective_calls"].clone()).expect("calls");
+        assert_eq!(*calls.borrow(), expected_calls, "{case}");
+    }
+
+    for case in vector["acquisition"].as_array().expect("acquisition") {
+        let what = case["name"].as_str().expect("name");
+        let model: Rc<dyn SurrogateModel> = if what.ends_with("flat-model") {
+            ConstantSurrogate::shared(10.0, 1e-3)
+        } else {
+            ConstantSurrogate::shared(0.0, 1.0)
+        };
+        let mut supplied =
+            |points: ArrayView2<'_, f64>,
+             _: &dyn SurrogateModel,
+             _: f64,
+             _: f64|
+             -> Result<Array1<f64>> { Ok(points.column(0).mapv(|x| 0.5 * (x + 1.0))) };
+        let mut acquisition = match case["acquisition_function"].as_str().expect("choice") {
+            "probability_of_improvement" => AcquisitionFunction::ProbabilityOfImprovement,
+            choice if choice.starts_with("custom") => AcquisitionFunction::Custom(&mut supplied),
+            _ => AcquisitionFunction::ExpectedImprovement,
+        };
+        let figures = bayesian_progress_1d(
+            &stage_result(&[1, 2], model),
+            &bounds,
+            Some(&mut objective),
+            &mut acquisition,
+            &five_points(ObjectiveCurve::Evaluate),
+            &plot,
+        )?;
+        let initial = &figures[0].plot.svg;
+        for key in ["initial_frame_note", "initial_panel_title"] {
+            assert!(
+                initial.contains(&format!(">{}<", case[key].as_str().unwrap())),
+                "{what}"
+            );
+        }
+        let frames = case["frames"].as_array().expect("frames");
+        assert_eq!(figures.len(), frames.len() + 1, "{what}");
+        for (figure, expected) in figures[1..].iter().zip(frames) {
+            let (svg, panel) = (&figure.plot.svg, &figure.frame.acquisition);
+            assert_eq!(figure.frame.title, expected["title"].as_str().unwrap());
+            for key in ["panel_title_lines", "y_label_lines"] {
+                for line in expected[key].as_array().expect("lines") {
+                    let line = line.as_str().expect("line");
+                    assert!(svg.contains(&format!(">{line}<")), "{what}: {line}");
+                }
+            }
+            let zero = expected["numerically_zero"].as_bool().expect("flag");
+            assert_eq!(panel.is_numerically_zero(), zero, "{what}");
+            assert_close(
+                &[panel.upper_limit()],
+                &[expected["upper_limit"].as_f64().unwrap()],
+                what,
+            );
+            let values = panel.values.as_deref().expect("scores");
+            assert_close(values, &numbers(&expected["scores"]), what);
+            if zero {
+                for key in ["zero_note_first_line", "zero_note_last_line"] {
+                    let line = expected[key].as_str().unwrap();
+                    assert!(svg.contains(&format!(">{line}<")), "{what}: {line}");
+                }
+                let test = panel.zero_test.as_ref().expect("zero test");
+                assert_eq!(
+                    test.scale_label,
+                    expected["zero_note_scale_label"].as_str().unwrap()
+                );
+                let largest = values.iter().copied().fold(0.0, f64::max);
+                assert_close(
+                    &[largest, test.scale],
+                    &[
+                        expected["zero_note_largest"].as_f64().unwrap(),
+                        expected["zero_note_scale"].as_f64().unwrap(),
+                    ],
+                    what,
+                );
+            } else {
+                assert!(!svg.contains("numerically zero"), "{what}");
+            }
+        }
+    }
+    Ok(())
+}
