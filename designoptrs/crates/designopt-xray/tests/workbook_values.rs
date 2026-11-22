@@ -610,4 +610,118 @@ fn opendocument_workbook_follows_the_python_reference_vector() {
         config.samples_per_pair as u64,
         expected["number_samples_per_plot"].as_u64().unwrap()
     );
+    // An `.ods` file gets the identity record of an `.xlsx` file.
+    let record = config.source_workbook.unwrap();
+    assert_eq!(record.size_bytes, std::fs::metadata(&path).unwrap().len());
+    assert_eq!(record.sha256.len(), 64);
+}
+
+/// Copy the crash workbook of this crate into `folder` as `name`, set its modification time to
+/// 2000-02-29T12:34:56.1234567Z (a multiple of 100 nanoseconds, the Windows file-time resolution), and return the path.
+fn timed_crash_workbook(folder: &std::path::Path, name: &str) -> std::path::PathBuf {
+    let source =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/XRayInputCarCrash.xlsx");
+    let path = folder.join(name);
+    std::fs::copy(source, &path).unwrap();
+    let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+    file.set_modified(std::time::UNIX_EPOCH + std::time::Duration::new(951_827_696, 123_456_700))
+        .unwrap();
+    path
+}
+
+/// Read a workbook file with the registered crash evaluator ID, which binds no model.
+fn read_crash_workbook(path: &std::path::Path) -> XRayConfig {
+    designopt_xray::workbook::read_xray_workbook(
+        path,
+        "examples.constant_force_crash",
+        "1",
+        &XRayResourceLimits::default(),
+        &designopt_io::workbook::WorkbookLimits::default(),
+    )
+    .unwrap()
+}
+
+/// Reading a copy of the crash workbook records its identity as DesignOptPy records it: the absolute path of the
+/// copy without a Windows verbatim prefix, the file size, the modification time `2000-02-29T12:34:56.123456700Z`, and
+/// the SHA-256 digest of the bytes. The session JSON holds the record in its configuration, and a restored session
+/// keeps it. Fixture: `tests/data/XRayInputCarCrash.xlsx`, 14,441 bytes, whose digest was computed with Python
+/// `hashlib.sha256`. Comparison: exact.
+/// Regression: the import loses its provenance or writes another time format than DesignOptPy.
+#[test]
+fn reading_a_workbook_file_records_its_path_size_time_and_digest() {
+    let folder = TemporaryFolder::new("identity");
+    let path = timed_crash_workbook(&folder.0, "crash.xlsx");
+    let config = read_crash_workbook(&path);
+    let record = config.source_workbook.clone().unwrap();
+    assert!(!record.path.starts_with(r"\\?\"), "{}", record.path);
+    assert!(std::path::Path::new(&record.path).is_absolute());
+    assert_eq!(
+        std::fs::canonicalize(&record.path).unwrap(),
+        std::fs::canonicalize(&path).unwrap()
+    );
+    assert_eq!(record.size_bytes, 14_441);
+    assert_eq!(
+        record.modified_utc.as_deref(),
+        Some("2000-02-29T12:34:56.123456700Z")
+    );
+    assert_eq!(
+        record.sha256,
+        "88a16476fe63a2a032d357f45f6f4bed4decb9a21d2f77188a3423d702a1f6f1"
+    );
+    let session =
+        designopt_xray::XRaySession::new(designopt_xray::XRayDomain::new(config).unwrap());
+    let bytes = session.session_json().unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        json["configuration"]["source_workbook"]["modified_utc"],
+        "2000-02-29T12:34:56.123456700Z"
+    );
+    let restored = designopt_xray::XRaySession::from_session_json(
+        &bytes,
+        &XRayResourceLimits::default(),
+        &designopt_xray::SessionInputLimits::default(),
+    )
+    .unwrap();
+    assert_eq!(restored.domain.config().source_workbook, Some(record));
+}
+
+/// Two copies of one workbook at different paths give different identity records and the same numerical
+/// configuration, the text that the freshness checks compare. A workbook value tree gives no record, also when its
+/// `Native Configuration` JSON holds one.
+/// Regression: provenance makes evidence stale, or a value tree carries a record that no file read made.
+#[test]
+fn workbook_identity_does_not_change_the_numerical_configuration() {
+    let folder = TemporaryFolder::new("identity-copies");
+    let first = read_crash_workbook(&timed_crash_workbook(&folder.0, "first.xlsx"));
+    let second = read_crash_workbook(&timed_crash_workbook(&folder.0, "second.xlsx"));
+    assert_ne!(first.source_workbook, second.source_workbook);
+    assert_eq!(
+        first.source_workbook.as_ref().unwrap().sha256,
+        second.source_workbook.as_ref().unwrap().sha256
+    );
+    assert_eq!(
+        first.numerical_configuration().unwrap(),
+        second.numerical_configuration().unwrap()
+    );
+    let mut native = configuration_workbook(&first).unwrap();
+    let native_sheet = native
+        .sheets
+        .iter_mut()
+        .find(|sheet| sheet.name == "Native Configuration")
+        .unwrap();
+    // A hand-written native record with an identity does not reach the value-tree result.
+    let CellValue::Text(json) = &native_sheet.rows[1][1] else {
+        panic!("native configuration cell is text");
+    };
+    let mut record: serde_json::Value = serde_json::from_str(json).unwrap();
+    record["source_workbook"] = serde_json::to_value(&first.source_workbook).unwrap();
+    native_sheet.rows[1][1] = CellValue::Text(record.to_string());
+    let tree = configuration_from_workbook(
+        &native,
+        "examples.constant_force_crash",
+        "1",
+        &XRayResourceLimits::default(),
+    )
+    .unwrap();
+    assert_eq!(tree.source_workbook, None);
 }

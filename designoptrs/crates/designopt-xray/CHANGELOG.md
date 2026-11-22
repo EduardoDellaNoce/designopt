@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### Imported-workbook identity
+
+- Add `SourceWorkbook { path, size_bytes, modified_utc, sha256 }` and the field `XRayConfig::source_workbook: Option<SourceWorkbook>`
+  (default `None`; saved records without the field read back with `None`). The workbook file readers set it: the
+  canonical path without a Windows verbatim prefix, the file size, the modification time as UTC text with nine
+  fraction digits (`None` before 1970 or after 9999-12-31T23:59:59.999999999Z), and the SHA-256 digest of the file,
+  streamed in 1 MiB chunks within `zip.max_file_bytes`. DesignOptPy writes the same text for the same file. A value tree
+  and `configuration_workbook` give `None`. Result signal: none; `numerical_configuration` leaves the record out, so it
+  never makes evidence stale. The session schema stays version 5.
+- Add the tests `reading_a_workbook_file_records_its_path_size_time_and_digest` and
+  `workbook_identity_does_not_change_the_numerical_configuration`.
+
 ### OpenDocument workbook input
 
 - `read_xray_workbook`, `read_xray_workbook_choosing_evaluator`, and `read_xray_workbook_with_samples` read

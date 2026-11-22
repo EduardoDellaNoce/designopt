@@ -6,11 +6,12 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+use crate::digest::{Sha256, hexadecimal};
 use crate::{
     ConfigurationSource, DesignParameter, DesignVariable, LegendStyleOptions, LineStyleCode,
     LineStyleOptions, MarkerCode, MarkerCriterion, MarkerStyleOptions, PaintColor,
-    PatchStyleOptions, ProjectionView, QuantityOfInterest, Result, TextStyleOptions, XRayConfig,
-    XRayDisplayOptions, XRayError, XRayResourceLimits,
+    PatchStyleOptions, ProjectionView, QuantityOfInterest, Result, SourceWorkbook,
+    TextStyleOptions, XRayConfig, XRayDisplayOptions, XRayError, XRayResourceLimits,
 };
 use designopt_core::DesignBox;
 use designopt_io::literals::{
@@ -126,6 +127,11 @@ pub fn has_stored_samples(data: &WorkbookData) -> bool {
 /// Formula evaluation and Python literals are unavailable.
 /// A blank `Color of points where violated` cell uses its cell fill, and red when it has no fill. An `.ods` cell gives
 /// the background color of its cell style chain; it has no theme or tint.
+///
+/// Provenance: the result holds `XRayConfig::source_workbook`, the path, size, modification time, and SHA-256 digest
+/// of the file. The reader computes it after the bounded workbook read and before it builds the configuration, so
+/// a rejected archive costs no digest. The digest reads the file a second time, in chunks of 1 MiB, bounded by
+/// `workbook_limits.zip.max_file_bytes`; a file that changes between the two reads is not detected.
 pub fn read_xray_workbook(
     path: impl AsRef<Path>,
     evaluator_id: &str,
@@ -147,7 +153,7 @@ pub fn read_xray_workbook(
 /// Input: `choose_evaluator` receives whether the workbook has a Stored Samples sheet (see
 /// `has_stored_samples`) and returns the evaluator ID, for example the blank ID of stored rows or a
 /// registered model. The other inputs are those of `read_xray_workbook`.
-/// Output: the configuration of `read_xray_workbook` with the chosen ID.
+/// Output: the configuration of `read_xray_workbook` with the chosen ID and the file identity.
 /// The file is read, bounded, and parsed once, for its values and for the cell fills of the quantity sheet.
 pub fn read_xray_workbook_choosing_evaluator<'a>(
     path: impl AsRef<Path>,
@@ -156,29 +162,141 @@ pub fn read_xray_workbook_choosing_evaluator<'a>(
     limits: &XRayResourceLimits,
     workbook_limits: &WorkbookLimits,
 ) -> Result<XRayConfig> {
+    let path = path.as_ref();
     let (data, fills) =
-        read_workbook_with_cell_fills(&path, workbook_limits, &[], QUANTITIES_SHEET)?;
+        read_workbook_with_cell_fills(path, workbook_limits, &[], QUANTITIES_SHEET)?;
+    let source = source_workbook(path, workbook_limits.zip.max_file_bytes)?;
     let evaluator_id = choose_evaluator(has_stored_samples(&data));
-    configuration_with_fills(&data, evaluator_id, evaluator_version, limits, None, &fills)
+    let mut config =
+        configuration_with_fills(&data, evaluator_id, evaluator_version, limits, None, &fills)?;
+    config.source_workbook = Some(source);
+    Ok(config)
 }
 
 /// Read a workbook and use `sample_data` as the stored observations, without reading its Stored Samples sheet.
 /// The sheet may be large or malformed. The `physical_feasibility_columns` value is not parsed, so a malformed value does not fail.
 /// The configuration sheets must still be valid. The evaluator ID must be blank.
 /// The file-level structural preflight of the XLSX or ODS reader still counts every sheet.
+/// The result holds the file identity `XRayConfig::source_workbook`, as `read_xray_workbook` computes it.
 pub fn read_xray_workbook_with_samples(
     path: impl AsRef<Path>,
     limits: &XRayResourceLimits,
     workbook_limits: &WorkbookLimits,
     sample_data: crate::XRaySampleData,
 ) -> Result<XRayConfig> {
+    let path = path.as_ref();
     let (data, fills) = read_workbook_with_cell_fills(
-        &path,
+        path,
         workbook_limits,
         &[STORED_SAMPLES_SHEET],
         QUANTITIES_SHEET,
     )?;
-    configuration_with_fills(&data, "", "", limits, Some(sample_data), &fills)
+    let source = source_workbook(path, workbook_limits.zip.max_file_bytes)?;
+    let mut config = configuration_with_fills(&data, "", "", limits, Some(sample_data), &fills)?;
+    config.source_workbook = Some(source);
+    Ok(config)
+}
+
+/// The last whole second that Python `datetime` represents, 9999-12-31T23:59:59Z, in seconds after the Unix epoch.
+const LAST_UTC_SECOND: u64 = 253_402_300_799;
+
+/// Return the path, size, modification time, and SHA-256 digest of one workbook file.
+///
+/// Inputs: the path of a file that passed the bounded workbook read, and the byte bound of that read.
+/// Output: the `SourceWorkbook` record. The path is `std::fs::canonicalize` of `path` with a Windows verbatim
+/// prefix removed (see `SourceWorkbook::path`). The size and the time come from the metadata of the opened file.
+/// The digest streams the file in chunks of 1 MiB, so the memory does not grow with the file.
+/// Errors: `Io` when the path cannot be resolved or the file cannot be opened or read; `InvalidInput` when the
+/// file holds more than `max_file_bytes` bytes, because it grew after the workbook read.
+fn source_workbook(path: &Path, max_file_bytes: usize) -> Result<SourceWorkbook> {
+    use std::io::Read;
+    let file_error = |error: std::io::Error| XRayError::Io(format!("workbook identity: {error}"));
+    let canonical = std::fs::canonicalize(path).map_err(file_error)?;
+    let mut file = std::fs::File::open(&canonical).map_err(file_error)?;
+    let metadata = file.metadata().map_err(file_error)?;
+    let mut digest = Sha256::new();
+    let mut buffer = vec![0u8; 1 << 20];
+    let mut total = 0usize;
+    loop {
+        let read = match file.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(read) => read,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(file_error(error)),
+        };
+        total = total.saturating_add(read);
+        if total > max_file_bytes {
+            return Err(invalid(
+                "the workbook grew beyond zip.max_file_bytes after it was read",
+            ));
+        }
+        digest.update(&buffer[..read]);
+    }
+    Ok(SourceWorkbook {
+        path: identity_path(&canonical),
+        size_bytes: metadata.len(),
+        modified_utc: metadata.modified().ok().and_then(utc_text),
+        sha256: hexadecimal(&digest.finish()),
+    })
+}
+
+/// Return a canonical path as text without a Windows verbatim prefix.
+///
+/// `\\?\C:\...` becomes `C:\...`, and `\\?\UNC\server\share\...` becomes `\\server\share\...`, the form
+/// that Python `Path.resolve()` gives. Any other path is unchanged. A part that is not valid Unicode becomes the
+/// replacement character U+FFFD.
+fn identity_path(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = text.strip_prefix(r"\\?\") {
+        rest.to_owned()
+    } else {
+        text.into_owned()
+    }
+}
+
+/// Format a time as `YYYY-MM-DDTHH:MM:SS.fffffffffZ` in UTC, with exact nanoseconds.
+///
+/// Input: a file time. Output: the text, or `None` for a time before 1970-01-01 or after
+/// 9999-12-31T23:59:59.999999999Z, the last instant of Python `datetime`, so DesignOptPy gives `None` for the
+/// same files. The whole seconds go through the date conversion; the fraction stays an integer, so no rounding
+/// changes a digit.
+///
+/// Theory: the conversion counts whole days since 1970-01-01 and converts the day count to a calendar date. The
+/// date step starts each year on March 1, so the leap day is the last day of a year. Leap years then follow from
+/// whole 400-year eras of 146,097 days and the 4/100/400 year rules of the proleptic Gregorian calendar. This
+/// method is the days-to-civil algorithm of Howard Hinnant. Leap seconds are not counted, which is the convention
+/// of the system clock and of Python `datetime`.
+fn utc_text(time: std::time::SystemTime) -> Option<String> {
+    let elapsed = time.duration_since(std::time::UNIX_EPOCH).ok()?;
+    let seconds = elapsed.as_secs();
+    if seconds > LAST_UTC_SECOND {
+        return None;
+    }
+    let (days, second_of_day) = (seconds / 86_400, seconds % 86_400);
+    // Shift the day count so day zero is 0000-03-01.
+    let shifted = days + 719_468;
+    let era = shifted / 146_097;
+    let day_of_era = shifted % 146_097; // 0 to 146,096
+    let year_of_era =
+        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365; // 0 to 399
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100); // 0 to 365
+    let month_from_march = (5 * day_of_year + 2) / 153; // 0 = March, 11 = February
+    let day = day_of_year - (153 * month_from_march + 2) / 5 + 1;
+    let month = if month_from_march < 10 {
+        month_from_march + 3
+    } else {
+        month_from_march - 9
+    };
+    let year = era * 400 + year_of_era + u64::from(month <= 2);
+    Some(format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{:09}Z",
+        second_of_day / 3_600,
+        second_of_day / 60 % 60,
+        second_of_day % 60,
+        elapsed.subsec_nanos()
+    ))
 }
 
 /// Parse native workbook values into a validated domain, with explicit evaluator identity and independently bounded input parsing.
@@ -348,6 +466,9 @@ fn configuration_with_fills(
     config.variables = vars;
     config.quantities = qs;
     config.evaluator_id = evaluator_id.into();
+    // A value tree never carries a file identity, also when a hand-written native sheet holds one.
+    // Only the file readers set it, from the file that they read.
+    config.source_workbook = None;
     config.evaluator_version = evaluator_version.into();
     config.limits = limits.clone();
     // The native sheet gives only the optimization fields that have no workbook key. See below.
@@ -1492,6 +1613,8 @@ pub fn configuration_workbook(config: &XRayConfig) -> Result<WorkbookData> {
         display: config.display.clone(),
         performance_deficit_options: config.performance_deficit_options.clone(),
         physical_deficit_options: config.physical_deficit_options.clone(),
+        // The identity describes a read file, not the workbook that this function writes.
+        source_workbook: None,
     };
     let native = Sheet {
         name: "Native Configuration".into(),

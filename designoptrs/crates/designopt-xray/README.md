@@ -963,6 +963,17 @@ Only for `retain_raw_measures` is the default the value of the `Native Configura
 The value-tree route `configuration_from_workbook` has no fills, so a blank color is red. The reader does not import
 Python literals, and it reads only the portable keys of the plotting options.
 It reads cached formula results and never calculates workbook formulas.
+
+The file readers `read_xray_workbook`, `read_xray_workbook_choosing_evaluator`, and `read_xray_workbook_with_samples`
+record the identity of the file in `XRayConfig::source_workbook`, a `SourceWorkbook` with four fields, as DesignOptPy
+records it: `path` (the canonical absolute path, without a Windows `\\?\` prefix), `size_bytes`, `modified_utc`
+(`YYYY-MM-DDTHH:MM:SS.fffffffffZ` with exact nanoseconds, or `None` before 1970 or after 9999-12-31), and `sha256` (64
+lowercase hexadecimal digits of the file bytes). The record is provenance, the origin of the imported values. A path,
+a size, and a time do not identify content, so the digest identifies the bytes that the reader read. The reader
+computes the record after the bounded workbook read, from a second chunked read of the file. The record is not a
+numerical input: `numerical_configuration` leaves it out, so it never makes evidence stale, and an edit keeps it. A
+value tree read with `configuration_from_workbook` has `None`. The session JSON writes it inside `configuration`, and
+the schema version stays 5; a session without the field reads back with `None`.
 `ConfigurationSource` provides an extension interface for other configuration loaders.
 
 ## Work limits and qualification

@@ -356,6 +356,34 @@ pub enum ProjectionView {
     Matrix,
 }
 
+/// The identity of the workbook file that a configuration was read from: its provenance.
+///
+/// A workbook file reader (`workbook::read_xray_workbook` and its variants) creates this record after the file has
+/// passed the bounded workbook read and before it builds the configuration. The record names the file, its size,
+/// its modification time, and a digest of its bytes, for `.xlsx` and `.ods` files alike. DesignOptPy writes the
+/// same four fields with the same text for the same file (`SourceWorkbook` of `designoptpy.sso.xray`).
+///
+/// Theory: a path, a size, and a time do not identify content. A copy, a rename, or an edit with a preserved time
+/// changes them independently of the values. The SHA-256 digest identifies the bytes that the reader read. The
+/// record describes the file when the reader opened it; a file that changes during the read is not detected.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SourceWorkbook {
+    /// Absolute path of the workbook as read, from `std::fs::canonicalize` with a Windows verbatim prefix removed:
+    /// `\\?\C:\...` becomes `C:\...`, and `\\?\UNC\server\share\...` becomes `\\server\share\...`. A path
+    /// that is not valid Unicode keeps replacement characters (U+FFFD) in place of the invalid parts.
+    pub path: String,
+    /// File size in bytes, from the file metadata.
+    pub size_bytes: u64,
+    /// Modification time in Coordinated Universal Time (UTC) as `YYYY-MM-DDTHH:MM:SS.fffffffffZ`, with nine
+    /// fraction digits (exact nanoseconds), in the proleptic Gregorian calendar without leap seconds. `None` when
+    /// the time lies before 1970-01-01, after 9999-12-31T23:59:59.999999999Z (the last instant of Python
+    /// `datetime`, so both languages agree), or is unavailable.
+    pub modified_utc: Option<String>,
+    /// SHA-256 digest of the file bytes as 64 lowercase hexadecimal digits.
+    pub sha256: String,
+}
+
 /// Complete declared numerical and display inputs. Edit a copy, then install it atomically.
 /// Evaluator IDs identify registered Rust code. They never import Python or dynamic source text.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -428,6 +456,14 @@ pub struct XRayConfig {
     /// `performance_deficit_options`. Saved records without this field read back with the default.
     #[serde(default)]
     pub physical_deficit_options: MeasureDeficitOptions,
+    /// The identity of the workbook file that this configuration was read from: path, size, modification time,
+    /// and SHA-256 digest. It is provenance, the recorded origin of the imported values, not a numerical input:
+    /// `numerical_configuration` leaves it out, so it never makes evidence stale, and `with_display_from` keeps
+    /// the producing record. A later edit of the configuration keeps it, because it describes the import, not the
+    /// current state. Only the workbook file readers set it; a configuration built in code or from a workbook
+    /// value tree has `None`. Saved records without this field read back with the default.
+    #[serde(default)]
+    pub source_workbook: Option<SourceWorkbook>,
 }
 
 impl XRayConfig {
@@ -506,6 +542,7 @@ impl XRayConfig {
             display: XRayDisplayOptions::default(),
             performance_deficit_options: MeasureDeficitOptions::default(),
             physical_deficit_options: MeasureDeficitOptions::default(),
+            source_workbook: None,
         };
         result.validate()?;
         Ok(result)
@@ -850,6 +887,8 @@ impl XRayConfig {
         numerical.limits = XRayResourceLimits::default();
         numerical.batch_size = XRayConfig::DEFAULT_BATCH_SIZE;
         numerical.display = XRayDisplayOptions::default();
+        // The workbook identity is provenance, not a numerical input.
+        numerical.source_workbook = None;
         // The common bad class computes as the worst criterion, so both have one numerical identity.
         numerical.marker_criterion = Some(self.marker_criterion.unwrap_or_default());
         for variable in &mut numerical.variables {
@@ -880,6 +919,7 @@ impl XRayConfig {
     /// The current `marker_criterion` replaces the producing one when both compute with the same rule, that is,
     /// a switch between `None` and `Some(Worst)`: the window then shows the new bad classes without a new
     /// computation. Another criterion keeps the producing one, because it changes the computed markers.
+    /// The producing `source_workbook` stays, because it names the file that the producing inputs came from.
     pub fn with_display_from(&self, current: &Self) -> Self {
         let mut displayed = self.clone();
         displayed.monitor = current.monitor;
