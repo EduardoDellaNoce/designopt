@@ -409,8 +409,10 @@ fn reads_ascii_unchanged(name: &str) -> bool {
         "macroman",
     ];
     let key = name.to_ascii_lowercase().replace('-', "_");
+    // The number is plain decimal digits without a leading zero: Python knows `latin1`, not `latin01` or `latin+1`.
     let number = |prefix: &str| {
         key.strip_prefix(prefix)
+            .filter(|rest| rest.bytes().all(|byte| byte.is_ascii_digit()) && !rest.starts_with('0'))
             .and_then(|rest| rest.parse::<u32>().ok())
     };
     NAMES.contains(&key.as_str())
