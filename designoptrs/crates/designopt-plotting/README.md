@@ -204,6 +204,8 @@ below the current folder, write `index.html`, and open it. `--output DIRECTORY` 
 | `surrogate_residual_svg` | The same inputs as a residual plot: prediction minus observation against the observation, with ±1 standard deviation bars and a zero line. |
 | `surrogate_calibration_svg` | Observed coverage of Gaussian central intervals (mean ± z standard deviations) against the nominal coverage, with the identity line and the ±2 binomial standard-error band of a calibrated model. |
 | `surrogate_sections_svg` | Training designs and measures, a prediction closure, and `SectionPlotOptions`. One-variable sections through the training mean: one panel per selected measure and design variable with the predicted mean, the ±2 standard-deviation band, and the projected training data. One closure call per selected variable. |
+| `classifier_training_svg` | Two-column classifier training designs, `ClassLabels` (Boolean, numeric, or text labels and an optional positive class), and optional support vectors. The rows of the positive class are the accepted group (green circles), all other rows the rejected group (red crosses); support vectors get grey rings. The legend names the classes, such as "accepted (label: 1)" and "rejected (label: -1)". |
+| `classifier_training_scene` | The same groups for three-column designs as `Scene3d` points with legend entries, for composition with a decision-boundary scene. |
 | `truss_svg` | Node rows, zero-based member endpoints, two projection axes, optional member scalars, and optional displacements. Signed scalars use a diverging key named by `PlotOptions::color_label` (default "member value"); the undeformed shape is dashed. |
 | `diagnostic_svg` | Labeled explicit-coordinate curves/scatter, shaded bounds, and horizontal/vertical reference lines, on linear, logarithmic, or symmetric logarithmic axes. |
 | `contour_svg` | Extracted two-dimensional scalar-level segments with per-level legend labels and one inline label per connected curve. Signed levels use the diverging map; negative levels are dashed. |
@@ -509,6 +511,31 @@ assert_eq!((plot.plotted, plot.skipped), (8, 0));
 # Ok::<(), designopt_core::DesignOptError>(())
 ```
 
+## Classifier training data
+
+`classifier_training_svg(samples, labels, support_vectors, options)` draws two-column classifier training designs,
+and `classifier_training_scene(samples, labels, support_vectors)` returns three-column designs as `Scene3d` points.
+`ClassLabels` holds Boolean, numeric, or text labels and an optional positive class. The rows whose label equals the
+positive class (`==`) form the accepted group; all other rows form the rejected group. The default positive class is
+`true`, the largest numeric label, or the last distinct text label in code-point order, as in DesignOptPy
+`plot_classifier_training_data_2d` and `_3d`. A numeric or text class that equals no label and a NaN label are input
+errors. The legend names the classes: "accepted (label: p)", and "rejected (label: o)" for one other label,
+"rejected (other labels)" for more, or "rejected (no other label)" for none. Support vectors are grey rings in 2D and
+grey disks under the class markers in a scene; their legend key appears when at least one support vector is supplied.
+`plotted` counts the training rows. The figure shows training data; it does not evaluate the classifier.
+
+```rust
+use designopt_plotting::{ClassLabels, PlotOptions, classifier_training_svg};
+use ndarray::array;
+
+let samples = array![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]];
+let labels = ClassLabels::Numeric { labels: &[-1.0, 1.0, 1.0], positive_class: None };
+let plot = classifier_training_svg(samples.view(), labels, None, &PlotOptions::default())?;
+// The largest label, 1, is the positive class.
+assert!(plot.svg.contains("accepted (label: 1)") && plot.svg.contains("rejected (label: -1)"));
+# Ok::<(), designopt_core::DesignOptError>(())
+```
+
 ## Sampled boundaries and spatial scenes
 
 `level_crossings_1d`, `contours_2d`, and `isosurfaces_3d` use supplied coordinate nodes and scalar values.
@@ -537,7 +564,8 @@ Use finer caller-supplied sampling when the model needs greater boundary resolut
 It accepts at most one million triangles and 64 levels.
 
 `Scene3d` contains inspectable `Point3d`, `Line3d`, `Triangle3d`, and `Label3d` vectors.
-These primitives support classifier samples/support markers, spatial trajectories, hull facets, and candidate-region boundaries.
+These primitives support classifier samples and support markers (`classifier_training_scene`), spatial trajectories,
+hull facets, and candidate-region boundaries.
 `Camera3d` sets finite azimuth/elevation, original axis labels, and optional independent axis normalization.
 The default retains relative physical lengths. SVG screen axes state dimensionless camera coordinates.
 An orientation triad left of the scene identifies the original axes. Uniform screen scaling preserves projected shape.

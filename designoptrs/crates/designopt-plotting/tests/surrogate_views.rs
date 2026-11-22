@@ -1,8 +1,14 @@
 //! Protect the section figure of a model: its queries, its validation, its band, and its prediction check.
+//! Protect the classifier training figures: the positive-class groups, their legend texts, and the support
+//! vectors.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+use designopt_plotting::style::{BAD_COLOR, GOOD_COLOR};
+use designopt_plotting::{
+    ClassLabels, PlotOptions, classifier_training_scene, classifier_training_svg,
+};
 use designopt_plotting::{
     DesignOptError, Result, SectionPlotOptions, SectionPrediction, surrogate_sections_svg,
 };
@@ -35,6 +41,18 @@ fn matrix(value: &Value) -> Array2<f64> {
         .collect();
     let columns = rows.first().map_or(0, Vec::len);
     Array2::from_shape_vec((rows.len(), columns), rows.concat()).expect("rectangular matrix")
+}
+
+/// Convert a JSON list of number lists into a matrix with `columns` columns. The files write a matrix
+/// without rows as `[]`, which becomes a `(0, columns)` matrix.
+fn matrix_with_columns(value: &Value, columns: usize) -> Array2<f64> {
+    let rows = matrix(value);
+    if rows.nrows() == 0 {
+        Array2::zeros((0, columns))
+    } else {
+        assert_eq!(rows.ncols(), columns, "column count");
+        rows
+    }
 }
 
 /// Parse an SVG document completely and fail on malformed XML.
@@ -289,4 +307,156 @@ fn malformed_section_predictions_are_evaluation_errors() {
         &SectionPlotOptions::default(),
     );
     assert!(matches!(result, Err(DesignOptError::Evaluation(_))));
+}
+
+/// The accepted and the rejected groups of the classifier training scene and their legend texts equal those of
+/// DesignOptPy `plot_classifier_training_data_2d` for every case of the reference vector: Boolean, numeric, and
+/// text labels, with the default and with an explicit positive class, and numeric labels without rows. The
+/// two-column rows of the file get a zero third coordinate.
+/// Tolerance: exact (positions, row order, and texts).
+///
+/// Regression: every nonzero or nonempty label drawn as accepted, a wrong default class, a wrong rejected text,
+/// or an empty training set that fails in the default-class step.
+#[test]
+fn positive_class_partition_matches_the_reference_vector() -> Result<()> {
+    let vector = reference_vector("G152-positive-class.json");
+    let cases = vector["cases"].as_array().expect("cases");
+    assert_eq!(cases.len(), 7);
+    for case in cases {
+        let name = case["name"].as_str().expect("name");
+        let planar = matrix_with_columns(&case["samples"], 2);
+        let samples = Array2::from_shape_fn((planar.nrows(), 3), |(row, column)| {
+            if column < 2 {
+                planar[[row, column]]
+            } else {
+                0.0
+            }
+        });
+        let items = case["labels"].as_array().expect("labels");
+        let booleans: Vec<bool> = items.iter().filter_map(Value::as_bool).collect();
+        let numbers: Vec<f64> = items.iter().filter_map(Value::as_f64).collect();
+        let texts: Vec<&str> = items.iter().filter_map(Value::as_str).collect();
+        let positive = &case["positive_class"];
+        let labels = match case["label_kind"].as_str().expect("kind") {
+            "boolean" => ClassLabels::Boolean {
+                labels: &booleans,
+                positive_class: positive.as_bool(),
+            },
+            "numeric" => ClassLabels::Numeric {
+                labels: &numbers,
+                positive_class: positive.as_f64(),
+            },
+            "text" => ClassLabels::Text {
+                labels: &texts,
+                positive_class: positive.as_str(),
+            },
+            kind => panic!("unknown label kind {kind}"),
+        };
+        let scene = classifier_training_scene(samples.view(), labels, None)?;
+        let drawn = |color: [u8; 3]| -> Vec<[f64; 3]> {
+            scene
+                .points
+                .iter()
+                .filter(|point| point.color == color)
+                .map(|point| point.position)
+                .collect()
+        };
+        let expected = |key: &str| -> Vec<[f64; 3]> {
+            matrix_with_columns(&case[key], 2)
+                .rows()
+                .into_iter()
+                .map(|row| [row[0], row[1], 0.0])
+                .collect()
+        };
+        assert_eq!(
+            drawn(GOOD_COLOR),
+            expected("accepted_rows"),
+            "{name}: accepted rows"
+        );
+        assert_eq!(
+            drawn(BAD_COLOR),
+            expected("rejected_rows"),
+            "{name}: rejected rows"
+        );
+        let legend: Vec<&str> = scene
+            .legend
+            .iter()
+            .map(|entry| entry.label.as_str())
+            .collect();
+        let wanted = [
+            case["accepted_label"].as_str().expect("text"),
+            case["rejected_label"].as_str().expect("text"),
+        ];
+        assert_eq!(legend, wanted, "{name}: legend");
+    }
+    Ok(())
+}
+
+/// The two-dimensional training figure names both groups and the support vectors in its legend and counts the
+/// training rows only. Without support vectors, the legend has no support-vector key. Fixture: three samples with
+/// Boolean labels and one support vector at a training row.
+///
+/// Regression: a missing support-vector overlay or key, or support vectors counted as training samples.
+#[test]
+fn training_svg_names_groups_and_support_vectors() -> Result<()> {
+    let samples = array![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]];
+    let support = array![[1.0, 0.0]];
+    let labels = ClassLabels::Boolean {
+        labels: &[false, true, true],
+        positive_class: None,
+    };
+    let options = PlotOptions::default();
+    let plot = classifier_training_svg(samples.view(), labels, Some(support.view()), &options)?;
+    parse(&plot.svg);
+    assert_eq!((plot.plotted, plot.skipped), (3, 0));
+    for text in [
+        "accepted (label: true)",
+        "rejected (label: false)",
+        "support vector",
+        "training samples shown: 3; omitted as nonfinite: 0",
+    ] {
+        assert!(plot.svg.contains(text), "{text}");
+    }
+    let plain = classifier_training_svg(samples.view(), labels, None, &options)?;
+    assert!(!plain.svg.contains("support vector"));
+    Ok(())
+}
+
+/// Labels and positive classes outside the contract return `InvalidInput` with the shared texts: a text class
+/// that equals no label, a NaN label, and a label count other than the row count.
+///
+/// Regression: silent empty groups or labels assigned to the wrong rows.
+#[test]
+fn positive_class_errors_use_the_shared_texts() {
+    let samples = array![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]];
+    let cases = [
+        (
+            ClassLabels::Text {
+                labels: &["bad", "good"],
+                positive_class: Some("fair"),
+            },
+            "positive_class must equal one of the training labels",
+        ),
+        (
+            ClassLabels::Numeric {
+                labels: &[1.0, f64::NAN],
+                positive_class: None,
+            },
+            "labels must not contain NaN",
+        ),
+        (
+            ClassLabels::Boolean {
+                labels: &[true],
+                positive_class: None,
+            },
+            "labels must contain one entry per training sample",
+        ),
+    ];
+    for (labels, text) in cases {
+        let result = classifier_training_scene(samples.view(), labels, None);
+        assert!(
+            matches!(&result, Err(DesignOptError::InvalidInput(message)) if message == text),
+            "{text}: {result:?}"
+        );
+    }
 }

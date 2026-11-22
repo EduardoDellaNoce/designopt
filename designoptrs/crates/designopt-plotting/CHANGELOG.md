@@ -183,6 +183,16 @@
   `plotted` counts the training points over all panels. Result signal: none for existing functions.
 - Add `serde_json` as a dev-dependency for the reference-vector test `tests/surrogate_views.rs`.
   The source note `tests/data/SOURCE-LICENSE.txt` lists the copied file.
+- Add `classifier_training_svg(samples, labels, support_vectors, options)` and
+  `classifier_training_scene(samples, labels, support_vectors)` with `ClassLabels` (Boolean, numeric, or text
+  labels and an optional positive class), the counterparts of DesignOptPy `plot_classifier_training_data_2d` and
+  `_3d`. The rows of the positive class form the accepted group (green circles or points) and all other rows the
+  rejected group (red crosses); support vectors get grey rings in 2D and grey disks under the class markers in a
+  scene. The default class is `true`, the largest numeric label, or the last text label in code-point order. The
+  legend texts name the classes (`accepted (label: <p>)`, `rejected (label: <o>)`, `rejected (other labels)`,
+  `rejected (no other label)`, `accepted (no label)`), with the DesignOptPy texts and errors. The 2D figure
+  rejects axis scales that are not linear. `plotted` counts the training rows. Result signal: none for existing
+  functions.
 
 ### Palettes, figure text, axis scales, and rotation frames
 

@@ -50,7 +50,7 @@ mod sso_metrics;
 // Number text of the SSO views.
 mod sso_text;
 pub mod style;
-// Model-driven surrogate figures that query a prediction closure.
+// Surrogate figures: model sections, cross-validation panels, and classifier training data.
 mod surrogate_views;
 mod truss_diagnostic;
 
@@ -119,7 +119,10 @@ pub use sso_history::{
 };
 pub use sso_metrics::{SsoMetricOptions, sso_metric_views};
 use std::io::Write as _;
-pub use surrogate_views::{SectionPlotOptions, SectionPrediction, surrogate_sections_svg};
+pub use surrogate_views::{
+    ClassLabels, SectionPlotOptions, SectionPrediction, classifier_training_scene,
+    classifier_training_svg, surrogate_sections_svg,
+};
 pub use truss_diagnostic::{
     TrussData, TrussLineStyle, TrussPlotOptions, TrussTextStyle, truss_diagnostic_svg,
 };

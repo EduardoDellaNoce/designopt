@@ -9,6 +9,12 @@
 //! remaining variable over a range. It is a one-dimensional cut through the response surface of
 //! the model, so it shows the response along one coordinate direction only. It does not show how
 //! the response changes away from the reference point, where variables can interact.
+//!
+//! The module also draws two figures of supplied surrogate results. [`cross_validation_svg`]
+//! compares held-out predictions with observations, pooled over the folds or with one panel per
+//! fold and measure. [`classifier_training_svg`] and [`classifier_training_scene`] split classifier
+//! training designs into the group of one class (the positive class) and all other rows, and mark
+//! the support vectors.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -779,7 +785,7 @@ fn section_grid(
 ///
 /// Errors: `InvalidInput` (`<kind> names must match the number of columns`) when the supplied
 /// names do not number `count`.
-fn column_names(
+pub(crate) fn column_names(
     names: Option<&[String]>,
     count: usize,
     symbol: &str,
@@ -801,7 +807,11 @@ fn column_names(
 ///
 /// Errors: `InvalidInput` (`<name> must select at least one column`) for an empty selection, and
 /// (`<name> must lie below the column count <count>`) for an index at or above `count`.
-fn column_selection(indices: Option<&[usize]>, count: usize, name: &str) -> Result<Vec<usize>> {
+pub(crate) fn column_selection(
+    indices: Option<&[usize]>,
+    count: usize,
+    name: &str,
+) -> Result<Vec<usize>> {
     let Some(indices) = indices else {
         return Ok((0..count).collect());
     };
@@ -873,7 +883,7 @@ fn check_section_prediction(
 /// Split a note into lines that fit `available` pixels at the note text size. A line breaks only
 /// after a ", " or "; " separator, so a part wider than the line stays whole. `note` is escaped
 /// markup; the separators stay at the line ends without their trailing space.
-fn wrap_note(note: &str, available: f64) -> Vec<String> {
+pub(crate) fn wrap_note(note: &str, available: f64) -> Vec<String> {
     let mut lines = Vec::new();
     let mut line = String::new();
     for part in note
@@ -890,4 +900,473 @@ fn wrap_note(note: &str, available: f64) -> Vec<String> {
     }
     lines.push(line.trim_end().to_string());
     lines
+}
+
+// Figures of supplied surrogate results. These items use the imports at the top of the module and
+// the names below.
+
+use crate::frame::{open_marker_svg, require_linear_scales, spatial_equal_aspect};
+use crate::style::{BAD_COLOR, DENSE_SUPPORT_RING_COLOR, GOOD_COLOR};
+use crate::{Point3d, Scene3d, SceneLegendEntry, SceneSymbol, escape};
+use ndarray::ArrayView1;
+
+/// Training labels of a classifier and the class that the training figures draw as the accepted
+/// group.
+///
+/// Behavior: the rows whose label equals the positive class form the accepted group; all other rows
+/// form the rejected group. Equality is `==`, so the numeric labels `-0.0` and `0.0` are one class.
+/// The default positive class (`positive_class: None`) is `true` for Boolean labels, the largest
+/// label for numeric labels, and the last distinct label in code-point (byte) order for text
+/// labels. Numeric or text labels without rows select no class. Both Boolean values are valid
+/// classes, also when the labels hold only one of them; a numeric or text class must equal one of
+/// the labels.
+///
+/// Theory: a binary classifier, such as a support-vector machine, predicts one class against all
+/// others. A positive decision score predicts the accepted group; for sorted classes this is the
+/// larger class, as the default selects. DesignOptPy takes the same rule from the `labels` and
+/// `positive_class` arguments of `plot_classifier_training_data_2d` and `_3d`.
+#[derive(Clone, Copy, Debug)]
+pub enum ClassLabels<'a> {
+    /// Boolean labels. `None` selects `true`.
+    Boolean {
+        /// One label per training row.
+        labels: &'a [bool],
+        /// Class of the accepted group; `None` selects `true`.
+        positive_class: Option<bool>,
+    },
+    /// Numeric labels, such as `-1` and `1`. `None` selects the largest label. A NaN label is an
+    /// input error; infinite labels are classes.
+    Numeric {
+        /// One label per training row, without NaN.
+        labels: &'a [f64],
+        /// Class of the accepted group, equal to one of the labels; `None` selects the largest.
+        positive_class: Option<f64>,
+    },
+    /// Text labels, such as `"bad"` and `"good"`. `None` selects the last distinct label in
+    /// code-point order.
+    Text {
+        /// One label per training row.
+        labels: &'a [&'a str],
+        /// Class of the accepted group, equal to one of the labels; `None` selects the last
+        /// distinct label in code-point order.
+        positive_class: Option<&'a str>,
+    },
+}
+
+/// The accepted group of classifier training rows and the legend texts of both groups.
+struct TrainingGroups {
+    /// True for a row whose label equals the positive class, one entry per training row.
+    accepted: Vec<bool>,
+    /// Plain legend text of the accepted group.
+    accepted_text: String,
+    /// Plain legend text of the rejected group.
+    rejected_text: String,
+}
+
+/// Split classifier training rows into the accepted and the rejected group.
+///
+/// Inputs: the labels and the number of training rows. Output: the accepted mask and the plain
+/// legend texts. The accepted text is `accepted (label: <p>)` for the positive class `p`. The
+/// rejected text is `rejected (label: <o>)` with exactly one other distinct label `o` (Boolean
+/// labels always name the complementary value), `rejected (other labels)` with two or more, and
+/// `rejected (no other label)` with none. Numeric or text labels without rows select no class and
+/// give `accepted (no label)` and `rejected (no other label)`. A label reads `true` or `false`, a
+/// number as [`number_label`] writes it, and text as itself. Distinct labels are counted with `==`.
+///
+/// Errors: `InvalidInput` for a label count other than `rows`
+/// (`labels must contain one entry per training sample`), a NaN numeric label
+/// (`labels must not contain NaN`), and a numeric or text positive class that equals no label
+/// (`positive_class must equal one of the training labels`).
+fn training_groups(labels: ClassLabels<'_>, rows: usize) -> Result<TrainingGroups> {
+    let count = match labels {
+        ClassLabels::Boolean { labels, .. } => labels.len(),
+        ClassLabels::Numeric { labels, .. } => labels.len(),
+        ClassLabels::Text { labels, .. } => labels.len(),
+    };
+    if count != rows {
+        return Err(invalid("labels must contain one entry per training sample"));
+    }
+    let unknown = || invalid("positive_class must equal one of the training labels");
+    // Without rows, numeric and text labels have no class to select.
+    let no_class = || TrainingGroups {
+        accepted: Vec::new(),
+        accepted_text: "accepted (no label)".into(),
+        rejected_text: "rejected (no other label)".into(),
+    };
+    // The rejected group is named by its distinct labels: the one other label, or how many exist.
+    let rejected = |others: &[String]| match others {
+        [] => "rejected (no other label)".to_string(),
+        [other] => format!("rejected (label: {other})"),
+        _ => "rejected (other labels)".to_string(),
+    };
+    let (accepted, positive, rejected_text) = match labels {
+        ClassLabels::Boolean {
+            labels,
+            positive_class,
+        } => {
+            let chosen = positive_class.unwrap_or(true);
+            (
+                labels.iter().map(|&label| label == chosen).collect(),
+                chosen.to_string(),
+                format!("rejected (label: {})", !chosen),
+            )
+        }
+        ClassLabels::Numeric {
+            labels,
+            positive_class,
+        } => {
+            if labels.iter().any(|label| label.is_nan()) {
+                return Err(invalid("labels must not contain NaN"));
+            }
+            let chosen = match positive_class {
+                Some(class) if labels.contains(&class) => class,
+                Some(_) => return Err(unknown()),
+                None => match labels.iter().copied().reduce(f64::max) {
+                    Some(largest) => largest,
+                    None => return Ok(no_class()),
+                },
+            };
+            // Distinct other labels under `==`: sorted with `total_cmp`, then equal neighbors are
+            // merged, so `-0.0` and `0.0` count once, as NumPy `unique` counts them.
+            let mut others: Vec<f64> = labels
+                .iter()
+                .copied()
+                .filter(|&label| label != chosen)
+                .collect();
+            others.sort_by(f64::total_cmp);
+            others.dedup_by(|a, b| a == b);
+            let texts: Vec<String> = others.into_iter().map(number_label).collect();
+            (
+                labels.iter().map(|&label| label == chosen).collect(),
+                number_label(chosen),
+                rejected(&texts),
+            )
+        }
+        ClassLabels::Text {
+            labels,
+            positive_class,
+        } => {
+            let chosen = match positive_class {
+                Some(class) if labels.contains(&class) => class,
+                Some(_) => return Err(unknown()),
+                // The byte order of UTF-8 text is its code-point order.
+                None => match labels.iter().copied().max() {
+                    Some(last) => last,
+                    None => return Ok(no_class()),
+                },
+            };
+            let others: BTreeSet<&str> = labels
+                .iter()
+                .copied()
+                .filter(|&label| label != chosen)
+                .collect();
+            let texts: Vec<String> = others.into_iter().map(str::to_string).collect();
+            (
+                labels.iter().map(|&label| label == chosen).collect(),
+                chosen.to_string(),
+                rejected(&texts),
+            )
+        }
+    };
+    Ok(TrainingGroups {
+        accepted,
+        accepted_text: format!("accepted (label: {positive})"),
+        rejected_text,
+    })
+}
+
+/// Return the legend text of a numeric class label.
+///
+/// Input: any non-NaN value. Output: an integral value of magnitude below `1e15` as an integer
+/// (`-1`, `2`, and `0` for `-0.0`); any other value as its shortest text that reads back to the same
+/// `f64` (`0.5`, `inf`). DesignOptPy writes the same texts for integers and plain decimals; its
+/// exponent form can differ (`1e-07` against `1e-7`).
+fn number_label(value: f64) -> String {
+    if value.fract() == 0.0 && value.abs() < 1e15 {
+        // The magnitude is below 1e15, so the conversion is exact.
+        format!("{}", value as i64)
+    } else {
+        format!("{value:?}")
+    }
+}
+
+/// Check classifier training samples: finite values in exactly `columns` columns.
+///
+/// Errors: `InvalidInput` (`training samples must be finite with <columns> columns`) otherwise. A
+/// matrix without rows is valid.
+fn check_training_samples(samples: ArrayView2<'_, f64>, columns: usize) -> Result<()> {
+    if samples.ncols() != columns || samples.iter().any(|value| !value.is_finite()) {
+        return Err(DesignOptError::InvalidInput(format!(
+            "training samples must be finite with {columns} columns"
+        )));
+    }
+    Ok(())
+}
+
+/// Return the support vectors to draw: `None` for none or for a matrix without rows, otherwise the
+/// checked rows.
+///
+/// Errors: `InvalidInput` for rows with another column count than `columns`
+/// (`support vectors must have <columns> columns`) and for a nonfinite value
+/// (`support vectors must be finite`).
+fn support_rows(
+    vectors: Option<ArrayView2<'_, f64>>,
+    columns: usize,
+) -> Result<Option<ArrayView2<'_, f64>>> {
+    let Some(vectors) = vectors.filter(|vectors| vectors.nrows() > 0) else {
+        return Ok(None);
+    };
+    if vectors.ncols() != columns {
+        return Err(DesignOptError::InvalidInput(format!(
+            "support vectors must have {columns} columns"
+        )));
+    }
+    if vectors.iter().any(|value| !value.is_finite()) {
+        return Err(invalid("support vectors must be finite"));
+    }
+    Ok(Some(vectors))
+}
+
+/// Draw two-column classifier training designs as the accepted group, the rejected group, and
+/// optional support-vector rings.
+///
+/// Inputs: `samples` holds finite training designs with two columns, one row per sample. `labels`
+/// holds one label per row and the positive class (see [`ClassLabels`]). `support_vectors` holds
+/// optional finite support vectors with two columns, in the coordinates of `samples`; a matrix
+/// without rows counts as none. `options` sets `title`, `x_label`, `y_label`, `width`, `height`,
+/// `x_limits`, `y_limits`, `max_points`, and `equal_aspect`, as for [`crate::scatter_svg`].
+///
+/// Output: an [`SvgPlot`]. The accepted group is drawn as green filled circles, the rejected group
+/// as red crosses, and each support vector as a dark grey open ring about 1.8 times the
+/// class-marker radius, drawn last. Above 40 samples, the markers and rings are smaller and the
+/// rings are lighter, so dense regions stay readable. The legend above the axes names
+/// `accepted (label: <p>)`, the rejected text of [`ClassLabels`] (`rejected (label: <o>)`,
+/// `rejected (other labels)`, or `rejected (no other label)`), and, when at least one support
+/// vector is supplied, `support vector`. Automatic axes include the support vectors. One screen
+/// scale on both axes follows `options.equal_aspect`, or, when that is `None`, both axis labels
+/// ending with the same unit in parentheses.
+///
+/// Result signals: `plotted` counts the training rows; `skipped` is zero, because the samples must
+/// be finite. The figure ends with the note `training samples shown: N; omitted as nonfinite: 0`.
+///
+/// Errors: `InvalidInput` for invalid options; an axis scale that is not linear
+/// (`this plot draws linear axes only: set x_scale and y_scale to linear`); samples that are not
+/// finite with two columns (`training samples must be finite with 2 columns`); the label and
+/// positive-class errors (`labels must contain one entry per training sample`,
+/// `labels must not contain NaN`, `positive_class must equal one of the training labels`); support
+/// vectors with another column count or a nonfinite value (`support vectors must be finite`); more
+/// training rows plus support vectors than `max_points`; and a label text that XML cannot hold.
+///
+/// Theory: the figure shows the data that a classifier learned from; it does not evaluate the
+/// accuracy of the classifier. Support vectors are the training rows that define the boundary of a
+/// fitted support-vector machine. DesignOptPy draws the same figure with
+/// `plot_classifier_training_data_2d`.
+///
+/// Conversion from a `designopt_surrogate` support-vector classifier (`designopt-plotting` does not
+/// depend on it):
+///
+/// ```text
+/// let support = classifier.support_vectors();
+/// let plot = classifier_training_svg(
+///     samples.view(),
+///     ClassLabels::Boolean { labels: &labels, positive_class: None },
+///     support.map(|vectors| vectors.view()),
+///     &PlotOptions::default(),
+/// )?;
+/// ```
+pub fn classifier_training_svg(
+    samples: ArrayView2<'_, f64>,
+    labels: ClassLabels<'_>,
+    support_vectors: Option<ArrayView2<'_, f64>>,
+    options: &PlotOptions,
+) -> Result<SvgPlot> {
+    options.validate()?;
+    require_linear_scales(options)?;
+    check_training_samples(samples, 2)?;
+    let rows = samples.nrows();
+    let groups = training_groups(labels, rows)?;
+    let support = support_rows(support_vectors, 2)?;
+    let support_count = support.map_or(0, |vectors| vectors.nrows());
+    if rows
+        .checked_add(support_count)
+        .is_none_or(|count| count > options.max_points)
+    {
+        return Err(invalid(
+            "training samples and support vectors exceed max_points",
+        ));
+    }
+    label_check(&groups.accepted_text)?;
+    label_check(&groups.rejected_text)?;
+    // Automatic axes cover the samples and the support vectors.
+    let values = |column: usize| {
+        let mut values = samples.column(column).to_vec();
+        if let Some(vectors) = support {
+            values.extend(vectors.column(column));
+        }
+        values
+    };
+    let x = Axis::from_values(values(0).into_iter(), options.x_limits);
+    let y = Axis::from_values(values(1).into_iter(), options.y_limits);
+    let (radius, opacity) = scatter_marker(rows);
+    // Dense data get lighter, thinner rings, which scale with the smaller class markers.
+    let (ring_color, ring_width) = if rows > 40 {
+        (DENSE_SUPPORT_RING_COLOR, 1.0)
+    } else {
+        (NEUTRAL_COLOR, 1.25)
+    };
+    let mut legend = vec![
+        LegendEntry {
+            text: escape(&groups.accepted_text),
+            handle: Handle::Marker {
+                color: GOOD_COLOR,
+                shape: Shape::Circle,
+            },
+        },
+        LegendEntry {
+            text: escape(&groups.rejected_text),
+            handle: Handle::Marker {
+                color: BAD_COLOR,
+                shape: Shape::Cross,
+            },
+        },
+    ];
+    if support.is_some() {
+        legend.push(LegendEntry {
+            text: "support vector".into(),
+            handle: Handle::OpenMarker {
+                color: ring_color,
+                shape: Shape::Circle,
+                width: ring_width,
+            },
+        });
+    }
+    let decor = Decor {
+        legend,
+        legend_marker: Some((radius, opacity)),
+        equal_aspect: spatial_equal_aspect(options),
+        items: "training samples",
+        ..Decor::default()
+    };
+    let mut canvas = Canvas::new(options, x, y, &decor)?;
+    // The accepted group first, then the rejected group, then the rings above both.
+    for group in [true, false] {
+        let (color, shape) = if group {
+            (GOOD_COLOR, Shape::Circle)
+        } else {
+            (BAD_COLOR, Shape::Cross)
+        };
+        for (row, _) in samples
+            .rows()
+            .into_iter()
+            .zip(&groups.accepted)
+            .filter(|(_, accepted)| **accepted == group)
+        {
+            let (px, py) = canvas.point(row[0], row[1]);
+            marker_svg(&mut canvas.svg, shape, px, py, radius, color, opacity);
+        }
+    }
+    if let Some(vectors) = support {
+        for row in vectors.rows() {
+            let (px, py) = canvas.point(row[0], row[1]);
+            open_marker_svg(
+                &mut canvas.svg,
+                Shape::Circle,
+                px,
+                py,
+                1.8 * radius,
+                ring_color,
+                ring_width,
+                None,
+                1.0,
+            );
+        }
+    }
+    Ok(canvas.finish(rows, 0))
+}
+
+/// Return three-column classifier training designs as scene points: the accepted group, the
+/// rejected group, and optional support-vector markers, for composition with a decision-boundary
+/// scene.
+///
+/// Inputs: `samples` holds finite training designs with three columns, one row per sample.
+/// `labels` holds one label per row and the positive class (see [`ClassLabels`]).
+/// `support_vectors` holds optional finite support vectors with three columns; a matrix without
+/// rows counts as none.
+///
+/// Output: a [`Scene3d`] without title, axis limits, lines, or triangles. Its points are, in this
+/// order: one larger grey ([`NEUTRAL_COLOR`]) point per support vector (1.8 times the class-marker
+/// radius), the accepted rows as green ([`GOOD_COLOR`]) points, and the rejected rows as red
+/// ([`BAD_COLOR`]) points, which [`crate::scene3d_svg`] draws as crosses. Scene points have no
+/// open-ring shape: a support point at a training row sorts at the same depth and comes first, so
+/// it is drawn below the class marker and shows as a grey ring around it. `Scene3d::legend` holds
+/// the accepted and the rejected text of [`ClassLabels`] and, when at least one support vector is
+/// supplied, `support vector`, each as a [`SceneSymbol::Point`] entry; the renderer appends the
+/// point count of each color.
+///
+/// Composition: extend the vectors of one scene, for example the triangles of
+/// [`crate::candidate_slice_scene`] or [`crate::isosurface_scene`], with these points and legend
+/// entries, and render the result with [`crate::scene3d_svg`] and a caller [`crate::Camera3d`].
+///
+/// Errors: `InvalidInput` for samples that are not finite with three columns
+/// (`training samples must be finite with 3 columns`), the label and positive-class errors of
+/// [`classifier_training_svg`], support vectors with another column count or a nonfinite value,
+/// and a label text that XML cannot hold.
+///
+/// Theory: see [`classifier_training_svg`]. DesignOptPy draws the same groups with
+/// `plot_classifier_training_data_3d`.
+pub fn classifier_training_scene(
+    samples: ArrayView2<'_, f64>,
+    labels: ClassLabels<'_>,
+    support_vectors: Option<ArrayView2<'_, f64>>,
+) -> Result<Scene3d> {
+    check_training_samples(samples, 3)?;
+    let groups = training_groups(labels, samples.nrows())?;
+    let support = support_rows(support_vectors, 3)?;
+    label_check(&groups.accepted_text)?;
+    label_check(&groups.rejected_text)?;
+    let (radius, _) = scatter_marker(samples.nrows());
+    let position = |row: ArrayView1<'_, f64>| [row[0], row[1], row[2]];
+    let mut scene = Scene3d::default();
+    // Support points come first, so a class point of equal depth is drawn above them.
+    if let Some(vectors) = support {
+        scene
+            .points
+            .extend(vectors.rows().into_iter().map(|row| Point3d {
+                position: position(row),
+                color: NEUTRAL_COLOR,
+                radius: 1.8 * radius,
+            }));
+    }
+    for (group, color) in [(true, GOOD_COLOR), (false, BAD_COLOR)] {
+        scene.points.extend(
+            samples
+                .rows()
+                .into_iter()
+                .zip(&groups.accepted)
+                .filter(|(_, accepted)| **accepted == group)
+                .map(|(row, _)| Point3d {
+                    position: position(row),
+                    color,
+                    radius,
+                }),
+        );
+    }
+    scene.legend.push(SceneLegendEntry {
+        label: groups.accepted_text,
+        color: GOOD_COLOR,
+        symbol: SceneSymbol::Point,
+    });
+    scene.legend.push(SceneLegendEntry {
+        label: groups.rejected_text,
+        color: BAD_COLOR,
+        symbol: SceneSymbol::Point,
+    });
+    if support.is_some() {
+        scene.legend.push(SceneLegendEntry {
+            label: "support vector".into(),
+            color: NEUTRAL_COLOR,
+            symbol: SceneSymbol::Point,
+        });
+    }
+    Ok(scene)
 }

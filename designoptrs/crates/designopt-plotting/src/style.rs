@@ -54,6 +54,10 @@ pub(crate) const RATIO_REFERENCE_COLOR: [u8; 3] = [0x77, 0x77, 0x77];
 pub(crate) const CONTEXT_RUN_COLOR: [u8; 3] = [0xE2, 0xE2, 0xE2];
 /// Guide lines and detail-window frames (#888888).
 pub(crate) const GUIDE_COLOR: [u8; 3] = [0x88, 0x88, 0x88];
+/// Ring of the support vectors of a classifier training figure with more than 40 samples (#666666),
+/// lighter than [`NEUTRAL_COLOR`], so dense rings stay quieter than the class markers (DesignOptPy
+/// support-vector color of the dense training-data style).
+pub(crate) const DENSE_SUPPORT_RING_COLOR: [u8; 3] = [0x66, 0x66, 0x66];
 
 /// Width class of a figure: the full text width of a page, or one column of a two-column paper.
 ///
