@@ -1,0 +1,285 @@
+{
+ "description": "Comparison series of a component batch with a box measure (DesignOptPy batch_component_metric_series). The divisor of every measure, the box series included, is box_measure_comparison when given; else the last measure_before_trim of the box run for box_measure_stage 'last_sampled_before_trim', or its final_measure for 'final_returned'. The box series has the ID 'box'. Purity is never divided. {'state': 'unavailable'} as box_measure_comparison means None. run_status is not part of the vector (precomputed metrics). Compare values with relative tolerance 1e-12; compare masks, statuses, and IDs exactly.",
+ "cases": [
+  {
+   "name": "last-sampled-box-measure",
+   "inputs": {
+    "cases": [
+     {
+      "id": "base",
+      "reference_id": "",
+      "options": {}
+     }
+    ],
+    "metrics": [
+     {
+      "cumulative_evaluations": [
+       2
+      ],
+      "purity": [
+       0.5
+      ],
+      "measure_before_trim": [
+       20.0
+      ]
+     }
+    ],
+    "box_result": {
+     "cumulative_evaluations": [
+      2
+     ],
+     "purity": [
+      0.5
+     ],
+     "measure_before_trim": [
+      20.0
+     ],
+     "final_measure": 5.0
+    },
+    "box_measure_stage": "last_sampled_before_trim",
+    "box_measure_comparison": {
+     "state": "unavailable"
+    }
+   },
+   "expected": {
+    "series": [
+     {
+      "id": "base",
+      "measure": [
+       1.0
+      ],
+      "purity": [
+       0.5
+      ],
+      "evaluations": [
+       2.0
+      ],
+      "availability": {
+       "measure": [
+        true
+       ],
+       "purity": [
+        true
+       ],
+       "evaluations": [
+        true
+       ]
+      },
+      "status": "available"
+     }
+    ],
+    "box_series": {
+     "id": "box",
+     "measure": [
+      1.0
+     ],
+     "purity": [
+      0.5
+     ],
+     "evaluations": [
+      2.0
+     ],
+     "availability": {
+      "measure": [
+       true
+      ],
+      "purity": [
+       true
+      ],
+      "evaluations": [
+       true
+      ]
+     },
+     "status": "available"
+    },
+    "normalization": 20.0
+   }
+  },
+  {
+   "name": "returned-box-measure",
+   "inputs": {
+    "cases": [
+     {
+      "id": "base",
+      "reference_id": "",
+      "options": {}
+     }
+    ],
+    "metrics": [
+     {
+      "cumulative_evaluations": [
+       2
+      ],
+      "purity": [
+       0.5
+      ],
+      "measure_before_trim": [
+       20.0
+      ]
+     }
+    ],
+    "box_result": {
+     "cumulative_evaluations": [
+      2
+     ],
+     "purity": [
+      0.5
+     ],
+     "measure_before_trim": [
+      20.0
+     ],
+     "final_measure": 5.0
+    },
+    "box_measure_stage": "final_returned",
+    "box_measure_comparison": {
+     "state": "unavailable"
+    }
+   },
+   "expected": {
+    "series": [
+     {
+      "id": "base",
+      "measure": [
+       4.0
+      ],
+      "purity": [
+       0.5
+      ],
+      "evaluations": [
+       2.0
+      ],
+      "availability": {
+       "measure": [
+        true
+       ],
+       "purity": [
+        true
+       ],
+       "evaluations": [
+        true
+       ]
+      },
+      "status": "available"
+     }
+    ],
+    "box_series": {
+     "id": "box",
+     "measure": [
+      4.0
+     ],
+     "purity": [
+      0.5
+     ],
+     "evaluations": [
+      2.0
+     ],
+     "availability": {
+      "measure": [
+       true
+      ],
+      "purity": [
+       true
+      ],
+      "evaluations": [
+       true
+      ]
+     },
+     "status": "available"
+    },
+    "normalization": 5.0
+   }
+  },
+  {
+   "name": "given-box-measure",
+   "inputs": {
+    "cases": [
+     {
+      "id": "base",
+      "reference_id": "",
+      "options": {}
+     }
+    ],
+    "metrics": [
+     {
+      "cumulative_evaluations": [
+       2
+      ],
+      "purity": [
+       0.5
+      ],
+      "measure_before_trim": [
+       20.0
+      ]
+     }
+    ],
+    "box_result": {
+     "cumulative_evaluations": [
+      2
+     ],
+     "purity": [
+      0.5
+     ],
+     "measure_before_trim": [
+      20.0
+     ],
+     "final_measure": 5.0
+    },
+    "box_measure_stage": "last_sampled_before_trim",
+    "box_measure_comparison": 10.0
+   },
+   "expected": {
+    "series": [
+     {
+      "id": "base",
+      "measure": [
+       2.0
+      ],
+      "purity": [
+       0.5
+      ],
+      "evaluations": [
+       2.0
+      ],
+      "availability": {
+       "measure": [
+        true
+       ],
+       "purity": [
+        true
+       ],
+       "evaluations": [
+        true
+       ]
+      },
+      "status": "available"
+     }
+    ],
+    "box_series": {
+     "id": "box",
+     "measure": [
+      2.0
+     ],
+     "purity": [
+      0.5
+     ],
+     "evaluations": [
+      2.0
+     ],
+     "availability": {
+      "measure": [
+       true
+      ],
+      "purity": [
+       true
+      ],
+      "evaluations": [
+       true
+      ]
+     },
+     "status": "available"
+    },
+    "normalization": 10.0
+   }
+  }
+ ]
+}

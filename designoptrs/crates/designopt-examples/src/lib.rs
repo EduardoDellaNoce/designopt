@@ -29,6 +29,8 @@ use designopt_plotting::output::{create_run_folder, open_in_default_viewer, writ
 use ndarray::{Array2, ArrayView2};
 
 pub mod bayesian;
+// Per-run, comparison, and sensitivity figures of SSO batches (P21).
+pub mod batch_figures;
 pub mod bead;
 pub mod beam_point;
 pub mod continuous_area_stiffness;

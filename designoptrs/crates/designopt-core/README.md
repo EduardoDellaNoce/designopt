@@ -659,6 +659,17 @@ Precision 0 counts as 1. The function caps the precision at 800 digits, because 
 767 significant decimal digits. The cap changes no text and avoids the panic of the Rust formatter above precision 65535.
 `tests/general_number_format.rs` compares the function with Python texts in `tests/data/reference-vectors`.
 
+## SHA-256 digests
+
+`sha256_hex(bytes)` returns the SHA-256 digest of one message as 64 lowercase hexadecimal digits,
+the text of Python `hashlib.sha256(bytes).hexdigest()`. `Sha256` hashes a message that arrives in pieces:
+`Sha256::new()` (or `Sha256::default()`) starts an empty message, `update(bytes)` adds the next bytes,
+and `finish()` returns the 32 digest bytes. The digest does not depend on how the message is split.
+SHA-256 (FIPS 180-4) gives equal digests for equal messages, and no collision of two different messages is known,
+so a digest identifies a message in practice. A digest is not a signature: anyone who changes a message can compute its new digest.
+X-Ray identifies stored observations with it, and `designopt_plotting::batch::export_component` shortens long folder names with it.
+`tests/sha256_digest.rs` checks the published FIPS 180-2 test vectors.
+
 ## Qualification
 
 Run `cargo test -p designopt-core` from `designoptrs` with the toolchain environment in `../../PORTING.md`.

@@ -27,7 +27,7 @@ use std::fmt::Write;
 /// the figure title the title size, and caption notes and the count note the general text size.
 /// At the default sizes these are 14, 14, 14, 15, 18, and 12 pixels.
 #[derive(Clone, Copy, Debug)]
-struct FrameText {
+pub(crate) struct FrameText {
     /// Tick labels of every axis.
     ticks: f64,
     /// Legend entries.
@@ -48,7 +48,7 @@ struct FrameText {
 
 impl FrameText {
     /// Return the frame sizes for the text categories of `text`.
-    fn of(text: FigureText) -> Self {
+    pub(crate) fn of(text: FigureText) -> Self {
         Self {
             ticks: text.axes,
             legend: text.legend,
@@ -745,16 +745,17 @@ fn vertical_count(height: f64) -> usize {
     ((height / 45.0).floor() as usize).clamp(3, 8)
 }
 
-/// Return the left margin of a panel: tick labels and axis label.
-fn left_margin(panel: &Panel, height: f64, text: FrameText) -> f64 {
+/// Return the left margin of a panel with the text sizes of `text`: tick labels and axis label.
+pub(crate) fn left_margin(panel: &Panel, height: f64, text: FrameText) -> f64 {
     let ticks = tick_width(&panel.y, vertical_count(height), text);
     8.0 + if ticks > 0.0 { ticks + 9.0 } else { 0.0 }
         + lines(&panel.y.label) as f64 * (panel.axis_label_size(text) + 4.0)
         + 6.0
 }
 
-/// Return the right margin of a panel: right axis and room for direct labels.
-fn right_margin(panel: &Panel, height: f64, text: FrameText) -> f64 {
+/// Return the right margin of a panel with the text sizes of `text`: right axis and room for
+/// direct labels.
+pub(crate) fn right_margin(panel: &Panel, height: f64, text: FrameText) -> f64 {
     let axis = panel.right.as_ref().map_or(0.0, |right| {
         tick_width(right, vertical_count(height), text)
             + 9.0

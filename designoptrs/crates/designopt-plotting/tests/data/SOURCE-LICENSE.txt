@@ -29,6 +29,19 @@ SSO run-history, box, and projection views (package designoptpy-sso):
   projection_layers_match_the_reference_vectors in that file reads it; the
   tolerance is stated in the description field and in that test.
 
+Batch figures (package designoptpy-sso, the merged P21 implementation; these
+two descriptions name no Python version):
+
+- G040-export-component.json: _export_component of
+  designoptpy.sso.batch_plotting, the export folder name of a case ID or option
+  name. The test export_component_matches_the_reference_vector in
+  tests/batch_figures.rs reads it (exact text).
+- G040-non-dominated-front.json: _non_dominated of
+  designoptpy.sso.batch_plotting, the non-dominated runs of the cost view, with
+  every exactly tied run kept. The test
+  non_dominated_runs_match_the_reference_vector in tests/private/batch_front.rs
+  reads it (exact indices).
+
 Population stage and Bayesian progress views (package designoptpy-point,
 module designoptpy.point.plotting):
 

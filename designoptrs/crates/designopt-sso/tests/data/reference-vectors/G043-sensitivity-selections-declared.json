@@ -1,0 +1,173 @@
+{
+ "description": "One-option sensitivity selections from the declared case options (DesignOptPy sensitivity_selections without executed_options). Option names: the union of the declared names in first-appearance order. Groups: distinct reference_id values that equal a case ID exactly, in first-appearance order; an empty reference_id forms no group. The reference value must be a finite real number that is not a Boolean. Related: the reference and the cases of the group with a finite real value. Individual: the reference and the related cases whose value differs from the reference value while every other name matches it by presence and value. Both groups are sorted by value, stable for ties (the reference first, then case order). A selection exists only with two or more individual runs. Indices are zero-based case positions. Compare indices, IDs, names, and value sources exactly, and values with relative tolerance 1e-12.",
+ "cases": [
+  {
+   "name": "gain-other",
+   "inputs": {
+    "cases": [
+     {
+      "id": "base",
+      "reference_id": "",
+      "options": {
+       "gain": 1
+      }
+     },
+     {
+      "id": "change",
+      "reference_id": "base",
+      "options": {
+       "gain": 2
+      }
+     },
+     {
+      "id": "extra",
+      "reference_id": "base",
+      "options": {
+       "gain": 3,
+       "other": 7
+      }
+     },
+     {
+      "id": "missing",
+      "reference_id": "base",
+      "options": {
+       "other": 9
+      }
+     }
+    ]
+   },
+   "expected": {
+    "selections": [
+     {
+      "reference_index": 0,
+      "reference_id": "base",
+      "option_name": "gain",
+      "value_source": "declared",
+      "related_indices": [
+       0,
+       1,
+       2
+      ],
+      "related_values": [
+       1.0,
+       2.0,
+       3.0
+      ],
+      "individual_indices": [
+       0,
+       1
+      ],
+      "individual_values": [
+       1.0,
+       2.0
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "name": "two-groups-and-a-tie",
+   "inputs": {
+    "cases": [
+     {
+      "id": "a",
+      "reference_id": "",
+      "options": {
+       "gain": 1
+      }
+     },
+     {
+      "id": "a2",
+      "reference_id": "a",
+      "options": {
+       "gain": 2
+      }
+     },
+     {
+      "id": "b",
+      "reference_id": "",
+      "options": {
+       "gain": 3
+      }
+     },
+     {
+      "id": "b1",
+      "reference_id": "b",
+      "options": {
+       "gain": 1,
+       "other": 1
+      }
+     },
+     {
+      "id": "b2",
+      "reference_id": "b",
+      "options": {
+       "gain": 1
+      }
+     },
+     {
+      "id": "b3",
+      "reference_id": "b",
+      "options": {
+       "gain": 5
+      }
+     }
+    ]
+   },
+   "expected": {
+    "selections": [
+     {
+      "reference_index": 0,
+      "reference_id": "a",
+      "option_name": "gain",
+      "value_source": "declared",
+      "related_indices": [
+       0,
+       1
+      ],
+      "related_values": [
+       1.0,
+       2.0
+      ],
+      "individual_indices": [
+       0,
+       1
+      ],
+      "individual_values": [
+       1.0,
+       2.0
+      ]
+     },
+     {
+      "reference_index": 2,
+      "reference_id": "b",
+      "option_name": "gain",
+      "value_source": "declared",
+      "related_indices": [
+       3,
+       4,
+       2,
+       5
+      ],
+      "related_values": [
+       1.0,
+       1.0,
+       3.0,
+       5.0
+      ],
+      "individual_indices": [
+       4,
+       2,
+       5
+      ],
+      "individual_values": [
+       1.0,
+       3.0,
+       5.0
+      ]
+     }
+    ]
+   }
+  }
+ ]
+}

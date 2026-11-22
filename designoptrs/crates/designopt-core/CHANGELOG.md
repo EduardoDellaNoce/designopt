@@ -29,6 +29,13 @@
   old rule completed. For a criterion that labels each row by itself, the samples do not change. The default
   (`adaptive_batch_size = false`) does not change.
 
+### SHA-256 digests
+
+- Add `Sha256` (`new`, `update`, `finish`; `Debug`, `Clone`, and `Default`, the hash of an empty message) and
+  `sha256_hex(bytes)`, the digest of one message as 64 lowercase hexadecimal digits. The FIPS 180-4 implementation moves
+  unchanged from the private X-Ray digest, so every X-Ray digest and stamp text stays bit-identical; `designopt-plotting`
+  uses it for long batch export folder names. No crate gains a dependency. Result signal: none.
+
 ### Evaluation controls and call metadata of general stencil derivatives
 
 - Add `StencilDifferentiationOptions::max_evaluations` (default `None`, no cap), a hard cap on the rows of one evaluation.

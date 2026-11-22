@@ -1,0 +1,86 @@
+{
+ "description": "Export folder component of a case ID or option name (DesignOptPy _export_component of designoptpy.sso.batch_plotting). Rules: percent-encode the UTF-8 bytes with uppercase hexadecimal digits, keeping ASCII letters, digits, '-', '_', and '~', and encoding '.' as '%2E'; an empty name gives '%45'; a name whose Unicode uppercase is a Windows device name (CON, PRN, AUX, NUL, COM1-COM9, LPT1-LPT9) gets the prefix '%52'; a result longer than 180 characters becomes '%54' + its first 100 characters + '-' + the lowercase hexadecimal SHA-256 digest of the UTF-8 bytes of the name. Compare the text exactly.",
+ "cases": [
+  {
+   "name": "name-0",
+   "inputs": {
+    "name": "Case A"
+   },
+   "expected": {
+    "component": "Case%20A"
+   }
+  },
+  {
+   "name": "name-1",
+   "inputs": {
+    "name": "a.b"
+   },
+   "expected": {
+    "component": "a%2Eb"
+   }
+  },
+  {
+   "name": "name-2",
+   "inputs": {
+    "name": "x/y"
+   },
+   "expected": {
+    "component": "x%2Fy"
+   }
+  },
+  {
+   "name": "name-3",
+   "inputs": {
+    "name": "CON"
+   },
+   "expected": {
+    "component": "%52CON"
+   }
+  },
+  {
+   "name": "name-4",
+   "inputs": {
+    "name": "con"
+   },
+   "expected": {
+    "component": "%52con"
+   }
+  },
+  {
+   "name": "name-5",
+   "inputs": {
+    "name": ""
+   },
+   "expected": {
+    "component": "%45"
+   }
+  },
+  {
+   "name": "name-6",
+   "inputs": {
+    "name": "\u00df"
+   },
+   "expected": {
+    "component": "%C3%9F"
+   }
+  },
+  {
+   "name": "name-7",
+   "inputs": {
+    "name": "~a-b_c"
+   },
+   "expected": {
+    "component": "~a-b_c"
+   }
+  },
+  {
+   "name": "name-8",
+   "inputs": {
+    "name": "case-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+   },
+   "expected": {
+    "component": "%54case-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx-ef9fd56c9fa17233a05b1276d88866376cd1669db73fa221822c502a7e65260d"
+   }
+  }
+ ]
+}

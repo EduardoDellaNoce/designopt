@@ -36,6 +36,13 @@ sources of the same repository:
   designoptpy.sso.family with an undecided linear-program test.
 - G326-canonicalize-gapped-labels.json: canonicalize_assignment_with_arrays of
   designoptpy.sso.family with gapped labels.
+- G042-box-metric-series.json and G042-component-metric-series-normalization.json:
+  batch_box_metric_series and batch_component_metric_series of
+  designoptpy.sso.batch, from the merged P21 implementation.
+- G043-sensitivity-selections-declared.json and
+  G043-sensitivity-selections-executed.json: sensitivity_selections of
+  designoptpy.sso.batch without and with executed_options, from the merged P21
+  implementation.
 
 Each file states its tolerance in its description field or in the test that
 reads it. The native tests read these files, so DesignOptRs keeps the

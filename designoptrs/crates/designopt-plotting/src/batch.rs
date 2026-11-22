@@ -1,0 +1,2366 @@
+// Copyright 2026 Eduardo Rodrigues Della Noce
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! Batch comparison and one-option sensitivity figures of several SSO runs, and the export folder
+//! names of batch figures.
+//!
+//! Behavior: [`batch_comparison_svgs`] draws the runs of a batch, and an optional box run of a
+//! component batch, in three views: `PerformanceComparison-Evaluations` (measure and sample purity
+//! over the total evaluations), `PerformanceComparison-Cost` (last measure against total
+//! evaluations, with the non-dominated runs; only when the runs have more than one distinct
+//! total), and `PerformanceComparisonFinal` (a dot chart with one row per run).
+//! [`batch_sensitivity_svg`] draws one one-option-at-a-time selection: the last measure, the total
+//! evaluations, and the last purity against the option value. Reference runs are dark grey with
+//! diamonds, the box run is neutral and dashed with squares, and an open (white) marker means a
+//! last sample purity below 1 in every view. [`export_component`] encodes a case ID or option name
+//! as one portable folder name. The functions take plain records and no solver type;
+//! `designopt_examples::batch_figures` converts SSO batches into them.
+//!
+//! Theory: a run is non-dominated when no other run has an equal or larger last measure for equal
+//! or fewer evaluations, one of them strictly. Larger measure is better, fewer evaluations are
+//! cheaper, so the non-dominated runs form the front of the best measure for a given cost; runs
+//! with exactly equal cost and measure do not dominate each other. The front ignores the sample
+//! purity, an estimate from samples, so a second front shows the runs with purity 1. A sensitivity
+//! view compares runs that differ from their reference in one option alone; the other related runs
+//! can also change other options, so they are only context. The figures describe observed runs;
+//! they do not prove that a returned region is acceptable, and they do not isolate interacting
+//! option effects.
+
+use crate::frame::{GlyphPaint, Ticks, text_width};
+use crate::sso_comparison::{
+    BOX_DASHES, COMPONENT_DASHES, DEGREE_NOTE, count_into, fixed_decimals, history_scale, is_wide,
+    log_limits,
+};
+use crate::sso_frame::{
+    Anchor, AxisSpec, FigureSpec, Fill, FrameText, Hatch, Key, Mark, Panel, PanelRow, Pos, Stroke,
+    TickSpec, left_margin, render, right_margin,
+};
+use crate::sso_history::validate_history;
+use crate::sso_metrics::{figure, finite_max, finite_min, finite_or_nan, open};
+use crate::sso_text::{general, number};
+use crate::style::{
+    FigureColumn, GUIDE_COLOR, ITEM_COLORS, MarkerShape, NEUTRAL_COLOR, PHASE_COLOR, darker_color,
+    is_light_color, item_color,
+};
+use crate::{Axis, NamedPlot, Result, SsoRunHistory, SvgPlot, invalid, invalid_xml_character};
+use designopt_core::sha256_hex;
+
+/// One run of the batch comparison views.
+///
+/// The views read `cumulative_evaluations`, `purity`, and `measure_before_trim` of the history.
+#[derive(Debug, Clone, Copy)]
+pub struct BatchFigureRun<'a> {
+    /// Case ID, written as typed (see the identifier rule of [`batch_comparison_svgs`]).
+    pub id: &'a str,
+    /// Reference ID of the case, or its own ID when it has none. Consecutive rows of different
+    /// families are separated in `PerformanceComparisonFinal`.
+    pub family: &'a str,
+    /// The run history (P20 plain record); validated with the SSO history contract.
+    pub history: &'a SsoRunHistory,
+    /// The ID is the `reference_id` of some drawn case, itself included.
+    pub is_reference: bool,
+}
+
+/// Measure divisor, axis texts, and caption lines of the batch views.
+///
+/// `Default` is the raw scale: no normalization, the labels `measure V` and `last measure V`, the
+/// measure note, and no guide. [`BatchMeasureScale::relative`] gives the scale of a component
+/// batch with a box measure.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BatchMeasureScale {
+    /// Divisor of `measure_before_trim`, finite and positive; `None` keeps the raw measure.
+    pub normalization: Option<f64>,
+    /// Measure axis label of the history view; a line break starts a second line.
+    pub history_label: String,
+    /// Measure axis label of the last-value views.
+    pub final_label: String,
+    /// Caption lines, in order, before the notes of each view.
+    pub notes: Vec<String>,
+    /// Value and name of a dashed guide line in the cost and sensitivity views, such as
+    /// `(1.0, "V = V_box")`; `None` draws no guide.
+    pub measure_reference: Option<(f64, String)>,
+}
+
+/// Caption of the measure.
+pub(crate) const MEASURE_NOTE: &str =
+    "V: measure before trimming, in the units of the design space";
+
+impl Default for BatchMeasureScale {
+    /// The raw scale: no normalization, `measure V`, `last measure V`, the measure note, no guide.
+    fn default() -> Self {
+        Self {
+            normalization: None,
+            history_label: "measure V".into(),
+            final_label: "last measure V".into(),
+            notes: vec![MEASURE_NOTE.into()],
+            measure_reference: None,
+        }
+    }
+}
+
+impl BatchMeasureScale {
+    /// Return the scale of measures divided by a box measure.
+    ///
+    /// Inputs: `normalization`, the box measure (finite and positive; the views reject another
+    /// value); `source`, where it comes from, such as `given box measure`, `last sampled box measure
+    /// before trimming`, or `returned box measure`. Output: the labels `relative measure\nV / V_box`
+    /// and `last relative measure\nV / V_box`, the notes `V: measure ...` and `V_box: <source>,
+    /// <number(normalization)>`, and the guide `(1.0, "V = V_box")`.
+    pub fn relative(normalization: f64, source: &str) -> Self {
+        Self {
+            normalization: Some(normalization),
+            history_label: "relative measure\nV / V_box".into(),
+            final_label: "last relative measure\nV / V_box".into(),
+            notes: vec![
+                MEASURE_NOTE.into(),
+                format!("V_box: {source}, {}", number(normalization)),
+            ],
+            measure_reference: Some((1.0, "V = V_box".into())),
+        }
+    }
+}
+
+/// Print width and size cap of the batch views.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BatchViewOptions {
+    /// Print width: `Full` (640 pixels; 720 for the dot chart) or `Single` (453 pixels). Default
+    /// `Full`. DesignOptPy has the same choice in the `column` keyword of its batch plotters.
+    pub column: FigureColumn,
+    /// Largest number of records one view may draw; nothing is subsampled. Default 100 000.
+    pub max_points: usize,
+}
+
+impl Default for BatchViewOptions {
+    /// Full width and 100 000 records per view, the `PlotOptions` default.
+    fn default() -> Self {
+        Self {
+            column: FigureColumn::Full,
+            max_points: 100_000,
+        }
+    }
+}
+
+/// Last values of one run in a sensitivity view. A nonfinite value is unavailable and draws nothing.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SensitivityPoint {
+    /// Option value of the run (executed or declared; see [`SensitivityView::value_source`]).
+    pub option_value: f64,
+    /// Last measure before trimming, raw; the view divides it by `BatchMeasureScale::normalization`.
+    pub measure: f64,
+    /// Total evaluations: the last cumulative evaluation count.
+    pub evaluations: f64,
+    /// Last sample purity, in `[0, 1]`.
+    pub purity: f64,
+    /// Growth rate of the first exploration iteration when it is finite, else `None`. The view
+    /// reads it only for the option `growth_rate`, to find runs that started at a clipped rate.
+    pub started_rate: Option<f64>,
+}
+
+/// One one-option sensitivity selection to draw.
+#[derive(Debug, Clone, Copy)]
+pub struct SensitivityView<'a> {
+    /// Option whose effect the view shows.
+    pub option_name: &'a str,
+    /// ID of the reference case.
+    pub reference_id: &'a str,
+    /// Source of the option values: `executed` or `declared` (`OptionValueSource::as_str`).
+    pub value_source: &'a str,
+    /// The reference run.
+    pub reference: SensitivityPoint,
+    /// The runs that change only this option, the reference included, sorted by option value.
+    pub individual: &'a [SensitivityPoint],
+    /// The related runs that are not individual runs (they also change other options).
+    pub others: &'a [SensitivityPoint],
+}
+
+/// Iterations of a run above which only its last point keeps a marker.
+const DENSE_POINTS: usize = 40;
+/// Runs above which only the reference and the highlighted runs keep a color.
+const MANY_RUNS: usize = 6;
+/// Markers of the colored runs, in position order. Squares and diamonds belong to the box and
+/// reference runs.
+const RUN_MARKERS: [MarkerShape; 6] = [
+    MarkerShape::Circle,
+    MarkerShape::TriangleUp,
+    MarkerShape::TriangleDown,
+    MarkerShape::FilledPlus,
+    MarkerShape::FilledCross,
+    MarkerShape::Hexagon,
+];
+/// Dash patterns of the colored runs, in multiples of the line width: solid, dash-dot, dotted,
+/// dash-dot-dot. Dashed lines belong to the box run.
+const RUN_DASHES: [&[f64]; 4] = [&[], BOX_DASHES[2], COMPONENT_DASHES[1], COMPONENT_DASHES[2]];
+/// Dash patterns of the reference runs: solid, dash-dot, dotted.
+const REFERENCE_DASHES: [&[f64]; 3] = [&[], BOX_DASHES[2], COMPONENT_DASHES[1]];
+/// Dash pattern of the box run and of the box guides, in multiples of the line width.
+const BOX_DASH: &[f64] = BOX_DASHES[0];
+/// Dark grey of reference runs (#222222): a baseline, not a good or bad result.
+const REFERENCE_RUN_COLOR: [u8; 3] = [0x22, 0x22, 0x22];
+/// Thin grey of context runs and context dots (#BBBBBB).
+const CONTEXT_COLOR: [u8; 3] = PHASE_COLOR;
+/// Marker of a context run: light grey inside and outside.
+const CONTEXT_PAINT: GlyphPaint = GlyphPaint {
+    fill: Some(CONTEXT_COLOR),
+    edge: Some((CONTEXT_COLOR, 0.8)),
+    opacity: 1.0,
+};
+/// Fill of the box-run end square (#808080).
+const BOX_FILL: [u8; 3] = [0x80, 0x80, 0x80];
+/// Line of the purity-1 front (#666666).
+const PURE_FRONT_COLOR: [u8; 3] = [0x66, 0x66, 0x66];
+/// Text of values beside dots (#444444) and of other texts (#222222).
+const VALUE_TEXT: [u8; 3] = [0x44, 0x44, 0x44];
+/// Dark text of purity values.
+const DARK_TEXT: [u8; 3] = [0x22, 0x22, 0x22];
+/// Legend text of the open-marker key.
+const OPEN_KEY: &str = "open: last sample purity below 1";
+/// Relative and absolute tolerance of a clipped growth rate: a run started at a clipped rate when
+/// `|started - value| > ATOL + RTOL * |value|`. The line rule and the clipping marks share it.
+const CLIPPED_RATE_RTOL: f64 = 1e-9;
+/// Absolute tolerance of a clipped growth rate (see [`CLIPPED_RATE_RTOL`]).
+const CLIPPED_RATE_ATOL: f64 = 1e-12;
+
+/// Return a case ID or option name as figure text that reads as typed.
+///
+/// A control character (`\n` and `\t` included) and a character that XML 1.0 cannot hold become
+/// `?`, as DesignOptPy `_identifier` writes `?` for a character that it cannot print. A word joiner
+/// (U+2060, no width) follows each `^` that the label rule would draw as a power (`^2`, `^-2`), so
+/// the frame draws the `^` as typed. DesignOptPy also replaces format and separator characters that
+/// `str.isprintable` rejects; this rule keeps them.
+///
+/// Input: any text. Output: the text to put into a caption, legend entry, or tick label of a batch
+/// view, such as the case IDs of the caption line `omitted (no retained history): <ID>, <ID>`.
+pub fn identifier(text: &str) -> String {
+    let characters: Vec<char> = text
+        .chars()
+        .map(|c| {
+            if c.is_control() || invalid_xml_character(c) {
+                '?'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let mut output = String::with_capacity(text.len());
+    for (index, c) in characters.iter().enumerate() {
+        output.push(*c);
+        if *c == '^' {
+            let next = characters.get(index + 1);
+            let after = characters.get(index + 2);
+            let power = next.is_some_and(char::is_ascii_digit)
+                || (matches!(next, Some('-' | '\u{2212}'))
+                    && after.is_some_and(char::is_ascii_digit));
+            if power {
+                output.push('\u{2060}');
+            }
+        }
+    }
+    output
+}
+
+/// Return the color of a run that needs its own color, by position: the four item colors, then
+/// darker shades of them (factor 0.62); the cycle of eight repeats.
+fn series_color(position: usize) -> [u8; 3] {
+    let color = item_color(position);
+    if position % 8 < ITEM_COLORS.len() {
+        color
+    } else {
+        darker_color(color, 0.62)
+    }
+}
+
+/// Return the runs that no other run beats in last measure for equal or less cost.
+///
+/// Inputs: the last measure of each run (larger is better) and its total evaluations (fewer is
+/// better). Output: zero-based positions of the non-dominated runs in increasing cost. Runs
+/// without a finite measure or cost are left out.
+///
+/// Algorithm (DesignOptPy `_non_dominated`): sort the finite runs by increasing evaluations, ties
+/// by decreasing measure, with a stable sort, so exact ties keep the case order; walk them and keep
+/// a run when its measure exceeds the measure of the last kept run, or when its measure and its
+/// evaluations both equal those of the last kept run (an exact tie, which neither run beats
+/// strictly). The last kept run has the largest measure so far, so the walk compares each run with
+/// that run only.
+pub(crate) fn non_dominated_runs(measure: &[f64], evaluations: &[f64]) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..measure.len().min(evaluations.len()))
+        .filter(|&i| measure[i].is_finite() && evaluations[i].is_finite())
+        .collect();
+    order.sort_by(|&a, &b| {
+        evaluations[a]
+            .total_cmp(&evaluations[b])
+            .then(measure[b].total_cmp(&measure[a]))
+    });
+    let mut front: Vec<usize> = Vec::new();
+    for index in order {
+        match front.last() {
+            None => front.push(index),
+            Some(&last) => {
+                if measure[index] > measure[last]
+                    || (measure[index] == measure[last] && evaluations[index] == evaluations[last])
+                {
+                    front.push(index);
+                }
+            }
+        }
+    }
+    front
+}
+
+/// Return whether a started growth rate differs from the option value beyond the clipping
+/// tolerance: `|started - value| > ATOL + RTOL * |value|` (NumPy `not isclose(started, value)`).
+fn clipped(started: f64, value: f64) -> bool {
+    (started - value).abs() > CLIPPED_RATE_ATOL + CLIPPED_RATE_RTOL * value.abs()
+}
+
+/// Return round integer ticks from 0 to `top` with about `bins` intervals.
+///
+/// Rule (Matplotlib `MaxNLocator(nbins, steps=[1, 2, 2.5, 5, 10], integer=True)`, as DesignOptPy
+/// `_thousands_axis` uses it): the step is the smallest of 1, 2, 2.5, 5, or 10 times a power of
+/// ten that is at least `top / bins` and an integer; the ticks are its multiples up to `top`.
+/// Input: a finite positive `top`. Output: at least the tick 0.
+fn count_ticks(top: f64, bins: usize) -> Vec<f64> {
+    let raw = top / bins.max(1) as f64;
+    if !(raw.is_finite() && raw > 0.0) {
+        return vec![0.0];
+    }
+    let magnitude = 10f64.powf(raw.log10().floor());
+    let step = [1.0, 2.0, 2.5, 5.0, 10.0]
+        .iter()
+        .map(|m| m * magnitude)
+        .find(|s| *s >= raw * (1.0 - 1e-9) && s.fract() == 0.0)
+        .unwrap_or(10.0 * magnitude)
+        .max(1.0);
+    let count = (top / step * (1.0 + 1e-9)).floor() as usize;
+    (0..=count.min(1000)).map(|k| k as f64 * step).collect()
+}
+
+/// Return the label of a count axis and its fixed ticks, with the thousands rule.
+///
+/// Inputs: the axis top (the axis starts at 0), the largest plotted count, the label, the number of
+/// tick intervals (about; see [`count_ticks`]), and whether the unit goes on a second label line.
+/// Output: ticks at round integers; from 10 000 on, the ticks are thousands (`{value / 1000:g}`,
+/// `10`, `20`) and the label adds `(thousands)` (DesignOptPy `_thousands_axis`).
+fn count_axis(top: f64, largest: f64, label: &str, bins: usize, narrow: bool) -> AxisSpec {
+    let thousands = largest >= 1e4;
+    let ticks = count_ticks(top, bins)
+        .into_iter()
+        .map(|value| {
+            (
+                value,
+                general(if thousands { value / 1000.0 } else { value }),
+            )
+        })
+        .collect();
+    let text = match (thousands, narrow) {
+        (true, true) => format!("{label}\n(thousands)"),
+        (true, false) => format!("{label} (thousands)"),
+        (false, _) => label.to_string(),
+    };
+    AxisSpec::linear(0.0, top, &text).with_ticks(TickSpec::Fixed(ticks))
+}
+
+/// Return tick texts with one number of decimals, the fewest (at most 20) that write each value to
+/// a relative error of `1e-9`, plus more while two distinct values would read the same
+/// (DesignOptPy `_tick_texts`).
+fn tick_texts(values: &[f64]) -> Vec<String> {
+    let round = |value: f64, decimals: usize| -> f64 {
+        format!("{value:.decimals$}").parse().unwrap_or(value)
+    };
+    let mut decimals = 0;
+    while decimals < 20
+        && values
+            .iter()
+            .any(|v| (round(*v, decimals) - v).abs() > 1e-9 * v.abs())
+    {
+        decimals += 1;
+    }
+    let mut distinct = values.to_vec();
+    distinct.sort_by(f64::total_cmp);
+    distinct.dedup();
+    let texts = |decimals: usize| -> usize {
+        let mut texts: Vec<String> = values.iter().map(|v| format!("{v:.decimals$}")).collect();
+        texts.sort();
+        texts.dedup();
+        texts.len()
+    };
+    while decimals < 20 && texts(decimals) < distinct.len() {
+        decimals += 1;
+    }
+    values.iter().map(|v| format!("{v:.decimals$}")).collect()
+}
+
+/// Return count texts in the unit of their axis: whole numbers when the largest finite count is
+/// below 10 000; otherwise thousands with the fewest decimals (one to three) that write every
+/// count exactly (`22.5`, `12.345`); `unavailable` for a nonfinite count (DesignOptPy
+/// `_count_texts`).
+fn count_texts(counts: &[f64]) -> Vec<String> {
+    let finite: Vec<f64> = counts.iter().copied().filter(|v| v.is_finite()).collect();
+    let thousands = finite.iter().any(|v| *v >= 1e4);
+    let mut decimals = 1;
+    while decimals < 3
+        && finite.iter().any(|v| {
+            let text = format!("{:.decimals$}", v / 1000.0);
+            (text.parse::<f64>().unwrap_or(f64::NAN) * 1000.0 - v).abs() > 1e-6
+        })
+    {
+        decimals += 1;
+    }
+    counts
+        .iter()
+        .map(|v| {
+            if !v.is_finite() {
+                "unavailable".into()
+            } else if thousands {
+                format!("{:.decimals$}", v / 1000.0)
+            } else {
+                format!("{v:.0}")
+            }
+        })
+        .collect()
+}
+
+/// Return the axis label of a narrow side-by-side panel: unchanged at full width; at one column,
+/// each line wrapped at 14 characters, with `V / V_box` kept on one line (DesignOptPy
+/// `_panel_label`).
+fn panel_label(text: &str, single: bool) -> String {
+    if !single {
+        return text.to_string();
+    }
+    let mut lines = Vec::new();
+    for line in text.split('\n') {
+        let kept = line.replace("V / V_box", "V\u{a0}/\u{a0}V_box");
+        let mut current = String::new();
+        for word in kept.split(' ').filter(|w| !w.is_empty()) {
+            if current.is_empty() {
+                current = word.to_string();
+            } else if current.chars().count() + 1 + word.chars().count() <= 14 {
+                current = format!("{current} {word}");
+            } else {
+                lines.push(std::mem::take(&mut current));
+                current = word.to_string();
+            }
+        }
+        lines.push(current);
+    }
+    lines.join("\n").replace('\u{a0}', " ")
+}
+
+/// Return a linear range over values with a relative margin, widened to at least 10 % of the
+/// magnitude of the values (DesignOptPy `margins` and `_minimum_span`), then extended to hold
+/// `extra` values such as a guide line.
+fn value_range(values: &[f64], margin: f64, spanned: &[f64], extra: &[f64]) -> [f64; 2] {
+    let (Some(low), Some(high)) = (
+        finite_min(values.iter().copied()),
+        finite_max(values.iter().copied()),
+    ) else {
+        return [0.0, 1.0];
+    };
+    let span = high - low;
+    let mut range = if span > 0.0 {
+        [low - margin * span, high + margin * span]
+    } else {
+        let pad = (0.05 * low.abs()).max(1e-12);
+        [low - pad, high + pad]
+    };
+    if let (Some(a), Some(b)) = (
+        finite_min(spanned.iter().copied()),
+        finite_max(spanned.iter().copied()),
+    ) {
+        let center = 0.5 * (a + b);
+        let magnitude = spanned
+            .iter()
+            .filter(|v| v.is_finite())
+            .map(|v| v.abs())
+            .fold(0.0, f64::max);
+        let need = 0.1 * center.abs().max(magnitude);
+        if need > 0.0 && range[1] - range[0] < need {
+            range = [center - 0.5 * need, center + 0.5 * need];
+        }
+    }
+    for value in extra.iter().copied().filter(|v| v.is_finite()) {
+        let pad = 0.05 * (range[1] - range[0]);
+        if value < range[0] {
+            range[0] = value - pad;
+        }
+        if value > range[1] {
+            range[1] = value + pad;
+        }
+    }
+    range
+}
+
+/// Return the data width of the stacked single-panel rows of a figure, with the shared margins
+/// that `render` gives them.
+fn stacked_width(figure: &FigureSpec) -> f64 {
+    let text = FrameText::of(figure.text);
+    let rows = figure.rows.iter().filter(|row| row.panels.len() == 1);
+    let left = rows
+        .clone()
+        .map(|row| left_margin(&row.panels[0], row.height, text))
+        .fold(0.0, f64::max);
+    let right = rows
+        .map(|row| right_margin(&row.panels[0], row.height, text))
+        .fold(0.0, f64::max);
+    (figure.width - left - right).max(20.0)
+}
+
+/// Return the data widths of the panels of one row of side-by-side panels, as `render` lays out
+/// with the text sizes `text`.
+fn row_widths(row: &PanelRow, width: f64, text: FrameText) -> Vec<f64> {
+    let weights: Vec<f64> = if row.weights.len() == row.panels.len() {
+        row.weights.clone()
+    } else {
+        vec![1.0; row.panels.len()]
+    };
+    let total: f64 = weights.iter().sum::<f64>().max(f64::MIN_POSITIVE);
+    row.panels
+        .iter()
+        .zip(&weights)
+        .map(|(panel, weight)| {
+            (width * weight / total
+                - left_margin(panel, row.height, text)
+                - right_margin(panel, row.height, text))
+            .max(20.0)
+        })
+        .collect()
+}
+
+/// Return the screen position of a data point in a panel of `width` by `height` pixels, from the
+/// top left corner of its data area, or `None` without a place on the axes.
+fn screen(panel: &Panel, point: [f64; 2], width: f64, height: f64) -> Option<(f64, f64)> {
+    Some((
+        panel.x.fraction(point[0])? * width,
+        (1.0 - panel.y.fraction(point[1])?) * height,
+    ))
+}
+
+/// Return the name of a horizontal guide line, above the line where it covers no drawn point.
+///
+/// Inputs: the panel, the guide value, its name, the drawn points, and the data area size in
+/// pixels. Output: a text mark above the line at the left end, else at the right end, else in the
+/// middle, whichever box keeps 5 pixels from every drawn point first; the left end when none does.
+fn guide_name(
+    panel: &Panel,
+    value: f64,
+    name: &str,
+    points: &[[f64; 2]],
+    width: f64,
+    height: f64,
+) -> Mark {
+    let text_size = 12.0;
+    let w = text_width(&crate::escape(name), text_size);
+    let screen_points: Vec<(f64, f64)> = points
+        .iter()
+        .filter_map(|p| screen(panel, *p, width, height))
+        .collect();
+    let base = panel
+        .y
+        .fraction(value)
+        .map_or(height, |f| (1.0 - f) * height)
+        - 4.0;
+    let candidates = [
+        (Pos::Frac(0.0), 4.0, Anchor::Start, 4.0),
+        (Pos::Frac(1.0), -4.0, Anchor::End, width - 4.0 - w),
+        (Pos::Frac(0.5), 0.0, Anchor::Middle, 0.5 * (width - w)),
+    ];
+    let free = candidates.iter().find(|(_, _, _, left)| {
+        let rect = [
+            left - 5.0,
+            base - text_size - 4.0,
+            left + w + 5.0,
+            base + 7.0,
+        ];
+        !screen_points
+            .iter()
+            .any(|(x, y)| *x > rect[0] && *x < rect[2] && *y > rect[1] && *y < rect[3])
+    });
+    let (x, dx, anchor, _) = free.copied().unwrap_or(candidates[0]);
+    Mark::Text {
+        x,
+        y: Pos::Data(value),
+        dx,
+        dy: -4.0,
+        text: name.to_string(),
+        anchor,
+        color: NEUTRAL_COLOR,
+        size: text_size,
+        clip: true,
+    }
+}
+
+/// Return a filled marker paint with an outline in the same color (a darker outline for light
+/// colors).
+fn solid(color: [u8; 3]) -> GlyphPaint {
+    let edge = if is_light_color(color) {
+        darker_color(color, 0.6)
+    } else {
+        color
+    };
+    GlyphPaint {
+        fill: Some(color),
+        edge: Some((edge, 1.0)),
+        opacity: 1.0,
+    }
+}
+
+/// Return the paint of a marker: open (white inside) when `is_open`, else filled.
+fn marker_paint(color: [u8; 3], is_open: bool) -> GlyphPaint {
+    if is_open { open(color) } else { solid(color) }
+}
+
+/// Return the legend key of an open marker.
+fn open_key() -> Key {
+    Key::Glyph {
+        text: OPEN_KEY.into(),
+        shape: MarkerShape::Circle,
+        paint: open(NEUTRAL_COLOR),
+    }
+}
+
+/// Return the error of a run without iterations.
+fn empty_run() -> crate::DesignOptError {
+    invalid("cannot plot batch results with empty measure")
+}
+
+/// Check the options and the scale of a batch view.
+///
+/// Errors (`InvalidInput`): `max_points must be positive`; `measure normalization must be finite
+/// and positive`; the label check of every scale text.
+fn validate_common(scale: &BatchMeasureScale, options: &BatchViewOptions) -> Result<()> {
+    if options.max_points == 0 {
+        return Err(invalid("max_points must be positive"));
+    }
+    if scale
+        .normalization
+        .is_some_and(|value| !(value.is_finite() && value > 0.0))
+    {
+        return Err(invalid("measure normalization must be finite and positive"));
+    }
+    for text in [&scale.history_label, &scale.final_label]
+        .into_iter()
+        .chain(&scale.notes)
+        .chain(scale.measure_reference.iter().map(|(_, name)| name))
+    {
+        crate::diagnostic::label_check(text)?;
+    }
+    Ok(())
+}
+
+/// Return the measure of a raw value divided by the normalization; an infinite result is NaN.
+fn scaled_measure(value: f64, scale: &BatchMeasureScale) -> f64 {
+    let value = scale.normalization.map_or(value, |divisor| value / divisor);
+    if value.is_finite() { value } else { f64::NAN }
+}
+
+/// One run prepared for drawing.
+struct Run {
+    /// Figure text of the ID (see [`identifier`]).
+    name: String,
+    /// Family of the run (view 3 separators); `None` for the box run.
+    family: Option<String>,
+    /// Reference run.
+    reference: bool,
+    /// Box run of a component batch.
+    is_box: bool,
+    /// Cumulative evaluations per iteration.
+    x: Vec<f64>,
+    /// Measure per iteration, divided by the normalization; NaN unavailable.
+    measure: Vec<f64>,
+    /// Sample purity per iteration; NaN unavailable.
+    purity: Vec<f64>,
+}
+
+impl Run {
+    /// Prepare one run: validate its history, divide its measure, and prepare its name.
+    ///
+    /// Errors (`InvalidInput`): the history validation, `cannot plot batch results with empty
+    /// measure` for a history without iterations, and the label check of the name.
+    fn new(
+        name: &str,
+        family: Option<&str>,
+        reference: bool,
+        history: &SsoRunHistory,
+        scale: &BatchMeasureScale,
+    ) -> Result<Self> {
+        validate_history(history)?;
+        if history.iterations() == 0 {
+            return Err(empty_run());
+        }
+        let name = identifier(name);
+        crate::diagnostic::label_check(&name)?;
+        Ok(Self {
+            name,
+            family: family.map(str::to_string),
+            reference,
+            is_box: family.is_none(),
+            x: history
+                .cumulative_evaluations
+                .iter()
+                .map(|&e| e as f64)
+                .collect(),
+            measure: history
+                .measure_before_trim
+                .iter()
+                .map(|&v| scaled_measure(v, scale))
+                .collect(),
+            purity: finite_or_nan(&history.purity),
+        })
+    }
+
+    /// Return the last measure, purity, and total evaluations (NaN when unavailable).
+    fn last(&self) -> [f64; 3] {
+        let last = |values: &[f64]| values.last().copied().unwrap_or(f64::NAN);
+        [last(&self.measure), last(&self.purity), last(&self.x)]
+    }
+
+    /// Return whether the last sample purity is below 1.
+    fn open(&self) -> bool {
+        self.last()[1] < 1.0
+    }
+
+    /// Return the number of iterations.
+    fn len(&self) -> usize {
+        self.measure.len()
+    }
+}
+
+/// Line and marker style of one curve of the history view.
+#[derive(Clone)]
+struct CurveStyle {
+    /// Line and marker color.
+    color: [u8; 3],
+    /// Line width in pixels.
+    width: f64,
+    /// Dash lengths in pixels; empty is solid.
+    dash: Vec<f64>,
+    /// Marker shape.
+    marker: MarkerShape,
+    /// Marker radius in pixels.
+    radius: f64,
+    /// Mark every point; otherwise only the last one.
+    every: bool,
+    /// Legend text; `None` for a context run without a legend entry.
+    label: Option<String>,
+    /// Marker paint of a filled marker.
+    paint: GlyphPaint,
+    /// Draw the line color exactly, also when it is light (context runs).
+    exact: bool,
+}
+
+impl CurveStyle {
+    /// Return the line stroke of the style.
+    fn stroke(&self) -> Stroke {
+        let stroke = if self.exact {
+            Stroke::exact(self.color, self.width)
+        } else {
+            Stroke::solid(self.color, self.width)
+        };
+        stroke.dashed(&self.dash)
+    }
+
+    /// Return the style of a named run: color, marker, and a dash pattern in multiples of the line
+    /// width; dotted patterns get a 1.35 times thicker line, as in the P20 comparison views.
+    fn named(
+        color: [u8; 3],
+        marker: MarkerShape,
+        pattern: &[f64],
+        dense: bool,
+        label: String,
+    ) -> Self {
+        let base = if dense { 1.5 } else { 1.6 };
+        let dotted = !pattern.is_empty() && pattern.iter().step_by(2).all(|d| *d <= 1.0);
+        let width = if dotted { 1.35 * base } else { base };
+        Self {
+            color,
+            width,
+            dash: pattern.iter().map(|d| d * width).collect(),
+            marker,
+            radius: if dense { 3.6 } else { 3.0 },
+            every: !dense,
+            label: Some(label),
+            paint: solid(color),
+            exact: false,
+        }
+    }
+}
+
+/// Return the line and marker marks of one curve inside a value range, and whether an open end
+/// marker was drawn (last purity below 1 and the last value inside the range).
+fn curve_marks(
+    style: &CurveStyle,
+    x: &[f64],
+    y: &[f64],
+    range: [f64; 2],
+    open_end: bool,
+) -> (Vec<Mark>, bool) {
+    let points: Vec<[f64; 2]> = x.iter().zip(y).map(|(a, b)| [*a, *b]).collect();
+    let inside = |i: usize| y[i].is_finite() && y[i] >= range[0] && y[i] <= range[1];
+    let mut marks = vec![Mark::Line {
+        points: points.clone(),
+        stroke: style.stroke(),
+    }];
+    let last = points.len().saturating_sub(1);
+    let marked: Vec<[f64; 2]> = (0..points.len())
+        .filter(|&i| (style.every || i == last) && inside(i))
+        .map(|i| points[i])
+        .collect();
+    marks.push(Mark::Glyphs {
+        points: marked,
+        shape: style.marker,
+        radius: style.radius,
+        paint: style.paint,
+    });
+    let opened = open_end && !points.is_empty() && inside(last);
+    if opened {
+        marks.push(Mark::Glyphs {
+            points: vec![points[last]],
+            shape: style.marker,
+            radius: style.radius.max(3.6),
+            paint: open(style.color),
+        });
+    }
+    (marks, opened)
+}
+
+/// Draw the batch comparison views of several runs and an optional box run.
+///
+/// Inputs: `runs`, the drawn runs in case order (each history has at least one iteration);
+/// `box_run`, the history of the box run of a component batch, named `box run` (drawn first, neutral
+/// and dashed); `scale`, the measure divisor, labels, notes, and guide; `options`, the print width
+/// and the record cap. The measure of a run at iteration `k` is `measure_before_trim[k]` divided by
+/// `scale.normalization` (raw without one). The last measure, last purity, and total evaluations are
+/// the values of the last iteration; a nonfinite last value is unavailable, not replaced by an
+/// earlier value.
+///
+/// Output: `PerformanceComparison-Evaluations`, then `PerformanceComparison-Cost` when the finite
+/// totals of the runs (the box run does not count) take more than one distinct value, then
+/// `PerformanceComparisonFinal`, as [`NamedPlot`] values; an empty vector for no run and no box
+/// run. Every run is named in `PerformanceComparisonFinal`. Each plot counts its finite records in
+/// `plotted` and its nonfinite records in `skipped`.
+///
+/// - Evaluations view: measure (top) and sample purity (bottom, `[0, 1.05]`) over the cumulative
+///   evaluations. Reference runs are `#222222` with diamonds, listed first in the legend. Up to six
+///   runs, every other run has its own item color, line pattern, and marker (circle, triangle up,
+///   triangle down, filled plus, filled cross, hexagon). With more runs, up to four non-dominated
+///   runs of the cost view keep a color and the legend text `<ID> (non-dominated)`; the other runs
+///   are thin grey context lines, counted in `other runs (<n>)`. The measure axis is logarithmic
+///   when the last finite measures (box run included) are positive and span more than a factor of
+///   100; otherwise start peaks above 1.6 times the settled values move to a short upper panel (an
+///   axis break), and a single such value gets an arrow at the top edge. Up to eight named runs are
+///   named at the right edge; a degree sign follows a name whose last purity is below 1.
+/// - Cost view: the last measure against the total evaluations (`0` to `1.1 max(1, largest finite
+///   total)`, box run included). Runs are blue circles, reference runs dark diamonds, the box run a
+///   grey square. Grey rings mark the non-dominated runs; with two or more distinct points, a grey
+///   step line joins them. A dash-dot line shows the front of the runs with purity 1 when it differs
+///   and has two or more points. Labels name the runs (references first, then the front, then the
+///   others by crowding); a run without room is named in the caption.
+/// - Final-value view: one row per run in case order and a `box run` row at the top, with the last
+///   measure, the last sample purity, and the total evaluations, each value written beside its dot.
+///   A dashed line marks the box measure, and a dotted line the measure of the reference run when
+///   exactly one reference run exists. Thin lines separate rows of different families.
+///
+/// Identifiers: case IDs are drawn as typed. A control character or a character that XML cannot
+/// hold becomes `?`, and a word joiner (U+2060) follows a `^` that the label rule would draw as a
+/// power, so `c^2` is not drawn as a superscript.
+///
+/// Errors (`InvalidInput`): `max_points must be positive`; `measure normalization must be finite and
+/// positive`; the history validation of the SSO views; `cannot plot batch results with empty
+/// measure`; the label check of every text; `view records exceed max_points`; and `figure is too
+/// small for its text sizes: increase the width or reduce the text sizes` for labels so wide that a
+/// data area would leave the figure.
+///
+/// Text: the views draw the default text sizes of [`crate::PlotOptions`] with the
+/// [`crate::TextInterpreter::Tex`] markup; [`BatchViewOptions`] has no text-size fields.
+pub fn batch_comparison_svgs(
+    runs: &[BatchFigureRun<'_>],
+    box_run: Option<&SsoRunHistory>,
+    scale: &BatchMeasureScale,
+    options: &BatchViewOptions,
+) -> Result<Vec<NamedPlot>> {
+    validate_common(scale, options)?;
+    let prepared = runs
+        .iter()
+        .map(|run| {
+            Run::new(
+                run.id,
+                Some(run.family),
+                run.is_reference,
+                run.history,
+                scale,
+            )
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let box_prepared = box_run
+        .map(|history| Run::new("box run", None, false, history, scale))
+        .transpose()?;
+    if prepared.is_empty() && box_prepared.is_none() {
+        return Ok(Vec::new());
+    }
+    let single = options.column == FigureColumn::Single;
+    let mut views = Vec::new();
+    let mut push = |name: &str, figure: FigureSpec| -> Result<()> {
+        if figure.plotted + figure.skipped > options.max_points {
+            return Err(invalid("view records exceed max_points"));
+        }
+        views.push(NamedPlot {
+            name: name.into(),
+            plot: render(&figure)?,
+        });
+        Ok(())
+    };
+    push(
+        "PerformanceComparison-Evaluations",
+        evaluations_view(&prepared, box_prepared.as_ref(), scale, options.column),
+    )?;
+    let mut costs: Vec<f64> = prepared
+        .iter()
+        .map(|run| run.last()[2])
+        .filter(|v| v.is_finite())
+        .collect();
+    costs.sort_by(f64::total_cmp);
+    costs.dedup();
+    if costs.len() > 1 {
+        push(
+            "PerformanceComparison-Cost",
+            cost_view(&prepared, box_prepared.as_ref(), scale, options.column),
+        )?;
+    }
+    push(
+        "PerformanceComparisonFinal",
+        final_view(&prepared, box_prepared.as_ref(), scale, single),
+    )?;
+    Ok(views)
+}
+
+/// View 1, `PerformanceComparison-Evaluations`: measure and sample purity over the evaluations.
+fn evaluations_view(
+    runs: &[Run],
+    box_run: Option<&Run>,
+    scale: &BatchMeasureScale,
+    column: FigureColumn,
+) -> FigureSpec {
+    let single = column == FigureColumn::Single;
+    let height_scale = column.height_scale();
+    let mut figure = figure(f64::from(column.width()));
+    let lasts: Vec<[f64; 3]> = runs.iter().map(Run::last).collect();
+    let many = runs.len() > MANY_RUNS;
+    let measures: Vec<f64> = lasts.iter().map(|l| l[0]).collect();
+    let totals: Vec<f64> = lasts.iter().map(|l| l[2]).collect();
+    let highlighted: Vec<usize> = non_dominated_runs(&measures, &totals)
+        .into_iter()
+        .filter(|&i| !runs[i].reference)
+        .take(ITEM_COLORS.len())
+        .collect();
+    // Styles of the box run, then of the runs in case order.
+    let mut curves: Vec<(&Run, CurveStyle)> = Vec::new();
+    if let Some(run) = box_run {
+        let dense = run.len() > DENSE_POINTS;
+        let width = if dense { 1.4 } else { 1.6 };
+        curves.push((
+            run,
+            CurveStyle {
+                color: NEUTRAL_COLOR,
+                width,
+                dash: BOX_DASH.iter().map(|d| d * width).collect(),
+                marker: MarkerShape::Square,
+                radius: 5.0,
+                every: false,
+                label: Some("box run".into()),
+                paint: if run.open() {
+                    open(NEUTRAL_COLOR)
+                } else {
+                    GlyphPaint {
+                        fill: Some(BOX_FILL),
+                        edge: Some((NEUTRAL_COLOR, 1.2)),
+                        opacity: 1.0,
+                    }
+                },
+                exact: false,
+            },
+        ));
+    }
+    let mut position = 0;
+    let mut reference_position = 0;
+    for (index, run) in runs.iter().enumerate() {
+        let dense = run.len() > DENSE_POINTS;
+        let style = if many && !run.reference && !highlighted.contains(&index) {
+            CurveStyle {
+                color: CONTEXT_COLOR,
+                width: 0.8,
+                dash: Vec::new(),
+                marker: MarkerShape::Circle,
+                radius: 1.8,
+                every: false,
+                label: None,
+                paint: CONTEXT_PAINT,
+                exact: true,
+            }
+        } else if run.reference {
+            let pattern = REFERENCE_DASHES[reference_position % REFERENCE_DASHES.len()];
+            reference_position += 1;
+            CurveStyle::named(
+                REFERENCE_RUN_COLOR,
+                MarkerShape::Diamond,
+                pattern,
+                dense,
+                format!("{} (reference)", run.name),
+            )
+        } else {
+            let style = CurveStyle::named(
+                series_color(position),
+                RUN_MARKERS[position % RUN_MARKERS.len()],
+                RUN_DASHES[position % RUN_DASHES.len()],
+                dense,
+                if many {
+                    format!("{} (non-dominated)", run.name)
+                } else {
+                    run.name.clone()
+                },
+            );
+            position += 1;
+            style
+        };
+        curves.push((run, style));
+    }
+    // Every curve marks only its last point when no run is drawn with markers on every point.
+    let dense = curves.iter().all(|(_, style)| !style.every);
+    let measure_curves: Vec<(Vec<f64>, Vec<f64>)> = curves
+        .iter()
+        .map(|(run, _)| (run.x.clone(), run.measure.clone()))
+        .collect();
+    let rule = history_scale(&measure_curves, true, true, None, dense);
+    let largest = finite_max(curves.iter().flat_map(|(run, _)| run.x.iter().copied()));
+    let smallest = finite_min(curves.iter().flat_map(|(run, _)| run.x.iter().copied()));
+    let top = match (largest, smallest) {
+        (Some(high), Some(low)) if high > 0.0 => high + 0.05 * (high - low.min(high)).max(0.0),
+        _ => 1.0,
+    };
+    let top = if top > 0.0 { top } else { 1.0 };
+    let x_axis = |labeled: bool| {
+        let axis = count_axis(
+            top,
+            largest.unwrap_or(0.0).max(0.0),
+            if labeled { "total evaluations" } else { "" },
+            if single { 3 } else { 6 },
+            false,
+        );
+        if labeled {
+            axis
+        } else {
+            let mut axis = axis.unlabeled();
+            axis.label = String::new();
+            axis
+        }
+    };
+    let y_main = if rule.log {
+        AxisSpec::log(rule.main[0], rule.main[1], &scale.history_label)
+    } else {
+        AxisSpec::linear(rule.main[0], rule.main[1], &scale.history_label)
+    };
+    let mut main = Panel::new(x_axis(false), y_main);
+    let mut strip = rule.upper.map(|(limits, log)| {
+        let y = if log {
+            AxisSpec::log(limits[0], limits[1], "")
+        } else {
+            AxisSpec::linear(limits[0], limits[1], "")
+        };
+        let mut panel = Panel::new(x_axis(false), y);
+        panel.break_bottom = true;
+        panel
+    });
+    main.break_top = strip.is_some();
+    let mut purity = Panel::new(
+        x_axis(true),
+        AxisSpec::linear(0.0, 1.05, "sample purity").with_ticks(TickSpec::Fixed(vec![
+            (0.0, "0".into()),
+            (0.5, "0.5".into()),
+            (1.0, "1".into()),
+        ])),
+    );
+    let threshold = rule.strip.map_or(f64::INFINITY, |s| s.0);
+    let mut any_open = false;
+    for (run, style) in &curves {
+        let open_end = run.open();
+        let (marks, opened) = curve_marks(
+            style,
+            &run.x,
+            &run.measure,
+            [f64::NEG_INFINITY, threshold],
+            open_end && !run.is_box,
+        );
+        any_open |= opened || (run.is_box && open_end && run.last()[0].is_finite());
+        main.marks.extend(marks);
+        if let Some(panel) = strip.as_mut() {
+            let (marks, opened) = curve_marks(
+                style,
+                &run.x,
+                &run.measure,
+                [threshold, f64::INFINITY],
+                open_end && !run.is_box,
+            );
+            any_open |= opened;
+            panel.marks.extend(marks);
+        }
+        let (marks, _) = curve_marks(
+            style,
+            &run.x,
+            &run.purity,
+            [f64::NEG_INFINITY, f64::INFINITY],
+            open_end && !run.is_box,
+        );
+        purity.marks.extend(marks);
+        count_into(&mut figure, &run.measure);
+        count_into(&mut figure, &run.purity);
+    }
+    if let Some((index, x, value)) = rule.single {
+        let (_, style) = &curves[index];
+        let color = if is_light_color(style.color) {
+            darker_color(style.color, 0.6)
+        } else {
+            style.color
+        };
+        main.marks.push(Mark::Arrow { x, color });
+        main.marks.push(Mark::Text {
+            x: Pos::Data(x),
+            y: Pos::Frac(1.0),
+            dx: 0.0,
+            dy: -4.0,
+            text: match style.label.as_deref() {
+                Some(name) => format!("{} ({name})", number(value)),
+                None => number(value),
+            },
+            anchor: Anchor::Middle,
+            color: DARK_TEXT,
+            size: 12.0,
+            clip: false,
+        });
+    }
+    // Names at the right edge of the measure panel, at most eight, stacked without overlap.
+    let named: Vec<&(&Run, CurveStyle)> =
+        curves.iter().filter(|(_, s)| s.label.is_some()).collect();
+    let main_height = 240.0 * height_scale;
+    let marked_names = named.len() <= 8 && named.iter().any(|(run, _)| run.open());
+    if named.len() <= 8 {
+        let mut ends: Vec<(f64, &Run, [u8; 3])> = named
+            .iter()
+            .filter_map(|(run, style)| {
+                let value = run.measure.last().copied()?;
+                let fraction = main.y.fraction(value)?;
+                (value <= threshold && (0.0..=1.0).contains(&fraction)).then_some((
+                    fraction,
+                    *run,
+                    style.color,
+                ))
+            })
+            .collect();
+        ends.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let step = 14.0 / main_height;
+        let mut previous = f64::NEG_INFINITY;
+        let mut room: f64 = 0.0;
+        for (fraction, run, color) in ends {
+            let placed = fraction.max(previous + step);
+            previous = placed;
+            let mut name = run.name.clone();
+            if run.open() {
+                name.push('°');
+            }
+            room = room.max(text_width(&crate::escape(&name), 12.0) + 10.0);
+            main.marks.push(Mark::Text {
+                x: Pos::Frac(1.0),
+                y: Pos::Frac(placed),
+                dx: 5.0,
+                dy: 4.0,
+                text: name,
+                anchor: Anchor::Start,
+                color: if is_light_color(color) {
+                    darker_color(color, 0.6)
+                } else {
+                    color
+                },
+                size: 12.0,
+                clip: false,
+            });
+        }
+        main.right_room = room;
+    }
+    if let Some(panel) = strip {
+        figure
+            .rows
+            .push(PanelRow::single(60.0 * height_scale, panel));
+    }
+    figure.rows.push(PanelRow::single(main_height, main));
+    figure
+        .rows
+        .push(PanelRow::single(150.0 * height_scale, purity));
+    // Legend: the box run, the reference runs, the other named runs, the context count.
+    let key = |style: &CurveStyle| Key::Line {
+        text: style.label.clone().unwrap_or_default(),
+        stroke: style.stroke(),
+        glyph: Some((style.marker, style.paint)),
+    };
+    for (run, style) in &curves {
+        if run.is_box {
+            figure.legend.push(key(style));
+        }
+    }
+    for (run, style) in &curves {
+        if run.reference && style.label.is_some() {
+            figure.legend.push(key(style));
+        }
+    }
+    for (run, style) in &curves {
+        if !run.is_box && !run.reference && style.label.is_some() {
+            figure.legend.push(key(style));
+        }
+    }
+    if many {
+        let others = runs
+            .iter()
+            .enumerate()
+            .filter(|(i, run)| !run.reference && !highlighted.contains(i))
+            .count();
+        figure.legend.push(Key::Line {
+            text: format!("other runs ({others})"),
+            stroke: Stroke::exact(CONTEXT_COLOR, 0.8),
+            glyph: Some((MarkerShape::Circle, CONTEXT_PAINT)),
+        });
+    }
+    if any_open {
+        figure.legend.push(open_key());
+    }
+    figure.notes = scale.notes.clone();
+    if many && !highlighted.is_empty() {
+        figure
+            .notes
+            .push("grey: other runs; colored: the non-dominated runs of the cost view".into());
+    }
+    figure.notes.extend(rule.note);
+    if marked_names {
+        figure.notes.push(DEGREE_NOTE.into());
+    }
+    figure
+}
+
+/// Return the marker groups of the last-value views: plain and reference runs, filled and open.
+/// Each group holds the run positions, the shape, the color, and whether it is open.
+fn run_groups(runs: &[Run]) -> Vec<(Vec<usize>, MarkerShape, [u8; 3], bool)> {
+    let mut groups = Vec::new();
+    for (reference, is_open) in [(false, false), (false, true), (true, false), (true, true)] {
+        let members: Vec<usize> = (0..runs.len())
+            .filter(|&i| runs[i].reference == reference && runs[i].open() == is_open)
+            .collect();
+        if !members.is_empty() {
+            let (shape, color) = if reference {
+                (MarkerShape::Diamond, REFERENCE_RUN_COLOR)
+            } else {
+                (MarkerShape::Circle, item_color(0))
+            };
+            groups.push((members, shape, color, is_open));
+        }
+    }
+    groups
+}
+
+/// Return the legend keys of the marker groups: `run` and `reference run` (filled when a filled
+/// marker of the kind is drawn, else open), and the open key when some run is open.
+fn group_keys(groups: &[(Vec<usize>, MarkerShape, [u8; 3], bool)]) -> Vec<Key> {
+    let mut keys = Vec::new();
+    for (shape, text) in [
+        (MarkerShape::Circle, "run"),
+        (MarkerShape::Diamond, "reference run"),
+    ] {
+        let kind: Vec<_> = groups.iter().filter(|g| g.1 == shape).collect();
+        if let Some(first) = kind.first() {
+            let filled = kind.iter().any(|g| !g.3);
+            keys.push(Key::Glyph {
+                text: text.into(),
+                shape,
+                paint: marker_paint(first.2, !filled),
+            });
+        }
+    }
+    if groups.iter().any(|g| g.3) {
+        keys.push(open_key());
+    }
+    keys
+}
+
+/// View 2, `PerformanceComparison-Cost`: last measure against total evaluations, with the
+/// non-dominated front.
+fn cost_view(
+    runs: &[Run],
+    box_run: Option<&Run>,
+    scale: &BatchMeasureScale,
+    column: FigureColumn,
+) -> FigureSpec {
+    let single = column == FigureColumn::Single;
+    let height = 300.0 * column.height_scale();
+    let mut figure = figure(f64::from(column.width()));
+    let lasts: Vec<[f64; 3]> = runs.iter().map(Run::last).collect();
+    let measure: Vec<f64> = lasts.iter().map(|l| l[0]).collect();
+    let purity: Vec<f64> = lasts.iter().map(|l| l[1]).collect();
+    let evaluations: Vec<f64> = lasts.iter().map(|l| l[2]).collect();
+    let box_last = box_run.map(Run::last);
+    let finite: Vec<bool> = (0..runs.len())
+        .map(|i| measure[i].is_finite() && evaluations[i].is_finite())
+        .collect();
+    let front = non_dominated_runs(&measure, &evaluations);
+    let points = |members: &[usize]| {
+        let mut distinct: Vec<(f64, f64)> = Vec::new();
+        for &i in members {
+            if !distinct.contains(&(evaluations[i], measure[i])) {
+                distinct.push((evaluations[i], measure[i]));
+            }
+        }
+        distinct.len()
+    };
+    let front_points = points(&front);
+    let pure_measure: Vec<f64> = (0..runs.len())
+        .map(|i| {
+            if purity[i] >= 1.0 {
+                measure[i]
+            } else {
+                f64::NAN
+            }
+        })
+        .collect();
+    let pure_front = non_dominated_runs(&pure_measure, &evaluations);
+    let pure_points = points(&pure_front);
+    let step = |members: &[usize]| -> Vec<[f64; 2]> {
+        let mut path = Vec::new();
+        for (k, &i) in members.iter().enumerate() {
+            if k > 0 {
+                path.push([evaluations[i], measure[members[k - 1]]]);
+            }
+            path.push([evaluations[i], measure[i]]);
+        }
+        path
+    };
+    // Axes.
+    let largest = finite_max(
+        (0..runs.len())
+            .filter(|&i| finite[i])
+            .map(|i| evaluations[i])
+            .chain(box_last.map(|l| l[2])),
+    )
+    .unwrap_or(0.0)
+    .max(1.0);
+    let x = count_axis(
+        1.1 * largest,
+        largest,
+        "total evaluations",
+        if single { 3 } else { 6 },
+        false,
+    );
+    let shown: Vec<f64> = measure
+        .iter()
+        .copied()
+        .chain(box_last.map(|l| l[0]))
+        .collect();
+    let guide = scale.measure_reference.as_ref().map(|(value, _)| *value);
+    let range = value_range(&shown, 0.12, &shown, guide.as_slice());
+    let mut panel = Panel::new(x, AxisSpec::linear(range[0], range[1], &scale.final_label));
+    // Front lines and rings, the guide, then the markers.
+    if front_points > 1 {
+        panel.marks.push(Mark::Line {
+            points: step(&front),
+            stroke: Stroke::solid(NEUTRAL_COLOR, 1.0),
+        });
+    }
+    let pure_line = pure_points > 1 && pure_front != front;
+    if pure_line {
+        panel.marks.push(Mark::Line {
+            points: step(&pure_front),
+            stroke: Stroke::exact(PURE_FRONT_COLOR, 1.0).dashed(BOX_DASHES[2]),
+        });
+    }
+    if let Some((value, _)) = &scale.measure_reference {
+        panel.marks.push(Mark::HLine {
+            y: *value,
+            x: [Pos::Frac(0.0), Pos::Frac(1.0)],
+            stroke: Stroke::solid(NEUTRAL_COLOR, 1.0).dashed(BOX_DASH),
+        });
+    }
+    for &i in &front {
+        panel.marks.push(Mark::Ring {
+            point: [evaluations[i], measure[i]],
+            radius: 8.0,
+            color: GUIDE_COLOR,
+        });
+    }
+    let groups = run_groups(runs);
+    for (members, shape, color, is_open) in &groups {
+        panel.marks.push(Mark::Glyphs {
+            points: members
+                .iter()
+                .map(|&i| [evaluations[i], measure[i]])
+                .collect(),
+            shape: *shape,
+            radius: 4.2,
+            paint: marker_paint(*color, *is_open),
+        });
+    }
+    if let Some(last) = box_last {
+        panel.marks.push(Mark::Glyphs {
+            points: vec![[last[2], last[0]]],
+            shape: MarkerShape::Square,
+            radius: 4.2,
+            paint: marker_paint(NEUTRAL_COLOR, last[1] < 1.0),
+        });
+    }
+    let drawn_points = finite.iter().filter(|f| **f).count();
+    figure.plotted += drawn_points;
+    figure.skipped += runs.len() - drawn_points;
+    if let Some(last) = box_last {
+        if last[0].is_finite() && last[2].is_finite() {
+            figure.plotted += 1;
+        } else {
+            figure.skipped += 1;
+        }
+    }
+    // Labels: references first, then the front, then the others with the fewest neighbors.
+    let text = FrameText::of(figure.text);
+    let width =
+        (figure.width - left_margin(&panel, height, text) - right_margin(&panel, height, text))
+            .max(20.0);
+    let positions: Vec<Option<(f64, f64)>> = (0..runs.len())
+        .map(|i| screen(&panel, [evaluations[i], measure[i]], width, height))
+        .collect();
+    let place = |i: usize| positions[i];
+    let mut obstacles: Vec<[f64; 4]> = Vec::new();
+    for i in 0..runs.len() {
+        if let Some((px, py)) = place(i) {
+            obstacles.push([px - 5.0, py - 5.0, px + 5.0, py + 5.0]);
+        }
+    }
+    if let Some(last) = box_last
+        && let Some((px, py)) = screen(&panel, [last[2], last[0]], width, height)
+    {
+        obstacles.push([px - 5.0, py - 5.0, px + 5.0, py + 5.0]);
+    }
+    let neighbors = |i: usize| -> usize {
+        let Some((x0, y0)) = place(i) else { return 0 };
+        (0..runs.len())
+            .filter_map(place)
+            .filter(|(x1, y1)| (x1 - x0).hypot(y1 - y0) < 30.0)
+            .count()
+    };
+    let mut priority: Vec<usize> = (0..runs.len())
+        .filter(|&i| runs[i].reference && finite[i])
+        .collect();
+    priority.extend(front.iter().copied().filter(|i| !runs[*i].reference));
+    let mut rest: Vec<usize> = (0..runs.len())
+        .filter(|&i| finite[i] && !runs[i].reference && !front.contains(&i))
+        .collect();
+    rest.sort_by_key(|&i| (neighbors(i), i));
+    priority.extend(rest);
+    let mut unlabeled = Vec::new();
+    let mut labels = Vec::new();
+    for i in priority {
+        let Some((px, py)) = place(i) else { continue };
+        let text_size = 12.0;
+        let w = text_width(&crate::escape(&runs[i].name), text_size);
+        let candidates = [
+            (11.0, 4.0, Anchor::Start),
+            (-11.0, 4.0, Anchor::End),
+            (0.0, -9.0, Anchor::Middle),
+            (0.0, 18.0, Anchor::Middle),
+        ];
+        let fit = candidates.into_iter().find_map(|(dx, dy, anchor)| {
+            let left = match anchor {
+                Anchor::Start => px + dx,
+                Anchor::End => px + dx - w,
+                Anchor::Middle => px - 0.5 * w,
+            };
+            let base = py + dy;
+            let rect = [left, base - text_size + 1.0, left + w, base + 2.0];
+            let overlaps =
+                |o: &[f64; 4]| rect[0] < o[2] && o[0] < rect[2] && rect[1] < o[3] && o[1] < rect[3];
+            let inside = rect[0] >= 0.0 && rect[2] <= width && rect[1] >= 0.0 && rect[3] <= height;
+            let own = [px - 5.0, py - 5.0, px + 5.0, py + 5.0];
+            (inside && !obstacles.iter().any(|o| *o != own && overlaps(o)))
+                .then_some((dx, dy, anchor, rect))
+        });
+        match fit {
+            Some((dx, dy, anchor, rect)) => {
+                obstacles.push(rect);
+                labels.push(Mark::Text {
+                    x: Pos::Data(evaluations[i]),
+                    y: Pos::Data(measure[i]),
+                    dx,
+                    dy,
+                    text: runs[i].name.clone(),
+                    anchor,
+                    color: DARK_TEXT,
+                    size: text_size,
+                    clip: false,
+                });
+            }
+            None => unlabeled.push(i),
+        }
+    }
+    panel.marks.extend(labels);
+    if let Some((value, name)) = &scale.measure_reference {
+        let mut drawn: Vec<[f64; 2]> = (0..runs.len())
+            .map(|i| [evaluations[i], measure[i]])
+            .collect();
+        drawn.extend(box_last.map(|last| [last[2], last[0]]));
+        panel
+            .marks
+            .push(guide_name(&panel, *value, name, &drawn, width, height));
+    }
+    figure.rows.push(PanelRow::single(height, panel));
+    // Legend.
+    figure.legend = group_keys(&groups);
+    let ring = GlyphPaint {
+        fill: None,
+        edge: Some((GUIDE_COLOR, 1.0)),
+        opacity: 1.0,
+    };
+    figure.legend.push(if front_points > 1 {
+        Key::Line {
+            text: "non-dominated (purity ignored)".into(),
+            stroke: Stroke::solid(NEUTRAL_COLOR, 1.0),
+            glyph: Some((MarkerShape::Circle, ring)),
+        }
+    } else {
+        Key::Glyph {
+            text: "non-dominated (purity ignored)".into(),
+            shape: MarkerShape::Circle,
+            paint: ring,
+        }
+    });
+    if pure_line {
+        figure.legend.push(Key::Line {
+            text: "front of the runs with purity 1".into(),
+            stroke: Stroke::exact(PURE_FRONT_COLOR, 1.0).dashed(BOX_DASHES[2]),
+            glyph: None,
+        });
+    }
+    if let Some(last) = box_last {
+        figure.legend.push(Key::Glyph {
+            text: "box run".into(),
+            shape: MarkerShape::Square,
+            paint: marker_paint(NEUTRAL_COLOR, last[1] < 1.0),
+        });
+        if last[1] < 1.0 && !purity.iter().any(|p| *p < 1.0) {
+            figure.legend.push(open_key());
+        }
+    }
+    figure.notes = scale.notes.clone();
+    figure.notes.push(
+        "non-dominated: no other run has at least its measure at no more cost, one strictly better"
+            .into(),
+    );
+    if pure_points == 1 && pure_front != front {
+        let names: Vec<&str> = pure_front.iter().map(|&i| runs[i].name.as_str()).collect();
+        figure.notes.push(format!(
+            "front of the runs with purity 1: {} alone",
+            names.join(", ")
+        ));
+    }
+    if !unlabeled.is_empty() {
+        let names: Vec<&str> = unlabeled.iter().map(|&i| runs[i].name.as_str()).collect();
+        figure.notes.push(format!(
+            "unlabeled (no room): {}; see the final-value view",
+            names.join(", ")
+        ));
+    }
+    figure
+}
+
+/// View 3, `PerformanceComparisonFinal`: one row per run with the last measure, the last purity,
+/// and the total evaluations.
+fn final_view(
+    runs: &[Run],
+    box_run: Option<&Run>,
+    scale: &BatchMeasureScale,
+    single: bool,
+) -> FigureSpec {
+    let column = if single {
+        FigureColumn::Single
+    } else {
+        FigureColumn::Full
+    };
+    let mut figure = figure(if single {
+        f64::from(column.width())
+    } else {
+        720.0
+    });
+    let has_box = box_run.is_some();
+    let count = runs.len() + usize::from(has_box);
+    // Rows from the top: the box run first, then the runs in case order.
+    let row_of = |i: usize| (count - 1 - i) as f64;
+    let ordered: Vec<&Run> = box_run.into_iter().chain(runs).collect();
+    let lasts: Vec<[f64; 3]> = ordered.iter().map(|run| run.last()).collect();
+    let column_values = |k: usize| -> Vec<f64> { lasts.iter().map(|l| l[k]).collect() };
+    let (measures, purities, totals) = (column_values(0), column_values(1), column_values(2));
+    let names: Vec<(f64, String)> = ordered
+        .iter()
+        .enumerate()
+        .map(|(i, run)| (row_of(i), run.name.clone()))
+        .collect();
+    let rows_axis = |labels: bool| {
+        let axis = AxisSpec::linear(-0.7, count as f64 - 0.3, "")
+            .with_ticks(TickSpec::Fixed(names.clone()));
+        if labels { axis } else { axis.unlabeled() }
+    };
+    let reference_rows: Vec<usize> = (0..runs.len()).filter(|&i| runs[i].reference).collect();
+    let mut guides: Vec<(f64, Vec<f64>, String)> = Vec::new();
+    if let Some(run) = box_run {
+        guides.push((run.last()[0], BOX_DASH.to_vec(), "box-run measure".into()));
+    }
+    if let [only] = reference_rows.as_slice() {
+        guides.push((
+            runs[*only].last()[0],
+            COMPONENT_DASHES[1].to_vec(),
+            format!("measure of reference run {}", runs[*only].name),
+        ));
+    }
+    let measure_label = panel_label(&scale.final_label, single);
+    let wide = is_wide(
+        &measures
+            .iter()
+            .copied()
+            .filter(|v| v.is_finite())
+            .collect::<Vec<_>>(),
+    );
+    let measure_axis = if wide {
+        let low = finite_min(measures.iter().copied()).unwrap_or(1.0);
+        let high = finite_max(measures.iter().copied()).unwrap_or(10.0);
+        // A margin of 10 % of the span in decades (DesignOptPy `margins(x=0.1)` on a logarithmic
+        // axis). The span is a difference of logarithms: the ratio `high / low` can overflow
+        // although the widened limits exist.
+        let pad = 10f64.powf(0.1 * (high.log10() - low.log10()));
+        let [left, right] = log_limits(low, high, pad);
+        AxisSpec::log(left, right, &measure_label)
+    } else {
+        let guide_values: Vec<f64> = guides.iter().map(|g| g.0).collect();
+        let spanned: Vec<f64> = measures
+            .iter()
+            .copied()
+            .chain(guide_values.clone())
+            .collect();
+        let range = value_range(&measures, 0.1, &spanned, &guide_values);
+        let axis = AxisSpec::linear(range[0], range[1], &measure_label);
+        if single {
+            let ticks = Ticks::new(
+                Axis {
+                    low: range[0],
+                    high: range[1],
+                },
+                2,
+                false,
+            )
+            .values
+            .into_iter()
+            .filter(|v| *v >= range[0] && *v <= range[1])
+            .collect::<Vec<f64>>();
+            let chosen = if ticks.len() >= 3 {
+                vec![ticks[0], ticks[ticks.len() - 1]]
+            } else {
+                ticks
+            };
+            axis.with_ticks(TickSpec::Fixed(
+                chosen
+                    .into_iter()
+                    .map(|v| (v, crate::sso_text::math_number(v)))
+                    .collect(),
+            ))
+        } else {
+            axis
+        }
+    };
+    let largest = finite_max(totals.iter().copied()).unwrap_or(0.0).max(0.0);
+    let evaluation_axis = count_axis(
+        if largest > 0.0 { 1.1 * largest } else { 1.0 },
+        largest,
+        &panel_label("total evaluations", single),
+        if single { 2 } else { 4 },
+        true,
+    );
+    let mut panels = vec![
+        Panel::new(measure_axis, rows_axis(true)),
+        Panel::new(
+            AxisSpec::linear(0.0, 1.05, &panel_label("last sample purity", single)).with_ticks(
+                TickSpec::Fixed(vec![
+                    (0.0, "0".into()),
+                    (0.5, "0.5".into()),
+                    (1.0, "1".into()),
+                ]),
+            ),
+            rows_axis(false),
+        ),
+        Panel::new(evaluation_axis, rows_axis(false)),
+    ];
+    // Separators between families and below the box row.
+    let mut breaks: Vec<f64> = (1..runs.len())
+        .filter(|&r| runs[r].family != runs[r - 1].family)
+        .map(|r| {
+            let i = r + usize::from(has_box);
+            0.5 * (row_of(i - 1) + row_of(i))
+        })
+        .collect();
+    if has_box && !runs.is_empty() {
+        breaks.push(0.5 * (row_of(0) + row_of(1)));
+    }
+    let groups = run_groups(runs);
+    let height = (28.0 * count as f64 + 30.0) * column.height_scale().max(0.8);
+    let weights = if single {
+        vec![1.25, 0.75, 1.25]
+    } else {
+        Vec::new()
+    };
+    for (index, panel) in panels.iter_mut().enumerate() {
+        panel.grid = false;
+        let values = [&measures, &purities, &totals][index];
+        if index == 0 {
+            for (value, dash, _) in &guides {
+                panel.marks.push(Mark::VLine {
+                    x: *value,
+                    stroke: Stroke::solid(NEUTRAL_COLOR, 1.1)
+                        .dashed(&dash.iter().map(|d| d * 1.1).collect::<Vec<f64>>()),
+                });
+            }
+        }
+        for y in &breaks {
+            panel.marks.push(Mark::HLine {
+                y: *y,
+                x: [Pos::Frac(0.0), Pos::Frac(1.0)],
+                stroke: Stroke::exact(PHASE_COLOR, 0.7),
+            });
+        }
+        for (members, shape, color, is_open) in &groups {
+            panel.marks.push(Mark::Glyphs {
+                points: members
+                    .iter()
+                    .map(|&r| {
+                        let i = r + usize::from(has_box);
+                        [values[i], row_of(i)]
+                    })
+                    .collect(),
+                shape: *shape,
+                radius: 4.2,
+                paint: marker_paint(*color, *is_open),
+            });
+        }
+        if has_box {
+            panel.marks.push(Mark::Glyphs {
+                points: vec![[values[0], row_of(0)]],
+                shape: MarkerShape::Square,
+                radius: 4.4,
+                paint: marker_paint(NEUTRAL_COLOR, purities[0] < 1.0),
+            });
+        }
+        count_into(&mut figure, values);
+    }
+    // Values beside the dots: the last measures and the totals; purity below 1.
+    let row = PanelRow {
+        height,
+        panels: panels.clone(),
+        weights: weights.clone(),
+        gap: 0.0,
+        heading: String::new(),
+    };
+    let widths = row_widths(&row, figure.width, FrameText::of(figure.text));
+    for (index, texts) in [(0, fixed_decimals(&measures)), (2, count_texts(&totals))] {
+        let values = [&measures, &purities, &totals][index];
+        let panel_width = widths[index];
+        let mut marks = Vec::new();
+        for (i, text) in texts.into_iter().enumerate() {
+            let Some(fraction) = panels[index].x.fraction(values[i]) else {
+                continue;
+            };
+            let needed = text_width(&crate::escape(&text), 12.0) + 9.0;
+            let dot = fraction * panel_width;
+            let right = if single {
+                let (fits_right, fits_left) = (dot + needed <= panel_width, dot - needed >= 0.0);
+                fits_right || (!fits_left && panel_width - dot >= dot)
+            } else {
+                fraction < 0.75
+            };
+            marks.push(Mark::Text {
+                x: Pos::Data(values[i]),
+                y: Pos::Data(row_of(i)),
+                dx: if right { 9.0 } else { -9.0 },
+                dy: 4.0,
+                text,
+                anchor: if right { Anchor::Start } else { Anchor::End },
+                color: VALUE_TEXT,
+                size: 12.0,
+                clip: false,
+            });
+        }
+        panels[index].marks.extend(marks);
+    }
+    for (i, purity) in purities.iter().enumerate() {
+        if *purity < 1.0 {
+            panels[1].marks.push(Mark::Text {
+                x: Pos::Data(*purity),
+                y: Pos::Data(row_of(i)),
+                dx: -7.0,
+                dy: 4.0,
+                text: format!("{purity:.3}"),
+                anchor: Anchor::End,
+                color: DARK_TEXT,
+                size: 12.0,
+                clip: false,
+            });
+        }
+    }
+    figure.rows.push(PanelRow {
+        height,
+        panels,
+        weights,
+        gap: 0.0,
+        heading: String::new(),
+    });
+    figure.legend = group_keys(&groups);
+    if has_box {
+        figure.legend.push(Key::Glyph {
+            text: "box run".into(),
+            shape: MarkerShape::Square,
+            paint: marker_paint(NEUTRAL_COLOR, purities[0] < 1.0),
+        });
+        if purities[0] < 1.0 && !runs.iter().any(Run::open) {
+            figure.legend.push(open_key());
+        }
+    }
+    for (_, dash, label) in guides {
+        figure.legend.push(Key::Line {
+            text: label,
+            stroke: Stroke::solid(NEUTRAL_COLOR, 1.1)
+                .dashed(&dash.iter().map(|d| d * 1.1).collect::<Vec<f64>>()),
+            glyph: None,
+        });
+    }
+    figure.notes = scale.notes.clone();
+    figure
+}
+
+/// Draw the one-option sensitivity view of one selection.
+///
+/// Inputs: `view`, the option name, the reference ID, the value source, the reference run, the
+/// individual runs (the reference included, sorted by option value), and the other related runs;
+/// `scale`, the measure divisor (each `measure` is divided by `scale.normalization`), labels,
+/// notes, and guide; `options`, the print width and the record cap.
+///
+/// Output: one figure with three stacked panels that share the option value as horizontal
+/// coordinate: the last measure, the total evaluations (`0` to `1.15 max(1, largest finite
+/// total)`), and the last sample purity (`[0, 1.05]`). Small grey dots show every related run (the
+/// individual runs and the other runs), open below purity 1; the legend key `other runs (other
+/// options differ)` appears when some other run exists. Blue points joined by a line show the
+/// individual runs (`only <option> changed`), with the purity written below a point below 1. A dark
+/// diamond marks the reference run (`reference run <ID>`). `+n` beside the reference marker counts
+/// the other runs whose point lies within 5.5 pixels (`Full`) or 5.2 pixels (`Single`) of it in
+/// both directions, per panel. The option axis is logarithmic when all related option values are
+/// positive and span more than a factor of 100; on a linear axis, ticks stand at the tested values
+/// when 2 to 8 distinct values are far enough apart. The horizontal label is `option <name>
+/// (<source>)`, or `option growth_rate (<source>, before clipping)` when an individual run started
+/// at a clipped growth rate; such runs get no line. For `growth_rate`, a hatched band or `ran at`
+/// texts mark the runs that the optimizer clipped. A nonfinite value draws no point and counts in
+/// `skipped`; the evaluation axis takes only finite totals.
+///
+/// Errors (`InvalidInput`): `max_points must be positive`; `measure normalization must be finite and
+/// positive`; `value_source must be executed or declared`; the label check of every text; `view
+/// records exceed max_points`; and `figure is too small for its text sizes: increase the width or
+/// reduce the text sizes` for labels so wide that a data area would leave the figure.
+///
+/// Text: the view draws the default text sizes of [`crate::PlotOptions`] with the
+/// [`crate::TextInterpreter::Tex`] markup; [`BatchViewOptions`] has no text-size fields.
+pub fn batch_sensitivity_svg(
+    view: &SensitivityView<'_>,
+    scale: &BatchMeasureScale,
+    options: &BatchViewOptions,
+) -> Result<SvgPlot> {
+    validate_common(scale, options)?;
+    if !matches!(view.value_source, "executed" | "declared") {
+        return Err(invalid("value_source must be executed or declared"));
+    }
+    let option = identifier(view.option_name);
+    let reference_name = identifier(view.reference_id);
+    crate::diagnostic::label_check(&option)?;
+    crate::diagnostic::label_check(&reference_name)?;
+    let figure = sensitivity_figure(view, &option, &reference_name, scale, options.column);
+    if figure.plotted + figure.skipped > options.max_points {
+        return Err(invalid("view records exceed max_points"));
+    }
+    render(&figure)
+}
+
+/// Return the drawn values of a sensitivity point: option value, measure, evaluations, purity.
+fn drawn(point: &SensitivityPoint, scale: &BatchMeasureScale) -> [f64; 4] {
+    let finite = |v: f64| if v.is_finite() { v } else { f64::NAN };
+    [
+        finite(point.option_value),
+        scaled_measure(point.measure, scale),
+        finite(point.evaluations),
+        finite(point.purity),
+    ]
+}
+
+/// Build the sensitivity figure of one selection (see [`batch_sensitivity_svg`]).
+fn sensitivity_figure(
+    view: &SensitivityView<'_>,
+    option: &str,
+    reference_name: &str,
+    scale: &BatchMeasureScale,
+    column: FigureColumn,
+) -> FigureSpec {
+    let single = column == FigureColumn::Single;
+    let height_scale = column.height_scale();
+    let heights = [
+        210.0 * height_scale,
+        140.0 * height_scale,
+        112.0 * height_scale,
+    ];
+    let mut figure = figure(f64::from(column.width()));
+    let mut individual: Vec<[f64; 4]> = view.individual.iter().map(|p| drawn(p, scale)).collect();
+    let mut started: Vec<Option<f64>> = view.individual.iter().map(|p| p.started_rate).collect();
+    let mut order: Vec<usize> = (0..individual.len()).collect();
+    order.sort_by(|&a, &b| individual[a][0].total_cmp(&individual[b][0]));
+    individual = order.iter().map(|&i| individual[i]).collect();
+    started = order.iter().map(|&i| started[i]).collect();
+    let others: Vec<[f64; 4]> = view.others.iter().map(|p| drawn(p, scale)).collect();
+    let related: Vec<[f64; 4]> = individual.iter().chain(&others).copied().collect();
+    let related_started: Vec<Option<f64>> = started
+        .iter()
+        .copied()
+        .chain(view.others.iter().map(|p| p.started_rate))
+        .collect();
+    let reference = drawn(&view.reference, scale);
+    let growth = view.option_name == "growth_rate";
+    let is_clipped: Vec<bool> = individual
+        .iter()
+        .zip(&started)
+        .map(|(point, rate)| {
+            growth && rate.is_some_and(|r| point[0].is_finite() && clipped(r, point[0]))
+        })
+        .collect();
+    let any_clipped = is_clipped.iter().any(|c| *c);
+    // Horizontal axis over the related option values.
+    let values: Vec<f64> = related
+        .iter()
+        .map(|p| p[0])
+        .filter(|v| v.is_finite())
+        .collect();
+    let wide = is_wide(&values);
+    let (low, high) = (
+        finite_min(values.iter().copied()).unwrap_or(0.0),
+        finite_max(values.iter().copied()).unwrap_or(1.0),
+    );
+    let label = format!(
+        "option {option} ({}{})",
+        view.value_source,
+        if any_clipped { ", before clipping" } else { "" }
+    );
+    let mut x_axis = if wide {
+        // A margin of 6 % of the span in decades, computed as in the final-value view.
+        let pad = 10f64.powf(0.06 * (high.log10() - low.log10()));
+        let [left, right] = log_limits(low, high, pad);
+        AxisSpec::log(left, right, &label)
+    } else {
+        let span = high - low;
+        let pad = if span > 0.0 {
+            0.06 * span
+        } else {
+            (0.05 * low.abs()).max(1e-12)
+        };
+        AxisSpec::linear(low - pad, high + pad, &label)
+    };
+    let mut tested_ticks: Option<Vec<f64>> = None;
+    if !wide {
+        let mut tested: Vec<f64> = values
+            .iter()
+            .map(|v| format!("{v:.12}").parse::<f64>().unwrap_or(*v))
+            .collect();
+        tested.sort_by(f64::total_cmp);
+        tested.dedup();
+        let spread = tested.last().copied().unwrap_or(0.0) - tested.first().copied().unwrap_or(0.0);
+        let factor = if single { 6.4 / 3.4 } else { 1.0 };
+        let gap = tested
+            .windows(2)
+            .map(|w| w[1] - w[0])
+            .fold(f64::INFINITY, f64::min);
+        if (2..=8).contains(&tested.len()) && gap >= 0.05 * spread * factor {
+            x_axis = x_axis.with_ticks(TickSpec::Fixed(
+                tested.iter().copied().zip(tick_texts(&tested)).collect(),
+            ));
+            tested_ticks = Some(tested);
+        }
+    }
+    let hidden_axis = |axis: &AxisSpec| {
+        let mut axis = axis.clone().unlabeled();
+        axis.label = String::new();
+        axis
+    };
+    // Vertical axes.
+    let guide = scale.measure_reference.as_ref().map(|(value, _)| *value);
+    let measures: Vec<f64> = related.iter().map(|p| p[1]).collect();
+    let spanned: Vec<f64> = measures.iter().copied().chain(guide).collect();
+    let measure_range = value_range(&spanned, 0.15, &spanned, &[]);
+    let largest_total = finite_max(related.iter().map(|p| p[2]))
+        .unwrap_or(1.0)
+        .max(1.0);
+    let mut panels =
+        [
+            Panel::new(
+                hidden_axis(&x_axis),
+                AxisSpec::linear(measure_range[0], measure_range[1], &scale.final_label),
+            ),
+            Panel::new(
+                hidden_axis(&x_axis),
+                count_axis(
+                    1.15 * largest_total,
+                    largest_total,
+                    "total evaluations",
+                    if single { 2 } else { 4 },
+                    true,
+                ),
+            ),
+            Panel::new(
+                x_axis.clone(),
+                AxisSpec::linear(0.0, 1.05, "last sample\npurity").with_ticks(TickSpec::Fixed(
+                    vec![(0.0, "0".into()), (0.5, "0.5".into()), (1.0, "1".into())],
+                )),
+            ),
+        ];
+    // Growth-rate clipping marks over all related runs.
+    let mut mark_notes = Vec::new();
+    let clipped_related: Vec<usize> = (0..related.len())
+        .filter(|&i| {
+            growth
+                && related_started[i]
+                    .is_some_and(|r| related[i][0].is_finite() && clipped(r, related[i][0]))
+        })
+        .collect();
+    let mut band: Option<(f64, bool)> = None;
+    if !clipped_related.is_empty() {
+        let rate = |i: usize| related_started[i].expect("a clipped run has a started rate");
+        let mut rates: Vec<f64> = clipped_related
+            .iter()
+            .map(|&i| format!("{:.12}", rate(i)).parse::<f64>().unwrap_or(rate(i)))
+            .collect();
+        rates.sort_by(f64::total_cmp);
+        rates.dedup();
+        let above = clipped_related.iter().all(|&i| related[i][0] > rate(i));
+        let below = clipped_related.iter().all(|&i| related[i][0] < rate(i));
+        if rates.len() == 1 && (above || below) {
+            let limit = rates[0];
+            let beyond: Vec<usize> = (0..related.len())
+                .filter(|&i| {
+                    let value = related[i][0];
+                    (if above { value > limit } else { value < limit }) && clipped(value, limit)
+                })
+                .collect();
+            if beyond == clipped_related {
+                band = Some((limit, above));
+            }
+        }
+        if band.is_none() {
+            for &i in &clipped_related {
+                panels[0].marks.push(Mark::Text {
+                    x: Pos::Data(related[i][0]),
+                    y: Pos::Frac(1.0),
+                    dx: 0.0,
+                    dy: 14.0,
+                    text: format!("ran at {}", number(rate(i))),
+                    anchor: Anchor::Middle,
+                    color: NEUTRAL_COLOR,
+                    size: 12.0,
+                    clip: true,
+                });
+            }
+            mark_notes.push("ran at: the optimizer clipped the requested growth rate to [minimum_growth_rate, maximum_growth_rate]; the run started at the written rate".to_string());
+        }
+    }
+    if let Some((limit, above)) = band {
+        let (low_edge, high_edge) = (panels[2].x.low, panels[2].x.high);
+        for panel in &mut panels {
+            panel.marks.push(Mark::Span {
+                x: if above {
+                    [limit, high_edge]
+                } else {
+                    [low_edge, limit]
+                },
+                y: [0.0, 1.0],
+                fill: Fill::plain(NEUTRAL_COLOR, 0.05)
+                    .hatched(Some(Hatch::Forward), [0xD6, 0xD6, 0xD6]),
+            });
+            panel.marks.push(Mark::VLine {
+                x: limit,
+                stroke: Stroke::solid(NEUTRAL_COLOR, 1.0).dashed(&crate::sso_frame::DOTTED),
+            });
+        }
+        // A tick at the limit on a linear axis, unless a tick lies within 6 % of the axis span.
+        if !wide {
+            let span = high_edge - low_edge;
+            let mut ticks = tested_ticks.clone().unwrap_or_else(|| {
+                Ticks::new(
+                    Axis {
+                        low: low_edge,
+                        high: high_edge,
+                    },
+                    5,
+                    false,
+                )
+                .values
+                .into_iter()
+                .filter(|v| *v >= low_edge && *v <= high_edge)
+                .collect()
+            });
+            if ticks.iter().all(|t| (t - limit).abs() > 0.06 * span) {
+                ticks.push(limit);
+                ticks.sort_by(f64::total_cmp);
+                let fixed =
+                    TickSpec::Fixed(ticks.iter().copied().zip(tick_texts(&ticks)).collect());
+                for panel in &mut panels {
+                    panel.x.ticks = fixed.clone();
+                }
+            }
+        }
+        let fraction = panels[2].x.fraction(limit).unwrap_or(0.5);
+        let narrow = if above {
+            fraction > 0.55
+        } else {
+            fraction < 0.45
+        };
+        let inside = above != narrow;
+        panels[0].marks.push(Mark::Text {
+            x: Pos::Data(limit),
+            y: Pos::Frac(1.0),
+            dx: if inside { 7.0 } else { -7.0 },
+            dy: 14.0,
+            text: format!("initial growth capped at {}", general(limit)),
+            anchor: if inside { Anchor::Start } else { Anchor::End },
+            color: NEUTRAL_COLOR,
+            size: 12.0,
+            clip: true,
+        });
+        mark_notes.push(format!(
+            "hatched: requested growth rate {} {}; these runs started at the clipped rate {}",
+            if above { "above" } else { "below" },
+            general(limit),
+            general(limit)
+        ));
+    }
+    if let Some((value, _)) = &scale.measure_reference {
+        panels[0].marks.push(Mark::HLine {
+            y: *value,
+            x: [Pos::Frac(0.0), Pos::Frac(1.0)],
+            stroke: Stroke::solid(NEUTRAL_COLOR, 1.0).dashed(BOX_DASH),
+        });
+    }
+    // Points of every panel.
+    let context_paint = |is_open: bool| GlyphPaint {
+        fill: (!is_open).then_some(CONTEXT_COLOR),
+        edge: Some((GUIDE_COLOR, 0.6)),
+        opacity: 1.0,
+    };
+    let blue = item_color(0);
+    for (row, panel) in panels.iter_mut().enumerate() {
+        let k = row + 1;
+        for is_open in [false, true] {
+            panel.marks.push(Mark::Glyphs {
+                points: related
+                    .iter()
+                    .filter(|p| (p[3] < 1.0) == is_open)
+                    .map(|p| [p[0], p[k]])
+                    .collect(),
+                shape: MarkerShape::Circle,
+                radius: 2.6,
+                paint: context_paint(is_open),
+            });
+        }
+        panel.marks.push(Mark::Line {
+            points: individual
+                .iter()
+                .zip(&is_clipped)
+                .filter(|(_, c)| !**c)
+                .map(|(p, _)| [p[0], p[k]])
+                .collect(),
+            stroke: Stroke::solid(blue, 1.4),
+        });
+        for is_open in [false, true] {
+            panel.marks.push(Mark::Glyphs {
+                points: individual
+                    .iter()
+                    .filter(|p| (p[3] < 1.0) == is_open)
+                    .map(|p| [p[0], p[k]])
+                    .collect(),
+                shape: MarkerShape::Circle,
+                radius: 3.3,
+                paint: marker_paint(blue, is_open),
+            });
+        }
+        panel.marks.push(Mark::Glyphs {
+            points: vec![[reference[0], reference[k]]],
+            shape: MarkerShape::Diamond,
+            radius: 4.0,
+            paint: marker_paint(REFERENCE_RUN_COLOR, reference[3] < 1.0),
+        });
+        for point in &related {
+            if point[0].is_finite() && point[k].is_finite() {
+                figure.plotted += 1;
+            } else {
+                figure.skipped += 1;
+            }
+        }
+    }
+    for point in &individual {
+        if point[3] < 1.0 && point[0].is_finite() {
+            panels[2].marks.push(Mark::Text {
+                x: Pos::Data(point[0]),
+                y: Pos::Data(point[3]),
+                dx: 0.0,
+                dy: 19.0,
+                text: format!("{:.3}", point[3]),
+                anchor: Anchor::Middle,
+                color: DARK_TEXT,
+                size: 12.0,
+                clip: false,
+            });
+        }
+    }
+    for (row, panel) in panels.into_iter().enumerate() {
+        figure.rows.push(PanelRow::single(heights[row], panel));
+    }
+    // "+n": other runs hidden under the reference marker, per panel, in screen pixels.
+    let width = stacked_width(&figure);
+    let tolerance = if single { 5.2 } else { 5.5 };
+    let mut hidden_note = false;
+    for (row, k) in (0..3).zip(1..4) {
+        let panel = &figure.rows[row].panels[0];
+        let Some((rx, ry)) = screen(panel, [reference[0], reference[k]], width, heights[row])
+        else {
+            continue;
+        };
+        let hidden = others
+            .iter()
+            .filter_map(|p| screen(panel, [p[0], p[k]], width, heights[row]))
+            .filter(|(x, y)| (x - rx).abs() < tolerance && (y - ry).abs() < tolerance)
+            .count();
+        if hidden > 0 {
+            hidden_note = true;
+            figure.rows[row].panels[0].marks.push(Mark::Text {
+                x: Pos::Data(reference[0]),
+                y: Pos::Data(reference[k]),
+                dx: 6.0,
+                dy: -5.0,
+                text: format!("+{hidden}"),
+                anchor: Anchor::Start,
+                color: NEUTRAL_COLOR,
+                size: 11.0,
+                clip: false,
+            });
+        }
+    }
+    if let Some((value, name)) = &scale.measure_reference {
+        let drawn: Vec<[f64; 2]> = related
+            .iter()
+            .chain(std::iter::once(&reference))
+            .map(|p| [p[0], p[1]])
+            .collect();
+        let panel = &figure.rows[0].panels[0];
+        let mark = guide_name(panel, *value, name, &drawn, width, heights[0]);
+        figure.rows[0].panels[0].marks.push(mark);
+    }
+    // Legend.
+    let unclipped = is_clipped.iter().filter(|c| !**c).count();
+    let all_open = !individual.is_empty() && individual.iter().all(|p| p[3] < 1.0);
+    let individual_text = format!("only {option} changed");
+    figure.legend.push(if unclipped >= 2 {
+        Key::Line {
+            text: individual_text,
+            stroke: Stroke::solid(blue, 1.4),
+            glyph: Some((MarkerShape::Circle, marker_paint(blue, all_open))),
+        }
+    } else {
+        Key::Glyph {
+            text: individual_text,
+            shape: MarkerShape::Circle,
+            paint: marker_paint(blue, all_open),
+        }
+    });
+    figure.legend.push(Key::Glyph {
+        text: format!("reference run {reference_name}"),
+        shape: MarkerShape::Diamond,
+        paint: marker_paint(REFERENCE_RUN_COLOR, reference[3] < 1.0),
+    });
+    if !others.is_empty() {
+        figure.legend.push(Key::Glyph {
+            text: "other runs (other options differ)".into(),
+            shape: MarkerShape::Circle,
+            paint: context_paint(false),
+        });
+    }
+    if related.iter().any(|p| p[3] < 1.0) || reference[3] < 1.0 {
+        figure.legend.push(open_key());
+    }
+    figure.notes = scale.notes.clone();
+    figure.notes.push(if view.value_source == "executed" {
+        "(executed): values from the options that each run used".into()
+    } else {
+        "(declared): values from the batch cases, which can differ from the options that ran".into()
+    });
+    if any_clipped {
+        figure
+            .notes
+            .push("no line joins the runs that started at a clipped rate".into());
+    }
+    figure.notes.extend(mark_notes);
+    if hidden_note {
+        figure
+            .notes
+            .push("+n: n other runs hidden under the reference marker".into());
+    }
+    figure
+}
+
+/// Return a case ID or option name as one portable, distinct folder name.
+///
+/// Rules (DesignOptPy `_export_component`): percent-encode the UTF-8 bytes of the name with
+/// uppercase hexadecimal digits, keeping ASCII letters, digits, `-`, `_`, and `~` (so `.` becomes
+/// `%2E` and no name can climb folders); an empty name gives `%45`; when the Unicode uppercase of
+/// the name is a Windows device name (`CON`, `PRN`, `AUX`, `NUL`, `COM1` to `COM9`, `LPT1` to
+/// `LPT9`), prefix `%52`; when the result is longer than 180 characters, it becomes `%54`, its
+/// first 100 characters, `-`, and the lowercase hexadecimal SHA-256 digest of the UTF-8 bytes of
+/// the name (`designopt_core::sha256_hex`). Letter case is kept, so two names that differ only in
+/// letter case can share one folder on a file system that ignores case; the batch figure workflow
+/// rejects such IDs.
+///
+/// Input: any text. Output: a nonempty ASCII name without `/`, `\`, or `.`.
+pub fn export_component(name: &str) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut encoded = String::with_capacity(name.len());
+    for &byte in name.as_bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'~') {
+            encoded.push(char::from(byte));
+        } else {
+            encoded.push('%');
+            encoded.push(char::from(HEX[usize::from(byte >> 4)]));
+            encoded.push(char::from(HEX[usize::from(byte & 0x0f)]));
+        }
+    }
+    if encoded.is_empty() {
+        encoded = "%45".into();
+    }
+    let upper = name.to_uppercase();
+    let device = matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || ["COM", "LPT"].iter().any(|prefix| {
+            upper.strip_prefix(prefix).is_some_and(|digit| {
+                matches!(digit, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9")
+            })
+        });
+    if device {
+        encoded = format!("%52{encoded}");
+    }
+    if encoded.len() > 180 {
+        encoded = format!("%54{}-{}", &encoded[..100], sha256_hex(name.as_bytes()));
+    }
+    encoded
+}
+
+#[cfg(test)]
+#[path = "../tests/private/batch_front.rs"]
+mod batch_front;
