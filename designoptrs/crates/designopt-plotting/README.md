@@ -729,8 +729,10 @@ rounds halves up). The ticks change the axis decoration only; a sparse history g
 scalars, which these figures do not draw). Each figure stacks the value history, `x[last] - x` with a dotted zero line, and the
 normalized history (`[0, 1.05]`, "(history range)" in the label for an infinite bound) on one iteration axis; only the bottom
 panel shows the iteration label and ticks. The value and difference panels share one vertical range: the display limits (with
-`use_design_space_as_axis_limits`, the default) or the value range, joined with the difference range. `line_type` and
-`maximum_history_ticks` act as in the dashboard. A lesson saves figure `k` as `design_variable_summary_<k>.svg`.
+`use_design_space_as_axis_limits`, the default) or the value range, joined with the difference range. With a title on the
+first panel, the two lower panels keep an empty band of the title height, so both panels keep one screen scale and one tick
+set. `line_type` and `maximum_history_ticks` act as in the dashboard. A lesson saves figure `k` as
+`design_variable_summary_<k>.svg`.
 
 `scalarized_objectives_svg(data, style, options)` draws the raw objective columns of a scalarized run, the port of DesignOptPy
 `plot_point_scalarized_objective_results`. A scalarized run optimizes one scalar built from several objective columns, so a

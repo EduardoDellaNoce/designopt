@@ -394,6 +394,9 @@ pub(crate) struct Decor {
     /// Reserve the band of the horizontal-axis label also when the label is empty, so panels
     /// of one matrix row get the same data height.
     pub(crate) reserve_x_label: bool,
+    /// Reserve the band of the title also when the title is empty, so the panels of one stack,
+    /// of which only the first carries the title, get the same data height.
+    pub(crate) reserve_title: bool,
     /// Upper bound of the color-key height in pixels; a shorter key is centered beside the data
     /// area. For 3D scenes, whose data area is much taller than the drawn structure.
     pub(crate) colorbar_max_height: Option<f64>,
@@ -433,6 +436,7 @@ impl Default for Decor {
             left_margin: None,
             items: "items",
             reserve_x_label: false,
+            reserve_title: false,
             colorbar_max_height: None,
             grid: true,
             axis_scales: false,
@@ -587,9 +591,9 @@ impl Canvas {
         // Vertical layout of the header.
         let mut top = 8.0;
         let mut title_y = None;
-        if !options.title.is_empty() {
+        if !options.title.is_empty() || decor.reserve_title {
             top += TITLE_SIZE + 4.0;
-            title_y = Some(top);
+            title_y = (!options.title.is_empty()).then_some(top);
             top += 4.0;
         }
         // The method note wraps at its "; " separators into lines that fit the figure width; the

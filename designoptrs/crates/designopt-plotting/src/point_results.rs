@@ -351,10 +351,11 @@ pub struct PointResultFigure {
 /// Pairwise panels: selecting two coordinates of every recorded design is a coordinate
 /// projection. Designs that differ only in the other coordinates fall on one point, and the colors
 /// belong to the full designs. One color range, the finite range of the recorded scalars (widened
-/// by 0.5 on each side when constant), serves every pairwise panel. A design whose recorded scalar
-/// is not finite has no marker and counts in `skipped`; the path still passes through it. With
-/// `use_design_space_as_axis_limits`, the axes follow the contour-panel rule below; without it, they
-/// fit the path. The panels keep linear axes for every renderer.
+/// by 0.5 on each side when constant, or by 10 % of the magnitude where 0.5 rounds away), serves
+/// every pairwise panel. A design whose recorded scalar is not finite has no marker and counts in
+/// `skipped`; the path still passes through it. With `use_design_space_as_axis_limits`, the axes
+/// follow the contour-panel rule below; without it, they fit the path. The panels keep linear axes
+/// for every renderer.
 ///
 /// History ticks: `maximum_history_ticks: Some(m)` places the iteration ticks of every history
 /// panel at retained iteration numbers, `u[floor(k (u.len() - 1) / (m - 1) + 1/2)]` for
@@ -1376,13 +1377,17 @@ struct HistoryPanel<'a> {
     x_tick_labels: bool,
     /// Fixed left margin in pixels, so the panels of a stack align their data areas.
     left_margin: Option<f64>,
+    /// Reserve the title band without a title. True for the lower panels of a stack whose first
+    /// panel has the title, so the data areas of the stack keep one height.
+    reserve_title: bool,
     /// Centered text over the data area, such as "final value unavailable".
     message: Option<&'static str>,
 }
 
 impl<'a> HistoryPanel<'a> {
     /// Return a panel of `curves` with the given label and scales, and no references, feasibility
-    /// marks, legend, note, fixed ranges, explicit ticks, fixed margin, or message.
+    /// marks, legend, note, fixed ranges, explicit ticks, fixed margin, reserved title band, or
+    /// message.
     fn new(
         iterations: &'a [f64],
         curves: Vec<Curve>,
@@ -1403,6 +1408,7 @@ impl<'a> HistoryPanel<'a> {
             ticks: None,
             x_tick_labels: true,
             left_margin: None,
+            reserve_title: false,
             message: None,
         }
     }
@@ -1549,6 +1555,7 @@ fn draw_history_panel(panel: &HistoryPanel<'_>, options: &PlotOptions) -> Result
         integer_x: true,
         x_tick_labels: panel.x_tick_labels,
         left_margin: panel.left_margin,
+        reserve_title: panel.reserve_title,
         items: "records",
         note: notes.join("; "),
         axis_scales: true,
@@ -2284,17 +2291,33 @@ struct ProjectionPanel<'a> {
     axes: DesignAxes,
 }
 
-/// Return the shared color range of recorded scalars: their finite range, widened by 0.5 on
-/// each side when constant, or `None` when no scalar is finite.
+/// Return the shared color range of recorded scalars: their finite range, or `None` when no
+/// scalar is finite.
+///
+/// A constant scalar `c` widens by 0.5 on each side (DesignOptPy `Normalize(c - 0.5, c + 0.5)`).
+/// From `|c| = 2^52` (about `4.5e15`), `c - 0.5` and `c + 0.5` can round back to `c`, which would
+/// give a key without span: one color and two overlapping end labels. The range then widens by
+/// 10 % of `|c|` on each side, the range that the DesignOptPy color bar shows in that case; a
+/// widened end that is not finite keeps `c`. The markers then take the middle color of the ramp.
+///
+/// Input: any scalars. Output: `None`, or a finite range with `low < high`.
 fn scalar_key_range(scalars: &[f64]) -> Option<Axis> {
     crate::frame::data_range(scalars.iter().copied()).map(|(low, high)| {
         if high > low {
-            Axis { low, high }
-        } else {
-            Axis {
-                low: low - 0.5,
-                high: high + 0.5,
-            }
+            return Axis { low, high };
+        }
+        let padded = Axis {
+            low: low - 0.5,
+            high: high + 0.5,
+        };
+        if padded.high > padded.low {
+            return padded;
+        }
+        let margin = 0.1 * low.abs();
+        let finite_or_constant = |end: f64| if end.is_finite() { end } else { low };
+        Axis {
+            low: finite_or_constant(low - margin),
+            high: finite_or_constant(high + margin),
         }
     })
 }
@@ -3257,7 +3280,9 @@ fn scalarized_columns(rows: ArrayView2<'_, f64>) -> ScalarizedColumns {
 ///
 /// Numerical domain: finite iterations; base objectives finite with a magnitude of at most `1e307`
 /// or `+inf`; the differences then stay finite. DesignOptPy has the same limit (a Matplotlib axis
-/// limit there). Recorded scalars may be nonfinite.
+/// limit there). Recorded scalars may be nonfinite. The shared key range is the finite range of
+/// the recorded scalars; a constant scalar widens it by 0.5 on each side, or by 10 % of its
+/// magnitude where 0.5 rounds away (from about `4.5e15`), so the key always has a span.
 ///
 /// Result signals: the counts sum the panel counts. History panels count drawn values and skip
 /// unavailable ones; a projection counts its colored markers and skips the other designs.
@@ -3544,10 +3569,11 @@ impl Default for DesignVariableSummaryPlotOptions {
 /// Inputs: `history` holds the iterations (row 0 the initial design), the designs, and the bounds;
 /// `style` holds the names and the drawing choices; `options` sets the size (`width`, `height`) and
 /// the item limit (`max_points`) of each panel, and its `title`, when not empty, titles the first
-/// panel of each figure. Output: one composed figure per design variable, in variable order. Each
-/// figure stacks three panels in one column that share the iteration axis; only the bottom panel
-/// shows the iteration label and tick labels, and the three data areas are aligned. A lesson saves
-/// figure `k` (one-based) as `design_variable_summary_<k>.svg`.
+/// panel of each figure; the two lower panels then keep an empty band of the same height, so every
+/// data area of the stack keeps one height. Output: one composed figure per design variable, in
+/// variable order. Each figure stacks three panels in one column that share the iteration axis;
+/// only the bottom panel shows the iteration label and tick labels, and the three data areas are
+/// aligned. A lesson saves figure `k` (one-based) as `design_variable_summary_<k>.svg`.
 ///
 /// | Panel | Content |
 /// | --- | --- |
@@ -3558,9 +3584,9 @@ impl Default for DesignVariableSummaryPlotOptions {
 /// The value and the difference panels share one vertical range, so the reader compares the
 /// change still to come with the range of the variable: the union of the value range (the display
 /// limits with `use_design_space_as_axis_limits`, otherwise the automatic range of the values) and
-/// the automatic range of the differences with zero. Equal ranges and data heights give both panels
-/// one tick set. Each panel draws the variable in its item color, marker, and dash, as the
-/// dashboard does, without a legend.
+/// the automatic range of the differences with zero. Equal ranges and data heights, also with a
+/// title, give both panels one screen scale and one tick set. Each panel draws the variable in its
+/// item color, marker, and dash, as the dashboard does, without a legend.
 ///
 /// Renderers and scales follow the history panels of [`point_optimization_results_svg`]: stems,
 /// logarithmic iteration and value axes, values without a position omitted and counted, and fixed
@@ -3702,6 +3728,11 @@ pub fn design_variable_summaries_svg(
                 )
             },
         ];
+        // The title band of the first panel is reserved in the two lower panels, so the value and
+        // the difference panels keep one data height and thus one screen scale and tick set.
+        for panel in &mut panels[1..] {
+            panel.reserve_title = !options.title.is_empty();
+        }
         // The widest tick-label band of the stack aligns the three data areas.
         let margin = panels
             .iter()

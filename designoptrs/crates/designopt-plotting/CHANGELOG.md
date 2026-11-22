@@ -133,7 +133,9 @@
   `"pairwise"`); an exhaustive `match` on `ResultPanel` needs the new arm. The defaults draw the dashboard as before.
   `pairwise_projections` adds one projection panel per pair (`selected_pairs` in its order and orientation, or every
   `[i, j]` with `i < j`) after the per-variable panels: the recorded path with start and final markers and the designs
-  colored by their recorded scalar on one shared range, with a key "recorded {scalar_name}" per panel. Messages:
+  colored by their recorded scalar on one shared range, with a key "recorded {scalar_name}" per panel. A constant scalar
+  widens that range by 0.5 on each side, or by 10 % of its magnitude where 0.5 rounds away (from about `4.5e15`), so the
+  key keeps a span. Messages:
   "selected_pairs requires pairwise_projections", "pairwise projections require at least two design variables", and the
   shared "selected_pairs must contain distinct valid zero-based coordinate pairs" (also for an empty selection). The
   population stage views and the dashboard now call one crate-private pair check. `maximum_history_ticks: Some(m)`
@@ -145,13 +147,16 @@
   designs, and bounds) and `DesignVariableSummaryPlotOptions` (`design_variable_names`, `use_design_space_as_axis_limits`
   default true, `line_type`, `maximum_history_ticks`): one figure per design variable with the value, final-minus-current,
   and normalized histories stacked on one iteration axis, the value and difference panels on one shared range (port of
-  DesignOptPy `plot_point_design_variable_summaries`). Result signal: none; this is a new figure.
+  DesignOptPy `plot_point_design_variable_summaries`). With `PlotOptions::title`, the first panel has the title and the
+  two lower panels keep an empty band of its height, so the value and difference panels keep one screen scale and tick
+  set. Result signal: none; this is a new figure.
 - Add `scalarized_objectives_svg(data, style, options)` with `ScalarizedObjectiveData` (iterations, raw objective rows,
   recorded scalars) and `ScalarizedObjectivePlotOptions` (`objective_value_names`, `scalar_name` default
   `"scalar objective"`, `line_type`, `fit_objective_axis_limits` default false): the raw objective columns of a scalarized
   run (port of DesignOptPy `plot_point_scalarized_objective_results`). A `k` by `k` matrix of raw histories and projections
-  colored by the recorded scalar (one key per projection on one shared range), the final-minus-current panels ("final value
-  unavailable" without a final value), and the normalized columns. `+inf` is an unavailable value (a gap); NaN, `-inf`, a
+  colored by the recorded scalar (one key per projection on one shared range, widened for a constant scalar as in the
+  dashboard pairwise panels), the final-minus-current panels ("final value unavailable" without a final value), and the
+  normalized columns. `+inf` is an unavailable value (a gap); NaN, `-inf`, a
   finite magnitude above `1e307` (the DesignOptPy limit, which keeps the differences finite), fewer than two or more than
   seven columns (the 64-panel grid limit), and a name count other than the column count are input errors. Normalization
   uses an exact power-of-two pre-scaling (scaled normalization), so wide and sub-normal ranges keep their values. A

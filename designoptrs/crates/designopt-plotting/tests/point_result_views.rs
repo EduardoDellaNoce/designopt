@@ -793,6 +793,63 @@ fn design_variable_summaries_return_one_figure_per_variable() {
     assert!(logarithmic.iter().all(|figure| figure.skipped == 3));
 }
 
+/// Return the data-area height and the vertical tick labels of each panel of a composed figure:
+/// the height of the clip rectangle of the data area, and the texts of the right-aligned text
+/// elements without their own fill (color-key labels set one).
+fn panel_heights_and_vertical_ticks(svg: &str) -> Vec<(String, Vec<String>)> {
+    let marker = "text-anchor=\"end\">";
+    svg.split("<svg x=\"")
+        .skip(1)
+        .map(|panel| {
+            let rect = &panel[panel.find("-data\"><rect ").unwrap()..];
+            let height = rect.split("height=\"").nth(1).unwrap();
+            let ticks = panel
+                .match_indices(marker)
+                .map(|(start, _)| {
+                    let text = &panel[start + marker.len()..];
+                    text[..text.find('<').unwrap()].to_string()
+                })
+                .collect();
+            (height[..height.find('"').unwrap()].to_string(), ticks)
+        })
+        .collect()
+}
+
+/// A title on the per-variable summary keeps one data height, screen scale, and vertical tick
+/// set for the value and the difference panels.
+///
+/// Fixture: one variable with designs `[8, 4, 1]` at iterations `[0, 1, 2]`, bounds `[0, 10]`, a
+/// 500-pixel panel height, and the title "Summary". Expect the title once, and equal data-area
+/// heights and equal vertical tick labels in the value and the difference panel.
+/// Regression: the title band of the first panel shrinks only the value panel, so the two panels
+/// that share one range get different screen scales and tick sets.
+#[test]
+fn summary_title_keeps_one_scale_for_value_and_difference_panels() {
+    let designs = array![[8.0], [4.0], [1.0]];
+    let figures = design_variable_summaries_svg(
+        &DesignHistoryData {
+            iterations: &[0.0, 1.0, 2.0],
+            designs: designs.view(),
+            lower_bounds: &[0.0],
+            upper_bounds: &[10.0],
+        },
+        &DesignVariableSummaryPlotOptions::default(),
+        &PlotOptions {
+            height: 500,
+            title: "Summary".into(),
+            ..PlotOptions::default()
+        },
+    )
+    .unwrap();
+    let svg = &figures[0].svg;
+    parse(svg);
+    assert_eq!(svg.matches(">Summary</text>").count(), 1);
+    let panels = panel_heights_and_vertical_ticks(svg);
+    assert_eq!(panels.len(), 3);
+    assert!(!panels[0].1.is_empty());
+    assert_eq!(panels[0], panels[1]);
+}
+
 /// Draw the scalarized views of three recorded designs with two objective columns and the given
 /// recorded scalars, with the default options.
 fn scalarized(
@@ -882,4 +939,30 @@ fn scalarized_projections_mark_only_designs_with_a_recorded_scalar() {
     }
     // The two projections draw three colored designs each.
     assert_eq!(drawn.plotted, unavailable.plotted + 6);
+}
+
+/// A constant recorded scalar too large for the 0.5 widening still gives every projection key a
+/// span: more than one gradient color.
+///
+/// Fixture: the rows of `scalarized_views_count_unavailable_values_and_reject_one_column` with
+/// every recorded scalar `1e20`, where `1e20 - 0.5` and `1e20 + 0.5` round to `1e20`. Expect each
+/// color-key gradient to hold at least two stop colors.
+/// Regression: a collapsed key range, which paints every stop in one color and stacks the two end
+/// labels.
+#[test]
+fn scalarized_key_keeps_a_span_for_a_large_constant_scalar() {
+    let base = array![[0.0, 1.0], [0.25, 0.25], [1.0, 0.0]];
+    let drawn = scalarized(&base, &[1e20; 3]).unwrap();
+    parse(&drawn.svg);
+    let keys: Vec<&str> = drawn.svg.split("<linearGradient").skip(1).collect();
+    assert!(!keys.is_empty());
+    for key in keys {
+        let gradient = &key[..key.find("</linearGradient>").unwrap()];
+        let colors: BTreeSet<&str> = gradient
+            .split("stop-color=\"")
+            .skip(1)
+            .map(|stop| &stop[..stop.find('"').unwrap()])
+            .collect();
+        assert!(colors.len() > 1, "{colors:?}");
+    }
 }
