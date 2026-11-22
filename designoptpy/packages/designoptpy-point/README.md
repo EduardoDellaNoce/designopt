@@ -1938,7 +1938,7 @@ Returned design after a denial:
 The observation whose constraint rows qualify the returned design is its constraint witness.
 The reported objective and the feasibility verdict should come from that one observation.
 A Bayesian or sampling result qualifies its design from the row of `selected_observation_index`, with or without a budget, so the final check needs no new row.
-Under a finite budget, other results take the witness in this order:
+Under a finite budget (an `EvaluationBudget` with a numeric `total`), other results take the witness in this order:
 
 1. The result's own record of the returned design: `final_constraints` of a constrained, pattern-search, `nelder_mead`, or `covariance_matrix_adaptation` result.
 2. The recorded observations of the returned design, when they all agree on one feasibility verdict.
@@ -1964,7 +1964,8 @@ Cost of the final check:
 
 - A completed query costs one constraint row per nonlinear callback: one row for a `combined` callback, and two rows for separate `inequality` and `equality` callbacks.
 - Each callback reserves its own row, so the budget can deny the equality callback after the inequality callback has spent its row. Objective rows do not change.
-- Without a budget, the final check queries the constraints again, because a noisy or stateful callback can return another value.
+- Without a finite budget, the final check queries the constraints again, because a noisy or stateful callback can return another value.
+  `EvaluationBudget()` (a total of None) is unlimited, so it counts the same rows as no budget.
 - When the budget denies the final feasibility check, the accounting boundary returns the design with `feasible=None`, `success=False`, and `MAX_EVALUATIONS`. `solver_status` keeps the nominal solver termination.
 
 The constrained methods `sequential_linear_programming`, `sequential_quadratic_programming`, `method_of_moving_asymptotes`, `penalty_barrier`, and `augmented_lagrangian` follow the same contract.

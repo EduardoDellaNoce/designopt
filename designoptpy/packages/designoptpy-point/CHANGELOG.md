@@ -823,3 +823,8 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   that calls `solve` with its own back-off. Before, only the UAV lesson tightened its constraints, with a local recipe. Reason: a design that
   meets the tightened problem keeps the margin `s - s_min / 10` to each original requirement. Tradeoff: the design can cost more than
   a design on the original boundary, and the original-constraint check of each tightened phase can cost one more counted query.
+- Result signal: the accounting boundary applies its finite-budget witness rules only when `evaluation_budget` has a numeric `total`.
+  Before, `EvaluationBudget()` (a total of None, which is unlimited) also let the final feasibility check reuse `final_constraints`,
+  matching observations, or the verdict of a tightened refinement phase. Now such a run makes the final counted constraint query,
+  as a run without a budget does, so it can report one more constraint row per nonlinear callback. The boundary also keeps no
+  callback evidence under an unlimited budget. Runs with a numeric total and runs without a budget do not change.
