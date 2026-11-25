@@ -2856,6 +2856,16 @@ def expected_improvement(
     improvement ``z = +/-inf``. Then ``Phi(+/-inf)`` is one or zero and ``phi(+/-inf)`` is zero.
     The formula therefore reaches the deterministic limit without NaN.
 
+    The Gaussian branch returns ``max(I * Phi(z) + s * phi(z), 0)``. For ``z`` below about -37,
+    the two terms are subnormal numbers of almost equal size and opposite sign, and the exact
+    value is smaller than their rounding error. A cumulative probability that keeps subnormal
+    tail values then gives a tiny negative sum, for example ``-1.24e-322`` at ``z = -38.4``. The
+    clamp is exact: the true value is nonnegative, so only a result below the rounding error of
+    the two terms changes, and it becomes zero. A NaN score stays NaN. SciPy ``ndtr`` returns zero
+    instead of subnormal values below about ``z = -37.7``, so with it the sum stays nonnegative
+    already. The clamp keeps the nonnegative result independent of that tail behavior, and the
+    solver check that rejects a negative score then reports only a negative custom acquisition.
+
     Parameters
     ----------
     points : array_like
@@ -2887,10 +2897,13 @@ def expected_improvement(
     positive = standard_deviation > 0.0
     with np.errstate(over="ignore", divide="ignore"):
         z = improvement[positive] / standard_deviation[positive]
-        # EI = I * Phi(I / s) + s * phi(I / s), with improvement I and deviation s.
-        result[positive] = improvement[positive] * _standard_normal_cdf(z) + standard_deviation[
-            positive
-        ] * _standard_normal_pdf(z)
+        # EI = I * Phi(I / s) + s * phi(I / s), with improvement I and deviation s. The exact
+        # value is nonnegative; the clamp removes a negative rounding residue of the far tail.
+        result[positive] = np.maximum(
+            improvement[positive] * _standard_normal_cdf(z)
+            + standard_deviation[positive] * _standard_normal_pdf(z),
+            0.0,
+        )
     return result
 
 
@@ -3459,7 +3472,9 @@ def _negative_acquisition_and_gradient(
     ``PI = Phi(z)`` has ``dPI/dx = phi(z) * (dI/dx - z * ds/dx) / s``. For ``s = 0``, EI is
     ``max(I, 0)`` with the gradient ``-dmean/dx`` where ``I > 0``, and PI is a step with the
     gradient zero. A density ``phi(z)`` of zero (``|z|`` above about 38.6) removes the
-    deviation term, also when ``ds/dx`` is very large.
+    deviation term, also when ``ds/dx`` is very large. The EI value is clamped at zero, as in
+    :func:`expected_improvement`; the clamp changes only a far-tail value below the rounding
+    error of its two terms, so the gradient of the formula stays in use.
 
     Parameters
     ----------
@@ -3493,7 +3508,8 @@ def _negative_acquisition_and_gradient(
         cdf = float(_standard_normal_cdf(z))
         pdf = float(_standard_normal_pdf(z))
         if acquisition is expected_improvement:
-            value = improvement * cdf + deviation * pdf
+            # The clamp of expected_improvement keeps this value equal to its score.
+            value = max(improvement * cdf + deviation * pdf, 0.0)
             gradient = cdf * improvement_gradient + (
                 pdf * deviation_gradient if pdf > 0.0 else no_gradient
             )

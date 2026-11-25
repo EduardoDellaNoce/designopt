@@ -185,6 +185,61 @@ def test_compact_gaussian_process_and_acquisitions() -> None:
     assert_allclose(probability_of_improvement(tiny, controlled, current_best=0.0), [0.5])
 
 
+def test_expected_improvement_is_never_negative_in_the_far_lower_tail() -> None:
+    """Expected improvement (EI) stays nonnegative where its two Gaussian terms cancel.
+
+    Regression: for a standardized improvement ``z`` below about -37, the terms
+    ``I * Phi(z)`` and ``s * phi(z)`` are subnormal and almost cancel. A negative rounded sum
+    (``-1.24e-322`` at ``z = -38.4`` with a subnormal cumulative probability) made
+    ``bayesian_optimization`` stop with an evaluation error and the Bayesian frame views reject
+    their grid.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    The rows hold the predicted mean ``-z * s`` and the deviation ``s`` for ``current_best = 0``,
+    so each row has the improvement ``z * s``. The sweep covers the cancellation range of ``z``
+    from -37 to -38.7, where the density underflows to zero, for three deviations ``s``. SciPy
+    ``ndtr`` returns zero below about ``z = -37.7``, so this sum stays nonnegative with SciPy
+    also without the clamp. The test then guards the clamp against a cumulative probability with
+    subnormal tail values.
+    """
+
+    class StoredPrediction:
+        """Return the query columns as the predicted mean and standard deviation."""
+
+        def predict(
+            self, points: FloatArray, *, uncertainty_kind: str = "response"
+        ) -> GaussianProcessPrediction:
+            """Return column 0 as the mean and column 1 as the standard deviation.
+
+            Parameters
+            ----------
+            points : FloatArray
+                Real two-column query matrix: a mean and a positive standard deviation per row.
+            uncertainty_kind : str, optional
+                Requested predictive quantity; ignored by this stored prediction.
+
+            Returns
+            -------
+            GaussianProcessPrediction
+                One mean and one standard deviation per query row.
+            """
+            return GaussianProcessPrediction(points[:, 0], points[:, 1])
+
+    z = np.linspace(-37.0, -38.7, 171)
+    for deviation in (1e-3, 1.0, 1e3):
+        queries = np.column_stack([-z * deviation, np.full(z.shape, deviation)])
+        scores = expected_improvement(queries, StoredPrediction(), current_best=0.0)
+        assert np.all(scores >= 0.0), scores[scores < 0.0]
+
+
 def test_gp_response_default_and_acquisition_latent_quantity() -> None:
     """Public noisy-response variance and latent expected improvement (EI) use distinct
     declared quantities.

@@ -250,6 +250,15 @@ This distribution provides point optimization: the search for one best design. I
   array, for example a `dict` or a nonnumeric string, raises `TypeError` that names both return forms. Before, the conversion error
   passed through (`TypeError` for a `dict`, `ValueError` for a nonnumeric string or a complex value). A numeric string or `None`
   keeps the existing `ValueError` of the shape check. No default, status, count, or seeded result changes.
+- Result signal: `expected_improvement` returns `max(I * Phi(z) + s * phi(z), 0)` for a positive deviation `s`, with the improvement
+  `I = current_best - mean - exploration` and `z = I / s`. The value of the analytic acquisition gradient (`acquisition_gradient="analytic"`)
+  uses the same clamp, so it stays equal to the score. The exact value is nonnegative, so only a far-tail result (`z` below about -37) that is
+  smaller than the rounding error of the two terms changes, and it becomes zero; a NaN score stays NaN. With a cumulative probability that keeps
+  subnormal tail values, the two terms can cancel to a tiny negative number (`-1.24e-322` at `z = -38.4`). A run whose acquisition search met
+  such a candidate then stopped with `ValueError` ("acquisition_function must return finite nonnegative predicted improvement."), and the
+  Bayesian frame views rejected the grid; such a run now continues normally. SciPy `ndtr` returns zero below about `z = -37.7`, so with SciPy
+  1.18 the sum already stayed nonnegative and no current score changes. Seeded runs that never met such a score are unchanged. The solver
+  still rejects a negative score of a custom acquisition function.
 - `BayesianOptions`, `GaussianProcess`, and `GaussianProcess.fit` accept `kernel`
   (`"squared_exponential"` default, `"exponential"`, `"matern32"`, `"matern52"`, `"rational_quadratic"`), `basis` (`"zero"`, `"constant"`
   default, `"linear"`, `"quadratic"`), and `rational_quadratic_alpha`. The defaults keep every result unchanged. `GaussianProcess.constant_mean`

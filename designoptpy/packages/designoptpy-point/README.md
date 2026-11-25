@@ -715,6 +715,7 @@ Acquisition and uncertainty:
 - Expected improvement and probability of improvement request latent uncertainty explicitly.
 - Expected improvement is the default acquisition. Pass `acquisition_function=probability_of_improvement` for probability of improvement.
 - Both use the standard normal distribution function and density in closed form (`scipy.special.ndtr` and `exp(-z**2 / 2) / sqrt(2 * pi)`) for every positive deviation. Only an exactly zero deviation uses the deterministic limit.
+- With the improvement `I = current_best - mean - exploration`, the latent deviation `s > 0`, and `z = I / s`, expected improvement returns `max(I * Phi(z) + s * phi(z), 0)`. The exact value is nonnegative. The clamp changes only a far-tail result (`z` below about -37) that is smaller than the rounding error of the two terms, and it makes that result zero.
 - Surrogate constraints use predicted means during acquisition. Actual residuals decide final feasibility.
   This mean policy supplies no probabilistic feasibility certificate.
 - By default (`acquisition_gradient="finite_difference"`), SciPy estimates each acquisition gradient of the SLSQP search by forward differences.
