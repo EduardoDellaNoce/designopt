@@ -17,6 +17,8 @@ The benchmark studies use more advanced methods than the small examples.
 | [point_optimization.py](point_optimization.py) | How do we find a minimum of an analytical function, with or without constraints? | A Rosenbrock solution, pattern-search and sequential least squares programming (SLSQP) phase results, and a mixed-integer genetic-algorithm result. See tutorial 06 first. |
 | [inspect_optimization_decisions.py](inspect_optimization_decisions.py) | Inspect decisions in trust-region, curvature, simplex, population, Bayesian, multiplier, and least-squares methods. | Known solutions and selected decisions from nine method histories, plus eight figures: the differential-evolution stage view and the Bayesian frames. Read tutorial 06 first. Limited-memory Broyden-Fletcher-Goldfarb-Shanno (L-BFGS) stores curvature pairs; covariance matrix adaptation evolution strategy (CMA-ES) adapts a population's sampling distribution. |
 | [geometric_models.py](geometric_models.py) | How do ellipse scores and distances turn coordinates into requirement measures? | Scores for two overlapping ellipses and distances to the origin. Distance bounds can define spheres or hollow spheres. |
+| [two_ellipses_box_requirement_space.py](two_ellipses_box_requirement_space.py) | What does each requirement-space rule (Omega0 to Omega3) accept and count as useful in a box search between a performance ellipse and a physical feasibility ellipse? | The rule in words, the box requirement space, its area, and the termination reason; a figure of both ellipses with the box and the initial design, and the metric views of the search. The default rule Omega2 accepts every good design, so the box can hold physically infeasible designs; `run(requirement_space="Omega1")` compares another rule with the same seed. The box comes from finite samples and certifies nothing. Read tutorials 02 and 08 first. |
+| [two_ellipses_component_requirement_space.py](two_ellipses_component_requirement_space.py) | How does a two-variable planar-trimming component follow the accepted region between the two ellipses more closely than a box? | The components, the box of the component sampling boxes, each component measure, the product measure, and the termination reason; a figure of both ellipses with the sampling box and each two-variable region, and the metric views. The default groups `((0,), (1,))` give a box; `run(component_indices=((0, 1),))` gives one convex polygon, which can have the larger area. The default rule Omega1 accepts only valid designs, so the two ellipse lessons do not compare the methods alone. Read tutorial 09 first. |
 | [product_family_design.py](product_family_design.py) | When can several products share a component value? | Heuristic and optimal sharing assignments, a common design, and cost for three abstract good intervals. Shared interval intersections determine compatible values. The cost combines variant count and squared design magnitude. |
 | [data_to_model_to_solution_space.py](data_to_model_to_solution_space.py) | Can we learn from noisy measurements and use the learned model to find acceptable designs? | Cross-validation metrics, box bounds, and validation against the noise-free synthetic system, with a 95 percent Wilson interval; the returned result also retains the good seed design. Read tutorials 02–03 first. |
 
@@ -24,6 +26,8 @@ From `designoptpy`, after [environment setup](../../README.md#installation-and-a
 
 ```shell
 uv run python examples/simple_examples/solution_space_sphere.py
+uv run python examples/simple_examples/two_ellipses_box_requirement_space.py
+uv run python examples/simple_examples/two_ellipses_component_requirement_space.py
 uv run python examples/simple_examples/product_family_design.py
 ```
 
@@ -45,13 +49,14 @@ The [bounded starting recipes](../tutorials/README.md#choose-a-bounded-workflow)
 Each script prints its results and saves them in a new `RESULTS/<workflow>/<timestamp>` folder below the current folder.
 The folder holds `Console Output.txt`, a copy of the console output.
 `point_optimization.py` runs two workflows, so it saves two folders.
-`inspect_optimization_decisions.py` and `visualize_benchmark_functions.py` also draw figures.
+`inspect_optimization_decisions.py`, `visualize_benchmark_functions.py`, and the two ellipse lessons
+`two_ellipses_box_requirement_space.py` and `two_ellipses_component_requirement_space.py` also draw figures.
 They save each figure as a Portable Network Graphics (PNG) file in the run folder.
 At the end, they show the figures and wait until you close the windows.
 The other examples draw no figure.
 
 - `--no-save` writes no file. Every script accepts it.
-- `--no-show` opens no window. Only the two scripts with figures accept it.
+- `--no-show` opens no window. Only the four scripts with figures accept it.
 
 A call of an entry function from Python saves and shows the same output.
 Its keywords select the same choices:

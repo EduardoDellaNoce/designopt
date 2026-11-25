@@ -195,6 +195,16 @@ Each component distribution and the X-Ray application has its own changelog:
   other studies (`results_folder`, `show_figures`, `keep_figures`, figures shown after the run folder closes). The default study runs
   200 iterations per phase with 100 samples; `FAST_FIRST_RUN` and `--fast-first-run` run 20 iterations with 50 samples.
   Limit: the regions come from finite samples and certify nothing, and the termination reason describes only the last batch.
+- Add two two-ellipse lessons to `simple_examples`. A design is good inside the performance ellipse and physically feasible inside the
+  physical feasibility ellipse of `geometric_models.two_ellipses_requirement_space`.
+  `two_ellipses_box_requirement_space.run` searches a box requirement space with a selectable rule, `requirement_space`
+  (`"Omega0"` to `"Omega3"`, default `"Omega2"`), and leanness only at the end; it prints the rule in words, the box, its area, and the
+  termination reason. `two_ellipses_component_requirement_space.run` searches planar-trimming component requirement spaces with
+  configurable `component_indices` (default `((0,), (1,))`, one component per variable; `((0, 1),)` gives one convex polygon) and the
+  default rule `"Omega1"`; it prints the components, the box of the component sampling boxes, the component and product measures, and
+  the termination reason. Both lessons accept the ellipses, the bounds, the initial design, the budget, the growth rate, and the seed
+  as keywords, draw the ellipses with the regions on one scale for both axes and the metric views, save them as PNG, and show them
+  after the run folder closes. Limit: the regions come from finite samples and certify nothing.
 - `engineering_applications.solve_brachistochrone` accepts `max_function_evaluations` (default `None`, no allowance) and `callback`
   (default `None`). The allowance caps the residual evaluations of the angle solve, bracket ends included; a solve that needs one more
   evaluation stops with the termination `"evaluation-limit"`. The callback receives a `CycloidSolveStep` (evaluation count, angle,
