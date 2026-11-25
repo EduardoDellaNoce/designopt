@@ -147,6 +147,39 @@ def test_bounding_box_demo_boxes_enclose_the_included_samples() -> None:
     assert np.any(evidence.is_boundary & ~evidence.labels)
 
 
+def test_bounding_box_demo_needs_three_samples_before_the_run_folder(tmp_path: Path) -> None:
+    """Two samples in total are rejected before the run folder; three samples run.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary parent for the rejected run folder.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    The Mahalanobis boundary distance estimates one covariance from all samples. Two
+    samples in two coordinates give a singular covariance, so one included and one excluded
+    sample cannot run. One included and two excluded samples give a nonsingular covariance.
+
+    Regression: a documented count pair that fails inside the boundary selection, or a run
+    folder left by a rejected count pair.
+    """
+    with pytest.raises(ValueError, match="at least 3"):
+        bounding_box_lesson(
+            number_included=1, number_excluded=1, results_folder=tmp_path, show_figures=False
+        )
+    assert list(tmp_path.iterdir()) == []
+    evidence = bounding_box_lesson(
+        number_included=1, number_excluded=2, results_folder=None, show_figures=False
+    )
+    assert evidence.samples.shape == (3, 2)
+
+
 def test_sampling_demo_rows_stay_in_their_regions(tmp_path: Path) -> None:
     """Every method returns its rows inside its region; an invalid count leaves no folder.
 

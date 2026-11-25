@@ -111,9 +111,11 @@ def run(
         the excluded rows second. The fixed default seed makes a run repeat. A supplied
         generator advances. NumPy's global random state is never used.
     number_included : int, default=200
-        Number of included samples, uniform in ``[-1, 1]^2``; a positive integer.
+        Number of included samples, uniform in ``[-1, 1]^2``; a positive integer. With
+        ``number_excluded``, the run needs at least three samples in total (see Notes).
     number_excluded : int, default=100
-        Number of excluded samples, uniform in ``[-2, 2]^2``; a positive integer.
+        Number of excluded samples, uniform in ``[-2, 2]^2``; a positive integer. With
+        ``number_included``, the run needs at least three samples in total.
     results_folder : str, pathlib.Path, or None, default="RESULTS"
         Parent of a new ``<results_folder>/bounding_box_samples/<timestamp>`` run folder.
         A relative path starts at the current folder. The run folder receives
@@ -138,17 +140,29 @@ def run(
     TypeError
         If a sample count is not an integer, or ``rng`` is not a generator, a seed, or None.
     ValueError
-        If a sample count is below 1 or ``rng`` is an invalid seed. These checks run before
-        the run folder is created.
+        If a sample count is below 1, the two counts sum to less than 3, or ``rng`` is an
+        invalid seed. These checks run before the run folder is created.
 
     Notes
     -----
+    The Mahalanobis distance of the boundary selection estimates one covariance matrix from
+    all samples. Two samples in two coordinates give a covariance of rank one at most, which
+    is singular and has no inverse. Three samples that do not lie on one line give a
+    nonsingular covariance, so the run needs at least three samples in total. Samples that
+    lie almost on one line can still fail the conditioning test of the boundary selection,
+    which then raises ``ValueError``; uniform draws make this very unlikely.
+
     With the default seed, the run marks 94 boundary samples and 8 shape-definition samples,
     and 21 excluded samples lie inside the strict box. These counts depend on the random
     draws. A figure that fails to draw or save is closed before the error propagates.
     """
     number_included = validate_integer(number_included, "number_included", minimum=1)
     number_excluded = validate_integer(number_excluded, "number_excluded", minimum=1)
+    if number_included + number_excluded < 3:
+        raise ValueError(
+            "number_included + number_excluded must be at least 3, because the Mahalanobis "
+            "boundary distance needs a nonsingular covariance of the two coordinates"
+        )
     generator = np.random.default_rng(rng)
     figures: list[Figure] = []
     with (
