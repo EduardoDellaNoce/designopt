@@ -11,8 +11,8 @@ car_crash_good_geometry returns the analytic region of good designs of the
 two-variable crash and its largest box, a reference for computed solution spaces.
 good_area_fraction returns the exact share of a force box that holds good designs.
 The adjacent crash_box_solution_space.py lesson uses both functions for a box study.
-The adjacent crash_score_landscape.py and xray_session.py examples also use the crash
-functions.
+The adjacent crash_score_landscape.py, crash_point_optimization.py, and xray_session.py
+examples also use the crash functions.
 Importing the module performs no simulation and creates no figures.
 
 Supported numeric domain: ordinary engineering magnitudes in double precision.

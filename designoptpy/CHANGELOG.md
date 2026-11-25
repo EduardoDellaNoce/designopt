@@ -185,6 +185,12 @@ Each component distribution and the X-Ray application has its own changelog:
   The evaluator divides each margin by the factors `[5.3e5, 313.92, 1.7e6]`, `deficit_to_label_score` labels and scores the designs,
   and the run prints the good share and the best sampled design (the smallest score). It saves the three-dimensional figure
   `performance_score.png`. The module docstring derives the analytic optimum `(405600, 553760) N` of the score.
+- Add `application_examples.crash_point_optimization.run`: quantity and score point optimization of the two-variable car crash
+  from the bad start `[555000, 355000] N`, with an independent check of each candidate (`check_candidate`: inside the design space,
+  good within `constraint_tolerance`, physically feasible, valid, converged, useful completion). Both searches use SLSQP with
+  `BASE_SOLVER_OPTIONS` (`ftol=1e-12`, step `eps=1.0` N), because the SciPy defaults stop too early on forces of about 5e5 N.
+  `max_iterations` adds an iteration limit to these options; with another solver or explicit `solver_options` it raises `ValueError`.
+  The run saves `crash_candidates.png`, score contours over a `landscape_resolution` grid with both candidates.
 - **Result-signal change:** `uav_seed_search.uav_problem` requires a racer speed of at least 60 m/s (formerly 75 m/s)
   and a surveyor hover time of at least 50 min (formerly 90 min). The former values suited a model without the rotor-speed cap;
   with the cap, the racer and surveyor frame regions could not overlap those of the other products.
