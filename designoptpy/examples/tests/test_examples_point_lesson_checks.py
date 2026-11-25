@@ -456,11 +456,12 @@ def test_lesson_figures_draw_each_path_and_its_objective_error() -> None:
 
 # (inertia, cognitive, social, expected left and right, or None)
 _SWARM_CASES: list[tuple[float, float, float, tuple[float, float] | None]] = [
-    (0.7298, 1.49618, 1.49618, (0.8084946124079999, 0.6601223468378)),
-    (0.95, 0.9, 1.9, (0.19012500000000004, 0.7333750000000001)),
-    (0.7298, 0.0, 3.3, (0.8084946124079999, 1.5715141444079999)),
+    (0.7298, 1.49618, 1.49618, (0.808494612408, 0.6601223468378)),
+    (0.95, 0.9, 1.9, (0.19012500000000015, 0.7333750000000001)),
+    (0.7298, 0.0, 3.3, (0.808494612408, 1.5715141444079999)),
     (1.0, 1.0, 1.0, None),
     (-0.5, 1.0, 1.0, (0.375, 0.4583333333333333)),
+    (0.001, 0.0, 0.0, (1.0009989989999997, 1.0009989989999997)),
 ]
 
 
@@ -487,10 +488,12 @@ def test_swarm_order_two_terms_match_reference_vectors(
     The default lesson swarm is stable (``0.8085 > 0.6601``). ``w = 0.95, c1 = 0.9, c2 = 1.9``
     and ``w = 0.7298, c1 = 0, c2 = 3.3`` are unstable. The second asymmetric swarm passes the
     sum test ``c1 + c2 < 24 (1 - w**2) / (7 - 5 w)``, which is exact only for equal
-    coefficients. ``|w| = 1`` lies outside every stability region. A negative cognitive
-    coefficient is outside the domain.
+    coefficients. ``|w| = 1`` lies outside every stability region. ``c1 = c2 = 0`` is the
+    equality case ``left = right``: the particles feel no attraction, so the test must not
+    report a stable swarm. A negative cognitive coefficient is outside the domain.
 
-    Regression: the sum test that passes an unstable asymmetric swarm.
+    Regression: the sum test that passes an unstable asymmetric swarm, or rounded terms that
+    report the equality case of zero coefficients as stable.
     """
     terms = swarm_order_two_terms(inertia, cognitive, social)
     if expected is None:
@@ -498,5 +501,6 @@ def test_swarm_order_two_terms_match_reference_vectors(
     else:
         assert terms is not None
         assert_allclose(terms, expected, rtol=1e-12)
+        assert (terms[0] > terms[1]) is (expected[0] > expected[1])
     with pytest.raises(ValueError, match="nonnegative"):
         swarm_order_two_terms(0.7298, -1.0, 1.0)

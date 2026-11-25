@@ -821,9 +821,10 @@ def swarm_order_two_terms(
     -------
     tuple[float, float] | None
         None when ``|w| >= 1``, outside every stability region. Otherwise ``(left, right)``
-        with ``left = (1 + w) * (1 - w**2)`` and
+        with ``left = (1 + w) * (1 - w**2)``, evaluated as ``(1 - w) * (1 + w)**2``, and
         ``right = (1 + w) * V + (1 - w) * (1 + w - E)**2``, where ``E = (c1 + c2) / 2`` and
         ``V = (c1**2 + c2**2) / 12``. The swarm is order-2 stable exactly when ``left > right``.
+        When ``left <= right``, contraction is not guaranteed.
 
     Raises
     ------
@@ -854,6 +855,14 @@ def swarm_order_two_terms(
     The order-2 test is the stronger one. The settled spread of the particle is zero when a
     center removes the forcing and positive otherwise.
 
+    When ``left <= right``, the moments do not settle at one fixed point from every start, so
+    contraction is not guaranteed. The equality case is an example: ``c1 = c2 = 0`` gives
+    ``left = right``, the particle feels no attraction, and it comes to rest at a position that
+    depends on its start. The code evaluates ``left`` as ``(1 - w) * (1 + w)**2``, the form of
+    the second term of ``right`` at ``E = 0``. Zero coefficients then give two equal floats,
+    and the test reports them outside the region. With ``(1 + w) * (1 - w**2)``, rounding puts
+    ``left`` above ``right`` for some inertia values, for example ``w = 0.001``.
+
     For ``c1 = c2 = c`` the test reduces to ``c < 12 (1 - w**2) / (7 - 5 w)``. A test of the sum
     ``c1 + c2 < 24 (1 - w**2) / (7 - 5 w)`` is not correct for ``c1 != c2``: ``w = 0.7298``,
     ``c1 = 0``, ``c2 = 3.3`` passes it, but ``left = 0.8085 < right = 1.5715``, and the spectral
@@ -873,6 +882,6 @@ def swarm_order_two_terms(
         return None
     mean = (c1 + c2) / 2.0
     variance = (c1**2 + c2**2) / 12.0
-    left = (1.0 + w) * (1.0 - w**2)
+    left = (1.0 - w) * (1.0 + w) ** 2
     right = (1.0 + w) * variance + (1.0 - w) * (1.0 + w - mean) ** 2
     return left, right

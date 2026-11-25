@@ -42,10 +42,12 @@ Theory:
    They were not tuned. The velocity limit bounds each jump between wells.
 6. Swarm stability. With the random attraction ``phi = c1 R1 + c2 R2`` for uniform draws
    ``R1, R2`` in ``[0, 1]``, ``E(phi) = (c1 + c2) / 2`` and ``Var(phi) = (c1^2 + c2^2) / 12``.
-   A particle with fixed best positions has a settling mean and spread only when
+   The mean and the spread of a particle with fixed best positions settle at one fixed point
+   from every start exactly when
    ``(1 + w)(1 - w^2) > (1 + w) Var(phi) + (1 - w)(1 + w - E(phi))^2`` (order-2 stability,
-   Poli 2009). For ``c1 = c2 = c`` the test reduces to ``c < 12 (1 - w^2) / (7 - 5 w)``. The
-   defaults satisfy it (``0.81 > 0.66``). ``w = 0.95, c1 = 0.9, c2 = 1.9`` violates it
+   Poli 2009). When the strict inequality fails, contraction is not guaranteed. For
+   ``c1 = c2 = c`` the test reduces to ``c < 12 (1 - w^2) / (7 - 5 w)``. The defaults satisfy
+   it (``0.81 > 0.66``). ``w = 0.95, c1 = 0.9, c2 = 1.9`` violates it
    (``0.19 < 0.73``), so the spread stays large and only the velocity limit and the box bound
    the motion. ``swarm_order_two_terms`` of ``point_lessons.py`` computes both sides.
 
@@ -375,7 +377,7 @@ def run(
             verdict = (
                 "the swarm contracts"
                 if left > right
-                else "outside the order-2 region; the spread grows"
+                else "outside the order-2 region; contraction is not guaranteed"
             )
             stability = (
                 f"order-2 terms (1 + w)(1 - w^2) = {left:.4f} and (1 + w) Var(phi) + "
