@@ -183,6 +183,18 @@ Each component distribution and the X-Ray application has its own changelog:
   `point_optimization.run_constrained_workflows` can report a SciPy stall as `STALLED` and can return the search phase of its refinement workflow;
   examples that use `optimize_performance_score` without physical requirements evaluate fewer model rows;
   and seeded planar and corner studies can differ in the last bits of their scores.
+- Add `application_examples.bead_slide_solution_spaces.run`: the bead-slide solution-space study. The heights of a bead-slide curve at
+  `number_heights` interior nodes are the design variables; `bead_slide_mapping` joins them and the fixed end points into one PCHIP curve
+  and returns its travel time on the quadratic grid of `bead_slide_time`. The study minimizes the travel time from the straight line with
+  `optimize_quantities_of_interest`, solves the cycloid reference with its solve evidence, and prints the straight-line, minimum, and cycloid
+  times. With the straight-line time as the default travel-time limit, it searches a box solution space and component solution spaces with
+  planar trimming and with corner removal from the minimum-time curve. Every search receives a copy of one generator (common random numbers).
+  It prints the measure of each component, the products, and their ratios to the box product, and returns a `BeadSlideStudy` record.
+  It draws the summary figures `minimum_time_curve`, `box_solution_space_curve`, and `component_solution_space_<j>` and the comparison views,
+  and, with a run folder, saves the metric views of each search as case figures; all in PNG and PDF. It follows the output contract of the
+  other studies (`results_folder`, `show_figures`, `keep_figures`, figures shown after the run folder closes). The default study runs
+  200 iterations per phase with 100 samples; `FAST_FIRST_RUN` and `--fast-first-run` run 20 iterations with 50 samples.
+  Limit: the regions come from finite samples and certify nothing, and the termination reason describes only the last batch.
 - `engineering_applications.solve_brachistochrone` accepts `max_function_evaluations` (default `None`, no allowance) and `callback`
   (default `None`). The allowance caps the residual evaluations of the angle solve, bracket ends included; a solve that needs one more
   evaluation stops with the termination `"evaluation-limit"`. The callback receives a `CycloidSolveStep` (evaluation count, angle,

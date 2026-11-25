@@ -84,12 +84,12 @@ A script run and a plain function call print, save, and show the same output.
   It also holds the saved figures and copied input data, such as the X-Ray workbook.
   It never holds copies of source files.
 - An example with figures saves them in the run folder as Portable Network Graphics (PNG) files.
-  The continuous-area study also saves each figure as a PDF file.
+  The continuous-area and bead-slide solution-space studies also save each figure as a PDF file.
   After the run folder closes, the example shows the figures in windows.
   The run ends when you close the windows.
 - The X-Ray examples save an `XRay-<timestamp>` export folder inside the run folder.
   Then they open the interactive X-Ray window.
-- The continuous-area and drone product-family studies also make many diagnostic figures, the case figures.
+- The continuous-area, bead-slide solution-space, and drone product-family studies also make many diagnostic figures, the case figures.
   A study saves each case figure and closes it at once. It shows only its summary figures.
 - `point_optimization.py` and `starting_recipes.py` call two entry functions, so each script run creates two run folders.
 
@@ -99,7 +99,7 @@ These scripts have figures or a window:
 | --- | --- |
 | [tutorials](tutorials/README.md) | `tutorial_02_box_solution_space.py`, `tutorial_03_surrogate_model.py`, `tutorial_06_point_optimization.py`, `tutorial_09_component_solution_space.py`, and `starting_recipes.py` |
 | [simple_examples](simple_examples/README.md) | `inspect_optimization_decisions.py` and `visualize_benchmark_functions.py` |
-| [application_examples](application_examples/README.md) | `continuous_area_stiffness.py`, `uav_product_family.py`, `xray_session.py`, and `xray_stored_data.py` |
+| [application_examples](application_examples/README.md) | `continuous_area_stiffness.py`, `bead_slide_solution_spaces.py`, `uav_product_family.py`, `xray_session.py`, and `xray_stored_data.py` |
 
 The other scripts draw no figure.
 
@@ -149,6 +149,7 @@ Some example studies are long; the [run-time table](#relative-run-times) compare
 
 - Each long study defines a module constant `FAST_FIRST_RUN` with small settings.
   Its module docstring shows the call.
+  The application studies with `FAST_FIRST_RUN` are `continuous_area_stiffness.py`, `bead_slide_solution_spaces.py`, and `uav_product_family.py`.
 - `uv run python <script> --fast-first-run` runs these small settings directly.
   Add `--no-save` and `--no-show` for a short run with no file and no window.
 - From Python, pass them as keywords, for example `run(**FAST_FIRST_RUN)`.

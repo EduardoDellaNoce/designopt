@@ -12,16 +12,18 @@ Read each model's assumptions and units before applying it to another physical s
 Each module has a callable `run()` entry point with inspectable return values.
 
 - The default call runs the full example configuration of the module.
-  The drone product-family study is the longest default run, then the continuous-area study; their sections ([drone](#drone-product-family), [continuous area](#continuous-area-stiffness)) give a fast first run.
+  The drone product-family study is the longest default run, then the continuous-area study, then the bead-slide solution-space study;
+  their sections ([drone](#drone-product-family), [continuous area](#continuous-area-stiffness), [bead slide](#bead-slide)) give a fast first run.
 - A script run and a plain `run()` call record the run in a new `RESULTS/<module>/<timestamp>/` folder below the current folder.
   The run first prints the path of this run folder.
 - Run folders contain `Console Output.txt`, the figures, and input data, including the X-Ray workbook, without source copies.
   The X-Ray examples also write their `XRay-<timestamp>` export folder there.
-- The continuous-area study and the drone product-family study then show their summary figures.
+- The continuous-area, bead-slide solution-space, and drone product-family studies then show their summary figures.
   The X-Ray examples open the X-Ray window. The run ends when you close the windows.
-  The truss, bead-slide, drone-model, and seed-search examples draw no figure.
+  The truss, drone-model, and seed-search examples and the bead-slide reference `engineering_applications.py` draw no figure.
 - `results_folder=None`, or the script option `--no-save`, writes no file.
-- `show_figures=False`, or the script option `--no-show`, opens no window. Only the four scripts with figures or a window accept `--no-show`.
+- `show_figures=False`, or the script option `--no-show`, opens no window. Only the five scripts with figures or a window accept `--no-show`:
+  `continuous_area_stiffness.py`, `bead_slide_solution_spaces.py`, `uav_product_family.py`, `xray_session.py`, and `xray_stored_data.py`.
 - `keep_figures=True` keeps the figures or the X-Ray window open after `run()` returns.
 - The [examples README](../README.md#what-a-run-saves-and-shows) describes these options in full.
 - A debugger breakpoint in a run function lets you inspect each algorithm step.
@@ -30,6 +32,7 @@ Each module has a callable `run()` entry point with inspectable return values.
 | --- | --- | --- |
 | [truss_analysis.py](truss_analysis.py) | Calculate displacement and stress in a triangular three-bar structure under a downward load. | Prints nodal displacements, bar stresses, and bar forces beside hand statics, and counts the sampled tube designs that meet the strength limits. `run()` also returns reactions and strains. Start with this application. |
 | [continuous_area_stiffness.py](continuous_area_stiffness.py) | Calculate the axial stiffness of two parallel bars whose cross-sectional area varies along each bar. | Runs a batch over division counts and sample counts. Each run searches box, planar-trimming, and corner-removal solution spaces for a stiffness within 10 percent of the initial design and checks each region with 1,000 independent validation draws. Prints each run with the normalized measure, termination reason, and validation purity of each method, then plots the measures, their tendency over the division counts, and sampled area distributions. It saves these figures and shows them when the study ends. |
+| [bead_slide_solution_spaces.py](bead_slide_solution_spaces.py) | How do box, planar-trimming, and corner-removal solution spaces of the heights of a bead-slide curve compare around the numerical minimum-time curve? | Prints the straight-line time, the numerical minimum time with the solver status, and the cycloid time with its solve evidence. Then it searches the three solution spaces from the minimum-time curve and prints the component measures, the totals, and the ratios to the box. It saves the summary figures (the curves, the box intervals, one region figure per component) and the comparison views, saves the case figures, and shows the summary figures. The default run is long; [its section](#bead-slide) gives a fast first run. |
 | [engineering_applications.py](engineering_applications.py) | Calculate gravity-driven bead motion and crash-energy absorption by two deforming structures. | Solves the bead's fastest-descent curve and prints analytical and numerical travel times. Import `car_crash_2d` or `car_crash_5d` to evaluate crash energy, peak acceleration, and deformation order. Import `car_crash_good_geometry` for the analytic region of good designs and its largest box. |
 | [xray_session.py](xray_session.py) | Classify crash designs by forces, vehicle mass, and deformation distances. | Evaluates two-variable projections of the five-variable design space with the adjacent workbook. A default run saves images and data in its run folder, then opens the X-Ray window and waits until you close it. |
 | [xray_stored_data.py](xray_stored_data.py) | Explore crash designs from an existing campaign of model results. | Evaluates the crash model once, then filters and relabels its stored rows without further model calls. A default run saves the rows, images, and data, then opens the X-Ray window. |
@@ -42,6 +45,7 @@ From `designoptpy`, after [environment setup](../../README.md#installation-and-a
 ```shell
 uv run python examples/application_examples/truss_analysis.py
 uv run python examples/application_examples/continuous_area_stiffness.py
+uv run python examples/application_examples/bead_slide_solution_spaces.py --fast-first-run
 uv run python examples/application_examples/engineering_applications.py
 uv run python examples/application_examples/xray_session.py
 uv run python examples/application_examples/xray_stored_data.py
@@ -74,6 +78,30 @@ Keep those units when modifying a design.
 - The bead-time grid uses quadratic horizontal spacing, with the shortest segments near release.
 - The segment time `2*length/(v0+v1)` is exact on each straight segment under constant gravity.
   Only the polyline geometry of the smooth curve is approximated.
+
+The solution-space study `bead_slide_solution_spaces.run()` makes the curve heights the design variables:
+
+- `bead_slide_mapping()` joins the fixed start `(0, V)`, the fixed end `(H, 0)`, and `number_heights` free heights at
+  `x_i = i*H/(N + 1)` into one piecewise cubic Hermite (PCHIP) curve, and returns its travel time on the quadratic grid of
+  `interpolation_points` points. PCHIP adds no extremum between two nodes, so the curve never rises above its start.
+  The polyline error of the time falls as the point count grows.
+- A design is good when its travel time is at most `travel_time_limit`, by default the straight-line time.
+  The model has no physical feasibility requirement, so every good design is valid.
+- The study minimizes the travel time from the straight line with `optimize_quantities_of_interest` (SLSQP by default),
+  solves the cycloid with its evidence, and checks the order: no curve is faster than the cycloid.
+- From the numerical minimum-time curve, it searches a box solution space and component solution spaces with planar trimming
+  and with corner removal. Neighboring heights form components of at most `component_group_size` heights (1 to 3).
+  Each search receives a copy of one generator, so all three start from the same random state (common random numbers).
+- It prints the measure of each component region, the products, and their ratios to the box product.
+  A component region can follow the good designs more closely than a box, so its product can be larger; a short run can also give a smaller one.
+- The summary figures are `minimum_time_curve`, `box_solution_space_curve`, and one `component_solution_space_<j>` per component,
+  with the comparison views in `ResultsComparison`. With a run folder, `case_figures` (default: on when a run folder exists)
+  saves the metric views of each search in `ResultsBox`, `ResultsPlanarTrimming`, and `ResultsCornerRemoval` and closes them at once.
+  All figures are saved in PNG and PDF.
+- `run(**FAST_FIRST_RUN)` runs 20 iterations per phase with 50 samples per iteration instead of 200 and 100.
+  `uv run python examples/application_examples/bead_slide_solution_spaces.py --fast-first-run` records this small study and shows its summary figures.
+- Limits: the regions come from finite samples and certify nothing. Both phases run all their iterations,
+  and the termination reason describes only the last batch.
 
 ## Truss
 
