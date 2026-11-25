@@ -173,6 +173,14 @@ Each component distribution and the X-Ray application has its own changelog:
   estimates the fewest designs with cliques, repeats a genetic algorithm study, and optimizes multi-start independent designs.
   Then it compares the family cost with the independent designs and draws the figures (`uav_product_family_figures.py`).
   The default call runs the full study, which is very long; `FAST_FIRST_RUN` and `--fast-first-run` run every step with small budgets.
+- Add `application_examples.crash_box_solution_space.run`: a box solution space of the two-variable car crash with an analytic reference.
+  Box Solution Space Optimization (SSO) grows the box from the bad start `[405000, 405000] N`, with 20 exploration and 20 consolidation
+  iterations of 100 designs and the fixed growth rate 0.2. The run prints the largest good box of `car_crash_good_geometry`, the start
+  and its label, the box with its area ratio to the largest good box and its exact good share, the termination reason, the evaluated
+  designs, an independent sampled purity with its 95 percent Wilson interval, and the elapsed time. It saves `solution_box.png` and the
+  convergence views of `plot_box_metrics` in `metrics`, whose measure view draws the largest good box as a reference.
+  The new `engineering_applications.good_area_fraction(geometry, box)` returns the exact share of a force box that holds good designs
+  (Sutherland-Hodgman clipping of the convex good polygon), or `None` for a box without area.
 - **Result-signal change:** `uav_seed_search.uav_problem` requires a racer speed of at least 60 m/s (formerly 75 m/s)
   and a surveyor hover time of at least 50 min (formerly 90 min). The former values suited a model without the rotor-speed cap;
   with the cap, the racer and surveyor frame regions could not overlap those of the other products.

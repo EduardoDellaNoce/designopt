@@ -18,10 +18,11 @@ Each module has a callable `run()` entry point with inspectable return values.
 - Run folders contain `Console Output.txt`, the figures, and input data, including the X-Ray workbook, without source copies.
   The X-Ray examples also write their `XRay-<timestamp>` export folder there.
 - The continuous-area study and the drone product-family study then show their summary figures.
+  The crash box lesson shows its figures.
   The X-Ray examples open the X-Ray window. The run ends when you close the windows.
   The truss, bead-slide, drone-model, and seed-search examples draw no figure.
 - `results_folder=None`, or the script option `--no-save`, writes no file.
-- `show_figures=False`, or the script option `--no-show`, opens no window. Only the four scripts with figures or a window accept `--no-show`.
+- `show_figures=False`, or the script option `--no-show`, opens no window. Only the five scripts with figures or a window accept `--no-show`.
 - `keep_figures=True` keeps the figures or the X-Ray window open after `run()` returns.
 - The [examples README](../README.md#what-a-run-saves-and-shows) describes these options in full.
 - A debugger breakpoint in a run function lets you inspect each algorithm step.
@@ -30,7 +31,8 @@ Each module has a callable `run()` entry point with inspectable return values.
 | --- | --- | --- |
 | [truss_analysis.py](truss_analysis.py) | Calculate displacement and stress in a triangular three-bar structure under a downward load. | Prints nodal displacements, bar stresses, and bar forces beside hand statics, and counts the sampled tube designs that meet the strength limits. `run()` also returns reactions and strains. Start with this application. |
 | [continuous_area_stiffness.py](continuous_area_stiffness.py) | Calculate the axial stiffness of two parallel bars whose cross-sectional area varies along each bar. | Runs a batch over division counts and sample counts. Each run searches box, planar-trimming, and corner-removal solution spaces for a stiffness within 10 percent of the initial design and checks each region with 1,000 independent validation draws. Prints each run with the normalized measure, termination reason, and validation purity of each method, then plots the measures, their tendency over the division counts, and sampled area distributions. It saves these figures and shows them when the study ends. |
-| [engineering_applications.py](engineering_applications.py) | Calculate gravity-driven bead motion and crash-energy absorption by two deforming structures. | Solves the bead's fastest-descent curve and prints analytical and numerical travel times. Import `car_crash_2d` or `car_crash_5d` to evaluate crash energy, peak acceleration, and deformation order. Import `car_crash_good_geometry` for the analytic region of good designs and its largest box. |
+| [engineering_applications.py](engineering_applications.py) | Calculate gravity-driven bead motion and crash-energy absorption by two deforming structures. | Solves the bead's fastest-descent curve and prints analytical and numerical travel times. Import `car_crash_2d` or `car_crash_5d` to evaluate crash energy, peak acceleration, and deformation order. Import `car_crash_good_geometry` for the analytic region of good designs and its largest box, and `good_area_fraction` for the exact share of a force box that holds good designs. |
+| [crash_box_solution_space.py](crash_box_solution_space.py) | Find ranges of the two crash forces whose combinations all absorb the energy, limit the acceleration, and keep the collapse order. | Grows a box solution space from a bad start design and compares it with the exact largest good box: area ratio, exact good share, and an independent sampled purity. Saves and shows the reference figure and the convergence views. See [Crash studies](#crash-studies). |
 | [xray_session.py](xray_session.py) | Classify crash designs by forces, vehicle mass, and deformation distances. | Evaluates two-variable projections of the five-variable design space with the adjacent workbook. A default run saves images and data in its run folder, then opens the X-Ray window and waits until you close it. |
 | [xray_stored_data.py](xray_stored_data.py) | Explore crash designs from an existing campaign of model results. | Evaluates the crash model once, then filters and relabels its stored rows without further model calls. A default run saves the rows, images, and data, then opens the X-Ray window. |
 | [quadrotor_uav.py](quadrotor_uav.py) | Calculate payload-carrying drone performance and catalogue compatibility. | Prints performance and physical feasibility responses for a reference design using adjacent catalogue snapshots. |
@@ -43,6 +45,7 @@ From `designoptpy`, after [environment setup](../../README.md#installation-and-a
 uv run python examples/application_examples/truss_analysis.py
 uv run python examples/application_examples/continuous_area_stiffness.py
 uv run python examples/application_examples/engineering_applications.py
+uv run python examples/application_examples/crash_box_solution_space.py
 uv run python examples/application_examples/xray_session.py
 uv run python examples/application_examples/xray_stored_data.py
 uv run python examples/application_examples/quadrotor_uav.py
@@ -50,7 +53,7 @@ uv run python examples/application_examples/uav_seed_search.py
 uv run python examples/application_examples/uav_product_family.py --fast-first-run
 ```
 
-The truss, continuous-area, and bead-slide examples need no external data.
+The truss, continuous-area, bead-slide, and crash box examples need no external data.
 Read tutorial 01 for design-to-response mapping.
 Read tutorial 02 before searching for acceptable regions.
 Each model function documents its input units and output columns.
@@ -244,6 +247,38 @@ It returns the force polygon of good designs and its largest axis-aligned box.
 - A caller that needs an initial design states its choice, for example the box center.
 - Compare a computed box solution space with this exact box.
 - An acceleration limit that cannot absorb the energy gives an empty region and raises `ValueError`.
+
+`good_area_fraction(geometry, box)` returns the exact share of a force box that holds good designs.
+
+- The share is `area(box ∩ good polygon) / area(box)`, in `[0, 1]`. It is the purity of the box without sampling error.
+- A box with a zero-width side has no area, so the share is `None` (unavailable).
+- The good region is an intersection of half-planes, so its polygon is convex.
+  Clipping it with the four half-planes of the box (Sutherland-Hodgman clipping) gives the exact intersection,
+  and the shoelace formula gives its area.
+
+## Crash studies
+
+The two-variable crash has a known region of good designs, so its studies compare computed results with exact ones.
+The defaults are `[m, d1, d2, v0] = [2000 kg, 0.3 m, 0.3 m, 15.6 m/s]`, the force design space `[1e5, 1e6] N` for both forces,
+and the acceleration limit `32*9.81 = 313.92 m/s²`.
+The largest good box is then `F1 in [294480, 516720] N`, `F2 in [516720, 627840] N`.
+
+`crash_box_solution_space.run()` grows a box solution space with box Solution Space Optimization (SSO).
+
+- The search starts at the zero-volume box at `[405000, 405000] N`.
+  This start is the tip of the good triangle rounded down; it keeps a remaining energy of 360 J, so it is a bad design.
+- Each phase, exploration and consolidation, runs `iterations_per_phase=20` iterations of `samples_per_iteration=100` designs,
+  with the fixed growth rate `growth_rate=0.2`. The search evaluates 4,000 designs.
+- The run prints the box with its area as a percentage of the largest good box, its exact good share, the termination reason,
+  the evaluated designs, and an independent sampled purity of `validation_samples=2000` new uniform designs with its 95 percent Wilson interval.
+- No box of good designs is larger than the largest good box.
+  A box above 100 percent of its area therefore holds bad designs, and its exact share is below one.
+  The default run (seed 5) gives 102.2 percent and a good share of 99.92 percent: the box crosses the order line `F1 = F2` at its lower right corner.
+- A saved run holds `solution_box.png` (the border of good designs, the box, the largest good box, and the start)
+  and the convergence views in `metrics`. The measure view draws the area of the largest good box as a reference line.
+- `run(iterations_per_phase=0)` returns the start box, whose share is unavailable.
+- The box comes from finite samples. It does not prove that every design inside is good.
+  The exact share is available only because this model has a known polygon of good designs.
 
 ## Drone model and seed search
 
