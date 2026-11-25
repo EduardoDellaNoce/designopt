@@ -663,9 +663,9 @@ def plot_point_lesson(
     The contours call the objective on the 201 by 201 grid of
     ``plot_point_optimization_contour_2d``. A constrained lesson also evaluates its constraints
     once on a 201 by 201 grid (40 401 rows). These evaluations are outside every solver count.
-    Unlike a single boundary of the largest inequality, every inequality and every equality
-    gets its own boundary line. A figure that fails to draw is closed before the error
-    propagates.
+    Every inequality and every equality gets its own boundary line, with the colors and line
+    styles of ``plot_constraint_boundaries_2d``. A figure that fails to draw is closed before
+    the error propagates.
     """
     problem = lesson.problem
     bounds = problem.bounds

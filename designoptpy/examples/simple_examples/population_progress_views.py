@@ -16,7 +16,7 @@ iterations, then draws six library views:
 
 Each search starts from an empty initial design, so the solver samples its first population,
 and creates its own generator from the seed. The convergence test of every search is replaced
-by one that never passes (:func:`never_converged`), so every search records exactly
+by one that never passes (``_never_converged``), so every search records exactly
 ``max_iterations`` iterations; each record is one slider position.
 
 The views, in this order:
@@ -113,7 +113,7 @@ def sphere(points: FloatArray) -> FloatArray:
     return np.sum((points - np.array(SPHERE_CENTER)) ** 2, axis=1)
 
 
-def never_converged(state: PopulationState) -> bool:
+def _never_converged(state: PopulationState) -> bool:
     """Return False for every population, so a search always runs its iteration limit.
 
     Parameters
@@ -273,19 +273,19 @@ def run(
         if archive is not None:
             print(f"Run folder: {archive.path}", flush=True)
         genetic = genetic_algorithm(
-            himmelblau_problem, options=genetic_options, convergence_function=never_converged
+            himmelblau_problem, options=genetic_options, convergence_function=_never_converged
         )
         _print_search("Genetic algorithm on Himmelblau", genetic, minima)
         evolution = differential_evolution(
-            himmelblau_problem, options=evolution_options, convergence_function=never_converged
+            himmelblau_problem, options=evolution_options, convergence_function=_never_converged
         )
         _print_search("Differential evolution on Himmelblau", evolution, minima)
         swarm = particle_swarm(
-            himmelblau_problem, options=swarm_options, convergence_function=never_converged
+            himmelblau_problem, options=swarm_options, convergence_function=_never_converged
         )
         _print_search("Particle swarm on Himmelblau", swarm, minima)
         evolution_3d = differential_evolution(
-            sphere_problem, options=evolution_options, convergence_function=never_converged
+            sphere_problem, options=evolution_options, convergence_function=_never_converged
         )
         _print_search(
             "Differential evolution on the sphere", evolution_3d, np.array([SPHERE_CENTER])

@@ -98,7 +98,7 @@ These scripts have figures or a window:
 | Folder | Scripts with figures or a window |
 | --- | --- |
 | [tutorials](tutorials/README.md) | `tutorial_02_box_solution_space.py`, `tutorial_03_surrogate_model.py`, `tutorial_06_point_optimization.py`, `tutorial_09_component_solution_space.py`, and `starting_recipes.py` |
-| [simple_examples](simple_examples/README.md) | `inspect_optimization_decisions.py` and `visualize_benchmark_functions.py` |
+| [simple_examples](simple_examples/README.md) | `inspect_optimization_decisions.py`, `visualize_benchmark_functions.py`, and the point-optimization lessons `point_gradient_search.py`, `point_constrained_search.py`, `point_population_search.py`, `programming_solver_demos.py`, `pareto_search_demo.py`, `point_progress_views.py`, and `population_progress_views.py` |
 | [application_examples](application_examples/README.md) | `continuous_area_stiffness.py`, `uav_product_family.py`, `xray_session.py`, and `xray_stored_data.py` |
 
 The other scripts draw no figure.
@@ -202,8 +202,15 @@ The tutorials are all short; the [tutorial guide](tutorials/README.md#relative-r
 | `simple_examples/point_optimization.py` | about 0.7 | none | short |
 | `simple_examples/product_family_design.py` | about 0.7 | none | short |
 | `simple_examples/data_to_model_to_solution_space.py` | about 1.1 | none | short |
+| `simple_examples/point_gradient_search.py` | about 1.3 | none | short |
+| `simple_examples/point_population_search.py` | about 1.3 | none | short |
 | `simple_examples/visualize_benchmark_functions.py` | about 1.8 | none | short |
+| `simple_examples/pareto_search_demo.py` | about 1.9 | none | short |
+| `simple_examples/point_constrained_search.py` | about 1.9 | none | short |
 | `simple_examples/inspect_optimization_decisions.py` | about 2.3 | none | short |
+| `simple_examples/point_progress_views.py` | about 2.7 | none | short |
+| `simple_examples/programming_solver_demos.py` | about 3.6 | none | short |
+| `simple_examples/population_progress_views.py` | about 4.6 | none | short |
 | `simple_examples/benchmarking_solution_compensation_spaces.py` | about 140 | about 2.5 | long |
 | `simple_examples/benchmarking_surrogate.py` | about 150 | about 1.9 | long |
 | `application_examples/quadrotor_uav.py` | about 0.3 | none | short |
@@ -217,6 +224,9 @@ The tutorials are all short; the [tutorial guide](tutorials/README.md#relative-r
 
 The default runs of the four long studies were not measured again.
 Their values come from earlier measurements, which also opened no window.
+
+The rows of the seven point-optimization lessons were measured later, while other heavy work ran on the computer.
+Each is the shortest of at least eight runs, divided by the shortest reference run of the same sessions.
 
 The default continuous-area study is too long for one timed run, so its value is an estimate.
 The four runs with 500 samples (division counts 1 to 4) and the run with 4 divisions and 100 samples were timed one by one.

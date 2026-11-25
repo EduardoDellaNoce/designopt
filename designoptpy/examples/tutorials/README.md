@@ -204,6 +204,9 @@ The retained trace, the saved iteration records, also supports progress plots in
 - `run(keep_figures=True)` leaves both figures open after the call, so you can rotate the surface at a Python prompt.
 - The lesson prints the analytic minimum `[1, -2]` and the gradient norm at the returned point.
 - [inspect_optimization_decisions.py](../simple_examples/inspect_optimization_decisions.py) adds the population-stage and Bayesian views.
+- The [point-optimization lessons](../simple_examples/README.md#point-optimization-lessons) continue from here.
+  They compare the gradient, constrained, and population methods on problems with known minima,
+  and replay point and population searches in the progress views.
 
 **Prerequisites:** Tutorial 01.
 
