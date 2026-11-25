@@ -44,7 +44,8 @@ The [bounded starting recipes](../tutorials/README.md#choose-a-bounded-workflow)
 
 Each tool demo teaches one numerical tool of `designoptpy-core` or `designoptpy-point` with fixed inputs.
 It prints its results with a known reference value where one exists, and it states the theory in its module docstring.
-A default run takes a few seconds; `sampling_methods.py` is the longest, at about 10 seconds.
+A default run is short. `sampling_methods.py` takes longest, because of its three hit-and-run chains;
+the [run-time table](../README.md#relative-run-times) compares the lessons.
 
 | Example | Question it answers | What running it produces |
 | --- | --- | --- |

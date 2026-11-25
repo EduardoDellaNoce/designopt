@@ -34,9 +34,11 @@ and puts one value in each stratum before rejection. Rejection sampling discards
 outside the region, so a constrained Latin batch can lose the global stratification.
 Hit-and-run is a Markov chain: each next point depends on the current one, so neighboring
 samples can stay dependent. Burn-in discards the first transitions, and thinning keeps one
-state per group of transitions. Neither proves uniform or independent samples. The smallest
-distance between two rows is a simple coverage cue: a grid or a stratified design keeps it
-larger, and a chain can return close neighbors.
+state per group of transitions. The default thinning keeps the state of each group that lies
+farthest from the rows already returned (max-distance thinning), which spreads the returned
+rows. Neither proves uniform or independent samples. The smallest distance between two rows
+is a simple coverage cue: a grid or a stratified design keeps it larger than independent
+random rows do. A chain can return close neighbors, unless its thinning spreads the rows.
 """
 
 from __future__ import annotations
