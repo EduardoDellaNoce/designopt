@@ -1,4 +1,5 @@
-//! Native engineering models with explicit units and caller-supplied component boundaries.
+//! Native engineering models with explicit units, a bundled quadrotor component catalogue, and
+//! caller-supplied component boundaries.
 
 #![doc = include_str!("../README.md")]
 

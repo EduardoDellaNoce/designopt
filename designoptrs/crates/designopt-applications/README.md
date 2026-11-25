@@ -2,8 +2,8 @@
 
 `designopt-applications` evaluates quadrotor physical responses and empirical component costs in native Rust.
 The model has 13 design variables, five responses, and fleet quantity rules.
-Every evaluation requires five caller-supplied catalogue boundaries. No catalogue boundary is inferred.
-The folder `data/quadrotor_catalogues` holds one catalogue that a caller can load explicitly.
+Every evaluation requires five catalogue boundaries: the bundled catalogue (`bundled_quadrotor_catalogues`)
+or caller-supplied boundaries. No missing boundary is inferred.
 
 Numerical arrays use `ndarray` 0.17 and `f64`. Each design occupies one matrix row.
 The numerical path calls no Python, C, or Fortran solver.
@@ -242,24 +242,42 @@ A missing or unreadable file returns `DesignOptError::Io`. Malformed content ret
 
 Files are read only during explicit load calls. Evaluation reuses the resulting immutable in-memory boundaries.
 Reload explicitly after editing a catalogue file. There is no implicit disk cache or automatic refresh.
-This crate embeds no catalogue file and uses no default folder.
-The folder `data/quadrotor_catalogues` holds a catalogue in this format.
-DesignOptPy distributes a catalogue in this format in `designoptpy/examples/application_examples/data/quadrotor_catalogues`.
-That folder states its own provenance and license.
+The loader reads only the given folder; it has no default folder and no fallback to the bundled catalogue.
+
+## Bundled quadrotor catalogue
+
+`bundled_quadrotor_catalogues()` returns the five catalogue hulls of `data/quadrotor_catalogues`, without any feature.
+The five facet files are embedded at compile time, so the call reads no file at run time.
+They have the format of the table above, with 40, 6, 10, 26, and 32 facets.
+They are the same files as the DesignOptPy catalogue in `designoptpy/examples/application_examples/data/quadrotor_catalogues`.
+The result equals `load_quadrotor_catalogues` on a folder that holds the same five files.
+`catalogue_csv_header` and `catalogue_hull_from_csv_records` read records, not files, so they also need no feature.
+
+```rust
+use designopt_applications::{QuadrotorComponent, bundled_quadrotor_catalogues};
+let catalogues = bundled_quadrotor_catalogues()?;
+assert_eq!(catalogues.hull(QuadrotorComponent::Motor).facet_count(), 40);
+# Ok::<(), designopt_core::DesignOptError>(())
+```
+
+[`data/quadrotor_catalogues/README.md`](data/quadrotor_catalogues/README.md) states the units, the source, and the license.
+The author compiled the catalogue in October and November 2025 from product specifications listed on getfpv.com and rotorriot.com.
+The values are listed values, not measurements. The data uses the MIT OR Apache-2.0 license.
 Hull membership does not prove that a sold component has the listed properties.
 
 ## Native example and local qualification
 
-From `designoptrs`, run the caller-data example:
+From `designoptrs`, run the example with the bundled catalogue, or add a caller-owned catalogue folder:
 
 ```text
+cargo run -p designopt-applications --features catalogue-io --example quadrotor_catalogue
 cargo run -p designopt-applications --features catalogue-io --example quadrotor_catalogue -- <caller-owned-catalogue-folder>
 cargo test -p designopt-applications --all-features --tests
 cargo test -p designopt-applications --all-features --doc
 cargo clippy -p designopt-applications --all-features --all-targets -- -D warnings
 ```
 
-The example requires the explicit folder argument. It reports conditional hover support and signed catalogue scores.
+Without a folder, the example uses the bundled catalogue. It reports conditional hover support and signed catalogue scores.
 It does not substitute fabricated catalogue points when data are missing.
 Use the existing compiler and paths in `../../PORTING.md` for qualification.
 Tests compare model-formula constants, mass/energy scaling, conditional hover behavior, costs, fleet scaling,

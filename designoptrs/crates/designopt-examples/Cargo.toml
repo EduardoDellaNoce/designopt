@@ -12,17 +12,19 @@ binary_runtime = "headless"
 # opts out explicitly: every executed binary receives these arguments first, so it writes no file.
 binary_default_arguments = ["--no-save"]
 # The default continuous-area study is very long in the debug build, so the behavior group runs its documented fast first run.
-binary_arguments = { application_continuous_area_stiffness = ["--fast-first-run"] }
+# The default UAV product-family study is far longer, so the behavior group runs its preview of the stored designs.
+binary_arguments = { application_continuous_area_stiffness = ["--fast-first-run"], application_uav_product_family = ["--preview"] }
 
 [features]
 default = []
 gui = ["designopt-xray/gui"]
-catalogue-io = ["designopt-applications/catalogue-io"]
 # GIF export of figure frame sequences through designopt-plotting (resvg renders, gif encodes).
 gif-export = ["designopt-plotting/gif-export"]
 
 [dependencies]
-designopt-applications = { path = "../designopt-applications", version = "0.1.0" }
+# The UAV binaries read a caller catalogue folder with --catalogue-folder; designopt-io is already in the
+# graph through designopt-sso, so the feature adds no crate.
+designopt-applications = { path = "../designopt-applications", version = "0.1.0", features = ["catalogue-io"] }
 designopt-core = { path = "../designopt-core", version = "0.1.0" }
 designopt-point = { path = "../designopt-point", version = "0.1.0" }
 designopt-sso = { path = "../designopt-sso", version = "0.1.0" }
@@ -38,16 +40,6 @@ rand_chacha = "0.9"
 
 [dev-dependencies]
 serde_json = { workspace = true, features = ["float_roundtrip"] }
-
-[[bin]]
-name = "application_uav_seed_search"
-path = "src/bin/application_uav_seed_search.rs"
-required-features = ["catalogue-io"]
-
-[[bin]]
-name = "application_uav_product_family"
-path = "src/bin/application_uav_product_family.rs"
-required-features = ["catalogue-io"]
 
 [lints]
 workspace = true

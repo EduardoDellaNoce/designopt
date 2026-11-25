@@ -1,7 +1,9 @@
 //! Design a family of five quadrotor products with solution spaces, in seven steps.
 //! From designoptrs, run
-//! `cargo run --release -p designopt-examples --features catalogue-io --bin application_uav_product_family -- CATALOGUE_FOLDER`.
-//! The folder must hold the five component facet files of `designopt-applications`. This example has no bundled catalogue.
+//! `cargo run --release -p designopt-examples --bin application_uav_product_family`.
+//! The study uses the bundled quadrotor catalogue of `designopt-applications`. `--catalogue-folder DIRECTORY`
+//! reads the five component facet files of DIRECTORY instead.
+//! `--preview` evaluates the stored design of each product with the model, prints the responses, and runs no step.
 //!
 //! The steps follow the `uav_product_family` module of this crate:
 //! 1. Seeds: check the stored start of each product and repair it when it fails.
@@ -19,11 +21,11 @@
 //! A design is good when it meets all performance requirements of its product. It is physically
 //! feasible when each component lies inside its catalogue hull. A valid design is good and physically feasible.
 //!
-//! A call with only the folder runs the full study with the defaults of `UavStudyOptions`.
+//! A call without options runs the full study with the defaults of `UavStudyOptions`.
 //! The full study is long; the component searches of step 2 take most of the time.
 //! For a first look, add `--fast-first-run`. It runs every step with small budgets. Its regions are
 //! much smaller, so fewer products share a design, and its costs differ from the full study.
-//! Options after the folder replace single settings (see `print_usage`). `--fast-first-run` applies
+//! Options replace single settings (see `print_usage`). `--fast-first-run` applies
 //! first, so other options change its budgets.
 //!
 //! A plain run saves `Console Output.txt` and the SVG figures of each component into a new run folder
@@ -48,15 +50,16 @@
 use std::path::PathBuf;
 use std::time::Instant;
 
-use designopt_applications::QuadrotorConfig;
-use designopt_applications::{QuadrotorComponent, load_quadrotor_catalogues, quadrotor_uav_model};
+use designopt_applications::{
+    QuadrotorComponent, bundled_quadrotor_catalogues, load_quadrotor_catalogues,
+};
 use designopt_core::DesignBox;
 use designopt_core::parallel::WorkerCount;
 use designopt_examples::uav_product_family::{
     ComponentFamilySearch, ComponentMetaheuristic, UavStudyOptions, box_family_design,
     cheapest_assignment, commonality_heuristic, compensation_study, component_columns,
     component_family_design, cost_summary, family_member_designs, independent_designs,
-    metaheuristic_study, qualify_seeds, solution_spaces, study_stream,
+    metaheuristic_study, preview_stored_designs, qualify_seeds, solution_spaces, study_stream,
 };
 use designopt_examples::uav_seed_search::uav_problem;
 use designopt_examples::{Capabilities, RunOptions, RunOutput, say};
@@ -64,7 +67,7 @@ use designopt_plotting::style::{BLUE, CYAN, GOOD_COLOR, NEUTRAL_COLOR, PURPLE, Y
 use designopt_plotting::{BoxOverlay, ColorCategory, PlotOptions, scatter_svg_colored_with_boxes};
 use designopt_regions::{Region, RegionSamplingOptions, ShapeDefinition, sample_region};
 use designopt_sso::family::{AssignmentScheme, FamilyOptimizationResult};
-use ndarray::{Array1, Array2, Axis, Slice};
+use ndarray::{Array1, Array2};
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 
@@ -74,9 +77,10 @@ type Error = Box<dyn std::error::Error>;
 /// Green and red stay reserved for good and bad designs.
 const PRODUCT_COLORS: [[u8; 3]; 5] = [BLUE, CYAN, YELLOW, PURPLE, NEUTRAL_COLOR];
 
-/// Command-line inputs: the catalogue folder, the study settings, and the run options.
+/// Command-line inputs: the optional catalogue folder, the study settings, and the run options.
 struct Arguments {
-    folder: PathBuf,
+    /// Folder of caller catalogue files, or None for the bundled catalogue.
+    catalogue_folder: Option<PathBuf>,
     options: UavStudyOptions,
     report_every: usize,
     run: RunOptions,
@@ -85,7 +89,9 @@ struct Arguments {
 /// Print the options of this example. The usage text prints before a run starts, so no run folder records it.
 fn print_usage() {
     println!(
-        "Usage: application_uav_product_family CATALOGUE_FOLDER [options]
+        "Usage: application_uav_product_family [options]
+  --catalogue-folder DIRECTORY   read the five component facet files of DIRECTORY (bundled catalogue)
+  --preview                      evaluate the stored designs only; run no search and draw no figure
   --fast-first-run               small budgets for a first run of every step (applied first)
   --random-seed N                seed of the private random streams (4)
   --threads N                    threads of the products of steps 2 and 7 and the GA runs of step 6 (1)
@@ -137,17 +143,13 @@ fn parse_allowance(flag: &str, value: Option<String>) -> Result<Option<usize>, E
     }
 }
 
-/// Read the catalogue folder and the options that follow it, including the run options
-/// `--no-show`, `--no-save`, and `--output DIRECTORY`. Reading the options creates no file.
-/// Return an error for a missing folder, an unknown option, or an invalid value.
+/// Read the options, including the run options `--no-show`, `--no-save`, and `--output DIRECTORY`.
+/// Reading the options creates no file.
+/// Return an error for an unknown option, a missing or repeated value, or an invalid value.
 fn arguments() -> Result<Arguments, Error> {
     let inputs: Vec<String> = std::env::args().skip(1).collect();
-    let Some(folder) = inputs.first() else {
-        print_usage();
-        return Err("supply one caller-owned catalogue folder, then optional settings".into());
-    };
     let mut parsed = Arguments {
-        folder: PathBuf::from(folder),
+        catalogue_folder: None,
         options: if inputs.iter().any(|input| input == "--fast-first-run") {
             UavStudyOptions::fast_first_run()
         } else {
@@ -162,13 +164,28 @@ fn arguments() -> Result<Arguments, Error> {
             },
         ),
     };
-    let mut rest = inputs.into_iter().skip(1);
+    let mut rest = inputs.into_iter();
     while let Some(flag) = rest.next() {
         if parsed.run.accept(&flag, &mut rest)? {
             continue;
         }
         let options = &mut parsed.options;
         match flag.as_str() {
+            "--catalogue-folder" => {
+                // A missing value must not consume the next option, as for --output.
+                let folder = rest
+                    .next()
+                    .filter(|folder| !folder.starts_with("--"))
+                    .ok_or("--catalogue-folder requires a directory")?;
+                if parsed
+                    .catalogue_folder
+                    .replace(PathBuf::from(folder))
+                    .is_some()
+                {
+                    return Err("give --catalogue-folder at most once".into());
+                }
+            }
+            "--preview" => options.run_optimization = false,
             "--fast-first-run" => {}
             "--random-seed" => options.random_seed = parse(&flag, rest.next())?,
             "--threads" => {
@@ -567,13 +584,15 @@ fn write_figures(
 
 /// Run the seven steps for the five products and print the evidence of each step as it occurs.
 /// The options and the catalogues are read before the run folder is created, so invalid input creates no folder.
-/// A saved run writes the figures of each component at its end.
+/// `--preview` stops after the stored-design lines. A saved run writes the figures of each component at its end.
 fn main() -> Result<(), Error> {
     let started = Instant::now();
     let arguments = arguments()?;
     let options = &arguments.options;
-    let loaded = load_quadrotor_catalogues(&arguments.folder, &Default::default())?;
-    let catalogues = &loaded.catalogues;
+    let catalogues = &match &arguments.catalogue_folder {
+        Some(folder) => load_quadrotor_catalogues(folder, &Default::default())?.catalogues,
+        None => bundled_quadrotor_catalogues()?,
+    };
     let problem = uav_problem()?;
     let products = problem.variant_names.len();
     let mut run = arguments.run;
@@ -583,6 +602,43 @@ fn main() -> Result<(), Error> {
         run.log_level = log::LevelFilter::Off;
     }
     let out = run.start()?;
+    match &arguments.catalogue_folder {
+        Some(folder) => say!(out, "Catalogue: files of {}.", folder.display()),
+        None => say!(out, "Catalogue: bundled quadrotor catalogue."),
+    }
+    // The preview: the model responses of the stored start of each product, without any search.
+    let preview = preview_stored_designs(&problem, catalogues)?;
+    for (variant, name) in problem.variant_names.iter().enumerate() {
+        let measure = preview.performance.row(variant);
+        say!(
+            out,
+            "Stored design of {name}: thrust-to-weight {:.3}, hover {:.3} min, speed {:.3} m/s, clearance {:.3} m, package {:.3} inch; largest hull deficit {:.3}",
+            measure[0],
+            measure[1],
+            measure[2],
+            measure[3],
+            measure[4],
+            preview
+                .physical_feasibility
+                .row(variant)
+                .iter()
+                .copied()
+                .fold(f64::NEG_INFINITY, f64::max)
+        );
+    }
+    if !options.run_optimization {
+        say!(
+            out,
+            "Preview only. Run without --preview to run steps 1 to 7."
+        );
+        say!(
+            out,
+            "Elapsed time: {:.1} s.",
+            started.elapsed().as_secs_f64()
+        );
+        out.finish()?;
+        return Ok(());
+    }
     say!(
         out,
         "Steps 1 to 7 start for {products} products. Each box and component search runs {} exploration and {} consolidation iterations with {} samples per iteration.",
@@ -599,30 +655,6 @@ fn main() -> Result<(), Error> {
             "The run writes no file."
         }
     );
-    for (variant, name) in problem.variant_names.iter().enumerate() {
-        let start = problem
-            .initial_designs
-            .slice_axis(Axis(0), Slice::from(variant..variant + 1));
-        let config = QuadrotorConfig::new(problem.payloads[variant])?
-            .with_battery_voltage(problem.battery_voltage())?;
-        let response = quadrotor_uav_model(start, &config, catalogues)?;
-        let measure = response.performance().row(0);
-        say!(
-            out,
-            "Stored design of {name}: thrust-to-weight {:.3}, hover {:.3} min, speed {:.3} m/s, clearance {:.3} m, package {:.3} inch; largest hull deficit {:.3}",
-            measure[0],
-            measure[1],
-            measure[2],
-            measure[3],
-            measure[4],
-            response
-                .physical_feasibility()
-                .row(0)
-                .iter()
-                .copied()
-                .fold(f64::NEG_INFINITY, f64::max)
-        );
-    }
     // Each product of step 2 and each GA run of step 6 draws from its own stream.
     // Steps 3 to 5 and step 4 share the study stream.
     let mut rng = study_stream(options.random_seed);

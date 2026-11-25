@@ -1,6 +1,6 @@
 [package]
 name = "designopt-applications"
-description = "Native quadrotor engineering responses and empirical fleet costs with caller-supplied catalogues"
+description = "Native quadrotor engineering responses and empirical fleet costs with a bundled or caller-supplied catalogue"
 version.workspace = true
 edition.workspace = true
 authors.workspace = true

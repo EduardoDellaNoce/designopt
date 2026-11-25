@@ -17,6 +17,8 @@
 //!    valid starts, as the cost reference of the family.
 //!
 //! The cost summary then compares the cheapest family of each search with the independent designs.
+//! A preview (`UavStudyOptions::run_optimization` false) evaluates the stored start of each product
+//! with the model (`preview_stored_designs`) and runs none of the steps.
 //!
 //! Terms. A design is good when it meets all performance requirements of its product. It is
 //! physically feasible when each component lies inside its catalogue hull. A valid design is good
@@ -57,8 +59,8 @@ use std::time::Instant;
 
 use designopt_applications::{
     CatalogueHull, CatalogueTolerance, FleetConfig, QuadrotorCatalogues, QuadrotorComponent,
-    QuadrotorModel, QuadrotorOptions, battery_cost, esc_cost, frame_cost, motor_cost,
-    propeller_cost,
+    QuadrotorConfig, QuadrotorModel, QuadrotorOptions, battery_cost, esc_cost, frame_cost,
+    motor_cost, propeller_cost, quadrotor_uav_model,
 };
 use designopt_core::parallel::{WorkerCount, item_stream};
 use designopt_core::{
@@ -163,6 +165,9 @@ pub struct UavStudyOptions {
     /// random stream. With more workers, the progress block of a unit prints when that unit and every
     /// earlier unit have ended, and a measured time includes the wait for a processor.
     pub workers: WorkerCount,
+    /// Run steps 1 to 7. Default true. False evaluates the stored designs only (`preview_stored_designs`),
+    /// runs no search, and draws no figure. DesignOptPy has the same option name.
+    pub run_optimization: bool,
     /// Run the solution-compensation study of step 4. Default false.
     pub use_compensation: bool,
     /// Run the commonality heuristic of step 5. Default true.
@@ -236,7 +241,7 @@ pub struct UavStudyOptions {
 }
 
 impl Default for UavStudyOptions {
-    /// Return the full study: 300 exploration and 300 consolidation iterations with 300 samples,
+    /// Return the full study (all seven steps, step 4 off): 300 exploration and 300 consolidation iterations with 300 samples,
     /// growth rate 0.01, target 0.8, padding 1000 to 10000, cadence 5, no shape rows, seed repairs
     /// that reuse repeated designs, family searches without an allowance, 3000 evaluations per
     /// commonality check, 100000 rows per independent search, tolerance 0, back-off 1e-4, and five
@@ -245,6 +250,7 @@ impl Default for UavStudyOptions {
         Self {
             random_seed: 4,
             workers: WorkerCount::ONE,
+            run_optimization: true,
             use_compensation: false,
             run_commonality_heuristic: true,
             run_metaheuristic: true,
@@ -585,6 +591,64 @@ pub fn project_box(bounds: &DesignBox, columns: &[usize]) -> Result<DesignBox> {
         bounds.lower().select(Axis(0), columns),
         bounds.upper().select(Axis(0), columns),
     )
+}
+
+// ---------------------------------------------------------------------------------------------
+// Preview: the stored designs without any search
+// ---------------------------------------------------------------------------------------------
+
+/// Responses of the stored start designs, evaluated without any search.
+#[derive(Debug, Clone)]
+pub struct StoredDesignPreview {
+    /// Performance of each stored design, one product per row: thrust-to-weight ratio, hover time [min],
+    /// speed [m/s], propeller clearance [m], package size [inch].
+    pub performance: Array2<f64>,
+    /// Hull deficit of each component of each stored design, one product per row, in component order
+    /// (motor, frame, controller, battery, propeller). A nonpositive deficit lies inside the catalogue hull.
+    pub physical_feasibility: Array2<f64>,
+}
+
+/// Evaluate the stored start of each product with the quadrotor model (the preview of the study).
+///
+/// Inputs: `problem` gives the stored starts (`initial_designs`, one product per row), the payload of each
+/// product, and the battery voltage; `catalogues` gives the five component hulls.
+/// Output: two `(products, 5)` matrices, one product per row in product order. `performance` holds the
+/// thrust-to-weight ratio, the hover time [min], the speed [m/s], the propeller clearance [m], and the
+/// package size [inch]; `physical_feasibility` holds the hull deficit of each component in source units.
+/// Each row is one call of `quadrotor_uav_model` with `QuadrotorConfig::new(payload)` and the battery voltage
+/// of the problem.
+///
+/// The preview qualifies nothing: it checks no requirement, repairs no design, and draws no random number.
+/// A stored design that misses a requirement or has a positive hull deficit is reported, not repaired.
+/// `UavStudyOptions::run_optimization` false stops the study after this preview.
+/// DesignOptPy `preview_stored_designs` returns the same two matrices.
+///
+/// Errors: `InvalidInput` from the model configuration or from a design that the model rejects.
+pub fn preview_stored_designs(
+    problem: &UavProblem,
+    catalogues: &QuadrotorCatalogues,
+) -> Result<StoredDesignPreview> {
+    let products = problem.variant_names.len();
+    let mut performance = Array2::zeros((products, 5));
+    let mut physical_feasibility = Array2::zeros((products, QuadrotorComponent::all().len()));
+    for variant in 0..products {
+        let start = problem
+            .initial_designs
+            .slice_axis(Axis(0), Slice::from(variant..variant + 1));
+        let config = QuadrotorConfig::new(problem.payloads[variant])?
+            .with_battery_voltage(problem.battery_voltage())?;
+        let response = quadrotor_uav_model(start, &config, catalogues)?;
+        performance
+            .row_mut(variant)
+            .assign(&response.performance().row(0));
+        physical_feasibility
+            .row_mut(variant)
+            .assign(&response.physical_feasibility().row(0));
+    }
+    Ok(StoredDesignPreview {
+        performance,
+        physical_feasibility,
+    })
 }
 
 // ---------------------------------------------------------------------------------------------

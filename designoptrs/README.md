@@ -41,7 +41,7 @@ Native exact geometry and checked numerical kernels remain separate from NumPy-s
 | [Regions](crates/designopt-regions/README.md) | Native and custom region geometry, detached callback snapshots, sampling, and geometric evidence. |
 | [Surrogates](crates/designopt-surrogate/README.md) | Native predictive models, uncertainty, validation, acquisitions, and learning workflows. |
 | [Trusses](crates/designopt-truss/README.md) | Sparse structural analysis, physical rejection, conditioning evidence, parametric models, and topology catalogues. |
-| [Engineering applications](crates/designopt-applications/README.md) | Native quadrotor physics and fleet costs with caller-supplied catalogue boundaries. |
+| [Engineering applications](crates/designopt-applications/README.md) | Native quadrotor physics and fleet costs with a bundled catalogue or caller-supplied boundaries. |
 | [Input/output](crates/designopt-io/README.md) | Bounded archives, exact numerical arrays, CSV, and native workbook tables. |
 | [Plotting](crates/designopt-plotting/README.md) | Native SVG scientific figures, design overlays, optimization progress views, frame animations, and optional GIF export. |
 | [X-Ray](crates/designopt-xray/README.md) | Headless projection/session engine, workbook and session exchange, and optional native desktop interface. |

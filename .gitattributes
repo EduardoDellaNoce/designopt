@@ -32,3 +32,5 @@ designoptpy/**/NOTICE text eol=lf
 designoptpy/**/py.typed text eol=lf
 designoptpy/**/*.csv text eol=lf
 designoptpy/uv.lock text eol=lf
+# The bundled DesignOptRs catalogue files are the DesignOptPy files byte for byte.
+designoptrs/**/*.csv text eol=lf

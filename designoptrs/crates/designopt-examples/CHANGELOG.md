@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+### UAV product family: preview, bundled catalogue, and figures (breaking)
+
+- **Breaking:** the UAV binaries `application_uav_seed_search` and `application_uav_product_family` take
+  `--catalogue-folder DIRECTORY` instead of a positional catalogue folder. Without it, they run with the bundled
+  quadrotor catalogue of `designopt-applications` (`bundled_quadrotor_catalogues`). The first line after the run folder
+  names the source: `Catalogue: bundled quadrotor catalogue.` or `Catalogue: files of DIRECTORY.` The seed search printed
+  `Read the five caller-owned component catalogue boundaries from FOLDER.` before.
+- **Breaking:** the `catalogue-io` feature of `designopt-examples` is removed. The crate enables
+  `designopt-applications/catalogue-io` always; `designopt-io` was already a dependency through `designopt-sso`, so the
+  build gains no crate. The two UAV binaries need no feature, and the behavior group of the qualification runs them
+  instead of building them only.
+- Add `UavStudyOptions::run_optimization` (default `true`, no change) and `preview_stored_designs(problem, catalogues)`,
+  which returns `StoredDesignPreview { performance, physical_feasibility }`: the model responses of the stored start of
+  each product (two `(5, 5)` matrices, one product per row), without any search or qualification, as DesignOptPy
+  `preview_stored_designs` does. The binary option `--preview` sets `run_optimization` false: the binary prints the
+  stored-design lines and `Preview only. Run without --preview to run steps 1 to 7.`, runs no step, and draws no figure.
+  The qualification metadata runs the binary with `--preview` (`binary_arguments`), because its default study is far too
+  long for the behavior group.
+- The start notice of `application_uav_product_family` ("Steps 1 to 7 start ...") prints after the stored-design lines and
+  only when the steps run, as in DesignOptPy. Result signal: none; the steps and their results do not change.
+
 ### Batch figures
 
 - Add the module `batch_figures`: `batch_box_metric_svgs` and `batch_component_metric_svgs` draw the per-run views

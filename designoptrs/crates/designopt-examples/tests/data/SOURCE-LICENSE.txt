@@ -25,6 +25,13 @@ sources of the same repository:
   tests/bayesian_progress_figures.rs reads it (scores, scales, and limits
   absolute 1e-12; names, texts, flags, and call counts exact).
 
+- G253-stored-design-preview.json: preview_stored_designs of the DesignOptPy
+  quadrotor product-family study (examples/application_examples/
+  uav_product_family.py) with uav_problem() and the bundled catalogue. The
+  test stored_design_preview_matches_the_reference_vector in
+  tests/uav_product_family_study.rs reads it (relative 1e-9, absolute floor
+  1e-12).
+
 The native tests read these files, so DesignOptRs keeps the DesignOptPy
 behavior without a Python runtime.
 
