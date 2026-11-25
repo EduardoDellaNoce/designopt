@@ -137,6 +137,32 @@ def finite_real(value: object, name: str) -> float:
     return real
 
 
+def rosenbrock_hessian(point: FloatArray) -> FloatArray:
+    """Return the Hessian of the two-variable Rosenbrock function at one design.
+
+    Parameters
+    ----------
+    point : FloatArray
+        Finite design ``[x1, x2]``, shape (2,).
+
+    Returns
+    -------
+    FloatArray
+        The symmetric matrix of second derivatives of
+        ``f(x) = (1 - x1)^2 + 100 (x2 - x1^2)^2``, shape (2, 2):
+        ``[[2 - 400 x2 + 1200 x1^2, -400 x1], [-400 x1, 200]]``.
+
+    Notes
+    -----
+    The formula comes from differentiating ``f`` twice; no callback runs. At the minimum
+    ``[1, 1]`` the matrix is ``[[802, -400], [-400, 200]]``, with the eigenvalues about 0.3994
+    and 1001.6. Their ratio, the condition number of about 2508, measures how much narrower the
+    curved valley is than it is long.
+    """
+    x1, x2 = float(point[0]), float(point[1])
+    return np.array([[2.0 - 400.0 * x2 + 1200.0 * x1**2, -400.0 * x1], [-400.0 * x1, 200.0]])
+
+
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class PointLesson(ImmutableArrayRecord):
     """Store one lesson problem with its analytical minima.
