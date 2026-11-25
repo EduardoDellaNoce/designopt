@@ -89,8 +89,10 @@ A script run and a plain function call print, save, and show the same output.
   The run ends when you close the windows.
 - The X-Ray examples save an `XRay-<timestamp>` export folder inside the run folder.
   Then they open the interactive X-Ray window.
-- The continuous-area and drone product-family studies also make many diagnostic figures, the case figures.
+- The continuous-area, drone product-family, and hollow-sphere component studies also make many diagnostic figures, the case figures.
   A study saves each case figure and closes it at once. It shows only its summary figures.
+  The continuous-area and drone product-family studies make case figures only with a run folder.
+  The hollow-sphere component study with `results_folder=None` and `case_figures=True` shows its case figures with the summary figures instead.
 - `point_optimization.py` and `starting_recipes.py` call two entry functions, so each script run creates two run folders.
 
 These scripts have figures or a window:
@@ -98,7 +100,7 @@ These scripts have figures or a window:
 | Folder | Scripts with figures or a window |
 | --- | --- |
 | [tutorials](tutorials/README.md) | `tutorial_02_box_solution_space.py`, `tutorial_03_surrogate_model.py`, `tutorial_06_point_optimization.py`, `tutorial_09_component_solution_space.py`, and `starting_recipes.py` |
-| [simple_examples](simple_examples/README.md) | `inspect_optimization_decisions.py` and `visualize_benchmark_functions.py` |
+| [simple_examples](simple_examples/README.md) | `inspect_optimization_decisions.py`, `visualize_benchmark_functions.py`, `hollow_sphere_component_solution_spaces.py`, `hollow_sphere_projection.py`, and `hollow_sphere_surrogate_comparison.py` |
 | [application_examples](application_examples/README.md) | `continuous_area_stiffness.py`, `uav_product_family.py`, `xray_session.py`, and `xray_stored_data.py` |
 
 The other scripts draw no figure.

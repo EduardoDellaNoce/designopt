@@ -438,8 +438,12 @@ def run(
 
     Limits. A smaller budget usually increases the error fraction. Validation cannot replace
     missing training evidence, so a method without a model stops the run. The default study
-    is long; in one measurement on a development computer, the four trainings took about
-    3.5 minutes without figures, most of it top-down active learning and Bayesian uncertainty.
+    is long. In one measurement on a development computer that other work also loaded, the
+    default run without figures took about 9 minutes: about 5 minutes for top-down active
+    learning, about 3 minutes for Bayesian uncertainty, and less than a minute for the other
+    two methods and the validation. The boundary figures add ``6 * interpolation_points ** 3``
+    regression predictions (two levels for each of three models) and ``interpolation_points
+    ** 3`` classifier scores.
     """
     # Input checks: an invalid input raises before the run folder exists.
     center_row = np.asarray(center, dtype=np.float64).reshape(1, -1)
