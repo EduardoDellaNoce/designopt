@@ -136,8 +136,9 @@ def run(
     Raises
     ------
     TypeError
-        If ``grid_size`` is not an integer, or ``scoring_policy`` is neither a
-        DeficitScoringPolicy nor None.
+        If ``grid_size`` is not an integer, ``scoring_policy`` is neither a
+        DeficitScoringPolicy nor None, or ``show_figures`` or ``keep_figures`` is not a
+        Boolean.
     ValueError
         If ``grid_size`` is below 2. These checks run before the run folder is created.
 
@@ -156,6 +157,9 @@ def run(
             "scoring_policy must be DeficitScoringPolicy or None; "
             f"received {type(scoring_policy).__name__}"
         )
+    for name, switch in (("show_figures", show_figures), ("keep_figures", keep_figures)):
+        if not isinstance(switch, bool):
+            raise TypeError(f"{name} must be a Boolean; received {type(switch).__name__}")
     figures: list[Figure] = []
     with (
         nullcontext()

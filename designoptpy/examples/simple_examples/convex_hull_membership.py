@@ -158,6 +158,12 @@ def run(
     HullMembershipComparison
         Labels and scores of both methods, the hull area and edges, and the segment results.
 
+    Raises
+    ------
+    TypeError
+        If ``show_figures`` or ``keep_figures`` is not a Boolean. This check runs before the
+        run folder is created.
+
     Notes
     -----
     The automatic facet tolerance shifts each facet score by a few units in the last place
@@ -165,6 +171,9 @@ def run(
     ``[-0.5, -0.1, 0.5, 0.1]``. A figure that fails to draw or save is closed before the error
     propagates.
     """
+    for name, switch in (("show_figures", show_figures), ("keep_figures", keep_figures)):
+        if not isinstance(switch, bool):
+            raise TypeError(f"{name} must be a Boolean; received {type(switch).__name__}")
     figures: list[Figure] = []
     with (
         nullcontext()

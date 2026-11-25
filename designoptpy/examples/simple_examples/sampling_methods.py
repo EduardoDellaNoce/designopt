@@ -191,8 +191,8 @@ def run(
     Raises
     ------
     TypeError
-        If a count is not an integer, ``thinning_steps`` is not a sequence, or ``rng`` is not
-        a generator, a seed, or None.
+        If a count is not an integer, ``thinning_steps`` is not a sequence, ``rng`` is not a
+        generator, a seed, or None, or ``show_figures`` or ``keep_figures`` is not a Boolean.
     ValueError
         If ``number_samples`` is not a positive perfect square, ``burn_in_steps`` is
         negative, ``thinning_steps`` does not hold exactly three positive integers, or
@@ -213,6 +213,9 @@ def run(
         )
     burn_in_steps = validate_integer(burn_in_steps, "burn_in_steps", minimum=0)
     thinning = _thinning_steps(thinning_steps)
+    for name, switch in (("show_figures", show_figures), ("keep_figures", keep_figures)):
+        if not isinstance(switch, bool):
+            raise TypeError(f"{name} must be a Boolean; received {type(switch).__name__}")
     generator = np.random.default_rng(rng)
     regions: list[RegionSamples] = []
     figures: list[Figure] = []

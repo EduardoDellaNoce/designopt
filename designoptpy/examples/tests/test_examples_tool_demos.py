@@ -17,12 +17,14 @@ from __future__ import annotations
 
 import json
 import math
+from collections.abc import Callable
 from pathlib import Path
 
 import numpy as np
 import pytest
 from numpy.testing import assert_allclose, assert_array_equal
 
+from designoptpy.core.arrays import ImmutableArrayRecord
 from designoptpy.core.evaluation import DeficitScoringPolicy
 from designoptpy.core.plotting.style import SIGNED_ZERO_COLOR
 from examples.application_examples.truss_analysis_cases import run as truss_cases_lesson
@@ -36,6 +38,58 @@ from examples.simple_examples.runge_kutta_oscillator import run as oscillator_le
 from examples.simple_examples.sampling_methods import narrow_corner, outside_circle
 from examples.simple_examples.sampling_methods import run as sampling_lesson
 from examples.simple_examples.signal_filtering import run as filtering_lesson
+
+LESSONS_WITH_FIGURES: dict[
+    str, Callable[..., ImmutableArrayRecord | tuple[ImmutableArrayRecord, ...]]
+] = {
+    "convex_hull_membership": hull_lesson,
+    "ellipse_classification": ellipse_lesson,
+    "bounding_box_samples": bounding_box_lesson,
+    "sampling_methods": sampling_lesson,
+    "runge_kutta_oscillator": oscillator_lesson,
+    "signal_filtering": filtering_lesson,
+    "color_gallery": color_gallery_lesson,
+    "performance_score_contour": score_contour_lesson,
+    "truss_analysis_cases": truss_cases_lesson,
+}
+"""Entry functions of the nine lessons with figures, keyed by script stem."""
+
+
+@pytest.mark.parametrize("switch", ["show_figures", "keep_figures"])
+@pytest.mark.parametrize("stem", list(LESSONS_WITH_FIGURES))
+def test_tool_demos_reject_a_display_switch_that_is_not_a_boolean(
+    stem: str, switch: str, tmp_path: Path
+) -> None:
+    """A display switch of another kind raises TypeError before the run folder exists.
+
+    Parameters
+    ----------
+    stem : str
+        Script stem of the lesson, a key of :data:`LESSONS_WITH_FIGURES`.
+    switch : str
+        Name of the switch that receives the empty text: ``"show_figures"`` or
+        ``"keep_figures"``.
+    tmp_path : Path
+        Pytest temporary parent for the rejected run folder.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    The empty text is false as a truth value, so a lesson that only tests the truth value of
+    the switch runs normally. The lesson contract requires ``TypeError`` for a keyword of the
+    wrong kind, raised before the run folder is created.
+
+    Regression: a lesson that accepts a non-Boolean display switch, or that creates its run
+    folder before it checks the switches.
+    """
+    switches: dict[str, bool | str] = {"show_figures": False, "keep_figures": False, switch: ""}
+    with pytest.raises(TypeError, match=f"{switch} must be a Boolean"):
+        LESSONS_WITH_FIGURES[stem](results_folder=tmp_path, **switches)
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_hull_demo_facet_and_linear_programming_labels_agree() -> None:

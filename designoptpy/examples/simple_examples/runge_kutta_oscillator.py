@@ -141,7 +141,8 @@ def run(
     ------
     TypeError
         If a scalar is not a real number (a Boolean is rejected), ``methods`` is not a
-        sequence, or a method is neither a member nor a name.
+        sequence, a method is neither a member nor a name, or ``show_figures`` or
+        ``keep_figures`` is not a Boolean.
     ValueError
         If a scalar is not positive and finite, ``methods`` is empty or names an unknown
         method, or the grid holds fewer than two or more than 1,000,000 times. These checks
@@ -171,6 +172,9 @@ def run(
         raise ValueError(
             "the time grid needs at least two times; decrease time_step or increase end_time"
         )
+    for name, switch in (("show_figures", show_figures), ("keep_figures", keep_figures)):
+        if not isinstance(switch, bool):
+            raise TypeError(f"{name} must be a Boolean; received {type(switch).__name__}")
     figures: list[Figure] = []
     with (
         nullcontext()

@@ -138,7 +138,8 @@ def run(
     Raises
     ------
     TypeError
-        If a sample count is not an integer, or ``rng`` is not a generator, a seed, or None.
+        If a sample count is not an integer, ``rng`` is not a generator, a seed, or None, or
+        ``show_figures`` or ``keep_figures`` is not a Boolean.
     ValueError
         If a sample count is below 1, the two counts sum to less than 3, or ``rng`` is an
         invalid seed. These checks run before the run folder is created.
@@ -163,6 +164,9 @@ def run(
             "number_included + number_excluded must be at least 3, because the Mahalanobis "
             "boundary distance needs a nonsingular covariance of the two coordinates"
         )
+    for name, switch in (("show_figures", show_figures), ("keep_figures", keep_figures)):
+        if not isinstance(switch, bool):
+            raise TypeError(f"{name} must be a Boolean; received {type(switch).__name__}")
     generator = np.random.default_rng(rng)
     figures: list[Figure] = []
     with (

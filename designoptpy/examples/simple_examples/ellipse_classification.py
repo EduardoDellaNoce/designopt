@@ -150,8 +150,8 @@ def run(
     Raises
     ------
     TypeError
-        If ``number_samples`` is not an integer, or ``rng`` is not a generator, a seed, or
-        None.
+        If ``number_samples`` is not an integer, ``rng`` is not a generator, a seed, or
+        None, or ``show_figures`` or ``keep_figures`` is not a Boolean.
     ValueError
         If ``number_samples`` is below 1 or ``rng`` is an invalid seed. These checks run
         before the run folder is created.
@@ -163,6 +163,9 @@ def run(
     draw or save is closed before the error propagates.
     """
     number_samples = validate_integer(number_samples, "number_samples", minimum=1)
+    for name, switch in (("show_figures", show_figures), ("keep_figures", keep_figures)):
+        if not isinstance(switch, bool):
+            raise TypeError(f"{name} must be a Boolean; received {type(switch).__name__}")
     generator = np.random.default_rng(rng)
     figures: list[Figure] = []
     with (

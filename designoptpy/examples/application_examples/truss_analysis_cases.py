@@ -228,10 +228,11 @@ def run(
     Raises
     ------
     TypeError
-        If ``deformation_scale`` is not a real number (a Boolean is rejected).
+        If ``deformation_scale`` is not a real number (a Boolean is rejected), or
+        ``show_figures`` or ``keep_figures`` is not a Boolean.
     ValueError
-        If ``deformation_scale`` is zero or not finite. This check runs before the run folder
-        is created.
+        If ``deformation_scale`` is zero or not finite. These checks run before the run
+        folder is created.
 
     Notes
     -----
@@ -255,6 +256,9 @@ def run(
         raise ValueError(
             f"deformation_scale must be a finite nonzero number; received {deformation_scale!r}"
         )
+    for name, switch in (("show_figures", show_figures), ("keep_figures", keep_figures)):
+        if not isinstance(switch, bool):
+            raise TypeError(f"{name} must be a Boolean; received {type(switch).__name__}")
     cases: list[TrussCase] = []
     figures: list[Figure] = []
     with (

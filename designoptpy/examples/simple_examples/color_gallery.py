@@ -227,9 +227,10 @@ def run(
     Raises
     ------
     TypeError
-        If ``number_levels`` is not an integer.
+        If ``number_levels`` is not an integer, or ``show_figures`` or ``keep_figures`` is
+        not a Boolean.
     ValueError
-        If ``number_levels`` is below 2. This check runs before the run folder is created.
+        If ``number_levels`` is below 2. These checks run before the run folder is created.
     ImportError
         If the optional ``cmocean`` package is missing; install ``designoptpy-core[colors]``.
 
@@ -241,6 +242,9 @@ def run(
     the error propagates.
     """
     number_levels = validate_integer(number_levels, "number_levels", minimum=2)
+    for name, switch in (("show_figures", show_figures), ("keep_figures", keep_figures)):
+        if not isinstance(switch, bool):
+            raise TypeError(f"{name} must be a Boolean; received {type(switch).__name__}")
     figures: list[Figure] = []
     with (
         nullcontext()

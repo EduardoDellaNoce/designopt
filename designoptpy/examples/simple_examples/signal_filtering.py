@@ -171,8 +171,8 @@ def run(
     Raises
     ------
     TypeError
-        If a scalar is not a real number (a Boolean is rejected), or ``rng`` is not a
-        generator, a seed, or None.
+        If a scalar is not a real number (a Boolean is rejected), ``rng`` is not a
+        generator, a seed, or None, or ``show_figures`` or ``keep_figures`` is not a Boolean.
     ValueError
         If ``time_step``, ``end_time``, or ``filter_time_constant`` is not positive and
         finite, ``noise_standard_deviation`` is not nonnegative and finite, the grid holds
@@ -199,6 +199,9 @@ def run(
     times = _time_grid(time_step, end_time)
     if times.size < 9:
         raise ValueError("the time grid needs at least nine times for Spencer smoothing")
+    for name, switch in (("show_figures", show_figures), ("keep_figures", keep_figures)):
+        if not isinstance(switch, bool):
+            raise TypeError(f"{name} must be a Boolean; received {type(switch).__name__}")
     generator = np.random.default_rng(rng)
     figures: list[Figure] = []
     with (
