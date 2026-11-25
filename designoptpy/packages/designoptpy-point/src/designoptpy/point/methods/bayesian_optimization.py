@@ -3474,7 +3474,8 @@ def _negative_acquisition_and_gradient(
     gradient zero. A density ``phi(z)`` of zero (``|z|`` above about 38.6) removes the
     deviation term, also when ``ds/dx`` is very large. The EI value is clamped at zero, as in
     :func:`expected_improvement`; the clamp changes only a far-tail value below the rounding
-    error of its two terms, so the gradient of the formula stays in use.
+    error of its two terms. Where it acts, the value is zero near the design, so the gradient
+    is zero; elsewhere the gradient of the formula stays in use.
 
     Parameters
     ----------
@@ -3508,11 +3509,18 @@ def _negative_acquisition_and_gradient(
         cdf = float(_standard_normal_cdf(z))
         pdf = float(_standard_normal_pdf(z))
         if acquisition is expected_improvement:
-            # The clamp of expected_improvement keeps this value equal to its score.
-            value = max(improvement * cdf + deviation * pdf, 0.0)
-            gradient = cdf * improvement_gradient + (
-                pdf * deviation_gradient if pdf > 0.0 else no_gradient
-            )
+            # The clamp of expected_improvement keeps this value equal to its score. Where the
+            # rounded sum is negative, the clamped value is zero near this design, so its
+            # gradient is zero. A NaN sum fails the comparison and stays NaN.
+            raw = improvement * cdf + deviation * pdf
+            if raw < 0.0:
+                value = 0.0
+                gradient = no_gradient
+            else:
+                value = raw
+                gradient = cdf * improvement_gradient + (
+                    pdf * deviation_gradient if pdf > 0.0 else no_gradient
+                )
         else:
             value = cdf
             gradient = (

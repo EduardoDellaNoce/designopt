@@ -11,9 +11,10 @@ Success requires a feasible threshold certificate. Budget completion alone is no
 Here, feasible means that the configured optimization constraints are satisfied.
 """
 
+import math
 from collections.abc import Callable, Sequence
 from dataclasses import replace
-from typing import NoReturn
+from typing import NoReturn, cast
 
 import numpy as np
 import pytest
@@ -26,6 +27,7 @@ from designoptpy.point import (
     expected_improvement,
     probability_of_improvement,
 )
+from designoptpy.point.methods import bayesian_optimization as bayesian_module
 from designoptpy.point.methods.bayesian_optimization import (
     BayesianOptions,
     GaussianProcess,
@@ -185,7 +187,31 @@ def test_compact_gaussian_process_and_acquisitions() -> None:
     assert_allclose(probability_of_improvement(tiny, controlled, current_best=0.0), [0.5])
 
 
-def test_expected_improvement_is_never_negative_in_the_far_lower_tail() -> None:
+def _subnormal_normal_cdf(z: FloatArray) -> FloatArray:
+    """Return Phi(z) from ``math.erfc``, which keeps subnormal far-tail values.
+
+    The installed SciPy ``ndtr`` returns zero below about ``z = -37.7``. This helper keeps the
+    subnormal values there, so the far-tail tests can reach the cancellation of the two
+    expected-improvement terms that another cumulative probability can produce.
+
+    Parameters
+    ----------
+    z : FloatArray
+        Real standardized values.
+
+    Returns
+    -------
+    FloatArray
+        Probabilities in ``[0, 1]`` with the shape of ``z``.
+    """
+    values = np.asarray(z, dtype=np.float64)
+    flat = [0.5 * math.erfc(-float(value) / math.sqrt(2.0)) for value in values.ravel()]
+    return np.asarray(flat, dtype=np.float64).reshape(values.shape)
+
+
+def test_expected_improvement_is_never_negative_in_the_far_lower_tail(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Expected improvement (EI) stays nonnegative where its two Gaussian terms cancel.
 
     Regression: for a standardized improvement ``z`` below about -37, the terms
@@ -194,7 +220,10 @@ def test_expected_improvement_is_never_negative_in_the_far_lower_tail() -> None:
     ``bayesian_optimization`` stop with an evaluation error and the Bayesian frame views reject
     their grid.
 
-    No explicit inputs.
+    Parameters
+    ----------
+    monkeypatch : pytest.MonkeyPatch
+        Replaces the cumulative probability of the module for this test only.
 
     Returns
     -------
@@ -204,12 +233,14 @@ def test_expected_improvement_is_never_negative_in_the_far_lower_tail() -> None:
     Notes
     -----
     The rows hold the predicted mean ``-z * s`` and the deviation ``s`` for ``current_best = 0``,
-    so each row has the improvement ``z * s``. The sweep covers the cancellation range of ``z``
-    from -37 to -38.7, where the density underflows to zero, for three deviations ``s``. SciPy
-    ``ndtr`` returns zero below about ``z = -37.7``, so this sum stays nonnegative with SciPy
-    also without the clamp. The test then guards the clamp against a cumulative probability with
-    subnormal tail values.
+    so each row has the improvement ``z * s``. SciPy ``ndtr`` returns zero below about
+    ``z = -37.7``, so with SciPy the sum stays nonnegative also without the clamp. The test
+    therefore injects a cumulative probability that keeps subnormal tail values
+    (:func:`_subnormal_normal_cdf`); with it the unclamped sum is ``-1.24e-322`` at
+    ``z = -38.4``, and the clamped score is exactly zero. The sweep covers the cancellation range
+    of ``z`` from -37 to -38.7 for three deviations ``s``.
     """
+    monkeypatch.setattr(bayesian_module, "_standard_normal_cdf", _subnormal_normal_cdf)
 
     class StoredPrediction:
         """Return the query columns as the predicted mean and standard deviation."""
@@ -233,11 +264,76 @@ def test_expected_improvement_is_never_negative_in_the_far_lower_tail() -> None:
             """
             return GaussianProcessPrediction(points[:, 0], points[:, 1])
 
+    cancelling = expected_improvement(np.array([[38.4, 1.0]]), StoredPrediction(), current_best=0.0)
+    assert cancelling[0] == 0.0
     z = np.linspace(-37.0, -38.7, 171)
     for deviation in (1e-3, 1.0, 1e3):
         queries = np.column_stack([-z * deviation, np.full(z.shape, deviation)])
         scores = expected_improvement(queries, StoredPrediction(), current_best=0.0)
         assert np.all(scores >= 0.0), scores[scores < 0.0]
+
+
+def test_analytic_expected_improvement_gradient_is_zero_where_the_clamp_acts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The analytic EI gradient is zero where the zero clamp sets the value.
+
+    Regression: the clamp made the analytic value zero in the far lower tail, but the gradient
+    kept the formula ``Phi(z) * dI/dx``, a nonzero slope (``6.9e-15`` for a mean gradient of
+    ``1e308``) on a value that is zero near the design.
+
+    Parameters
+    ----------
+    monkeypatch : pytest.MonkeyPatch
+        Replaces the cumulative probability of the module for this test only.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    The stored latent prediction gives the mean 38.4, the deviation 1, and the mean gradient
+    ``1e308`` for ``current_best = 0``, so ``z = -38.4``. With the subnormal-preserving
+    cumulative probability of :func:`_subnormal_normal_cdf`, the raw sum is negative there and
+    at the neighboring means, so the clamped value and its gradient are both zero.
+    """
+    from designoptpy.point.methods.bayesian_optimization import (
+        _negative_acquisition_and_gradient,
+    )
+
+    monkeypatch.setattr(bayesian_module, "_standard_normal_cdf", _subnormal_normal_cdf)
+
+    class StoredLatentPrediction:
+        """Return one stored latent mean, deviation, and their gradients."""
+
+        def _latent_prediction_and_gradient(
+            self, point: FloatArray
+        ) -> tuple[float, float, FloatArray, FloatArray]:
+            """Return the mean 38.4, the deviation 1, and gradients ``[1e308]`` and ``[0]``.
+
+            Parameters
+            ----------
+            point : FloatArray
+                Design vector; ignored by this stored prediction.
+
+            Returns
+            -------
+            tuple[float, float, FloatArray, FloatArray]
+                Mean, deviation, mean gradient, and deviation gradient.
+            """
+            return 38.4, 1.0, np.array([1e308]), np.array([0.0])
+
+    value, gradient = _negative_acquisition_and_gradient(
+        np.array([0.0]),
+        acquisition=expected_improvement,
+        model=cast(GaussianProcess, StoredLatentPrediction()),
+        current_best=0.0,
+        exploration=0.0,
+    )
+    assert value == 0.0
+    assert np.array_equal(gradient, [0.0])
 
 
 def test_gp_response_default_and_acquisition_latent_quantity() -> None:
