@@ -181,6 +181,10 @@ Each component distribution and the X-Ray application has its own changelog:
   convergence views of `plot_box_metrics` in `metrics`, whose measure view draws the largest good box as a reference.
   The new `engineering_applications.good_area_fraction(geometry, box)` returns the exact share of a force box that holds good designs
   (Sutherland-Hodgman clipping of the convex good polygon), or `None` for a box without area.
+- Add `application_examples.crash_score_landscape.run`: requirement scores of 100,000 Latin hypercube designs of the two-variable car crash.
+  The evaluator divides each margin by the factors `[5.3e5, 313.92, 1.7e6]`, `deficit_to_label_score` labels and scores the designs,
+  and the run prints the good share and the best sampled design (the smallest score). It saves the three-dimensional figure
+  `performance_score.png`. The module docstring derives the analytic optimum `(405600, 553760) N` of the score.
 - **Result-signal change:** `uav_seed_search.uav_problem` requires a racer speed of at least 60 m/s (formerly 75 m/s)
   and a surveyor hover time of at least 50 min (formerly 90 min). The former values suited a model without the rotor-speed cap;
   with the cap, the racer and surveyor frame regions could not overlap those of the other products.
