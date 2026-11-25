@@ -114,6 +114,25 @@ pub(crate) enum Handle {
     /// A support triangle with its apex up, as [`support_svg`] draws it at a supported node:
     /// filled for a pinned support, white inside for a roller support.
     Support { filled: bool },
+    /// A filled patch with an optional outline of a given width and dash array, for overlay
+    /// polygons ([`crate::overlay_svg`]): `fill_opacity` zero draws no fill, `outline` `None` no outline.
+    Area {
+        color: [u8; 3],
+        fill_opacity: f64,
+        outline: Option<(f64, Option<String>)>,
+    },
+    /// A line of a given width with an optional dash array of any lengths, for overlay polylines
+    /// and histogram markers, whose dashes scale with the line width.
+    PatternLine {
+        color: [u8; 3],
+        width: f64,
+        dash: Option<String>,
+    },
+    /// A [`MarkerShape`] glyph, as [`glyph_svg`] draws it, at a radius of 4.5 pixels.
+    Glyph {
+        shape: MarkerShape,
+        paint: GlyphPaint,
+    },
 }
 
 /// Shape of an open marker: white inside with a colored outline, drawn by [`open_shape_svg`].
@@ -1771,13 +1790,16 @@ fn handle_width(handle: &Handle) -> f64 {
         | Handle::OpenShapeMarker { .. }
         | Handle::ErrorBar { .. }
         | Handle::Support { .. }
+        | Handle::Glyph { .. }
         | Handle::Ring => 14.0,
         Handle::Line { .. }
         | Handle::Ramp { .. }
         | Handle::Patch { .. }
         | Handle::Outline { .. }
         | Handle::Arrow { .. }
-        | Handle::VectorArrow { .. } => 30.0,
+        | Handle::VectorArrow { .. }
+        | Handle::Area { .. }
+        | Handle::PatternLine { .. } => 30.0,
     }
 }
 
@@ -1997,6 +2019,46 @@ fn draw_handle(svg: &mut String, handle: &Handle, x: f64, middle: f64, marker: O
             // The apex sits half the triangle height above the row middle, so the key is centered.
             support_svg(svg, x + 7.0, middle - SUPPORT_HEIGHT / 2.0, *filled);
         }
+        Handle::Area {
+            color,
+            fill_opacity,
+            outline,
+        } => {
+            let fill = if *fill_opacity > 0.0 {
+                format!("fill=\"{}\" fill-opacity=\"{fill_opacity}\"", hex(*color))
+            } else {
+                "fill=\"none\"".to_string()
+            };
+            let stroke = match outline {
+                Some((width, dash)) => format!(
+                    " stroke=\"{}\" stroke-width=\"{width}\"{}",
+                    hex(line_color(*color)),
+                    dash.as_ref()
+                        .map(|d| format!(" stroke-dasharray=\"{d}\""))
+                        .unwrap_or_default()
+                ),
+                None => String::new(),
+            };
+            write!(
+                svg,
+                "<rect x=\"{:.2}\" y=\"{:.2}\" width=\"28\" height=\"12\" {fill}{stroke}/>",
+                x + 1.0,
+                middle - 6.0
+            )
+            .unwrap();
+        }
+        Handle::PatternLine { color, width, dash } => {
+            write!(
+                svg,
+                "<path d=\"M{x:.2},{middle:.2}h30\" stroke=\"{}\" stroke-width=\"{width}\" fill=\"none\"{}/>",
+                hex(line_color(*color)),
+                dash.as_ref()
+                    .map(|d| format!(" stroke-dasharray=\"{d}\""))
+                    .unwrap_or_default()
+            )
+            .unwrap();
+        }
+        Handle::Glyph { shape, paint } => glyph_svg(svg, *shape, x + 7.0, middle, 4.5, *paint),
     }
 }
 
