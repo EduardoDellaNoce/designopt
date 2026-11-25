@@ -98,7 +98,7 @@ These scripts have figures or a window:
 | Folder | Scripts with figures or a window |
 | --- | --- |
 | [tutorials](tutorials/README.md) | `tutorial_02_box_solution_space.py`, `tutorial_03_surrogate_model.py`, `tutorial_06_point_optimization.py`, `tutorial_09_component_solution_space.py`, and `starting_recipes.py` |
-| [simple_examples](simple_examples/README.md) | `inspect_optimization_decisions.py` and `visualize_benchmark_functions.py` |
+| [simple_examples](simple_examples/README.md) | `inspect_optimization_decisions.py`, `visualize_benchmark_functions.py`, and `data_to_model_to_solution_space.py` |
 | [application_examples](application_examples/README.md) | `continuous_area_stiffness.py`, `crash_box_solution_space.py`, `crash_score_landscape.py`, `crash_point_optimization.py`, `uav_product_family.py`, `xray_session.py`, and `xray_stored_data.py` |
 
 The other scripts draw no figure.
@@ -276,4 +276,6 @@ A run that shows figures or the X-Ray window lasts until you close the windows.
     - Keep that directory when copying source examples.
     - Read the [source and license](application_examples/data/quadrotor_catalogues/README.md#source-and-license) of the snapshots.
     - Runtime distributions exclude these source-example inputs.
+- The two noisy linear workbooks of `data_to_model_to_solution_space.py` reside under `simple_examples/data/noisy_linear_data`.
+  Read their [format and source](simple_examples/data/noisy_linear_data/README.md).
 - Importing the library or an example creates no result folders. Only a run of an example creates one.

@@ -3,7 +3,7 @@
 [All examples](../README.md) · [Tutorials](../tutorials/README.md) ·
 [Physical applications](../application_examples/README.md)
 
-These examples use mathematical coordinates, functions, or synthetic data.
+These examples use mathematical coordinates, functions, synthetic data, or packaged example data.
 They explain methods without requiring a physical-system model.
 Synthetic data are generated observations.
 Analytical functions provide formula-based reference results.
@@ -18,7 +18,7 @@ The benchmark studies use more advanced methods than the small examples.
 | [inspect_optimization_decisions.py](inspect_optimization_decisions.py) | Inspect decisions in trust-region, curvature, simplex, population, Bayesian, multiplier, and least-squares methods. | Known solutions and selected decisions from nine method histories, plus eight figures: the differential-evolution stage view and the Bayesian frames. Read tutorial 06 first. Limited-memory Broyden-Fletcher-Goldfarb-Shanno (L-BFGS) stores curvature pairs; covariance matrix adaptation evolution strategy (CMA-ES) adapts a population's sampling distribution. |
 | [geometric_models.py](geometric_models.py) | How do ellipse scores and distances turn coordinates into requirement measures? | Scores for two overlapping ellipses and distances to the origin. Distance bounds can define spheres or hollow spheres. |
 | [product_family_design.py](product_family_design.py) | When can several products share a component value? | Heuristic and optimal sharing assignments, a common design, and cost for three abstract good intervals. Shared interval intersections determine compatible values. The cost combines variant count and squared design magnitude. |
-| [data_to_model_to_solution_space.py](data_to_model_to_solution_space.py) | Can we learn from noisy measurements and use the learned model to find acceptable designs? | Cross-validation metrics, box bounds, and validation against the noise-free synthetic system, with a 95 percent Wilson interval; the returned result also retains the good seed design. Read tutorials 02–03 first. |
+| [data_to_model_to_solution_space.py](data_to_model_to_solution_space.py) | Can we learn a model from workbook data and use it to find acceptable designs? | Reads the packaged data and X-Ray workbooks, fits and cross-validates an affine model, and writes a model record and a problem record. Then it grows a box from an optimized seed and checks the box against the reference relation of the data, or (`use_xray=True`) opens the X-Ray window on the fitted model. Saves and shows the data, cross-validation, model-section, and projection figures. See [Data to model to solution space](#data-to-model-to-solution-space). Read tutorials 02–03 first. |
 
 From `designoptpy`, after [environment setup](../../README.md#installation-and-availability):
 
@@ -27,7 +27,8 @@ uv run python examples/simple_examples/solution_space_sphere.py
 uv run python examples/simple_examples/product_family_design.py
 ```
 
-These scripts need no external datasets.
+Only `data_to_model_to_solution_space.py` reads data files: the two workbooks packaged in [data/noisy_linear_data](data/noisy_linear_data/README.md).
+The other scripts need no datasets.
 
 The validation fraction of the sphere example estimates the fraction of good designs in the box from sampled points.
 Finite samples cannot prove that every point in the box meets the requirement.
@@ -40,18 +41,63 @@ Inspect each phase's status and actual evaluation counts before using the final 
 Inequality residuals use `c(x) <= 0`; check those residuals and the bounds independently.
 The [bounded starting recipes](../tutorials/README.md#choose-a-bounded-workflow) add an analytic acceptance check and a deliberately budget-limited outcome.
 
+## Data to model to solution space
+
+`data_to_model_to_solution_space.run()` learns a model from workbook data and uses it as the system of a solution space study.
+
+- Data: `data_file` (default: the packaged `NoisyLinearData.xlsx`, 100 rows of `x1, x2, x3 -> y1, y2`) with the measures in the
+  zero-based `quantity_columns=(3, 4)`. Problem: `xray_file` (default: the packaged `XRayInputNoisyLinearData.xlsx`), which must declare
+  the data columns in data order. Both accept `.xlsx` and `.ods` workbooks, and both are copied into the run folder.
+- The fit uses only the complete rows, the rows that are finite in every column (`WorkbookModelData.complete_rows`).
+  An affine model (`include_intercept=True`) is cross-validated with `cross_validation_folds=5` random folds and refitted on all complete rows.
+  The run prints the held-out R-squared and root-mean-square error (RMSE) of each measure.
+- The fitted model becomes the system through a `SurrogateMapping`.
+  The run writes `model_record.json` and `problem_record.json` (below) and checks that the model record reproduces the model predictions.
+- Box branch (default): `optimize_performance_score` searches a seed from the design-space midpoint
+  (`seed_max_evaluations` caps its model rows), and box Solution Space Optimization (SSO) grows a box from the seed
+  with `iterations_per_phase=20` iterations of `samples_per_iteration=100` designs in each phase.
+  For the packaged data, `validation_samples=5000` new uniform designs check the box against the reference relation
+  `y1 = 100 + x1 + 2 x2 + 3 x3`, `y2 = 200 + 4 x1 + 5 x2 + 6 x3`, which the data follow within noise of at most 5 and 10.
+  For other data, the check is skipped: no system is known, and a check against an unrelated relation would be a false signal.
+- X-Ray branch (`use_xray=True`): the X-Ray window opens on the fitted model with the projections, limits, and box of the X-Ray workbook.
+  A saved run also writes an `XRay-<timestamp>` export folder.
+- Figures: `data_scatter.png`, `cross_validation_predictions.png` (one panel per measure and fold), `model_sections.png`,
+  and in the box branch `solution_box_projections.png` (the workbook pairs around the box, in the workbook violation colors).
+- The default run (seed 4) prints the held-out R-squared `[0.9248, 0.9373]`, the seed `[10, 21.73, 38.03]`,
+  the box `x1 in [11.14, 16.22]`, `x2 in [22.36, 24.58]`, `x3 in [34.3, 35.66]`, and the reference purity 0.9948.
+
+The two records hold numbers and text only, so a later session can rebuild the model predictions without the model class.
+
+- `model_record.json` (`"record": "linear-model"`, `"version": 1`) holds the intercept flag, the column names,
+  the coefficients (intercept row first, then one row per design variable; one column per measure), the training arrays,
+  and the retained and excluded data rows. `LinearModelRecord.from_json(...).predict(x)` gives `[1, x] @ coefficients`.
+- `problem_record.json` (`"record": "xray-problem"`, `"version": 1`) holds the design variables, the quantities of interest,
+  the parameters, the plot pairs, the design space, and the performance limits. `XRayProblemRecord.from_json` reads it back.
+- A finite number is a JSON number. An infinite or NaN number is `{"state": "nonfinite", "value": "positive_infinity"}`
+  (or `"negative_infinity"`, `"nan"`). The readers check every key and name the key of a malformed value.
+
+```python
+from examples.simple_examples.data_to_model_to_solution_space import run
+
+result = run(results_folder=None, show_figures=False)  # No files or windows.
+print(result.model_record.predict([[15.0, 25.0, 35.0]]))
+capped = run(seed_max_evaluations=30, results_folder=None, show_figures=False)
+```
+
+The solution spaces describe the model, not the physical system, and the model can be inaccurate outside its data.
+
 ## What a run saves and shows
 
 Each script prints its results and saves them in a new `RESULTS/<workflow>/<timestamp>` folder below the current folder.
 The folder holds `Console Output.txt`, a copy of the console output.
 `point_optimization.py` runs two workflows, so it saves two folders.
-`inspect_optimization_decisions.py` and `visualize_benchmark_functions.py` also draw figures.
+`inspect_optimization_decisions.py`, `visualize_benchmark_functions.py`, and `data_to_model_to_solution_space.py` also draw figures.
 They save each figure as a Portable Network Graphics (PNG) file in the run folder.
 At the end, they show the figures and wait until you close the windows.
 The other examples draw no figure.
 
 - `--no-save` writes no file. Every script accepts it.
-- `--no-show` opens no window. Only the two scripts with figures accept it.
+- `--no-show` opens no window. Only the three scripts with figures accept it.
 
 A call of an entry function from Python saves and shows the same output.
 Its keywords select the same choices:
