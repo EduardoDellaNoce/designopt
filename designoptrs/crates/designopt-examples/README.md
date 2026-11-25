@@ -199,6 +199,13 @@ The complete cut-direction and anchor search remains enabled.
 Noisy Monte Carlo measure rankings can select different geometry.
 `options.trimming.measure.number_samples` sets the ranking sample count. Fewer samples cost less and can change the retained region.
 
+The module `ellipses` holds a small requirement-space model in two design variables.
+`two_ellipses_requirement_space(designs, &TwoEllipses)` returns one performance measure and one physical
+feasibility measure per design: the normalized squared radius of the design in each of two rotated ellipses.
+A measure of at most one means inside or on that ellipse, so the upper limit one makes a design good or physically feasible.
+Tutorial 08 labels fixed rows; this model gives each requirement-space rule a continuous region to search.
+`TwoEllipses::default()` holds the ellipses of the DesignOptPy model, and its tests compare the measures with DesignOptPy values.
+
 The module `sso_figures` turns SSO results into figures. `box_run_history` and `component_run_history` convert a
 result into a `designopt_plotting::SsoRunHistory` for `sso_metric_views` (the single-run views) and
 `sso_comparison_views` (several runs); `box_metrics_history` and `component_metrics_history` convert precomputed

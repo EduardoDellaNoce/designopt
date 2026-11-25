@@ -24,6 +24,13 @@ sources of the same repository:
   objective_curve_and_grid_cap_match_the_reference_vector in
   tests/bayesian_progress_figures.rs reads it (scores, scales, and limits
   absolute 1e-12; names, texts, flags, and call counts exact).
+- G241-two-ellipses-requirement-space.json: the performance and physical
+  feasibility measures of two_ellipses_requirement_space of
+  examples/simple_examples/geometric_models.py for six designs, with the default
+  ellipses and with two custom ellipses. The test
+  two_ellipse_measures_match_the_reference_vectors in
+  tests/ellipse_requirement_space.rs reads it; the tolerance (1e-12 relative
+  plus 1e-14 absolute) is stated in the description field and in that test.
 
 The native tests read these files, so DesignOptRs keeps the DesignOptPy
 behavior without a Python runtime.
