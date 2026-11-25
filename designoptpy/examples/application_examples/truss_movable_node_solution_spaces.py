@@ -595,13 +595,15 @@ def run(
                 references = _reference_searches(settings, study, initial_performance)
 
             # Step 3: the studies, each with the box and the component methods. The metric and
-            # comparison figures of a study are saved at once; they are never shown.
+            # comparison figures of a study are saved at once; they are never shown, because
+            # Matplotlib cannot show an unmanaged figure. They are drawn only when a file or the
+            # returned record holds them.
             runs: list[MovableNodeStudyRun] = []
             for kind in settings["studies"]:
                 study_run = _run_study(settings, study, layout, initial_performance, kind)
                 print(f"{STUDY_LABELS[kind]} study: solution spaces computed.", flush=True)
                 _print_searches(study_run)
-                if figures_used:
+                if run_folder is not None or keep_figures:
                     comparison = _plot_metric_figures(settings, study_run, run_folder)
                     if keep_figures:
                         kept_comparisons.extend(comparison)
