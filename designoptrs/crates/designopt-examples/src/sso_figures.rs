@@ -6,9 +6,11 @@
 //! [`designopt_plotting::sso_comparison_views`]; [`box_metrics_history`] and
 //! [`component_metrics_history`] convert precomputed run metrics. [`component_evolution`] draws
 //! the initial, grown, and trimmed regions of chosen components and iterations with the evaluated
-//! samples, and [`evolution_sample_classes`] holds the class rule of its samples. The library
-//! prints nothing; a lesson prints [`ComponentEvolutionFigures::missing_evidence`] with `say!` and
-//! saves each [`NamedPlot`] with `out.write_svg(&format!("{}.svg", view.name), &view.plot)`.
+//! samples, and [`evolution_sample_classes`] holds the class rule of its samples.
+//! [`region_slice`] classifies a whole candidate region on a grid over its plot envelope or over a
+//! shared envelope, for the region figures of the studies. The library prints nothing; a lesson
+//! prints [`ComponentEvolutionFigures::missing_evidence`] with `say!` and saves each
+//! [`NamedPlot`] with `out.write_svg(&format!("{}.svg", view.name), &view.plot)`.
 //!
 //! Which retention options feed which view: `retain_history` (box) or `retain_iterations`
 //! (component) keep the per-iteration metrics of every view; without them the history has no
@@ -30,7 +32,7 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use designopt_core::{DesignOptError, Result, format_general};
+use designopt_core::{DesignBox, DesignOptError, Result, format_general};
 use designopt_plotting::style::{BAD_COLOR, GOOD_COLOR};
 use designopt_plotting::{
     Camera3d, CandidatePlotOptions, CandidateSliceData, EvolutionLegend, EvolutionPanel,
@@ -624,8 +626,83 @@ fn acceptability_rule(space: RequirementSpace) -> &'static str {
     }
 }
 
-/// Classify one region on the slice grid and return the slice, adding the classifier work.
-fn region_slice(
+/// Classify a whole candidate region on a grid and return the slice for a region figure.
+///
+/// Behavior: every coordinate of the region is displayed, so the slice shows the whole region,
+/// not a cut through it. The grid covers `envelope`, or the plot envelope of the region
+/// (`CandidateRegion::plot_envelope`) when `envelope` is `None`. Each axis has
+/// `ceil(1 / step_size)` equal segments. The region's own `classify` labels every grid node and
+/// gives the signed score that places the boundary between two nodes (`candidate_slice` with
+/// `CandidatePlotOptions { step_size: Some(step_size), ..Default::default() }`). A shared
+/// envelope lets several regions use one grid and therefore one set of axes; it need not lie
+/// inside the bounds of the region, because only fixed coordinates must, and this slice fixes
+/// none.
+///
+/// Inputs: `region`, a candidate region of one to three coordinates; `envelope`, `None` or a box
+/// of the region's dimension; `step_size`, the grid step as a fraction of each envelope width, in
+/// `(0, 1]`.
+///
+/// Output: the slice (intervals for one coordinate, filled triangles for two, a closed surface for
+/// three) with its classified grid rows (`query_count`) and classifier calls
+/// (`classification_batches`). Draw it with `candidate_slice_svg` or `candidate_slice_scene`, or
+/// draw the slices of several regions with `component_regions_svg`.
+///
+/// Errors: `InvalidInput` for an envelope of another dimension, and the input errors of
+/// `candidate_slice` (a step outside `(0, 1]`, a region of more than three coordinates, a grid
+/// above two million nodes). `Evaluation` when the region cannot classify a grid row.
+///
+/// Theory: the slice is a sampled display of the labels at the grid nodes. A thin feature between
+/// two nodes can be missed, so the slice does not certify the designs between nodes.
+pub fn region_slice(
+    region: &Region,
+    envelope: Option<&DesignBox>,
+    step_size: f64,
+) -> Result<CandidateSliceData> {
+    let plot = envelope.unwrap_or_else(|| region.plot_envelope());
+    let dimension = region.bounds().dimension();
+    if plot.dimension() != dimension {
+        return Err(invalid(
+            "region_slice envelope must have the dimension of the region",
+        ));
+    }
+    // Every coordinate is displayed, so `candidate_slice` replaces each entry of the center.
+    let displayed: Vec<usize> = (0..dimension).collect();
+    let center: Vec<f64> = plot
+        .lower()
+        .iter()
+        .zip(plot.upper())
+        .map(|(lower, upper)| 0.5 * (lower + upper))
+        .collect();
+    let mut classifier = |rows: ArrayView2<'_, f64>| -> Result<(Vec<bool>, Vec<f64>)> {
+        let classification = region.classify(rows).map_err(|error| {
+            DesignOptError::Evaluation(format!("region classification failed: {error}"))
+        })?;
+        Ok((
+            classification.is_inside.to_vec(),
+            classification.score.to_vec(),
+        ))
+    };
+    candidate_slice(
+        region.bounds(),
+        plot,
+        &displayed,
+        &center,
+        &mut classifier,
+        &CandidatePlotOptions {
+            step_size: Some(step_size),
+            ..CandidatePlotOptions::default()
+        },
+    )
+}
+
+/// Classify one region of an evolution figure on the slice grid and return the slice, adding the
+/// classifier work.
+///
+/// Inputs: the region; the displayed local coordinates; the fixed local values (`None`: the center
+/// of the plot envelope); the grid controls; the running classifier rows and calls.
+/// Output: the slice over the region's plot envelope. Errors: the input errors of
+/// `candidate_slice`, and a classification error as an input error.
+fn evolution_region_slice(
     region: &Region,
     displayed: &[usize],
     fixed: Option<&[f64]>,
@@ -897,7 +974,13 @@ pub fn component_evolution(
             if let Some(start) = start {
                 let initial_slice = match &previous {
                     Some((p, slice)) if *p + 1 == i && options.reuse_trimmed_grid => slice.clone(),
-                    _ => region_slice(&start[j], &displayed, None, &options.grid, &mut work)?,
+                    _ => evolution_region_slice(
+                        &start[j],
+                        &displayed,
+                        None,
+                        &options.grid,
+                        &mut work,
+                    )?,
                 };
                 regions.push(EvolutionRegion {
                     state: RegionState::Initial,
@@ -911,13 +994,20 @@ pub fn component_evolution(
                         OptimizationPhase::Exploration => RegionState::Grown,
                         OptimizationPhase::Consolidation => RegionState::BeforeTrim,
                     },
-                    slice: region_slice(&before[j], &displayed, None, &options.grid, &mut work)?,
+                    slice: evolution_region_slice(
+                        &before[j],
+                        &displayed,
+                        None,
+                        &options.grid,
+                        &mut work,
+                    )?,
                     style: options.grown_options.clone(),
                 });
             }
             let mut trimmed_slice = None;
             if let Some(after) = &record.regions_after {
-                let trimmed = region_slice(&after[j], &displayed, None, &options.grid, &mut work)?;
+                let trimmed =
+                    evolution_region_slice(&after[j], &displayed, None, &options.grid, &mut work)?;
                 trimmed_slice = Some(trimmed.clone());
                 regions.push(EvolutionRegion {
                     state: RegionState::Trimmed,
@@ -1253,7 +1343,7 @@ fn slice_panels(
                     region.bounds().lower()[fixed],
                     region.bounds().upper()[fixed],
                 );
-                let slice = region_slice(region, &shown, Some(&values), &grid, work)?;
+                let slice = evolution_region_slice(region, &shown, Some(&values), &grid, work)?;
                 regions.push(EvolutionRegion {
                     state,
                     slice,
