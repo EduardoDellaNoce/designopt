@@ -10,8 +10,11 @@ build the plain JSON-shaped values that ``designoptpy.core.io.write_run_results`
 
 A reference comparison sets a computed region beside the largest good region of the same
 shape, when the problem has such an analytic reference. Without physical feasibility
-requirements, the acceptable designs are the good designs, so a volume ratio above one proves
-that the region holds bad designs. A larger region is therefore not a better region.
+requirements, the acceptable designs are the good designs. Then a ratio above one of an exact
+volume, such as a box volume, proves that the region holds bad designs. A larger region is
+therefore not a better region. A Monte Carlo volume estimate, such as the measure of a planar
+component region, has sampling error. Its ratio can exceed one although the region holds
+only good designs, so such a ratio alone proves nothing.
 Sampled purity is the fraction of acceptable designs among new uniform validation designs in
 the region. It is a Monte Carlo estimate with the standard error ``sqrt(p * (1 - p) / n)``,
 at most 0.005 for 10000 designs. A purity of one does not prove that every design in the
@@ -174,9 +177,10 @@ def print_reference_comparisons(rows: Sequence[ReferenceComparison]) -> None:
     The table has the columns Region, Volume, Reference, Ratio, and Purity. Volume and
     reference use four significant digits (``%.4g``), the ratio three decimals, and the purity
     four decimals. A row without a reference prints ``none`` for the reference and ``-`` for
-    the ratio; an unavailable volume or purity prints ``-``. The sentence that explains the
-    ratio follows only when at least one row has a reference. A blank line comes before and
-    after the table.
+    the ratio; an unavailable volume or purity prints ``-``. Two lines that explain the ratio
+    follow only when at least one row has a reference. They state that a ratio above 1 proves
+    bad designs only for an exact volume, because a Monte Carlo volume estimate can exceed the
+    reference by sampling error alone. A blank line comes before and after the table.
 
     Parameters
     ----------
@@ -221,9 +225,14 @@ def print_reference_comparisons(rows: Sequence[ReferenceComparison]) -> None:
         )
     if any(row.reference_volume is not None for row in rows):
         print(
-            "  Ratio is the volume divided by the analytical reference volume. A ratio above 1 "
-            "means that the region contains bad designs, even when its sampled purity is "
-            "close to 1.",
+            "  Ratio is the volume divided by the analytical reference volume. For an exact "
+            "volume, a ratio above 1 means that the region contains bad designs, even when its "
+            "sampled purity is close to 1.",
+            flush=True,
+        )
+        print(
+            "  A Monte Carlo volume estimate has sampling error, so its ratio can exceed 1 "
+            "although the region holds only good designs.",
             flush=True,
         )
     print(flush=True)

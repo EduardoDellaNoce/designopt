@@ -295,11 +295,15 @@ def run(
     ``[x1, x3]`` is a polygon, not a disk, so its best possible area differs slightly.
 
     Ratio and purity: without physical feasibility requirements the acceptable designs are the
-    good designs, so a ratio above one proves that the product holds bad designs. The product
-    volume multiplies the component measures. The run estimates the Monte Carlo measure of
-    component ``i`` with the seed ``measure_options.seed + i``, so the two estimates are
-    independent, and their product has no bias from a shared random stream
-    (``E[X Y] = E[X] E[Y]`` for independent estimates). Sampled purity draws each component
+    good designs. The product volume multiplies the component measures. The run estimates the
+    Monte Carlo measure of component ``i`` with the seed ``measure_options.seed + i``, so the
+    two estimates are independent, and their product has no bias from a shared random stream
+    (``E[X Y] = E[X] E[Y]`` for independent estimates). The product volume is therefore an
+    estimate with sampling error, not an exact volume. An exact volume above the reference
+    would prove that the product holds bad designs. The estimate can exceed the reference
+    although the product holds only good designs, so a ratio above one is no proof here. Each
+    component estimate, with its standard error and its Wilson score interval, is in
+    ``result.final_measure_estimates``. Sampled purity draws each component
     uniformly inside its region, with its own generator (seed 31). It is a Monte Carlo
     estimate; a purity of one does not prove that every combined design is good.
 

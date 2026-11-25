@@ -401,6 +401,8 @@ Checks that the lesson provides:
 - The lesson prints the component measures beside the disk area and the interval length, and the reference comparison table of the product.
   The product volume multiplies the component measures.
   The run estimates the measure of component `i` with the seed `measure_options.seed + i`, so the two estimates are independent, and their product has no bias from a shared random stream.
+  The product volume is therefore a Monte Carlo estimate with sampling error. Unlike an exact box volume, it can exceed the reference although the product holds only good designs, so a ratio above 1 is no proof of bad designs here.
+  `result.final_measure_estimates` holds each component estimate with its standard error and its Wilson score interval.
 - The sampled purity draws each component uniformly inside its region, with its own generator, and evaluates the combined designs.
 - `components.png` shows both regions with their definition samples (blue inside, grey crosses outside) and the analytic disk and interval end points (dashed).
   Inside and outside are not good and bad designs, so the figure uses no green or red.
