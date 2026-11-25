@@ -345,8 +345,8 @@ def run(
     center : array_like, default=(3.0, 0.0, 0.0)
         Three finite real coordinates of the sphere center.
     inner_radius : float, default=1.0
-        Nonnegative finite inner radius, at most ``outer_radius``. Zero excludes only the
-        center; the figures then draw no inner sphere.
+        Nonnegative finite inner radius, at most ``outer_radius``. Zero gives a solid ball
+        that includes its center; the figures then draw no inner sphere.
     outer_radius : float, default=3.0
         Positive finite outer radius.
     design_space : Box or None, default=None

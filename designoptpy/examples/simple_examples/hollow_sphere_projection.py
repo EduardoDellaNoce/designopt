@@ -174,7 +174,8 @@ def run(
     Parameters
     ----------
     inner_radius : float, default=3.0
-        Nonnegative finite inner radius. Zero excludes only the origin.
+        Nonnegative finite inner radius. Zero gives a solid ball that includes its center,
+        the origin.
     outer_radius : float, default=5.0
         Positive finite outer radius. No check relates the two radii: with ``inner_radius >
         outer_radius`` every design is bad.
