@@ -89,8 +89,10 @@ A script run and a plain function call print, save, and show the same output.
   The run ends when you close the windows.
 - The X-Ray examples save an `XRay-<timestamp>` export folder inside the run folder.
   Then they open the interactive X-Ray window.
-- The continuous-area and drone product-family studies also make many diagnostic figures, the case figures.
+- The continuous-area, drone product-family, truss element-property, and movable-node solution-space studies also make many diagnostic figures, the case figures.
   A study saves each case figure and closes it at once. It shows only its summary figures.
+- The two movable-node truss examples also save a rotating view of each spatial truss figure: one camera turn as a GIF file beside the PNG file.
+  A video of the turn is written only on request, because it needs the external program FFmpeg.
 - `point_optimization.py` and `starting_recipes.py` call two entry functions, so each script run creates two run folders.
 
 These scripts have figures or a window:
@@ -99,7 +101,7 @@ These scripts have figures or a window:
 | --- | --- |
 | [tutorials](tutorials/README.md) | `tutorial_02_box_solution_space.py`, `tutorial_03_surrogate_model.py`, `tutorial_06_point_optimization.py`, `tutorial_09_component_solution_space.py`, and `starting_recipes.py` |
 | [simple_examples](simple_examples/README.md) | `inspect_optimization_decisions.py` and `visualize_benchmark_functions.py` |
-| [application_examples](application_examples/README.md) | `continuous_area_stiffness.py`, `uav_product_family.py`, `xray_session.py`, and `xray_stored_data.py` |
+| [application_examples](application_examples/README.md) | `continuous_area_stiffness.py`, `truss_bar_property_solution_spaces.py`, `truss_movable_node_optimization.py`, `truss_movable_node_solution_spaces.py`, `uav_product_family.py`, `xray_session.py`, and `xray_stored_data.py` |
 
 The other scripts draw no figure.
 
@@ -212,11 +214,24 @@ The tutorials are all short; the [tutorial guide](tutorials/README.md#relative-r
 | `application_examples/xray_session.py` | about 3 | none | short |
 | `application_examples/uav_seed_search.py` | about 3.5 | none | short |
 | `application_examples/xray_stored_data.py` | about 4 | none | short |
+| `application_examples/truss_movable_node_optimization.py` | about 70 (estimate) | about 16 | long |
+| `application_examples/truss_movable_node_solution_spaces.py` | more than 1100 (estimate) | about 14 | very long |
 | `application_examples/continuous_area_stiffness.py` | about 1700 (estimate) | about 12 | very long |
 | `application_examples/uav_product_family.py` | about 3000 | about 19 | very long |
+| `application_examples/truss_bar_property_solution_spaces.py` | more than 15000 (estimate) | about 380 | very long |
 
 The default runs of the four long studies were not measured again.
 Their values come from earlier measurements, which also opened no window.
+
+The three truss studies were measured later, while other work kept the processor fully loaded, so read their values as upper estimates.
+The reference run took 1.7 s then. Each `--fast-first-run` value comes from two runs, and from one run for the element-property study.
+Their default values are estimates:
+
+- Movable-node optimization: one default run without a run folder and without figures. Its displacement problem stalled after 12 SQP iterations.
+- Movable-node solution spaces: the searches with 5 instead of 300 iterations per phase, scaled linearly to 300 iterations.
+  The searches can slow down as their padding grows, and the truss figures and their rotating views add to that time.
+- Element properties: the fast first run scaled by the iteration count (200 instead of 20), the number of cases (20 instead of 4),
+  and the padding rows of each component iteration, which bound the work of one iteration from below. Larger sample counts add to that time.
 
 The default continuous-area study is too long for one timed run, so its value is an estimate.
 The four runs with 500 samples (division counts 1 to 4) and the run with 4 divisions and 100 samples were timed one by one.

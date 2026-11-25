@@ -27,7 +27,7 @@ method are saved and never shown. Optional reference searches with a genetic alg
 good design of each study before the regions are computed.
 
 The default study (the 36-coordinate spatial truss, 300 iterations of 100 samples, box and
-planar trimming) is a long run. A fast first run with the small settings of
+planar trimming) is a very long run. A fast first run with the small settings of
 :data:`FAST_FIRST_RUN` uses the 4-coordinate planar truss with 10 iterations per phase::
 
     from examples.application_examples.truss_movable_node_solution_spaces import (
@@ -514,7 +514,7 @@ def run(
     limits bound its population and generations, not its time. The support wall is drawn at
     ``x = 0`` for every topology; it is an illustration. Minimum-mass designs approach
     ill-conditioned geometries; the truss model then warns ("truss conditioning"), and the
-    warning is not filtered. The default study is a long run: 300 iterations per phase of 100
+    warning is not filtered. The default study is a very long run: 300 iterations per phase of 100
     samples with 1,000 to 10,000 padding rows on 36 coordinates.
     """
 
