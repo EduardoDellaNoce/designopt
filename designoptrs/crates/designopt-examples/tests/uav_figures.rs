@@ -273,9 +273,11 @@ fn component_folders() -> Vec<String> {
 ///
 /// Fixture: the small study of `Study::run` with step 4 and `FigureSelection::default()`. Expected: the sink
 /// receives exactly
-/// `component-<k>-<name>/{solution-spaces, cost-vs-number-of-designs}` for the five components, in component
-/// order; each SVG starts with `<svg`; each solution-space figure holds the six tile titles; the motor cost figure
-/// has the title `motor: e = -0.01, complexity cost 3.5e+06`; `FigureCount { summary: 10, case: 0 }`.
+/// `component-<k>-<name>/{solution-spaces, cost-vs-number-of-designs, metaheuristic-run-distributions}` for the
+/// five components, in component order; each SVG starts with `<svg`; each solution-space figure holds the six tile
+/// titles; the motor cost figure has the title `motor: e = -0.01, complexity cost 3.5e+06`; the motor run figure has
+/// three histogram panels and the title `motor metaheuristic runs (N = 1, failed = <runs without a finite cost>)`;
+/// `FigureCount { summary: 15, case: 0 }`.
 /// Regression: a missing summary figure, a case figure without its switch, a figure of another name, a lost tile,
 /// or another title number format.
 #[test]
@@ -286,7 +288,12 @@ fn summary_figures_cover_every_component() {
     let expected: Vec<String> = component_folders()
         .iter()
         .flat_map(|folder| {
-            ["solution-spaces", "cost-vs-number-of-designs"].map(|name| format!("{folder}/{name}"))
+            [
+                "solution-spaces",
+                "cost-vs-number-of-designs",
+                "metaheuristic-run-distributions",
+            ]
+            .map(|name| format!("{folder}/{name}"))
         })
         .collect();
     assert_eq!(names, expected);
@@ -307,10 +314,18 @@ fn summary_figures_cover_every_component() {
             .svg
             .contains(">motor: e = -0.01, complexity cost 3.5e+06</text>")
     );
+    let motor = &study.metaheuristic[0];
+    let failed = motor.runs.len() - motor.statistics.finite_runs;
+    let runs = &figures[2].plot.svg;
+    assert!(runs.contains(&format!(
+        ">motor metaheuristic runs (N = 1, failed = {failed})</text>"
+    )));
+    // The grid root and its three histogram panels.
+    assert_eq!(runs.matches("<svg ").count(), 4);
     assert_eq!(
         count,
         FigureCount {
-            summary: 10,
+            summary: 15,
             case: 0
         }
     );

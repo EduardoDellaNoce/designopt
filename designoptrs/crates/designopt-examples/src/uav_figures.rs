@@ -15,8 +15,11 @@
 //! [`FigureSelection::assignment_figures`], each assignment of each family search that had a cost
 //! search gets a figure `component-<k>-<name>/<kind>/assignment-<n>`: the solution space of each
 //! product in the color of its group, the catalogue hull, and per group the group bounds (dashed),
-//! the start (cross), and the optimized design (circle, only with a finite cost). The convergence
-//! and work-count figures are not drawn yet.
+//! the start (cross), and the optimized design (circle, only with a finite cost). With step 6, the
+//! run-distribution figure `component-<k>-<name>/metaheuristic-run-distributions` shows histograms of
+//! the final costs, the finite-cost assignment counts (unit bins), and the run times of the GA runs,
+//! with the best and median costs and the median time. The convergence and work-count figures are
+//! not drawn yet.
 //!
 //! Theory: a planar region is the intersection of its envelope box and its retained cuts, so it
 //! is a convex polytope. Its vertices come from a complete vertex enumeration of its planes with
@@ -55,9 +58,10 @@ use designopt_applications::{CatalogueHull, QuadrotorCatalogues, QuadrotorCompon
 use designopt_core::{DesignBox, DesignOptError, Result, format_general};
 use designopt_plotting::style::{BLUE, CYAN, MarkerShape, NEUTRAL_COLOR, PURPLE, YELLOW};
 use designopt_plotting::{
-    BoxSceneStyle, Camera3d, Line3d, LinePattern, NamedPlot, OverlayGeometry, OverlayLayer,
-    OverlayOptions, PlotOptions, Point3d, Scene3d, SceneLegendEntry, SceneSymbol, SvgPlot,
-    Triangle3d, box_scene, overlay_svg, scene3d_svg, svg_grid_with_title,
+    BoxSceneStyle, Camera3d, HistogramBins, HistogramMarker, Line3d, LinePattern, NamedPlot,
+    OverlayGeometry, OverlayLayer, OverlayOptions, PlotOptions, Point3d, Scene3d, SceneLegendEntry,
+    SceneSymbol, SvgPlot, Triangle3d, box_scene, histogram_svg, overlay_svg, scene3d_svg,
+    svg_grid_with_title,
 };
 use designopt_regions::{CandidateRegion, Region};
 use designopt_sso::family::{
@@ -652,7 +656,8 @@ pub struct FigureSelection {
 /// Number of figures that one call of [`write_family_figures`] handed to its sink.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct FigureCount {
-    /// Summary figures: the solution-space and cost figures of each component.
+    /// Summary figures: the solution-space and cost figures of each component and, with step 6, its
+    /// run-distribution figure.
     pub summary: usize,
     /// Case figures: the assignment figures.
     pub case: usize,
@@ -1598,6 +1603,91 @@ fn assignment_figure(
     )
 }
 
+/// Draw the run-distribution figure of the metaheuristic study of one component: histograms of the final costs,
+/// of the finite-cost assignment counts, and of the run times of the GA runs.
+///
+/// The cost panel holds the finite run costs (automatic bins), a solid `Best` line at the best cost, and a dashed
+/// `Median` line at the median of the finite costs; without a finite cost it shows `No finite results`. The count
+/// panel holds the finite-cost assignment count of every run in unit bins centered on the integers. The runtime
+/// panel holds the run time of every run (automatic bins) and a dashed `Median` line. The title names the failed
+/// runs, because the cost panel leaves them out.
+fn run_distribution_figure(
+    study: &ComponentMetaheuristic,
+    component: QuadrotorComponent,
+) -> Result<SvgPlot> {
+    let statistics = &study.statistics;
+    let panel = |x_label: &str| PlotOptions {
+        x_label: x_label.into(),
+        y_label: "Number of runs".into(),
+        width: 400,
+        height: 400,
+        ..Default::default()
+    };
+    let median = |summary: Option<f64>| {
+        summary.map(|value| HistogramMarker {
+            value,
+            label: "Median".into(),
+            dashed: true,
+        })
+    };
+    let costs: Vec<f64> = study
+        .runs
+        .iter()
+        .filter_map(|run| run.cost.filter(|cost| cost.is_finite()))
+        .collect();
+    let best = statistics.best_cost.map(|value| HistogramMarker {
+        value,
+        label: "Best".into(),
+        dashed: false,
+    });
+    let cost_markers: Vec<HistogramMarker> = best
+        .into_iter()
+        .chain(median(
+            statistics.cost_summary.map(|summary| summary.median),
+        ))
+        .collect();
+    let counts: Vec<f64> = study
+        .runs
+        .iter()
+        .map(|run| run.finite_cost_assignments as f64)
+        .collect();
+    let times: Vec<f64> = study.runs.iter().map(|run| run.elapsed_seconds).collect();
+    let time_markers: Vec<HistogramMarker> =
+        median(statistics.runtime_summary.map(|summary| summary.median))
+            .into_iter()
+            .collect();
+    let panels = [
+        histogram_svg(
+            &costs,
+            HistogramBins::Auto,
+            &cost_markers,
+            &panel("Final cost [$]"),
+        )?,
+        histogram_svg(
+            &counts,
+            HistogramBins::Integers,
+            &[],
+            &panel("Finite-cost assignments"),
+        )?,
+        histogram_svg(
+            &times,
+            HistogramBins::Auto,
+            &time_markers,
+            &panel("Runtime [s]"),
+        )?,
+    ];
+    let runs = study.runs.len();
+    svg_grid_with_title(
+        &panels,
+        3,
+        &format!(
+            "{} metaheuristic runs (N = {runs}, failed = {})",
+            component_name(component),
+            runs - statistics.finite_runs
+        ),
+    )
+}
+
 /// Build every figure of the study in the drawing order of the figure contract and hand each to `sink` at once.
 ///
 /// Inputs: the results of a completed study (`inputs`); `sink` receives each figure as a [`NamedPlot`] whose name
@@ -1610,7 +1700,8 @@ fn assignment_figure(
 /// `component-<k>-<name>/solution-spaces`, the cost figure `component-<k>-<name>/cost-vs-number-of-designs`, with
 /// `selection.assignment_figures` the assignment figures of each family search that ran (box, component, then
 /// compensation) as `component-<k>-<name>/<kind>/assignment-<n>` (`n` the one-based position of the candidate in
-/// the family result; a candidate without bounds had no cost search and gets no figure), and
+/// the family result; a candidate without bounds had no cost search and gets no figure),
+/// with step 6 the run-distribution figure `component-<k>-<name>/metaheuristic-run-distributions`, and
 /// `Figures of component {name}: {t:.1} s.`
 ///
 /// Output: the number of figures handed to the sink. The function draws only; it saves nothing itself.
@@ -1678,6 +1769,13 @@ pub fn write_family_figures(
                     count.case += 1;
                 }
             }
+        }
+        if let Some(study) = inputs.metaheuristic {
+            sink(NamedPlot {
+                name: format!("{folder}/metaheuristic-run-distributions"),
+                plot: run_distribution_figure(&study[component.output_column()], component)?,
+            })?;
+            count.summary += 1;
         }
         progress(&format!(
             "Figures of component {name}: {:.1} s.",

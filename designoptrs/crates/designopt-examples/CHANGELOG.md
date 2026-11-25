@@ -53,6 +53,13 @@
   design only with a finite cost; the legend names the members of each group, and the title gives the one-based group
   labels and the cost or `unavailable`. The binary sets the switch when the run saves. Formerly the binary drew no
   assignment figure.
+- **Breaking:** with step 6, the run-distribution figure of each component is
+  `component-<k>-<name>/metaheuristic-run-distributions.svg`: three histograms (`histogram_svg` of `designopt-plotting`)
+  of the finite final costs with a solid `Best` and a dashed `Median` line, of the finite-cost assignment counts in unit
+  bins centered on the integers, and of the run times with a dashed `Median` line, titled
+  `<name> metaheuristic runs (N = <runs>, failed = <runs without a finite cost>)`, as DesignOptPy draws it. It replaces
+  `component-<k>-<name>-metaheuristic-runs.svg`, a scatter of the finite run costs against the run number.
+- The figures of `application_uav_product_family` list no convergence or work-count figure yet.
 
 ### Batch figures
 

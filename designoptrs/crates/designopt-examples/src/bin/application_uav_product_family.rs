@@ -63,11 +63,9 @@ use designopt_examples::uav_product_family::{
 };
 use designopt_examples::uav_seed_search::uav_problem;
 use designopt_examples::{Capabilities, RunOptions, RunOutput, say};
-use designopt_plotting::style::{BLUE, GOOD_COLOR};
-use designopt_plotting::{ColorCategory, PlotOptions, scatter_svg_colored_with_boxes};
 use designopt_regions::ShapeDefinition;
 use designopt_sso::family::{AssignmentScheme, FamilyOptimizationResult};
-use ndarray::{Array1, Array2};
+use ndarray::Array1;
 
 type Error = Box<dyn std::error::Error>;
 
@@ -397,80 +395,6 @@ fn print_metaheuristic(
             gap.worst_gap_percent
         );
     }
-}
-
-/// Write the former GA run scatter of each component into the run folder of `output`.
-/// The `uav_figures` module replaces it.
-fn write_run_scatters(
-    output: &RunOutput,
-    metaheuristic: Option<&[ComponentMetaheuristic]>,
-) -> Result<(), Error> {
-    for component in QuadrotorComponent::all() {
-        let index = component.output_column();
-        let prefix = format!(
-            "component-{}-{}",
-            index + 1,
-            format!("{component:?}").to_lowercase()
-        );
-        // GA run costs: the runs that reach the best cost green, the others blue.
-        if let Some(study) = metaheuristic {
-            let runs = &study[index].runs;
-            let best = study[index].statistics.best_cost;
-            let finite: Vec<(usize, f64)> = runs
-                .iter()
-                .enumerate()
-                .filter_map(|(run, record)| {
-                    record
-                        .cost
-                        .filter(|cost| cost.is_finite())
-                        .map(|cost| (run, cost))
-                })
-                .collect();
-            let matrix = Array2::from_shape_fn((finite.len(), 2), |(row, column)| {
-                if column == 0 {
-                    (finite[row].0 + 1) as f64
-                } else {
-                    finite[row].1
-                }
-            });
-            let colors: Vec<[u8; 3]> = finite
-                .iter()
-                .map(|(_, cost)| {
-                    if best.is_some_and(|value| (cost - value).abs() <= 1e-8 * value.abs().max(1.0))
-                    {
-                        GOOD_COLOR
-                    } else {
-                        BLUE
-                    }
-                })
-                .collect();
-            output.write_svg(
-                &format!("{prefix}-metaheuristic-runs.svg"),
-                &scatter_svg_colored_with_boxes(
-                    matrix.view(),
-                    &colors,
-                    &[
-                        ColorCategory {
-                            color: GOOD_COLOR,
-                            label: "run reaches the best cost".into(),
-                        },
-                        ColorCategory {
-                            color: BLUE,
-                            label: "other run".into(),
-                        },
-                    ],
-                    &[],
-                    &PlotOptions {
-                        title: format!("{component:?}: GA run costs"),
-                        x_label: "Run".into(),
-                        y_label: "Family cost".into(),
-                        ..Default::default()
-                    },
-                )?,
-            )?;
-        }
-    }
-    Ok(())
 }
 
 /// Run the seven steps for the five products and print the evidence of each step as it occurs.
@@ -864,7 +788,6 @@ fn main() -> Result<(), Error> {
             &mut |figure| out.write_svg(&format!("{}.svg", figure.name), &figure.plot),
             &mut |line| say!(out, "{line}"),
         )?;
-        write_run_scatters(&out, metaheuristic.as_deref())?;
         say!(
             out,
             "Saved {} figures in {}.",
