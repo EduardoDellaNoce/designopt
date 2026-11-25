@@ -1,5 +1,6 @@
 """Check the native figure options that every plot function reads, and the renamed figure keywords."""
 
+import json
 import unittest
 from xml.etree import ElementTree
 
@@ -119,6 +120,25 @@ class NativeFigureOptionBehavior(unittest.TestCase):
         self.assertIsNone(plain.definition["axis_limits"])
         self.assertEqual(plain.definition["title"], "")
         self.assertEqual(plain.definition["lines"][0]["pattern"], "dotted")
+
+    def test_scene_definition_colors_are_json_integer_lists(self) -> None:
+        """Protect the plain-data form of the `Scene3d.definition` colors.
+
+        PyO3 turns a native `[u8; 3]` color into `bytes`, so `json.dumps` of a definition failed. Each point, line,
+        triangle, and legend color must come back as a list of three integers, and the definition must survive JSON.
+        """
+        scene = Scene3d(
+            points=[{"position": [0.5, 0.5, 0.5], "color": [10, 20, 30]}],
+            lines=[{"points": [[0.0, 0.0, 0.0], [1.0, 1.0, 1.0]], "color": [40, 50, 60]}],
+            triangles=[{"points": [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], "color": [70, 80, 90]}],
+            legend=[{"label": "box", "color": [200, 210, 255], "symbol": "surface"}],
+        )
+        definition = scene.definition
+        self.assertEqual(definition["points"][0]["color"], [10, 20, 30])
+        self.assertEqual(definition["lines"][0]["color"], [40, 50, 60])
+        self.assertEqual(definition["triangles"][0]["color"], [70, 80, 90])
+        self.assertEqual(definition["legend"][0]["color"], [200, 210, 255])
+        self.assertEqual(json.loads(json.dumps(definition)), definition)
 
 
 if __name__ == "__main__":

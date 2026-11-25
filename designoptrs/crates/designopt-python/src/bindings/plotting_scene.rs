@@ -167,6 +167,7 @@ impl PyScene3d {
         Ok(Self { inner: result })
     }
     /// Return detached plain numerical primitives; changing these records does not change the saved scene.
+    /// Colors are lists of three integers from 0 to 255 (PyO3 would turn a `[u8; 3]` into `bytes`, which JSON cannot hold).
     #[getter]
     fn definition<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         let output = PyDict::new(py);
@@ -177,14 +178,14 @@ impl PyScene3d {
         for v in &self.inner.points {
             let item = PyDict::new(py);
             item.set_item("position", v.position)?;
-            item.set_item("color", v.color)?;
+            item.set_item("color", v.color.map(u16::from))?;
             item.set_item("radius", v.radius)?;
             points.append(item)?;
         }
         for v in &self.inner.lines {
             let item = PyDict::new(py);
             item.set_item("points", v.points)?;
-            item.set_item("color", v.color)?;
+            item.set_item("color", v.color.map(u16::from))?;
             item.set_item("width", v.width)?;
             item.set_item("pattern", v.pattern.as_str())?;
             lines.append(item)?;
@@ -192,7 +193,7 @@ impl PyScene3d {
         for v in &self.inner.triangles {
             let item = PyDict::new(py);
             item.set_item("points", v.points)?;
-            item.set_item("color", v.color)?;
+            item.set_item("color", v.color.map(u16::from))?;
             item.set_item("opacity", v.opacity)?;
             triangles.append(item)?;
         }
@@ -206,7 +207,7 @@ impl PyScene3d {
         for v in &self.inner.legend {
             let item = PyDict::new(py);
             item.set_item("label", &v.label)?;
-            item.set_item("color", v.color)?;
+            item.set_item("color", v.color.map(u16::from))?;
             item.set_item(
                 "symbol",
                 match v.symbol {

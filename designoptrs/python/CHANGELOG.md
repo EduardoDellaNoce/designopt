@@ -65,6 +65,8 @@
   `"mm"`; 96 pixels per inch). `figure_size` with `width` or `height`, and `figure_size_units` without `figure_size`,
   raise `ValueError`.
 - `Scene3d` accepts `axis_limits` (one `[low, high]` range per coordinate) and `title`; `definition` returns both.
+- `Scene3d.definition` returns each color as a list of three integers from 0 to 255. It returned `bytes` before, so
+  `json.dumps` of a definition failed.
 - Visible change: `diagnostic_svg` honors `equal_aspect=True`/`False` (before, it kept independent scales). A
   `ColorCategory`, a `SceneLegendEntry`, or another legend entry with an empty label is no longer drawn.
 - Add the point-optimization result views `point_optimization_results_svg(iterations, designs, objective_values,

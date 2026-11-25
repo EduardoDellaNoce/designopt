@@ -22,6 +22,8 @@
   (`PlotOptions::set_figure_size` with `LengthUnit::from_name`, after the other keys; it cannot be combined with `width`
   or `height`). Results do not change for omitted keys.
 - `Scene3d` takes `axis_limits` and `title` and returns them in `definition`.
+- `Scene3d.definition` converts each `[u8; 3]` color to `[u16; 3]`, so Python receives a list of integers. PyO3 turns a
+  `[u8; 3]` into `bytes`, which JSON cannot hold.
 - New `plotting_point_results.rs`: `point_optimization_results_svg`, `pareto_archive_svg`, `scalarized_objectives_svg`,
   and `design_variable_summaries_svg` with `style` readers of the native option records. `line_type` goes through
   `HistoryRenderer::from_name`. A `None` names value maps to the native empty list (default names); an explicit empty
