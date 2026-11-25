@@ -11,8 +11,8 @@ use designopt_applications::{
 };
 use designopt_core::DesignBox;
 use designopt_examples::uav_figures::{
-    FigureCount, UavFigureInputs, catalogue_hull_vertices, cheapest_per_design_count,
-    write_family_figures,
+    FamilyKind, FigureCount, FigureSelection, UavFigureInputs, catalogue_hull_vertices,
+    cheapest_per_design_count, write_family_figures,
 };
 use designopt_examples::uav_product_family::{
     CompensationStudy, ComponentFamilySearch, ComponentMetaheuristic, IndependentDesigns,
@@ -238,11 +238,12 @@ impl Study {
     }
 }
 
-/// Draw the figures of `inputs` and return the figures that the sink received, with the count.
-fn draw(inputs: &UavFigureInputs<'_>) -> (Vec<NamedPlot>, FigureCount) {
+/// Draw the figures of `inputs` with `selection` and return the figures that the sink received, with the count.
+fn draw(inputs: &UavFigureInputs<'_>, selection: FigureSelection) -> (Vec<NamedPlot>, FigureCount) {
     let mut figures = Vec::new();
     let count = write_family_figures(
         inputs,
+        &selection,
         &mut |figure| {
             figures.push(figure);
             Ok(())
@@ -270,15 +271,17 @@ fn component_folders() -> Vec<String> {
 
 /// Every component gets its summary figures, and each figure is a complete SVG document.
 ///
-/// Fixture: the small study of `Study::run` with step 4. Expected: the sink receives exactly
+/// Fixture: the small study of `Study::run` with step 4 and `FigureSelection::default()`. Expected: the sink
+/// receives exactly
 /// `component-<k>-<name>/{solution-spaces, cost-vs-number-of-designs}` for the five components, in component
 /// order; each SVG starts with `<svg`; each solution-space figure holds the six tile titles; the motor cost figure
 /// has the title `motor: e = -0.01, complexity cost 3.5e+06`; `FigureCount { summary: 10, case: 0 }`.
-/// Regression: a missing summary figure, a figure of another name, a lost tile, or another title number format.
+/// Regression: a missing summary figure, a case figure without its switch, a figure of another name, a lost tile,
+/// or another title number format.
 #[test]
 fn summary_figures_cover_every_component() {
     let study = Study::run();
-    let (figures, count) = draw(&study.inputs());
+    let (figures, count) = draw(&study.inputs(), FigureSelection::default());
     let names: Vec<&str> = figures.iter().map(|figure| figure.name.as_str()).collect();
     let expected: Vec<String> = component_folders()
         .iter()
@@ -329,4 +332,65 @@ fn cheapest_per_design_count_keeps_the_smallest_finite_cost_of_each_count() {
     ];
     assert_eq!(cheapest_per_design_count(&points), [(1, 9.0), (2, 4.0)]);
     assert!(cheapest_per_design_count(&[]).is_empty());
+}
+
+/// The assignment switch adds exactly one figure per searched assignment of each family search.
+///
+/// Fixture: the small study of `Study::run` with step 4 and `FigureSelection { assignment_figures: true }`.
+/// Expected: beside the summary figures of `summary_figures_cover_every_component`, the sink receives exactly one
+/// `component-<k>-<name>/<kind>/assignment-<n>` for each candidate `n` (one-based position in the candidates of the
+/// family result) with bounds, for the box, component, and compensation families of every component, and none for a
+/// candidate without bounds; every name occurs once; `FigureCount::case` equals the number of these names.
+/// Regression: an assignment figure for an assignment that had no cost search, a missing one, or a wrong count.
+#[test]
+fn case_figures_add_one_assignment_figure_per_searched_assignment() {
+    let study = Study::run();
+    let inputs = study.inputs();
+    let (figures, count) = draw(
+        &inputs,
+        FigureSelection {
+            assignment_figures: true,
+        },
+    );
+    let mut expected = Vec::new();
+    for (index, folder) in component_folders().iter().enumerate() {
+        let families = [
+            (FamilyKind::Box, &study.box_families[index]),
+            (
+                FamilyKind::Component,
+                &study.component_families[index].family,
+            ),
+            (
+                FamilyKind::Compensation,
+                study.compensation.families()[index],
+            ),
+        ];
+        for (kind, result) in families {
+            for (position, candidate) in result.candidates.iter().flatten().enumerate() {
+                if candidate.bounds.is_some() {
+                    expected.push(format!(
+                        "{folder}/{}/assignment-{}",
+                        kind.as_str(),
+                        position + 1
+                    ));
+                }
+            }
+        }
+    }
+    let mut cases: Vec<&str> = figures
+        .iter()
+        .map(|figure| figure.name.as_str())
+        .filter(|name| name.contains("/assignment-"))
+        .collect();
+    assert!(!expected.is_empty());
+    assert_eq!(cases.len(), count.case);
+    assert_eq!(count.case, expected.len());
+    cases.sort_unstable();
+    expected.sort_unstable();
+    assert_eq!(cases, expected);
+    assert!(
+        figures
+            .iter()
+            .all(|figure| figure.plot.svg.starts_with("<svg"))
+    );
 }

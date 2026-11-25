@@ -522,9 +522,11 @@ The `uav_figures` module draws the figures (`write_family_figures`), with the pa
 | --- | --- |
 | Solution spaces: a tile of all products, then one tile per product, with the box solution space (dashed), the component solution space (solid, light fill), with `--compensation` the compensation space (dotted, darker fill), and the catalogue hull (black) | `component-<k>-<name>/solution-spaces.svg` |
 | Cost comparison: the cost of each assignment of the box (yellow squares), component (blue circles), and compensation (purple diamonds) family searches against its number of component designs, a line through the cheapest cost of each number (dashed, solid, dotted), and the component cost of the independent designs (grey cross); the title gives the economies-of-scale exponent and the complexity cost | `component-<k>-<name>/cost-vs-number-of-designs.svg` |
+| One assignment of one family search (`<kind>` is `box`, `component`, or `compensation`; `<n>` the one-based position of the assignment in the candidates of the search): the solution space of each product in the color of its group, the catalogue hull, and per group the group bounds (dashed), the start (cross), and the optimized design (circle, only with a finite cost); the title gives the one-based group labels and the cost | `component-<k>-<name>/<kind>/assignment-<n>.svg` |
 
 `<k>` is the one-based component number and `<name>` the lowercase component name (`motor`, `frame`, `esc`, `battery`,
-`propeller`). Components of two coordinates (frame, controller) use 2D tiles in three columns; the others use 3D scenes in
+`propeller`). A saved run draws an assignment figure for every assignment that had a cost search (`FigureSelection`);
+an assignment rejected before any cost search gets none. Components of two coordinates (frame, controller) use 2D tiles in three columns; the others use 3D scenes in
 two columns. Each product has one color, and the legend of the first tile names the products and the kinds of space.
 The regions are drawn from their vertices, which a complete vertex enumeration of their planes gives with the DesignOptPy
 tolerance `1e-9`; a region without area or volume is not drawn, and the run then prints how many regions it leaves out.

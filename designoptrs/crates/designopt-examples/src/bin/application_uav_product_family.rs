@@ -54,7 +54,7 @@ use designopt_applications::{
     QuadrotorComponent, bundled_quadrotor_catalogues, load_quadrotor_catalogues,
 };
 use designopt_core::parallel::WorkerCount;
-use designopt_examples::uav_figures::{UavFigureInputs, write_family_figures};
+use designopt_examples::uav_figures::{FigureSelection, UavFigureInputs, write_family_figures};
 use designopt_examples::uav_product_family::{
     ComponentFamilySearch, ComponentMetaheuristic, UavStudyOptions, box_family_design,
     cheapest_assignment, commonality_heuristic, compensation_study, component_family_design,
@@ -857,6 +857,9 @@ fn main() -> Result<(), Error> {
                 compensation: compensation.as_ref(),
                 metaheuristic: metaheuristic.as_deref(),
                 independent: &independent,
+            },
+            &FigureSelection {
+                assignment_figures: true,
             },
             &mut |figure| out.write_svg(&format!("{}.svg", figure.name), &figure.plot),
             &mut |line| say!(out, "{line}"),

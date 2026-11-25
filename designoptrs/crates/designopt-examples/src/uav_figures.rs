@@ -11,8 +11,12 @@
 //! two coordinates use 2D tiles; components of three coordinates use 3D scenes. The cost figure
 //! `component-<k>-<name>/cost-vs-number-of-designs` shows the family cost of each assignment of each
 //! family search against its number of component designs, a line through the cheapest cost of each
-//! number, and the component cost of the independent designs. The convergence and work-count
-//! figures are not drawn yet.
+//! number, and the component cost of the independent designs. With
+//! [`FigureSelection::assignment_figures`], each assignment of each family search that had a cost
+//! search gets a figure `component-<k>-<name>/<kind>/assignment-<n>`: the solution space of each
+//! product in the color of its group, the catalogue hull, and per group the group bounds (dashed),
+//! the start (cross), and the optimized design (circle, only with a finite cost). The convergence
+//! and work-count figures are not drawn yet.
 //!
 //! Theory: a planar region is the intersection of its envelope box and its retained cuts, so it
 //! is a convex polytope. Its vertices come from a complete vertex enumeration of its planes with
@@ -32,6 +36,10 @@
 //!   at the depth of its nearest point. The facet outlines stay drawn, so every region stays
 //!   visible. Dashed segments (box solution spaces) are reference geometry: the renderer draws
 //!   them first and those behind the center of the data box at 40 % opacity.
+//! - In 3D assignment figures, a point has no marker shape, so the start is a point of radius 3
+//!   pixels and the optimized design a point of radius 6 pixels. A scene legend key has no size,
+//!   so the two keys look the same, and the scene legend appends to each point key the number of
+//!   points in its color: the neutral keys count only the points of a fifth group.
 //!
 //! Colors follow the color roles of the plotting crate: products take [`PRODUCT_COLORS`] (no
 //! green or red, which mean good and bad), the catalogue hull is [`HULL_COLOR`], and the legend
@@ -48,11 +56,13 @@ use designopt_core::{DesignBox, DesignOptError, Result, format_general};
 use designopt_plotting::style::{BLUE, CYAN, MarkerShape, NEUTRAL_COLOR, PURPLE, YELLOW};
 use designopt_plotting::{
     BoxSceneStyle, Camera3d, Line3d, LinePattern, NamedPlot, OverlayGeometry, OverlayLayer,
-    OverlayOptions, PlotOptions, Scene3d, SceneLegendEntry, SceneSymbol, SvgPlot, Triangle3d,
-    box_scene, overlay_svg, scene3d_svg, svg_grid_with_title,
+    OverlayOptions, PlotOptions, Point3d, Scene3d, SceneLegendEntry, SceneSymbol, SvgPlot,
+    Triangle3d, box_scene, overlay_svg, scene3d_svg, svg_grid_with_title,
 };
 use designopt_regions::{CandidateRegion, Region};
-use designopt_sso::family::FamilyOptimizationResult;
+use designopt_sso::family::{
+    CommonalityValidationResult, FamilyOptimizationCandidate, FamilyOptimizationResult,
+};
 use ndarray::{Array1, Array2};
 
 use crate::uav_product_family::{
@@ -73,6 +83,17 @@ const VERTEX_TOLERANCE: f64 = 1e-9;
 
 /// Smallest absolute determinant of the unit normals of a plane combination that gives a vertex.
 const DETERMINANT_TOLERANCE: f64 = 1e-10;
+
+/// Width of the product regions and boxes of the assignment figures in pixels.
+const MEMBER_WIDTH: f64 = 1.4;
+/// Width of the catalogue hull of the assignment figures in pixels.
+const HULL_ASSIGNMENT_WIDTH: f64 = 2.1;
+/// Size of the start and optimized-design markers of the 2D assignment figures in pixels.
+const DESIGN_MARKER: f64 = 10.0;
+/// Radius of the start point of the 3D assignment figures in pixels.
+const START_RADIUS: f64 = 3.0;
+/// Radius of the optimized-design point of the 3D assignment figures in pixels.
+const OPTIMIZED_RADIUS: f64 = 6.0;
 
 /// Width of the cheapest-cost lines of the cost figure in pixels.
 const CHEAPEST_WIDTH: f64 = 2.8;
@@ -618,12 +639,22 @@ pub struct UavFigureInputs<'a> {
     pub independent: &'a IndependentDesigns,
 }
 
+/// The case figures that one call of [`write_family_figures`] draws in addition to the summary figures.
+///
+/// `Default` draws no case figure.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FigureSelection {
+    /// Draw one figure per assignment that had a cost search, for each component and family search
+    /// (`component-<k>-<name>/<kind>/assignment-<n>`). Default false. The binary sets it when the run saves.
+    pub assignment_figures: bool,
+}
+
 /// Number of figures that one call of [`write_family_figures`] handed to its sink.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct FigureCount {
     /// Summary figures: the solution-space and cost figures of each component.
     pub summary: usize,
-    /// Case figures: none yet.
+    /// Case figures: the assignment figures.
     pub case: usize,
 }
 
@@ -1176,6 +1207,397 @@ fn cost_figure(inputs: &UavFigureInputs<'_>, component: QuadrotorComponent) -> R
     )
 }
 
+/// The commonality evidence of one family search, which holds the witness of each feasible pattern.
+///
+/// The box family has none (its starts are the midpoints of the group bounds). The component family reads the
+/// component family search of step 3; the compensation family reads the shared family searches of step 4 for the
+/// four shared components and the propeller family search for the propeller.
+fn commonality<'a>(
+    inputs: &UavFigureInputs<'a>,
+    kind: FamilyKind,
+    index: usize,
+) -> Option<&'a CommonalityValidationResult> {
+    match kind {
+        FamilyKind::Box => None,
+        FamilyKind::Component => Some(&inputs.component_families[index].commonality),
+        FamilyKind::Compensation => inputs.compensation.map(|study| {
+            &study
+                .shared_families
+                .get(index)
+                .unwrap_or(&study.propeller_family)
+                .commonality
+        }),
+    }
+}
+
+/// Bounds, start, and optimized design of one group of an assignment.
+struct GroupGeometry {
+    /// Lower bounds of the group design.
+    lower: Array1<f64>,
+    /// Upper bounds of the group design.
+    upper: Array1<f64>,
+    /// Start of the group, or `None` when no start is known.
+    start: Option<Array1<f64>>,
+    /// Optimized design of the group, only with a finite cost and a complete finite design.
+    optimized: Option<Array1<f64>>,
+}
+
+/// Return the bounds, the start, and the optimized design of each group of one searched candidate.
+///
+/// Group `g` occupies the packed coordinates `g * width .. (g + 1) * width` of the candidate bounds and design.
+/// The start of a box group is the midpoint of its bounds. The start of a region group is the witness of the
+/// feasible commonality pattern whose members are the group members; a group without such a pattern has no start.
+fn group_geometry(
+    candidate: &FamilyOptimizationCandidate,
+    bounds: &DesignBox,
+    width: usize,
+    kind: FamilyKind,
+    commonality: Option<&CommonalityValidationResult>,
+) -> Result<Vec<GroupGeometry>> {
+    let assignment = &candidate.assignment;
+    let groups = assignment.number_of_groups();
+    if bounds.dimension() != groups * width {
+        return Err(DesignOptError::InvalidInput(
+            "assignment bounds must hold one box per group".into(),
+        ));
+    }
+    let block = |values: &Array1<f64>, group: usize| -> Array1<f64> {
+        values
+            .slice_axis(
+                ndarray::Axis(0),
+                ndarray::Slice::from(group * width..(group + 1) * width),
+            )
+            .to_owned()
+    };
+    let finite_cost = candidate.cost.is_some_and(f64::is_finite);
+    let design = candidate.design.as_ref().filter(|design| {
+        finite_cost && design.len() == groups * width && design.iter().all(|v| v.is_finite())
+    });
+    Ok(assignment
+        .memberships()
+        .iter()
+        .enumerate()
+        .map(|(group, members)| {
+            let lower = block(bounds.lower(), group);
+            let upper = block(bounds.upper(), group);
+            let start = match kind {
+                FamilyKind::Box => Some((&lower + &upper) * 0.5),
+                _ => commonality.and_then(|evidence| {
+                    evidence
+                        .patterns
+                        .iter()
+                        .position(|pattern| {
+                            pattern.len() == assignment.groups().len()
+                                && pattern
+                                    .iter()
+                                    .enumerate()
+                                    .all(|(product, &member)| member == members.contains(&product))
+                        })
+                        .and_then(|row| evidence.designs.get(row))
+                        .filter(|witness| witness.len() == width)
+                        .cloned()
+                }),
+            };
+            GroupGeometry {
+                optimized: design.map(|design| block(design, group)),
+                lower,
+                upper,
+                start,
+            }
+        })
+        .collect())
+}
+
+/// Draw the figure of one searched assignment of one component and family search: the solution space of each
+/// product in the color of its group, the catalogue hull, and per group the bounds, the start, and the optimized
+/// design.
+fn assignment_figure(
+    inputs: &UavFigureInputs<'_>,
+    drawables: &Drawables,
+    component: QuadrotorComponent,
+    kind: FamilyKind,
+    candidate: &FamilyOptimizationCandidate,
+    bounds: &DesignBox,
+) -> Result<SvgPlot> {
+    let index = component.output_column();
+    let columns = component_columns(component);
+    let width = columns.len();
+    let labels = axis_labels(component);
+    let names = &inputs.problem.variant_names;
+    let assignment = &candidate.assignment;
+    let geometry = group_geometry(
+        candidate,
+        bounds,
+        width,
+        kind,
+        commonality(inputs, kind, index),
+    )?;
+    let one_based: Vec<String> = assignment
+        .groups()
+        .iter()
+        .map(|group| (group + 1).to_string())
+        .collect();
+    let title = format!(
+        "{}, {}: groups [{}]; cost {}",
+        component_name(component),
+        kind.label(),
+        one_based.join(", "),
+        candidate
+            .cost
+            .filter(|cost| cost.is_finite())
+            .map_or_else(|| "unavailable".to_string(), g4)
+    );
+    let region = |product: usize| -> Option<&DrawableHull> {
+        match kind {
+            FamilyKind::Box => None,
+            FamilyKind::Component => drawables.component[product][index].as_ref(),
+            FamilyKind::Compensation => drawables
+                .compensation
+                .as_ref()
+                .and_then(|regions| regions[product][index].as_ref()),
+        }
+    };
+    let catalogue = drawables.catalogue[index].as_ref();
+    let any_start = geometry.iter().any(|group| group.start.is_some());
+    let any_optimized = geometry.iter().any(|group| group.optimized.is_some());
+    let member_names = |group: usize| -> String {
+        assignment.memberships()[group]
+            .iter()
+            .map(|&product| names[product])
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let member_fill = if kind == FamilyKind::Box { 0.0 } else { 0.1 };
+    if width == 3 {
+        let mut scene = Scene3d {
+            title,
+            ..Default::default()
+        };
+        for (product, &group) in assignment.groups().iter().enumerate() {
+            let color = PRODUCT_COLORS[group % PRODUCT_COLORS.len()];
+            if kind == FamilyKind::Box {
+                let (lower, upper) = product_box(inputs.spaces, product, &columns);
+                box_scene_3d(
+                    &mut scene,
+                    &lower,
+                    &upper,
+                    color,
+                    LinePattern::Solid,
+                    MEMBER_WIDTH,
+                )?;
+            } else if let Some(hull) = region(product) {
+                hull_scene_3d(
+                    &mut scene,
+                    hull,
+                    color,
+                    member_fill,
+                    LinePattern::Solid,
+                    MEMBER_WIDTH,
+                );
+            }
+        }
+        if let Some(hull) = catalogue {
+            hull_scene_3d(
+                &mut scene,
+                hull,
+                HULL_COLOR,
+                0.0,
+                LinePattern::Solid,
+                HULL_ASSIGNMENT_WIDTH,
+            );
+        }
+        for (group, values) in geometry.iter().enumerate() {
+            let color = PRODUCT_COLORS[group % PRODUCT_COLORS.len()];
+            box_scene_3d(
+                &mut scene,
+                &values.lower,
+                &values.upper,
+                color,
+                LinePattern::Dashed,
+                BOX_WIDTH,
+            )?;
+            for (design, radius) in [
+                (&values.start, START_RADIUS),
+                (&values.optimized, OPTIMIZED_RADIUS),
+            ] {
+                if let Some(design) = design {
+                    scene.points.push(Point3d {
+                        position: [design[0], design[1], design[2]],
+                        color,
+                        radius,
+                    });
+                }
+            }
+            scene.legend.push(SceneLegendEntry {
+                label: format!("Group {}: {}", group + 1, member_names(group)),
+                color,
+                // Box members are outlines only, so a surface key would have no triangle to take its opacity from.
+                symbol: if kind == FamilyKind::Box {
+                    SceneSymbol::Line
+                } else {
+                    SceneSymbol::Surface
+                },
+            });
+        }
+        scene.legend.push(SceneLegendEntry {
+            label: "Group bounds".into(),
+            color: NEUTRAL_COLOR,
+            symbol: SceneSymbol::DashedLine,
+        });
+        for (shown, label) in [(any_start, "Start"), (any_optimized, "Optimized design")] {
+            if shown {
+                scene.legend.push(SceneLegendEntry {
+                    label: label.into(),
+                    color: NEUTRAL_COLOR,
+                    symbol: SceneSymbol::Point,
+                });
+            }
+        }
+        if catalogue.is_some() {
+            scene.legend.push(SceneLegendEntry {
+                label: "Physical feasibility".into(),
+                color: HULL_COLOR,
+                symbol: SceneSymbol::Line,
+            });
+        }
+        let camera = Camera3d {
+            normalize_axes: true,
+            axis_labels: [labels[0], labels[1], labels[2]].map(String::from),
+            ..Default::default()
+        };
+        return scene3d_svg(
+            &scene,
+            &camera,
+            &PlotOptions {
+                width: 640,
+                height: 500,
+                ..Default::default()
+            },
+        );
+    }
+    let mut layers = Vec::new();
+    for (product, &group) in assignment.groups().iter().enumerate() {
+        let color = PRODUCT_COLORS[group % PRODUCT_COLORS.len()];
+        if kind == FamilyKind::Box {
+            let (lower, upper) = product_box(inputs.spaces, product, &columns);
+            box_layer_2d(
+                &mut layers,
+                &lower,
+                &upper,
+                color,
+                LinePattern::Solid,
+                MEMBER_WIDTH,
+            );
+        } else if let Some(hull) = region(product) {
+            hull_layer_2d(
+                &mut layers,
+                hull,
+                color,
+                member_fill,
+                LinePattern::Solid,
+                MEMBER_WIDTH,
+            );
+        }
+    }
+    if let Some(hull) = catalogue {
+        hull_layer_2d(
+            &mut layers,
+            hull,
+            HULL_COLOR,
+            0.0,
+            LinePattern::Solid,
+            HULL_ASSIGNMENT_WIDTH,
+        );
+    }
+    for (group, values) in geometry.iter().enumerate() {
+        let color = PRODUCT_COLORS[group % PRODUCT_COLORS.len()];
+        box_layer_2d(
+            &mut layers,
+            &values.lower,
+            &values.upper,
+            color,
+            LinePattern::Dashed,
+            BOX_WIDTH,
+        );
+        for (design, shape) in [
+            (&values.start, MarkerShape::Cross),
+            (&values.optimized, MarkerShape::Circle),
+        ] {
+            if let Some(design) = design {
+                layers.push(OverlayLayer {
+                    label: String::new(),
+                    color,
+                    geometry: OverlayGeometry::Markers {
+                        points: vec![[design[0], design[1]]],
+                        shape,
+                        size: DESIGN_MARKER,
+                    },
+                });
+            }
+        }
+    }
+    for group in 0..geometry.len() {
+        layers.push(legend_layer(
+            &format!("Group {}: {}", group + 1, member_names(group)),
+            PRODUCT_COLORS[group % PRODUCT_COLORS.len()],
+            OverlayGeometry::Polygon {
+                vertices: Vec::new(),
+                fill_opacity: member_fill,
+                outline: Some(LinePattern::Solid),
+                line_width: MEMBER_WIDTH,
+            },
+        ));
+    }
+    layers.push(legend_layer(
+        "Group bounds",
+        NEUTRAL_COLOR,
+        OverlayGeometry::Polyline {
+            points: Vec::new(),
+            pattern: LinePattern::Dashed,
+            line_width: BOX_WIDTH,
+        },
+    ));
+    for (shown, label, shape) in [
+        (any_start, "Start", MarkerShape::Cross),
+        (any_optimized, "Optimized design", MarkerShape::Circle),
+    ] {
+        if shown {
+            layers.push(legend_layer(
+                label,
+                NEUTRAL_COLOR,
+                OverlayGeometry::Markers {
+                    points: Vec::new(),
+                    shape,
+                    size: DESIGN_MARKER,
+                },
+            ));
+        }
+    }
+    if catalogue.is_some() {
+        layers.push(legend_layer(
+            "Physical feasibility",
+            HULL_COLOR,
+            OverlayGeometry::Polyline {
+                points: Vec::new(),
+                pattern: LinePattern::Solid,
+                line_width: HULL_ASSIGNMENT_WIDTH,
+            },
+        ));
+    }
+    overlay_svg(
+        &layers,
+        &OverlayOptions::default(),
+        &PlotOptions {
+            title,
+            x_label: labels[0].into(),
+            y_label: labels[1].into(),
+            width: 640,
+            height: 500,
+            ..Default::default()
+        },
+    )
+}
+
 /// Build every figure of the study in the drawing order of the figure contract and hand each to `sink` at once.
 ///
 /// Inputs: the results of a completed study (`inputs`); `sink` receives each figure as a [`NamedPlot`] whose name
@@ -1185,7 +1607,10 @@ fn cost_figure(inputs: &UavFigureInputs<'_>, component: QuadrotorComponent) -> R
 /// Order and progress lines: when a region or catalogue hull cannot be reconstructed, the line
 /// `{n} solution-space regions or catalogue hulls cannot be reconstructed and are not drawn.` comes first. Then, for
 /// each component in design-column order: `Drawing the figures of component {name}.`, the solution-space figure
-/// `component-<k>-<name>/solution-spaces`, the cost figure `component-<k>-<name>/cost-vs-number-of-designs`, and
+/// `component-<k>-<name>/solution-spaces`, the cost figure `component-<k>-<name>/cost-vs-number-of-designs`, with
+/// `selection.assignment_figures` the assignment figures of each family search that ran (box, component, then
+/// compensation) as `component-<k>-<name>/<kind>/assignment-<n>` (`n` the one-based position of the candidate in
+/// the family result; a candidate without bounds had no cost search and gets no figure), and
 /// `Figures of component {name}: {t:.1} s.`
 ///
 /// Output: the number of figures handed to the sink. The function draws only; it saves nothing itself.
@@ -1193,6 +1618,7 @@ fn cost_figure(inputs: &UavFigureInputs<'_>, component: QuadrotorComponent) -> R
 /// the plot functions; the first error of `sink`, which stops the call.
 pub fn write_family_figures(
     inputs: &UavFigureInputs<'_>,
+    selection: &FigureSelection,
     sink: &mut dyn FnMut(NamedPlot) -> Result<()>,
     progress: &mut dyn FnMut(&str),
 ) -> Result<FigureCount> {
@@ -1235,6 +1661,24 @@ pub fn write_family_figures(
             plot: cost_figure(inputs, component)?,
         })?;
         count.summary += 2;
+        if selection.assignment_figures {
+            for (kind, result) in family_results(inputs, component.output_column()) {
+                let candidates = result.candidates.as_deref().unwrap_or_default();
+                for (position, candidate) in candidates.iter().enumerate() {
+                    // A candidate without bounds was rejected before any cost search.
+                    let Some(bounds) = &candidate.bounds else {
+                        continue;
+                    };
+                    sink(NamedPlot {
+                        name: format!("{folder}/{}/assignment-{}", kind.as_str(), position + 1),
+                        plot: assignment_figure(
+                            inputs, &drawables, component, kind, candidate, bounds,
+                        )?,
+                    })?;
+                    count.case += 1;
+                }
+            }
+        }
         progress(&format!(
             "Figures of component {name}: {:.1} s.",
             started.elapsed().as_secs_f64()

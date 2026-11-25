@@ -45,6 +45,14 @@
   of the independent designs, with the title `<name>: e = <e>, complexity cost <c>` (four significant digits), as
   DesignOptPy draws it. It replaces `component-<k>-<name>-cost-vs-designs.svg`, a scatter of the box and component
   costs without the compensation family, the cheapest lines, and the independent reference.
+- Add the assignment figures and `FigureSelection { assignment_figures }` (default false), the new second input of
+  `write_family_figures`: one figure `component-<k>-<name>/<kind>/assignment-<n>.svg` per assignment of each family
+  search that had a cost search (`FamilyOptimizationCandidate::bounds` is `Some`), counted in `FigureCount::case`. It
+  draws the solution space of each product in the color of its group (`PRODUCT_COLORS[g]`), the catalogue hull, and per
+  group the bounds, the start (the box midpoint, or the commonality witness of the group's pattern), and the optimized
+  design only with a finite cost; the legend names the members of each group, and the title gives the one-based group
+  labels and the cost or `unavailable`. The binary sets the switch when the run saves. Formerly the binary drew no
+  assignment figure.
 
 ### Batch figures
 
