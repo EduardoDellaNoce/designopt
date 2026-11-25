@@ -56,7 +56,7 @@ from typing import TYPE_CHECKING, Final, Literal, NamedTuple, TypedDict, cast
 import numpy as np
 from numpy.typing import ArrayLike
 
-from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord
+from designoptpy.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord
 from designoptpy.core.geometry import Box
 from designoptpy.core.io import RunArchive
 from designoptpy.core.sampling import copy_generator
@@ -256,7 +256,7 @@ def _positive_radius(value: float, name: str) -> float:
     return radius
 
 
-def _definition_arrays(region: CandidateRegion, width: int) -> tuple[FloatArray, ArrayLike]:
+def _definition_arrays(region: CandidateRegion, width: int) -> tuple[FloatArray, BoolArray]:
     """Return the definition samples and labels of a region, or empty arrays without them.
 
     Parameters
@@ -268,7 +268,7 @@ def _definition_arrays(region: CandidateRegion, width: int) -> tuple[FloatArray,
 
     Returns
     -------
-    tuple[FloatArray, ArrayLike]
+    tuple[FloatArray, BoolArray]
         ``(definition.samples, definition.is_inside)``, or ``(np.empty((0, width)),
         np.empty(0, dtype=bool))`` when the region has retained no definition.
     """

@@ -201,11 +201,14 @@ The tutorials are all short; the [tutorial guide](tutorials/README.md#relative-r
 | --- | --- | --- | --- |
 | `simple_examples/solution_space_sphere.py` | 1 (reference) | none | short |
 | `simple_examples/geometric_models.py` | about 0.2 | none | short |
+| `simple_examples/hollow_sphere_projection.py` | about 0.6 | none | short |
 | `simple_examples/point_optimization.py` | about 0.7 | none | short |
 | `simple_examples/product_family_design.py` | about 0.7 | none | short |
 | `simple_examples/data_to_model_to_solution_space.py` | about 1.1 | none | short |
 | `simple_examples/visualize_benchmark_functions.py` | about 1.8 | none | short |
 | `simple_examples/inspect_optimization_decisions.py` | about 2.3 | none | short |
+| `simple_examples/hollow_sphere_component_solution_spaces.py` | about 13 | about 11 | medium |
+| `simple_examples/hollow_sphere_surrogate_comparison.py` | about 90 | about 17 | long |
 | `simple_examples/benchmarking_solution_compensation_spaces.py` | about 140 | about 2.5 | long |
 | `simple_examples/benchmarking_surrogate.py` | about 150 | about 1.9 | long |
 | `application_examples/quadrotor_uav.py` | about 0.3 | none | short |
@@ -219,6 +222,11 @@ The tutorials are all short; the [tutorial guide](tutorials/README.md#relative-r
 
 The default runs of the four long studies were not measured again.
 Their values come from earlier measurements, which also opened no window.
+
+The three hollow-sphere rows come from one later session on a development computer, under heavy load from other work.
+That session timed the reference script 11 times and used its shortest run.
+The default runs of the hollow-sphere component and surrogate studies are single runs.
+Most of the time of the component study goes to its figures, the case figures included, so its fast first run is almost as long as its default run.
 
 The default continuous-area study is too long for one timed run, so its value is an estimate.
 The four runs with 500 samples (division counts 1 to 4) and the run with 4 divisions and 100 samples were timed one by one.
