@@ -1026,3 +1026,47 @@ def test_run_saves_views_and_summaries(tmp_path: Path) -> None:
                 arrays["retained_row_indices"], record.retained_row_indices
             )
     assert len(set(plt.get_fignums()) - open_figures) == 3
+
+
+def test_numpy_integer_settings_give_a_readable_summary_file(tmp_path: Path) -> None:
+    """A run with NumPy integer settings writes the summary file with plain integers.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory that receives the run folder.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    The counts and the output index accept NumPy integers, because counts often come from
+    arrays. The ``json`` module cannot write a NumPy integer, so the run must record the
+    settings and the counts of the 2 by 2 Booth grid as built-in integers.
+
+    Regression: ``TypeError: Object of type int64 is not JSON serializable`` after the
+    evaluation, when the summary file is written.
+    """
+    (result,) = run(
+        keys=("Booth",),
+        n_samples_2d=np.int64(4),
+        max_retained_points=np.int64(3),
+        output_index=np.int64(0),
+        create_figures=False,
+        results_folder=tmp_path,
+        show_figures=False,
+    )
+    (run_folder,) = (tmp_path / "visualize_benchmark_functions").iterdir()
+    summary = json.loads((run_folder / "benchmark_summaries.json").read_text(encoding="utf-8"))
+    assert summary["options"]["n_samples_2d"] == 4
+    assert summary["options"]["max_retained_points"] == 3
+    (saved,) = summary["benchmarks"]
+    assert saved["number_samples_requested"] == 4
+    assert saved["number_evaluations"] == 4
+    assert saved["grid_shape"] == [2, 2]
+    assert saved["retained_rows"] == 3
+    assert saved["projection"]["output_index"] == 0
+    assert type(result.number_evaluations) is int

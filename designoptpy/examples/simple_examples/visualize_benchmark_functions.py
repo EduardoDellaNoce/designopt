@@ -492,20 +492,23 @@ def _check_counts(
     batch_size: int,
     max_retained_points: int,
     output_index: int,
-) -> None:
+) -> tuple[int, int, int, int, int, int]:
     """Check the five positive counts and the nonnegative output index of a request.
 
     Parameters
     ----------
     n_samples_1d, n_samples_2d, n_samples_high_d, batch_size, max_retained_points : int
-        Positive integers.
+        Positive integers: Python or NumPy integers.
     output_index : int
-        Nonnegative integer.
+        Nonnegative integer: a Python or NumPy integer.
 
     Returns
     -------
-    None
-        No return value.
+    tuple of int
+        ``(n_samples_1d, n_samples_2d, n_samples_high_d, batch_size, max_retained_points,
+        output_index)`` as built-in integers. A NumPy integer becomes an ``int``, so the
+        summary records and ``benchmark_summaries.json`` hold plain integers, which the
+        ``json`` module can write.
 
     Raises
     ------
@@ -514,15 +517,14 @@ def _check_counts(
     ValueError
         If a count is below one or ``output_index`` is negative.
     """
-    for name, value in (
-        ("n_samples_1d", n_samples_1d),
-        ("n_samples_2d", n_samples_2d),
-        ("n_samples_high_d", n_samples_high_d),
-        ("batch_size", batch_size),
-        ("max_retained_points", max_retained_points),
-    ):
-        validate_integer(value, name, minimum=1)
-    validate_integer(output_index, "output_index", minimum=0)
+    return (
+        validate_integer(n_samples_1d, "n_samples_1d", minimum=1),
+        validate_integer(n_samples_2d, "n_samples_2d", minimum=1),
+        validate_integer(n_samples_high_d, "n_samples_high_d", minimum=1),
+        validate_integer(batch_size, "batch_size", minimum=1),
+        validate_integer(max_retained_points, "max_retained_points", minimum=1),
+        validate_integer(output_index, "output_index", minimum=0),
+    )
 
 
 def _check_output_index(entry: BenchmarkDefinition, key: str, output_index: int) -> None:
@@ -636,7 +638,15 @@ def compute_benchmark_statistics(
     certificate of the continuous minimum; the good share describes the samples only.
     """
     entry = BENCHMARK_REGISTRY[key]
-    _check_counts(
+    # Built-in integers from here on, so the record holds no NumPy integer.
+    (
+        n_samples_1d,
+        n_samples_2d,
+        n_samples_high_d,
+        batch_size,
+        max_retained_points,
+        output_index,
+    ) = _check_counts(
         n_samples_1d=n_samples_1d,
         n_samples_2d=n_samples_2d,
         n_samples_high_d=n_samples_high_d,
@@ -1572,7 +1582,15 @@ def run(
     # Check every input first, so an invalid request raises before the run folder exists.
     for key in keys:
         BENCHMARK_REGISTRY[key]
-    _check_counts(
+    # Built-in integers from here on, so the JSON summary can record the options.
+    (
+        n_samples_1d,
+        n_samples_2d,
+        n_samples_high_d,
+        batch_size,
+        max_retained_points,
+        output_index,
+    ) = _check_counts(
         n_samples_1d=n_samples_1d,
         n_samples_2d=n_samples_2d,
         n_samples_high_d=n_samples_high_d,
