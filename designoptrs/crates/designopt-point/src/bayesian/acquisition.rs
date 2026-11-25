@@ -65,10 +65,17 @@ fn standard_normal_pdf(z: f64) -> f64 {
 /// # Algorithm
 ///
 /// With the improvement `I = current_best - mean - exploration` and the latent deviation `s`:
-/// `EI = I Phi(I / s) + s phi(I / s)` for `s > 0`, and `EI = max(I, 0)` for `s = 0`. A tiny
-/// deviation gives `z = +-inf`; then `Phi` is 0 or 1 and `phi` is 0, so the formula reaches the
-/// deterministic limit without NaN. No absolute cutoff in objective units is used, because such
-/// a cutoff would depend on the objective scale.
+/// `EI = max(I Phi(I / s) + s phi(I / s), 0)` for `s > 0`, and `EI = max(I, 0)` for `s = 0`. A
+/// tiny deviation gives `z = +-inf`; then `Phi` is 0 or 1 and `phi` is 0, so the formula reaches
+/// the deterministic limit without NaN. No absolute cutoff in objective units is used, because
+/// such a cutoff would depend on the objective scale.
+///
+/// The clamp at zero is exact. For `z = I / s` below about -37, the two terms are subnormal
+/// numbers of almost equal size and opposite sign, and the exact value is smaller than their
+/// rounding error: at `z = -38.4` their sum is `-1.24e-322`. The true value is nonnegative, so
+/// only a result below the rounding error of the two terms changes, and it becomes zero. A NaN
+/// score stays NaN, so the solver check still reports it. The expected improvement of
+/// `designopt_surrogate::expected_improvement` uses the same clamp.
 ///
 /// # Errors
 ///
@@ -89,7 +96,11 @@ pub fn expected_improvement(
                 let improvement = current_best - mean - exploration;
                 if deviation > 0.0 {
                     let z = improvement / deviation;
-                    improvement * standard_normal_cdf(z) + deviation * standard_normal_pdf(z)
+                    let value =
+                        improvement * standard_normal_cdf(z) + deviation * standard_normal_pdf(z);
+                    // The exact value is nonnegative; this removes a negative rounding residue of
+                    // the far tail. `f64::max` would also turn NaN into zero.
+                    if value < 0.0 { 0.0 } else { value }
                 } else {
                     improvement.max(0.0)
                 }
