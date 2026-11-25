@@ -900,6 +900,7 @@ The file records no absolute path and no source text.
 
 The reader checks the file size against `maximum_file_bytes` of its `InputLimits` before it reads.
 It rejects the bare tokens `NaN`, `Infinity`, and `-Infinity`, a JSON `null`, an unknown tag, another schema, and a missing envelope key with `ValueError`.
+It also rejects a number outside the float64 range, such as `1e999`, which would otherwise read as infinity: the format holds an infinity only as a tag.
 It returns the document with each tag decoded: `None` for unavailable, and NaN or an infinity for a nonfinite tag.
 Arrays stay nested lists; convert them with `numpy.asarray`.
 

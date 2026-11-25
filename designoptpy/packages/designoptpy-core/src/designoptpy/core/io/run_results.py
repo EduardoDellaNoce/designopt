@@ -274,6 +274,35 @@ def _reject_constant(token: str) -> float:
     raise ValueError(f"run results file holds the non-JSON token {token}; expected a tag")
 
 
+def _finite_number(text: str) -> float:
+    """Parse one JSON number with a fraction or an exponent, and reject an overflow.
+
+    Parameters
+    ----------
+    text : str
+        Text of a JSON number that has a fraction or an exponent, such as ``"1.5"`` or
+        ``"1e999"``.
+
+    Returns
+    -------
+    float
+        The finite float64 value of ``text``.
+
+    Raises
+    ------
+    ValueError
+        If the value lies outside the float64 range, such as ``1e999``. ``float`` would
+        return an infinity, and a file of the format holds an infinity only as a tag.
+    """
+    value = float(text)
+    if not math.isfinite(value):
+        raise ValueError(
+            f"run results file holds the number {text} outside the float64 range; "
+            "expected a finite number or a tag"
+        )
+    return value
+
+
 def _decoded_value(value: object, path: str) -> RunResultsValue:
     """Replace the tags of one parsed JSON value with ``None``, NaN, and infinities.
 
@@ -344,15 +373,18 @@ def read_run_results(
         If the file cannot be read, such as ``FileNotFoundError``.
     ValueError
         If the file is larger than ``maximum_file_bytes``, is not UTF-8 strict JSON (also for
-        the bare tokens ``NaN``, ``Infinity``, and ``-Infinity``), is not an object, lacks an
-        envelope key (``run results file lacks the key <name>``), names another schema
+        the bare tokens ``NaN``, ``Infinity``, and ``-Infinity``), holds a number outside the
+        float64 range (such as ``1e999``), is not an object, lacks an envelope key
+        (``run results file lacks the key <name>``), names another schema
         (``unsupported run results schema: <value>``), has ``settings`` or ``results`` that
         is not an object, or holds a JSON ``null`` or a malformed tag.
 
     Notes
     -----
     The reader accepts only what a writer of the format produces. A file in another format is
-    therefore never read as run results, and a missing value never reads as zero. The size is
+    therefore never read as run results, and a missing value never reads as zero. A number
+    outside the float64 range would parse as an infinity, but a writer writes an infinity
+    only as a tag, so such a number raises instead of reading as infinity. The size is
     checked before the file is read, and the read stops after ``maximum_file_bytes + 1``
     bytes, so a file that grows during the read is rejected too.
     """
@@ -364,7 +396,9 @@ def read_run_results(
         data = stream.read(limits.maximum_file_bytes + 1)
     if len(data) > limits.maximum_file_bytes:
         raise ValueError("run results file exceeds maximum_file_bytes")
-    parsed: object = json.loads(data.decode("utf-8"), parse_constant=_reject_constant)
+    parsed: object = json.loads(
+        data.decode("utf-8"), parse_constant=_reject_constant, parse_float=_finite_number
+    )
     if not isinstance(parsed, dict):
         raise ValueError("run results file must hold one JSON object")
     if "schema" not in parsed:

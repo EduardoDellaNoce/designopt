@@ -139,6 +139,12 @@ def test_run_results_writer_rejects_values_without_a_json_form(
     [
         ('{"values": [NaN]}', "non-JSON token NaN"),
         (
+            '{"schema": "designopt.run-results/1", "run_name": "x", '
+            '"implementation": "DesignOptPy", "elapsed_seconds": 0.0, "settings": {}, '
+            '"results": {"value": 1e999}}',
+            "number 1e999 outside the float64 range",
+        ),
+        (
             '{"schema": "other/1", "run_name": "x", "implementation": "DesignOptPy", '
             '"elapsed_seconds": 0.0, "settings": {}, "results": {}}',
             "unsupported run results schema: other/1",
@@ -148,15 +154,16 @@ def test_run_results_writer_rejects_values_without_a_json_form(
 def test_run_results_reader_rejects_bare_nonfinite_tokens_and_other_schemas(
     tmp_path: Path, text: str, message: str
 ) -> None:
-    """The reader rejects the bare token ``NaN`` and a file of another schema.
+    """The reader rejects the bare token ``NaN``, an overflowing number, and another schema.
 
     Parameters
     ----------
     tmp_path : Path
         Pytest temporary folder that holds the file to read.
     text : str
-        File content: non-strict JSON with a bare ``NaN``, or a full envelope with the
-        schema ``"other/1"``.
+        File content: non-strict JSON with a bare ``NaN``, a valid envelope whose result
+        holds the untagged number ``1e999``, or a full envelope with the schema
+        ``"other/1"``.
     message : str
         Regular expression of the expected ``ValueError`` message.
 
@@ -168,9 +175,12 @@ def test_run_results_reader_rejects_bare_nonfinite_tokens_and_other_schemas(
     Notes
     -----
     Python's ``json`` module accepts ``NaN`` by default, but strict JSON (RFC 8259) has no
-    such token, and the format writes a tag instead.
+    such token, and the format writes a tag instead. ``1e999`` is a strict JSON number, but
+    ``float`` turns it into infinity without a call of ``parse_constant``. A writer of the
+    format writes an infinity only as a tag, so the reader must not return infinity for it.
 
-    Regression: accepting non-strict JSON or another format as run results.
+    Regression: accepting non-strict JSON or another format as run results, or silently
+    reading an untagged out-of-range number as infinity.
     """
     path = tmp_path / RUN_RESULTS_FILE
     path.write_text(text, encoding="utf-8")
