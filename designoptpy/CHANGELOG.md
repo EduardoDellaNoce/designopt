@@ -299,3 +299,13 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   With small settings and `case_figures=True`, a call took 0.22 s instead of 2.8 s and left 0 pyplot figures open instead of 128.
   `ContinuousAreaStudy.figures` now holds only the summary figures that `keep_figures=True` keeps open, as pyplot figures.
   The figures of each run are saved and closed at once and are never returned.
+- Add four lessons to `examples/simple_examples` that show the building blocks of solution space optimization one at a time.
+  Each prints its numbers, saves its figures, and returns frozen records from lesson functions that draw nothing.
+  `trimming_proposals.py` draws every planar and corner trimming proposal for one rejected sample, with its anchor, its cut geometry,
+  and the rows that it removes, and shows how the slack moves an anchor. `growth_and_measure_alternatives.py` runs box SSO on an ellipse
+  with the volume, conservative volume, and linear growth-rate policies and with the smallest-width measure, from one random stream,
+  and compares the growth rates and the returned boxes with the analytic inscribed boxes. `candidate_region_growth_and_update.py` fits
+  planar and convex-hull regions to annulus samples, grows and updates them, and trims corner-removal components before and after growth.
+  `product_sampling_comparison.py` compares the proposal and membership-test counts of `sample_individual_feasible` and
+  `sample_all_feasible` with their expected counts. The corner-removal lesson accepts designs within distance 4 of the origin by default:
+  with radius 5, a batch of 50 samples in `[-3, 3]^3` holds almost never a rejected sample, so the lesson would show no trimming.

@@ -98,7 +98,7 @@ These scripts have figures or a window:
 | Folder | Scripts with figures or a window |
 | --- | --- |
 | [tutorials](tutorials/README.md) | `tutorial_02_box_solution_space.py`, `tutorial_03_surrogate_model.py`, `tutorial_06_point_optimization.py`, `tutorial_09_component_solution_space.py`, and `starting_recipes.py` |
-| [simple_examples](simple_examples/README.md) | `inspect_optimization_decisions.py` and `visualize_benchmark_functions.py` |
+| [simple_examples](simple_examples/README.md) | `inspect_optimization_decisions.py`, `visualize_benchmark_functions.py`, `trimming_proposals.py`, `growth_and_measure_alternatives.py`, `candidate_region_growth_and_update.py`, and `product_sampling_comparison.py` |
 | [application_examples](application_examples/README.md) | `continuous_area_stiffness.py`, `uav_product_family.py`, `xray_session.py`, and `xray_stored_data.py` |
 
 The other scripts draw no figure.
@@ -202,8 +202,12 @@ The tutorials are all short; the [tutorial guide](tutorials/README.md#relative-r
 | `simple_examples/point_optimization.py` | about 0.7 | none | short |
 | `simple_examples/product_family_design.py` | about 0.7 | none | short |
 | `simple_examples/data_to_model_to_solution_space.py` | about 1.1 | none | short |
+| `simple_examples/growth_and_measure_alternatives.py` | about 1.2 | none | short |
+| `simple_examples/product_sampling_comparison.py` | about 1.2 | none | short |
 | `simple_examples/visualize_benchmark_functions.py` | about 1.8 | none | short |
 | `simple_examples/inspect_optimization_decisions.py` | about 2.3 | none | short |
+| `simple_examples/trimming_proposals.py` | about 2.7 | none | short |
+| `simple_examples/candidate_region_growth_and_update.py` | about 3.8 | none | short |
 | `simple_examples/benchmarking_solution_compensation_spaces.py` | about 140 | about 2.5 | long |
 | `simple_examples/benchmarking_surrogate.py` | about 150 | about 1.9 | long |
 | `application_examples/quadrotor_uav.py` | about 0.3 | none | short |

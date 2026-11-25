@@ -40,18 +40,35 @@ Inspect each phase's status and actual evaluation counts before using the final 
 Inequality residuals use `c(x) <= 0`; check those residuals and the bounds independently.
 The [bounded starting recipes](../tutorials/README.md#choose-a-bounded-workflow) add an analytic acceptance check and a deliberately budget-limited outcome.
 
+## Inside the solution space searches
+
+These lessons call the building blocks of solution space optimization (SSO) one at a time, outside a complete search.
+Each one uses a small problem with a known answer, prints its numbers, and draws figures.
+Read tutorials 02 and 09 first.
+
+| Example | Question it answers | What running it produces |
+| --- | --- | --- |
+| [trimming_proposals.py](trimming_proposals.py) | Where does a trimming proposal place a planar cut or a corner cut around one rejected sample? | Every planar and corner proposal for one fixed target in two and three coordinates: its anchor, its normal or corner direction, and the rows that it removes. One figure for each kind, with one panel for each proposal and its cut geometry. |
+| [growth_and_measure_alternatives.py](growth_and_measure_alternatives.py) | How do the growth-rate models and the box measure change a box search? | Four box SSO runs on an ellipse from one random stream: the returned boxes, an exact check of each box against the ellipse, the exploration growth rates, and the analytic largest inscribed boxes. One figure of the growth rates and the boxes. |
+| [candidate_region_growth_and_update.py](candidate_region_growth_and_update.py) | How do planar trimming and the convex hull fit, grow, and update a candidate region? | Fitted, grown, and updated regions of annulus samples for both representations, and two corner-removal components trimmed before and after growth. Counts of the samples inside each region, region measures, and three stage figures. |
+| [product_sampling_comparison.py](product_sampling_comparison.py) | Why does component SSO sample each component separately? | The proposal and membership-test counts of `sample_individual_feasible` and `sample_all_feasible` beside their expected counts, for three analytic component regions. One figure of both samples. |
+
+The lesson functions return frozen records without drawing, for example `fit_and_grow(candidate_method="convex-hull")`.
+Each module docstring names the keywords to change and what to look for.
+
 ## What a run saves and shows
 
 Each script prints its results and saves them in a new `RESULTS/<workflow>/<timestamp>` folder below the current folder.
 The folder holds `Console Output.txt`, a copy of the console output.
 `point_optimization.py` runs two workflows, so it saves two folders.
-`inspect_optimization_decisions.py` and `visualize_benchmark_functions.py` also draw figures.
+`inspect_optimization_decisions.py`, `visualize_benchmark_functions.py`, `trimming_proposals.py`, `growth_and_measure_alternatives.py`,
+`candidate_region_growth_and_update.py`, and `product_sampling_comparison.py` also draw figures.
 They save each figure as a Portable Network Graphics (PNG) file in the run folder.
 At the end, they show the figures and wait until you close the windows.
 The other examples draw no figure.
 
 - `--no-save` writes no file. Every script accepts it.
-- `--no-show` opens no window. Only the two scripts with figures accept it.
+- `--no-show` opens no window. Only the scripts with figures accept it.
 
 A call of an entry function from Python saves and shows the same output.
 Its keywords select the same choices:
