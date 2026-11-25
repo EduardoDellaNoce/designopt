@@ -366,9 +366,9 @@ def _scaled_energy(state: FloatArray, omega: float) -> float:
     ``x^2 + (v / omega)^2``. This scaled form uses the two constants only through their
     ratio in ``omega``, as the motion does. A common factor on ``mass`` and
     ``spring_stiffness`` therefore changes the motion and the energy ratio at most through
-    the rounding of ``omega``. The direct products ``mass * v^2`` and ``spring_stiffness * x^2`` can instead overflow to
-    infinity or underflow to zero for valid constants near the float64 limits, such as
-    ``1e308`` or ``5e-324``.
+    the rounding of ``omega``. The direct products ``mass * v^2`` and
+    ``spring_stiffness * x^2`` can instead overflow to infinity or underflow to zero for
+    valid constants near the float64 limits, such as ``1e308`` or ``5e-324``.
     """
     return float(state[0] ** 2 + (state[1] / omega) ** 2)
 
