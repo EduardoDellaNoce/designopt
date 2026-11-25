@@ -20,7 +20,6 @@ from designoptpy.sso import BoxSsoOptions
 from examples.tutorials.tutorial_01_system_mapping import run as mapping_lesson
 from examples.tutorials.tutorial_02_box_solution_space import run as box_lesson
 from examples.tutorials.tutorial_03_surrogate_model import run as surrogate_lesson
-from examples.tutorials.tutorial_07_batch_analysis import run as batch_lesson
 
 # Two iterations of 12 samples keep the box lesson short.
 SMALL_BOX_OPTIONS = BoxSsoOptions(
@@ -126,27 +125,24 @@ def test_kept_lesson_figure_is_saved_and_stays_open(tmp_path: Path) -> None:
     assert len(set(plt.get_fignums()) - open_figures) == len(saved_figures)
 
 
-def test_explicit_lesson_settings_control_search_and_paired_samples() -> None:
-    """Small explicit limits reach the search, and the batch cases retain paired random draws.
+def test_explicit_box_lesson_limits_reach_the_search() -> None:
+    """Small explicit limits of the box lesson reach the search.
 
     No inputs.
 
     Returns
     -------
     None
-        Failed assertions identify ignored settings or broken sampling behavior.
+        Failed assertions identify ignored settings.
 
     Notes
     -----
-    Both calls pass ``results_folder=None``, and the box lesson passes
-    ``show_figures=False``, so the test writes no file and draws no figure.
+    The call passes ``results_folder=None`` and ``show_figures=False``, so the test writes
+    no file and draws no figure. Two iterations of at most 12 samples are the requested
+    limits.
 
-    Regression: lesson functions ignoring requested work limits, counts, or random seeds.
+    Regression: the box lesson ignoring its requested iteration or sample limits.
     """
     search = box_lesson(options=SMALL_BOX_OPTIONS, rng=19, results_folder=None, show_figures=False)
     assert len(search.iterations) <= 2
     assert all(iteration.number_evaluated_samples <= 12 for iteration in search.iterations)
-    study = batch_lesson(sample_counts=(3, 7), rng=23, results_folder=None)
-    expected = np.random.default_rng(23).normal(size=7)
-    np.testing.assert_allclose(study.runs[0].result["sample_mean"], np.mean(expected[:3]))
-    np.testing.assert_allclose(study.runs[1].result["sample_mean"], np.mean(expected))

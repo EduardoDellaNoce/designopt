@@ -17,7 +17,8 @@ Each numbered lesson provides a `run()` function with a typed return value.
 [starting_recipes.py](starting_recipes.py) provides three recipe functions instead (see [Choose a bounded workflow](#choose-a-bounded-workflow)).
 Import a function to inspect its result, or execute a script with `uv run python examples/tutorials/tutorial_NN_name.py`.
 A script run and a plain function call print the same results and save and show the same files and figures.
-The scripts of tutorials 02 and 09 also display the progress records of the search, one per iteration.
+The scripts of tutorials 02, 03, 04, 07, and 09 also display the progress records of their library calls:
+one per search iteration or active-learning round.
 
 What a lesson does when it runs:
 
@@ -28,10 +29,11 @@ What a lesson does when it runs:
   This is the fraction of new random designs in the result that meet the requirements.
 - The run folder holds `Console Output.txt`, a copy of the console output.
   It also holds the figures of the lesson as Portable Network Graphics (PNG) files.
+  Tutorial 07 also keeps a copy of its case table, which is input data.
   It never holds copies of source files.
-- Tutorials 02, 03, 06, and 09 and the region recipe then show their figures in windows.
+- Tutorials 02, 03, 04, 06, 07, and 09 and the region recipe then show their figures in windows.
   The run ends when you close the windows.
-  Tutorials 01, 04, 05, 07, and 08 have no figures.
+  Tutorials 01, 05, and 08 have no figures.
 
 Function options:
 
@@ -44,22 +46,25 @@ Function options:
   - Without `keep_figures`, the figures close at the end of the call.
   - With `results_folder=None` and both options false, the lesson draws no figure.
 - Box and component lessons accept their typed `options` objects and `rng` arguments directly.
-- Other lessons expose their relevant model settings, score threshold, solver options, or sample counts.
+- Other lessons expose their relevant model, training, calibration, solver, and case settings.
   The function docstrings define those settings.
   The defaults are the lesson configurations, and the problem constants stay fixed.
 
 Script options:
 
 - `--no-save` writes no run folder.
-- `--no-show` opens no window. Only the scripts with figures accept it: tutorials 02, 03, 06, and 09, and `starting_recipes.py`.
+- `--no-show` opens no window. Only the scripts with figures accept it: tutorials 02, 03, 04, 06, 07, and 09, and `starting_recipes.py`.
   The figures are still saved in the run folder.
+- `--fast-first-run` runs the short settings of the module constant `FAST_FIRST_RUN`.
+  Only tutorial 04 accepts it, because its default training uses one million candidates per acquisition.
+  From Python, call `run(**FAST_FIRST_RUN)`.
 - On a computer without a display, use `--no-show`, or `show_figures=False` from Python.
 
 ## Learning sequence
 
 Tutorial 01 introduces the mapping and evaluation pattern used by later lessons.
-Tutorials 03–05 extend evaluation with surrogate models, fidelity selection, and compensation.
-Tutorials 06–09 cover point optimization, batch analysis, requirement rules, and component decomposition.
+Tutorials 03–05 extend evaluation with surrogate models and active learning, multi-fidelity searches, and compensation.
+Tutorials 06–09 cover point optimization with a selectable solver, batch studies of SSO options, requirement rules, and component decomposition.
 Follow the prerequisites listed below, then choose lessons for the behavior you need.
 
 ### Tutorial 01: System mapping
@@ -180,7 +185,7 @@ Checks that the lesson provides:
 
 Options: `surrogate_model` (`"polynomial"` or `"cascade-forward-network"`), `surrogate_degree`, `training_method`
 (`"active-learning"` or `"latin-hypercube"`), the search settings, the calibration settings, and `rng`.
-The default run trains with one million candidates per acquisition, so it is the longest lesson.
+The default run trains with one million candidates per acquisition, so it takes longer than most lessons.
 `run(**FAST_FIRST_RUN)` or the script option `--fast-first-run` runs 5 iterations, 100,000 candidates, and 10,000 validation designs per box.
 Try `run(surrogate_degree=1)`: a linear surrogate cannot follow the curved boundary, and multi-fidelity evaluation then needs many more true-model rows.
 
@@ -245,17 +250,35 @@ their distance run returns a design near the origin with the status `infeasible`
 
 **File:** [tutorial_07_batch_analysis.py](tutorial_07_batch_analysis.py)
 
-Define `BatchCase` variants that inherit options and override selected values.
-Call `run_batch` to collect their results.
-The example compares means from 50 and 200 normal samples.
+Run a table of SSO option cases as one batch with `batch_sso_stochastic_analysis`, and compare the cases.
+Each row of the case table is one case. Every case searches the radius-five ball around the origin in `[-6, 6]^3` from `[0, 0, 0]`.
 
-Each case starts its generator from the same seed.
-The first 50 draws therefore match across these two cases.
-This pairing reduces sampling differences that are unrelated to the sample count.
-One paired comparison does not establish statistical significance.
-The mean of `n` standard-normal draws has expected value 0 and standard error `1/sqrt(n)`.
-This is the analytic reference that the lesson prints.
-Batch analysis supports option-sensitivity studies and algorithm tuning.
+- The packaged workbook [data/batch_tutorial_sphere.xlsx](data/batch_tutorial_sphere.xlsx) holds six cases:
+  the reference S001 and five cases that each change one of its options (see [Tutorial data](#tutorial-data)).
+- One fixed option applies to every case: `adaptive_growth=False`.
+- Every case starts from the same random-generator state (common random numbers), so the differences between cases come from their options.
+- `solution_space_type="component"` runs component SSO with the variable groups `[x1, x3]` and `x2`.
+
+Caps:
+
+- `maximum_iterations` caps each phase of every case, and `sample_count` scales the sample settings of all cases by one common factor.
+  With both caps, each case evaluates at most `2 * sample_count * maximum_iterations` designs.
+- A cap can change a case or make two cases equal. The runner then warns with `CaseLimitsWarning`, for example
+  "case_limits made these cases execute equal settings: S001 and S006".
+- The executed options of each case (`result.executed_options`) state what it ran.
+
+What the lesson prints and draws:
+
+- One line per case: the executed sample count, phase iterations, and growth rate, then the final measure,
+  the last sample purity, the evaluation count, and the termination reason.
+- The comparison and sensitivity figures of all cases, saved below `batch_metrics` in the run folder and shown.
+  The sensitivity figures read the executed options, so cases that ran alike show no effect.
+- With a run folder, the metric figures of every case (`case_figures`), saved below `batch_metrics/<case ID>` and closed at once.
+  A saved default run draws 61 figures, so it is the longest lesson; pass `case_figures=False` for a shorter saved run.
+- A saved run keeps a copy of the case table.
+
+`cases` also accepts another case table in any format of `read_batch_cases`, or a sequence of `BatchCase` records.
+Tutorial 10 repeats cases with several seeds to give replicate evidence; one run per case shows sensitivity, not significance.
 
 **Prerequisites:** Tutorial 02.
 
@@ -321,6 +344,12 @@ Checks that the lesson provides:
 
 **Prerequisites:** Tutorial 02.
 
+## Tutorial data
+
+The [data](data/README.md) folder holds the input data of the tutorials.
+[batch_tutorial_sphere.xlsx](data/batch_tutorial_sphere.xlsx) is the case table of tutorial 07: six box SSO cases around the reference case S001.
+Its headers are the option names that `read_batch_cases` reads. The folder README lists the table, its units, and its provenance.
+
 ## Choose a bounded workflow
 
 **File:** [starting_recipes.py](starting_recipes.py)
@@ -374,8 +403,9 @@ uv run python examples/tutorials/tutorial_02_box_solution_space.py
 ```
 
 1. Read Tutorial 01 for the shared design-to-output mapping pattern.
-2. Read Tutorial 02 before tutorials 04, 05, 07, and 09.
-3. Select another lesson: surrogate predictions (03), expensive simulations (04), compensation (05), point optimization (06), option studies (07), requirement rules (08), or component regions (09).
+2. Read Tutorial 02 before tutorials 03, 04, 05, 06, 07, and 09.
+3. Select another lesson: surrogate models and active learning (03), multi-fidelity searches with a surrogate (04), compensation (05),
+   point optimization (06), batch studies of SSO options (07), requirement rules (08), or component regions (09).
 
 Each script run saves a new run folder below `RESULTS` in the current folder.
 Pass `--no-save` to write no file, and `--no-show` to open no figure window.
