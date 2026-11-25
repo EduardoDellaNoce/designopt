@@ -102,6 +102,37 @@ def _child_generator(generator: np.random.Generator) -> np.random.Generator:
     return np.random.default_rng(int(generator.integers(0, np.iinfo(np.int64).max)))
 
 
+def _check_crash_declarations(domain: XRayDomain) -> None:
+    """Check that a workbook domain declares the inputs and outputs of the crash model.
+
+    Parameters
+    ----------
+    domain : XRayDomain
+        Domain parsed from the workbook.
+
+    Raises
+    ------
+    ValueError
+        If the domain does not declare exactly five design variables, one constant parameter,
+        and three quantities of interest.
+
+    Notes
+    -----
+    The model :func:`car_crash_5d` is fixed: it reads ``[F1, F2, m, d1, d2]``, the impact
+    speed, and returns three responses. The check turns a late model error inside a run
+    folder into an input error before the folder exists.
+    """
+    if (
+        len(domain.variables) != 5
+        or len(domain.parameters) != 1
+        or len(domain.quantities_of_interest) != 3
+    ):
+        raise ValueError(
+            "workbook must declare the five crash design variables, one impact-speed parameter, "
+            "and three crash quantities of interest"
+        )
+
+
 def run(
     *,
     number_rows: int = 50_000,
@@ -115,8 +146,9 @@ def run(
 ) -> XRayStoredDataResult:
     """Evaluate the crash model once, record the stored rows, and display them in X-Ray.
 
-    The function reads the same workbook as ``xray_session.py``. It draws uniform designs over
-    its design space, then calculates energy balance, peak acceleration, and force order.
+    By default, the function reads the same workbook as ``xray_session.py``. It draws uniform
+    designs over its design space, then calculates energy balance, peak acceleration, and force
+    order.
     All later projection and optimization operations use only those stored rows. The function
     checks the row count, the workbook, and ``monitor`` before it creates a run folder, so
     invalid input creates no folder.
@@ -132,9 +164,12 @@ def run(
     number_rows : int, default=50000
         Positive count of five-variable designs. More rows fill the projections more
         densely. A projection retains only rows inside the box in its other variables.
-    workbook_file : str | Path
-        Workbook declaring the five crash variables, the impact-speed parameter, and
-        the three crash quantities in the model's column order.
+    workbook_file : str | Path, default=WORKBOOK
+        An ``.xlsx`` or ``.ods`` X-Ray workbook, by default the packaged
+        ``XRayInputCarCrash.xlsx``. It must declare the five crash design variables
+        ``[F1, F2, m, d1, d2]``, one impact-speed parameter, and the three crash quantities
+        of interest, in the model's column order. The run checks these counts before it
+        creates a run folder and copies the workbook into the run folder under its own name.
     optimize : bool, default=False
         Trim the solution box using stored evidence before drawing projections.
         The operation cannot evaluate new designs and does not grow the box.
@@ -174,8 +209,9 @@ def run(
     Raises
     ------
     ValueError
-        If the row count, workbook records, or crash inputs are invalid, or ``monitor`` is
-        below one or not a whole number.
+        If the row count, workbook records, or crash inputs are invalid, the workbook does
+        not declare the five crash design variables, one impact-speed parameter, and three
+        crash quantities of interest, or ``monitor`` is below one or not a whole number.
     TypeError
         If ``monitor`` is a Boolean or not a real number.
     Exception
@@ -203,6 +239,7 @@ def run(
     workbook = Path(workbook_file)
     # The workbook declares the model's inputs and requirements; it binds no model.
     domain, _ = parse_xray_workbook(workbook)
+    _check_crash_declarations(domain)
     if monitor is not None:
         domain.configure(monitor=monitor)
     generator = np.random.default_rng(rng)

@@ -206,6 +206,11 @@ Each component distribution and the X-Ray application has its own changelog:
   `cross_validation_predictions.png`, `model_sections.png`, and `solution_box_projections.png`. The box is checked against the
   reference relation only for the packaged data; `use_xray=True` opens the X-Ray window on the fitted model instead of computing a box.
   The result record `DataToSolutionSpaceResult` gains the data, the records, the domain, and the X-Ray session, controller, and export folder.
+- `application_examples.xray_session.run` accepts `workbook_file` (an `.xlsx` or `.ods` X-Ray workbook; default the packaged
+  `XRayInputCarCrash.xlsx`, which it copies into the run folder) and `number_samples_per_plot` (`None` keeps the workbook value),
+  as `xray_stored_data.run` already accepts `workbook_file`. Both X-Ray examples now check before the run folder that the workbook
+  declares five design variables, one impact-speed parameter, and three quantities of interest, and raise `ValueError` otherwise.
+  Before, a workbook of another model failed only inside the run folder, in `car_crash_5d`.
 - **Result-signal change:** `uav_seed_search.uav_problem` requires a racer speed of at least 60 m/s (formerly 75 m/s)
   and a surveyor hover time of at least 50 min (formerly 90 min). The former values suited a model without the rotor-speed cap;
   with the cap, the racer and surveyor frame regions could not overlap those of the other products.

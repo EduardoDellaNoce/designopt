@@ -35,7 +35,7 @@ Each module has a callable `run()` entry point with inspectable return values.
 | [crash_box_solution_space.py](crash_box_solution_space.py) | Find ranges of the two crash forces whose combinations all absorb the energy, limit the acceleration, and keep the collapse order. | Grows a box solution space from a bad start design and compares it with the exact largest good box: area ratio, exact good share, and an independent sampled purity. Saves and shows the reference figure and the convergence views. See [Crash studies](#crash-studies). |
 | [crash_score_landscape.py](crash_score_landscape.py) | Rank crash force designs by how far they stay inside the requirement limits. | Scores 100,000 Latin hypercube designs with normalized requirement margins, prints the good share and the best sampled design, and saves and shows a three-dimensional score figure. See [Crash studies](#crash-studies). |
 | [crash_point_optimization.py](crash_point_optimization.py) | Find one crash design by minimizing the peak acceleration, and another by minimizing a requirement score. | Runs both point optimizations from a bad start, checks each candidate independently of the solver, and prints whether each candidate is valid and converged. Saves and shows score contours with both candidates. See [Crash studies](#crash-studies). |
-| [xray_session.py](xray_session.py) | Classify crash designs by forces, vehicle mass, and deformation distances. | Evaluates two-variable projections of the five-variable design space with the adjacent workbook. A default run saves images and data in its run folder, then opens the X-Ray window and waits until you close it. |
+| [xray_session.py](xray_session.py) | Classify crash designs by forces, vehicle mass, and deformation distances. | Evaluates two-variable projections of the five-variable design space with the adjacent workbook or another one (`workbook_file`), with an optional sample count per projection (`number_samples_per_plot`). A default run saves images and data in its run folder, then opens the X-Ray window and waits until you close it. |
 | [xray_stored_data.py](xray_stored_data.py) | Explore crash designs from an existing campaign of model results. | Evaluates the crash model once, then filters and relabels its stored rows without further model calls. A default run saves the rows, images, and data, then opens the X-Ray window. |
 | [quadrotor_uav.py](quadrotor_uav.py) | Calculate payload-carrying drone performance and catalogue compatibility. | Prints performance and physical feasibility responses for a reference design using adjacent catalogue snapshots. |
 | [uav_seed_search.py](uav_seed_search.py) | Find a starting design (seed) that meets every requirement of a drone product. | Checks the stored starting design of five drone products, repairs the ones that fail, and prints whether each one qualifies. |
@@ -157,6 +157,12 @@ Validation in `run()`:
 [data/XRayInputCarCrash.xlsx](data/XRayInputCarCrash.xlsx) configures the X-Ray
 example's variables and requirements.
 The script resolves this path relative to its own file, so another working directory does not change the input location.
+`workbook_file` selects another `.xlsx` or `.ods` X-Ray workbook; the run copies it into the run folder under its own name.
+The crash model is fixed, so the workbook must declare five design variables `[F1, F2, m, d1, d2]`, one impact-speed parameter,
+and three quantities of interest, in this order.
+Both X-Ray examples check these counts before they create a run folder and raise `ValueError` for another workbook.
+`number_samples_per_plot` replaces the workbook sample count of each projection (1,000 in this workbook);
+`None`, the default, keeps the workbook value. More samples show smaller bad regions and cost more model evaluations.
 
 A default run, from the script or from a plain `run()` call, records a new `RESULTS/xray_session/<timestamp>` run folder below the current folder.
 The run folder holds:

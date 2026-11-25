@@ -3,9 +3,12 @@
 
 """Evaluate, record, and display the five-variable car-crash X-Ray example.
 
-The example reads examples/application_examples/data/XRayInputCarCrash.xlsx
-for variables, quantities of interest, and constant impact speed.
-It binds those settings to engineering_applications.car_crash_5d.
+The example reads an ``.xlsx`` or ``.ods`` X-Ray workbook, by default
+examples/application_examples/data/XRayInputCarCrash.xlsx, for variables, quantities of
+interest, and constant impact speed.
+It binds those settings to engineering_applications.car_crash_5d. The model is fixed, so the
+workbook must declare five design variables, one impact-speed parameter, and three quantities
+of interest; the run checks these counts before it creates a run folder.
 
 A default run records a new ``RESULTS/xray_session/<timestamp>`` run folder below the
 current folder. The folder holds the console output, a copy of the workbook, and one
@@ -36,6 +39,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from designoptpy.core.io import RunArchive
+from designoptpy.core.validation import validate_integer
 from designoptpy.sso.xray import XRayDomain, XRaySession, parse_xray_workbook
 
 if TYPE_CHECKING or __package__:
@@ -97,8 +101,9 @@ class XRaySessionResult:
     Attributes
     ----------
     domain : XRayDomain
-        Design variables, quantities of interest, and options parsed from
-        ``XRayInputCarCrash.xlsx``, bound to :func:`car_crash_5d`.
+        Design variables, quantities of interest, and options parsed from the workbook
+        (``XRayInputCarCrash.xlsx`` by default), bound to :func:`car_crash_5d`, with the
+        overrides of the call.
     session : XRaySession
         Runtime state holding the evaluated two-variable projections.
     saved_directory : Path | None
@@ -139,10 +144,43 @@ def _child_generator(generator: np.random.Generator) -> np.random.Generator:
     return np.random.default_rng(int(generator.integers(0, np.iinfo(np.int64).max)))
 
 
+def _check_crash_declarations(domain: XRayDomain) -> None:
+    """Check that a workbook domain declares the inputs and outputs of the crash model.
+
+    Parameters
+    ----------
+    domain : XRayDomain
+        Domain parsed from the workbook.
+
+    Raises
+    ------
+    ValueError
+        If the domain does not declare exactly five design variables, one constant parameter,
+        and three quantities of interest.
+
+    Notes
+    -----
+    The model :func:`car_crash_5d` is fixed: it reads ``[F1, F2, m, d1, d2]``, the impact
+    speed, and returns three responses. The check turns a late model error inside a run
+    folder into an input error before the folder exists.
+    """
+    if (
+        len(domain.variables) != 5
+        or len(domain.parameters) != 1
+        or len(domain.quantities_of_interest) != 3
+    ):
+        raise ValueError(
+            "workbook must declare the five crash design variables, one impact-speed parameter, "
+            "and three crash quantities of interest"
+        )
+
+
 def run(
     *,
     optimize: bool = False,
     rng: np.random.Generator | int | None = 7,
+    workbook_file: str | Path = WORKBOOK,
+    number_samples_per_plot: int | None = None,
     monitor: int | None = None,
     results_folder: str | Path | None = "RESULTS",
     show_figures: bool = True,
@@ -151,8 +189,9 @@ def run(
     """Evaluate car-crash projections, record them, and display them in the X-Ray window.
 
     The default generator seed is 7; an ``rng`` argument replaces it. The workbook sets
-    variables, active requirements, and initial bounds. The function reads the workbook and
-    checks ``monitor`` before it creates a run folder, so invalid input creates no folder.
+    variables, active requirements, and initial bounds. The function reads the workbook,
+    checks its crash declarations, and applies ``number_samples_per_plot`` and ``monitor``
+    before it creates a run folder, so invalid input creates no folder.
 
     A run that saves, shows, or keeps the window builds an X-Ray controller. The controller
     evaluates the projections, draws them, and exports them into the run folder. The window
@@ -174,6 +213,16 @@ def run(
         Generator for sampling and optimization: a Generator, an integer seed, or None for
         fresh operating-system entropy. The fixed default seed keeps this example's
         documented output reproducible.
+    workbook_file : str | pathlib.Path, default=WORKBOOK
+        An ``.xlsx`` or ``.ods`` X-Ray workbook, by default the packaged
+        ``XRayInputCarCrash.xlsx``. It must declare the five crash design variables
+        ``[F1, F2, m, d1, d2]``, one impact-speed parameter, and the three crash quantities
+        of interest, in the model's column order. The run copies it into the run folder
+        under its own name.
+    number_samples_per_plot : int | None, default=None
+        Positive number of samples of each projection. None keeps the workbook value (1000
+        in the car-crash workbook). More samples show smaller bad regions and cost more
+        model evaluations.
     monitor : int | None, default=None
         One-based number of the monitor for the application window. None keeps the
         workbook value (2 in the car-crash workbook). A positive integer replaces it before
@@ -205,9 +254,13 @@ def run(
     Raises
     ------
     ValueError
-        If ``monitor`` is below one or not a whole number.
+        If the workbook cannot be read or does not declare the five crash design variables,
+        one impact-speed parameter, and three crash quantities of interest. Also if
+        ``number_samples_per_plot`` is below one, or ``monitor`` is below one or not a whole
+        number.
     TypeError
-        If ``monitor`` is a Boolean or not a real number.
+        If ``number_samples_per_plot`` is not an integer (a Boolean or a float such as
+        ``40.0`` is not a count), or ``monitor`` is a Boolean or not a real number.
     Exception
         The model or optimizer error of a failed evaluation or optimization. The direct
         session raises it itself. The controller keeps such an error in ``last_error`` so
@@ -226,7 +279,16 @@ def run(
 
     # Check the inputs before the run folder exists, so invalid input creates no folder.
     generator = np.random.default_rng(rng)
-    domain, session = parse_xray_workbook(WORKBOOK, evaluator=_car_crash_5d_evaluator)
+    workbook = Path(workbook_file)
+    domain, session = parse_xray_workbook(workbook, evaluator=_car_crash_5d_evaluator)
+    _check_crash_declarations(domain)
+    workbook_samples = domain.number_samples_per_plot
+    if number_samples_per_plot is not None:
+        number_samples_per_plot = validate_integer(
+            number_samples_per_plot, "number_samples_per_plot", minimum=1
+        )
+        # The session reads this same domain, so the override reaches every projection.
+        domain.configure(number_samples_per_plot=number_samples_per_plot)
     if monitor is not None:
         # The domain validates the number; the session reads this same domain.
         domain.configure(monitor=monitor)
@@ -242,7 +304,12 @@ def run(
             if archive is not None:
                 print(f"Run folder: {archive.path}")
                 assert archive.path is not None
-                shutil.copy2(WORKBOOK, archive.path / WORKBOOK.name)
+                shutil.copy2(workbook, archive.path / workbook.name)
+            if number_samples_per_plot is not None:
+                print(
+                    f"projection samples per plot: {number_samples_per_plot} "
+                    f"(workbook value {workbook_samples})"
+                )
 
             if archive is None and not show_figures and not keep_figures:
                 # Nothing is saved, shown, or kept, so the session evaluates without a window.
