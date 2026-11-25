@@ -385,14 +385,15 @@ def plot_front_check(demo: ParetoDemoResult) -> Figure:
     Figure
         One axes with ``f1`` and ``f2`` at equal scales: the archive as blue circles (identifier
         ``"archive"``), the analytical front ``f1 = t^2``, ``f2 = (1 - t)^2`` for
-        ``0.25 <= t <= 1`` as a dark grey line (``"analytical-front"``), and the part
-        ``0 <= t < 0.25`` that the constraint removes as a light grey dashed line
+        ``0.25 <= t <= 1`` as a dark grey line above the archive (``"analytical-front"``), and
+        the part ``0 <= t < 0.25`` that the constraint removes as a light grey dashed line
         (``"removed-front"``).
 
     Notes
     -----
-    The front lines use 201 points; they evaluate no callback. A figure that fails to draw is
-    closed before the error propagates.
+    The front lines use 201 points; they evaluate no callback. The legend writes the
+    comparison and the square roots as math text, because the text font has no ``>=`` glyph.
+    A figure that fails to draw is closed before the error propagates.
     """
     import matplotlib.pyplot as plt
 
@@ -410,7 +411,7 @@ def plot_front_check(demo: ParetoDemoResult) -> Figure:
                 color=PHASE_COLOR,
                 linestyle="--",
                 linewidth=1.5,
-                label="removed by x1 >= 0.25",
+                label=r"removed by $x_{1} \geq 0.25$",
                 gid="removed-front",
             )
             axes.plot(
@@ -418,8 +419,10 @@ def plot_front_check(demo: ParetoDemoResult) -> Figure:
                 (1.0 - front) ** 2,
                 color=NEUTRAL_COLOR,
                 linewidth=1.5,
-                label="analytical front, sqrt(f1) + sqrt(f2) = 1",
+                label=r"analytical front, $\sqrt{f_{1}} + \sqrt{f_{2}} = 1$",
                 gid="analytical-front",
+                # Above the dense archive markers, so the front stays visible.
+                zorder=3,
             )
             axes.plot(
                 demo.pareto_objectives[:, 0],

@@ -735,7 +735,9 @@ def plot_point_lesson(
             axes.set_title("Search paths on objective contours")
             axes.set_xlabel("$x_{1}$")
             axes.set_ylabel("$x_{2}$")
-            axes.legend(handles=handles, loc="upper left", bbox_to_anchor=(1.02, 1.0))
+            # A figure legend outside the axes gets its room from the constrained layout; an
+            # axes legend placed outside an equal-aspect axes would be cut off.
+            path_figure.legend(handles=handles, loc="outside right upper")
             path_figure.set_label(f"{lesson.name} search paths")
 
             error_figure = plt.figure()
