@@ -211,12 +211,14 @@ def _checked_allowed(allowed: BoolArray) -> BoolArray:
         If ``allowed`` is not a Boolean array.
     ValueError
         If ``allowed`` is not two-dimensional, or has no row, no column, or a row without a site.
+        Each case has the one message of the input rule, ``"every product must accept at least
+        one site"``, so both helpers and DesignOptRs report the same text.
     """
     matrix = np.asarray(allowed)
     if matrix.dtype != np.bool_:
         raise TypeError("allowed must be a Boolean matrix")
     if matrix.ndim != 2:
-        raise ValueError("allowed must be a two-dimensional matrix")
+        raise ValueError(_SITE_MESSAGE)
     if matrix.size == 0 or not bool(np.all(np.any(matrix, axis=1))):
         raise ValueError(_SITE_MESSAGE)
     return matrix
@@ -267,7 +269,7 @@ def site_regions(allowed: BoolArray) -> tuple[AnalyticalRegion, ...]:
         If ``allowed`` is not a Boolean array.
     ValueError
         If ``allowed`` is not two-dimensional, or a product accepts no site (also for an empty
-        matrix): ``"every product must accept at least one site"``.
+        matrix). Each case has the message ``"every product must accept at least one site"``.
 
     Notes
     -----
@@ -313,7 +315,8 @@ def exact_minimum_groups(allowed: BoolArray) -> int:
     TypeError
         If ``allowed`` is not a Boolean array.
     ValueError
-        If ``allowed`` is not two-dimensional, or a product accepts no site.
+        If ``allowed`` is not two-dimensional, or a product accepts no site (also for an empty
+        matrix). Each case has the message ``"every product must accept at least one site"``.
 
     Notes
     -----

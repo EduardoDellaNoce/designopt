@@ -23,6 +23,7 @@ import pytest
 from matplotlib.figure import Figure
 
 from designoptpy.core.arrays import BoolArray
+from designoptpy.sso import AnalyticalRegion
 from examples.simple_examples import (
     product_family_box_optimization,
     product_family_clique_policies,
@@ -37,6 +38,7 @@ from examples.simple_examples.product_family_clique_policies import (
     CliquePolicyRecord,
     compare_clique_policies,
     exact_minimum_groups,
+    site_regions,
     write_clique_policy_csv,
 )
 from examples.simple_examples.product_family_commonality_frontier import (
@@ -243,6 +245,42 @@ def test_clique_policy_csv_has_the_shared_header_and_one_row_per_record(tmp_path
         "separated-medium,9,pure-backtracking,pure-backtracking,1,3,true,4,45,0,36,false,3,2.500000",
         "",
     ]
+
+
+@pytest.mark.parametrize("helper", [site_regions, exact_minimum_groups])
+@pytest.mark.parametrize(
+    "allowed",
+    [np.array([True]), np.zeros((2, 0), dtype=bool), np.array([[True], [False]])],
+    ids=["one-dimensional", "no-site", "product-without-site"],
+)
+def test_site_helpers_reject_a_bad_allowed_matrix_with_the_input_rule_message(
+    helper: Callable[[BoolArray], int | tuple[AnalyticalRegion, ...]],
+    allowed: BoolArray,
+) -> None:
+    """Both site helpers reject a malformed Boolean ``allowed`` input with one shared message.
+
+    Parameters
+    ----------
+    helper : Callable[[BoolArray], int | tuple[AnalyticalRegion, ...]]
+        :func:`site_regions` or :func:`exact_minimum_groups`.
+    allowed : BoolArray
+        Boolean input that breaks the input rule: not a matrix, a matrix without a site column,
+        or a matrix with a product that accepts no site.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The input rule of the site families has one message, which DesignOptRs shares.
+
+    Regression: a malformed input raises a different message, or an exception other than
+    ``ValueError``.
+    """
+    with pytest.raises(ValueError, match=r"^every product must accept at least one site$"):
+        helper(allowed)
 
 
 def test_circle_sharing_reports_certified_bounds_and_verified_designs() -> None:
