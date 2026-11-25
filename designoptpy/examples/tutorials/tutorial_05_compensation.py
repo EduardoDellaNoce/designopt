@@ -488,7 +488,8 @@ def run(
             # plt.ioff() keeps interactive mode from displaying the figure before the show
             # step; figure_style() gives the figure the font, sizes, and layout of the library.
             with plt.ioff(), plt.rc_context(figure_style()):
-                figure = plt.figure(figsize=(6.4, 7.0))
+                # 7.2 inches give the two-column legend (about 6.6 inches) a margin on both sides.
+                figure = plt.figure(figsize=(7.2, 7.0))
                 figures.append(figure)
                 try:
                     axes = figure.subplots()
