@@ -1,0 +1,770 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+"""Shared model, limit, and figure helpers of the movable-node examples.
+
+The two movable-node examples, ``truss_movable_node_optimization.py`` and
+``truss_movable_node_solution_spaces.py``, use one truss model, one rule for the requirement
+limits, and one truss figure. This module holds these shared parts, so the two scripts never
+import each other. A movable node is a truss node whose coordinates a design chooses; the
+movable coordinates are the design variables of both examples.
+
+- :func:`movable_node_mapping` returns the truss model of a catalogue entry of
+  :func:`designoptpy.truss.movable_node_truss_study` as a bottom-up mapping: displacement (mm),
+  mass (kg), and the stress of each bar (MPa), with one structural-rejection column.
+- :func:`movable_node_layout` returns one component per movable node: the coordinates of one
+  node form one group of design variables.
+- :func:`movable_node_requirement_limits` sets the limits of a displacement, mass, or combined
+  study from the responses of the initial truss.
+- :func:`movable_node_displacements` solves the deformation of one drawn design.
+- :func:`plot_movable_node_truss` draws a truss figure: the initial, optimized, or sampled
+  trusses with their deformations, the support wall, the loads, and the box and component
+  regions of a study at the nodes that they move.
+- :func:`movable_node_figure`, :func:`draw_movable_node_figure`, and
+  :func:`save_movable_node_figure` create, draw, and save such a figure. A spatial figure also
+  gets a rotating view: one camera turn as an animated image.
+
+The module has no ``__main__`` block; importing it runs nothing. Importing it imports
+Matplotlib.
+"""
+
+from __future__ import annotations
+
+import functools
+import math
+from collections.abc import Sequence
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import Final, Literal, TypedDict, Unpack, cast
+
+import matplotlib.pyplot as plt
+import numpy as np
+from matplotlib.artist import Artist
+from matplotlib.axes import Axes
+from matplotlib.figure import Figure
+from matplotlib.legend import Legend
+from matplotlib.lines import Line2D
+from matplotlib.patches import Patch
+from mpl_toolkits.mplot3d import Axes3D
+from mpl_toolkits.mplot3d.art3d import Poly3DCollection
+from numpy.typing import ArrayLike, NDArray
+
+from designoptpy.core import CallableMapping
+from designoptpy.core.geometry import Box
+from designoptpy.core.plotting.figures import (
+    save_gif_video_3d_azimuth_rotation,
+    save_print_figure,
+)
+from designoptpy.core.plotting.style import NEUTRAL_COLOR, TOL_BRIGHT, figure_style
+from designoptpy.sso import CandidateRegion, ComponentLayout
+from designoptpy.sso.box_plotting import plot_component_boxes
+from designoptpy.sso.plotting import plot_component_regions
+from designoptpy.truss import (
+    MovableNodeTrussStudy,
+    TrussDesignRejectedError,
+    TrussModel,
+    analyze_truss,
+    evaluate_movable_node_truss,
+    movable_node_positions,
+)
+from designoptpy.truss.plotting import TrussStructureArtists, plot_truss_structure
+
+type FloatArray = NDArray[np.float64]
+type MovableNodeStudyKind = Literal["displacement", "mass", "displacement-and-mass"]
+
+#: Requirement studies of the movable-node examples, in run order.
+STUDY_KINDS: Final[tuple[MovableNodeStudyKind, ...]] = (
+    "displacement",
+    "mass",
+    "displacement-and-mass",
+)
+#: Label of each study kind, used as a part of figure file names and printed lines.
+STUDY_LABELS: Final[dict[MovableNodeStudyKind, str]] = {
+    "displacement": "Displacement",
+    "mass": "Mass",
+    "displacement-and-mass": "DisplacementAndMass",
+}
+#: Azimuth of the first frame of a rotating view, in degrees.
+ROTATION_INITIAL_AZIMUTH: Final[float] = 10.0
+#: Length of one camera turn of a rotating view, in seconds.
+ROTATION_DURATION: Final[float] = 5.0
+#: Frame rate of a rotating view; with the duration, 150 frames.
+ROTATION_FRAMES_PER_SECOND: Final[float] = 30.0
+
+# Region layers: the box is the reference against which the component regions are compared, so
+# it takes the neutral color. Green and red stay reserved for good and bad designs, and blue is
+# the optimized truss.
+_PLANAR_COLOR: Final[str] = TOL_BRIGHT["purple"]
+_CORNER_COLOR: Final[str] = TOL_BRIGHT["cyan"]
+_SAMPLE_COLOR: Final[str] = TOL_BRIGHT["yellow"]
+_BOX_LABEL: Final[str] = "box solution space"
+_PLANAR_LABEL: Final[str] = "planar-trimming component solution spaces"
+_CORNER_LABEL: Final[str] = "corner-removal component solution spaces"
+# The legend sits outside the axes on the right, so it covers no bar and no region. The saved
+# figure is wider by the legend width, so the truss keeps its size.
+_LEGEND_ANCHOR: Final[tuple[float, float]] = (1.0, 0.5)
+_LEGEND_OPTIONS: Final[dict[str, object]] = {"loc": "center left", "bbox_to_anchor": _LEGEND_ANCHOR}
+_LEGEND_WIDTH_FACTOR: Final[float] = 1.6
+# Saved figures use the golden ratio and a height of 8.5 cm, at 150 dots per inch, times the
+# figure size multiplier of the catalogue entry.
+_GOLDEN_RATIO: Final[float] = (1.0 + math.sqrt(5.0)) / 2.0
+_FIGURE_HEIGHT_CM: Final[float] = 8.5
+_FIGURE_DPI: Final[int] = 150
+
+
+class MovableNodeLayers(TypedDict, total=False):
+    """Name the optional layers of one truss figure: the keywords of the truss plot function.
+
+    The keys are the layer keywords of :func:`plot_movable_node_truss`.
+
+    Each key has the meaning and the domain of the keyword of the same name. A typed dictionary
+    declares the value type of each key, so ``**layers`` passes type-checked keywords.
+    """
+
+    initial_design: ArrayLike | None
+    initial_displacements: ArrayLike | None
+    optimized_design: ArrayLike | None
+    optimized_displacements: ArrayLike | None
+    sample_designs: ArrayLike | None
+    sample_displacements: ArrayLike | None
+    box: Box | None
+    planar_regions: Sequence[CandidateRegion] | None
+    corner_regions: Sequence[CandidateRegion] | None
+    show_legend: bool
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class MovableNodeTrussArtists:
+    """Store the artists of one movable-node truss figure, grouped by meaning.
+
+    :func:`plot_movable_node_truss` returns this record. A layer that was not drawn is an empty
+    tuple.
+
+    Attributes
+    ----------
+    structure : TrussStructureArtists
+        Trusses, wall, and loads of :func:`designoptpy.truss.plotting.plot_truss_structure`.
+        Its ``legend`` is None when the figure legend replaced the structure legend, so no
+        record points to a removed artist.
+    boxes : tuple of tuple of Artist
+        One artist tuple per movable node: the box of that node's coordinates.
+    planar, corner : tuple of object
+        The artists of :func:`designoptpy.sso.plotting.plot_region` for each region, in node
+        order: a filled contour set or an empty tuple in two dimensions, one triangle collection
+        in three.
+    legend : matplotlib.legend.Legend or None
+        Legend on the axes, or None with ``show_legend=False``.
+    """
+
+    structure: TrussStructureArtists
+    boxes: tuple[tuple[Artist, ...], ...]
+    planar: tuple[object, ...]
+    corner: tuple[object, ...]
+    legend: Legend | None
+
+
+def movable_node_mapping(study: MovableNodeTrussStudy) -> CallableMapping:
+    """Return the truss model of a movable-node study as a bottom-up mapping.
+
+    Parameters
+    ----------
+    study : MovableNodeTrussStudy
+        Catalogue entry of :func:`designoptpy.truss.movable_node_truss_study`.
+
+    Returns
+    -------
+    CallableMapping
+        Mapping of design rows of shape ``(n_samples, n_movable_coordinates)``, in the node-major
+        order of the catalogue, to the performance columns ``displacement_in_load_direction``
+        (``study.units.length``), ``mass`` (``study.units.mass``), and ``stress[i]``
+        (``study.units.stress``) of every bar ``i``, and one physical feasibility column:
+        ``-inf`` for an accepted geometry and ``+inf`` for a rejected one (a zero-length bar, a
+        collapsed node, or a mechanism). A rejected row has ``+inf`` in every performance
+        column.
+
+    Notes
+    -----
+    The mapping calls :func:`designoptpy.truss.evaluate_movable_node_truss` with the bar area,
+    the Young's modulus, and the density of the entry. No second moment of area is given, so the
+    model has no buckling column. The wrapper is required: the point workflows call
+    ``mapping.response(designs)``, and a bare ``functools.partial`` has no ``response``
+    method. A partial of a module-level function keeps a record that holds the mapping
+    picklable.
+    """
+    return CallableMapping(
+        functools.partial(
+            evaluate_movable_node_truss,
+            definition=study.definition,
+            cross_section_areas=study.cross_section_area,
+            young_moduli=study.young_modulus,
+            density=study.density,
+        )
+    )
+
+
+def movable_node_layout(study: MovableNodeTrussStudy) -> ComponentLayout:
+    """Return one component per movable node of a movable-node study.
+
+    Parameters
+    ----------
+    study : MovableNodeTrussStudy
+        Catalogue entry of :func:`designoptpy.truss.movable_node_truss_study`.
+
+    Returns
+    -------
+    ComponentLayout
+        Component ``j`` holds the ``d`` design columns ``d * j`` to ``d * j + d - 1`` of the
+        ``j``-th movable node row, in row order, where ``d`` is 2 (planar) or 3 (spatial).
+
+    Raises
+    ------
+    ValueError
+        If a movable node row of ``study.definition.node_positions`` has fixed and movable
+        coordinates: ``"the movable-node studies need complete movable coordinate rows"``.
+
+    Notes
+    -----
+    A component is a group of design variables. Every movable node of the seven catalogue
+    entries has a complete row of NaN coordinates, so the design columns of one node are
+    contiguous.
+    """
+    positions = study.definition.node_positions
+    movable = np.isnan(positions)
+    rows = np.flatnonzero(np.any(movable, axis=1))
+    if not np.all(movable[rows]):
+        raise ValueError("the movable-node studies need complete movable coordinate rows")
+    dimension = positions.shape[1]
+    return ComponentLayout(
+        tuple(dimension * node + np.arange(dimension) for node in range(len(rows))),
+        dimension=dimension * len(rows),
+    )
+
+
+def movable_node_requirement_limits(
+    initial_performance: ArrayLike, kind: MovableNodeStudyKind
+) -> tuple[FloatArray, FloatArray]:
+    """Return the performance limits of one requirement study of a movable-node truss.
+
+    Parameters
+    ----------
+    initial_performance : array_like of shape (n_performance,)
+        Response row of the initial truss: ``[d0, m0, stress...]`` with a finite positive
+        displacement ``d0`` and mass ``m0``, at least two entries.
+    kind : {"displacement", "mass", "displacement-and-mass"}
+        Requirement study.
+
+    Returns
+    -------
+    lower : FloatArray
+        ``[0, 0, -inf, ...]``: one entry per response.
+    upper : FloatArray
+        ``+inf`` everywhere except ``upper[0] = d0`` (``"displacement"``,
+        ``"displacement-and-mass"``) and ``upper[1] = m0`` (``"mass"``,
+        ``"displacement-and-mass"``).
+
+    Raises
+    ------
+    ValueError
+        If the row is not one-dimensional with at least two entries, if ``d0`` or ``m0`` is not
+        finite and positive, or if ``kind`` is unknown.
+
+    Notes
+    -----
+    The limits are the responses of the initial truss, so the initial truss lies on the
+    boundary of every study: a good design is never more flexible or heavier than the initial
+    truss. The lower limits 0 are physical, because displacement and mass are nonnegative. They
+    also set the normalization of the relative deficits: with the limits ``[0, y0]``, the
+    relative deficit of a response ``y`` is ``max(-y / y0, y / y0 - 1)``. The stress columns
+    have no limits, so they are diagnostics.
+    """
+    row = np.asarray(initial_performance, dtype=np.float64)
+    if row.ndim != 1 or row.size < 2:
+        raise ValueError("initial_performance must be a row of at least two responses")
+    if not all(math.isfinite(value) and value > 0.0 for value in row[:2]):
+        raise ValueError("the initial displacement and mass must be finite and positive")
+    if kind not in STUDY_KINDS:
+        raise ValueError(f"kind must be one of {', '.join(STUDY_KINDS)}, not {kind!r}")
+    lower = np.full(row.size, -np.inf)
+    lower[:2] = 0.0
+    upper = np.full(row.size, np.inf)
+    if kind in ("displacement", "displacement-and-mass"):
+        upper[0] = row[0]
+    if kind in ("mass", "displacement-and-mass"):
+        upper[1] = row[1]
+    return lower, upper
+
+
+def movable_node_view_angles(study: MovableNodeTrussStudy) -> tuple[float, float] | None:
+    """Return the static three-dimensional view of a spatial study from its camera position.
+
+    Parameters
+    ----------
+    study : MovableNodeTrussStudy
+        Catalogue entry of :func:`designoptpy.truss.movable_node_truss_study`.
+
+    Returns
+    -------
+    tuple of float or None
+        ``(azimuth, elevation)`` in degrees, or ``None`` when the entry has no camera position
+        (every planar entry and ``18-coordinate-spatial``) or the camera sits at the target.
+
+    Notes
+    -----
+    The target ``c`` is the center of the bounding box of the node positions at the initial
+    design: per coordinate, ``(min + max) / 2``. With ``v = camera_position - c``, the azimuth
+    is ``degrees(atan2(v_y, v_x))`` and the elevation is
+    ``degrees(atan2(v_z, hypot(v_x, v_y)))``. The angles give the viewpoint exactly only with
+    equal axis scaling, which the truss figure sets. Matplotlib 3-D views are orthographic, so
+    only the direction from the target to the camera matters, not its distance. For
+    ``9-coordinate-spatial``, the view is about (-72.5, 30.0) degrees; for
+    ``36-coordinate-spatial``, about (-65.4, 30.5) degrees.
+    """
+    if study.camera_position is None:
+        return None
+    positions = movable_node_positions(study.initial_design[None, :], study.definition)[0]
+    center = (positions.min(axis=0) + positions.max(axis=0)) / 2.0
+    direction = study.camera_position - center
+    if not np.any(direction):
+        return None
+    azimuth = math.degrees(math.atan2(float(direction[1]), float(direction[0])))
+    elevation = math.degrees(
+        math.atan2(float(direction[2]), math.hypot(float(direction[0]), float(direction[1])))
+    )
+    return azimuth, elevation
+
+
+def movable_node_displacements(
+    study: MovableNodeTrussStudy, design: ArrayLike, what: str
+) -> FloatArray | None:
+    """Return the node displacements of one design, or ``None`` when it has no equilibrium.
+
+    Parameters
+    ----------
+    study : MovableNodeTrussStudy
+        Catalogue entry of :func:`designoptpy.truss.movable_node_truss_study`.
+    design : array_like of shape (n_movable_coordinates,)
+        Finite movable coordinates in the node-major order of the catalogue.
+    what : str
+        Name of the design for the printed line, for example ``"The mass design"`` or
+        ``"Sampled truss 2"``.
+
+    Returns
+    -------
+    FloatArray or None
+        Displacements of shape ``(n_nodes, n_dimensions)`` in ``study.units.length``, or
+        ``None`` when the analysis rejects the geometry. The function then prints
+        ``"{what} has no equilibrium; it is drawn without deformation."``.
+
+    Notes
+    -----
+    The function fills the movable coordinates with
+    :func:`designoptpy.truss.movable_node_positions` and solves the linear equilibrium with
+    :func:`designoptpy.truss.analyze_truss`. The evaluator rejects such a row instead of
+    failing, so one rejected design, for example a rejected optimum of a stochastic solver,
+    must not abort the figures.
+    """
+    positions = movable_node_positions(
+        np.asarray(design, dtype=np.float64)[None, :], study.definition
+    )
+    definition = study.definition
+    try:
+        result = analyze_truss(
+            TrussModel(
+                positions[0],
+                definition.connectivity,
+                np.full(len(definition.connectivity), study.cross_section_area),
+                np.full(len(definition.connectivity), study.young_modulus),
+                definition.node_forces,
+                definition.prescribed_displacements,
+            )
+        )
+    except TrussDesignRejectedError:
+        print(f"{what} has no equilibrium; it is drawn without deformation.", flush=True)
+        return None
+    return np.asarray(result.displacements, dtype=np.float64)
+
+
+def plot_movable_node_truss(
+    axes: Axes,
+    study: MovableNodeTrussStudy,
+    *,
+    initial_design: ArrayLike | None = None,
+    initial_displacements: ArrayLike | None = None,
+    optimized_design: ArrayLike | None = None,
+    optimized_displacements: ArrayLike | None = None,
+    sample_designs: ArrayLike | None = None,
+    sample_displacements: ArrayLike | None = None,
+    box: Box | None = None,
+    planar_regions: Sequence[CandidateRegion] | None = None,
+    corner_regions: Sequence[CandidateRegion] | None = None,
+    show_legend: bool = True,
+) -> MovableNodeTrussArtists:
+    """Draw a movable-node truss with its deformations and the regions of a study.
+
+    Layers, in drawing order:
+
+    1. The trusses, the support wall, and the loads of
+       :func:`designoptpy.truss.plotting.plot_truss_structure`: the sampled trusses in yellow,
+       the initial truss light grey, and the optimized truss blue, each with its deformed copy
+       when its displacements are given (displacement scale 25, line width at most 3 points).
+    2. The box solution space (``box``): one box per movable node in that node's coordinates,
+       neutral grey outlines of 2 points.
+    3. The planar-trimming component regions (purple) and the corner-removal component regions
+       (cyan), one region per movable node in that node's coordinates. In two dimensions they
+       are filled with opacity 0.25; in three dimensions they are surfaces with opacity 0.2.
+    4. The legend (``show_legend``): the truss entries, then one entry per drawn region layer,
+       ``"box solution space"``, ``"planar-trimming component solution spaces"``, and
+       ``"corner-removal component solution spaces"``.
+
+    The axes stay hidden. The legend sits outside the axes on the right, so it covers no bar
+    and no region; :func:`movable_node_figure` makes the figure wider by the legend width.
+
+    Parameters
+    ----------
+    axes : matplotlib.axes.Axes
+        Two-dimensional axes for a planar study, ``Axes3D`` for a spatial study.
+    study : MovableNodeTrussStudy
+        Catalogue entry of :func:`designoptpy.truss.movable_node_truss_study`.
+    initial_design, optimized_design : array_like, optional
+        One design of ``n_movable_coordinates`` finite values in the node-major order of the
+        catalogue.
+    initial_displacements, optimized_displacements : array_like, optional
+        Finite ``(n_nodes, n_dimensions)`` displacements of the drawn initial or optimized
+        truss, for example from :func:`movable_node_displacements`.
+    sample_designs : array_like of shape (n_samples, n_movable_coordinates), optional
+        Finite designs of sampled trusses. An array with no row draws none.
+    sample_displacements : array_like of shape (n_samples, n_nodes, n_dimensions), optional
+        Finite displacements of the sampled trusses.
+    box : Box, optional
+        Box solution space of the study, with one dimension per movable coordinate.
+    planar_regions, corner_regions : sequence of CandidateRegion, optional
+        One component region per movable node, each with one coordinate per node coordinate, in
+        node order.
+    show_legend : bool, default=True
+        Draw the legend.
+
+    Returns
+    -------
+    MovableNodeTrussArtists
+        The artists of each drawn layer.
+
+    Raises
+    ------
+    ValueError
+        If a movable node row has fixed and movable coordinates (``"the movable-node figures
+        need complete movable coordinate rows"``), a region sequence does not hold one region
+        of the node dimension per movable node, or ``box`` does not have one dimension per
+        movable coordinate. These checks run before anything is drawn. The truss function
+        raises its own errors before it draws, for example for a design of the wrong length.
+
+    Notes
+    -----
+    A component solution space is a Cartesian product of one region per movable node: each
+    node may take any position in its own region, whatever the other nodes take. Each region
+    therefore lies in the coordinates of the node that it moves, so it is drawn at that node.
+    The deformation is magnified 25 times; it comes from a linear solve, so a large drawn
+    deformation does not mean a large physical one. The support wall is an illustration at
+    ``x = 0``. The region drawings classify a grid (step 0.01 of each interval in two
+    dimensions, 0.05 in three), so they are sampled displays and certify nothing. The legend
+    reuses the truss entries of the structure figure, because their texts hold the deformation
+    scale of that figure.
+    """
+    # Step 1: check every layer before anything is drawn.
+    positions = study.definition.node_positions
+    movable = np.isnan(positions)
+    rows = np.flatnonzero(np.any(movable, axis=1))
+    if not np.all(movable[rows]):
+        raise ValueError("the movable-node figures need complete movable coordinate rows")
+    dimension = positions.shape[1]
+    node_count = len(rows)
+    for name, regions in (("planar_regions", planar_regions), ("corner_regions", corner_regions)):
+        if regions is not None and (
+            len(regions) != node_count
+            or any(region.bounds.dimension != dimension for region in regions)
+        ):
+            raise ValueError(
+                f"{name} must hold one region of {dimension} coordinates per movable node "
+                f"({node_count})"
+            )
+    if box is not None and box.dimension != dimension * node_count:
+        raise ValueError(
+            f"box must have one dimension per movable coordinate ({dimension * node_count})"
+        )
+    samples = None if sample_designs is None else np.asarray(sample_designs, dtype=np.float64)
+    if samples is not None and samples.ndim == 2 and len(samples) == 0:
+        # An array without rows draws no sampled truss.
+        samples = None
+    three_d = isinstance(axes, Axes3D)
+
+    # Step 2: the trusses, the wall, and the loads.
+    structure = plot_truss_structure(
+        axes,
+        study.definition,
+        initial_design=initial_design,
+        initial_displacements=initial_displacements,
+        optimized_design=optimized_design,
+        optimized_displacements=optimized_displacements,
+        sample_designs=samples,
+        sample_displacements=None if samples is None else sample_displacements,
+        sample_colors=None if samples is None else [_SAMPLE_COLOR] * len(samples),
+        cross_section_areas=study.cross_section_area,
+        show_wall=True,
+        show_loads=True,
+        show_legend=show_legend,
+        legend_options=_LEGEND_OPTIONS,
+    )
+
+    # Step 3: the regions, one per movable node in that node's coordinates. The 3-D box
+    # plotter scales the axes to the boxes alone, so the truss limits are kept here and joined
+    # with the region limits afterwards.
+    truss_limits = (
+        [axes.get_xlim(), axes.get_ylim(), cast(Axes3D, axes).get_zlim()] if three_d else []
+    )
+    layout = movable_node_layout(study)
+    boxes: tuple[tuple[Artist, ...], ...] = ()
+    if box is not None:
+        boxes = plot_component_boxes(axes, box, layout, color=NEUTRAL_COLOR, line_width=2.0)
+    # Planar surfaces keep edges in their color; corner surfaces have none, as their facets
+    # are many small corner cuts.
+    region_alpha = 0.2 if three_d else 0.25
+    layers: list[tuple[tuple[object, ...], str, str]] = []
+    for regions, color, edge_color, label in (
+        (planar_regions, _PLANAR_COLOR, _PLANAR_COLOR, _PLANAR_LABEL),
+        (corner_regions, _CORNER_COLOR, "none", _CORNER_LABEL),
+    ):
+        artists: tuple[object, ...] = ()
+        if regions is not None and three_d:
+            artists = plot_component_regions(
+                axes,
+                regions,
+                step_size=0.05,
+                facecolor=color,
+                edgecolor=edge_color,
+                alpha=region_alpha,
+            )
+        elif regions is not None:
+            artists = plot_component_regions(
+                axes, regions, step_size=0.01, colors=[color], alpha=region_alpha
+            )
+        layers.append((artists, color, label))
+    if three_d and (box is not None or planar_regions is not None or corner_regions is not None):
+        axes_3d = cast(Axes3D, axes)
+        region_limits = [axes_3d.get_xlim(), axes_3d.get_ylim(), axes_3d.get_zlim()]
+        joined = [
+            (min(truss[0], region[0]), max(truss[1], region[1]))
+            for truss, region in zip(truss_limits, region_limits, strict=True)
+        ]
+        axes_3d.set_xlim(joined[0])
+        axes_3d.set_ylim(joined[1])
+        axes_3d.set_zlim(joined[2])
+        axes_3d.set_aspect("equal")
+
+    # Step 4: one legend with the truss entries and one proxy per drawn region layer.
+    legend = structure.legend
+    proxies: list[Artist] = []
+    if box is not None:
+        proxies.append(Line2D([], [], color=NEUTRAL_COLOR, linewidth=2.0, label=_BOX_LABEL))
+    for artists, color, label in layers:
+        if any(_has_geometry(item) for item in artists):
+            proxies.append(Patch(color=color, alpha=region_alpha, label=label))
+    if legend is not None and proxies:
+        # The structure legend has one handle per text, in the same order.
+        entries = [
+            (handle, text.get_text())
+            for handle, text in zip(legend.legend_handles, legend.get_texts(), strict=True)
+            if handle is not None
+        ]
+        handles = [handle for handle, _ in entries] + proxies
+        texts = [text for _, text in entries] + [str(proxy.get_label()) for proxy in proxies]
+        legend.remove()
+        structure = replace(structure, legend=None)
+        legend = axes.legend(handles, texts, loc="center left", bbox_to_anchor=_LEGEND_ANCHOR)
+        if three_d:
+            # Axes3D gives its depth-sorted collections drawing orders above the default legend
+            # order at each draw, so the legend must be drawn above them.
+            legend.set_zorder(np.inf)
+    return MovableNodeTrussArtists(
+        structure=structure,
+        boxes=boxes,
+        planar=layers[0][0],
+        corner=layers[1][0],
+        legend=legend,
+    )
+
+
+def movable_node_figure_size(study: MovableNodeTrussStudy) -> tuple[float, float]:
+    """Return the saved size of a movable-node truss figure, in centimetres.
+
+    Parameters
+    ----------
+    study : MovableNodeTrussStudy
+        Catalogue entry of :func:`designoptpy.truss.movable_node_truss_study`.
+
+    Returns
+    -------
+    tuple of float
+        ``(m * 1.6 * phi * 8.5, m * 8.5)`` with the golden ratio ``phi`` and the figure size
+        multiplier ``m`` of the entry. The factor 1.6 is the width of the legend beside the
+        axes.
+    """
+    multiplier = study.figure_size_multiplier
+    height = multiplier * _FIGURE_HEIGHT_CM
+    return _LEGEND_WIDTH_FACTOR * _GOLDEN_RATIO * height, height
+
+
+def movable_node_figure(study: MovableNodeTrussStudy) -> tuple[Figure, Axes]:
+    """Create an empty pyplot figure for a movable-node truss.
+
+    Parameters
+    ----------
+    study : MovableNodeTrussStudy
+        Catalogue entry of :func:`designoptpy.truss.movable_node_truss_study`.
+
+    Returns
+    -------
+    figure : matplotlib.figure.Figure
+        New pyplot figure of :func:`movable_node_figure_size`, created with the shared figure
+        style. Pyplot keeps it registered until ``matplotlib.pyplot.close(figure)``, so
+        ``matplotlib.pyplot.show()`` can display it.
+    axes : matplotlib.axes.Axes
+        ``Axes3D`` for a spatial study, with the view of :func:`movable_node_view_angles`, or
+        the Matplotlib default view when that function returns ``None``; two-dimensional axes
+        for a planar study.
+    """
+    width, height = movable_node_figure_size(study)
+    with plt.rc_context(figure_style()):
+        figure = plt.figure(figsize=(width / 2.54, height / 2.54))
+        if study.definition.node_positions.shape[1] == 3:
+            axes = cast(Axes3D, figure.add_subplot(projection="3d"))
+            angles = movable_node_view_angles(study)
+            if angles is not None:
+                axes.view_init(elev=angles[1], azim=angles[0])
+            return figure, axes
+        return figure, figure.subplots()
+
+
+def draw_movable_node_figure(
+    study: MovableNodeTrussStudy, **layers: Unpack[MovableNodeLayers]
+) -> Figure:
+    """Create a movable-node truss figure and draw its layers with the shared figure style.
+
+    Parameters
+    ----------
+    study : MovableNodeTrussStudy
+        Catalogue entry of :func:`designoptpy.truss.movable_node_truss_study`.
+    **layers : MovableNodeLayers
+        Keywords of :func:`plot_movable_node_truss`, with its domains.
+
+    Returns
+    -------
+    matplotlib.figure.Figure
+        Pyplot figure of :func:`movable_node_figure` with the drawn truss. Pyplot keeps it
+        registered until ``matplotlib.pyplot.close(figure)``.
+
+    Raises
+    ------
+    ValueError
+        As :func:`plot_movable_node_truss` raises. A failed drawing closes the figure.
+
+    Notes
+    -----
+    Matplotlib copies most style settings into an artist when it creates the artist, so the
+    function draws every layer inside the style context of the figure.
+    """
+    figure, axes = movable_node_figure(study)
+    try:
+        with plt.rc_context(figure_style()):
+            plot_movable_node_truss(axes, study, **layers)
+    except BaseException:
+        plt.close(figure)
+        raise
+    return figure
+
+
+def save_movable_node_figure(
+    figure: Figure,
+    path: Path,
+    study: MovableNodeTrussStudy,
+    *,
+    rotating_views: bool,
+    rotation_video: bool,
+) -> tuple[Path, ...]:
+    """Save a movable-node truss figure as PNG and, for a spatial study, its rotating view.
+
+    Parameters
+    ----------
+    figure : matplotlib.figure.Figure
+        Figure of :func:`movable_node_figure` with a drawn truss.
+    path : pathlib.Path
+        Base destination path; ``.png`` (and ``.gif`` and the video suffix) replace its suffix.
+        Missing parent folders are created.
+    study : MovableNodeTrussStudy
+        Catalogue entry of the figure.
+    rotating_views : bool
+        For a spatial study, also save one camera turn as a Graphics Interchange Format (GIF)
+        animation, ``<path>.gif``.
+    rotation_video : bool
+        With a rotating view, also save the same turn as a video. The video needs the external
+        program FFmpeg.
+
+    Returns
+    -------
+    tuple of pathlib.Path
+        The written files: the PNG file, then the GIF file and the video file when written.
+
+    Raises
+    ------
+    RuntimeError
+        If a video is requested and FFmpeg is unavailable.
+
+    Notes
+    -----
+    The PNG file has the size of :func:`movable_node_figure_size` at 150 dots per inch. The
+    rotation turns the camera, not the structure: 150 frames (5 s at 30 frames per second), from
+    the azimuth 10 degrees in steps of 2.4 degrees, at the elevation of the static view, with
+    no repeated end frame. The camera position of the catalogue is never passed to the
+    rotation: it would replace the start azimuth, and an orthographic view has no camera
+    distance that it could change. A planar figure gets no rotation.
+    """
+    written = save_print_figure(
+        figure,
+        path,
+        size=movable_node_figure_size(study),
+        print_format=("png",),
+        resolution=_FIGURE_DPI,
+    )
+    if not rotating_views or study.definition.node_positions.shape[1] != 3:
+        return written
+    rotation = save_gif_video_3d_azimuth_rotation(
+        figure,
+        path,
+        initial_azimuth=ROTATION_INITIAL_AZIMUTH,
+        duration=ROTATION_DURATION,
+        frames_per_second=ROTATION_FRAMES_PER_SECOND,
+        save_gif=True,
+        save_video=rotation_video,
+    )
+    return (*written, *((rotation,) if isinstance(rotation, Path) else rotation))
+
+
+def _has_geometry(artists: object) -> bool:
+    """Return whether a region drawing holds any drawn geometry.
+
+    Parameters
+    ----------
+    artists : object
+        Return value of :func:`designoptpy.sso.plotting.plot_region` for one region.
+
+    Returns
+    -------
+    bool
+        False for an empty tuple (no grid node inside a two-dimensional slice) or a
+        three-dimensional triangle collection without triangles; True otherwise.
+    """
+    if isinstance(artists, tuple):
+        return len(artists) > 0
+    if isinstance(artists, Poly3DCollection):
+        # A 3-D collection projects its paths only when it is drawn, but it keeps one face
+        # color per triangle from the start.
+        return len(artists.get_facecolor()) > 0
+    return True
