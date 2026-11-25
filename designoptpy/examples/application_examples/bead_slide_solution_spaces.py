@@ -103,7 +103,7 @@ import logging
 import math
 import time
 from contextlib import nullcontext
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Final, TypedDict, cast
 
@@ -593,24 +593,8 @@ def run(
         shape_type=ShapeType.ADVANCED,
         candidate_factories=PlanarRegion,
     )
-    corner_options = ComponentSsoOptions(
-        number_samples=settings["number_samples"],
-        adaptive_growth=True,
-        growth_rate=settings["growth_rate"],
-        target_accepted_fraction=0.7,
-        minimum_purity_reset=0.0,
-        fixed_exploration_iterations=True,
-        fixed_consolidation_iterations=True,
-        maximum_exploration_iterations=iterations,
-        maximum_consolidation_iterations=iterations,
-        trimming_passes=TrimmingPasses.REDUCED,
-        trimming_order=TrimmingOrderMode.SCORE_ASCENDING_THEN_DESCENDING,
-        logging_level=settings["logging_level"],
-        minimum_padding=settings["minimum_padding"],
-        maximum_padding=settings["maximum_padding"],
-        shape_type=ShapeType.ADVANCED,
-        candidate_factories=CornerRemovalRegion,
-    )
+    # Corner removal differs from planar trimming only in its region type.
+    corner_options = replace(planar_options, candidate_factories=CornerRemovalRegion)
     # Common random numbers: every search receives a full copy of this generator, so every
     # search starts from the same random state. The searches therefore do not depend on the
     # draws of earlier searches, and the comparison of the methods has less random noise. A
