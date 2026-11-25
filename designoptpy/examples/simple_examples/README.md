@@ -18,6 +18,7 @@ The benchmark studies use more advanced methods than the small examples.
 | [inspect_optimization_decisions.py](inspect_optimization_decisions.py) | Inspect decisions in trust-region, curvature, simplex, population, Bayesian, multiplier, and least-squares methods. | Known solutions and selected decisions from nine method histories, plus eight figures: the differential-evolution stage view and the Bayesian frames. Read tutorial 06 first. Limited-memory Broyden-Fletcher-Goldfarb-Shanno (L-BFGS) stores curvature pairs; covariance matrix adaptation evolution strategy (CMA-ES) adapts a population's sampling distribution. |
 | [geometric_models.py](geometric_models.py) | How do ellipse scores and distances turn coordinates into requirement measures? | Scores for two overlapping ellipses and distances to the origin. Distance bounds can define spheres or hollow spheres. |
 | [product_family_design.py](product_family_design.py) | When can several products share a component value? | Heuristic and optimal sharing assignments, a common design, and cost for three abstract good intervals. Shared interval intersections determine compatible values. The cost combines variant count and squared design magnitude. |
+| [surrogate_regression.py](surrogate_regression.py) | How do a polynomial and a Gaussian process fit the same oscillating one-variable response? | Validation root-mean-square errors (RMSE) of both models at withheld midpoints, a constant-prediction reference, the fitted Gaussian-process settings, and one figure with both predictions and their errors. Read tutorial 01 first. |
 | [data_to_model_to_solution_space.py](data_to_model_to_solution_space.py) | Can we learn from noisy measurements and use the learned model to find acceptable designs? | Cross-validation metrics, box bounds, and validation against the noise-free synthetic system, with a 95 percent Wilson interval; the returned result also retains the good seed design. Read tutorials 02–03 first. |
 
 From `designoptpy`, after [environment setup](../../README.md#installation-and-availability):
@@ -45,13 +46,13 @@ The [bounded starting recipes](../tutorials/README.md#choose-a-bounded-workflow)
 Each script prints its results and saves them in a new `RESULTS/<workflow>/<timestamp>` folder below the current folder.
 The folder holds `Console Output.txt`, a copy of the console output.
 `point_optimization.py` runs two workflows, so it saves two folders.
-`inspect_optimization_decisions.py` and `visualize_benchmark_functions.py` also draw figures.
+`inspect_optimization_decisions.py`, `surrogate_regression.py`, and `visualize_benchmark_functions.py` also draw figures.
 They save each figure as a Portable Network Graphics (PNG) file in the run folder.
 At the end, they show the figures and wait until you close the windows.
 The other examples draw no figure.
 
 - `--no-save` writes no file. Every script accepts it.
-- `--no-show` opens no window. Only the two scripts with figures accept it.
+- `--no-show` opens no window. Only the three scripts with figures accept it.
 
 A call of an entry function from Python saves and shows the same output.
 Its keywords select the same choices:

@@ -69,7 +69,7 @@ def test_plain_lesson_call_records_its_run_below_the_current_folder(
 
 
 def test_invalid_lesson_input_creates_no_run_folder(tmp_path: Path) -> None:
-    """An invalid training count raises before the lesson creates its run folder.
+    """An invalid iteration count raises before the lesson creates its run folder.
 
     Parameters
     ----------
@@ -84,8 +84,8 @@ def test_invalid_lesson_input_creates_no_run_folder(tmp_path: Path) -> None:
     Regression: a lesson that checks its inputs after it opens the run folder, which leaves
     a run folder with only a log for a call that did no work.
     """
-    with pytest.raises(ValueError, match="number_training_samples"):
-        surrogate_lesson(number_training_samples=1, results_folder=tmp_path, show_figures=False)
+    with pytest.raises(ValueError, match="iterations"):
+        surrogate_lesson(iterations=0, results_folder=tmp_path, show_figures=False)
     assert not list(tmp_path.iterdir())
 
 

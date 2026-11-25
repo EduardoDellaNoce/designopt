@@ -25,7 +25,6 @@ from examples.tutorials.starting_recipes import run_budget_limited_point, run_po
 from examples.tutorials.tutorial_01_system_mapping import run as mapping_lesson
 from examples.tutorials.tutorial_02_box_solution_space import run as box_lesson
 from examples.tutorials.tutorial_02_box_solution_space import sampled_purity as box_purity
-from examples.tutorials.tutorial_03_surrogate_model import run as surrogate_lesson
 from examples.tutorials.tutorial_04_multi_fidelity import run as multi_fidelity
 from examples.tutorials.tutorial_05_compensation import run as compensation_lesson
 from examples.tutorials.tutorial_06_point_optimization import run as point_lesson
@@ -87,37 +86,6 @@ def test_box_lesson_returns_a_mostly_feasible_box_and_saves_its_figure(tmp_path:
     assert np.all(box.lower >= -1.5) and np.all(box.upper <= 1.5)
     assert np.all(box.upper > box.lower)
     assert box_purity(box) >= 0.9
-    (figure_path,) = tmp_path.rglob("figure.png")
-    assert figure_path.read_bytes().startswith(PNG_SIGNATURE)
-
-
-def test_surrogate_lesson_gaussian_process_follows_the_oscillation(tmp_path: Path) -> None:
-    """Both validation errors are finite, and the Gaussian process beats a constant prediction.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest temporary parent of the run folder that receives the figure.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    Predicting the training mean everywhere gives a validation RMSE of about 0.31. The
-    fitted Gaussian process must do much better than that collapse.
-
-    Root mean square error (RMSE) compares predictions with independent validation
-    observations.
-
-    Regression: the surrogate tutorial collapsing its oscillatory fit to a near-constant prediction,
-    or no longer saving its figure into the run folder.
-    """
-    errors = surrogate_lesson(results_folder=tmp_path, show_figures=False)
-    assert np.isfinite(errors["polynomial"]) and errors["polynomial"] >= 0.0
-    assert errors["gaussian_process"] < 0.05
     (figure_path,) = tmp_path.rglob("figure.png")
     assert figure_path.read_bytes().startswith(PNG_SIGNATURE)
 

@@ -118,32 +118,40 @@ A saved run keeps these views in the `metrics` subfolder of the run folder.
 
 **File:** [tutorial_03_surrogate_model.py](tutorial_03_surrogate_model.py)
 
-Fit `PolynomialSurrogate` and `GaussianProcessSurrogate` to the same observations.
-Use their shared `fit` and `predict` methods, then compare their root-mean-square errors (RMSE).
-The example validates predictions at interval midpoints excluded from training.
+Learn a surrogate of the distance from the origin with `train_top_down_mapping`, in two active-learning stages.
+Three variables lie in `[-6, 6]`, and a design is good when `2 <= d <= 5`, so the good designs fill a hollow sphere.
+A surrogate is an approximate model learned from evaluated designs.
 
-A surrogate approximates a system function from training data.
-Polynomial and Gaussian-process models differ in smoothness, extrapolation behavior, and fitting cost.
+The two stages:
 
-Gaussian-process settings in the lesson:
+1. Active learning from 10 random initial designs. Each round evaluates designs near the predicted boundaries,
+   where a label changes. Stage 1 evaluates `10 + iterations + iterations // 3` designs, 36 by default.
+2. A boundary-band refit with `select_boundary_band`: a new model of the same class fits only the first-stage designs
+   near a limit. Their absolute deficit `min(|d - 2|, |d - 5|) / 3` is at most the band 0.1, and the refit keeps at
+   least 20 designs. Active learning then resumes from the refitted model with `initial_model`.
 
-- The default Gaussian process first selects its kernel and trend families by cross-validation.
-  It then fits its continuous settings by maximum marginal likelihood.
-- The lesson fixes one family pair instead: the squared-exponential kernel and the constant trend (`kernel_candidates=None`, `basis_candidates=None`).
-- With only nine samples, the cross-validation folds cannot resolve the oscillation.
-  The default then selects the quadratic trend and treats the oscillation as noise (RMSE about 0.073 instead of about 0.009).
-- Remove the two arguments to see the default selection. `selected_kernel` and `selected_basis` report it.
+Why the refit helps:
 
-Comparison of the models:
+- A label depends only on where the prediction crosses 2 or 5.
+- The quadratic `q* = 10/7 + |x|^2/7` equals the distance on both spheres, so it labels every design correctly,
+  although the distance is not a polynomial.
+- A least-squares fit to all designs also weighs the far designs, where `q*` has large residuals, so it prefers another quadratic.
+  The refit is a local fit near the limits and moves toward `q*`.
 
-- The lesson computes `RMSE = sqrt(mean((prediction - truth) ** 2))` with the same formula for both models, which supports a direct comparison.
-- The constant prediction of the training mean gives the reference RMSE that a useful surrogate must clearly beat.
-- The figure shows both predictions, the training points, and the true response. A band of two standard deviations
-  around the Gaussian-process prediction shows where the model is uncertain: it is narrow at the training points
-  and widens between them. A lower panel shows each prediction minus the true response, with the band about zero,
-  so the small differences between the curves become visible.
+Checks that the lesson provides:
 
-**Prerequisites:** Tutorial 01.
+- Independent random validation designs check the first-stage model and the final model on the same designs.
+- The lesson prints the error rate and the false-positive and false-negative rates of both models.
+  A false positive is predicted good but truly bad. A rate of an empty class prints `nan`: it is unavailable, not zero.
+- The default run lowers the error rate from about 0.080 (first stage) to about 0.005 (final model).
+- `training_data.png` shows the training designs of the final model and the first-stage designs that the refit left out.
+- `incorrect_predictions.png` shows the wrong labels of both models in a 3-D view and in the slice `|x3| <= 0.5`.
+
+Options: `surrogate_model` (`"quadratic"`, the default, or the slower `"feedforward-network"`), `iterations`,
+`candidate_count`, `boundary_band` (`None` runs one stage), `validation_sample_count`, and `rng`.
+[surrogate_regression.py](../simple_examples/surrogate_regression.py) compares polynomial and Gaussian-process regression on one response.
+
+**Prerequisites:** Tutorials 01 and 02.
 
 ### Tutorial 04: Multi-fidelity evaluation
 
