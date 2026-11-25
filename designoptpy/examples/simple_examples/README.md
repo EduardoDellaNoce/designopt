@@ -28,6 +28,7 @@ uv run python examples/simple_examples/product_family_design.py
 ```
 
 These scripts need no external datasets.
+One lesson reads bundled input files: [surrogate_workbook_layouts.py](surrogate_workbook_layouts.py) reads the two small workbooks in [data/model_data_workbooks](data/model_data_workbooks/README.md).
 
 The validation fraction of the sphere example estimates the fraction of good designs in the box from sampled points.
 Finite samples cannot prove that every point in the box meets the requirement.
@@ -40,18 +41,55 @@ Inspect each phase's status and actual evaluation counts before using the final 
 Inequality residuals use `c(x) <= 0`; check those residuals and the bounds independently.
 The [bounded starting recipes](../tutorials/README.md#choose-a-bounded-workflow) add an analytic acceptance check and a deliberately budget-limited outcome.
 
+## Surrogate model lessons
+
+A surrogate model is a fast approximation of an expensive response, learned from evaluated designs.
+Each of these seven lessons teaches one step of that work on a small problem with a known reference.
+Each lesson prints its reference next to its result, so you can check the method.
+Read tutorial 03 first.
+
+| Example | Question it answers | What running it produces |
+| --- | --- | --- |
+| [surrogate_workbook_layouts.py](surrogate_workbook_layouts.py) | How do I read designs and measures from a one-sheet or a two-sheet workbook, and find the rows with missing values? | The names, matrices, and row diagnostics of three reads of the two bundled workbooks. Reference: the five known observations; both layouts give identical matrices, and a wrong header choice makes the header an invalid data row 0. Limit: the reader cannot detect a header row; the caller states the choice. |
+| [surrogate_linear_model.py](surrogate_linear_model.py) | What do the coefficients of a least-squares linear model mean when the design variables move together? | The coefficient table, the residuals and their root-mean-square error (RMSE), and two well-determined coefficient combinations. Reference: the slope sum of each response is near 10, and the shifted intercepts are near 100 and 300. Limit: the individual coefficients of nearly collinear designs depend on the noise. |
+| [surrogate_formula_versus_network.py](surrogate_formula_versus_network.py) | When does a fixed regression formula fail, and can a neural network do better? | The test RMSE of a quadratic formula without cross term and of a cascade-forward network. Reference: no formula without interaction reaches an RMSE below `1/12`, about 0.083, on the unit square. Limit: test errors on the unit square say nothing about accuracy outside it, and the network result depends on its random initial weights. |
+| [surrogate_weighted_cross_validation.py](surrogate_weighted_cross_validation.py) | Do observation weights help when the noise size changes along the data? | The weighted held-out RMSE of an ordinary and a weighted line fit on identical folds, and a study over 100 new data sets. Reference: the Gauss-Markov theorem; inverse-variance weights give the smaller mean coefficient error. Limit: one data set is noisy and can favor either fit. |
+| [surrogate_cross_validation_plots.py](surrogate_cross_validation_plots.py) | How do I inspect data, held-out predictions, and a fitted model in figures? | A fold table, the out-of-fold metrics, the fitted and true coefficients, and three figures: a scatter matrix, the held-out predictions of each fold, and model sections. Reference: the true affine coefficients; every slope lies within 1 of its true value. Limit: a section shows the model only through the training means, and the intercept is poorly determined. |
+| [surrogate_line_search_samplers.py](surrogate_line_search_samplers.py) | How do line-search samplers propose new designs on and inside a predicted requirement region? | One design on the predicted boundary, one inside the predicted region, and a top-down active-learning run with the limit line-search sampler. Reference: the quadratic surrogate is exact, so the predicted boundary is the pair of curves `x2 = 0.2 - x1^2` and `x2 = 0.8 - x1^2`. Limit: in general the samplers follow the surrogate boundary, not the true one. |
+| [surrogate_svm_classifier_views.py](surrogate_svm_classifier_views.py) | How does a support vector machine (SVM) classifier separate a circle or a sphere from its surroundings? | The class counts, support-vector counts, and training accuracy of a 2-D and a 3-D classifier, and two figures of their training data and decision boundaries. Reference: the true boundaries, a circle of radius 0.707 and a sphere of radius 0.775. Limit: training accuracy does not validate predictions for new designs. |
+
+From `designoptpy`:
+
+```shell
+uv run python examples/simple_examples/surrogate_workbook_layouts.py
+uv run python examples/simple_examples/surrogate_cross_validation_plots.py
+```
+
+Each lesson runs in a few seconds and has no `FAST_FIRST_RUN`.
+Its `run()` function returns a result record with the fitted models and data, for inspection at a Python prompt:
+
+```python
+from examples.simple_examples.surrogate_linear_model import run
+
+result = run(results_folder=None)
+print(result.model.coefficients, result.slope_sums)
+```
+
+The lessons with random data take an `rng` keyword with a fixed default seed, so a repeated run prints the same values.
+Another seed gives other values; the references do not depend on the seed.
+
 ## What a run saves and shows
 
 Each script prints its results and saves them in a new `RESULTS/<workflow>/<timestamp>` folder below the current folder.
 The folder holds `Console Output.txt`, a copy of the console output.
 `point_optimization.py` runs two workflows, so it saves two folders.
-`inspect_optimization_decisions.py` and `visualize_benchmark_functions.py` also draw figures.
+`inspect_optimization_decisions.py`, `visualize_benchmark_functions.py`, `surrogate_cross_validation_plots.py`, and `surrogate_svm_classifier_views.py` also draw figures.
 They save each figure as a Portable Network Graphics (PNG) file in the run folder.
 At the end, they show the figures and wait until you close the windows.
 The other examples draw no figure.
 
 - `--no-save` writes no file. Every script accepts it.
-- `--no-show` opens no window. Only the two scripts with figures accept it.
+- `--no-show` opens no window. Only the scripts with figures accept it.
 
 A call of an entry function from Python saves and shows the same output.
 Its keywords select the same choices:

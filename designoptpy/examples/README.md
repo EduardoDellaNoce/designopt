@@ -98,7 +98,7 @@ These scripts have figures or a window:
 | Folder | Scripts with figures or a window |
 | --- | --- |
 | [tutorials](tutorials/README.md) | `tutorial_02_box_solution_space.py`, `tutorial_03_surrogate_model.py`, `tutorial_06_point_optimization.py`, `tutorial_09_component_solution_space.py`, and `starting_recipes.py` |
-| [simple_examples](simple_examples/README.md) | `inspect_optimization_decisions.py` and `visualize_benchmark_functions.py` |
+| [simple_examples](simple_examples/README.md) | `inspect_optimization_decisions.py`, `visualize_benchmark_functions.py`, `surrogate_cross_validation_plots.py`, and `surrogate_svm_classifier_views.py` |
 | [application_examples](application_examples/README.md) | `continuous_area_stiffness.py`, `uav_product_family.py`, `xray_session.py`, and `xray_stored_data.py` |
 
 The other scripts draw no figure.
@@ -199,11 +199,18 @@ The tutorials are all short; the [tutorial guide](tutorials/README.md#relative-r
 | --- | --- | --- | --- |
 | `simple_examples/solution_space_sphere.py` | 1 (reference) | none | short |
 | `simple_examples/geometric_models.py` | about 0.2 | none | short |
+| `simple_examples/surrogate_workbook_layouts.py` | about 0.5 | none | short |
+| `simple_examples/surrogate_line_search_samplers.py` | about 0.6 | none | short |
+| `simple_examples/surrogate_weighted_cross_validation.py` | about 0.6 | none | short |
 | `simple_examples/point_optimization.py` | about 0.7 | none | short |
 | `simple_examples/product_family_design.py` | about 0.7 | none | short |
+| `simple_examples/surrogate_linear_model.py` | about 0.7 | none | short |
+| `simple_examples/surrogate_formula_versus_network.py` | about 0.7 | none | short |
 | `simple_examples/data_to_model_to_solution_space.py` | about 1.1 | none | short |
 | `simple_examples/visualize_benchmark_functions.py` | about 1.8 | none | short |
+| `simple_examples/surrogate_cross_validation_plots.py` | about 2.2 | none | short |
 | `simple_examples/inspect_optimization_decisions.py` | about 2.3 | none | short |
+| `simple_examples/surrogate_svm_classifier_views.py` | about 2.4 | none | short |
 | `simple_examples/benchmarking_solution_compensation_spaces.py` | about 140 | about 2.5 | long |
 | `simple_examples/benchmarking_surrogate.py` | about 150 | about 1.9 | long |
 | `application_examples/quadrotor_uav.py` | about 0.3 | none | short |
@@ -217,6 +224,7 @@ The tutorials are all short; the [tutorial guide](tutorials/README.md#relative-r
 
 The default runs of the four long studies were not measured again.
 Their values come from earlier measurements, which also opened no window.
+The seven `surrogate_` lessons were timed later, with the same method and a new `solution_space_sphere.py` reference run.
 
 The default continuous-area study is too long for one timed run, so its value is an estimate.
 The four runs with 500 samples (division counts 1 to 4) and the run with 4 divisions and 100 samples were timed one by one.
@@ -276,4 +284,7 @@ A run that shows figures or the X-Ray window lasts until you close the windows.
     - Keep that directory when copying source examples.
     - Read the [source and license](application_examples/data/quadrotor_catalogues/README.md#source-and-license) of the snapshots.
     - Runtime distributions exclude these source-example inputs.
+- The two model-data workbooks of `surrogate_workbook_layouts.py` reside in `simple_examples/data/model_data_workbooks`.
+  Read their [format and license](simple_examples/data/model_data_workbooks/README.md).
+  Keep that directory when copying the lesson. Runtime distributions exclude these inputs too.
 - Importing the library or an example creates no result folders. Only a run of an example creates one.

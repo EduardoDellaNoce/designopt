@@ -173,6 +173,13 @@ Each component distribution and the X-Ray application has its own changelog:
   estimates the fewest designs with cliques, repeats a genetic algorithm study, and optimizes multi-start independent designs.
   Then it compares the family cost with the independent designs and draws the figures (`uav_product_family_figures.py`).
   The default call runs the full study, which is very long; `FAST_FIRST_RUN` and `--fast-first-run` run every step with small budgets.
+- Add seven surrogate lessons to `simple_examples`, each with a known reference: one- and two-sheet model-data workbooks
+  with their row diagnostics (`surrogate_workbook_layouts.py`, with two bundled workbooks in `simple_examples/data/model_data_workbooks`),
+  linear-model coefficients of nearly collinear designs (`surrogate_linear_model.py`), a formula without cross term against a
+  cascade-forward network (`surrogate_formula_versus_network.py`), weighted against ordinary cross-validation under heteroscedastic noise
+  (`surrogate_weighted_cross_validation.py`), cross-validation figures (`surrogate_cross_validation_plots.py`), the line-search samplers
+  alone and inside top-down active learning (`surrogate_line_search_samplers.py`), and SVM classifier views in 2-D and 3-D
+  (`surrogate_svm_classifier_views.py`). Each lesson runs in a few seconds; the two figure lessons accept `--no-show`.
 - **Result-signal change:** `uav_seed_search.uav_problem` requires a racer speed of at least 60 m/s (formerly 75 m/s)
   and a surveyor hover time of at least 50 min (formerly 90 min). The former values suited a model without the rotor-speed cap;
   with the cap, the racer and surveyor frame regions could not overlap those of the other products.
