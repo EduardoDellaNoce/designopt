@@ -646,11 +646,13 @@ def run(
         if archive is not None or show_figures or keep_figures:
             # Matplotlib and the score function load only when a figure is drawn.
             import matplotlib.pyplot as plt
+            from matplotlib.colors import CenteredNorm
 
             from designoptpy.core import deficit_to_label_score
             from designoptpy.core.plotting.style import (
                 BAD_COLOR,
                 GOOD_COLOR,
+                SIGNED_COLORMAP,
                 figure_style,
                 item_color,
             )
@@ -669,12 +671,17 @@ def run(
                 figures.append(figure)
                 try:
                     axes = figure.subplots()
+                    # The score is signed: at most zero for good designs, above zero for bad
+                    # ones. The signed map shows the sign by hue (blue below zero, purple
+                    # above) with limits symmetric about zero, and it holds no green or red,
+                    # which mean good and bad designs in every figure.
                     contours = axes.contour(
                         grid_f1,
                         grid_f2,
                         landscape_scores.reshape(grid_f1.shape),
                         levels=20,
-                        cmap="viridis",
+                        cmap=SIGNED_COLORMAP,
+                        norm=CenteredNorm(vcenter=0.0),
                     )
                     figure.colorbar(contours, ax=axes, label="performance score")
                     # Green marks only the border of good designs.

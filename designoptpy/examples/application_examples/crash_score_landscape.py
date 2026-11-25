@@ -315,6 +315,7 @@ def run(
         if archive is not None or show_figures or keep_figures:
             # Matplotlib loads only when a figure is drawn.
             import matplotlib.pyplot as plt
+            from matplotlib.collections import PathCollection
 
             from designoptpy.core.plotting.style import GOOD_COLOR, figure_style, item_color
 
@@ -356,9 +357,13 @@ def run(
                     axes.set_xlabel("$F_{1}$ [N]")
                     axes.set_ylabel("$F_{2}$ [N]")
                     axes.set_zlabel("performance score")
-                    legend = axes.legend(loc="lower right")
+                    # Inside the 3D axes, a legend covers tick labels in some views; above the
+                    # axes it covers nothing.
+                    legend = figure.legend(loc="outside upper center", ncols=3, frameon=False)
                     # The cloud points are tiny; a larger legend key keeps the entry readable.
-                    legend.legend_handles[1].set_sizes([20.0])
+                    cloud_key = legend.legend_handles[1]
+                    if isinstance(cloud_key, PathCollection):
+                        cloud_key.set_sizes([20.0])
                     if archive is not None:
                         assert archive.path is not None
                         figure.savefig(archive.path / "performance_score.png", dpi=150)
