@@ -103,3 +103,40 @@ fn histogram_without_finite_values_shows_a_note() {
     assert_eq!((plot.plotted, plot.skipped), (3, 1));
     assert_eq!(plot.svg.matches(">Median</text>").count(), 1);
 }
+
+/// Values whose bin edges coincide in floating point are an input error, not a histogram with zero-width bins.
+///
+/// Fixture: constant samples at `1e16` and `f64::MAX`, ten equal bins over `[1e16, 1e16 + 2]`, and integer bins at
+/// `2^52`. Expected: `InvalidInput` from `histogram_counts` and from `histogram_svg`; a constant sample at `2^52`
+/// and integer bins at `2^52 - 1` still give strictly increasing edges, as `numpy.histogram` does.
+/// Regression: collapsed edges and an invisible bar reported as a successful plot with `plotted = 1`.
+#[test]
+fn histogram_rejects_bins_without_distinct_edges() {
+    let large = 2f64.powi(52);
+    for (values, bins) in [
+        (vec![1e16], HistogramBins::Auto),
+        (vec![f64::MAX], HistogramBins::Auto),
+        (vec![1e16, 1e16 + 2.0], HistogramBins::Equal(10)),
+        (vec![large], HistogramBins::Integers),
+    ] {
+        assert!(
+            matches!(
+                histogram_counts(&values, bins),
+                Err(DesignOptError::InvalidInput(_))
+            ),
+            "{values:?} {bins:?}"
+        );
+    }
+    assert!(matches!(
+        histogram_svg(&[1e16], HistogramBins::Auto, &[], &PlotOptions::default()),
+        Err(DesignOptError::InvalidInput(_))
+    ));
+    for (values, bins) in [
+        (vec![large], HistogramBins::Auto),
+        (vec![large - 1.0], HistogramBins::Integers),
+    ] {
+        let histogram = histogram_counts(&values, bins).unwrap();
+        assert!(histogram.edges.windows(2).all(|pair| pair[0] < pair[1]));
+        assert_eq!(histogram.counts, [1]);
+    }
+}

@@ -366,9 +366,13 @@ The axes follow the spatial-view rule of one screen scale (equal units in parent
 `Equal(k)` takes `k`, and `Integers` takes unit bins centered on the integers from the smallest to the largest value.
 Equal-width edges follow `numpy.linspace` (`lo + i * step`, last edge exactly `hi`), and a constant sample takes the
 range `[v - 0.5, v + 0.5]`. A value on an inner edge belongs to the bin on its right; the last bin also holds the
-largest value. `histogram_svg(values, bins, markers, &PlotOptions)` draws the bars in blue with white edges and each
-`HistogramMarker` as a vertical 2.1-pixel line in the neutral color, solid or dashed, named in the legend when labeled.
-Without a finite value, the figure shows `No finite results` and no axes. Both figures draw linear axes only.
+largest value. The edges must strictly increase in floating point, as `numpy.histogram` requires, so equal-width
+edges that coincide are an input error. One value `v` in one bin gets the distinct edges `v ± 0.5` for magnitudes
+below 2^52 (about 4.5e15); at 1e16 both edges round to `v`. `Integers` needs magnitudes below 2^52, where every
+half-integer edge is exact. `histogram_svg(values, bins, markers, &PlotOptions)` draws the bars in blue with white
+edges and each `HistogramMarker` as a vertical 2.1-pixel line in the neutral color, solid or dashed, named in the
+legend when labeled. Without a finite value, the figure shows `No finite results` and no axes. Both figures draw
+linear axes only.
 
 ## Explicit history coordinates
 

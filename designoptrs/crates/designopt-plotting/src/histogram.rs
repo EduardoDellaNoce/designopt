@@ -25,6 +25,10 @@ use std::fmt::Write;
 /// Largest number of bins of [`HistogramBins::Equal`] and [`HistogramBins::Integers`].
 const MAX_BINS: usize = 1_000_000;
 
+/// Magnitude 2^52, at and above which `v - 0.5` or `v + 0.5` is not exact for an integer `v`: there the
+/// spacing of double-precision numbers reaches one.
+const EXACT_HALF_LIMIT: f64 = 4_503_599_627_370_496.0;
+
 /// Width of the marker lines of [`histogram_svg`] in pixels (1.5 points at 100 pixels per inch).
 const MARKER_WIDTH: f64 = 2.1;
 
@@ -77,10 +81,16 @@ pub struct HistogramMarker {
 /// - [`HistogramBins::Integers`] uses the edges `lo - 0.5, lo + 0.5, ..., hi + 0.5`, one unit bin per integer.
 /// - A value `v` belongs to bin `i` when `edges[i] <= v < edges[i + 1]`; the last bin also holds `v == hi`.
 ///
-/// Numeric domain: the span `hi - lo` must be finite, and at most one million bins are accepted.
+/// Numeric domain: the span `hi - lo` must be finite, and at most one million bins are accepted. The edges must
+/// strictly increase in floating point, so that every bin has a positive width. `numpy.histogram` applies the same
+/// rule to equal-width bins. An equal-width bin must therefore be wider than the spacing of doubles near its
+/// edges; otherwise neighboring edges round to the same number. For example, one value `v` in one bin gets the
+/// distinct edges `v ± 0.5` for magnitudes below 2^52 (about 4.5e15), but at 1e16 both edges round to `v`.
+/// [`HistogramBins::Integers`] needs magnitudes below 2^52, where every half-integer edge is exact.
 ///
 /// Errors (`InvalidInput`): `Equal(0)`; `Integers` with a finite value that is not an integer ("integer bins
-/// need integer values"); a span `hi - lo` that overflows; and more than one million bins.
+/// need integer values") or with a magnitude of 2^52 or more; a span `hi - lo` that overflows; more than one
+/// million bins; and equal-width edges that do not strictly increase.
 pub fn histogram_counts(values: &[f64], bins: HistogramBins) -> Result<HistogramCounts> {
     if bins == HistogramBins::Equal(0) {
         return Err(invalid("equal-width histograms need at least one bin"));
@@ -105,6 +115,11 @@ pub fn histogram_counts(values: &[f64], bins: HistogramBins) -> Result<Histogram
     }
     let edges: Vec<f64> = match bins {
         HistogramBins::Integers => {
+            if lo.abs().max(hi.abs()) >= EXACT_HALF_LIMIT {
+                return Err(invalid(
+                    "integer bins need values of magnitude below 2^52, where the half-integer edges are exact",
+                ));
+            }
             // numpy.arange(lo - 0.5, hi + 1.5, 1.0): start + i * step.
             let bins = hi - lo + 1.0;
             if bins > MAX_BINS as f64 {
@@ -127,9 +142,17 @@ pub fn histogram_counts(values: &[f64], bins: HistogramBins) -> Result<Histogram
             };
             // numpy.linspace(low, high, k + 1): the last edge is exactly `high`.
             let step = (high - low) / k as f64;
-            (0..=k)
+            let edges: Vec<f64> = (0..=k)
                 .map(|i| if i == k { high } else { low + i as f64 * step })
-                .collect()
+                .collect();
+            // Near large values the spacing of doubles can exceed the bin width, so two edges round to the
+            // same number and a bin gets zero width. numpy.histogram rejects such bins as well.
+            if edges.windows(2).any(|pair| pair[0] >= pair[1]) {
+                return Err(invalid(&format!(
+                    "cannot create {k} histogram bins of positive width over this value range: two bin edges coincide in floating point"
+                )));
+            }
+            edges
         }
     };
     let bins = edges.len() - 1;
