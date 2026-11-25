@@ -53,29 +53,23 @@ use std::time::Instant;
 use designopt_applications::{
     QuadrotorComponent, bundled_quadrotor_catalogues, load_quadrotor_catalogues,
 };
-use designopt_core::DesignBox;
 use designopt_core::parallel::WorkerCount;
+use designopt_examples::uav_figures::{UavFigureInputs, write_family_figures};
 use designopt_examples::uav_product_family::{
     ComponentFamilySearch, ComponentMetaheuristic, UavStudyOptions, box_family_design,
-    cheapest_assignment, commonality_heuristic, compensation_study, component_columns,
-    component_family_design, cost_summary, family_member_designs, independent_designs,
-    metaheuristic_study, preview_stored_designs, qualify_seeds, solution_spaces, study_stream,
+    cheapest_assignment, commonality_heuristic, compensation_study, component_family_design,
+    cost_summary, family_member_designs, independent_designs, metaheuristic_study,
+    preview_stored_designs, qualify_seeds, solution_spaces, study_stream,
 };
 use designopt_examples::uav_seed_search::uav_problem;
 use designopt_examples::{Capabilities, RunOptions, RunOutput, say};
-use designopt_plotting::style::{BLUE, CYAN, GOOD_COLOR, NEUTRAL_COLOR, PURPLE, YELLOW};
-use designopt_plotting::{BoxOverlay, ColorCategory, PlotOptions, scatter_svg_colored_with_boxes};
-use designopt_regions::{Region, RegionSamplingOptions, ShapeDefinition, sample_region};
+use designopt_plotting::style::{BLUE, GOOD_COLOR, PURPLE};
+use designopt_plotting::{ColorCategory, PlotOptions, scatter_svg_colored_with_boxes};
+use designopt_regions::ShapeDefinition;
 use designopt_sso::family::{AssignmentScheme, FamilyOptimizationResult};
 use ndarray::{Array1, Array2};
-use rand::SeedableRng;
-use rand_chacha::ChaCha8Rng;
 
 type Error = Box<dyn std::error::Error>;
-
-/// One color per product, in product order, for the figures: the four item colors and dark grey.
-/// Green and red stay reserved for good and bad designs.
-const PRODUCT_COLORS: [[u8; 3]; 5] = [BLUE, CYAN, YELLOW, PURPLE, NEUTRAL_COLOR];
 
 /// Command-line inputs: the optional catalogue folder, the study settings, and the run options.
 struct Arguments {
@@ -405,83 +399,21 @@ fn print_metaheuristic(
     }
 }
 
-/// Write the figures of each component into the run folder of `output`: solution spaces, family cost
-/// against the number of designs, and the GA run costs. Region samples are drawn from a separate
-/// stream, so the study is unchanged.
-fn write_figures(
+/// Write the former cost and GA run scatters of each component into the run folder of `output`:
+/// family cost against the number of designs, and the GA run costs. The `uav_figures` module replaces them.
+fn write_cost_and_run_scatters(
     output: &RunOutput,
-    boxes: &[DesignBox],
-    regions: &[Vec<Region>],
     box_families: &[FamilyOptimizationResult],
     component_families: &[ComponentFamilySearch],
     metaheuristic: Option<&[ComponentMetaheuristic]>,
 ) -> Result<(), Error> {
-    let mut rng = ChaCha8Rng::seed_from_u64(0);
     for component in QuadrotorComponent::all() {
         let index = component.output_column();
-        let columns = component_columns(component);
-        let names = component.property_names();
         let prefix = format!(
             "component-{}-{}",
             index + 1,
             format!("{component:?}").to_lowercase()
         );
-        // Solution spaces: samples inside each component region and the box space of each product,
-        // projected onto the first two component coordinates.
-        let mut points = Vec::new();
-        let mut colors = Vec::new();
-        let mut overlays = Vec::new();
-        for (product, product_regions) in regions.iter().enumerate() {
-            if let Ok(sample) = sample_region(
-                &product_regions[index],
-                200,
-                &mut rng,
-                &RegionSamplingOptions::default(),
-            ) {
-                for row in sample.samples.rows() {
-                    points.push([row[0], row[1]]);
-                    colors.push(PRODUCT_COLORS[product]);
-                }
-            }
-            overlays.push(BoxOverlay {
-                lower: [
-                    boxes[product].lower()[columns[0]],
-                    boxes[product].lower()[columns[1]],
-                ],
-                upper: [
-                    boxes[product].upper()[columns[0]],
-                    boxes[product].upper()[columns[1]],
-                ],
-                color: PRODUCT_COLORS[product],
-                label: String::new(),
-                dashed: false,
-            });
-        }
-        // One legend entry per product: its color marks its samples and its box.
-        let categories: Vec<ColorCategory> = (0..regions.len())
-            .map(|product| ColorCategory {
-                color: PRODUCT_COLORS[product],
-                label: format!("product {}", product + 1),
-            })
-            .collect();
-        let matrix = Array2::from_shape_fn((points.len(), 2), |(row, column)| points[row][column]);
-        output.write_svg(
-            &format!("{prefix}-solution-spaces.svg"),
-            &scatter_svg_colored_with_boxes(
-                matrix.view(),
-                &colors,
-                &categories,
-                &overlays,
-                &PlotOptions {
-                    title: format!(
-                        "{component:?}: component spaces (points) and box spaces (rectangles)"
-                    ),
-                    x_label: names[0].into(),
-                    y_label: names[1].into(),
-                    ..Default::default()
-                },
-            )?,
-        )?;
         // Family cost against the number of component designs: box assignments blue, component purple.
         let mut points = Vec::new();
         let mut colors = Vec::new();
@@ -954,15 +886,34 @@ fn main() -> Result<(), Error> {
             ),
         }
     }
-    if out.folder().is_some() {
-        write_figures(
+    // Figures: drawn only when the run saves, because they go to the run folder.
+    if let Some(folder) = out.folder() {
+        let count = write_family_figures(
+            &UavFigureInputs {
+                problem: &problem,
+                catalogues,
+                spaces: &spaces,
+                box_families: &box_families,
+                component_families: &component_families,
+                compensation: compensation.as_ref(),
+                metaheuristic: metaheuristic.as_deref(),
+                independent: &independent,
+            },
+            &mut |figure| out.write_svg(&format!("{}.svg", figure.name), &figure.plot),
+            &mut |line| say!(out, "{line}"),
+        )?;
+        write_cost_and_run_scatters(
             &out,
-            &boxes,
-            &regions,
             &box_families,
             &component_families,
             metaheuristic.as_deref(),
         )?;
+        say!(
+            out,
+            "Saved {} figures in {}.",
+            count.summary + count.case,
+            folder.display()
+        );
     }
     say!(
         out,

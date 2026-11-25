@@ -22,6 +22,18 @@
   long for the behavior group.
 - The start notice of `application_uav_product_family` ("Steps 1 to 7 start ...") prints after the stored-design lines and
   only when the steps run, as in DesignOptPy. Result signal: none; the steps and their results do not change.
+- Add the module `uav_figures`: `write_family_figures(inputs, sink, progress)` with `UavFigureInputs` and `FigureCount`
+  draws the figures of a completed study and hands each to a sink as a `NamedPlot`; `PRODUCT_COLORS`, `HULL_COLOR`,
+  `FamilyKind` (`as_str`, `from_name`, `label`), and `axis_labels` hold the shared figure names and styles of DesignOptPy.
+  `region_geometry`, `catalogue_hull_vertices`, and `catalogue_hull_geometry` return the drawn geometry as plain
+  vertices and faces (`DrawableHull`). `catalogue_hull_vertices` rebuilds a catalogue hull from its facet half-spaces
+  inside the design box widened by ten design widths, with a tolerant vertex enumeration; on the bundled catalogue it
+  gives the DesignOptPy vertex sets (22, 6, 10, 15, and 18 vertices; reference vector `G258-catalogue-hull-vertices.json`).
+- **Breaking:** the solution-space figure of each component is `component-<k>-<name>/solution-spaces.svg`: a tile of all
+  products and one tile per product with the box solution space, the component solution space, the compensation space
+  (with `--compensation`), and the catalogue hull, in 2D or 3D, as DesignOptPy draws it. It replaces
+  `component-<k>-<name>-solution-spaces.svg`, a scatter of 200 region samples per product with the box rectangles on the
+  first two coordinates. A region whose exact vertex enumeration fails is not drawn; the binary prints how many.
 
 ### Batch figures
 

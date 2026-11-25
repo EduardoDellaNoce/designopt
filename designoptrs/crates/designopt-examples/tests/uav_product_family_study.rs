@@ -7,9 +7,7 @@
 
 use std::path::Path;
 
-use designopt_applications::{
-    CatalogueHull, QuadrotorCatalogues, QuadrotorComponent, bundled_quadrotor_catalogues,
-};
+use designopt_applications::{QuadrotorComponent, bundled_quadrotor_catalogues};
 use designopt_core::DesignBox;
 use designopt_core::parallel::WorkerCount;
 use designopt_examples::uav_product_family::{
@@ -17,14 +15,16 @@ use designopt_examples::uav_product_family::{
     independent_designs, metaheuristic_study, preview_stored_designs, qualify_seeds,
     solution_spaces,
 };
-use designopt_examples::uav_seed_search::{
-    UavProblem, UavSeedEvaluator, uav_problem, uav_variant_evaluator,
-};
+use designopt_examples::uav_seed_search::{UavSeedEvaluator, uav_problem, uav_variant_evaluator};
 use designopt_regions::{BoundingBoxRegion, Region};
 use designopt_sso::TrimmingPasses;
 use ndarray::{Array1, Array2, Axis, concatenate};
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
+
+#[path = "fixtures/uav_catalogues.rs"]
+mod uav_catalogues;
+use uav_catalogues::bound_box_catalogues;
 
 /// The default study runs the full budget of every step, and its box search starts with a small growth rate.
 ///
@@ -141,54 +141,6 @@ fn cost_summary_keeps_a_family_total_unavailable_when_one_component_cost_is_miss
     assert!((summary.searches[0].relative_difference_percent.unwrap() + 10.0).abs() < 1e-12);
     assert_eq!(summary.searches[1].total, None);
     assert_eq!(summary.searches[1].relative_difference_percent, None);
-}
-
-/// Return a box catalogue hull with the given bounds: two facets per coordinate, inward normals.
-fn box_hull(lower: &Array1<f64>, upper: &Array1<f64>) -> CatalogueHull {
-    let dimension = lower.len();
-    let points = Array2::from_shape_fn((2 * dimension, dimension), |(facet, column)| {
-        if facet < dimension && facet == column {
-            lower[column]
-        } else if facet >= dimension && facet - dimension == column {
-            upper[column]
-        } else {
-            lower[column]
-        }
-    });
-    let normals = Array2::from_shape_fn((2 * dimension, dimension), |(facet, column)| {
-        if facet == column {
-            1.0
-        } else if facet == column + dimension {
-            -1.0
-        } else {
-            0.0
-        }
-    });
-    CatalogueHull::from_facets(points, normals).unwrap()
-}
-
-/// Return catalogues whose hulls are the boxes of the design bounds of each component.
-/// Every in-bound design is then physically feasible, and the performance requirements decide validity.
-fn bound_box_catalogues(problem: &UavProblem) -> QuadrotorCatalogues {
-    let hulls: Vec<CatalogueHull> = QuadrotorComponent::all()
-        .iter()
-        .map(|component| {
-            let columns = component_columns(*component);
-            box_hull(
-                &problem.design_space.lower().select(Axis(0), &columns),
-                &problem.design_space.upper().select(Axis(0), &columns),
-            )
-        })
-        .collect();
-    let mut hulls = hulls.into_iter();
-    QuadrotorCatalogues::new(
-        hulls.next().unwrap(),
-        hulls.next().unwrap(),
-        hulls.next().unwrap(),
-        hulls.next().unwrap(),
-        hulls.next().unwrap(),
-    )
-    .unwrap()
 }
 
 /// With the shared family fixed, each propeller start of the compensation step gives a valid design.

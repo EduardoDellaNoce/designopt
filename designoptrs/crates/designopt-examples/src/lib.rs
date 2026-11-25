@@ -44,6 +44,8 @@ pub mod progress_blocks;
 mod run_log;
 // Conversion of SSO results to plot inputs and the component-evolution figures (P20).
 pub mod sso_figures;
+// Figures of the quadrotor product-family study: geometry, plot inputs, and figure assembly (P43).
+pub mod uav_figures;
 pub mod uav_product_family;
 pub mod uav_seed_search;
 

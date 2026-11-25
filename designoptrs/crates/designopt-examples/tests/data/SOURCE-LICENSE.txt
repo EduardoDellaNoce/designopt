@@ -31,6 +31,13 @@ sources of the same repository:
   test stored_design_preview_matches_the_reference_vector in
   tests/uav_product_family_study.rs reads it (relative 1e-9, absolute floor
   1e-12).
+- G258-catalogue-hull-vertices.json: the vertices of the catalogue hull of
+  each component, from _catalogue_hull of the DesignOptPy quadrotor figures
+  (examples/application_examples/uav_product_family_figures.py) with the
+  bundled catalogue, and the component design bounds of uav_problem(). The
+  test catalogue_hull_vertices_match_the_reference_vector in
+  tests/uav_figures.rs reads it (set equality; each coordinate within 1e-8 of
+  the design width).
 
 The native tests read these files, so DesignOptRs keeps the DesignOptPy
 behavior without a Python runtime.

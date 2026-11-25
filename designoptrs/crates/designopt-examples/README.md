@@ -516,6 +516,17 @@ cargo run --manifest-path designoptrs/Cargo.toml -p designopt-examples --bin app
 
 Other options replace single settings. A saved run writes the SVG figures of each component into its run folder and opens
 the figure index. `--no-show`, `--no-save`, and `--output DIRECTORY` work as for every lesson; all options can come in any order.
+The `uav_figures` module draws the figures (`write_family_figures`), with the paths and styles that DesignOptPy uses:
+
+| Figure | Path in the run folder |
+| --- | --- |
+| Solution spaces: a tile of all products, then one tile per product, with the box solution space (dashed), the component solution space (solid, light fill), with `--compensation` the compensation space (dotted, darker fill), and the catalogue hull (black) | `component-<k>-<name>/solution-spaces.svg` |
+
+`<k>` is the one-based component number and `<name>` the lowercase component name (`motor`, `frame`, `esc`, `battery`,
+`propeller`). Components of two coordinates (frame, controller) use 2D tiles in three columns; the others use 3D scenes in
+two columns. Each product has one color, and the legend of the first tile names the products and the kinds of space.
+The regions are drawn from their exact vertices; a region whose vertex enumeration fails is not drawn, and the run then
+prints how many regions it leaves out.
 `application_uav_seed_search` draws no figure; it accepts `--no-save` or `--output DIRECTORY` in any order.
 The behavior group of the qualification runs both binaries: the seed search with `--no-save`, and the product-family
 study with `--no-save --preview`.

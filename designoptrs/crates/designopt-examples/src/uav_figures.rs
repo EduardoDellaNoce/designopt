@@ -1,0 +1,1080 @@
+//! Figures of the quadrotor product-family study (`uav_product_family`): the conversion of the study
+//! results into plain plot inputs of `designopt-plotting`, and the assembly of every figure.
+//!
+//! Behavior: [`write_family_figures`] builds the figures of a completed study in a fixed order and
+//! hands each one to a sink at once, as a [`NamedPlot`] whose name is its relative path without
+//! extension. For each component, in design-column order, it draws the solution-space figure
+//! `component-<k>-<name>/solution-spaces`: one tile with all products, then one tile per product.
+//! Each tile shows, per product, the box solution space (dashed outline), the component solution
+//! space (solid outline, light fill), and with step 4 the compensation space (dotted outline,
+//! darker fill), in the product color, and the catalogue hull (black, wide, no fill). Components of
+//! two coordinates use 2D tiles; components of three coordinates use 3D scenes. The convergence and
+//! work-count figures are not drawn yet.
+//!
+//! Theory: a planar region is the intersection of half-spaces, so it is a convex polytope. Its
+//! vertices come from an exact vertex enumeration of its planes (`PlanarRegion::convex_hull`
+//! without a work cap), and their convex hull gives the drawn outline (2D) or facets (3D). The
+//! catalogue hull is rebuilt from its facet half-spaces by [`catalogue_hull_vertices`], a vertex
+//! enumeration of a bounded polytope that tolerates the coplanar facets of a triangulated hull.
+//! Every region and hull is reconstructed once per call and reused by every figure of the call.
+//!
+//! Limits:
+//! - A region whose reconstruction fails is not drawn: the enumeration reports
+//!   `ArithmeticUnavailable` for a poorly conditioned plane triple, or the region spans no area
+//!   (2D) or volume (3D). DesignOptPy can draw such a region. The call prints the number of
+//!   regions that it leaves out.
+//! - In 3D, translucent triangles of one color and one opacity render as one surface, drawn whole
+//!   at the depth of its nearest point. The facet outlines stay drawn, so every region stays
+//!   visible. Dashed segments (box solution spaces) are reference geometry: the renderer draws
+//!   them first and those behind the center of the data box at 40 % opacity.
+//!
+//! Colors follow the color roles of the plotting crate: products take [`PRODUCT_COLORS`] (no
+//! green or red, which mean good and bad), the catalogue hull is [`HULL_COLOR`], and the legend
+//! keys of the kinds of space are neutral. Sizes are fixed: 2D tiles 420 x 360 pixels in three
+//! columns, 3D tiles 420 x 460 pixels in two columns.
+
+// Copyright 2026 Eduardo Rodrigues Della Noce
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+use std::time::Instant;
+
+use designopt_applications::{CatalogueHull, QuadrotorCatalogues, QuadrotorComponent};
+use designopt_core::{DesignBox, DesignOptError, Result};
+use designopt_plotting::style::{BLUE, CYAN, NEUTRAL_COLOR, PURPLE, YELLOW};
+use designopt_plotting::{
+    BoxSceneStyle, Camera3d, Line3d, LinePattern, NamedPlot, OverlayGeometry, OverlayLayer,
+    OverlayOptions, PlotOptions, Scene3d, SceneLegendEntry, SceneSymbol, SvgPlot, Triangle3d,
+    box_scene, overlay_svg, scene3d_svg, svg_grid_with_title,
+};
+use designopt_regions::{CandidateRegion, GeometryWorkPolicy, Region};
+use designopt_sso::family::FamilyOptimizationResult;
+use ndarray::{Array1, Array2};
+
+use crate::uav_product_family::{
+    CompensationStudy, ComponentFamilySearch, ComponentMetaheuristic, IndependentDesigns,
+    SolutionSpaceStep, component_columns,
+};
+use crate::uav_seed_search::UavProblem;
+
+/// One color per product (zero-based) and per group of an assignment: the four item colors and dark grey.
+/// Green and red stay reserved for good and bad designs.
+pub const PRODUCT_COLORS: [[u8; 3]; 5] = [BLUE, CYAN, YELLOW, PURPLE, NEUTRAL_COLOR];
+
+/// Color of the catalogue hull: black.
+pub const HULL_COLOR: [u8; 3] = [0, 0, 0];
+
+/// Vertex tolerance of [`catalogue_hull_vertices`] in unit coordinates of the widened box.
+const VERTEX_TOLERANCE: f64 = 1e-9;
+
+/// Smallest absolute determinant of the unit normals of a plane combination that gives a vertex.
+const DETERMINANT_TOLERANCE: f64 = 1e-10;
+
+/// Each side of the box of [`catalogue_hull_vertices`] lies this many component design widths beyond the design box.
+const HULL_BOX_WIDENING: f64 = 10.0;
+
+/// Line widths of the solution-space tiles in pixels (C2 of the figure contract): box, component, compensation, hull.
+const BOX_WIDTH: f64 = 2.5;
+/// Width of the component solution-space outline.
+const COMPONENT_WIDTH: f64 = 1.7;
+/// Width of the compensation-space outline.
+const COMPENSATION_WIDTH: f64 = 1.1;
+/// Width of the catalogue hull in the solution-space tiles.
+const HULL_TILE_WIDTH: f64 = 2.8;
+/// 3D views draw facet edges at this fraction of the 2D line width.
+const FACET_EDGE_SCALE: f64 = 0.3;
+
+/// The three family searches of the study, with the shared names of DesignOptPy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FamilyKind {
+    /// The family search inside the box solution spaces (step 3).
+    Box,
+    /// The family search inside the component solution spaces (step 3).
+    Component,
+    /// The family search inside the solution-compensation spaces (step 4).
+    Compensation,
+}
+
+impl FamilyKind {
+    /// Every kind, in the drawing order of the figures: box, component, compensation.
+    pub const ALL: [Self; 3] = [Self::Box, Self::Component, Self::Compensation];
+
+    /// Return the shared name: `"box"`, `"component"`, or `"compensation"`. It names the figure folders.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Box => "box",
+            Self::Component => "component",
+            Self::Compensation => "compensation",
+        }
+    }
+
+    /// Return the kind of an exact shared name, without case folding or aliases, or `None`.
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "box" => Some(Self::Box),
+            "component" => Some(Self::Component),
+            "compensation" => Some(Self::Compensation),
+            _ => None,
+        }
+    }
+
+    /// Return the display name of the figures: `"Box-shaped"`, `"Component"`, or `"Component + compensation"`.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Box => "Box-shaped",
+            Self::Component => "Component",
+            Self::Compensation => "Component + compensation",
+        }
+    }
+}
+
+/// Return the axis labels of one component, in its design-column order, with the units in square brackets.
+///
+/// motor `Kv [rpm/V]`, `Peak current [A]`, `Mass [g]`; frame `Frame size [inch]`, `Mass [g]`; esc
+/// `Peak current [A]`, `Mass [g]`; battery `Capacity [mAh]`, `Discharge current [A]`, `Mass [g]`; propeller
+/// `Diameter [inch]`, `Pitch [inch]`, `Mass of four [g]`. DesignOptPy uses the same labels.
+pub fn axis_labels(component: QuadrotorComponent) -> &'static [&'static str] {
+    match component {
+        QuadrotorComponent::Motor => &["Kv [rpm/V]", "Peak current [A]", "Mass [g]"],
+        QuadrotorComponent::Frame => &["Frame size [inch]", "Mass [g]"],
+        QuadrotorComponent::Esc => &["Peak current [A]", "Mass [g]"],
+        QuadrotorComponent::Battery => &["Capacity [mAh]", "Discharge current [A]", "Mass [g]"],
+        QuadrotorComponent::Propeller => &["Diameter [inch]", "Pitch [inch]", "Mass of four [g]"],
+    }
+}
+
+/// Return the lowercase name of a component, as the figure paths and titles use it: `motor`, `frame`, `esc`,
+/// `battery`, or `propeller`.
+fn component_name(component: QuadrotorComponent) -> String {
+    format!("{component:?}").to_lowercase()
+}
+
+/// A convex polytope in the physical coordinates of one component, in the form that the figures draw.
+///
+/// The geometry is plain data, separate from the plot layers, so a caller can store or redraw it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DrawableHull {
+    /// Extreme points, one per row, in the physical component coordinates.
+    pub vertices: Array2<f64>,
+    /// Faces as zero-based rows of `vertices` in boundary order: one closed outline with two coordinates, one
+    /// polygon per facet with three coordinates.
+    pub faces: Vec<Vec<usize>>,
+}
+
+/// Return `members` in angular order around their mean, in the given unit coordinates.
+///
+/// Two coordinates order by the angle around the mean. Three coordinates order by the angle in the plane of
+/// `normal`, from the direction of the first member. Both rules give the boundary order of the extreme points
+/// of a convex polygon. Ties keep the index order.
+fn angular_order(unit: &Array2<f64>, members: &[usize], normal: Option<&[f64]>) -> Vec<usize> {
+    let width = unit.ncols();
+    let count = members.len() as f64;
+    let center: Vec<f64> = (0..width)
+        .map(|j| members.iter().map(|&i| unit[[i, j]]).sum::<f64>() / count)
+        .collect();
+    let offset = |i: usize| -> Vec<f64> { (0..width).map(|j| unit[[i, j]] - center[j]).collect() };
+    let mut angles: Vec<(f64, usize)> = match (width, normal) {
+        (3, Some(n)) => {
+            let first = offset(members[0]);
+            let length = first.iter().map(|v| v * v).sum::<f64>().sqrt();
+            let a: Vec<f64> = first
+                .iter()
+                .map(|v| v / length.max(f64::MIN_POSITIVE))
+                .collect();
+            let b = [
+                n[1] * a[2] - n[2] * a[1],
+                n[2] * a[0] - n[0] * a[2],
+                n[0] * a[1] - n[1] * a[0],
+            ];
+            members
+                .iter()
+                .map(|&i| {
+                    let d = offset(i);
+                    let (x, y) = (
+                        d.iter().zip(&a).map(|(p, q)| p * q).sum::<f64>(),
+                        d.iter().zip(&b).map(|(p, q)| p * q).sum::<f64>(),
+                    );
+                    (y.atan2(x), i)
+                })
+                .collect()
+        }
+        _ => members
+            .iter()
+            .map(|&i| {
+                let d = offset(i);
+                (d[1].atan2(d[0]), i)
+            })
+            .collect(),
+    };
+    angles.sort_by(|left, right| left.0.total_cmp(&right.0).then(left.1.cmp(&right.1)));
+    angles.into_iter().map(|(_, i)| i).collect()
+}
+
+/// Return the drawable form of one solution-space region, or `None` when it cannot be drawn.
+///
+/// Input: a region in the coordinates of one component with two or three coordinates. Only a planar region is
+/// reconstructed: its exact vertices come from `PlanarRegion::convex_hull` with no work cap
+/// (`GeometryWorkPolicy::maximum_combinations: None`), and the hull facets give the faces. With two coordinates the
+/// face is the outline of the extreme points in angular order. With three coordinates, triangles whose unit normal
+/// and offset (divided by the largest absolute offset) agree to six decimals form one facet, whose vertices are
+/// ordered around the facet mean, so the inner triangulation edges are not drawn.
+/// Output: `None` for another region kind, a failed reconstruction (for example `ArithmeticUnavailable` for a poorly
+/// conditioned plane triple), or a region without area (2D) or volume (3D).
+pub fn region_geometry(region: &Region) -> Option<DrawableHull> {
+    let Region::Planar(planar) = region else {
+        return None;
+    };
+    let hull = planar
+        .convex_hull(&GeometryWorkPolicy {
+            maximum_combinations: None,
+            ..Default::default()
+        })
+        .ok()?;
+    let vertices = hull.vertices().clone();
+    let width = vertices.ncols();
+    if !(2..=3).contains(&width) || vertices.nrows() <= width {
+        return None;
+    }
+    let bounds = hull.bounds();
+    let lengths = bounds.lengths();
+    let unit = Array2::from_shape_fn(vertices.dim(), |(i, j)| {
+        (vertices[[i, j]] - bounds.lower()[j]) / lengths[j]
+    });
+    let faces = if width == 2 {
+        let members: Vec<usize> = (0..vertices.nrows()).collect();
+        vec![angular_order(&unit, &members, None)]
+    } else {
+        let scale = hull
+            .facets()
+            .iter()
+            .fold(0.0_f64, |largest, facet| largest.max(facet.offset.abs()));
+        let scale = if scale > 0.0 { scale } else { 1.0 };
+        // Triangles of one plane share the rounded plane equation; each group is one facet.
+        let mut groups: Vec<([i64; 4], Vec<f64>, Vec<usize>)> = Vec::new();
+        for facet in hull.facets() {
+            let round = |value: f64| (value * 1e6).round() as i64;
+            let key = [
+                round(facet.normal[0]),
+                round(facet.normal[1]),
+                round(facet.normal[2]),
+                round(facet.offset / scale),
+            ];
+            match groups.iter_mut().find(|group| group.0 == key) {
+                Some(group) => group.2.extend(facet.vertices.iter().copied()),
+                None => groups.push((key, facet.normal.to_vec(), facet.vertices.clone())),
+            }
+        }
+        groups
+            .into_iter()
+            .map(|(_, normal, mut members)| {
+                members.sort_unstable();
+                members.dedup();
+                angular_order(&unit, &members, Some(&normal))
+            })
+            .collect()
+    };
+    Some(DrawableHull { vertices, faces })
+}
+
+/// The half-spaces of a catalogue hull and of its widened box, in unit coordinates of that box.
+struct CataloguePlanes {
+    /// Lower corner `L` of the widened box.
+    lower: Vec<f64>,
+    /// Widths `W` of the widened box.
+    width: Vec<f64>,
+    /// Unit plane normals `a`; a point `u` meets plane `r` when `a[r] . u <= b[r]`. The first `2 d` planes are the
+    /// faces of the unit box, the others the catalogue facet rows in row order.
+    normals: Vec<Vec<f64>>,
+    /// Plane offsets `b`.
+    offsets: Vec<f64>,
+}
+
+impl CataloguePlanes {
+    /// Build the planes of `hull` inside the design box `domain` widened by ten design widths on each side.
+    fn new(hull: &CatalogueHull, domain: &DesignBox) -> Result<Self> {
+        let d = hull.dimension();
+        if domain.dimension() != d || !(2..=3).contains(&d) {
+            return Err(DesignOptError::InvalidInput(
+                "catalogue hull vertices need a design domain of the hull's two or three coordinates"
+                    .into(),
+            ));
+        }
+        let design = domain.lengths();
+        if design.iter().any(|w| !(w.is_finite() && *w > 0.0)) {
+            return Err(DesignOptError::InvalidInput(
+                "catalogue hull vertices need positive finite design widths".into(),
+            ));
+        }
+        let lower: Vec<f64> = (0..d)
+            .map(|j| domain.lower()[j] - HULL_BOX_WIDENING * design[j])
+            .collect();
+        let width: Vec<f64> = (0..d)
+            .map(|j| domain.upper()[j] + HULL_BOX_WIDENING * design[j] - lower[j])
+            .collect();
+        let mut normals = Vec::new();
+        let mut offsets = Vec::new();
+        for j in 0..d {
+            let unit_axis = |sign: f64| (0..d).map(|i| if i == j { sign } else { 0.0 }).collect();
+            normals.push(unit_axis(-1.0));
+            offsets.push(0.0);
+            normals.push(unit_axis(1.0));
+            offsets.push(1.0);
+        }
+        let points = hull.facet_points();
+        let inward = hull.inward_normals();
+        for row in 0..hull.facet_count() {
+            // (x - p) . n >= 0 with x = L + u W gives -(n W) . u <= n . (L - p).
+            let scaled: Vec<f64> = (0..d).map(|j| inward[[row, j]] * width[j]).collect();
+            let norm = scaled.iter().map(|v| v * v).sum::<f64>().sqrt();
+            if !(norm.is_finite() && norm > 0.0) {
+                return Err(DesignOptError::Numerical(
+                    "a catalogue facet normal is not representable in unit coordinates".into(),
+                ));
+            }
+            normals.push(scaled.iter().map(|v| -v / norm).collect());
+            offsets.push(
+                (0..d)
+                    .map(|j| inward[[row, j]] * (lower[j] - points[[row, j]]))
+                    .sum::<f64>()
+                    / norm,
+            );
+        }
+        Ok(Self {
+            lower,
+            width,
+            normals,
+            offsets,
+        })
+    }
+
+    /// Enumerate the vertices of the planes in unit coordinates, sorted lexicographically.
+    fn vertices(&self) -> Result<Vec<Vec<f64>>> {
+        let d = self.lower.len();
+        let planes = self.normals.len();
+        let mut kept: Vec<Vec<f64>> = Vec::new();
+        let mut consider = |selection: &[usize]| {
+            let rows: Vec<&Vec<f64>> = selection.iter().map(|&r| &self.normals[r]).collect();
+            let rhs: Vec<f64> = selection.iter().map(|&r| self.offsets[r]).collect();
+            let Some(point) = solve(&rows, &rhs) else {
+                return;
+            };
+            let inside = self.normals.iter().zip(&self.offsets).all(|(a, b)| {
+                a.iter().zip(&point).map(|(x, y)| x * y).sum::<f64>() <= b + VERTEX_TOLERANCE
+            });
+            let known = kept.iter().any(|old| {
+                old.iter()
+                    .zip(&point)
+                    .all(|(x, y)| (x - y).abs() <= VERTEX_TOLERANCE)
+            });
+            if inside && !known {
+                kept.push(point);
+            }
+        };
+        for first in 0..planes {
+            for second in first + 1..planes {
+                if d == 2 {
+                    consider(&[first, second]);
+                    continue;
+                }
+                for third in second + 1..planes {
+                    consider(&[first, second, third]);
+                }
+            }
+        }
+        if kept
+            .iter()
+            .flatten()
+            .any(|u| *u <= VERTEX_TOLERANCE || *u >= 1.0 - VERTEX_TOLERANCE)
+        {
+            return Err(DesignOptError::InvalidInput(
+                "the catalogue hull is not bounded within ten design widths".into(),
+            ));
+        }
+        kept.sort_by(|left, right| {
+            left.iter()
+                .zip(right)
+                .map(|(x, y)| x.total_cmp(y))
+                .find(|order| order.is_ne())
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        Ok(kept)
+    }
+
+    /// Return unit points in physical coordinates `x = L + u W`, one row each.
+    fn physical(&self, unit: &[Vec<f64>]) -> Array2<f64> {
+        let d = self.lower.len();
+        Array2::from_shape_fn((unit.len(), d), |(i, j)| {
+            self.lower[j] + unit[i][j] * self.width[j]
+        })
+    }
+}
+
+/// Solve the two-by-two or three-by-three system `rows * u = rhs` with Cramer's rule.
+///
+/// Return `None` when `|det| <= 1e-10`: the planes then meet in no single point (parallel or coplanar planes,
+/// or planes through one common line), or the point is poorly conditioned.
+fn solve(rows: &[&Vec<f64>], rhs: &[f64]) -> Option<Vec<f64>> {
+    let det2 = |a: f64, b: f64, c: f64, d: f64| a * d - b * c;
+    let det3 = |m: [[f64; 3]; 3]| {
+        m[0][0] * det2(m[1][1], m[1][2], m[2][1], m[2][2])
+            - m[0][1] * det2(m[1][0], m[1][2], m[2][0], m[2][2])
+            + m[0][2] * det2(m[1][0], m[1][1], m[2][0], m[2][1])
+    };
+    match rows.len() {
+        2 => {
+            let det = det2(rows[0][0], rows[0][1], rows[1][0], rows[1][1]);
+            (det.abs() > DETERMINANT_TOLERANCE).then(|| {
+                vec![
+                    det2(rhs[0], rows[0][1], rhs[1], rows[1][1]) / det,
+                    det2(rows[0][0], rhs[0], rows[1][0], rhs[1]) / det,
+                ]
+            })
+        }
+        3 => {
+            let matrix: [[f64; 3]; 3] =
+                std::array::from_fn(|i| std::array::from_fn(|j| rows[i][j]));
+            let det = det3(matrix);
+            (det.abs() > DETERMINANT_TOLERANCE).then(|| {
+                (0..3)
+                    .map(|column| {
+                        let mut replaced = matrix;
+                        for (row, value) in replaced.iter_mut().zip(rhs) {
+                            row[column] = *value;
+                        }
+                        det3(replaced) / det
+                    })
+                    .collect()
+            })
+        }
+        _ => None,
+    }
+}
+
+/// Return the extreme points of a catalogue hull, rebuilt from its facet half-spaces.
+///
+/// Inputs: `hull`, a catalogue hull with two or three coordinates; `domain`, the component design box in the same
+/// coordinates, with positive finite widths.
+/// Output: the distinct vertices of the polytope `{x : (x - p_r) . n_r >= 0 for every facet row r}`, one row each,
+/// in physical coordinates, sorted lexicographically.
+///
+/// Algorithm (a vertex enumeration of a bounded polytope), in the unit coordinates `u = (x - L) / W` of the design
+/// box widened by ten design widths `w` on each side (`L = lower - 10 w`, `U = upper + 10 w`, `W = U - L`):
+/// 1. Planes: the `2 d` faces of the unit box (`-u_j <= 0`, `u_j <= 1`) and one plane per facet row: with inward
+///    normal `n` and point `p`, `a = -(n W) / ||n W||` and `b = n . (L - p) / ||n W||`, so the row holds when
+///    `a . u <= b`.
+/// 2. For each combination of `d` planes, skip it when the determinant of its unit normals satisfies
+///    `|det| <= 1e-10` (the planes meet in no single point: parallel or coplanar planes, or planes through one common
+///    line); otherwise solve the `d x d` system with Cramer's rule.
+/// 3. Keep the point when every plane holds within `1e-9` (`a . u <= b + 1e-9`), and merge it with a kept point
+///    that lies within `1e-9` in every coordinate.
+/// 4. A kept point within `1e-9` of a face of the unit box means that the facets leave the hull open: an error.
+/// 5. Return the kept points as `x = L + u W`.
+///
+/// The widening matters: a catalogue hull can reach beyond the design box (the bundled propeller hull reaches a
+/// pitch of 12 inch above the design bound 8.5 inch). The tolerant skip in step 2 matters too: the facets of a
+/// triangulated hull hold coplanar triangles and planes through one common line, whose plane triples have no
+/// single intersection point; an enumeration that reports such triples as poorly conditioned
+/// (`PlanarRegion::vertices`) cannot rebuild these hulls. On the bundled catalogue, skipped triples have
+/// `|det| <= 1.9e-16`, triples that give vertices `|det| >= 1.7e-6`, distinct vertices lie at least `5.9e-4` apart,
+/// and every vertex lies at least `0.45` from the faces of the unit box. Work: at most `C(planes, d)` small solves
+/// (15180 for 40 facets in three coordinates).
+///
+/// Errors: `InvalidInput` for a domain of another coordinate count, a hull without two or three coordinates, a
+/// design width that is not positive and finite, or a hull that is not bounded within ten design widths;
+/// `Numerical` for a facet normal that is not representable in unit coordinates.
+pub fn catalogue_hull_vertices(hull: &CatalogueHull, domain: &DesignBox) -> Result<Array2<f64>> {
+    let planes = CataloguePlanes::new(hull, domain)?;
+    Ok(planes.physical(&planes.vertices()?))
+}
+
+/// Return the drawable form of a catalogue hull: its vertices ([`catalogue_hull_vertices`]) and its faces.
+///
+/// Faces: with two coordinates, the vertices in angular order around their mean. With three coordinates, the
+/// vertices that lie on the plane of a catalogue facet row (`|a . u - b| <= 1e-9` in the unit coordinates of
+/// [`catalogue_hull_vertices`]) form the face of that row; rows with the same vertex set form one face, so coplanar
+/// triangles merge, and a set of fewer than three vertices (an edge contact) is no face. Each face is ordered by
+/// angle around its mean in its plane. The construction needs no hull fit.
+/// Errors: the errors of [`catalogue_hull_vertices`].
+pub fn catalogue_hull_geometry(hull: &CatalogueHull, domain: &DesignBox) -> Result<DrawableHull> {
+    let planes = CataloguePlanes::new(hull, domain)?;
+    let unit_rows = planes.vertices()?;
+    let d = planes.lower.len();
+    let unit = Array2::from_shape_fn((unit_rows.len(), d), |(i, j)| unit_rows[i][j]);
+    let faces = if d == 2 {
+        let members: Vec<usize> = (0..unit.nrows()).collect();
+        vec![angular_order(&unit, &members, None)]
+    } else {
+        let mut faces: Vec<Vec<usize>> = Vec::new();
+        for (normal, offset) in planes.normals.iter().zip(&planes.offsets).skip(2 * d) {
+            let members: Vec<usize> = (0..unit.nrows())
+                .filter(|&i| {
+                    let value: f64 = (0..d).map(|j| normal[j] * unit[[i, j]]).sum();
+                    (value - offset).abs() <= VERTEX_TOLERANCE
+                })
+                .collect();
+            if members.len() < 3 {
+                continue;
+            }
+            let ordered = angular_order(&unit, &members, Some(normal));
+            let mut sorted = ordered.clone();
+            sorted.sort_unstable();
+            let known = faces.iter().any(|face| {
+                let mut other = face.clone();
+                other.sort_unstable();
+                other == sorted
+            });
+            if !known {
+                faces.push(ordered);
+            }
+        }
+        faces
+    };
+    Ok(DrawableHull {
+        vertices: planes.physical(&unit_rows),
+        faces,
+    })
+}
+
+/// Results of a completed study that the figures read.
+#[derive(Debug, Clone, Copy)]
+pub struct UavFigureInputs<'a> {
+    /// Product definitions: bounds, product names, and cost parameters.
+    pub problem: &'a UavProblem,
+    /// Component catalogues of the run; the figures draw their hulls.
+    pub catalogues: &'a QuadrotorCatalogues,
+    /// Box and component solution spaces of step 2.
+    pub spaces: &'a SolutionSpaceStep,
+    /// Box family search of each component (step 3), in component order.
+    pub box_families: &'a [FamilyOptimizationResult],
+    /// Component family search of each component (step 3), in component order.
+    pub component_families: &'a [ComponentFamilySearch],
+    /// Solution-compensation study (step 4), or `None` when step 4 did not run.
+    pub compensation: Option<&'a CompensationStudy>,
+    /// Metaheuristic study of each component (step 6), or `None` when step 6 did not run.
+    pub metaheuristic: Option<&'a [ComponentMetaheuristic]>,
+    /// Independent designs of step 7.
+    pub independent: &'a IndependentDesigns,
+}
+
+/// Number of figures that one call of [`write_family_figures`] handed to its sink.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FigureCount {
+    /// Summary figures: the solution-space figure of each component.
+    pub summary: usize,
+    /// Case figures: none yet.
+    pub case: usize,
+}
+
+/// Reconstructed geometry of one call: every region and catalogue hull, built once and reused by every figure.
+struct Drawables {
+    /// Catalogue hull of each component, or `None` when it cannot be rebuilt.
+    catalogue: Vec<Option<DrawableHull>>,
+    /// Component solution space of each product and component, `component[product][component]`.
+    component: Vec<Vec<Option<DrawableHull>>>,
+    /// Compensation space of each product and component when step 4 ran.
+    compensation: Option<Vec<Vec<Option<DrawableHull>>>>,
+    /// Regions and hulls that could not be reconstructed and are not drawn.
+    undrawn: usize,
+}
+
+impl Drawables {
+    /// Reconstruct the catalogue hulls and the regions of the study.
+    fn new(inputs: &UavFigureInputs<'_>) -> Self {
+        let components = QuadrotorComponent::all();
+        let catalogue: Vec<Option<DrawableHull>> = components
+            .iter()
+            .map(|&component| {
+                let columns = component_columns(component);
+                let domain = DesignBox::new(
+                    inputs
+                        .problem
+                        .design_space
+                        .lower()
+                        .select(ndarray::Axis(0), &columns),
+                    inputs
+                        .problem
+                        .design_space
+                        .upper()
+                        .select(ndarray::Axis(0), &columns),
+                )
+                .ok()?;
+                catalogue_hull_geometry(inputs.catalogues.hull(component), &domain)
+                    .ok()
+                    .filter(|hull| hull.vertices.nrows() > hull.vertices.ncols())
+            })
+            .collect();
+        // `regions()` clones every region, so the call reads it once.
+        let component: Vec<Vec<Option<DrawableHull>>> = inputs
+            .spaces
+            .regions()
+            .iter()
+            .map(|regions| regions.iter().map(region_geometry).collect())
+            .collect();
+        let compensation = inputs.compensation.map(|study| {
+            study
+                .shared_spaces
+                .iter()
+                .zip(&study.propeller_spaces)
+                .map(|(shared, propeller)| {
+                    shared
+                        .candidate_regions
+                        .iter()
+                        .chain(propeller.candidate_regions.first())
+                        .map(region_geometry)
+                        .collect()
+                })
+                .collect()
+        });
+        let undrawn = catalogue
+            .iter()
+            .chain(component.iter().flatten())
+            .chain(compensation.iter().flatten().flatten())
+            .filter(|hull| hull.is_none())
+            .count();
+        Self {
+            catalogue,
+            component,
+            compensation,
+            undrawn,
+        }
+    }
+}
+
+/// Add the 2D layers of a drawable hull: one polygon of its outline.
+fn hull_layer_2d(
+    layers: &mut Vec<OverlayLayer>,
+    hull: &DrawableHull,
+    color: [u8; 3],
+    fill_opacity: f64,
+    pattern: LinePattern,
+    line_width: f64,
+) {
+    let Some(outline) = hull.faces.first() else {
+        return;
+    };
+    layers.push(OverlayLayer {
+        label: String::new(),
+        color,
+        geometry: OverlayGeometry::Polygon {
+            vertices: outline
+                .iter()
+                .map(|&i| [hull.vertices[[i, 0]], hull.vertices[[i, 1]]])
+                .collect(),
+            fill_opacity,
+            outline: Some(pattern),
+            line_width,
+        },
+    });
+}
+
+/// Add the 3D primitives of a drawable hull: fan triangles of each face (when `fill_opacity` is positive) and
+/// the boundary edges of each face at 0.3 times `line_width`, so the inner triangulation edges stay hidden.
+fn hull_scene_3d(
+    scene: &mut Scene3d,
+    hull: &DrawableHull,
+    color: [u8; 3],
+    fill_opacity: f64,
+    pattern: LinePattern,
+    line_width: f64,
+) {
+    let point = |i: usize| -> [f64; 3] { std::array::from_fn(|j| hull.vertices[[i, j]]) };
+    for face in &hull.faces {
+        if fill_opacity > 0.0 {
+            for pair in face[1..].windows(2) {
+                scene.triangles.push(Triangle3d {
+                    points: [point(face[0]), point(pair[0]), point(pair[1])],
+                    color,
+                    opacity: fill_opacity,
+                });
+            }
+        }
+        for (index, &vertex) in face.iter().enumerate() {
+            scene.lines.push(Line3d {
+                points: [point(vertex), point(face[(index + 1) % face.len()])],
+                color,
+                width: FACET_EDGE_SCALE * line_width,
+                pattern,
+            });
+        }
+    }
+}
+
+/// Add the 2D outline of a box with the given corners.
+fn box_layer_2d(
+    layers: &mut Vec<OverlayLayer>,
+    lower: &Array1<f64>,
+    upper: &Array1<f64>,
+    color: [u8; 3],
+    pattern: LinePattern,
+    line_width: f64,
+) {
+    layers.push(OverlayLayer {
+        label: String::new(),
+        color,
+        geometry: OverlayGeometry::Polygon {
+            vertices: vec![
+                [lower[0], lower[1]],
+                [upper[0], lower[1]],
+                [upper[0], upper[1]],
+                [lower[0], upper[1]],
+            ],
+            fill_opacity: 0.0,
+            outline: Some(pattern),
+            line_width,
+        },
+    });
+}
+
+/// Add the twelve edges of a 3D box with the given corners.
+fn box_scene_3d(
+    scene: &mut Scene3d,
+    lower: &Array1<f64>,
+    upper: &Array1<f64>,
+    color: [u8; 3],
+    pattern: LinePattern,
+    line_width: f64,
+) -> Result<()> {
+    let edges = box_scene(
+        &lower.to_vec(),
+        &upper.to_vec(),
+        None,
+        &BoxSceneStyle {
+            color,
+            alpha: 0.0,
+            line_width,
+        },
+    )?;
+    scene.lines.extend(
+        edges
+            .lines
+            .into_iter()
+            .map(|line| Line3d { pattern, ..line }),
+    );
+    Ok(())
+}
+
+/// Return a label-only overlay layer: a legend entry without geometry.
+fn legend_layer(label: &str, color: [u8; 3], geometry: OverlayGeometry) -> OverlayLayer {
+    OverlayLayer {
+        label: label.into(),
+        color,
+        geometry,
+    }
+}
+
+/// Return the box solution space of one product projected on the coordinates of one component.
+fn product_box(
+    spaces: &SolutionSpaceStep,
+    product: usize,
+    columns: &[usize],
+) -> (Array1<f64>, Array1<f64>) {
+    let bounds = &spaces.products[product].box_search.candidate_box;
+    (
+        bounds.lower().select(ndarray::Axis(0), columns),
+        bounds.upper().select(ndarray::Axis(0), columns),
+    )
+}
+
+/// Draw the solution-space figure of one component: a tile of all products, then one tile per product.
+fn solution_space_figure(
+    inputs: &UavFigureInputs<'_>,
+    drawables: &Drawables,
+    component: QuadrotorComponent,
+) -> Result<SvgPlot> {
+    let index = component.output_column();
+    let columns = component_columns(component);
+    let labels = axis_labels(component);
+    let names = &inputs.problem.variant_names;
+    let products = names.len();
+    let three = columns.len() == 3;
+    let catalogue = drawables.catalogue[index].as_ref();
+    let mut tiles = Vec::with_capacity(products + 1);
+    for tile in 0..=products {
+        let shown: Vec<usize> = if tile == 0 {
+            (0..products).collect()
+        } else {
+            vec![tile - 1]
+        };
+        let title = if tile == 0 {
+            "All products".to_string()
+        } else {
+            names[tile - 1].to_string()
+        };
+        if three {
+            let mut scene = Scene3d {
+                title,
+                ..Default::default()
+            };
+            for &product in &shown {
+                let color = PRODUCT_COLORS[product];
+                let (lower, upper) = product_box(inputs.spaces, product, &columns);
+                box_scene_3d(
+                    &mut scene,
+                    &lower,
+                    &upper,
+                    color,
+                    LinePattern::Dashed,
+                    BOX_WIDTH,
+                )?;
+                if let Some(hull) = &drawables.component[product][index] {
+                    hull_scene_3d(
+                        &mut scene,
+                        hull,
+                        color,
+                        0.15,
+                        LinePattern::Solid,
+                        COMPONENT_WIDTH,
+                    );
+                }
+                if let Some(Some(hull)) =
+                    drawables.compensation.as_ref().map(|c| &c[product][index])
+                {
+                    hull_scene_3d(
+                        &mut scene,
+                        hull,
+                        color,
+                        0.3,
+                        LinePattern::Dotted,
+                        COMPENSATION_WIDTH,
+                    );
+                }
+            }
+            if let Some(hull) = catalogue {
+                hull_scene_3d(
+                    &mut scene,
+                    hull,
+                    HULL_COLOR,
+                    0.0,
+                    LinePattern::Solid,
+                    HULL_TILE_WIDTH,
+                );
+            }
+            if tile == 0 {
+                // A surface key takes the mean opacity of the triangles of its color, and product 5 shares the
+                // neutral color, so the kinds of space use line keys with the patterns of their outlines.
+                for (product, name) in names.iter().enumerate() {
+                    scene.legend.push(SceneLegendEntry {
+                        label: (*name).to_string(),
+                        color: PRODUCT_COLORS[product],
+                        symbol: SceneSymbol::Surface,
+                    });
+                }
+                let mut kinds = vec![
+                    ("Box-shaped", SceneSymbol::DashedLine),
+                    ("Component", SceneSymbol::Line),
+                ];
+                if drawables.compensation.is_some() {
+                    kinds.push(("Compensation", SceneSymbol::DottedLine));
+                }
+                for (label, symbol) in kinds {
+                    scene.legend.push(SceneLegendEntry {
+                        label: label.into(),
+                        color: NEUTRAL_COLOR,
+                        symbol,
+                    });
+                }
+                scene.legend.push(SceneLegendEntry {
+                    label: "Physical feasibility".into(),
+                    color: HULL_COLOR,
+                    symbol: SceneSymbol::Line,
+                });
+            }
+            let camera = Camera3d {
+                normalize_axes: true,
+                axis_labels: [labels[0], labels[1], labels[2]].map(String::from),
+                ..Default::default()
+            };
+            tiles.push(scene3d_svg(
+                &scene,
+                &camera,
+                &PlotOptions {
+                    width: 420,
+                    height: 460,
+                    ..Default::default()
+                },
+            )?);
+        } else {
+            let mut layers = Vec::new();
+            for &product in &shown {
+                let color = PRODUCT_COLORS[product];
+                let (lower, upper) = product_box(inputs.spaces, product, &columns);
+                box_layer_2d(
+                    &mut layers,
+                    &lower,
+                    &upper,
+                    color,
+                    LinePattern::Dashed,
+                    BOX_WIDTH,
+                );
+                if let Some(hull) = &drawables.component[product][index] {
+                    hull_layer_2d(
+                        &mut layers,
+                        hull,
+                        color,
+                        0.15,
+                        LinePattern::Solid,
+                        COMPONENT_WIDTH,
+                    );
+                }
+                if let Some(Some(hull)) =
+                    drawables.compensation.as_ref().map(|c| &c[product][index])
+                {
+                    hull_layer_2d(
+                        &mut layers,
+                        hull,
+                        color,
+                        0.3,
+                        LinePattern::Dotted,
+                        COMPENSATION_WIDTH,
+                    );
+                }
+            }
+            if let Some(hull) = catalogue {
+                hull_layer_2d(
+                    &mut layers,
+                    hull,
+                    HULL_COLOR,
+                    0.0,
+                    LinePattern::Solid,
+                    HULL_TILE_WIDTH,
+                );
+            }
+            if tile == 0 {
+                for (product, name) in names.iter().enumerate() {
+                    layers.push(legend_layer(
+                        name,
+                        PRODUCT_COLORS[product],
+                        OverlayGeometry::Polygon {
+                            vertices: Vec::new(),
+                            fill_opacity: 0.4,
+                            outline: Some(LinePattern::Solid),
+                            line_width: 1.4,
+                        },
+                    ));
+                }
+                layers.push(legend_layer(
+                    "Box-shaped",
+                    NEUTRAL_COLOR,
+                    OverlayGeometry::Polyline {
+                        points: Vec::new(),
+                        pattern: LinePattern::Dashed,
+                        line_width: BOX_WIDTH,
+                    },
+                ));
+                layers.push(legend_layer(
+                    "Component",
+                    NEUTRAL_COLOR,
+                    OverlayGeometry::Polygon {
+                        vertices: Vec::new(),
+                        fill_opacity: 0.15,
+                        outline: Some(LinePattern::Solid),
+                        line_width: COMPONENT_WIDTH,
+                    },
+                ));
+                if drawables.compensation.is_some() {
+                    layers.push(legend_layer(
+                        "Compensation",
+                        NEUTRAL_COLOR,
+                        OverlayGeometry::Polygon {
+                            vertices: Vec::new(),
+                            fill_opacity: 0.3,
+                            outline: Some(LinePattern::Dotted),
+                            line_width: COMPENSATION_WIDTH,
+                        },
+                    ));
+                }
+                layers.push(legend_layer(
+                    "Physical feasibility",
+                    HULL_COLOR,
+                    OverlayGeometry::Polyline {
+                        points: Vec::new(),
+                        pattern: LinePattern::Solid,
+                        line_width: HULL_TILE_WIDTH,
+                    },
+                ));
+            }
+            tiles.push(overlay_svg(
+                &layers,
+                &OverlayOptions::default(),
+                &PlotOptions {
+                    title,
+                    x_label: labels[0].into(),
+                    y_label: labels[1].into(),
+                    width: 420,
+                    height: 360,
+                    ..Default::default()
+                },
+            )?);
+        }
+    }
+    svg_grid_with_title(
+        &tiles,
+        if three { 2 } else { 3 },
+        &format!(
+            "Component {}: {} solution spaces",
+            index + 1,
+            component_name(component)
+        ),
+    )
+}
+
+/// Build every figure of the study in the drawing order of the figure contract and hand each to `sink` at once.
+///
+/// Inputs: the results of a completed study (`inputs`); `sink` receives each figure as a [`NamedPlot`] whose name
+/// is its path below the run folder without extension, such as `component-1-motor/solution-spaces`; `progress`
+/// receives the progress lines. The binary saves each figure with `out.write_svg(&format!("{}.svg", name), &plot)`.
+///
+/// Order and progress lines: when a region or catalogue hull cannot be reconstructed, the line
+/// `{n} solution-space regions or catalogue hulls cannot be reconstructed and are not drawn.` comes first. Then, for
+/// each component in design-column order: `Drawing the figures of component {name}.`, the solution-space figure
+/// `component-<k>-<name>/solution-spaces`, and `Figures of component {name}: {t:.1} s.`
+///
+/// Output: the number of figures handed to the sink. The function draws only; it saves nothing itself.
+/// Errors: `InvalidInput` when the result lists do not hold one entry per product and component; the errors of
+/// the plot functions; the first error of `sink`, which stops the call.
+pub fn write_family_figures(
+    inputs: &UavFigureInputs<'_>,
+    sink: &mut dyn FnMut(NamedPlot) -> Result<()>,
+    progress: &mut dyn FnMut(&str),
+) -> Result<FigureCount> {
+    let products = inputs.problem.variant_names.len();
+    let components = QuadrotorComponent::all().len();
+    if inputs.spaces.products.len() != products
+        || inputs.box_families.len() != components
+        || inputs.component_families.len() != components
+        || inputs
+            .metaheuristic
+            .is_some_and(|study| study.len() != components)
+        || inputs.compensation.is_some_and(|study| {
+            study.shared_spaces.len() != products || study.propeller_spaces.len() != products
+        })
+    {
+        return Err(DesignOptError::InvalidInput(
+            "the figures need one solution space per product and one family result per component"
+                .into(),
+        ));
+    }
+    let drawables = Drawables::new(inputs);
+    if drawables.undrawn > 0 {
+        progress(&format!(
+            "{} solution-space regions or catalogue hulls cannot be reconstructed and are not drawn.",
+            drawables.undrawn
+        ));
+    }
+    let mut count = FigureCount::default();
+    for component in QuadrotorComponent::all() {
+        let started = Instant::now();
+        let name = component_name(component);
+        progress(&format!("Drawing the figures of component {name}."));
+        let folder = format!("component-{}-{name}", component.output_column() + 1);
+        sink(NamedPlot {
+            name: format!("{folder}/solution-spaces"),
+            plot: solution_space_figure(inputs, &drawables, component)?,
+        })?;
+        count.summary += 1;
+        progress(&format!(
+            "Figures of component {name}: {:.1} s.",
+            started.elapsed().as_secs_f64()
+        ));
+    }
+    Ok(count)
+}
