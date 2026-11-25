@@ -239,7 +239,9 @@ Each component distribution and the X-Ray application has its own changelog:
     figure draws the exploration line only when a consolidation iteration follows; before, it drew the line also after the last
     iteration.
   - Run distributions: the assignment-count panel uses unit bins centered on the integer counts; before, it used the square-root
-    bin rule, so neighboring counts could fall into one fractional bin.
+    bin rule, so neighboring counts could fall into one fractional bin. When nearly equal values get a tick offset (for example
+    +3.582585 x 10^7 for converged costs), the axis labels of all panels move below the offset text, so the two texts do not
+    overlap.
 - Plots: the drone product-family study saves each figure in the formats of the new field `UavFigureOptions.formats`
   (default `("png", "pdf")`; values `"png"`, `"pdf"`, and `"svg"`), one file per format with the same name, through
   `designoptpy.core.plotting.save_figure` at 150 dots per inch. The SSO convergence views use the same formats. Before, the drone

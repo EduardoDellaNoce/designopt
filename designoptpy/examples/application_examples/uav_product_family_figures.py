@@ -50,7 +50,7 @@ from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 from matplotlib.lines import Line2D
 from matplotlib.patches import Patch
-from matplotlib.ticker import MaxNLocator
+from matplotlib.ticker import MaxNLocator, ScalarFormatter
 from mpl_toolkits.mplot3d import Axes3D
 from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 from numpy.typing import NDArray
@@ -1168,7 +1168,9 @@ def _draw_run_distributions(
     so their panel uses unit bins centered on the integers from the smallest to the largest
     count; the square-root rule would merge neighboring counts into one fractional bin. The
     title reports the failed runs, because the cost panel omits them. A panel without values
-    shows ``No finite results`` and no axes.
+    shows ``No finite results`` and no axes. Nearly equal large values, such as converged
+    final costs, get a tick offset under the right end of their axis; the axis labels of all
+    panels then move below it, so the offset and the labels do not overlap.
     """
     statistics = study.statistics
     costs = np.array([run.candidate.optimization.cost for run in study.runs])
@@ -1209,6 +1211,9 @@ def _draw_run_distributions(
         f"{study.name} metaheuristic runs (N = {len(study.runs)}, failed = "
         f"{len(study.runs) - statistics.number_finite_runs})"
     )
+    # Extra space between the tick labels and the axis label of every panel, in points.
+    label_pad = 0.0
+    drawn: list[Axes] = []
     for number, (values, label, best, median, bins) in enumerate(panels, start=1):
         axes = figure.add_subplot(1, len(panels), number)
         if values.size == 0:
@@ -1226,10 +1231,23 @@ def _draw_run_distributions(
         if median is not None and np.isfinite(median):
             axes.axvline(median, color=NEUTRAL_COLOR, ls="--", lw=1.5, label="Median")
         axes.set_xlabel(label)
+        # Nearly equal large values, such as the final costs of converged runs, get a tick
+        # offset (for example +3.58e7) under the right end of the axis. It sits on the row of
+        # the axis label, so the label must move below the offset text.
+        formatter = axes.xaxis.get_major_formatter()
+        if isinstance(formatter, ScalarFormatter):
+            formatter.set_locs(axes.xaxis.get_majorticklocs().tolist())
+            if formatter.get_offset():
+                offset_size = float(axes.xaxis.get_offset_text().get_fontsize())
+                label_pad = max(label_pad, axes.xaxis.OFFSETTEXTPAD + 1.5 * offset_size)
         axes.set_ylabel("Number of runs")
         axes.grid(True)
         if axes.get_legend_handles_labels()[0]:
             axes.legend(fontsize="small")
+        drawn.append(axes)
+    # Every panel moves its axis label by the same amount, so the labels stay on one line.
+    for axes in drawn:
+        axes.xaxis.labelpad += label_pad
     sink.finish(figure, folder, "metaheuristic-run-distributions")
 
 
