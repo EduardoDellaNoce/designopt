@@ -230,6 +230,46 @@ def test_runge_kutta_demo_shows_euler_energy_growth_and_rk4_accuracy() -> None:
         oscillator_lesson(time_step=2.0, end_time=1.0, results_folder=None, show_figures=False)
 
 
+@pytest.mark.parametrize("scale", [1.0, 1e308, 5e-324])
+def test_runge_kutta_demo_energy_ratio_ignores_a_common_scale_of_the_constants(
+    scale: float,
+) -> None:
+    """Equal mass and stiffness give the same Euler energy ratio from 5e-324 to 1e308.
+
+    Parameters
+    ----------
+    scale : float
+        Common value of ``mass`` and ``spring_stiffness``; a positive finite float64 number.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    The motion depends on the two constants only through ``omega = sqrt(k / m)``, here 1.
+    Two Forward Euler steps of length 1 from ``[1, 0]`` reach ``[1, -1]`` and then
+    ``[0, -2]``, so the energy ratio is ``(1 + 1^2)^2 = 4`` exactly. At ``1e308`` the direct
+    energy ``(m v^2 + k x^2) / 2`` overflows to infinity, and at ``5e-324`` the initial
+    energy underflows to zero.
+
+    Regression: an energy ratio that returns infinity, or raises ``ZeroDivisionError``, for
+    valid constants near the float64 limits.
+    """
+    comparison = oscillator_lesson(
+        time_step=1.0,
+        end_time=2.0,
+        mass=scale,
+        spring_stiffness=scale,
+        methods=("ForwardEuler",),
+        results_folder=None,
+        show_figures=False,
+    )
+    assert_array_equal(comparison.states[0][-1], [0.0, -2.0])
+    assert comparison.energy_ratios[0] == 4.0
+
+
 def test_signal_filtering_demo_chunked_filter_equals_the_complete_run() -> None:
     """The chunked filter equals the complete run, and both time-constant policies act.
 

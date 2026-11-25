@@ -151,7 +151,11 @@ def run(
     -----
     With the defaults, the grid holds 21 times. The largest position error is about
     ``4.26e-08`` for ``"4thOrder"`` and ``1.47e-02`` for ``"ForwardEuler"``.
-    A figure that fails to draw or save is closed before the error propagates.
+    The energy ratio uses the scaled energy ``x^2 + (v / omega)^2``, the energy divided by
+    ``spring_stiffness / 2``. The trajectories and the ratios therefore depend on ``mass``
+    and ``spring_stiffness`` only through ``omega``, which a common factor on both constants
+    leaves unchanged up to rounding. A figure that fails to draw or save is closed before
+    the error propagates.
     """
     time_step = _positive_finite(time_step, "time_step")
     end_time = _positive_finite(end_time, "end_time")
@@ -201,7 +205,8 @@ def run(
             return np.array([state[1], -(omega**2) * state[0]])
 
         exact_states = np.column_stack((np.cos(omega * times), -omega * np.sin(omega * times)))
-        initial_energy = _energy(np.array([1.0, 0.0]), mass, spring_stiffness)
+        # The scaled energy of the initial state [1, 0] is exactly 1.
+        initial_energy = _scaled_energy(np.array([1.0, 0.0]), omega)
         states: list[FloatArray] = []
         errors: list[float] = []
         ratios: list[float] = []
@@ -210,7 +215,7 @@ def run(
                 derivative, times, np.array([1.0, 0.0]), method=name
             ).states
             error = float(np.max(np.abs(trajectory[:, 0] - exact_states[:, 0])))
-            ratio = _energy(trajectory[-1], mass, spring_stiffness) / initial_energy
+            ratio = _scaled_energy(trajectory[-1], omega) / initial_energy
             print(
                 f"{name:>19}: largest position error {error:.3g}, final state "
                 f"[{trajectory[-1, 0]:.16g}, {trajectory[-1, 1]:.16g}], energy ratio {ratio:.12g}",
@@ -338,22 +343,34 @@ def _time_grid(time_step: float, end_time: float) -> FloatArray:
     return np.asarray(np.arange(last + 1) * time_step, dtype=np.float64)
 
 
-def _energy(state: FloatArray, mass: float, spring_stiffness: float) -> float:
-    """Return the oscillator energy ``(mass * v^2 + spring_stiffness * x^2) / 2``.
+def _scaled_energy(state: FloatArray, omega: float) -> float:
+    """Return the oscillator energy divided by ``spring_stiffness / 2``: ``x^2 + (v / omega)^2``.
 
     Parameters
     ----------
     state : numpy.ndarray of shape (2,)
-        Position and velocity.
-    mass, spring_stiffness : float
-        Positive model constants.
+        Position ``x`` and velocity ``v``.
+    omega : float
+        Angular frequency ``sqrt(spring_stiffness / mass)``; a positive finite number.
 
     Returns
     -------
     float
-        Kinetic plus potential energy, nonnegative.
+        Nonnegative scaled energy. The initial state ``[1, 0]`` gives exactly 1, so the value
+        of a later state is also its energy ratio ``E / E(0)``.
+
+    Notes
+    -----
+    The energy is ``E = (mass * v^2 + spring_stiffness * x^2) / 2``. With
+    ``spring_stiffness = mass * omega^2``, the division by ``spring_stiffness / 2`` gives
+    ``x^2 + (v / omega)^2``. This scaled form uses the two constants only through their
+    ratio in ``omega``, as the motion does. A common factor on ``mass`` and
+    ``spring_stiffness`` therefore changes the motion and the energy ratio at most through
+    the rounding of ``omega``. The direct products ``mass * v^2`` and ``spring_stiffness * x^2`` can instead overflow to
+    infinity or underflow to zero for valid constants near the float64 limits, such as
+    ``1e308`` or ``5e-324``.
     """
-    return float((mass * state[1] ** 2 + spring_stiffness * state[0] ** 2) / 2.0)
+    return float(state[0] ** 2 + (state[1] / omega) ** 2)
 
 
 def _draw_positions(axes: Axes, comparison: OscillatorComparison) -> None:
