@@ -505,7 +505,9 @@ def solve_brachistochrone(
     ValueError
         If an endpoint distance or a solver option is outside its documented domain:
         ``"max_function_evaluations must be None or a positive integer"`` for the allowance.
-        The check runs before the first residual evaluation.
+        The check runs before the first residual evaluation. SciPy ``brentq`` also raises
+        ``ValueError``, without evidence, when rounding leaves no sign change on the bracket:
+        a shallow endpoint with ``x/y`` beyond about ``2e32`` (see Notes).
     TypeError
         If ``callback`` is neither ``None`` nor callable.
     UnqualifiedCycloidError
@@ -563,9 +565,18 @@ def solve_brachistochrone(
     tolerance. The independent endpoint check
     then raises :class:`UnqualifiedCycloidError`. A tighter endpoint tolerance can reject less
     extreme aspect ratios. The threshold depends on the endpoint and solver settings.
-    A scaled distance that underflows to zero (an aspect ratio beyond about ``1e308``) gives
-    ``f(2*pi) == 0``. Brent's method then returns ``2*pi`` after two evaluations, so the solve
-    converges and fails the ``"first-arch"`` and ``"endpoint-residual"`` checks.
+
+    Far beyond that limit, rounding at the bracket ends decides the outcome. For a shallow
+    endpoint with ``x/y`` beyond about ``2e32``, the computed ``f(2*pi)`` stays positive. In
+    double precision, ``sin(pi)`` is about ``1.2e-16`` instead of 0, so ``v(2*pi)`` is about
+    ``7.6e-34`` instead of 0, and ``ys*h(2*pi)`` is smaller than ``xs*v(2*pi)``. This range
+    includes every scaled vertical distance that underflows to zero. The interval
+    ``[0, 2*pi]`` then has no sign change, so Brent's method (SciPy ``brentq``) raises
+    ``ValueError("f(a) and f(b) must have different signs")`` after the two bracket-end
+    evaluations. That error carries no evidence. For a steep endpoint, ``f(0) = xs/2`` is
+    positive or underflows to zero, so the bracket holds. From a ratio ``y/x`` of about
+    ``1e16``, the solve converges to the angle 0 and raises :class:`UnqualifiedCycloidError`
+    with the failed checks ``"radius"``, ``"first-arch"``, and ``"endpoint-residual"``.
     """
 
     distances = _vector([horizontal_distance, vertical_distance], size=2, name="endpoint distances")
