@@ -23,7 +23,7 @@ The five problems:
    ``x1 + x2 <= 2``, ``-x1 + 2 x2 <= 2``, ``2 x1 + x2 <= 3``, and ``0 <= x1, x2 <= 1.5``, from
    ``[0.1, 0.1]``. Reference ``[2/3, 4/3]`` with ``f = -74/9``. The first two rows are active
    with the multipliers ``28/9`` and ``4/9``: the gradient ``[x1 - x2 - 2, 2 x2 - x1 - 6]`` at
-   the reference is ``[-8/3, -4/3]``, and ``(28/9) [1, 1] + (4/9) [-1, 2] = [8/3, 4/3]``
+   the reference is ``[-8/3, -4]``, and ``(28/9) [1, 1] + (4/9) [-1, 2] = [8/3, 4]``
    balances it. The Hessian ``[[1, -1], [-1, 2]]`` is positive definite, so this stationary
    feasible design is the unique global minimum. The demo solves the program twice: with the
    callback solver, which recovers the coefficients itself, and with explicitly recovered
