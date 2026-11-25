@@ -1097,6 +1097,46 @@ def test_results_and_snapshots_mark_recorded_rows_and_errors(tmp_path: Path) -> 
     assert _marker_points(second, "false positive (holdout)") == set()
 
 
+def test_figure_windows_hold_every_legend_entry(request: pytest.FixtureRequest) -> None:
+    """Both legend rows of the results and the snapshot figure lie inside the figure canvas.
+
+    Parameters
+    ----------
+    request : pytest.FixtureRequest
+        Registers the cleanup of the returned figures.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    A window shows only the figure canvas; a saved file has a tight bounding box, so it hides
+    this defect. The upper limit 10.5 makes both limits of output 2 finite, so each legend row
+    has five entries. Such a row is wider than the one method column of the results figure and
+    wider than the default snapshot width, so both figures must widen.
+
+    Regression: a window that cuts off the outer legend entries of a results figure with one
+    or two methods, or of a snapshot figure with both limits finite.
+    """
+    record = _line_record()
+    benchmark = replace(record.benchmark, desired_output_upper_limit=np.array([0.25, 10.5]))
+    record = replace(record, benchmark=benchmark)
+    figures = plot_benchmarking_surrogate(record, output_index=1)
+    snapshot = plot_surrogate_snapshot(record, "random", 0, output_index=1)
+    for figure in (*figures, snapshot):
+        request.addfinalizer(lambda figure=figure: plt.close(figure))
+    for figure in (_figure("fixture, run 1: results"), snapshot):
+        FigureCanvasAgg(figure).draw()
+        legends = [legend for subfigure in figure.subfigs for legend in subfigure.legends]
+        assert [len(legend.get_texts()) for legend in legends] == [5, 5]
+        for legend in legends:
+            extent = legend.get_window_extent()
+            assert extent.x0 >= 0
+            assert extent.x1 <= figure.bbox.width
+
+
 def _surface_passes_through(figure: Figure, gid: str, points: np.ndarray) -> bool:
     """Return whether a surface with a ``gid`` has a projected vertex at each 3-D point.
 

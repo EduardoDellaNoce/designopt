@@ -86,6 +86,9 @@ _FIGURE_FORMATS: Final[frozenset[str]] = frozenset(
 _CURVE_POINTS: Final[int] = 200
 _SURFACE_POINTS: Final[int] = 50
 
+# Free width in inches beside a legend row that is wider than the panels, both sides together.
+_LEGEND_MARGIN: Final[float] = 0.2
+
 # Marker groups: label, color, and marker. The labels are lowercase legend phrases.
 _GOOD_TRAINING: Final[tuple[str, str, str]] = ("good training sample", GOOD_COLOR, "o")
 _BAD_TRAINING: Final[tuple[str, str, str]] = ("bad training sample", BAD_COLOR, "x")
@@ -504,14 +507,22 @@ def _draw_panels(
     return training, errors
 
 
-def _add_legends(body: SubFigure, training: list[Artist], errors: list[Artist]) -> None:
-    """Add the training legend above and the error legend below the panels, one row each.
+def _add_legends(
+    figure: Figure, body: SubFigure, training: list[Artist], errors: list[Artist]
+) -> None:
+    """Add the two legends, one row each, and widen the figure to the wider legend row.
+
+    The training legend sits above the panels and the error legend below them. When a legend
+    row is wider than the figure, the function sets the figure width to that row plus
+    :data:`_LEGEND_MARGIN`, so that a window shows every legend entry. The height stays.
 
     Parameters
     ----------
+    figure : matplotlib.figure.Figure
+        Figure with a constrained layout that holds ``body``.
     body : matplotlib.figure.SubFigure
-        Subfigure of the panels in a figure with a constrained layout. The legends sit at its
-        edges, so the title of the parent figure stays clear of the upper legend.
+        Subfigure of the panels. The legends sit at its edges, so the title of the parent
+        figure stays clear of the upper legend.
     training, errors : list of matplotlib.artist.Artist
         Objects of the first training panel and of the first error panel; each legend serves
         every panel of its row.
@@ -520,9 +531,26 @@ def _add_legends(body: SubFigure, training: list[Artist], errors: list[Artist]) 
     -------
     None
         No return value.
+
+    Notes
+    -----
+    A legend row holds up to five entries: the reference response, two finite limits, and two
+    marker groups. It can be wider than the panels: than one or two method columns of the
+    results figure, and than the snapshot figure when both limits are finite. A centered row
+    that is wider than the figure extends past both edges, and a window cuts off its outer
+    entries. The size of a legend depends only on its entries and fonts, not on the layout, so
+    one measurement before the first draw is sufficient. At the next draw, the constrained
+    layout spreads the panels over the new width.
     """
-    body.legend(handles=training, loc="outside upper center", ncol=len(training))
-    body.legend(handles=errors, loc="outside lower center", ncol=len(errors))
+    legends = (
+        body.legend(handles=training, loc="outside upper center", ncol=len(training)),
+        body.legend(handles=errors, loc="outside lower center", ncol=len(errors)),
+    )
+    # The window extent is in display pixels; divided by the figure dpi it is in inches.
+    needed = max(legend.get_window_extent().width for legend in legends) / figure.dpi
+    width, height = figure.get_size_inches()
+    if needed + _LEGEND_MARGIN > width:
+        figure.set_size_inches(needed + _LEGEND_MARGIN, height)
 
 
 def _panel_body(figure: Figure) -> SubFigure:
@@ -648,7 +676,7 @@ def _results_figure(
         )
         legends = handles if legends is None else legends
     assert legends is not None
-    _add_legends(body, *legends)
+    _add_legends(figure, body, *legends)
     return figure
 
 
@@ -697,7 +725,7 @@ def _snapshot_figure(
         output_index,
         reference,
     )
-    _add_legends(body, training, errors)
+    _add_legends(figure, body, training, errors)
     return figure
 
 
@@ -753,9 +781,12 @@ def plot_benchmarking_surrogate(
     A record with more than three design coordinates gets the comparison figure only. The
     figures are pyplot figures drawn with interactive mode off and the DesignOptPy figure style.
     Each figure has a label (``figure.get_label()``): ``"<name>, run <r>: comparison"``,
-    ``": results"``, and ``": <method>, n=<count>"``. A failed call closes every figure that it
-    created before the error propagates. The benchmark is evaluated once per call on the
-    plotting grid, and every panel of the call reuses these values.
+    ``": results"``, and ``": <method>, n=<count>"``. The results figure is
+    ``3.0 * n_methods + 0.6`` by 6.8 inches and a snapshot figure 8.2 by 5.6 inches; each gets
+    wider when one row of a legend needs more width, so a window shows every legend entry. A
+    failed call closes every figure that it created before the error propagates. The benchmark
+    is evaluated once per call on the plotting grid, and every panel of the call reuses these
+    values.
     """
     index = _check_output_index(record, output_index)
     for name, value in (("case_figures", case_figures), ("keep_figures", keep_figures)):
