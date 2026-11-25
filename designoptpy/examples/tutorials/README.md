@@ -18,6 +18,7 @@ Each numbered lesson provides a `run()` function with a typed return value.
 Import a function to inspect its result, or execute a script with `uv run python examples/tutorials/tutorial_NN_name.py`.
 A script run and a plain function call print the same results and save and show the same files and figures.
 The scripts of tutorials 02, 05, 08, and 09 also display the progress records of the search, one per iteration.
+The lessons share the reference comparison table and the record builders of `_lesson_records.py`, a private helper module that is not a lesson.
 
 What a lesson does when it runs:
 
@@ -28,10 +29,13 @@ What a lesson does when it runs:
   This is the fraction of new random designs in the result that meet the requirements.
 - The run folder holds `Console Output.txt`, a copy of the console output.
   It also holds the figures of the lesson as Portable Network Graphics (PNG) files.
+  Tutorials 02, 05, 08, 09, and 10 also write `Results.json`, the settings and the numerical results of the run in one strict JSON file
+  (see [Run results files](../../packages/designoptpy-core/README.md#run-results-files) in the core guide).
   It never holds copies of source files.
+- Tutorials 02, 05, 08, 09, and 10 print their elapsed time as their last line.
 - Tutorials 02, 03, 05, 06, 08, and 09 and the region recipe then show their figures in windows.
   The run ends when you close the windows.
-  Tutorials 01, 04, and 07 have no figures.
+  Tutorials 01, 04, 07, and 10 have no figures.
 
 Function options:
 
@@ -47,12 +51,15 @@ Function options:
 - Other lessons expose their relevant model settings, score threshold, solver options, or sample counts.
   The function docstrings define those settings.
   The defaults are the lesson configurations, and the problem constants stay fixed.
+- Tutorials 05, 08, 09, and 10 run longer than the other lessons. Each defines `FAST_FIRST_RUN` with smaller settings;
+  `run(**FAST_FIRST_RUN)` runs them. Smaller settings reduce work and can change solution quality.
 
 Script options:
 
 - `--no-save` writes no run folder.
 - `--no-show` opens no window. Only the scripts with figures accept it: tutorials 02, 03, 05, 06, 08, and 09, and `starting_recipes.py`.
   The figures are still saved in the run folder.
+- `--fast-first-run` runs the smaller settings of `FAST_FIRST_RUN`. Only tutorials 05, 08, 09, and 10 accept it.
 - On a computer without a display, use `--no-show`, or `show_figures=False` from Python.
 
 ## Learning sequence
@@ -495,36 +502,42 @@ From `designoptpy`, follow [dependency setup](../../README.md), then run:
 ```shell
 uv run python examples/tutorials/tutorial_01_system_mapping.py
 uv run python examples/tutorials/tutorial_02_box_solution_space.py
+uv run python examples/tutorials/tutorial_10_independent_replicates.py --fast-first-run
 ```
 
 1. Read Tutorial 01 for the shared design-to-output mapping pattern.
-2. Read Tutorial 02 before tutorials 04, 05, 07, and 09.
-3. Select another lesson: surrogate predictions (03), expensive simulations (04), compensation (05), point optimization (06), option studies (07), requirement rules (08), or component regions (09).
+2. Read Tutorial 02 before tutorials 04, 05, 07, 09, and 10.
+3. Select another lesson: surrogate predictions (03), expensive simulations (04), compensation (05), point optimization (06), option studies (07), requirement rules (08), component regions (09), or independent replicates (10, after 07).
 
 Each script run saves a new run folder below `RESULTS` in the current folder.
-Pass `--no-save` to write no file, and `--no-show` to open no figure window.
+Pass `--no-save` to write no file, `--no-show` to open no figure window, and `--fast-first-run` for the smaller settings of tutorials 05, 08, 09, and 10.
 
 ### Relative run times
 
-Every lesson is short.
-The table gives the time of one direct script run, `uv run python examples/tutorials/<file>`, as a multiple of the Tutorial 02 run.
-Each run saved its run folder and figures. Scripts with figures ran with `--no-show`, so the times exclude the time a window stays open.
-The values are the shortest of six runs of each script on one development computer while other work ran on it.
+Tutorials 01, 03, 04, 06, and 07 and the starting recipes are short.
+Tutorials 05, 08, 09, and 10 run longer and have a fast first run, `--fast-first-run`, with smaller settings.
+The table gives the time of one direct script run, `uv run python examples/tutorials/<file>`, as a multiple of the default Tutorial 02 run.
+Each run saved its run folder, figures, and results file. Scripts with figures ran with `--no-show`, so the times exclude the time a window stays open.
+The values are the shortest of three runs of each script on one development computer while other work ran on it.
 Each time includes the start of the interpreter and the imports, which are most of the work of the shortest lessons.
 Another computer or another load changes the times, so read the values as rough ratios.
 
-| Script | Relative run time |
-| --- | --- |
-| `tutorial_01_system_mapping.py` | about 0.2 |
-| `tutorial_02_box_solution_space.py` | 1 (reference) |
-| `tutorial_03_surrogate_model.py` | about 1.4 |
-| `tutorial_04_multi_fidelity.py` | about 0.3 |
-| `tutorial_05_compensation.py` | about 0.8 |
-| `tutorial_06_point_optimization.py` | about 1.6 |
-| `tutorial_07_batch_analysis.py` | about 0.3 |
-| `tutorial_08_requirement_spaces.py` | about 0.2 |
-| `tutorial_09_component_solution_space.py` | about 1.3 |
-| `starting_recipes.py` | about 1.2 |
+| Script | Default run | `--fast-first-run` |
+| --- | --- | --- |
+| `tutorial_01_system_mapping.py` | about 0.05 | none |
+| `tutorial_02_box_solution_space.py` | 1 (reference) | none |
+| `tutorial_03_surrogate_model.py` | about 0.2 | none |
+| `tutorial_04_multi_fidelity.py` | about 0.05 | none |
+| `tutorial_05_compensation.py` | about 0.6 | about 0.25 |
+| `tutorial_06_point_optimization.py` | about 0.25 | none |
+| `tutorial_07_batch_analysis.py` | about 0.05 | none |
+| `tutorial_08_requirement_spaces.py` | about 2.9 | about 2 |
+| `tutorial_09_component_solution_space.py` | about 5.2 | about 1.5 |
+| `tutorial_10_independent_replicates.py` | about 1.3 | about 0.45 |
+| `starting_recipes.py` | about 0.2 | none |
+
+Tutorial 02 draws the convergence views of two searches and three sphere figures, which take most of its run.
+A saved run of Tutorial 08 also saves 40 convergence views, ten per rule; they take most of its fast first run. `--no-save` skips them.
 
 ## Modify and extend a lesson
 

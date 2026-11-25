@@ -284,6 +284,10 @@ def run(
         If ``maximum_optimizations`` or ``maximum_closest_evaluated`` is negative, or
         ``witness_maximum_iterations`` or ``validation_samples`` is below one. These checks
         run before the run folder is created.
+    RuntimeError
+        If the compensation evaluator exposes no A-space bounds or initial design, or a
+        validation returns no estimate. Full-design bounds and a positive
+        ``validation_samples`` always give them, so this signals a library defect.
 
     Notes
     -----

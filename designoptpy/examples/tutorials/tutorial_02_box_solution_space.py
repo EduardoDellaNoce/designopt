@@ -297,6 +297,9 @@ def run(
     ValueError
         If ``projection_samples`` or ``validation_samples`` is below one. Both checks run
         before the run folder is created.
+    RuntimeError
+        If the sphere validation returns no estimate. A positive ``validation_samples``
+        always gives one, so this signals a library defect.
 
     Notes
     -----

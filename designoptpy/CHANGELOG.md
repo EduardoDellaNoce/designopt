@@ -20,7 +20,7 @@ Each component distribution and the X-Ray application has its own changelog:
   The applications cover trusses, bars with varying area, a bead slide, car crashes, an X-Ray session, and quadrotor drones.
   The examples have no changelog of their own.
 - Learning workflows accept `results_folder` for a new timestamped console log and their figures.
-  They keep their existing typed return values and copy no source files into run folders.
+  The keyword changes no return value, and no run folder holds copies of source files.
   Box and component tutorials expose their typed search settings and random generators.
   Other lessons expose relevant fitting settings, fidelity thresholds, solver limits, and sample counts.
   Tutorial defaults are the lesson configurations, with their analytical problem definitions.
@@ -232,6 +232,13 @@ Each component distribution and the X-Ray application has its own changelog:
   (`descriptive_statistics`), and the paired difference `smaller - larger` (`paired_difference_statistics`). Unavailable
   outcomes count as missing, never as zero. It writes `Results.json` and prints its elapsed time; `FAST_FIRST_RUN` and
   `--fast-first-run` run 3 replicates.
+- Tutorials 02, 05, 08, 09, and 10 write `Results.json` into their run folder after their figures, with
+  `designoptpy.core.io.write_run_results`: the settings, the search records (stopping reasons, iterations, evaluated
+  rows, final measure, box or component indices and measures, and the per-iteration history), the analytic references,
+  the reference comparisons, and the replicate statistics. Unavailable values are written as `{"state": "unavailable"}`,
+  never as zero. A run without a run folder writes nothing. The lessons share these record builders and the reference
+  comparison table in the private module `examples/tutorials/_lesson_records.py`; the standalone script test skips
+  files whose name starts with `_`.
 - Result-signal changes that the examples inherit from their components (see the component changelogs):
   the continuous-area study validates each component region with draws inside the region, so its component validation counts and purities change;
   `point_optimization.run_constrained_workflows` can report a SciPy stall as `STALLED` and can return the search phase of its refinement workflow;

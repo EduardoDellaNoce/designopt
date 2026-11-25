@@ -82,6 +82,8 @@ A script run and a plain function call print, save, and show the same output.
 - The run first prints the path of a new run folder, `RESULTS/<workflow>/<timestamp>`, below the current folder.
 - The run folder holds `Console Output.txt`, a copy of the console output while the run folder is open.
   It also holds the saved figures and copied input data, such as the X-Ray workbook.
+  Tutorials 02, 05, 08, 09, and 10 also write `Results.json`, their settings and numerical results in one strict JSON file
+  (see [Run results files](../packages/designoptpy-core/README.md#run-results-files)).
   It never holds copies of source files.
 - An example with figures saves them in the run folder as Portable Network Graphics (PNG) files.
   The continuous-area study also saves each figure as a PDF file.
@@ -156,8 +158,8 @@ Some example studies are long; the [run-time table](#relative-run-times) compare
   Then you can still change any other keyword.
 - Smaller settings reduce work and can change solution quality.
 
-The tutorials have no `FAST_FIRST_RUN`, because every lesson is short.
-They accept their search settings as keywords too.
+Tutorials 05, 08, 09, and 10 define `FAST_FIRST_RUN` too and accept `--fast-first-run`; the other lessons are short.
+The tutorials accept their search settings as keywords too.
 For example, configure a shorter box lesson explicitly:
 
 ```python
@@ -193,7 +195,7 @@ Each value of a short default run is the shortest of five runs, and each `--fast
 The runs used one development computer while other work ran on it.
 Each time includes the start of the interpreter and the imports, which are most of the work of the shortest scripts.
 Another computer or another load changes the times, so read the values as rough ratios.
-The tutorials are all short; the [tutorial guide](tutorials/README.md#relative-run-times) compares them.
+The [tutorial guide](tutorials/README.md#relative-run-times) compares the tutorials, including the fast first runs of tutorials 05, 08, 09, and 10.
 
 | Script | Default run | `--fast-first-run` | Length of the default run |
 | --- | --- | --- | --- |
@@ -270,6 +272,7 @@ A run that shows figures or the X-Ray window lasts until you close the windows.
   Each script saves its run folder in its temporary directory, so the default save path runs.
   A script that declares `--no-show` runs there with that option, so it opens no window.
   A script with `FAST_FIRST_RUN` runs there with `--fast-first-run`, so the check stays short.
+  A file whose name starts with `_`, such as `tutorials/_lesson_records.py`, is a helper module, not a script, and is not run.
   See [local checks](../CONTRIBUTING.md#local-checks).
 - Application inputs reside under `application_examples/data`.
     - Drone snapshots, saved copies of catalogue data, reside in its `quadrotor_catalogues` subdirectory.
