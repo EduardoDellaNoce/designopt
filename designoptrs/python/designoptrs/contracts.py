@@ -6617,7 +6617,7 @@ class SsoRunHistory(TypedDict, total=False):
     normalized_component_measure_before_trim: ArrayLike | None
     normalized_component_measure_after_trim: ArrayLike | None
     padding_ratio: ArrayLike | None
-    stage_times: Mapping[SsoStageName, ArrayLike]
+    stage_times: dict[SsoStageName, ArrayLike]
     time_elapsed_iteration: ArrayLike | None
     box_bounds: SsoBoxBounds | None
     growth_target: float | Literal['unrecorded', 'not-adapted']

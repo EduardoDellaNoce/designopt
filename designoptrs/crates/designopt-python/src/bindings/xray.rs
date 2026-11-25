@@ -1045,7 +1045,8 @@ pub(super) fn stored_box_to_python<'py>(
 ///   `trim_box` result keys.
 ///
 /// A missing strategy keeps the built-in one, so no strategy gives the result of the plain trim.
-/// A strategy is called only when a trim row is invalid. A value that is not callable raises
+/// When every trim row is valid, `ordering` and `trimmer` are not called, and `measure` is called
+/// once, with `fraction=1.0`, for the valid-row extent. A value that is not callable raises
 /// `TypeError` before any trim work. A custom measure without a custom trimmer needs one trimming
 /// worker (`ValueError` otherwise), because it runs on the calling thread. The first exception of a
 /// strategy is raised unchanged; native checks of the replies raise `ValueError`.

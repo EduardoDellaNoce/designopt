@@ -952,9 +952,10 @@ The operation reuses native box trimming on the existing rows and returns `XRayS
 The three optional callables replace the built-in strategies with the call protocols of `optimize_box`:
 `measure(box, fraction)` returns a finite nonnegative box measure, `ordering(scores)` returns complete local
 permutations of the invalid trim rows, and `trimmer(samples, viable, orders, candidate, options)` returns a `TrimResult`.
-None keeps the built-in strategy, so a call without them gives the plain trim. The strategies run only when a trim row
-is invalid. A value that is not callable raises `TypeError` before any trim work. A custom measure without a custom
-trimmer needs one trimming worker, because it runs on the calling thread; otherwise the call raises `ValueError`.
+None keeps the built-in strategy, so a call without them gives the plain trim. When every trim row is valid, `ordering`
+and `trimmer` are not called, and `measure` is called once, with `fraction=1.0`, for the valid-row extent. A value
+that is not callable raises `TypeError` before any trim work. A custom measure without a custom trimmer needs one
+trimming worker, because it runs on the calling thread; otherwise the call raises `ValueError`.
 The first exception of a strategy is raised unchanged. Native checks of a trimmer reply raise `ValueError`:
 the passes must lie within the pass cap, the box must lie within the valid-row extent, and the measure must be finite
 and nonnegative.
