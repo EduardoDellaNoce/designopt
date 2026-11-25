@@ -11,7 +11,8 @@ use designopt_applications::{
 };
 use designopt_core::DesignBox;
 use designopt_examples::uav_figures::{
-    FigureCount, UavFigureInputs, catalogue_hull_vertices, write_family_figures,
+    FigureCount, UavFigureInputs, catalogue_hull_vertices, cheapest_per_design_count,
+    write_family_figures,
 };
 use designopt_examples::uav_product_family::{
     CompensationStudy, ComponentFamilySearch, ComponentMetaheuristic, IndependentDesigns,
@@ -270,9 +271,10 @@ fn component_folders() -> Vec<String> {
 /// Every component gets its summary figures, and each figure is a complete SVG document.
 ///
 /// Fixture: the small study of `Study::run` with step 4. Expected: the sink receives exactly
-/// `component-<k>-<name>/solution-spaces` for the five components, in component order; each SVG starts with `<svg`
-/// and holds the six tile titles; `FigureCount { summary: 5, case: 0 }`.
-/// Regression: a missing summary figure, a figure of another name, or a lost tile.
+/// `component-<k>-<name>/{solution-spaces, cost-vs-number-of-designs}` for the five components, in component
+/// order; each SVG starts with `<svg`; each solution-space figure holds the six tile titles; the motor cost figure
+/// has the title `motor: e = -0.01, complexity cost 3.5e+06`; `FigureCount { summary: 10, case: 0 }`.
+/// Regression: a missing summary figure, a figure of another name, a lost tile, or another title number format.
 #[test]
 fn summary_figures_cover_every_component() {
     let study = Study::run();
@@ -280,20 +282,51 @@ fn summary_figures_cover_every_component() {
     let names: Vec<&str> = figures.iter().map(|figure| figure.name.as_str()).collect();
     let expected: Vec<String> = component_folders()
         .iter()
-        .map(|folder| format!("{folder}/solution-spaces"))
+        .flat_map(|folder| {
+            ["solution-spaces", "cost-vs-number-of-designs"].map(|name| format!("{folder}/{name}"))
+        })
         .collect();
     assert_eq!(names, expected);
     for figure in &figures {
         assert!(figure.plot.svg.starts_with("<svg"), "{}", figure.name);
+    }
+    for figure in figures
+        .iter()
+        .filter(|f| f.name.ends_with("/solution-spaces"))
+    {
         for title in ["All products", "Indoor", "Spot-sprayer"] {
             assert!(figure.plot.svg.contains(title), "{}: {title}", figure.name);
         }
     }
+    assert!(
+        figures[1]
+            .plot
+            .svg
+            .contains(">motor: e = -0.01, complexity cost 3.5e+06</text>")
+    );
     assert_eq!(
         count,
         FigureCount {
-            summary: 5,
+            summary: 10,
             case: 0
         }
     );
+}
+
+/// The cheapest-cost line keeps the smallest finite cost of each design count, in increasing count order.
+///
+/// Fixture: `[(2, 5.0), (1, 9.0), (2, 4.0), (3, NaN), (3, inf), (1, 9.5)]`. Expected: `[(1, 9.0), (2, 4.0)]`
+/// exactly; count 3 has no finite cost and no point. Regression: a nonfinite minimum or an unsorted line.
+#[test]
+fn cheapest_per_design_count_keeps_the_smallest_finite_cost_of_each_count() {
+    let points = [
+        (2, 5.0),
+        (1, 9.0),
+        (2, 4.0),
+        (3, f64::NAN),
+        (3, f64::INFINITY),
+        (1, 9.5),
+    ];
+    assert_eq!(cheapest_per_design_count(&points), [(1, 9.0), (2, 4.0)]);
+    assert!(cheapest_per_design_count(&[]).is_empty());
 }

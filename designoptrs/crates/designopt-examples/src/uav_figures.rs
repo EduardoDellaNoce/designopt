@@ -8,8 +8,11 @@
 //! Each tile shows, per product, the box solution space (dashed outline), the component solution
 //! space (solid outline, light fill), and with step 4 the compensation space (dotted outline,
 //! darker fill), in the product color, and the catalogue hull (black, wide, no fill). Components of
-//! two coordinates use 2D tiles; components of three coordinates use 3D scenes. The convergence and
-//! work-count figures are not drawn yet.
+//! two coordinates use 2D tiles; components of three coordinates use 3D scenes. The cost figure
+//! `component-<k>-<name>/cost-vs-number-of-designs` shows the family cost of each assignment of each
+//! family search against its number of component designs, a line through the cheapest cost of each
+//! number, and the component cost of the independent designs. The convergence and work-count
+//! figures are not drawn yet.
 //!
 //! Theory: a planar region is the intersection of half-spaces, so it is a convex polytope. Its
 //! vertices come from an exact vertex enumeration of its planes (`PlanarRegion::convex_hull`
@@ -39,8 +42,8 @@
 use std::time::Instant;
 
 use designopt_applications::{CatalogueHull, QuadrotorCatalogues, QuadrotorComponent};
-use designopt_core::{DesignBox, DesignOptError, Result};
-use designopt_plotting::style::{BLUE, CYAN, NEUTRAL_COLOR, PURPLE, YELLOW};
+use designopt_core::{DesignBox, DesignOptError, Result, format_general};
+use designopt_plotting::style::{BLUE, CYAN, MarkerShape, NEUTRAL_COLOR, PURPLE, YELLOW};
 use designopt_plotting::{
     BoxSceneStyle, Camera3d, Line3d, LinePattern, NamedPlot, OverlayGeometry, OverlayLayer,
     OverlayOptions, PlotOptions, Scene3d, SceneLegendEntry, SceneSymbol, SvgPlot, Triangle3d,
@@ -68,6 +71,13 @@ const VERTEX_TOLERANCE: f64 = 1e-9;
 
 /// Smallest absolute determinant of the unit normals of a plane combination that gives a vertex.
 const DETERMINANT_TOLERANCE: f64 = 1e-10;
+
+/// Width of the cheapest-cost lines of the cost figure in pixels.
+const CHEAPEST_WIDTH: f64 = 2.8;
+/// Size of the assignment markers of the cost figure in pixels.
+const ASSIGNMENT_MARKER: f64 = 10.0;
+/// Size of the independent-design cross of the cost figure in pixels.
+const INDEPENDENT_MARKER: f64 = 14.0;
 
 /// Each side of the box of [`catalogue_hull_vertices`] lies this many component design widths beyond the design box.
 const HULL_BOX_WIDENING: f64 = 10.0;
@@ -125,6 +135,17 @@ impl FamilyKind {
             Self::Compensation => "Component + compensation",
         }
     }
+
+    /// Return the color, the assignment marker, and the cheapest-line pattern of the kind in the cost figure:
+    /// box yellow squares and a dashed line, component blue circles and a solid line, compensation purple
+    /// diamonds and a dotted line.
+    const fn cost_style(self) -> ([u8; 3], MarkerShape, LinePattern) {
+        match self {
+            Self::Box => (YELLOW, MarkerShape::Square, LinePattern::Dashed),
+            Self::Component => (BLUE, MarkerShape::Circle, LinePattern::Solid),
+            Self::Compensation => (PURPLE, MarkerShape::Diamond, LinePattern::Dotted),
+        }
+    }
 }
 
 /// Return the axis labels of one component, in its design-column order, with the units in square brackets.
@@ -146,6 +167,13 @@ pub fn axis_labels(component: QuadrotorComponent) -> &'static [&'static str] {
 /// `battery`, or `propeller`.
 fn component_name(component: QuadrotorComponent) -> String {
     format!("{component:?}").to_lowercase()
+}
+
+/// Format a number with four significant digits, as C `%.4g` and Python `f"{x:.4g}"` do.
+///
+/// Examples: `-0.01` gives `-0.01`, `3500000` gives `3.5e+06`, `166296115.3` gives `1.663e+08`, `12.0` gives `12`.
+fn g4(value: f64) -> String {
+    format_general(value, 4)
 }
 
 /// A convex polytope in the physical coordinates of one component, in the form that the figures draw.
@@ -534,6 +562,24 @@ pub fn catalogue_hull_geometry(hull: &CatalogueHull, domain: &DesignBox) -> Resu
     })
 }
 
+/// Return the cheapest finite cost of each count of component designs, in increasing count order.
+///
+/// Input: `(count, cost)` pairs, such as the number of groups and the verified cost of each assignment of a family
+/// search. Output: one pair per distinct count with a finite cost, with the smallest cost of that count. Nonfinite
+/// costs are ignored, so a count without a finite cost has no pair; an empty input gives an empty vector. The pairs
+/// are the points of the cheapest-cost line of the cost figure.
+pub fn cheapest_per_design_count(points: &[(usize, f64)]) -> Vec<(usize, f64)> {
+    let mut cheapest: Vec<(usize, f64)> = Vec::new();
+    for &(count, cost) in points.iter().filter(|(_, cost)| cost.is_finite()) {
+        match cheapest.iter_mut().find(|(known, _)| *known == count) {
+            Some(entry) => entry.1 = entry.1.min(cost),
+            None => cheapest.push((count, cost)),
+        }
+    }
+    cheapest.sort_by_key(|(count, _)| *count);
+    cheapest
+}
+
 /// Results of a completed study that the figures read.
 #[derive(Debug, Clone, Copy)]
 pub struct UavFigureInputs<'a> {
@@ -558,7 +604,7 @@ pub struct UavFigureInputs<'a> {
 /// Number of figures that one call of [`write_family_figures`] handed to its sink.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct FigureCount {
-    /// Summary figures: the solution-space figure of each component.
+    /// Summary figures: the solution-space and cost figures of each component.
     pub summary: usize,
     /// Case figures: none yet.
     pub case: usize,
@@ -1017,6 +1063,102 @@ fn solution_space_figure(
     )
 }
 
+/// Return the family result of each kind that ran, for one component: box, component, and with step 4 compensation.
+fn family_results<'a>(
+    inputs: &UavFigureInputs<'a>,
+    index: usize,
+) -> Vec<(FamilyKind, &'a FamilyOptimizationResult)> {
+    let mut families = vec![
+        (FamilyKind::Box, &inputs.box_families[index]),
+        (
+            FamilyKind::Component,
+            &inputs.component_families[index].family,
+        ),
+    ];
+    if let Some(study) = inputs.compensation {
+        families.push((FamilyKind::Compensation, study.families()[index]));
+    }
+    families
+}
+
+/// Draw the cost figure of one component: the family cost of each assignment against its number of component
+/// designs, with the cheapest cost of each number and the independent designs.
+fn cost_figure(inputs: &UavFigureInputs<'_>, component: QuadrotorComponent) -> Result<SvgPlot> {
+    let index = component.output_column();
+    let mut layers = Vec::new();
+    for (kind, result) in family_results(inputs, index) {
+        let (color, shape, pattern) = kind.cost_style();
+        let points: Vec<(usize, f64)> = result
+            .candidates
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .filter(|candidate| candidate.design.is_some())
+            .filter_map(|candidate| {
+                candidate
+                    .cost
+                    .filter(|cost| cost.is_finite())
+                    .map(|cost| (candidate.assignment.number_of_groups(), cost))
+            })
+            .collect();
+        if points.is_empty() {
+            continue;
+        }
+        layers.push(OverlayLayer {
+            label: format!("{} assignments", kind.label()),
+            color,
+            geometry: OverlayGeometry::Markers {
+                points: points.iter().map(|&(n, cost)| [n as f64, cost]).collect(),
+                shape,
+                size: ASSIGNMENT_MARKER,
+            },
+        });
+        layers.push(OverlayLayer {
+            label: format!("{} cheapest", kind.label()),
+            color,
+            geometry: OverlayGeometry::Polyline {
+                points: cheapest_per_design_count(&points)
+                    .into_iter()
+                    .map(|(n, cost)| [n as f64, cost])
+                    .collect(),
+                pattern,
+                line_width: CHEAPEST_WIDTH,
+            },
+        });
+    }
+    let independent = inputs.independent.component_total_cost[index];
+    if independent.is_finite() {
+        layers.push(OverlayLayer {
+            label: "Independent designs".into(),
+            color: NEUTRAL_COLOR,
+            geometry: OverlayGeometry::Markers {
+                points: vec![[inputs.problem.variant_names.len() as f64, independent]],
+                shape: MarkerShape::Cross,
+                size: INDEPENDENT_MARKER,
+            },
+        });
+    }
+    overlay_svg(
+        &layers,
+        &OverlayOptions {
+            integer_x_ticks: true,
+        },
+        &PlotOptions {
+            title: format!(
+                "{}: e = {}, complexity cost {}",
+                component_name(component),
+                g4(inputs.problem.economies_of_scale_factor),
+                g4(inputs.problem.complexity_cost)
+            ),
+            x_label: "Number of component designs".into(),
+            y_label: "Cost [$]".into(),
+            width: 640,
+            height: 440,
+            ..Default::default()
+        },
+    )
+}
+
 /// Build every figure of the study in the drawing order of the figure contract and hand each to `sink` at once.
 ///
 /// Inputs: the results of a completed study (`inputs`); `sink` receives each figure as a [`NamedPlot`] whose name
@@ -1026,7 +1168,8 @@ fn solution_space_figure(
 /// Order and progress lines: when a region or catalogue hull cannot be reconstructed, the line
 /// `{n} solution-space regions or catalogue hulls cannot be reconstructed and are not drawn.` comes first. Then, for
 /// each component in design-column order: `Drawing the figures of component {name}.`, the solution-space figure
-/// `component-<k>-<name>/solution-spaces`, and `Figures of component {name}: {t:.1} s.`
+/// `component-<k>-<name>/solution-spaces`, the cost figure `component-<k>-<name>/cost-vs-number-of-designs`, and
+/// `Figures of component {name}: {t:.1} s.`
 ///
 /// Output: the number of figures handed to the sink. The function draws only; it saves nothing itself.
 /// Errors: `InvalidInput` when the result lists do not hold one entry per product and component; the errors of
@@ -1070,7 +1213,11 @@ pub fn write_family_figures(
             name: format!("{folder}/solution-spaces"),
             plot: solution_space_figure(inputs, &drawables, component)?,
         })?;
-        count.summary += 1;
+        sink(NamedPlot {
+            name: format!("{folder}/cost-vs-number-of-designs"),
+            plot: cost_figure(inputs, component)?,
+        })?;
+        count.summary += 2;
         progress(&format!(
             "Figures of component {name}: {:.1} s.",
             started.elapsed().as_secs_f64()
@@ -1078,3 +1225,7 @@ pub fn write_family_figures(
     }
     Ok(count)
 }
+
+#[cfg(test)]
+#[path = "../tests/private/uav_figure_numbers.rs"]
+mod uav_figure_numbers;

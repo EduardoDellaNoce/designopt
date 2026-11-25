@@ -521,6 +521,7 @@ The `uav_figures` module draws the figures (`write_family_figures`), with the pa
 | Figure | Path in the run folder |
 | --- | --- |
 | Solution spaces: a tile of all products, then one tile per product, with the box solution space (dashed), the component solution space (solid, light fill), with `--compensation` the compensation space (dotted, darker fill), and the catalogue hull (black) | `component-<k>-<name>/solution-spaces.svg` |
+| Cost comparison: the cost of each assignment of the box (yellow squares), component (blue circles), and compensation (purple diamonds) family searches against its number of component designs, a line through the cheapest cost of each number (dashed, solid, dotted), and the component cost of the independent designs (grey cross); the title gives the economies-of-scale exponent and the complexity cost | `component-<k>-<name>/cost-vs-number-of-designs.svg` |
 
 `<k>` is the one-based component number and `<name>` the lowercase component name (`motor`, `frame`, `esc`, `battery`,
 `propeller`). Components of two coordinates (frame, controller) use 2D tiles in three columns; the others use 3D scenes in

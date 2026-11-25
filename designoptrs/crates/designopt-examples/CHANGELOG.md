@@ -34,6 +34,12 @@
   (with `--compensation`), and the catalogue hull, in 2D or 3D, as DesignOptPy draws it. It replaces
   `component-<k>-<name>-solution-spaces.svg`, a scatter of 200 region samples per product with the box rectangles on the
   first two coordinates. A region whose exact vertex enumeration fails is not drawn; the binary prints how many.
+- **Breaking:** the cost figure of each component is `component-<k>-<name>/cost-vs-number-of-designs.svg`: the verified
+  cost of every assignment of the box, component, and compensation family searches against its number of component
+  designs, a line through the cheapest finite cost of each number (`cheapest_per_design_count`), and the component cost
+  of the independent designs, with the title `<name>: e = <e>, complexity cost <c>` (four significant digits), as
+  DesignOptPy draws it. It replaces `component-<k>-<name>-cost-vs-designs.svg`, a scatter of the box and component
+  costs without the compensation family, the cheapest lines, and the independent reference.
 
 ### Batch figures
 

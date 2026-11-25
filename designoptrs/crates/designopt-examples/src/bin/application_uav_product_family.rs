@@ -63,7 +63,7 @@ use designopt_examples::uav_product_family::{
 };
 use designopt_examples::uav_seed_search::uav_problem;
 use designopt_examples::{Capabilities, RunOptions, RunOutput, say};
-use designopt_plotting::style::{BLUE, GOOD_COLOR, PURPLE};
+use designopt_plotting::style::{BLUE, GOOD_COLOR};
 use designopt_plotting::{ColorCategory, PlotOptions, scatter_svg_colored_with_boxes};
 use designopt_regions::ShapeDefinition;
 use designopt_sso::family::{AssignmentScheme, FamilyOptimizationResult};
@@ -399,12 +399,10 @@ fn print_metaheuristic(
     }
 }
 
-/// Write the former cost and GA run scatters of each component into the run folder of `output`:
-/// family cost against the number of designs, and the GA run costs. The `uav_figures` module replaces them.
-fn write_cost_and_run_scatters(
+/// Write the former GA run scatter of each component into the run folder of `output`.
+/// The `uav_figures` module replaces it.
+fn write_run_scatters(
     output: &RunOutput,
-    box_families: &[FamilyOptimizationResult],
-    component_families: &[ComponentFamilySearch],
     metaheuristic: Option<&[ComponentMetaheuristic]>,
 ) -> Result<(), Error> {
     for component in QuadrotorComponent::all() {
@@ -414,45 +412,6 @@ fn write_cost_and_run_scatters(
             index + 1,
             format!("{component:?}").to_lowercase()
         );
-        // Family cost against the number of component designs: box assignments blue, component purple.
-        let mut points = Vec::new();
-        let mut colors = Vec::new();
-        for (result, color) in [
-            (&box_families[index], BLUE),
-            (&component_families[index].family, PURPLE),
-        ] {
-            for candidate in result.candidates.as_deref().unwrap_or_default() {
-                if let Some(cost) = candidate.cost {
-                    points.push([candidate.assignment.number_of_groups() as f64, cost]);
-                    colors.push(color);
-                }
-            }
-        }
-        let matrix = Array2::from_shape_fn((points.len(), 2), |(row, column)| points[row][column]);
-        output.write_svg(
-            &format!("{prefix}-cost-vs-designs.svg"),
-            &scatter_svg_colored_with_boxes(
-                matrix.view(),
-                &colors,
-                &[
-                    ColorCategory {
-                        color: BLUE,
-                        label: "box assignment".into(),
-                    },
-                    ColorCategory {
-                        color: PURPLE,
-                        label: "component assignment".into(),
-                    },
-                ],
-                &[],
-                &PlotOptions {
-                    title: format!("{component:?}: family cost per number of component designs"),
-                    x_label: "Number of component designs".into(),
-                    y_label: "Family cost".into(),
-                    ..Default::default()
-                },
-            )?,
-        )?;
         // GA run costs: the runs that reach the best cost green, the others blue.
         if let Some(study) = metaheuristic {
             let runs = &study[index].runs;
@@ -902,12 +861,7 @@ fn main() -> Result<(), Error> {
             &mut |figure| out.write_svg(&format!("{}.svg", figure.name), &figure.plot),
             &mut |line| say!(out, "{line}"),
         )?;
-        write_cost_and_run_scatters(
-            &out,
-            &box_families,
-            &component_families,
-            metaheuristic.as_deref(),
-        )?;
+        write_run_scatters(&out, metaheuristic.as_deref())?;
         say!(
             out,
             "Saved {} figures in {}.",
