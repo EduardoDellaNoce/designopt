@@ -66,6 +66,11 @@ Keep those units when modifying a design.
   A stop at an iteration limit could only raise `RuntimeError`.
   `solve_brachistochrone` keeps its own `max_iterations` (default 100).
 - Its separate `endpoint_tolerance` checks the reconstructed endpoint coordinates.
+- `solve_brachistochrone` returns the evidence of its angle solve in `solution.evidence`, a `CycloidSolveEvidence`:
+  the termination, the iteration and residual-evaluation counts, the signed endpoint errors, and the failed checks.
+  `max_function_evaluations` caps the residual evaluations, and `callback` receives each evaluation as a `CycloidSolveStep`
+  and stops the solve when it returns true.
+  A stopped solve, or a cycloid that fails a check, raises `UnqualifiedCycloidError` (a `RuntimeError`), whose `evidence` holds the record.
 - The bead-time grid uses quadratic horizontal spacing, with the shortest segments near release.
 - The segment time `2*length/(v0+v1)` is exact on each straight segment under constant gravity.
   Only the polyline geometry of the smooth curve is approximated.

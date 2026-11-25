@@ -19,6 +19,8 @@ import pytest
 from numpy.testing import assert_allclose
 
 from examples.application_examples.engineering_applications import (
+    CycloidSolveStep,
+    UnqualifiedCycloidError,
     bead_slide_time,
     brachistochrone_endpoint_error,
     car_crash_2d,
@@ -734,6 +736,130 @@ def test_cycloid_solver_budget_and_endpoint_check_remain_separate() -> None:
     )
     error = brachistochrone_endpoint_error([result.radius, result.terminal_angle], [1.0, 1.0])
     assert np.all(np.abs(error) <= 0.5)
+
+
+def test_cycloid_solve_returns_evidence_that_meets_its_endpoint_check() -> None:
+    """A qualified cycloid solve returns evidence that agrees with the returned geometry.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    The end point ``(4, 2)`` lies on the first arch. A converged solve fails no check, so its
+    signed endpoint errors lie within ``1e-8`` times each distance. Brent's method evaluates
+    both bracket ends, so it counts at least two residual evaluations. The returned radius and
+    angle rebuild the end point through ``r*(theta - sin(theta))`` and ``r*(1 - cos(theta))``.
+
+    Regression: a qualified reference without consistent evidence.
+    """
+    solution = solve_brachistochrone(4.0, 2.0)
+    evidence = solution.evidence
+    assert evidence is not None
+    assert evidence.termination == "converged"
+    assert evidence.failed_checks == ()
+    assert evidence.endpoint_residual is not None
+    assert np.all(np.abs(evidence.endpoint_residual) <= 1e-8 * np.array([4.0, 2.0]))
+    assert evidence.function_evaluations >= 2
+    assert evidence.max_function_evaluations is None
+    assert evidence.radius == solution.radius
+    assert evidence.angle == solution.terminal_angle
+    theta = solution.terminal_angle
+    assert_allclose(
+        solution.radius * np.array([theta - np.sin(theta), 1.0 - np.cos(theta)]),
+        [4.0, 2.0],
+        rtol=0.0,
+        atol=1e-7,
+    )
+
+
+def test_cycloid_solve_stops_at_the_evaluation_allowance() -> None:
+    """An evaluation allowance stops the solve without qualifying it and changes no solved geometry.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    Brent's method evaluates the bracket ends 0 and ``2*pi`` first, so an allowance of two
+    stops before the first interior evaluation. The last evaluated angle is ``2*pi``, which is
+    not on the first arch. A stopped solve never qualifies, so the error carries the evidence.
+    An allowance far above the needed evaluations stops nothing, so the solve is the same
+    floating-point computation and returns the same radius and angle bit for bit.
+
+    Regression: an allowance that changes a converged solve or lets a stopped solve qualify.
+    """
+    with pytest.raises(UnqualifiedCycloidError, match="evaluation allowance of 2") as caught:
+        solve_brachistochrone(4.0, 2.0, max_function_evaluations=2)
+    assert isinstance(caught.value, RuntimeError)
+    evidence = caught.value.evidence
+    assert evidence.termination == "evaluation-limit"
+    assert evidence.function_evaluations == 2
+    assert evidence.iterations is None
+    assert evidence.angle == 2.0 * np.pi
+    assert "termination" in evidence.failed_checks
+    assert "first-arch" in evidence.failed_checks
+    free = solve_brachistochrone(4.0, 2.0)
+    capped = solve_brachistochrone(4.0, 2.0, max_function_evaluations=1000)
+    assert capped.radius == free.radius
+    assert capped.terminal_angle == free.terminal_angle
+
+
+def test_cycloid_solve_callback_sees_every_evaluation_and_can_stop() -> None:
+    """The callback receives every residual evaluation in order and a true return stops the solve.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    A recording callback that returns False changes nothing, so it sees the evaluations
+    ``1..n`` of the converged solve, with ``n`` the counted evaluations. The first two
+    evaluations are the bracket ends 0 and ``2*pi``. A callback that returns True at the third
+    evaluation stops the solve, which then raises with the termination ``"callback-stop"``.
+
+    Regression: skipped evaluations or an ignored stop request.
+    """
+    steps: list[CycloidSolveStep] = []
+
+    def record(step: CycloidSolveStep) -> bool:
+        """Keep each step and continue the solve.
+
+        Parameters
+        ----------
+        step : CycloidSolveStep
+            One residual evaluation of the solve.
+
+        Returns
+        -------
+        bool
+            False, so the solve continues.
+        """
+        steps.append(step)
+        return False
+
+    solution = solve_brachistochrone(4.0, 2.0, callback=record)
+    assert solution.evidence is not None
+    count = solution.evidence.function_evaluations
+    assert [step.evaluation for step in steps] == list(range(1, count + 1))
+    assert steps[0].angle == 0.0
+    assert steps[1].angle == 2.0 * np.pi
+    with pytest.raises(UnqualifiedCycloidError, match="callback stopped") as caught:
+        solve_brachistochrone(4.0, 2.0, callback=lambda step: step.evaluation == 3)
+    assert caught.value.evidence.termination == "callback-stop"
+    assert caught.value.evidence.function_evaluations == 3
 
 
 def test_engineering_run_records_outputs_and_rejects_invalid_input_without_a_folder(

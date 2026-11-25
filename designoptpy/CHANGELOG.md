@@ -183,6 +183,21 @@ Each component distribution and the X-Ray application has its own changelog:
   `point_optimization.run_constrained_workflows` can report a SciPy stall as `STALLED` and can return the search phase of its refinement workflow;
   examples that use `optimize_performance_score` without physical requirements evaluate fewer model rows;
   and seeded planar and corner studies can differ in the last bits of their scores.
+- `engineering_applications.solve_brachistochrone` accepts `max_function_evaluations` (default `None`, no allowance) and `callback`
+  (default `None`). The allowance caps the residual evaluations of the angle solve, bracket ends included; a solve that needs one more
+  evaluation stops with the termination `"evaluation-limit"`. The callback receives a `CycloidSolveStep` (evaluation count, angle,
+  residual) after each evaluation, and a true return stops the solve with `"callback-stop"`. Every solve builds a `CycloidSolveEvidence`
+  record: the termination, the Brent iterations, the residual evaluations, the angle and its residual, the radius, the signed endpoint
+  errors, the failed checks (`"termination"`, `"radius"`, `"first-arch"`, `"endpoint-residual"`, in this order), the allowance, and the
+  endpoint tolerance. A qualified solve returns it in the new last field `BrachistochroneSolution.evidence`.
+  A solve that fails a check raises `UnqualifiedCycloidError`, a `RuntimeError` subclass whose `evidence` holds the record.
+  A stopped solve never qualifies. The returned geometry does not change.
+  Result-signal change: before, a `max_iterations` that was too small raised the `RuntimeError` of `scipy.optimize.brentq`
+  ("Failed to converge ..."); now the solve raises `UnqualifiedCycloidError` with the reason
+  "the angle solve did not converge within max_iterations=...". The two other failures, "brachistochrone physical solution is outside
+  numeric range" and "brachistochrone endpoint residual is unresolved", also become `UnqualifiedCycloidError`. Its message is
+  "brachistochrone reference is unqualified: " followed by the reasons of the failed checks, for example "the endpoint residual is
+  unresolved: an endpoint error exceeds endpoint_tolerance times its distance".
 - Static checks: `run_local_quality_checks.py` runs Ruff, the repository policy check, mypy, the import source check, and import-linter.
 - Behavior tests: `run_all_tests.py` runs pytest in its own process tree with a deadline and records the duration of each test file.
 - Security checks: `run_security_checks.py` runs Bandit, a credential-name check, and pip-audit.
