@@ -371,7 +371,9 @@ Random streams and workers:
 Figures:
 
 - For each component, the summary figures show the solution spaces of all products and of each product, and the family cost against the number of component designs; with step 6, also the distribution of the runs.
-- With a run folder, the summary figures are saved as PNG files.
+- With a run folder, every figure is saved as a PNG file (150 dots per inch) and a PDF file with the same name.
+  `UavFigureOptions.formats` (default `("png", "pdf")`, values `"png"`, `"pdf"`, and `"svg"`) selects the formats; the SSO convergence views use them too.
+  Tradeoff: the default writes about twice the figure files of PNG alone and spends more time saving them; `formats=("png",)` restores the former output.
   After the run folder closes, `show_figures=True` (the default) shows them, and `run()` returns when you close the windows.
 - `keep_figures=True` keeps the summary figures open after `run()` returns, also when they are saved, and returns them in `result.figures`.
   With `show_figures=True`, the windows open without waiting. With `show_figures=False`, call `matplotlib.pyplot.show()` to display them.

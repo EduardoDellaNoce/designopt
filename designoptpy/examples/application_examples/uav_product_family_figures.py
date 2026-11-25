@@ -12,13 +12,16 @@ with ``assignment_figures``, one figure per searched assignment of each family s
 study also of its A-space searches) and the evaluation count of each product of the
 compensation study.
 
-With a save folder, every figure is saved as a Portable Network Graphics (PNG) file. The
-summary figures can also stay open (``keep_figures``). They are then pyplot figures, so
-``plt.show()`` displays them. The case figures number in the hundreds, so each one is saved and
-closed at once: they need a save folder and never stay open. This module never calls
-``plt.show()``; :func:`uav_product_family.run` decides when to show. The drawing runs with
-pyplot interactive mode off, so no figure displays before that step, also after
-``plt.ion()``. Importing this module imports Matplotlib.
+With a save folder, every figure is saved once per format of ``UavFigureOptions.formats``,
+with the same name: by default as a Portable Network Graphics (PNG) file at 150 dots per inch
+and a Portable Document Format (PDF) file; Scalable Vector Graphics (SVG) is the third choice.
+The SSO convergence views use the same formats. The summary figures can also stay open
+(``keep_figures``). They are then pyplot figures, so ``plt.show()`` displays them. The case
+figures number in the hundreds, so each one is saved and closed at once: they need a save
+folder and never stay open. This module never calls ``plt.show()``;
+:func:`uav_product_family.run` decides when to show. The drawing runs with pyplot interactive
+mode off, so no figure displays before that step, also after ``plt.ion()``. Importing this
+module imports Matplotlib.
 
 The display record :class:`~uav_product_family.UavFigureOptions` sets the sizes and the
 display toggles. Its ``figure_size`` is the size of the cost figure; every other figure keeps
@@ -54,6 +57,7 @@ from numpy.typing import NDArray
 from scipy.optimize import linprog
 from scipy.spatial import ConvexHull, HalfspaceIntersection, QhullError
 
+from designoptpy.core.plotting import save_figure
 from designoptpy.core.plotting.style import ITEM_COLORS, NEUTRAL_COLOR, TOL_BRIGHT, figure_style
 from designoptpy.sso import PlanarRegion
 from designoptpy.sso.plotting import plot_box_metrics, plot_component_metrics
@@ -65,6 +69,7 @@ if TYPE_CHECKING or __package__:
         ComponentFamily,
         ComponentMetaheuristic,
         FamilySearch,
+        FigureFormat,
         UavFamilyResult,
         UavFigureOptions,
     )
@@ -75,6 +80,7 @@ else:
         ComponentFamily,
         ComponentMetaheuristic,
         FamilySearch,
+        FigureFormat,
         UavFamilyResult,
         UavFigureOptions,
     )
@@ -142,12 +148,14 @@ class _FigureSink:
     The sink collects it in ``kept`` when it creates it, so a failed drawing call can close it
     also before :meth:`finish`. Every other figure is a plain :class:`~matplotlib.figure.Figure`
     without a window. Pyplot does not register such a figure, so it needs no close and does
-    not count toward the open pyplot figures. With a save folder, each figure is saved before
-    it is kept or released.
+    not count toward the open pyplot figures. With a save folder, each figure is saved in every
+    requested format before it is kept or released.
     """
 
-    def __init__(self, save_folder: Path | None, keep: bool) -> None:
-        """Store the save folder and the keep rule.
+    def __init__(
+        self, save_folder: Path | None, keep: bool, formats: tuple[FigureFormat, ...]
+    ) -> None:
+        """Store the save folder, the keep rule, and the file formats.
 
         Parameters
         ----------
@@ -156,6 +164,8 @@ class _FigureSink:
         keep : bool
             Keep the figures open as pyplot figures and collect them in ``kept`` when they are
             created, also after saving. ``False`` releases each figure after it is saved.
+        formats : tuple of {"png", "pdf", "svg"}
+            File formats of each saved figure, nonempty.
 
         Returns
         -------
@@ -164,6 +174,7 @@ class _FigureSink:
         """
         self.save_folder = save_folder
         self.keep = keep
+        self.formats = formats
         self.kept: list[Figure] = []
         self.saved = 0
 
@@ -188,7 +199,7 @@ class _FigureSink:
         return Figure(figsize=(width, height), layout="constrained")
 
     def finish(self, figure: Figure, folder: str, name: str) -> None:
-        """Save the figure into ``folder/name.png`` when saving, then keep or release it.
+        """Save the figure as ``folder/name.<format>`` when saving, then keep or release it.
 
         Parameters
         ----------
@@ -203,11 +214,15 @@ class _FigureSink:
         -------
         None
             No return value.
+
+        Notes
+        -----
+        :func:`~designoptpy.core.plotting.save_figure` writes one file per format at 150 dots
+        per inch with a tight bounding box. It renders every format before it replaces a file,
+        so a failed export leaves no partial set. ``saved`` counts figures, not files.
         """
         if self.save_folder is not None:
-            target = self.save_folder / folder
-            target.mkdir(parents=True, exist_ok=True)
-            figure.savefig(target / f"{name}.png", dpi=150)
+            save_figure(figure, self.save_folder / folder / name, formats=self.formats, dpi=150)
             self.saved += 1
         # A kept figure is already in kept (see new), so it stays open.
         if not self.keep:
@@ -232,7 +247,8 @@ def draw_family_figures(
     result : UavFamilyResult
         Complete result of :func:`uav_product_family.run`.
     save_folder : pathlib.Path or None, default=None
-        Folder of the PNG files; ``None`` saves nothing.
+        Folder of the figure files, one file per format of ``options.formats`` (PNG and PDF by
+        default); ``None`` saves nothing.
     assignment_figures : bool, default=False
         Also draw one case figure per assignment of each family search that had a cost search,
         saved as ``component-<k>-<name>/<kind>/assignment-<n>``.
@@ -245,8 +261,9 @@ def draw_family_figures(
         Keep the summary figures open as pyplot figures and return them, also after they are
         saved. ``False`` releases each summary figure after it is saved.
     options : UavFigureOptions or None, default=None
-        Display settings: the base size and the median, runtime, and cost-title toggles.
-        ``None`` uses ``result.options.figures``, so a redraw follows the settings of its run.
+        Display settings: the base size, the file formats, and the median, runtime, and
+        cost-title toggles. ``None`` uses ``result.options.figures``, so a redraw follows the
+        settings of its run.
 
     Returns
     -------
@@ -294,9 +311,9 @@ def draw_family_figures(
     if (assignment_figures or search_metric_figures) and save_folder is None:
         raise ValueError("case figures need a save folder: they are saved and closed at once")
     settings = result.options.figures if options is None else options
-    summary = _FigureSink(save_folder, keep_figures)
+    summary = _FigureSink(save_folder, keep_figures, settings.formats)
     # The case figures number in the hundreds; each one is saved and released at once.
-    cases = _FigureSink(save_folder, keep=False)
+    cases = _FigureSink(save_folder, False, settings.formats)
     # Drawable region hulls of this call, keyed by region identity (see _cached_region_hull).
     hulls: dict[int, Hull] = {}
     data_folder = result.options.feasibility_data_folder
@@ -1220,7 +1237,8 @@ def _draw_search_metrics(
         Complete study result.
     options : UavFigureOptions
         Display settings; ``figure_size`` scales the work-count figure (default ``(6.4, 4.0)``
-        inches). The convergence views keep their own sizes.
+        inches), and ``formats`` sets the file formats of every figure. The convergence views
+        keep their own sizes.
 
     Returns
     -------
@@ -1247,11 +1265,13 @@ def _draw_search_metrics(
             space.box,
             save_folder=_metric_folder(sink.save_folder, product, "box"),
             close_after_saving=True,
+            save_options={"formats": options.formats},
         )
         component_figures = plot_component_metrics(
             space.component,
             save_folder=_metric_folder(sink.save_folder, product, "component"),
             close_after_saving=True,
+            save_options={"formats": options.formats},
         )
         sink.saved += len(box_figures) + len(component_figures)
         if result.compensation is not None:
@@ -1259,6 +1279,7 @@ def _draw_search_metrics(
                 result.compensation.a_space[product - 1],
                 save_folder=_metric_folder(sink.save_folder, product, "compensation"),
                 close_after_saving=True,
+                save_options={"formats": options.formats},
             )
             sink.saved += len(compensation_figures)
             series = result.compensation.evaluation_series[product - 1]

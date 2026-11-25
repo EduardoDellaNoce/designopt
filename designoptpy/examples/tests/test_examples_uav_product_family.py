@@ -888,15 +888,19 @@ def test_saved_figures_are_written_and_only_kept_summary_figures_stay_open(
     figures, so ``plt.show()`` can display them. The case figures, which number in the
     hundreds in a full study, are saved and released at once, so no other figure stays open.
     A summary figure that is not kept follows the same release path as the case figures.
+    Every figure is saved in each requested format: PNG and PDF by default, and only SVG
+    when the display settings ask for SVG alone (summary figures only, to keep the test
+    short).
 
     Regression: saved runs that skip the summary figures or the compensation convergence
-    figures, keep case figures open, or close the summary figures that the caller asked to
-    keep.
+    figures, keep case figures open, close the summary figures that the caller asked to
+    keep, skip a requested format, or write a format that was not requested.
     """
     open_before = set(plt.get_fignums())
+    default_folder = tmp_path / "default"
     kept = draw_family_figures(
         tiny_study,
-        save_folder=tmp_path,
+        save_folder=default_folder,
         assignment_figures=True,
         search_metric_figures=True,
         keep_figures=True,
@@ -904,13 +908,23 @@ def test_saved_figures_are_written_and_only_kept_summary_figures_stay_open(
     assert len(kept) == 3 * len(COMPONENT_NAMES)
     assert set(plt.get_fignums()) - open_before == {figure.number for figure in kept}
     for index, name in enumerate(QUADROTOR_COMPONENTS, start=1):
-        folder = tmp_path / f"component-{index}-{name}"
+        folder = default_folder / f"component-{index}-{name}"
         assert (folder / "solution-spaces.png").is_file()
-        assert (folder / "cost-vs-number-of-designs.png").is_file()
-    product = tmp_path / "product-1"
-    assert (product / "box" / "TotalMeasure.png").is_file()
+        assert (folder / "solution-spaces.pdf").is_file()
+        assert (folder / "cost-vs-number-of-designs.pdf").is_file()
+    product = default_folder / "product-1"
+    assert (product / "box" / "TotalMeasure.pdf").is_file()
     assert (product / "compensation" / "TotalMeasure.png").is_file()
-    assert (product / "compensation" / "evaluations-per-iteration.png").is_file()
+    assert (product / "compensation" / "evaluations-per-iteration.pdf").is_file()
+    svg_folder = tmp_path / "svg"
+    draw_family_figures(
+        tiny_study,
+        save_folder=svg_folder,
+        keep_figures=False,
+        options=UavFigureOptions(formats=("svg",)),
+    )
+    suffixes = {path.suffix for path in svg_folder.rglob("*") if path.is_file()}
+    assert suffixes == {".svg"}
 
 
 def _summary_figure(figures: Sequence[Figure], title: str) -> Figure:
@@ -1023,8 +1037,14 @@ def test_uav_figure_size_sets_the_cost_figure_and_keeps_the_proportions(
 
 @pytest.mark.parametrize(
     "settings",
-    [{"figure_size": (0, 2)}, {"figure_size": (1, float("nan"))}],
-    ids=["zero-width", "nan-height"],
+    [
+        {"figure_size": (0, 2)},
+        {"figure_size": (1, float("nan"))},
+        {"formats": ()},
+        {"formats": ("png", "png")},
+        {"formats": ("jpg",)},
+    ],
+    ids=["zero-width", "nan-height", "no-format", "repeated-format", "unknown-format"],
 )
 def test_options_reject_invalid_figure_settings(settings: dict[str, object]) -> None:
     """A figure setting outside its domain raises ``ValueError`` when the record is built.
@@ -1041,7 +1061,8 @@ def test_options_reject_invalid_figure_settings(settings: dict[str, object]) -> 
 
     Notes
     -----
-    A figure size needs two positive finite numbers.
+    A figure size needs two positive finite numbers. The formats must be a nonempty tuple of
+    distinct values from ``png``, ``pdf``, and ``svg``.
 
     Regression: an invalid setting reaches Matplotlib.
     """

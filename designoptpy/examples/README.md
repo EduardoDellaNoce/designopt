@@ -84,7 +84,7 @@ A script run and a plain function call print, save, and show the same output.
   It also holds the saved figures and copied input data, such as the X-Ray workbook.
   It never holds copies of source files.
 - An example with figures saves them in the run folder as Portable Network Graphics (PNG) files.
-  The continuous-area study also saves each figure as a PDF file.
+  The continuous-area and drone product-family studies also save each figure as a PDF file.
   After the run folder closes, the example shows the figures in windows.
   The run ends when you close the windows.
 - The X-Ray examples save an `XRay-<timestamp>` export folder inside the run folder.

@@ -239,6 +239,12 @@ Each component distribution and the X-Ray application has its own changelog:
     iteration.
   - Run distributions: the assignment-count panel uses unit bins centered on the integer counts; before, it used the square-root
     bin rule, so neighboring counts could fall into one fractional bin.
+- Plots: the drone product-family study saves each figure in the formats of the new field `UavFigureOptions.formats`
+  (default `("png", "pdf")`; values `"png"`, `"pdf"`, and `"svg"`), one file per format with the same name, through
+  `designoptpy.core.plotting.save_figure` at 150 dots per inch. The SSO convergence views use the same formats. Before, the drone
+  figures were PNG files only. `save_figure` crops to a tight bounding box, so the PNG margins differ slightly from the former
+  files. An empty, repeated, or unknown format raises `ValueError`. Tradeoff: a default run writes about twice the figure files and
+  spends more time saving them; `formats=("png",)` restores the former output.
 - Result-signal changes that the examples inherit from their components (see the component changelogs):
   the continuous-area study validates each component region with draws inside the region, so its component validation counts and purities change;
   `point_optimization.run_constrained_workflows` can report a SciPy stall as `STALLED` and can return the search phase of its refinement workflow;

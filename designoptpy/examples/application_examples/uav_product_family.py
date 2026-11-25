@@ -171,9 +171,12 @@ else:
 type FloatArray = NDArray[np.float64]
 type ShapeDefinition = Literal["none", "extremes", "extremes-and-anchors"]
 type FamilyKind = Literal["box", "component", "compensation"]
+type FigureFormat = Literal["png", "pdf", "svg"]
 type StartStatus = Literal["searched", "invalid", "duplicate", "unavailable"]
 type ReturnedPhase = Literal["search", "refinement", "none"]
 
+#: Saved figure formats of :class:`UavFigureOptions`: PNG, PDF, and SVG.
+FIGURE_FORMATS: Final[tuple[FigureFormat, ...]] = ("png", "pdf", "svg")
 #: Component names in design-column order: motor, frame, ESC, battery, propeller.
 COMPONENT_NAMES: Final[tuple[ComponentName, ...]] = tuple(QUADROTOR_COMPONENTS)
 #: Product-family A-space mask of step 4: the motor, frame, ESC, and battery coordinates (the
@@ -237,6 +240,12 @@ class UavFigureOptions:
         distributions ``(4.0 * panels, 4.0)``, and compensation work counts ``(6.4, 4.0)``.
         Both numbers must be positive and finite. The SSO convergence views keep their own
         sizes.
+    formats : tuple of {"png", "pdf", "svg"}, default=("png", "pdf")
+        File formats of each saved figure, also of the SSO convergence views: one file per
+        format with the same name, Portable Network Graphics (PNG) at 150 dots per inch,
+        Portable Document Format (PDF), or Scalable Vector Graphics (SVG). A nonempty tuple of
+        distinct values; a list is converted to a tuple. Tradeoff: the default writes about
+        twice the files of ``("png",)`` and spends more time saving them.
     metaheuristic_median : bool, default=True
         Draw the dashed ``Median`` line in the final-cost and the runtime panels of the
         run-distribution figure.
@@ -251,16 +260,18 @@ class UavFigureOptions:
     Raises
     ------
     ValueError
-        If ``figure_size`` is not ``None`` or two positive finite numbers.
+        If ``figure_size`` is not ``None`` or two positive finite numbers, or if ``formats``
+        is not a nonempty tuple of distinct values from ``"png"``, ``"pdf"``, and ``"svg"``.
     """
 
     figure_size: tuple[float, float] | None = None
+    formats: tuple[FigureFormat, ...] = ("png", "pdf")
     metaheuristic_median: bool = True
     metaheuristic_runtime: bool = True
     cost_parameters_in_title: bool = True
 
     def __post_init__(self) -> None:
-        """Validate the figure size.
+        """Validate the figure size and the formats.
 
         No call-time inputs.
 
@@ -272,8 +283,25 @@ class UavFigureOptions:
         Raises
         ------
         ValueError
-            If ``figure_size`` is not ``None`` or two positive finite numbers.
+            If ``figure_size`` is not ``None`` or two positive finite numbers, or if
+            ``formats`` is not a nonempty tuple of distinct values from ``"png"``, ``"pdf"``,
+            and ``"svg"``.
         """
+        # A caller can pass any value; the annotation states only the accepted one.
+        formats: object = self.formats
+        if isinstance(formats, list):
+            formats = tuple(formats)
+            # The record is frozen, so the conversion writes the field directly.
+            object.__setattr__(self, "formats", formats)
+        if (
+            not isinstance(formats, tuple)
+            or not formats
+            or any(value not in FIGURE_FORMATS for value in formats)
+            or len(set(formats)) != len(formats)
+        ):
+            raise ValueError(
+                "formats must be a nonempty tuple of distinct values from png, pdf, svg"
+            )
         if self.figure_size is not None:
             size = np.asarray(self.figure_size)
             if (
@@ -313,8 +341,8 @@ class UavFamilyOptions:
         skips the region reconstruction of the figures; the run then saves only its console
         log. ``case_figures`` keeps its meaning when this setting is true.
     figures : UavFigureOptions, default=UavFigureOptions()
-        Display settings of the figures: the base size and the median, runtime, and
-        cost-title toggles.
+        Display settings of the figures: the base size, the saved file formats (PNG and PDF
+        by default), and the median, runtime, and cost-title toggles.
     logging_level : str or None, default="info"
         Severity threshold of the SSO progress records (``"debug"``, ``"info"``, ``"warning"``,
         ``"error"``, or ``None``/``"off"``). Configure a log handler to display them.
@@ -4093,8 +4121,9 @@ def run(
         Parent of a new ``uav_product_family/<timestamp>`` run folder; a relative path starts
         at the current folder. The run folder records the console output in
         ``Console Output.txt`` and saves the summary figures and, with
-        :attr:`UavFamilyOptions.case_figures`, the case figures as PNG files. ``None`` writes
-        no file.
+        :attr:`UavFamilyOptions.case_figures`, the case figures in the formats of
+        :attr:`UavFigureOptions.formats` (PNG and PDF files by default). ``None`` writes no
+        file.
     show_figures : bool, default=True
         Display the summary figures at the end of the run, after the run folder closes.
         Without ``keep_figures``, the display blocks until the user closes the windows, and
