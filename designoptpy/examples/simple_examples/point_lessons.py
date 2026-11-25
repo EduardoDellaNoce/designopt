@@ -643,9 +643,10 @@ def plot_point_lesson(
     path_figure : Figure
         Objective contours over the bounds at :data:`LESSON_CONTOUR_LEVELS`, the zero level of
         every inequality and equality (labels and styles of ``plot_constraint_boundaries_2d``,
-        identifier ``"constraint-boundary"``), the analytical minima (identifier
-        ``"analytical-minima"``), and the path of each run (identifier ``"search-path-<i>"``).
-        Figure label ``"<lesson name> search paths"``.
+        identifier ``"constraint-boundary"``), the path of each run (identifier
+        ``"search-path-<i>"``), and the analytical minima above the paths (identifier
+        ``"analytical-minima"``). The legend lies outside the axes on the right. Figure label
+        ``"<lesson name> search paths"``.
     error_figure : Figure
         ``|f - f*|`` of each path row over its iteration number on a logarithmic axis
         (identifier ``"objective-error-<i>"``). The line data keep exact zeros; the axis masks
@@ -719,6 +720,8 @@ def plot_point_lesson(
                 markeredgecolor="white",
                 label="analytical minimum",
                 gid="analytical-minima",
+                # Above the paths, which often end on a minimum.
+                zorder=3,
             )
             handles.append(minima)
             for index, summary in enumerate(summaries):
