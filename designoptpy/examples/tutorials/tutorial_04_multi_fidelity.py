@@ -94,8 +94,8 @@ threshold 0.167. The high-fidelity box has the volume ratio 1.12 and the sampled
 (6000 true-model evaluations). The low-fidelity box has the ratio 1.54 and the purity 0.974
 (40 evaluations). The multi-fidelity box has the ratio 1.21 and the purity 0.9977 (1512
 evaluations: 40 + 500 + 972 replaced predictions). All three searches ended with
-``consolidation-complete``. The run took about 25 s without figures, most of it in the
-active learning with one million candidates per acquisition.
+``consolidation-complete``. The run took about 25 s without figures on a loaded computer,
+most of it in the active learning with one million candidates per acquisition.
 
 Interactive path (from a Python session started in ``designoptpy``)::
 

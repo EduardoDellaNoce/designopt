@@ -80,7 +80,8 @@ Measured with the default call (seed 4) on one development computer: stage 1 eva
 designs, and 19 of them lie in the band 0.1, so the refit uses the 20 designs nearest to a
 limit (largest absolute deficit 0.115). Stage 2 added 26 designs, so the final model fits
 46 designs. The validation error rate fell from 0.0796 (first stage) to 0.0053 (final
-model). The run took about 3 s without figures.
+model). Without figures, the run took between 3 s and 14 s on one development computer,
+depending on its load.
 
 Interactive path (from a Python session started in ``designoptpy``)::
 
