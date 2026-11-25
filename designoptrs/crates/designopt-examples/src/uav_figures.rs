@@ -14,18 +14,20 @@
 //! number, and the component cost of the independent designs. The convergence and work-count
 //! figures are not drawn yet.
 //!
-//! Theory: a planar region is the intersection of half-spaces, so it is a convex polytope. Its
-//! vertices come from an exact vertex enumeration of its planes (`PlanarRegion::convex_hull`
-//! without a work cap), and their convex hull gives the drawn outline (2D) or facets (3D). The
-//! catalogue hull is rebuilt from its facet half-spaces by [`catalogue_hull_vertices`], a vertex
-//! enumeration of a bounded polytope that tolerates the coplanar facets of a triangulated hull.
-//! Every region and hull is reconstructed once per call and reused by every figure of the call.
+//! Theory: a planar region is the intersection of its envelope box and its retained cuts, so it
+//! is a convex polytope. Its vertices come from a complete vertex enumeration of its planes with
+//! the tolerance `1e-9` of DesignOptPy (every combination of planes, no work cap), and the planes
+//! that hold three or more vertices give the drawn facets (3D); the outline (2D) orders the
+//! vertices by angle. The catalogue hull is rebuilt from its facet half-spaces by
+//! [`catalogue_hull_vertices`] with the same enumeration, which tolerates the coplanar facets of a
+//! triangulated hull. Every region and hull is reconstructed once per call and reused by every
+//! figure of the call. [`region_geometry`] states why the figures do not use
+//! `PlanarRegion::convex_hull`.
 //!
 //! Limits:
-//! - A region whose reconstruction fails is not drawn: the enumeration reports
-//!   `ArithmeticUnavailable` for a poorly conditioned plane triple, or the region spans no area
-//!   (2D) or volume (3D). DesignOptPy can draw such a region. The call prints the number of
-//!   regions that it leaves out.
+//! - A region that spans no area (2D) or volume (3D), or whose cuts are not representable in the
+//!   unit coordinates of its envelope, is not drawn. The call prints the number of regions that it
+//!   leaves out.
 //! - In 3D, translucent triangles of one color and one opacity render as one surface, drawn whole
 //!   at the depth of its nearest point. The facet outlines stay drawn, so every region stays
 //!   visible. Dashed segments (box solution spaces) are reference geometry: the renderer draws
@@ -49,7 +51,7 @@ use designopt_plotting::{
     OverlayOptions, PlotOptions, Scene3d, SceneLegendEntry, SceneSymbol, SvgPlot, Triangle3d,
     box_scene, overlay_svg, scene3d_svg, svg_grid_with_title,
 };
-use designopt_regions::{CandidateRegion, GeometryWorkPolicy, Region};
+use designopt_regions::{CandidateRegion, Region};
 use designopt_sso::family::FamilyOptimizationResult;
 use ndarray::{Array1, Array2};
 
@@ -237,107 +239,39 @@ fn angular_order(unit: &Array2<f64>, members: &[usize], normal: Option<&[f64]>) 
     angles.into_iter().map(|(_, i)| i).collect()
 }
 
-/// Return the drawable form of one solution-space region, or `None` when it cannot be drawn.
+/// The half-spaces of a bounded convex polytope inside a box, in unit coordinates of that box.
 ///
-/// Input: a region in the coordinates of one component with two or three coordinates. Only a planar region is
-/// reconstructed: its exact vertices come from `PlanarRegion::convex_hull` with no work cap
-/// (`GeometryWorkPolicy::maximum_combinations: None`), and the hull facets give the faces. With two coordinates the
-/// face is the outline of the extreme points in angular order. With three coordinates, triangles whose unit normal
-/// and offset (divided by the largest absolute offset) agree to six decimals form one facet, whose vertices are
-/// ordered around the facet mean, so the inner triangulation edges are not drawn.
-/// Output: `None` for another region kind, a failed reconstruction (for example `ArithmeticUnavailable` for a poorly
-/// conditioned plane triple), or a region without area (2D) or volume (3D).
-pub fn region_geometry(region: &Region) -> Option<DrawableHull> {
-    let Region::Planar(planar) = region else {
-        return None;
-    };
-    let hull = planar
-        .convex_hull(&GeometryWorkPolicy {
-            maximum_combinations: None,
-            ..Default::default()
-        })
-        .ok()?;
-    let vertices = hull.vertices().clone();
-    let width = vertices.ncols();
-    if !(2..=3).contains(&width) || vertices.nrows() <= width {
-        return None;
-    }
-    let bounds = hull.bounds();
-    let lengths = bounds.lengths();
-    let unit = Array2::from_shape_fn(vertices.dim(), |(i, j)| {
-        (vertices[[i, j]] - bounds.lower()[j]) / lengths[j]
-    });
-    let faces = if width == 2 {
-        let members: Vec<usize> = (0..vertices.nrows()).collect();
-        vec![angular_order(&unit, &members, None)]
-    } else {
-        let scale = hull
-            .facets()
-            .iter()
-            .fold(0.0_f64, |largest, facet| largest.max(facet.offset.abs()));
-        let scale = if scale > 0.0 { scale } else { 1.0 };
-        // Triangles of one plane share the rounded plane equation; each group is one facet.
-        let mut groups: Vec<([i64; 4], Vec<f64>, Vec<usize>)> = Vec::new();
-        for facet in hull.facets() {
-            let round = |value: f64| (value * 1e6).round() as i64;
-            let key = [
-                round(facet.normal[0]),
-                round(facet.normal[1]),
-                round(facet.normal[2]),
-                round(facet.offset / scale),
-            ];
-            match groups.iter_mut().find(|group| group.0 == key) {
-                Some(group) => group.2.extend(facet.vertices.iter().copied()),
-                None => groups.push((key, facet.normal.to_vec(), facet.vertices.clone())),
-            }
-        }
-        groups
-            .into_iter()
-            .map(|(_, normal, mut members)| {
-                members.sort_unstable();
-                members.dedup();
-                angular_order(&unit, &members, Some(&normal))
-            })
-            .collect()
-    };
-    Some(DrawableHull { vertices, faces })
-}
-
-/// The half-spaces of a catalogue hull and of its widened box, in unit coordinates of that box.
-struct CataloguePlanes {
-    /// Lower corner `L` of the widened box.
+/// Each half-space row is `(x - p) . n >= 0` with a point `p` and an inward normal `n` in physical coordinates.
+/// With `x = L + u W` for the box corner `L` and widths `W`, it becomes `a . u <= b` with the unit normal
+/// `a = -(n W) / ||n W||` and the offset `b = n . (L - p) / ||n W||`. The first `2 d` planes are the faces of the
+/// unit box (`-u_j <= 0`, `u_j <= 1`), the others the rows in input order.
+struct HalfSpaces {
+    /// Lower corner `L` of the box.
     lower: Vec<f64>,
-    /// Widths `W` of the widened box.
+    /// Widths `W` of the box.
     width: Vec<f64>,
-    /// Unit plane normals `a`; a point `u` meets plane `r` when `a[r] . u <= b[r]`. The first `2 d` planes are the
-    /// faces of the unit box, the others the catalogue facet rows in row order.
+    /// Unit plane normals `a`.
     normals: Vec<Vec<f64>>,
     /// Plane offsets `b`.
     offsets: Vec<f64>,
 }
 
-impl CataloguePlanes {
-    /// Build the planes of `hull` inside the design box `domain` widened by ten design widths on each side.
-    fn new(hull: &CatalogueHull, domain: &DesignBox) -> Result<Self> {
-        let d = hull.dimension();
-        if domain.dimension() != d || !(2..=3).contains(&d) {
+impl HalfSpaces {
+    /// Build the planes of the rows `(p, n)` inside the box with corner `lower` and positive finite `width`.
+    fn new<'a>(
+        lower: Vec<f64>,
+        width: Vec<f64>,
+        rows: impl Iterator<Item = (ndarray::ArrayView1<'a, f64>, ndarray::ArrayView1<'a, f64>)>,
+    ) -> Result<Self> {
+        let d = lower.len();
+        if !(2..=3).contains(&d)
+            || width.len() != d
+            || width.iter().any(|w| !(w.is_finite() && *w > 0.0))
+        {
             return Err(DesignOptError::InvalidInput(
-                "catalogue hull vertices need a design domain of the hull's two or three coordinates"
-                    .into(),
+                "a drawn polytope needs a box of two or three positive finite widths".into(),
             ));
         }
-        let design = domain.lengths();
-        if design.iter().any(|w| !(w.is_finite() && *w > 0.0)) {
-            return Err(DesignOptError::InvalidInput(
-                "catalogue hull vertices need positive finite design widths".into(),
-            ));
-        }
-        let lower: Vec<f64> = (0..d)
-            .map(|j| domain.lower()[j] - HULL_BOX_WIDENING * design[j])
-            .collect();
-        let width: Vec<f64> = (0..d)
-            .map(|j| domain.upper()[j] + HULL_BOX_WIDENING * design[j] - lower[j])
-            .collect();
         let mut normals = Vec::new();
         let mut offsets = Vec::new();
         for j in 0..d {
@@ -347,24 +281,25 @@ impl CataloguePlanes {
             normals.push(unit_axis(1.0));
             offsets.push(1.0);
         }
-        let points = hull.facet_points();
-        let inward = hull.inward_normals();
-        for row in 0..hull.facet_count() {
-            // (x - p) . n >= 0 with x = L + u W gives -(n W) . u <= n . (L - p).
-            let scaled: Vec<f64> = (0..d).map(|j| inward[[row, j]] * width[j]).collect();
+        for (point, inward) in rows {
+            if point.len() != d || inward.len() != d {
+                return Err(DesignOptError::InvalidInput(
+                    "every half-space of a drawn polytope needs the coordinates of its box".into(),
+                ));
+            }
+            let scaled: Vec<f64> = (0..d).map(|j| inward[j] * width[j]).collect();
             let norm = scaled.iter().map(|v| v * v).sum::<f64>().sqrt();
-            if !(norm.is_finite() && norm > 0.0) {
+            let offset = (0..d)
+                .map(|j| inward[j] * (lower[j] - point[j]))
+                .sum::<f64>()
+                / norm;
+            if !(norm.is_finite() && norm > 0.0 && offset.is_finite()) {
                 return Err(DesignOptError::Numerical(
-                    "a catalogue facet normal is not representable in unit coordinates".into(),
+                    "a half-space normal is not representable in unit coordinates".into(),
                 ));
             }
             normals.push(scaled.iter().map(|v| -v / norm).collect());
-            offsets.push(
-                (0..d)
-                    .map(|j| inward[[row, j]] * (lower[j] - points[[row, j]]))
-                    .sum::<f64>()
-                    / norm,
-            );
+            offsets.push(offset);
         }
         Ok(Self {
             lower,
@@ -374,8 +309,12 @@ impl CataloguePlanes {
         })
     }
 
-    /// Enumerate the vertices of the planes in unit coordinates, sorted lexicographically.
-    fn vertices(&self) -> Result<Vec<Vec<f64>>> {
+    /// Enumerate the vertices of the polytope in unit coordinates, sorted lexicographically.
+    ///
+    /// For each combination of `d` planes whose unit normals have `|det| > 1e-10`, solve for its point; keep the
+    /// point when every plane holds within `1e-9`, and merge it with a kept point within `1e-9` in every coordinate.
+    /// The combination loop stops checking a point at its first violated plane.
+    fn vertices(&self) -> Vec<Vec<f64>> {
         let d = self.lower.len();
         let planes = self.normals.len();
         let mut kept: Vec<Vec<f64>> = Vec::new();
@@ -388,12 +327,14 @@ impl CataloguePlanes {
             let inside = self.normals.iter().zip(&self.offsets).all(|(a, b)| {
                 a.iter().zip(&point).map(|(x, y)| x * y).sum::<f64>() <= b + VERTEX_TOLERANCE
             });
-            let known = kept.iter().any(|old| {
-                old.iter()
-                    .zip(&point)
-                    .all(|(x, y)| (x - y).abs() <= VERTEX_TOLERANCE)
-            });
-            if inside && !known {
+            let known = || {
+                kept.iter().any(|old| {
+                    old.iter()
+                        .zip(&point)
+                        .all(|(x, y)| (x - y).abs() <= VERTEX_TOLERANCE)
+                })
+            };
+            if inside && !known() {
                 kept.push(point);
             }
         };
@@ -408,15 +349,6 @@ impl CataloguePlanes {
                 }
             }
         }
-        if kept
-            .iter()
-            .flatten()
-            .any(|u| *u <= VERTEX_TOLERANCE || *u >= 1.0 - VERTEX_TOLERANCE)
-        {
-            return Err(DesignOptError::InvalidInput(
-                "the catalogue hull is not bounded within ten design widths".into(),
-            ));
-        }
         kept.sort_by(|left, right| {
             left.iter()
                 .zip(right)
@@ -424,15 +356,52 @@ impl CataloguePlanes {
                 .find(|order| order.is_ne())
                 .unwrap_or(std::cmp::Ordering::Equal)
         });
-        Ok(kept)
+        kept
     }
 
-    /// Return unit points in physical coordinates `x = L + u W`, one row each.
-    fn physical(&self, unit: &[Vec<f64>]) -> Array2<f64> {
+    /// Return whether a unit point lies within `1e-9` of a face of the unit box.
+    fn touches_box(point: &[f64]) -> bool {
+        point
+            .iter()
+            .any(|u| *u <= VERTEX_TOLERANCE || *u >= 1.0 - VERTEX_TOLERANCE)
+    }
+
+    /// Return the drawable polytope of the unit vertices `unit`: the physical vertices and the faces.
+    ///
+    /// With two coordinates the face is the outline of the vertices in angular order around their mean. With three
+    /// coordinates, the vertices on a plane (`|a . u - b| <= 1e-9`) form the face of that plane; planes with the same
+    /// vertex set form one face, so coplanar planes merge, and fewer than three vertices (an edge or vertex contact)
+    /// form no face. Each face is ordered by angle around its mean in its plane.
+    fn drawable(&self, unit_rows: &[Vec<f64>]) -> DrawableHull {
         let d = self.lower.len();
-        Array2::from_shape_fn((unit.len(), d), |(i, j)| {
-            self.lower[j] + unit[i][j] * self.width[j]
-        })
+        let unit = Array2::from_shape_fn((unit_rows.len(), d), |(i, j)| unit_rows[i][j]);
+        let faces = if d == 2 {
+            let members: Vec<usize> = (0..unit.nrows()).collect();
+            vec![angular_order(&unit, &members, None)]
+        } else {
+            let mut faces: Vec<Vec<usize>> = Vec::new();
+            let mut seen: Vec<Vec<usize>> = Vec::new();
+            for (normal, offset) in self.normals.iter().zip(&self.offsets) {
+                let members: Vec<usize> = (0..unit.nrows())
+                    .filter(|&i| {
+                        let value: f64 = (0..d).map(|j| normal[j] * unit[[i, j]]).sum();
+                        (value - offset).abs() <= VERTEX_TOLERANCE
+                    })
+                    .collect();
+                if members.len() < 3 || seen.contains(&members) {
+                    continue;
+                }
+                faces.push(angular_order(&unit, &members, Some(normal)));
+                seen.push(members);
+            }
+            faces
+        };
+        DrawableHull {
+            vertices: Array2::from_shape_fn((unit_rows.len(), d), |(i, j)| {
+                self.lower[j] + unit_rows[i][j] * self.width[j]
+            }),
+            faces,
+        }
     }
 }
 
@@ -477,6 +446,87 @@ fn solve(rows: &[&Vec<f64>], rhs: &[f64]) -> Option<Vec<f64>> {
     }
 }
 
+/// Return the drawable form of one solution-space region, or `None` when it cannot be drawn.
+///
+/// Input: a region in the coordinates of one component with two or three coordinates. Only a planar region is
+/// reconstructed: the polytope of its envelope (`membership_box`) and its retained cuts (`cuts`, each the half-space
+/// `(x - anchor) . direction >= 0`). The vertices come from the tolerant vertex enumeration of
+/// [`catalogue_hull_vertices`] in the unit coordinates of the envelope (steps 2 and 3 there: combinations with
+/// `|det| <= 1e-10` are skipped, a point is kept when every plane holds within `1e-9`, and points within `1e-9`
+/// merge), so a vertex may lie on the envelope. The faces follow [`catalogue_hull_geometry`]: the outline in angular
+/// order (2D), or the vertices on each plane, coplanar planes merged (3D), so inner triangulation edges are not drawn.
+///
+/// Output: `None` for another region kind, an envelope without positive widths, a cut that is not representable,
+/// or a region without area (2D: fewer than three vertices) or volume (3D: fewer than four faces).
+///
+/// Theory: DesignOptPy draws a region from `PlanarRegion.convex_hull(1e-9)`, which also accepts a vertex within
+/// `1e-9` of each plane. The native `PlanarRegion::convex_hull` checks its enumerated vertices again with the exact
+/// membership test of the region; vertices that lie on a cut within rounding fail that test, so it reports
+/// `HullConsistency` for the regions of a study (all 25 component regions of a `--fast-first-run`). The figures
+/// therefore use this enumeration, which keeps the DesignOptPy tolerance and needs no hull fit.
+pub fn region_geometry(region: &Region) -> Option<DrawableHull> {
+    let Region::Planar(planar) = region else {
+        return None;
+    };
+    let envelope = planar.membership_box()?;
+    let directions: Vec<Array1<f64>> = planar.cuts().iter().map(|cut| cut.direction()).collect();
+    let spaces = HalfSpaces::new(
+        envelope.lower().to_vec(),
+        envelope.lengths().to_vec(),
+        planar
+            .cuts()
+            .iter()
+            .zip(&directions)
+            .map(|(cut, direction)| (cut.anchor().view(), direction.view())),
+    )
+    .ok()?;
+    let vertices = spaces.vertices();
+    let d = envelope.dimension();
+    let hull = spaces.drawable(&vertices);
+    let solid = match d {
+        2 => vertices.len() >= 3,
+        _ => hull.faces.len() >= 4,
+    };
+    solid.then_some(hull)
+}
+
+/// Return the half-spaces of a catalogue hull inside the component design box widened by ten design widths.
+fn catalogue_spaces(hull: &CatalogueHull, domain: &DesignBox) -> Result<HalfSpaces> {
+    let d = hull.dimension();
+    if domain.dimension() != d || !(2..=3).contains(&d) {
+        return Err(DesignOptError::InvalidInput(
+            "catalogue hull vertices need a design domain of the hull's two or three coordinates"
+                .into(),
+        ));
+    }
+    let design = domain.lengths();
+    if design.iter().any(|w| !(w.is_finite() && *w > 0.0)) {
+        return Err(DesignOptError::InvalidInput(
+            "catalogue hull vertices need positive finite design widths".into(),
+        ));
+    }
+    let lower: Vec<f64> = (0..d)
+        .map(|j| domain.lower()[j] - HULL_BOX_WIDENING * design[j])
+        .collect();
+    let width: Vec<f64> = (0..d)
+        .map(|j| domain.upper()[j] + HULL_BOX_WIDENING * design[j] - lower[j])
+        .collect();
+    let points = hull.facet_points();
+    let normals = hull.inward_normals();
+    HalfSpaces::new(lower, width, points.rows().into_iter().zip(normals.rows()))
+}
+
+/// Return the unit vertices of a catalogue hull, or the error of a hull that is open within the widened box.
+fn catalogue_unit_vertices(spaces: &HalfSpaces) -> Result<Vec<Vec<f64>>> {
+    let vertices = spaces.vertices();
+    if vertices.iter().any(|point| HalfSpaces::touches_box(point)) {
+        return Err(DesignOptError::InvalidInput(
+            "the catalogue hull is not bounded within ten design widths".into(),
+        ));
+    }
+    Ok(vertices)
+}
+
 /// Return the extreme points of a catalogue hull, rebuilt from its facet half-spaces.
 ///
 /// Inputs: `hull`, a catalogue hull with two or three coordinates; `domain`, the component design box in the same
@@ -510,8 +560,9 @@ fn solve(rows: &[&Vec<f64>], rhs: &[f64]) -> Option<Vec<f64>> {
 /// design width that is not positive and finite, or a hull that is not bounded within ten design widths;
 /// `Numerical` for a facet normal that is not representable in unit coordinates.
 pub fn catalogue_hull_vertices(hull: &CatalogueHull, domain: &DesignBox) -> Result<Array2<f64>> {
-    let planes = CataloguePlanes::new(hull, domain)?;
-    Ok(planes.physical(&planes.vertices()?))
+    let spaces = catalogue_spaces(hull, domain)?;
+    let vertices = catalogue_unit_vertices(&spaces)?;
+    Ok(spaces.drawable(&vertices).vertices)
 }
 
 /// Return the drawable form of a catalogue hull: its vertices ([`catalogue_hull_vertices`]) and its faces.
@@ -523,43 +574,9 @@ pub fn catalogue_hull_vertices(hull: &CatalogueHull, domain: &DesignBox) -> Resu
 /// angle around its mean in its plane. The construction needs no hull fit.
 /// Errors: the errors of [`catalogue_hull_vertices`].
 pub fn catalogue_hull_geometry(hull: &CatalogueHull, domain: &DesignBox) -> Result<DrawableHull> {
-    let planes = CataloguePlanes::new(hull, domain)?;
-    let unit_rows = planes.vertices()?;
-    let d = planes.lower.len();
-    let unit = Array2::from_shape_fn((unit_rows.len(), d), |(i, j)| unit_rows[i][j]);
-    let faces = if d == 2 {
-        let members: Vec<usize> = (0..unit.nrows()).collect();
-        vec![angular_order(&unit, &members, None)]
-    } else {
-        let mut faces: Vec<Vec<usize>> = Vec::new();
-        for (normal, offset) in planes.normals.iter().zip(&planes.offsets).skip(2 * d) {
-            let members: Vec<usize> = (0..unit.nrows())
-                .filter(|&i| {
-                    let value: f64 = (0..d).map(|j| normal[j] * unit[[i, j]]).sum();
-                    (value - offset).abs() <= VERTEX_TOLERANCE
-                })
-                .collect();
-            if members.len() < 3 {
-                continue;
-            }
-            let ordered = angular_order(&unit, &members, Some(normal));
-            let mut sorted = ordered.clone();
-            sorted.sort_unstable();
-            let known = faces.iter().any(|face| {
-                let mut other = face.clone();
-                other.sort_unstable();
-                other == sorted
-            });
-            if !known {
-                faces.push(ordered);
-            }
-        }
-        faces
-    };
-    Ok(DrawableHull {
-        vertices: planes.physical(&unit_rows),
-        faces,
-    })
+    let spaces = catalogue_spaces(hull, domain)?;
+    let vertices = catalogue_unit_vertices(&spaces)?;
+    Ok(spaces.drawable(&vertices))
 }
 
 /// Return the cheapest finite cost of each count of component designs, in increasing count order.

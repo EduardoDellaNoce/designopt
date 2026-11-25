@@ -33,7 +33,12 @@
   products and one tile per product with the box solution space, the component solution space, the compensation space
   (with `--compensation`), and the catalogue hull, in 2D or 3D, as DesignOptPy draws it. It replaces
   `component-<k>-<name>-solution-spaces.svg`, a scatter of 200 region samples per product with the box rectangles on the
-  first two coordinates. A region whose exact vertex enumeration fails is not drawn; the binary prints how many.
+  first two coordinates. A region without area (2D) or volume (3D) is not drawn; the binary prints how many regions it
+  leaves out.
+- `region_geometry` rebuilds a planar region from its envelope and cuts with the tolerant vertex enumeration of
+  `catalogue_hull_vertices` (tolerance `1e-9`, the tolerance of DesignOptPy `PlanarRegion.convex_hull(1e-9)`), not with
+  `PlanarRegion::convex_hull`: that method checks its vertices again with the exact membership test, and vertices on a
+  cut within rounding fail it, so it reports `HullConsistency` for every component region of a `--fast-first-run`.
 - **Breaking:** the cost figure of each component is `component-<k>-<name>/cost-vs-number-of-designs.svg`: the verified
   cost of every assignment of the box, component, and compensation family searches against its number of component
   designs, a line through the cheapest finite cost of each number (`cheapest_per_design_count`), and the component cost

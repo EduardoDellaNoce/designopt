@@ -526,8 +526,8 @@ The `uav_figures` module draws the figures (`write_family_figures`), with the pa
 `<k>` is the one-based component number and `<name>` the lowercase component name (`motor`, `frame`, `esc`, `battery`,
 `propeller`). Components of two coordinates (frame, controller) use 2D tiles in three columns; the others use 3D scenes in
 two columns. Each product has one color, and the legend of the first tile names the products and the kinds of space.
-The regions are drawn from their exact vertices; a region whose vertex enumeration fails is not drawn, and the run then
-prints how many regions it leaves out.
+The regions are drawn from their vertices, which a complete vertex enumeration of their planes gives with the DesignOptPy
+tolerance `1e-9`; a region without area or volume is not drawn, and the run then prints how many regions it leaves out.
 `application_uav_seed_search` draws no figure; it accepts `--no-save` or `--output DIRECTORY` in any order.
 The behavior group of the qualification runs both binaries: the seed search with `--no-save`, and the product-family
 study with `--no-save --preview`.
