@@ -142,7 +142,7 @@ def test_lesson_run_folder_holds_the_console_and_both_figures(tmp_path: Path) ->
 
 
 def test_invalid_lesson_inputs_create_no_run_folder(tmp_path: Path) -> None:
-    """A start outside the constraint raises before the run folder exists.
+    """Invalid lesson inputs raise before the run folder exists.
 
     Parameters
     ----------
@@ -157,11 +157,18 @@ def test_invalid_lesson_inputs_create_no_run_folder(tmp_path: Path) -> None:
     Notes
     -----
     The barrier search needs a start strictly inside ``x1 < 0.5``; ``[0.6, 0.5]`` violates it.
+    The swarm stability test supports coefficients up to ``1e150``; ``1e200`` exceeds it,
+    although the swarm options accept it.
 
-    Regression: a barrier start outside the constraint, or a folder created before validation.
+    Regression: a barrier start outside the constraint, a swarm stability test that overflows
+    after the run folder opens, or a folder created before validation.
     """
     with pytest.raises(ValueError, match=r"x1 < 0\.5"):
         point_constrained_search.run(
             initial_design=(0.6, 0.5), results_folder=tmp_path, show_figures=False
+        )
+    with pytest.raises(ValueError, match="1e150"):
+        point_population_search.run(
+            cognitive=1e200, social=1e200, results_folder=tmp_path, show_figures=False
         )
     assert list(tmp_path.iterdir()) == []

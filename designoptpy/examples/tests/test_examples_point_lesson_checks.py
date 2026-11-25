@@ -490,10 +490,12 @@ def test_swarm_order_two_terms_match_reference_vectors(
     sum test ``c1 + c2 < 24 (1 - w**2) / (7 - 5 w)``, which is exact only for equal
     coefficients. ``|w| = 1`` lies outside every stability region. ``c1 = c2 = 0`` is the
     equality case ``left = right``: the particles feel no attraction, so the test must not
-    report a stable swarm. A negative cognitive coefficient is outside the domain.
+    report a stable swarm. A negative cognitive coefficient and coefficients above ``1e150``
+    are outside the domain.
 
-    Regression: the sum test that passes an unstable asymmetric swarm, or rounded terms that
-    report the equality case of zero coefficients as stable.
+    Regression: the sum test that passes an unstable asymmetric swarm, rounded terms that
+    report the equality case of zero coefficients as stable, or an uncontrolled overflow of
+    the coefficient squares.
     """
     terms = swarm_order_two_terms(inertia, cognitive, social)
     if expected is None:
@@ -504,3 +506,5 @@ def test_swarm_order_two_terms_match_reference_vectors(
         assert (terms[0] > terms[1]) is (expected[0] > expected[1])
     with pytest.raises(ValueError, match="nonnegative"):
         swarm_order_two_terms(0.7298, -1.0, 1.0)
+    with pytest.raises(ValueError, match="1e150"):
+        swarm_order_two_terms(0.5, 1e200, 1e200)

@@ -241,9 +241,11 @@ def run(
     inertia : float, default=0.7298
         Finite, nonnegative inertia weight ``w``.
     cognitive : float, default=1.49618
-        Finite, nonnegative cognitive coefficient ``c1``.
+        Finite, nonnegative cognitive coefficient ``c1``, at most ``1e150``, so that the
+        stability test can square it.
     social : float, default=1.49618
-        Finite, nonnegative social coefficient ``c2``.
+        Finite, nonnegative social coefficient ``c2``, at most ``1e150``, so that the
+        stability test can square it.
     velocity_bounds : float, default=0.125
         Finite, positive velocity limit as a fraction of the box width; 0.125 is one design
         unit on the box ``[-4, 4]^2``. The library default is 0.2.
@@ -336,6 +338,7 @@ def run(
         velocity_bounds=velocity_bounds,
         rng=seed,
     )
+    terms = swarm_order_two_terms(inertia, cognitive, social)
     lesson = PointLesson(
         name="Himmelblau function, bounds only",
         problem=OptimizationProblem.from_bounds(
@@ -369,7 +372,6 @@ def run(
         problem = lesson.problem
         genetic = genetic_algorithm(problem, options=genetic_options)
         evolution = differential_evolution(problem, options=evolution_options)
-        terms = swarm_order_two_terms(inertia, cognitive, social)
         if terms is None:
             stability = "|inertia| >= 1 is outside every stability region"
         else:

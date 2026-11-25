@@ -813,9 +813,9 @@ def swarm_order_two_terms(
     inertia : float
         Finite inertia weight ``w``.
     cognitive : float
-        Finite, nonnegative cognitive coefficient ``c1``.
+        Finite, nonnegative cognitive coefficient ``c1``, at most ``1e150``.
     social : float
-        Finite, nonnegative social coefficient ``c2``.
+        Finite, nonnegative social coefficient ``c2``, at most ``1e150``.
 
     Returns
     -------
@@ -831,7 +831,8 @@ def swarm_order_two_terms(
     TypeError
         If an input is not a real number.
     ValueError
-        If an input is not finite, or ``cognitive`` or ``social`` is negative.
+        If an input is not finite, or ``cognitive`` or ``social`` is negative or above
+        ``1e150``.
 
     Notes
     -----
@@ -868,6 +869,11 @@ def swarm_order_two_terms(
     ``c1 = 0``, ``c2 = 3.3`` passes it, but ``left = 0.8085 < right = 1.5715``, and the spectral
     radius of the second-moment recursion is 1.31, so the spread grows.
 
+    The supported coefficient magnitude is at most ``1e150``. The squares ``c1**2`` and
+    ``c2**2``, and so both terms, then stay finite. A coefficient above about ``1.3e154`` has a
+    square above the largest float. The bound excludes no stable swarm: ``left > right`` needs
+    ``0 < E < 2 (1 + w) < 4``, so a coefficient of 8 or more is always outside the region.
+
     References
     ----------
     R. Poli, "Mean and variance of the sampling distribution of particle swarm optimizers during
@@ -878,6 +884,10 @@ def swarm_order_two_terms(
     c2 = finite_real(social, "social")
     if c1 < 0.0 or c2 < 0.0:
         raise ValueError("cognitive and social must be nonnegative.")
+    if c1 > 1e150 or c2 > 1e150:
+        raise ValueError(
+            "cognitive and social must be at most 1e150, so that their squares stay finite."
+        )
     if abs(w) >= 1.0:
         return None
     mean = (c1 + c2) / 2.0
