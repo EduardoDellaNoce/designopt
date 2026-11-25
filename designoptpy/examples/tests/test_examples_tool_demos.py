@@ -213,7 +213,8 @@ def test_runge_kutta_demo_shows_euler_energy_growth_and_rk4_accuracy() -> None:
     grid is below ``1e-7``. Forward Euler is first order and stays above ``1e-2``. One Euler
     step multiplies the energy exactly by ``1 + h^2``, so the final energy ratio is the
     product over the actual intervals. A time step larger than the end time gives a grid of
-    one time, which the lesson rejects.
+    one time, which the lesson rejects. The default run is also the case of the reference
+    vector ``G177-runge-kutta-oscillator.json``.
 
     Regression: a wrong derivative sign or a method mix-up.
     """
@@ -324,7 +325,8 @@ def test_truss_cases_demo_matches_hand_statics_and_equilibrium() -> None:
     ``T2 = 2000 / sqrt(3) N`` and horizontal equilibrium ``T1 = -T2 / 2``. The bar extensions
     ``T L / (E A)`` give the free-node displacement ``[-1 / (21 sqrt(3)), -1/7] mm``, and
     ``T / A`` gives the stresses ``[-10 / sqrt(3), 20 / sqrt(3)] MPa``. In every case, the
-    support reactions balance the applied loads.
+    support reactions balance the applied loads. The five cases are also the cases of the
+    reference vector ``G184-truss-cases.json``.
 
     Regression: a unit or support error in a case definition, or a sign error in the hand
     check.
