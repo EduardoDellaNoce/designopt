@@ -98,7 +98,7 @@ These scripts have figures or a window:
 | Folder | Scripts with figures or a window |
 | --- | --- |
 | [tutorials](tutorials/README.md) | `tutorial_02_box_solution_space.py`, `tutorial_03_surrogate_model.py`, `tutorial_06_point_optimization.py`, `tutorial_09_component_solution_space.py`, and `starting_recipes.py` |
-| [simple_examples](simple_examples/README.md) | `inspect_optimization_decisions.py` and `visualize_benchmark_functions.py` |
+| [simple_examples](simple_examples/README.md) | `inspect_optimization_decisions.py`, `visualize_benchmark_functions.py`, `product_family_component_sharing.py`, `product_family_shared_intervals.py`, `product_family_box_optimization.py`, and `surrogate_mapping_equivalence.py` |
 | [application_examples](application_examples/README.md) | `continuous_area_stiffness.py`, `uav_product_family.py`, `xray_session.py`, and `xray_stored_data.py` |
 
 The other scripts draw no figure.
@@ -199,9 +199,16 @@ The tutorials are all short; the [tutorial guide](tutorials/README.md#relative-r
 | --- | --- | --- | --- |
 | `simple_examples/solution_space_sphere.py` | 1 (reference) | none | short |
 | `simple_examples/geometric_models.py` | about 0.2 | none | short |
+| `simple_examples/product_family_restricted_assignments.py` | about 0.3 | none | short |
 | `simple_examples/point_optimization.py` | about 0.7 | none | short |
 | `simple_examples/product_family_design.py` | about 0.7 | none | short |
+| `simple_examples/product_family_shared_intervals.py` | about 0.7 | none | short |
+| `simple_examples/product_family_box_optimization.py` | about 0.9 | none | short |
+| `simple_examples/product_family_commonality_frontier.py` | about 0.9 | none | short |
+| `simple_examples/product_family_component_sharing.py` | about 1.1 | none | short |
 | `simple_examples/data_to_model_to_solution_space.py` | about 1.1 | none | short |
+| `simple_examples/surrogate_mapping_equivalence.py` | about 1.4 | none | short |
+| `simple_examples/product_family_clique_policies.py` | about 1.6 | none | short |
 | `simple_examples/visualize_benchmark_functions.py` | about 1.8 | none | short |
 | `simple_examples/inspect_optimization_decisions.py` | about 2.3 | none | short |
 | `simple_examples/benchmarking_solution_compensation_spaces.py` | about 140 | about 2.5 | long |
@@ -217,6 +224,8 @@ The tutorials are all short; the [tutorial guide](tutorials/README.md#relative-r
 
 The default runs of the four long studies were not measured again.
 Their values come from earlier measurements, which also opened no window.
+The rows of `surrogate_mapping_equivalence.py` and of the `product_family_*` lessons other than `product_family_design.py` come from a later session with its own reference run.
+In that session, `product_family_design.py` measured about 0.5.
 
 The default continuous-area study is too long for one timed run, so its value is an estimate.
 The four runs with 500 samples (division counts 1 to 4) and the run with 4 divisions and 100 samples were timed one by one.

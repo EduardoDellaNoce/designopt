@@ -17,7 +17,14 @@ The benchmark studies use more advanced methods than the small examples.
 | [point_optimization.py](point_optimization.py) | How do we find a minimum of an analytical function, with or without constraints? | A Rosenbrock solution, pattern-search and sequential least squares programming (SLSQP) phase results, and a mixed-integer genetic-algorithm result. See tutorial 06 first. |
 | [inspect_optimization_decisions.py](inspect_optimization_decisions.py) | Inspect decisions in trust-region, curvature, simplex, population, Bayesian, multiplier, and least-squares methods. | Known solutions and selected decisions from nine method histories, plus eight figures: the differential-evolution stage view and the Bayesian frames. Read tutorial 06 first. Limited-memory Broyden-Fletcher-Goldfarb-Shanno (L-BFGS) stores curvature pairs; covariance matrix adaptation evolution strategy (CMA-ES) adapts a population's sampling distribution. |
 | [geometric_models.py](geometric_models.py) | How do ellipse scores and distances turn coordinates into requirement measures? | Scores for two overlapping ellipses and distances to the origin. Distance bounds can define spheres or hollow spheres. |
-| [product_family_design.py](product_family_design.py) | When can several products share a component value? | Heuristic and optimal sharing assignments, a common design, and cost for three abstract good intervals. Shared interval intersections determine compatible values. The cost combines variant count and squared design magnitude. |
+| [product_family_design.py](product_family_design.py) | When can several products share a component value? | Heuristic and optimal sharing assignments, a common design, and cost for three abstract good intervals. Shared interval intersections determine compatible values. The cost combines variant count and squared design magnitude. The six lessons below check further product-family steps against exact references. |
+| [product_family_clique_policies.py](product_family_clique_policies.py) | How many common-design searches does each clique policy need, and does it reach the smallest group count? | One record per family and policy for five constructed families whose regions accept only a few known points: group count, exact minimum, stored subset answers, searches, cache hits, search misses, and time. A summary line per family and the file `clique-policy-evidence.csv`. |
+| [product_family_component_sharing.py](product_family_component_sharing.py) | Which products with circular solution spaces can share one component design, and what does sharing cost? | Common and all-inclusive bounds with what each proves, the checked commonality patterns, each assignment with its verified cost and verification evidence, the best assignment, and a figure of the circles and the shared designs. |
+| [product_family_shared_intervals.py](product_family_shared_intervals.py) | Which complete grouping of six intervals needs the fewest variants, and which subsets can share a value at all? | The greedy grouping (minimal in one dimension), the feasible patterns of each size, and a figure that overlays the first feasible patterns on the product intervals. |
+| [product_family_box_optimization.py](product_family_box_optimization.py) | How do box solution spaces of two components give shared designs and costs? | The feasible patterns and assignments of each component, every verified cost beside its analytic minimum, the greedy grouping, and a figure of the component-1 boxes and designs. |
+| [product_family_restricted_assignments.py](product_family_restricted_assignments.py) | Does the pruned assignment search return exactly the assignments of an exhaustive filter? | One line per random trial with the allowed patterns, the assignments, the search states, and the Bell number of partitions, and a two-component enumeration. |
+| [product_family_commonality_frontier.py](product_family_commonality_frontier.py) | How does the level-wise commonality validation grow patterns and skip supersets of a failed pattern? | Seven checked cases of the cardinality expansion and the frontier tables of two interval families, solved with a midpoint rule. |
+| [surrogate_mapping_equivalence.py](surrogate_mapping_equivalence.py) | Does a fitted surrogate used as a mapping return exactly the model's own predictions? | A zero difference between mapping response and direct prediction, the fitted coefficients beside the analytic ones, the residuals, and a parity figure of each output. |
 | [data_to_model_to_solution_space.py](data_to_model_to_solution_space.py) | Can we learn from noisy measurements and use the learned model to find acceptable designs? | Cross-validation metrics, box bounds, and validation against the noise-free synthetic system, with a 95 percent Wilson interval; the returned result also retains the good seed design. Read tutorials 02–03 first. |
 
 From `designoptpy`, after [environment setup](../../README.md#installation-and-availability):
@@ -25,9 +32,23 @@ From `designoptpy`, after [environment setup](../../README.md#installation-and-a
 ```shell
 uv run python examples/simple_examples/solution_space_sphere.py
 uv run python examples/simple_examples/product_family_design.py
+uv run python examples/simple_examples/product_family_clique_policies.py
+uv run python examples/simple_examples/surrogate_mapping_equivalence.py
 ```
 
 These scripts need no external datasets.
+
+The product-family lessons and the mapping lesson construct their data, so each result has an exact reference or an invariant.
+Each lesson checks its results and raises `RuntimeError` with the name of the check when one fails.
+A default run never fails a check.
+Printed product numbers are one-based; arrays, pattern masks, and group labels are zero-based, as the library returns them.
+
+- The clique comparison counts deterministic searches on constructed site families.
+  The counts explain policy differences; they do not calibrate the automatic thresholds or predict engineering workloads.
+- The component-sharing and box lessons optimize with local sequential least squares programming (SLSQP).
+  The box lesson compares each cost with its analytic minimum; the component-sharing lesson checks that each design lies in its circles.
+  Neither proves a global optimum in general.
+- `product_family_restricted_assignments.run(rng=...)` draws random allowed sets. Small random cases do not prove correctness for every family.
 
 The validation fraction of the sphere example estimates the fraction of good designs in the box from sampled points.
 Finite samples cannot prove that every point in the box meets the requirement.
@@ -45,13 +66,16 @@ The [bounded starting recipes](../tutorials/README.md#choose-a-bounded-workflow)
 Each script prints its results and saves them in a new `RESULTS/<workflow>/<timestamp>` folder below the current folder.
 The folder holds `Console Output.txt`, a copy of the console output.
 `point_optimization.py` runs two workflows, so it saves two folders.
-`inspect_optimization_decisions.py` and `visualize_benchmark_functions.py` also draw figures.
+`product_family_clique_policies.py` also saves its records in `clique-policy-evidence.csv`, one row per family and policy.
+Six scripts also draw figures: `inspect_optimization_decisions.py`, `visualize_benchmark_functions.py`,
+`product_family_component_sharing.py`, `product_family_shared_intervals.py`, `product_family_box_optimization.py`,
+and `surrogate_mapping_equivalence.py`.
 They save each figure as a Portable Network Graphics (PNG) file in the run folder.
 At the end, they show the figures and wait until you close the windows.
 The other examples draw no figure.
 
 - `--no-save` writes no file. Every script accepts it.
-- `--no-show` opens no window. Only the two scripts with figures accept it.
+- `--no-show` opens no window. Only the six scripts with figures accept it.
 
 A call of an entry function from Python saves and shows the same output.
 Its keywords select the same choices:

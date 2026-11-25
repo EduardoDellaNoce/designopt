@@ -1407,6 +1407,14 @@ A solver proposal that is not finite records `invalid-design`, and the verified 
 The built-in regions qualify, and so can a small adapter without sampling or trimming.
 The number of assignments of `n` variants is the Bell number `bell_number(n)`, for example 115,975 for ten variants.
 The example [`product_family_design.py`](../../examples/simple_examples/product_family_design.py) optimizes three interval variants and states the analytic optimum.
+Six lessons in the same folder check further steps against exact references:
+
+- [`product_family_clique_policies.py`](../../examples/simple_examples/product_family_clique_policies.py) compares the clique policies (see "Controlled policy comparison" below).
+- [`product_family_component_sharing.py`](../../examples/simple_examples/product_family_component_sharing.py) validates the commonality patterns of circular solution spaces and optimizes their assignments.
+- [`product_family_shared_intervals.py`](../../examples/simple_examples/product_family_shared_intervals.py) groups one-dimensional intervals and decides every subset by its intersection.
+- [`product_family_box_optimization.py`](../../examples/simple_examples/product_family_box_optimization.py) optimizes a two-component box family and compares each verified cost with its analytic minimum.
+- [`product_family_restricted_assignments.py`](../../examples/simple_examples/product_family_restricted_assignments.py) checks `restricted_assignment_schemes` against an exhaustive filter of all partitions.
+- [`product_family_commonality_frontier.py`](../../examples/simple_examples/product_family_commonality_frontier.py) shows `increase_binary_cardinality` and the superset pruning of `validate_component_commonality`.
 
 `designoptpy.sso.family` has one module per concept. Import every name from the package.
 
@@ -1637,6 +1645,13 @@ Budget and stop reasons:
   Every search ends in one of these three ways, so `common_design_evaluations - search_misses` is the number of conclusive searches.
   The count cannot be derived from the memo: pruned supersets and, with `store_certificate_core`, stored certificate cores enter it without a search.
   A search that an inner cancellation stopped without a witness also counts, because it decided nothing. The family optimizers count their searches in the same field.
+
+Controlled policy comparison:
+the lesson [`product_family_clique_policies.py`](../../examples/simple_examples/product_family_clique_policies.py) runs the four methods on five constructed families.
+Each region accepts only a few known points, the sites, and the search checks only the retained samples, so every count is deterministic and the exact minimum group count is known.
+For nine products with three separated sites, repeat search needs 463 common-design searches, depth-level search 66, and pure backtracking 48; all three reach the minimum of three groups.
+Pure backtracking needs one group more than the minimum on two families: nine products with overlapping sites (4 groups instead of 3), and six products in which every pair of the first three shares a site but no site is shared by all three (3 instead of 2).
+The counts explain the policy differences. They do not calibrate the thresholds of `AUTO` or predict engineering workloads.
 
 Random grouping:
 

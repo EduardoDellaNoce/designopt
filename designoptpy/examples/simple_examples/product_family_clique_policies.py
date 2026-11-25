@@ -27,8 +27,8 @@ A call of :func:`run`, and also direct execution, prints one table row per recor
 line per family, and the limits of the comparison. It records the console output in a new
 ``RESULTS/product_family_clique_policies/<timestamp>`` folder below the current folder, with the
 records in ``clique-policy-evidence.csv``. ``results_folder=None``, or the script option
-``--no-save``, writes no file. The lesson draws no figure. A default run takes about ten seconds;
-most of it is the 31-product family.
+``--no-save``, writes no file. The lesson draws no figure. A default run takes a few seconds; most
+of it is the 31-product family.
 
 Arrays, site columns, and assignment group labels are zero-based, as the library returns them.
 """

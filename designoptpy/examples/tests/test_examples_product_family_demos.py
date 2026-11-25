@@ -118,7 +118,8 @@ def test_clique_policy_comparison_reproduces_reference_counts() -> None:
     groups; ``pairwise-without-joint`` (6 products, every pair of the first three shares a site,
     no site is shared by all three) needs 2. Pure backtracking commits its first clique around
     a fixed seed and needs one group more on the second family. The tuples are (selected
-    method, groups, subset results, searches, cache hits, search misses).
+    method, groups, subset results, searches, cache hits, search misses). The same cases are in
+    the cross-implementation reference vector ``G066-clique-policy-cases.json``.
 
     Regression: a policy, a counter, or the exact reference changes.
     """
@@ -373,7 +374,8 @@ def test_shared_intervals_group_minimally_and_overlay_the_first_feasible_pattern
     The greedy stabbing rule takes the largest lower endpoint 8, which products 3, 4, and 6
     contain, then 4 (products 1 and 5), then 2 (product 2). The 63 patterns hold 23 nonempty
     intersections. With ``maximum_plot_patterns=2``, the figure has one bar per product and the
-    overlays 0 and 1 only. The autouse fixture of ``conftest.py`` closes the kept figure.
+    overlays 0 and 1 only. The autouse fixture of ``conftest.py`` closes the kept figure. The
+    grouping and the patterns are also the reference vector ``G068-shared-intervals.json``.
 
     Regression: the overlay limit changes the results or is not applied.
     """
@@ -492,6 +494,8 @@ def test_commonality_frontier_matches_interval_references() -> None:
     interval of a nonempty intersection. Mixed family ``[0, 4]``, ``[1, 3]``, ``[3.5, 5]``:
     the pair ``011`` has the empty intersection ``[3.5, 3]`` and prunes the triple. Disjoint
     family ``[0, 1]``, ``[2, 3]``, ``[4, 5]``: every pair fails, and no triple is generated.
+    The same cases are in the reference vectors ``G069-cardinality-expansion.json`` and
+    ``G069-commonality-frontier.json``.
 
     Regression: witness, pruning, or level-stop behavior changes.
     """
