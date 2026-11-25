@@ -898,8 +898,11 @@ It returns a `BoundaryBandSelection` record with the fields `band`, `minimum_cou
   For the limits `L <= y <= U` it is `min(|y - L|, |y - U|) / (U - L)` inside the limits: the normalized distance from the nearest limit.
 - The band is inclusive: a design with an absolute deficit at most `band` is selected.
 - When fewer than `minimum_count` designs lie in the band, the selection widens to the `min(minimum_count, n_samples)` designs
-  with the smallest absolute deficits. A stable sort keeps the row order of equal values. `is_widened` reports it, and
-  `largest_deficit` then exceeds `band`. Zero designs give an empty selection with `largest_deficit=None`.
+  with the smallest absolute deficits. A stable sort keeps the row order of equal values. `is_widened` reports it.
+  With at least `minimum_count` designs, a widened selection holds a design outside the band, so `largest_deficit` exceeds `band`.
+  With fewer designs, every design is selected, and `largest_deficit` exceeds `band` only when a design lies outside the band.
+  For example, `select_boundary_band([-0.01])` gives `is_widened=True` and `largest_deficit=0.01`.
+  Zero designs give an empty selection with `largest_deficit=None`.
 - NaN or an infinite deficit raises `ValueError`: a rejected design has no distance from a limit.
   `band` must be finite and positive, and `minimum_count` a positive integer.
 
