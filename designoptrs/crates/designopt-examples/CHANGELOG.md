@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+### Point-optimization lessons
+
+- `inspect_optimization_decisions` adds Bayesian optimization on the Forrester function `(6x - 2)^2 sin(12x - 4)`
+  and saves its progress frames, as the DesignOptPy lesson does. The new section calls
+  `designopt_point::bayesian::bayesian_optimization` with the settings of the DesignOptPy lesson (start `[0.5]` in
+  `[0, 1]`, four initial evaluations, six iterations, 100 trial starts, seed 3 of a `ChaCha8Rng`). It prints the
+  result, the decision rule, the first evaluated design with the largest expected improvement of the first record,
+  and the known minima; an absent value prints `unavailable`. A saved run writes `bayesian_frame_0.svg` to
+  `bayesian_frame_6.svg` through `bayesian_progress::bayesian_progress_1d` and opens the figure index, so the lesson
+  now accepts `--no-show`. Native seeds do not reproduce the NumPy draws, so the selected designs differ from the
+  DesignOptPy run. Its run takes longer: the six iterations run 600 acquisition searches. Result signal: none. The
+  Bayesian outcome is random evidence, not an analytic check, so the binary returns no error for it.
+
 ### Batch figures
 
 - Add the module `batch_figures`: `batch_box_metric_svgs` and `batch_component_metric_svgs` draw the per-run views
