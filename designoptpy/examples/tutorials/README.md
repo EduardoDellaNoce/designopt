@@ -372,22 +372,38 @@ A factory creates a region object. Immutable options cannot change after creatio
 Each component retains its own candidate geometry.
 The optimizer evaluates combinations from the Cartesian product of the components against the system requirements.
 A Cartesian product contains all combinations of points from the component regions.
+When every combination is good, each team can choose any design of its own region without checking the others.
 This representation supports modular design and separate team ownership while it checks the combined system.
+
+The example uses the sphere of Tutorial 02: a design `[x1, x2, x3]` is good when its distance from the origin is at most 5.
+The components are `[x1, x3]` (two variables) and `x2` (one variable), zero-based `((0, 2), (1,))`.
+The distance couples all three variables: a longer interval for `x2` leaves a smaller region for `[x1, x3]`.
 
 The two geometries:
 
-- The first factory trims with planes and uses slack 0.5, half the allowed evidence-based displacement.
+- The first factory trims the two-variable component with planes and uses slack 0.5, half the allowed evidence-based displacement.
+  An oblique planar cut can follow the round boundary of the ball.
 - The second factory removes axis-aligned corners beyond an anchor in every coordinate.
-- Each component has one variable here, so both geometries trim interval ends.
-- An oblique planar cut can retain different points from an axis-aligned corner cut.
-  To see this difference, use a two-variable component in an interactive extension.
-- Keep the bounded first lesson. Its sampled estimates do not certify every combined design.
+  The `x2` component has one variable, so it trims interval ends; in one dimension both geometries do the same.
 
 Checks that the lesson provides:
 
-- The exact acceptable intervals `[-1, 1]` and `[-0.5, 0.5]`, with lengths 2 and 1, are the analytic reference for the region measures.
-- `sampled_purity(result)` draws new values from each region and checks the combined designs directly.
-- The figure shows each region over its exact interval.
+- The analytic reference is the best product of a disk in `[x1, x3]` and an interval in `x2` inside the ball.
+  A disk of radius `r` times `[-h, h]` fits when `r^2 + h^2 = 25`. Maximizing `2 * pi * r^2 * h = 2 * pi * (25 - h^2) * h` gives `h = 5/sqrt(3)` (about 2.8868) and `r = 5 * sqrt(2/3)` (about 4.0825):
+  disk area about 52.3599, interval length about 5.7735, volume about 302.2999.
+- The lesson prints the component measures beside the disk area and the interval length, and the reference comparison table of the product.
+  The product volume multiplies the component measures.
+  The run estimates the measure of component `i` with the seed `measure_options.seed + i`, so the two estimates are independent, and their product has no bias from a shared random stream.
+- The sampled purity draws each component uniformly inside its region, with its own generator, and evaluates the combined designs.
+- `components.png` shows both regions with their definition samples (blue inside, grey crosses outside) and the analytic disk and interval end points (dashed).
+  Inside and outside are not good and bad designs, so the figure uses no green or red.
+- The convergence views of the search are in `metrics`, with the product volume as the reference measure.
+- With `plot_evolution=True` (the default), `evolution/Component0/Iterations.png` shows up to six evenly spaced iterations of the first component: the region at the start, before trimming, and after trimming.
+  The search then saves the regions and samples of every iteration (about 2 MB for the default run). Saving does not change the search.
+- The default run takes longer than most lessons. `run(**FAST_FIRST_RUN)` or `--fast-first-run` uses 100 samples and 5 iterations per phase.
+  The `run()` docstring shows a study configuration with `dataclasses.replace(lesson_options(), ...)`: a larger growth rate, padding samples, no leanness, full trimming passes, and advanced shapes.
+
+`run()` returns a `ComponentLesson` record with the search result, the layout, the component measures, and the comparison row.
 
 **Prerequisites:** Tutorial 02.
 

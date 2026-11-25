@@ -71,8 +71,8 @@ Each component distribution and the X-Ray application has its own changelog:
     reference). Tutorial 02 states the purity of the returned box on 10,000 new uniform samples in the box, also in a
     note in its measure view. It draws the box area outside the circle in red with a hatch, which stays distinct in
     grayscale print, and magnifies one corner in an inset, because the samples of the search did not reveal those bad
-    designs. Tutorial 09 puts $x_1$ in the top row and writes the bounds of the search result and of the exact interval
-    at the bar ends.
+    designs. Tutorial 09 draws its two component regions side by side, with their definition samples and the disk and
+    interval of the analytic product.
   - The figure of tutorial 03 has two panels. The upper panel shows the training data, the true response, both
     predictions, and the band of two Gaussian-process standard deviations. The lower panel shows each prediction minus
     the true response, with the band about zero, so the small differences between the curves become visible.
@@ -111,8 +111,8 @@ Each component distribution and the X-Ray application has its own changelog:
     This covers, for example, `engineering_applications.run`, tutorials 03 and 07, `starting_recipes.run_region`, the benchmark key
     lookups of both benchmark studies (now also in serial mode, before any benchmark runs), the X-Ray workbook and `monitor`, and the
     catalogue facets of `uav_product_family.run` and `uav_seed_search.run`. An input that a library function rejects during the
-    run can still leave a run folder with its console log. Tutorial 05 `run()` now raises `TypeError` for evaluator metadata of another type,
-    and tutorial 09 `run()` can raise the `RuntimeError` of `sampled_purity`; before, only the scripts raised them.
+    run can still leave a run folder with its console log. Tutorial 05 `run()` now raises `TypeError` for evaluator metadata of another type;
+    before, only the script raised it.
   - `point_optimization.py` and `starting_recipes.py` call two entry functions, so a script run creates two run folders.
 - Fix: in an interactive Python session, a shown X-Ray example window opened and closed at once.
   With `show_figures=True` and `keep_figures=False`, the examples now show the window with an explicit blocking call
@@ -214,6 +214,18 @@ Each component distribution and the X-Ray application has its own changelog:
   New keywords: `options`, `requirement_spaces`, `rng`, `validation_samples`, `show_figures`, and `keep_figures`; the lesson
   defines `lesson_options()` and `FAST_FIRST_RUN`, and its script accepts `--no-show` and `--fast-first-run` and displays
   the INFO progress records of the searches.
+- **Breaking:** tutorial 09 searches the coupled components `{[x1, x3], x2}` in the ball of radius 5 instead of two
+  separable one-variable components, and `run()` returns a `ComponentLesson` record instead of a
+  `ComponentOptimizationResult`; the search result is its `result` field. `sampled_purity` and `ANALYTIC_INTERVALS` are
+  removed, because they belonged to the separable problem. The analytic reference is the best disk-times-interval product
+  (disk radius `5 * sqrt(2/3)`, interval half-width `5/sqrt(3)`, volume 302.2999). The lesson prints the component measures
+  beside the analytic disk area and interval length, validates the product with `estimate_solution_space_purity`, prints the
+  reference comparison table, and draws `components.png` (both regions with their definition samples), the convergence views
+  in `metrics`, and, with the new keyword `plot_evolution` (default `True`), the evolution of the first component in
+  `evolution`. It writes `Results.json` and prints its elapsed time. The default search uses 300 samples and 20 iterations
+  per phase (formerly 100 samples and 5 + 3 iterations); the lesson defines `lesson_options()` and `FAST_FIRST_RUN`, and
+  its script accepts `--fast-first-run`. New keyword `validation_samples`. A supplied `rng` generator no longer advances:
+  the search receives a full copy of it, so an integer seed gives the same draws.
 - Result-signal changes that the examples inherit from their components (see the component changelogs):
   the continuous-area study validates each component region with draws inside the region, so its component validation counts and purities change;
   `point_optimization.run_constrained_workflows` can report a SciPy stall as `STALLED` and can return the search phase of its refinement workflow;

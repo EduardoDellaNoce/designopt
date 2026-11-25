@@ -35,10 +35,13 @@ from examples.tutorials.tutorial_06_point_optimization import run as point_lesso
 from examples.tutorials.tutorial_07_batch_analysis import run as batch_lesson
 from examples.tutorials.tutorial_08_requirement_spaces import lesson_options as requirement_options
 from examples.tutorials.tutorial_08_requirement_spaces import run as requirement_lesson
-from examples.tutorials.tutorial_09_component_solution_space import run as component_lesson
 from examples.tutorials.tutorial_09_component_solution_space import (
-    sampled_purity as component_purity,
+    PRODUCT_VOLUME,
 )
+from examples.tutorials.tutorial_09_component_solution_space import (
+    lesson_options as component_options,
+)
+from examples.tutorials.tutorial_09_component_solution_space import run as component_lesson
 
 PNG_SIGNATURE = b"\x89PNG"
 
@@ -344,16 +347,13 @@ def test_requirement_lesson_keeps_omega_labels_and_searches_each_rule(tmp_path: 
     assert list(omega2_views.glob("*.png"))
 
 
-def test_component_lesson_returns_mostly_feasible_regions_and_saves_its_figure(
-    tmp_path: Path,
-) -> None:
-    """Regions stay in their domains with positive measures; combined designs are mostly
-    feasible.
+def test_component_lesson_finds_a_coupled_product_and_saves_its_views(tmp_path: Path) -> None:
+    """The lesson returns a two-variable and a one-variable region and saves its views.
 
     Parameters
     ----------
     tmp_path : Path
-        Pytest temporary parent of the run folder that receives the figure.
+        Pytest temporary parent of the run folder that receives the figures and results.
 
     Returns
     -------
@@ -362,22 +362,34 @@ def test_component_lesson_returns_mostly_feasible_regions_and_saves_its_figure(
 
     Notes
     -----
-    Independent uniform samples from the two regions estimate the purity of their Cartesian
-    product. A purity below 0.9 would mean wrong regions.
+    The components are ``[x1, x3]`` and ``x2``, so the first region has two dimensions and
+    the second one. A disk of radius ``r`` times an interval of half-width ``h`` fits in the
+    ball of radius 5 when ``r**2 + h**2 = 25``; the largest volume ``2 * pi * r**2 * h`` has
+    ``h = 5 / sqrt(3)`` and ``r = 5 * sqrt(2/3)``, which gives 302.29989403903636.
 
-    Regression: the component tutorial returning invalid regions or a low-purity Cartesian product,
-    or no longer saving its figure into the run folder.
+    Regression: the lesson falling back to separate one-variable components, a wrong analytic
+    product, or a missing evolution view.
     """
-    result = component_lesson(results_folder=tmp_path, show_figures=False)
-    for region, lower, upper in zip(
-        result.candidate_regions, [-2.0, -1.0], [2.0, 1.0], strict=True
-    ):
-        assert region.measure > 0.0
-        assert np.all(region.bounds.lower >= lower)
-        assert np.all(region.bounds.upper <= upper)
-    assert component_purity(result) >= 0.9
-    (figure_path,) = tmp_path.rglob("figure.png")
+    lesson = component_lesson(
+        options=component_options(number_samples=60, maximum_iterations=2),
+        validation_samples=500,
+        results_folder=tmp_path,
+        show_figures=False,
+    )
+    regions = lesson.result.candidate_regions
+    assert len(regions) == 2
+    assert [region.bounds.dimension for region in regions] == [2, 1]
+    for region in regions:
+        assert np.all(region.bounds.lower >= -6.0) and np.all(region.bounds.upper <= 6.0)
+    assert all(measure is not None and measure > 0.0 for measure in lesson.component_measures)
+    assert lesson.comparison.reference_volume == PRODUCT_VOLUME
+    assert_allclose(PRODUCT_VOLUME, 302.29989403903636, rtol=1e-14)
+    assert lesson.comparison.purity is not None and 0.0 <= lesson.comparison.purity <= 1.0
+    (figure_path,) = tmp_path.rglob("components.png")
     assert figure_path.read_bytes().startswith(PNG_SIGNATURE)
+    (evolution_folder,) = tmp_path.rglob("evolution")
+    assert list(evolution_folder.rglob("*.png"))
+    assert list(tmp_path.rglob(RUN_RESULTS_FILE))
 
 
 def test_starting_recipes_bound_work_and_save_the_region_figure(tmp_path: Path) -> None:
