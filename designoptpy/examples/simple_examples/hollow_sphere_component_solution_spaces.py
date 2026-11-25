@@ -56,7 +56,7 @@ from typing import TYPE_CHECKING, Final, Literal, NamedTuple, TypedDict, cast
 import numpy as np
 from numpy.typing import ArrayLike
 
-from designoptpy.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord
+from designoptpy.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord, as_float_array
 from designoptpy.core.geometry import Box
 from designoptpy.core.io import RunArchive
 from designoptpy.core.sampling import copy_generator
@@ -345,7 +345,7 @@ def run(
     design_space : Box or None, default=None
         Three-dimensional design space. ``None`` uses ``[-6, 6]`` for every coordinate.
     initial_design : array_like or None, default=None
-        Three finite coordinates inside ``design_space``. ``None`` uses ``[3, 0, 0]`` when
+        Three finite real coordinates inside ``design_space``. ``None`` uses ``[3, 0, 0]`` when
         ``inner_radius <= 3 <= outer_radius``, else ``[(inner_radius + outer_radius) / 2, 0,
         0]``, a point in the middle of the shell (for example ``[4.5, 0, 0]`` for radii 4 and 5).
     maximum_iterations : int, default=20
@@ -392,7 +392,7 @@ def run(
     ValueError
         If a radius is not positive and finite, ``inner_radius >= outer_radius``,
         ``design_space`` does not have three coordinates, ``initial_design`` is not three
-        finite values inside ``design_space``, a count or a rate is outside its domain, or
+        finite real values inside ``design_space``, a count or a rate is outside its domain, or
         ``component_methods`` is empty or holds an unknown or a repeated name. Every check
         runs before the run folder is created.
     TypeError
@@ -472,7 +472,7 @@ def run(
         middle = 3.0 if inner_radius <= 3.0 <= outer_radius else (inner_radius + outer_radius) / 2
         start_design = np.array([middle, 0.0, 0.0])
     else:
-        start_design = np.asarray(initial_design, dtype=np.float64).reshape(-1)
+        start_design = as_float_array(initial_design, name="initial_design").reshape(-1)
         if start_design.shape != (3,) or not np.all(np.isfinite(start_design)):
             raise ValueError("initial_design must hold three finite values")
     if not bool(design_space.contains(start_design.reshape(1, 3))[0]):

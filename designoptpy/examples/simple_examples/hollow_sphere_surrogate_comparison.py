@@ -54,7 +54,7 @@ from typing import TYPE_CHECKING, Final, Literal, TypedDict
 import numpy as np
 from numpy.typing import ArrayLike
 
-from designoptpy.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord
+from designoptpy.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord, as_float_array
 from designoptpy.core.geometry import Box
 from designoptpy.core.io import RunArchive
 from designoptpy.core.metrics import confusion_matrix
@@ -343,7 +343,7 @@ def run(
     Parameters
     ----------
     center : array_like, default=(3.0, 0.0, 0.0)
-        Three finite coordinates of the sphere center.
+        Three finite real coordinates of the sphere center.
     inner_radius : float, default=1.0
         Nonnegative finite inner radius, at most ``outer_radius``. Zero excludes only the
         center; the figures then draw no inner sphere.
@@ -446,7 +446,7 @@ def run(
     ** 3`` classifier scores.
     """
     # Input checks: an invalid input raises before the run folder exists.
-    center_row = np.asarray(center, dtype=np.float64).reshape(1, -1)
+    center_row = as_float_array(center, name="center").reshape(1, -1)
     if center_row.shape != (1, 3) or not np.all(np.isfinite(center_row)):
         raise ValueError("center must hold three finite values")
     inner_radius = _radius(inner_radius, "inner_radius", allow_zero=True)
