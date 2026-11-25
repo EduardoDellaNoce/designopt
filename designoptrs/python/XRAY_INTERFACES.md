@@ -565,6 +565,12 @@ class XRaySession(Generic[MetadataT]):
     def projection_svg(self, projection_index: int, *, width: int=720, height: int=540) -> SvgPlot:
         ...
 
+    def projection_style(self) -> ProjectionStyle:
+        ...
+
+    def projection_svg_with_style(self, projection_index: int, style: ProjectionStyle, *, options: PlotOptions | None=None) -> SvgPlot:
+        ...
+
     def export_csv(self, path: str | PathLike[str]) -> None:
         ...
 
@@ -817,6 +823,25 @@ the same bytes to a new file. A rejected export creates no file, an existing des
 write removes the incomplete file. The cell table and the archive stay in memory, about twice the table size.
 The results workbook is an export for reading in a spreadsheet program. It is not a configuration workbook:
 `read_xray_workbook` does not read it back.
+
+`projection_style()` returns the projection style of the session configuration as a `ProjectionStyle` mapping (see
+`PLOTTING_INTERFACES.md`, "Styled projections"), with every field; an unset override is None. The requirement colors
+and labels are the `violation_color` and `violation_text` of the performance quantities, in configuration order. With
+the common bad class (`marker_criterion` None), the style has one requirement class, `BAD_COLOR` with the label
+"Bad design". The display options replace the layer defaults key by key, in typographic points: `s` becomes the marker
+`area`, `linewidths` the `edge_width`, `alpha` the `opacity`, and `facecolors` and `edgecolors` the `color`,
+`filled`, and `outline` of a layer. `axes_labels` is None, because the labels depend on the pair.
+`projection_svg_with_style(projection_index, style, *, options=None)` draws one current projection with any style,
+such as `projection_style()`, an edited copy of it, or `{}` for the default style of `projection_svg`. With
+`axes_labels` None, the axes take the labels of the pair's variables; without explicit `x_limits` and `y_limits`, they
+span the design-space bounds of the pair. With the common bad class, every violated row draws in the first requirement
+class, as the DesignOptPy X-Ray app merges the classes. `projection_svg` and the exports keep their own output.
+`projection_style()` raises `ValueError` for invalid display options, for an `edgecolors` without `facecolors` or with
+another color (the figure draws each mark in one color), and for a set window-only option: `draggable_lines_color`,
+`draggable_line_options`, `patch_relative_width`, `patch_alpha`, or `patch_options`. Reset such an option to draw a
+styled projection. The theory: a figure that silently dropped a requested key would differ from the window without a
+signal, so a key that the figure cannot draw is an error. `projection_svg_with_style` raises `RuntimeError` without
+current projections and `ValueError` for an invalid panel index, style key, or plot option.
 
 CSV, session, SVG, bundle, diagnostic, results-workbook, and workbook exports refuse existing destination paths.
 X-Ray has no encoded-output byte cap. Failed bundle cleanup remains active.

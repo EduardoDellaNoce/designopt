@@ -53,6 +53,20 @@
 - `truss_batches.rs` binds `movable_node_positions` (a float64 array of shape `(n_samples, n_nodes, n_dimensions)`).
   The GIF summary dictionary is shared by `write_gif` and `azimuth_rotation_gif` (`plotting_animation::gif_summary`).
 - None of these changes alters an existing count, status, or default.
+- New `plotting_sso.rs`: `sso_metric_views` and `sso_comparison_views` over a shared `SsoRunHistory` reader
+  (`SsoRunKind`, `SsoPhase`, `SsoStage`, `FigureColumn`, and `MarkerShape` through their `from_name`; an absent or None
+  optional series stays `None`), `component_evolution_svg` and `component_evolution_scene` (regions take
+  `CandidateSliceData` objects; a region style starts from `RegionStyle::initial`, `grown`, or `trimmed` of its state),
+  `box_scene` (`BoxSceneStyle`), and `projection_svg` with readers of `ProjectionStyle`, `MarkerOptions`, `LineOptions`,
+  `TextOptions`, and `LegendOptions`, and the reverse conversion `projection_style_to_python`. Named views return as
+  `{"name", "plot"}` dictionaries. `component_evolution_legend_height` has no binding (an adapter helper).
+- `XRaySession` gains `projection_style` and `projection_svg_with_style` over `designopt_xray::projection_style` and
+  `XRaySession::projection_svg_with_style`.
+- New `plotting_batch.rs`: `batch_comparison_svgs`, `batch_sensitivity_svg`, `batch_measure_scale_relative`
+  (`BatchMeasureScale::relative`), `export_component`, and `identifier` of `designopt_plotting::batch`. The runs reuse the
+  `SsoRunHistory` reader.
+- `PyCandidateSliceData` and `PyScene3d` are now visible in the `bindings` module, so the new files can read and
+  return them. No existing function changes.
 - Result signal: `optimize_constrained` with `method="penalty"` or `"barrier"` starts the `common` controls from the native
   `PenaltyOptions::default().common`, so an omitted `max_iterations` keeps 100 outer iterations. Before, both methods started
   from the generic `ConstrainedOptions::default()` and stopped after 50 outer iterations, with or without a `common` record.

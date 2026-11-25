@@ -176,6 +176,9 @@
     `"line"` and `"stairs"`, and expose the new figure options, the point-optimization figures, the animation writers,
     the hull, palette, azimuth-turn, truss-structure, and component figures, and the new X-Ray and batch-table options.
     See `crates/designopt-python/CHANGELOG.md` and `python/CHANGELOG.md`.
+  - `designopt-python` and the Python package also expose the SSO run-history and comparison views, the region-state
+    evolution figures, the box scene, the styled projection with its style records and the X-Ray projection style, and
+    the batch comparison and sensitivity figures with their folder-name and identifier rules.
 
 ### Shared option, evidence, and reason names with DesignOptPy (breaking; result signal)
 

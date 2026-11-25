@@ -120,6 +120,31 @@
 - Add `component_boxes_svg(lower, upper, component_indices, *, variable_names=None, style=None, options=None)` and
   `component_regions_svg(slices, *, variable_names=None, style=None, options=None)` with the style keys `overlay`,
   `columns`, `titles`, and `camera` (`ComponentPlotOptions`).
+- Add the SSO run-history views `sso_metric_views(history, *, options=None)` and `sso_comparison_views(box_runs,
+  component_runs, *, options=None)`. They return lists of `NamedPlot` records (`name`, `plot`) in the native view order.
+  A history is an `SsoRunHistory` mapping with the DesignOptPy run-metric names; `stage_times` maps a stage key to its
+  seconds per iteration, and `growth_target` is `"unrecorded"` (default), `"not-adapted"`, or a target purity. The
+  options take `column` (`"full"` default, 640 pixels, or `"single"`, 453 pixels) and `max_points`; comparison runs take
+  the optional style keys `label`, `color`, `marker` (a `MarkerShapeName`, such as `"triangle-up"`), and `line_dash`.
+- Add `component_evolution_svg(panel, *, legend=None, options=None)` (one or two coordinates) and
+  `component_evolution_scene(panel, *, legend=None)` (three coordinates, a `Scene3d`). A panel holds the region states
+  of one component in one iteration as `candidate_slice` results with optional `RegionStyle` overrides, and the
+  classified samples. `legend=None` draws no legend, the native default.
+- Add `box_scene(lower, upper, *, dimensions=None, style=None)`: the edges and, with `alpha > 0`, the faces of a
+  three-dimensional box (`BoxSceneStyle`: `color`, `alpha`, `line_width`; defaults blue, 0, 2 pixels).
+- Add `projection_svg(data, *, style=None, options=None)` with the records `ProjectionData`, `ProjectionStyle`,
+  `MarkerOptions` (with `outline`), `LineOptions`, `TextOptions`, and `LegendOptions`. Every style size is in
+  typographic points, drawn at 100/72 pixels: `LineOptions.width` 1.8 draws 2.5 pixels. The style text sizes replace the
+  axis-label and legend sizes of `options`. Each override accepts None, the layer default.
+- Add `XRaySession.projection_style()` (the `ProjectionStyle` of the configuration classes and display options, with
+  every field; colors are `[r, g, b]` integer lists, so the record is valid JSON) and `XRaySession.projection_svg_with_style(projection_index, style, *, options=None)`. A set window-only
+  display option, such as `patch_alpha`, raises `ValueError`.
+- Add the batch figures `batch_comparison_svgs(runs, *, box_run=None, scale=None, options=None)` (records
+  `BatchFigureRun` with `id`, `family`, `history`, and `is_reference`) and `batch_sensitivity_svg(view, *, scale=None,
+  options=None)` (`SensitivityView` and `SensitivityPoint` records), the scale helper
+  `batch_measure_scale_relative(normalization, source)` (`BatchMeasureScale`), `export_component(name)` (one portable
+  folder name per case ID), and `identifier(text)` (the figure text of a case ID). These functions draw supplied records
+  and run no batch. Results of existing functions do not change.
 
 - Result signal: `optimize_constrained` with `method="penalty"` or `"barrier"` keeps the native 100 outer iterations when
   `common.max_iterations` is omitted. Before, both methods stopped after 50 outer iterations, with or without a `common`

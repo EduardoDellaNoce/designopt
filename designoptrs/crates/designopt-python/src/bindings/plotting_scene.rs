@@ -40,8 +40,8 @@ pub(super) fn line_pattern(value: &Bound<'_, PyAny>) -> PyResult<LinePattern> {
 
 /// Immutable owned geometry for native orthographic rendering; numerical fields remain inspectable.
 #[pyclass(name = "Scene3d", frozen, module = "designoptrs")]
-struct PyScene3d {
-    inner: Scene3d,
+pub(super) struct PyScene3d {
+    pub(super) inner: Scene3d,
 }
 #[pymethods]
 impl PyScene3d {

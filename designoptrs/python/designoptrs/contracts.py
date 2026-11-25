@@ -6570,3 +6570,214 @@ class SvmPartitionValidation(TypedDict):
     folds: Sequence[int]
 
 SvmSearchValidation: TypeAlias = SvmKFoldValidation | SvmHoldoutValidation | SvmPartitionValidation
+
+# SSO run-history views, region-state evolution, box scenes, styled projections, and batch figures.
+if TYPE_CHECKING:
+    from ._native import CandidateSliceData
+
+SsoRunKindName: TypeAlias = Literal['box', 'component']
+SsoPhaseName: TypeAlias = Literal['exploration', 'consolidation']
+SsoStageName: TypeAlias = Literal['adapt_growth_rate', 'grow', 'generate', 'evaluate', 'label', 'count', 'shape', 'prepare', 'trimming_order', 'trim', 'leanness', 'measure', 'convergence']
+FigureColumnName: TypeAlias = Literal['full', 'single']
+MarkerShapeName: TypeAlias = Literal['dot', 'circle', 'square', 'diamond', 'thin-diamond', 'triangle-up', 'triangle-down', 'triangle-left', 'triangle-right', 'pentagon', 'hexagon', 'plus', 'cross', 'filled-plus', 'filled-cross']
+RegionStateName: TypeAlias = Literal['initial', 'grown', 'before-trim', 'trimmed']
+EvolutionSampleClassName: TypeAlias = Literal['acceptable', 'not-acceptable', 'outside-trimmed', 'excluded-by-other-component', 'inside-every-trimmed']
+OptionValueSourceName: TypeAlias = Literal['executed', 'declared']
+
+class SsoBoxBounds(TypedDict):
+    """Hold the normalized candidate-box bounds of every iteration: one row per iteration, one column per variable."""
+    lower_before: ArrayLike
+    upper_before: ArrayLike
+    lower_after: ArrayLike
+    upper_after: ArrayLike
+
+class SsoRunHistory(TypedDict, total=False):
+    """Hold the per-iteration history of one box or component SSO run; an omitted key keeps the empty native default."""
+    kind: SsoRunKindName
+    phase: Sequence[SsoPhaseName]
+    evaluations: Sequence[int]
+    cumulative_evaluations: Sequence[int]
+    purity: ArrayLike
+    measure_before_trim: ArrayLike
+    measure_after_trim: ArrayLike
+    normalized_measure: ArrayLike | None
+    normalized_measure_before_trim: ArrayLike | None
+    growth_rate: ArrayLike
+    cumulative_time: ArrayLike
+    final_measure: float | None
+    is_using_requirement_spaces: bool
+    number_good_designs: Sequence[int] | None
+    number_acceptable_designs: Sequence[int] | None
+    number_useful_designs: Sequence[int] | None
+    number_acceptable_and_useful_designs: Sequence[int] | None
+    normalized_interval_size_before_trim: ArrayLike | None
+    normalized_interval_size_after_trim: ArrayLike | None
+    component_measure_before_trim: ArrayLike | None
+    component_measure_after_trim: ArrayLike | None
+    normalized_component_measure_before_trim: ArrayLike | None
+    normalized_component_measure_after_trim: ArrayLike | None
+    padding_ratio: ArrayLike | None
+    stage_times: Mapping[SsoStageName, ArrayLike]
+    time_elapsed_iteration: ArrayLike | None
+    box_bounds: SsoBoxBounds | None
+    growth_target: float | Literal['unrecorded', 'not-adapted']
+
+class SsoMetricOptions(TypedDict, total=False):
+    """Set the target purity, the reference measure and its label, the width class, and the record limit of the single-run views."""
+    target_accepted_fraction: float | None
+    reference_measure: float | None
+    reference_label: str
+    column: FigureColumnName
+    max_points: int
+
+class NamedPlot(TypedDict):
+    """Hold one named view: the save name without extension and its SVG plot."""
+    name: str
+    plot: SvgPlot
+
+class SsoComparisonRun(TypedDict, total=False):
+    """Hold one run of the comparison views and its optional style; None keeps the family default of the run position."""
+    history: Required[SsoRunHistory]
+    label: str | None
+    color: Color | None
+    marker: MarkerShapeName | None
+    line_dash: Sequence[float] | None
+
+class SsoComparisonOptions(TypedDict, total=False):
+    """Set the width class and the record limit of the comparison views."""
+    column: FigureColumnName
+    max_points: int
+
+class RegionStyle(TypedDict, total=False):
+    """Style one region state; an omitted key keeps the native style of the state."""
+    fill: Color
+    fill_alpha: float
+    edge: Color
+    edge_width: float
+    dashed: bool
+
+class EvolutionRegion(TypedDict, total=False):
+    """Hold one region state of an evolution panel: the state, its candidate slice, and its style."""
+    state: Required[RegionStateName]
+    slice: Required[CandidateSliceData]
+    style: RegionStyle | None
+
+class EvolutionPanel(TypedDict, total=False):
+    """Hold one component in one iteration: texts, design-space limits, region states, and classified samples."""
+    axis_labels: Required[Sequence[str]]
+    limits: Required[Sequence[Sequence[float]]]
+    point_size: Required[float]
+    phase: Required[SsoPhaseName]
+    first_iteration: Required[bool]
+    title: str | None
+    regions: Sequence[EvolutionRegion] | None
+    sample_points: ArrayLike | None
+    sample_classes: Sequence[EvolutionSampleClassName] | None
+    sample_colors: Sequence[Color] | None
+
+class EvolutionLegend(TypedDict, total=False):
+    """Set the legend of an evolution figure; the native default draws none."""
+    show: bool
+    title: str
+    states: Sequence[RegionStateName] | None
+    classes: Sequence[EvolutionSampleClassName] | None
+
+class BoxSceneStyle(TypedDict, total=False):
+    """Set the color, the face opacity, and the edge width in pixels of a box scene."""
+    color: Color
+    alpha: float
+    line_width: float
+
+class ProjectionData(TypedDict):
+    """Hold the rows of one projection pair with their labels and the design-space and solution-box bounds."""
+    points: ArrayLike
+    is_good: ArrayLike
+    is_physically_feasible: ArrayLike
+    model_rejected: ArrayLike
+    violated_requirement: Sequence[int | None]
+    design_lower: Sequence[float]
+    design_upper: Sequence[float]
+    box_lower: Sequence[float]
+    box_upper: Sequence[float]
+    physical_feasibility_required: bool
+
+class MarkerOptions(TypedDict, total=False):
+    """Override one marker layer of the projection figure; None keeps the layer default, sizes are in points."""
+    color: Color | None
+    shape: MarkerShapeName | None
+    filled: bool | None
+    outline: bool | None
+    size: float | None
+    area: float | None
+    edge_width: float | None
+    opacity: float | None
+    label: str | None
+
+class LineOptions(TypedDict, total=False):
+    """Override one line style of the projection figure; None keeps the line default, the width is in points."""
+    color: Color | None
+    width: float | None
+    dash: Sequence[float] | None
+    opacity: float | None
+
+class TextOptions(TypedDict, total=False):
+    """Override the size in points and the color of the projection axis labels; None keeps the figure text."""
+    font_size: float | None
+    color: Color | None
+
+class LegendOptions(TypedDict, total=False):
+    """Override the size in points of the projection legend entries; None keeps the legend size of the plot options."""
+    font_size: float | None
+
+class ProjectionStyle(TypedDict, total=False):
+    """Set every marker, color, label, line, text size, and switch of the projection figure; an omitted key keeps the default."""
+    axes_labels: Sequence[str] | None
+    requirement_colors: Sequence[Color]
+    requirement_labels: Sequence[str]
+    rejected_color: Color
+    plot_intervals: bool
+    plot_solution_box: bool
+    valid_options: MarkerOptions
+    bad_options: MarkerOptions
+    infeasible_options: MarkerOptions
+    interval_options: LineOptions
+    box_options: LineOptions
+    axis_label_options: TextOptions
+    legend_options: LegendOptions
+
+class BatchFigureRun(TypedDict):
+    """Hold one run of the batch comparison views: the case ID, its reference family, its history, and the reference flag."""
+    id: str
+    family: str
+    history: SsoRunHistory
+    is_reference: bool
+
+class BatchMeasureScale(TypedDict, total=False):
+    """Set the measure divisor, the axis labels, the caption lines, and the guide line of the batch views."""
+    normalization: float | None
+    history_label: str
+    final_label: str
+    notes: Sequence[str]
+    measure_reference: tuple[float, str] | None
+
+class BatchViewOptions(TypedDict, total=False):
+    """Set the width class and the record limit of the batch views."""
+    column: FigureColumnName
+    max_points: int
+
+class SensitivityPoint(TypedDict, total=False):
+    """Hold the last values of one run in a sensitivity view; a nonfinite value is unavailable."""
+    option_value: Required[float]
+    measure: Required[float]
+    evaluations: Required[float]
+    purity: Required[float]
+    started_rate: float | None
+
+class SensitivityView(TypedDict):
+    """Hold one one-option sensitivity selection: the option, the reference, the value source, and the runs."""
+    option_name: str
+    reference_id: str
+    value_source: OptionValueSourceName
+    reference: SensitivityPoint
+    individual: Sequence[SensitivityPoint]
+    others: Sequence[SensitivityPoint]

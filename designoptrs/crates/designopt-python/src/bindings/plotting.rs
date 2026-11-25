@@ -892,8 +892,8 @@ fn py_component_regions(
 
 /// Detached candidate geometry. Grid sampling is complete before this record is returned.
 #[pyclass(name = "CandidateSliceData", frozen, module = "designoptrs")]
-struct PyCandidateSliceData {
-    inner: CandidateSliceData,
+pub(super) struct PyCandidateSliceData {
+    pub(super) inner: CandidateSliceData,
 }
 
 #[pymethods]

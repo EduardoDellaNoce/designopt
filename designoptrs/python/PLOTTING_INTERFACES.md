@@ -897,3 +897,350 @@ By default, each component gets one tile panel, titled by `titles` or "component
 component on one pair of axes or in one scene; it needs components of one coordinate count, two or three.
 `columns` or `titles` with an overlay, and a `camera` without a three-coordinate component, raise `ValueError`.
 Tiles sum the panel counts; an overlay of boxes counts boxes, and an overlay of regions counts region triangles.
+
+## SSO run-history views
+
+```python
+SsoRunKindName: TypeAlias = Literal['box', 'component']
+SsoPhaseName: TypeAlias = Literal['exploration', 'consolidation']
+SsoStageName: TypeAlias = Literal['adapt_growth_rate', 'grow', 'generate', 'evaluate', 'label', 'count', 'shape', 'prepare', 'trimming_order', 'trim', 'leanness', 'measure', 'convergence']
+FigureColumnName: TypeAlias = Literal['full', 'single']
+MarkerShapeName: TypeAlias = Literal['dot', 'circle', 'square', 'diamond', 'thin-diamond', 'triangle-up', 'triangle-down', 'triangle-left', 'triangle-right', 'pentagon', 'hexagon', 'plus', 'cross', 'filled-plus', 'filled-cross']
+
+class SsoBoxBounds(TypedDict):
+    lower_before: ArrayLike
+    upper_before: ArrayLike
+    lower_after: ArrayLike
+    upper_after: ArrayLike
+
+class SsoRunHistory(TypedDict, total=False):
+    kind: SsoRunKindName
+    phase: Sequence[SsoPhaseName]
+    evaluations: Sequence[int]
+    cumulative_evaluations: Sequence[int]
+    purity: ArrayLike
+    measure_before_trim: ArrayLike
+    measure_after_trim: ArrayLike
+    normalized_measure: ArrayLike | None
+    normalized_measure_before_trim: ArrayLike | None
+    growth_rate: ArrayLike
+    cumulative_time: ArrayLike
+    final_measure: float | None
+    is_using_requirement_spaces: bool
+    number_good_designs: Sequence[int] | None
+    number_acceptable_designs: Sequence[int] | None
+    number_useful_designs: Sequence[int] | None
+    number_acceptable_and_useful_designs: Sequence[int] | None
+    normalized_interval_size_before_trim: ArrayLike | None
+    normalized_interval_size_after_trim: ArrayLike | None
+    component_measure_before_trim: ArrayLike | None
+    component_measure_after_trim: ArrayLike | None
+    normalized_component_measure_before_trim: ArrayLike | None
+    normalized_component_measure_after_trim: ArrayLike | None
+    padding_ratio: ArrayLike | None
+    stage_times: Mapping[SsoStageName, ArrayLike]
+    time_elapsed_iteration: ArrayLike | None
+    box_bounds: SsoBoxBounds | None
+    growth_target: float | Literal['unrecorded', 'not-adapted']
+
+class SsoMetricOptions(TypedDict, total=False):
+    target_accepted_fraction: float | None
+    reference_measure: float | None
+    reference_label: str
+    column: FigureColumnName
+    max_points: int
+
+class NamedPlot(TypedDict):
+    name: str
+    plot: SvgPlot
+
+class SsoComparisonRun(TypedDict, total=False):
+    history: Required[SsoRunHistory]
+    label: str | None
+    color: Color | None
+    marker: MarkerShapeName | None
+    line_dash: Sequence[float] | None
+
+class SsoComparisonOptions(TypedDict, total=False):
+    column: FigureColumnName
+    max_points: int
+
+def sso_metric_views(history: SsoRunHistory, *, options: SsoMetricOptions | None=None) -> list[NamedPlot]:
+    ...
+
+def sso_comparison_views(box_runs: Sequence[SsoComparisonRun], component_runs: Sequence[SsoComparisonRun], *, options: SsoComparisonOptions | None=None) -> list[NamedPlot]:
+    ...
+```
+
+A run history holds the per-iteration record of one stochastic solution space optimization (SSO) run. Its keys are
+the native `SsoRunHistory` fields, which are the DesignOptPy run-metric names (`BoxRunMetrics`,
+`ComponentRunMetrics`). The number of iterations `n` is the length of `measure_before_trim`, and every per-iteration
+series has `n` values. NaN marks an unavailable value; an infinite measure, purity, or normalized measure is also
+unavailable. An omitted key keeps the native default, an empty box history, and an optional series that is absent or
+None is unrecorded. `stage_times` maps a stage key to its seconds per iteration, the DesignOptPy field
+`time_elapsed_<key>`; NaN means that the stage did not run. Box histories take the eleven box stages (no `shape` and
+no `prepare`). `growth_target` is `"unrecorded"` (default: precomputed metrics without options), `"not-adapted"` (the
+run kept its growth rate), or the target purity in (0, 1]. The views draw supplied numbers only; they never run a
+solver. A key outside the record raises `ValueError("unknown plotting field: <key>")`, and an unknown stage raises
+`ValueError("unknown SSO stage: <key>")`.
+
+`sso_metric_views` returns the views of one run as `{"name", "plot"}` records, in this order, and leaves out a view
+whose evidence is not recorded: `TotalMeasure`, `IntervalSizeNormalized` (box) or `ComponentMeasures` (component),
+`IntervalBounds` (box, with `box_bounds`), `GrowthRate`, `NumberLabelSamplePoints`, `TotalMeasureRelativeChange`,
+`NormalizedMeasureSample`, `PaddingRatio` (component, with `padding_ratio`), `TimeElapsed`, `CumulativeTimeElapsed`,
+and `TotalTimeElapsed`. A history without iterations gives an empty list. Save each view with
+`view["plot"].write(folder / f"{view['name']}.svg")`. Every view over the iterations shades the consolidation phase.
+Dashed lines with open markers mean "before trimming", and solid lines with filled markers "after trimming".
+`target_accepted_fraction` follows the target rule of the run: an unrecorded target draws the given value, a run
+that does not adapt rejects a given value, and a run with a target accepts only that target.
+`reference_measure` draws a dotted reference line in `TotalMeasure`, named by `reference_label`.
+`sso_comparison_views` draws several box and component runs in shared views: `Measure`, `NormalizedMeasure`,
+`GrowthRate`, `NumberSamples` (not when every run keeps one sample count), `TotalTime`, `MeasureRatioPurity`,
+`PurityNormalizedMeasure`, `EvaluationsPurityNormalizedMeasure` (only with more than one per-iteration sample count),
+and `ComparisonFinal`. Each run keeps one color, marker, and line pattern in every view. A run without a style key takes
+the family default of its position (box runs dashed with squares and diamonds first, component runs solid with circles
+and triangles first). A measure axis is logarithmic when the last values span more than a factor of 100; otherwise an
+early peak far above the settled values moves to a short upper panel (an axis break). Either run list may be empty,
+not both. `column="single"` draws 453 pixels wide for one column of a two-column paper, `"full"` (default) 640 pixels.
+The views draw the default text sizes; they take no `PlotOptions`.
+Theory: sample purity is the acceptable fraction of the sampled designs, an estimate with a binomial sampling error,
+so a high purity does not prove that the whole region is acceptable. Stage timers measure parts of an iteration and can
+overlap or miss work, so the timing views show the time that no stage covers instead of hiding it.
+
+## Region-state evolution figures
+
+```python
+RegionStateName: TypeAlias = Literal['initial', 'grown', 'before-trim', 'trimmed']
+EvolutionSampleClassName: TypeAlias = Literal['acceptable', 'not-acceptable', 'outside-trimmed', 'excluded-by-other-component', 'inside-every-trimmed']
+
+class RegionStyle(TypedDict, total=False):
+    fill: Color
+    fill_alpha: float
+    edge: Color
+    edge_width: float
+    dashed: bool
+
+class EvolutionRegion(TypedDict, total=False):
+    state: Required[RegionStateName]
+    slice: Required[CandidateSliceData]
+    style: RegionStyle | None
+
+class EvolutionPanel(TypedDict, total=False):
+    axis_labels: Required[Sequence[str]]
+    limits: Required[Sequence[Sequence[float]]]
+    point_size: Required[float]
+    phase: Required[SsoPhaseName]
+    first_iteration: Required[bool]
+    title: str | None
+    regions: Sequence[EvolutionRegion] | None
+    sample_points: ArrayLike | None
+    sample_classes: Sequence[EvolutionSampleClassName] | None
+    sample_colors: Sequence[Color] | None
+
+class EvolutionLegend(TypedDict, total=False):
+    show: bool
+    title: str
+    states: Sequence[RegionStateName] | None
+    classes: Sequence[EvolutionSampleClassName] | None
+
+def component_evolution_svg(panel: EvolutionPanel, *, legend: EvolutionLegend | None=None, options: PlotOptions | None=None) -> SvgPlot:
+    ...
+
+def component_evolution_scene(panel: EvolutionPanel, *, legend: EvolutionLegend | None=None) -> Scene3d:
+    ...
+```
+
+An evolution panel shows one component of a component SSO run in one iteration: the region at the start (dashed
+outline), the region after growth or before trimming (light fill), the region after trimming (darker fill), and the
+evaluated samples by class. Each region is a `candidate_slice` result of the displayed coordinates of the panel; the
+figure draws the supplied geometry and classes and queries no model. A region `style` starts from the native style of
+its state (the grown style also serves the before-trim state). `component_evolution_svg` draws one or two
+coordinates: two in a square data area over `limits`, one as rows of states and sample classes. Three coordinates
+raise `ValueError` that names `component_evolution_scene`, which returns a `Scene3d` with the grown and trimmed
+surfaces, the samples, the panel limits as `axis_limits`, and the panel title as `title`; render it with
+`scene.svg(camera={"normalize_axes": True})` for a cube. `legend=None` draws no legend (the native default
+`show=False`); set `show=True` to name the drawn states and classes, or give `states` and `classes` to name the same keys
+in every panel of a series. `plotted` counts the finite sample rows and `skipped` the others.
+Theory: acceptability belongs to the whole design, while a region belongs to one component. A sample that is not
+acceptable can lie inside the trimmed region of this component when another component excludes it, or when every
+trimmed region contains it. The sample classes name these cases, so the figure does not suggest that one component
+decides acceptability alone.
+
+## Box scenes
+
+```python
+class BoxSceneStyle(TypedDict, total=False):
+    color: Color
+    alpha: float
+    line_width: float
+
+def box_scene(lower: ArrayLike, upper: ArrayLike, *, dimensions: Sequence[int] | None=None, style: BoxSceneStyle | None=None) -> Scene3d:
+    ...
+```
+
+`box_scene` returns the twelve solid edges of a three-dimensional box and, with `alpha > 0`, two triangles per face
+in the edge color at that opacity. `dimensions` selects three distinct zero-based coordinates (default `[0, 1, 2]`)
+of bounds with at least three coordinates. The defaults are the DesignOptPy `plot_box` defaults: blue edges of width 2
+pixels and transparent faces. Equal bounds give zero-length edges, which are kept. The scene has no labels and no
+legend; render it with `Scene3d.svg`. One and two coordinates: use `intervals_svg` or `boxes_svg`.
+
+## Styled projections
+
+```python
+class ProjectionData(TypedDict):
+    points: ArrayLike
+    is_good: ArrayLike
+    is_physically_feasible: ArrayLike
+    model_rejected: ArrayLike
+    violated_requirement: Sequence[int | None]
+    design_lower: Sequence[float]
+    design_upper: Sequence[float]
+    box_lower: Sequence[float]
+    box_upper: Sequence[float]
+    physical_feasibility_required: bool
+
+class MarkerOptions(TypedDict, total=False):
+    color: Color | None
+    shape: MarkerShapeName | None
+    filled: bool | None
+    outline: bool | None
+    size: float | None
+    area: float | None
+    edge_width: float | None
+    opacity: float | None
+    label: str | None
+
+class LineOptions(TypedDict, total=False):
+    color: Color | None
+    width: float | None
+    dash: Sequence[float] | None
+    opacity: float | None
+
+class TextOptions(TypedDict, total=False):
+    font_size: float | None
+    color: Color | None
+
+class LegendOptions(TypedDict, total=False):
+    font_size: float | None
+
+class ProjectionStyle(TypedDict, total=False):
+    axes_labels: Sequence[str] | None
+    requirement_colors: Sequence[Color]
+    requirement_labels: Sequence[str]
+    rejected_color: Color
+    plot_intervals: bool
+    plot_solution_box: bool
+    valid_options: MarkerOptions
+    bad_options: MarkerOptions
+    infeasible_options: MarkerOptions
+    interval_options: LineOptions
+    box_options: LineOptions
+    axis_label_options: TextOptions
+    legend_options: LegendOptions
+
+def projection_svg(data: ProjectionData, *, style: ProjectionStyle | None=None, options: PlotOptions | None=None) -> SvgPlot:
+    ...
+```
+
+`projection_svg` draws the rows of one projection pair as independent layers, in this order: physically infeasible
+rows (open rings), one layer per violated performance requirement (a cross, then an open triangle, square, diamond, and
+downward triangle, repeated), model-rejected rows (plus signs), and valid rows (green dots). A row can carry several
+marks. Dashed guides extend the solution-box bounds across the plot, and the solution box is drawn on top. Every key of
+`data` is required: `violated_requirement` holds the zero-based violated requirement of each bad row and None for the
+other rows, and `physical_feasibility_required` names the valid layer "valid design" (else "good design").
+The legend names each drawn layer with its row count; a layer whose `label` is `""` draws its marks without an entry.
+`plotted` counts the rows with finite coordinates once, also when a row carries several marks.
+`style` holds the fields of the native `ProjectionStyle`, which equal the DesignOptPy `plot_projection` keywords; an
+omitted key keeps the default, and each override field accepts None, the layer default. `bad_options` styles every
+requirement layer and the rejected layer. Every size of the style is a typographic point (1/72 inch), as in Matplotlib;
+the figure draws 100 pixels per inch, so one point is 100/72 pixels. **Unit:** `LineOptions.width` is in points, so a
+width of 1.8 draws 2.5 pixels; the default guides are 1.2 points and the default box 1.8 points on a white 3.6-point
+under-stroke. `MarkerOptions.area` is the Matplotlib scatter size `s` in square points and does not shrink above 400
+rows; `size` scales the layer area. `outline=False` draws no outline, and an open mark without an outline draws
+nothing; `filled=False` on a plus or cross draws nothing, as the Matplotlib `facecolors="none"`. The legend text and the
+row count of such a layer stay. Text order: `axis_label_options["font_size"]` replaces the axis-label size of
+`options` (15/16 of `label_font_size` otherwise), and `legend_options["font_size"]` replaces `legend_font_size`; the
+other text sizes and the `interpreter` of `options` apply. Unknown keys raise `ValueError` that names the record:
+`unknown projection style option`, `unknown marker option`, `unknown line option`, `unknown text option`, or
+`unknown legend option`. A marker name outside `MarkerShapeName` raises `ValueError` that lists the names.
+`XRaySession.projection_style()` returns the style of an X-Ray configuration, and
+`XRaySession.projection_svg_with_style` draws a current projection with any style (see `XRAY_INTERFACES.md`).
+Theory: the layers are separate diagnostics, not the acceptance set of a requirement space. Physical feasibility and
+performance are labeled independently, so a physically infeasible row that also violates a requirement shows both
+marks. A rejected row has an unavailable model response, not a finite violation, so it draws no requirement mark.
+
+## Batch figures
+
+```python
+OptionValueSourceName: TypeAlias = Literal['executed', 'declared']
+
+class BatchFigureRun(TypedDict):
+    id: str
+    family: str
+    history: SsoRunHistory
+    is_reference: bool
+
+class BatchMeasureScale(TypedDict, total=False):
+    normalization: float | None
+    history_label: str
+    final_label: str
+    notes: Sequence[str]
+    measure_reference: tuple[float, str] | None
+
+class BatchViewOptions(TypedDict, total=False):
+    column: FigureColumnName
+    max_points: int
+
+class SensitivityPoint(TypedDict, total=False):
+    option_value: Required[float]
+    measure: Required[float]
+    evaluations: Required[float]
+    purity: Required[float]
+    started_rate: float | None
+
+class SensitivityView(TypedDict):
+    option_name: str
+    reference_id: str
+    value_source: OptionValueSourceName
+    reference: SensitivityPoint
+    individual: Sequence[SensitivityPoint]
+    others: Sequence[SensitivityPoint]
+
+def batch_measure_scale_relative(normalization: float, source: str) -> BatchMeasureScale:
+    ...
+
+def batch_comparison_svgs(runs: Sequence[BatchFigureRun], *, box_run: SsoRunHistory | None=None, scale: BatchMeasureScale | None=None, options: BatchViewOptions | None=None) -> list[NamedPlot]:
+    ...
+
+def batch_sensitivity_svg(view: SensitivityView, *, scale: BatchMeasureScale | None=None, options: BatchViewOptions | None=None) -> SvgPlot:
+    ...
+
+def export_component(name: str) -> str:
+    ...
+
+def identifier(text: str) -> str:
+    ...
+```
+
+`batch_comparison_svgs` draws the runs of a batch, in case order, and the optional box run of a component batch in
+three views: `PerformanceComparison-Evaluations` (measure and sample purity over the total evaluations),
+`PerformanceComparison-Cost` (last measure against total evaluations with the non-dominated runs; only when the finite
+totals of the runs take more than one distinct value), and `PerformanceComparisonFinal` (a dot chart with one row per
+run). A run reads `cumulative_evaluations`, `purity`, and `measure_before_trim` of its history; each history needs at
+least one iteration. `family` is the reference ID of the case, or its own ID when it has none, and `is_reference` marks
+an ID that is the reference of some drawn case. Reference runs are dark grey with diamonds, the box run is neutral and
+dashed with squares, and an open marker means a last sample purity below 1. No runs and no box run give an empty list.
+`batch_sensitivity_svg` draws one one-option-at-a-time selection: the last measure, the total evaluations, and the
+last purity against the option value. Blue points joined by a line show the `individual` runs, which differ from the
+reference in this option alone; grey dots show every related run, `others` included. `value_source` names where the
+option values come from: `"executed"` (the options that each run used) or `"declared"` (the batch cases).
+`scale=None` keeps the raw measure ("measure V"); `batch_measure_scale_relative(normalization, source)` returns the
+scale of measures divided by a box measure, with the guide line `V = V_box`. `export_component` encodes a case ID or
+option name as one portable folder name (percent-encoded UTF-8 bytes; `.` becomes `%2E`, so no name climbs folders).
+`identifier` returns the figure text of an ID as typed: control characters become `?`, and a `^` that the label markup
+would draw as a power keeps its form. The views apply it to every drawn ID; use it for IDs in caller `notes`.
+Theory: a run is non-dominated when no other run has an equal or larger last measure for equal or fewer evaluations,
+one of them strictly. The front ignores the sample purity, an estimate, so a second front shows the runs with purity 1.
+A sensitivity view compares runs that differ from their reference in one option alone; the other related runs can also
+change other options, so they are only context. The figures describe observed runs: they do not prove that a returned
+region is acceptable, and they do not isolate interacting option effects.

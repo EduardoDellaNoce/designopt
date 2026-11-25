@@ -2254,6 +2254,14 @@ class XRaySession(Generic[MetadataT]):
         """Use checked native inputs and return copied evidence for projection_svg."""
         ...
 
+    def projection_style(self) -> ProjectionStyle:
+        """Return the projection style of the configuration classes and display options, with every field."""
+        ...
+
+    def projection_svg_with_style(self, projection_index: int, style: ProjectionStyle, *, options: PlotOptions | None=None) -> SvgPlot:
+        """Render one current projection with a caller style; None axis labels take the variable labels of the pair."""
+        ...
+
     def export_csv(self, path: str | PathLike[str]) -> None:
         """Use checked native inputs and return copied evidence for export_csv."""
         ...
@@ -3569,3 +3577,52 @@ def movable_node_positions(designs: ArrayLike, definition: TrussApplicationDefin
     ...
 
 __all__ += ['convex_hull_svg', 'convex_hull_scene', 'color_palette_ibm', 'color_palette_okabe_ito', 'color_palette_tol', 'azimuth_rotation_frame_count', 'azimuth_rotation_frame', 'azimuth_rotation_gif', 'truss_structure_svg', 'component_boxes_svg', 'component_regions_svg', 'movable_node_positions']
+
+# SSO run-history views, region-state evolution, box scenes, styled projections, and batch figures.
+from .contracts import BatchFigureRun, BatchMeasureScale, BatchViewOptions, BoxSceneStyle, EvolutionLegend, EvolutionPanel, NamedPlot, ProjectionData, ProjectionStyle, SensitivityView, SsoComparisonOptions, SsoComparisonRun, SsoMetricOptions, SsoRunHistory
+
+def sso_metric_views(history: SsoRunHistory, *, options: SsoMetricOptions | None=None) -> list[NamedPlot]:
+    """Draw the single-run views of one SSO run history; a view without recorded evidence is left out."""
+    ...
+
+def sso_comparison_views(box_runs: Sequence[SsoComparisonRun], component_runs: Sequence[SsoComparisonRun], *, options: SsoComparisonOptions | None=None) -> list[NamedPlot]:
+    """Draw the comparison views of several box and component run histories with one style per run."""
+    ...
+
+def component_evolution_svg(panel: EvolutionPanel, *, legend: EvolutionLegend | None=None, options: PlotOptions | None=None) -> SvgPlot:
+    """Draw the supplied region states and classified samples of one component in one iteration, one or two coordinates."""
+    ...
+
+def component_evolution_scene(panel: EvolutionPanel, *, legend: EvolutionLegend | None=None) -> Scene3d:
+    """Build the 3D scene of one region-state evolution panel of three coordinates."""
+    ...
+
+def box_scene(lower: ArrayLike, upper: ArrayLike, *, dimensions: Sequence[int] | None=None, style: BoxSceneStyle | None=None) -> Scene3d:
+    """Build the scene of a three-dimensional box: twelve edges and, with alpha above zero, six faces."""
+    ...
+
+def projection_svg(data: ProjectionData, *, style: ProjectionStyle | None=None, options: PlotOptions | None=None) -> SvgPlot:
+    """Draw one projection pair as layered markers with interval guides and the solution box."""
+    ...
+
+def batch_measure_scale_relative(normalization: float, source: str) -> BatchMeasureScale:
+    """Return the measure scale of a component batch whose measures are divided by a box measure."""
+    ...
+
+def batch_comparison_svgs(runs: Sequence[BatchFigureRun], *, box_run: SsoRunHistory | None=None, scale: BatchMeasureScale | None=None, options: BatchViewOptions | None=None) -> list[NamedPlot]:
+    """Draw the batch comparison views of several runs and an optional box run."""
+    ...
+
+def batch_sensitivity_svg(view: SensitivityView, *, scale: BatchMeasureScale | None=None, options: BatchViewOptions | None=None) -> SvgPlot:
+    """Draw the one-option sensitivity view of one selection."""
+    ...
+
+def export_component(name: str) -> str:
+    """Return a case ID or option name as one portable, distinct folder name."""
+    ...
+
+def identifier(text: str) -> str:
+    """Return a case ID or option name as figure text that reads as typed."""
+    ...
+
+__all__ += ['sso_metric_views', 'sso_comparison_views', 'component_evolution_svg', 'component_evolution_scene', 'box_scene', 'projection_svg', 'batch_measure_scale_relative', 'batch_comparison_svgs', 'batch_sensitivity_svg', 'export_component', 'identifier']

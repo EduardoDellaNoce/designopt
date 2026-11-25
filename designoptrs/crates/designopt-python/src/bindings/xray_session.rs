@@ -1258,6 +1258,48 @@ impl PyXRaySession {
         })
     }
 
+    /// Return the projection style of the session configuration, as the DesignOptPy X-Ray app
+    /// passes its classes and display options to `plot_projection`.
+    ///
+    /// Output: a `ProjectionStyle` mapping with every field (an unset override is None): the
+    /// requirement colors and labels of the performance quantities (one "Bad design" class with
+    /// the common bad class, `marker_criterion` None), and the marker, line, and text overrides of
+    /// the display options, in typographic points. `axes_labels` is None, because the labels depend
+    /// on the pair. Errors (`ValueError`): invalid display options, an `edgecolors` without or
+    /// different from `facecolors`, and a set window-only option (`draggable_lines_color`,
+    /// `draggable_line_options`, `patch_relative_width`, `patch_alpha`, `patch_options`).
+    fn projection_style<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        let style =
+            designopt_xray::projection_style(self.inner.domain.config()).map_err(xray_error)?;
+        super::plotting_sso::projection_style_to_python(py, &style)
+    }
+
+    /// Render one current projection with a caller style, as the DesignOptPy X-Ray app draws it.
+    ///
+    /// Inputs: `projection_index`, a retained panel; `style`, a `ProjectionStyle` mapping (such as
+    /// `projection_style()`, or `{}` for the default style; see `projection_svg`); `options`, the
+    /// plot options. With `style["axes_labels"]` None, the axes take the labels of the pair's
+    /// variables; without explicit limits, they span the design-space bounds of the pair. Errors:
+    /// `RuntimeError` without current projections, `ValueError` for an invalid panel index, style,
+    /// or plot option.
+    #[pyo3(signature = (projection_index, style, *, options=None))]
+    fn projection_svg_with_style(
+        &self,
+        #[pyo3(from_py_with = super::scalars::checked_extract)] projection_index: usize,
+        style: &Bound<'_, PyDict>,
+        options: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<super::plotting::PySvgPlot> {
+        let style = super::plotting_sso::projection_style_from_python(Some(style))?;
+        let options = super::plotting::plot_options(options)?;
+        let svg = self
+            .inner
+            .projection_svg_with_style(projection_index, &style, &options);
+        take_error(&self.errors)?;
+        Ok(super::plotting::PySvgPlot {
+            inner: svg.map_err(xray_error)?,
+        })
+    }
+
     /// Write current native sample tables to a new path; native export refuses existing files and removes incomplete writes.
     fn export_csv(&self, path: PathBuf) -> PyResult<()> {
         let result = self.inner.export_csv(path);
