@@ -9,13 +9,13 @@
 //!
 //! Theory: an ellipse has a center `v`, two semi-axes `a` and `b`, and a counterclockwise rotation `theta`.
 //! A semi-axis is the distance from the center to the boundary along one principal direction.
-//! The model moves each design to the center (`x - v`), rotates the offset by `-theta` into the
+//! The model subtracts the center from each design (the offset `x - v`), rotates the offset by `-theta` into the
 //! principal-axis frame (the coordinates `u_1`, `u_2`), and divides each coordinate by its semi-axis.
 //! The sum `m(x) = (u_1/a)^2 + (u_2/b)^2` is the normalized squared radius. This affine map takes the
 //! boundary to the unit circle, so `m(x) = 1` exactly on the boundary.
 //! Two separate measures let a requirement-space rule combine performance and physical feasibility in
 //! different ways (for example, accept good designs but count only physically feasible ones as useful).
-//! The requirement of each column is a lower limit of `-inf` and an upper limit of one.
+//! The requirement of each column has no lower limit (`-inf`) and the upper limit one.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
