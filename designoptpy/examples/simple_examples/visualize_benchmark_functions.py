@@ -1260,7 +1260,7 @@ def plot_benchmark_3d_projection(
         s=6,
         gid="selected-response",
     )
-    figure.colorbar(response, ax=panels[0], label=response_label, shrink=0.7)
+    figure.colorbar(response, ax=panels[0], label=response_label, shrink=0.7, pad=0.15)
     panels[0].set_title("Selected response")
     panels[1].scatter(
         designs[good, 0],

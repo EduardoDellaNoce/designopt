@@ -91,6 +91,8 @@ A script run and a plain function call print, save, and show the same output.
   Then they open the interactive X-Ray window.
 - The continuous-area and drone product-family studies also make many diagnostic figures, the case figures.
   A study saves each case figure and closes it at once. It shows only its summary figures.
+  The surrogate study (`benchmarking_surrogate.py`) does the same with its snapshot figures, one per method and retained model:
+  it shows only its comparison and results figures.
 - `point_optimization.py` and `starting_recipes.py` call two entry functions, so each script run creates two run folders.
 
 These scripts have figures or a window:
@@ -98,7 +100,7 @@ These scripts have figures or a window:
 | Folder | Scripts with figures or a window |
 | --- | --- |
 | [tutorials](tutorials/README.md) | `tutorial_02_box_solution_space.py`, `tutorial_03_surrogate_model.py`, `tutorial_06_point_optimization.py`, `tutorial_09_component_solution_space.py`, and `starting_recipes.py` |
-| [simple_examples](simple_examples/README.md) | `inspect_optimization_decisions.py` and `visualize_benchmark_functions.py` |
+| [simple_examples](simple_examples/README.md) | `inspect_optimization_decisions.py`, `visualize_benchmark_functions.py`, and `benchmarking_surrogate.py` |
 | [application_examples](application_examples/README.md) | `continuous_area_stiffness.py`, `uav_product_family.py`, `xray_session.py`, and `xray_stored_data.py` |
 
 The other scripts draw no figure.
@@ -151,8 +153,10 @@ Some example studies are long; the [run-time table](#relative-run-times) compare
   Its module docstring shows the call.
 - `uv run python <script> --fast-first-run` runs these small settings directly.
   Add `--no-save` and `--no-show` for a short run with no file and no window.
-- From Python, pass them as keywords, for example `run(**FAST_FIRST_RUN)`.
-  Then you can still change any other keyword.
+- From Python, pass them in the form that the study defines.
+  Keyword settings: `run(**FAST_FIRST_RUN)`; then you can still change any other keyword.
+  An options record: `run_surrogate_sweep(FAST_FIRST_RUN)` or `uav_product_family.run(FAST_FIRST_RUN)`;
+  change other settings with `dataclasses.replace(FAST_FIRST_RUN, ...)`.
 - Smaller settings reduce work and can change solution quality.
 
 The tutorials have no `FAST_FIRST_RUN`, because every lesson is short.
@@ -202,10 +206,10 @@ The tutorials are all short; the [tutorial guide](tutorials/README.md#relative-r
 | `simple_examples/point_optimization.py` | about 0.7 | none | short |
 | `simple_examples/product_family_design.py` | about 0.7 | none | short |
 | `simple_examples/data_to_model_to_solution_space.py` | about 1.1 | none | short |
-| `simple_examples/visualize_benchmark_functions.py` | about 1.8 | none | short |
+| `simple_examples/visualize_benchmark_functions.py` | about 6 | about 3 | short |
 | `simple_examples/inspect_optimization_decisions.py` | about 2.3 | none | short |
 | `simple_examples/benchmarking_solution_compensation_spaces.py` | about 140 | about 2.5 | long |
-| `simple_examples/benchmarking_surrogate.py` | about 150 | about 1.9 | long |
+| `simple_examples/benchmarking_surrogate.py` | about 500 (one run, upper estimate) | about 3.6 | long |
 | `application_examples/quadrotor_uav.py` | about 0.3 | none | short |
 | `application_examples/truss_analysis.py` | about 0.6 | none | short |
 | `application_examples/engineering_applications.py` | about 0.7 | none | short |
@@ -215,7 +219,10 @@ The tutorials are all short; the [tutorial guide](tutorials/README.md#relative-r
 | `application_examples/continuous_area_stiffness.py` | about 1700 (estimate) | about 12 | very long |
 | `application_examples/uav_product_family.py` | about 3000 | about 19 | very long |
 
-The default runs of the four long studies were not measured again.
+On 2026-11-25, the rows of `visualize_benchmark_functions.py` and `benchmarking_surrogate.py` were measured again while other work loaded the computer heavily.
+Each of their runs ran directly after a run of `solution_space_sphere.py`, and each ratio divides the shortest time of the script by the shortest time of these reference runs.
+The default surrogate study ran once (1,363 s). Its ratio divides by the shortest reference run of that session (2.7 s), so it is an upper estimate.
+The default runs of the other long studies were not measured again.
 Their values come from earlier measurements, which also opened no window.
 
 The default continuous-area study is too long for one timed run, so its value is an estimate.

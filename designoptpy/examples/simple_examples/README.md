@@ -45,13 +45,17 @@ The [bounded starting recipes](../tutorials/README.md#choose-a-bounded-workflow)
 Each script prints its results and saves them in a new `RESULTS/<workflow>/<timestamp>` folder below the current folder.
 The folder holds `Console Output.txt`, a copy of the console output.
 `point_optimization.py` runs two workflows, so it saves two folders.
-`inspect_optimization_decisions.py` and `visualize_benchmark_functions.py` also draw figures.
+`inspect_optimization_decisions.py`, `visualize_benchmark_functions.py`, and `benchmarking_surrogate.py` also draw figures.
 They save each figure as a Portable Network Graphics (PNG) file in the run folder.
 At the end, they show the figures and wait until you close the windows.
-The other examples draw no figure.
+Examples that this section does not name draw no figure.
 
+- `visualize_benchmark_functions.py` also saves `benchmark_summaries.json` and one `<key>_retained.npz` file per benchmark.
+- `benchmarking_surrogate.py` also saves its record files: `<key>-run-<run>.json` and `<key>-run-<run>.npz` per benchmark and run, and `study.json`.
+  It saves one snapshot figure per method and retained model and closes each one at once.
+  It shows only its comparison and results figures.
 - `--no-save` writes no file. Every script accepts it.
-- `--no-show` opens no window. Only the two scripts with figures accept it.
+- `--no-show` opens no window. Only the scripts with figures accept it.
 
 A call of an entry function from Python saves and shows the same output.
 Its keywords select the same choices:
@@ -74,59 +78,76 @@ The windows open only after the run folder closes, because the run folder copies
 
 | Example | Purpose | Output when run directly |
 | --- | --- | --- |
-| [visualize_benchmark_functions.py](visualize_benchmark_functions.py) | Inspect analytical test functions before comparing algorithms. | A statistics table, and a surface and a classification projection for each of four two-variable benchmarks. Import its plotting functions to create other curves, surfaces, or projections. |
+| [visualize_benchmark_functions.py](visualize_benchmark_functions.py) | Inspect analytical test functions before comparing algorithms. | A statistics table of 28 benchmarks from bounded summaries (batched evaluation, at most 20,000 retained rows each), the saved summaries, and a view of each benchmark: a curve, a surface and a good and bad projection, or a 3-D view of three or more variables. `output_index` selects the displayed output. Import its plotting functions to create other views. |
 | [benchmarking_solution_compensation_spaces.py](benchmarking_solution_compensation_spaces.py) | Compare two evaluator configurations that adjust some variables to compensate for fixed choices in others. | Found-satisfying and returned-violating compensation counts for every catalogue benchmark with A-space and B-space variables. Read tutorial 05 first. |
-| [benchmarking_surrogate.py](benchmarking_surrogate.py) | Compare random sampling and active learning when training Gaussian-process approximations. | Classification-error curves printed as tables across training-set sizes, measured on 100,000 test designs. Read tutorial 03 first. |
+| [benchmarking_surrogate.py](benchmarking_surrogate.py) | Compare four ways to choose training designs at an equal budget of new reference evaluations: random sampling and Bayesian, top-down, and support vector machine (SVM) active learning. | Holdout error rates and false-positive and false-negative rates of every retained model on 100,000 holdout designs, record files, and comparison, results, and snapshot figures. Read tutorial 03 first. `surrogate_regression.py` holds the Gaussian-process regression lesson of the former tutorial 03. |
 
 The library registry `designoptpy.point.benchmarks.BENCHMARK_REGISTRY` defines objectives, bounds, output limits, and variable partitions.
 The default call of each study runs the full study, so the two studies are the longest simple examples.
 The [run-time table](../README.md#relative-run-times) compares them with the other examples.
 
-- Each study module defines `FAST_FIRST_RUN`, the small settings of a short first run.
-  These are the former defaults of the study.
+- Each study module and `visualize_benchmark_functions.py` define `FAST_FIRST_RUN`, the reduced settings of a short first run.
+  For the compensation study, these are its former defaults.
 - `uv run python examples/simple_examples/benchmarking_surrogate.py --fast-first-run` runs them directly.
-- From Python, `run_surrogate_sweep(**FAST_FIRST_RUN)` runs them.
+- From Python, `run_surrogate_sweep(FAST_FIRST_RUN)` runs the reduced surrogate study: there, `FAST_FIRST_RUN` is an options record.
+  Change other settings with `dataclasses.replace(FAST_FIRST_RUN, ...)`.
+  `visualize_benchmark_functions.run(**FAST_FIRST_RUN)` runs the reduced visualization.
 - `run_compensation_sweep` and `run_surrogate_sweep` print their summary tables at the end and save the console output in a new `RESULTS/<study>/<timestamp>` folder.
   `results_folder=None` writes no file.
-- Direct script execution also reports current work through a progress callback.
-  Without a callback, a call prints only the run folder and the summary.
+- Direct execution of the compensation study also reports current work through a progress callback.
+  Without a callback, a compensation call prints only the run folder and the summary.
+- The surrogate study prints a progress line for each benchmark, run, and method as the work occurs.
 
 Select benchmarks and sample counts explicitly for a bounded study.
-For live surrogate progress in a session, supply a callback:
+The surrogate study takes one options record:
 
 ```python
-from examples.simple_examples.benchmarking_surrogate import run_surrogate_sweep
+from examples.simple_examples.benchmarking_surrogate import (
+    SurrogateStudyOptions,
+    run_surrogate_sweep,
+)
 
-results = run_surrogate_sweep(
-    benchmark_keys=("Booth",),
-    budgets=(10, 15),
-    n_test_samples=200,
-    fast_model_fitting=True,
-    progress=lambda key, stage, count: print(key, stage, count, flush=True),
+result = run_surrogate_sweep(
+    SurrogateStudyOptions(
+        benchmark_keys=("Booth",),
+        additional_sample_budget=8,
+        number_holdout_samples=2_000,
+        fast_model_fitting=True,
+    ),
+    results_folder=None,
 )
 ```
 
-The surrogate callback receives a benchmark key, a stage, and a count while work occurs:
+It prints these progress lines while the work occurs:
 
-- `random-fit` and `active-fit` start requested training-row checkpoints.
-- `active-learning` starts the requested training-row target.
-- `active-round` reports completed acquisition rounds.
+- `Benchmark <key>, run <r>/<n>:` starts one benchmark run.
+- `<n0> initial observations; holdout of <N> designs: <good> good, <bad> bad.` reports the shared data.
+- `Training <method> with at most <budget> new observations...` starts a method.
+- One line per method then reports its observed training designs, its stop reason, its retained models, its final holdout error, and its training and validation times.
+
+The trainers also write progress records through their module loggers (`designoptpy.surrogate.*`).
+Direct execution shows them with `logging.basicConfig(level=logging.INFO)`.
 
 The compensation callback receives `(benchmark_key, mode_name, repetition)` before it evaluates each mode.
 Repetition is one-based.
 A callback exception stops the study.
-Neither callback changes the selected scientific policy.
+The callback does not change the selected scientific policy.
 
 Scope of the studies:
 
 - The compensation example has no independent B-space witness search and draws no figure.
-- The surrogate example compares random Gaussian-process sampling with active learning only.
+- The surrogate example compares four methods, each with at most `additional_sample_budget` new reference evaluations:
+  `random` (one Latin hypercube sample with a Gaussian process refitted at each checkpoint), `bayesian` (the most uncertain prediction of each output),
+  `top-down` (designs near the predicted requirement limits, plus exploration rounds), and `svm` (the candidate nearest the SVM decision boundary).
 - By default, every Gaussian-process fit of the surrogate example selects its kernel and basis by cross-validation, as the default `GaussianProcessSurrogate` does.
-- `fast_model_fitting=True` fits one fixed family instead (squared-exponential kernel, constant basis).
-  It skips about 100 selection fits per output in every fit, so it is faster.
+  Every two-class SVM fit searches its box constraint and kernel scale with 50 random trials.
+- `fast_model_fitting=True` fits one fixed Gaussian-process family instead (squared-exponential kernel, constant basis),
+  and the SVM with the box constraint 1 and the kernel scale `sqrt(d)` without a search.
+  It skips about 100 selection fits per output in every Gaussian-process fit, so it is faster.
   It can change accuracy and the designs that active learning selects. It is off by default.
 
-Import `plot_benchmark` from `examples.simple_examples.visualize_benchmark_functions` to create supported one- and two-dimensional figures.
+Import `plot_benchmark` from `examples.simple_examples.visualize_benchmark_functions` to create the views of any benchmark.
+It returns a dictionary of figures keyed by view name: `curve`, `surface`, `projection`, or `projection-3d`.
 Save a returned Matplotlib figure with `figure.savefig(path)`.
 To display a curve, surface, or projection, supply an interactive figure to its concrete plot helper.
 From a session with a graphical Matplotlib backend, run:
@@ -147,7 +168,7 @@ finally:
     plt.close(figure)
 ```
 
-`plot_benchmark_2d_surface` and `plot_benchmark_2d_projection` also accept a caller-owned figure.
+`plot_benchmark_2d_surface`, `plot_benchmark_2d_projection`, and `plot_benchmark_3d_projection` also accept a caller-owned figure.
 The helpers add their axes without clearing existing figure content.
 Their defaults and `plot_benchmark` return unmanaged figures for saving or embedding in an application.
 An unmanaged figure has no window controller and cannot display itself with `figure.show()`.
@@ -155,16 +176,21 @@ The entry function `run` passes each figure of `plot_benchmark` to `matplotlib.p
 This call adds the figure to the pyplot figure list and gives it a window controller, so `matplotlib.pyplot.show()` can display it.
 Read the function docstrings, their help text, for other plotting entry points.
 
-`compute_benchmark_statistics` evaluates a complete one- or two-dimensional grid, or random designs in higher dimensions, in one call.
-The two-dimensional setting is levels per axis: `n_levels_2d=100` requests 10,000 evaluations.
+`compute_benchmark_statistics` evaluates a complete one- or two-dimensional grid, or random designs in higher dimensions, in batches of at most `batch_size` rows.
+The two-dimensional setting is a row budget: `n_samples_2d=10_000` gives the 100 by 100 grid, and `n_samples_2d=7` gives the 2 by 3 grid of six rows.
+The result reports both the requested budget and the evaluated rows.
 A grid with two or more levels per axis includes both bounds.
 A one-level axis uses its midpoint.
-Higher-dimensional samples use a private NumPy random generator.
-The result keeps every evaluated design, output, and label.
-The default sizes evaluate at most 20,000 rows.
+Higher-dimensional samples use a private NumPy random generator; the default draws 1,000,000 rows.
+Every evaluated row enters the counts, the extrema, the mean, and the standard deviation.
+The result keeps at most `max_retained_points` rows (default 20,000), the retained rows, spread evenly over the evaluation order.
+The median is reported only when every evaluated row is retained; otherwise it is unavailable (`None`, `n/a` in the table).
+`output_index` selects the output that the views show; the good and bad labels always use every output requirement.
 Reported minima are observed sample minima, not certified continuous minima.
 
-Complete two-dimensional grids with at least two levels per axis support surface plots.
+Complete retained two-dimensional grids with at least two levels per axis support surface plots.
+A benchmark with three or more variables gets a 3-D view of its first three coordinates in three panels:
+the retained designs colored by the displayed output, the good ones, and the bad ones.
 By default, plot helpers return caller-owned, unmanaged `Figure` objects.
 These defaults open no windows and create no global pyplot figures.
 Save them with `figure.savefig(...)`.
@@ -177,13 +203,13 @@ from examples.simple_examples.visualize_benchmark_functions import (
     plot_benchmark,
 )
 
-statistics = compute_benchmark_statistics("Booth", n_levels_2d=50)
+statistics = compute_benchmark_statistics("Booth", n_samples_2d=2_500)
 figures = plot_benchmark("Booth", statistics=statistics)
 try:
-    for index, figure in enumerate(figures):
-        figure.savefig(f"booth-projection-{index}.png")
+    for name, figure in figures.items():
+        figure.savefig(f"booth-{name}.png")
 finally:
-    for figure in figures:
+    for figure in figures.values():
         figure.clear()
 ```
 
@@ -192,13 +218,13 @@ finally:
 `run_compensation_sweep` and `run_surrogate_sweep` accept an optional `executor`, for example a `concurrent.futures.ProcessPoolExecutor`.
 Without one (the default), they run their units one after another in the current process.
 
-- A unit is one benchmark repetition of the compensation study, or one benchmark of the surrogate study.
+- A unit is one benchmark repetition of the compensation study, or one benchmark and run of the surrogate study.
   Each unit draws from its own seed and builds its own evaluators or generators, so the results do not depend on the executor.
 - The searches and fits are many small Python-level calls that hold the interpreter lock, so threads give little; processes work in parallel.
-- With an executor, the progress callback runs in the current process after the result of a unit arrives, in benchmark and repetition order.
-  The surrogate study needs a picklable `active_learning_function`, such as the default `train_active`.
-- The total work stays the same. In one measurement with four processes, the fast compensation settings with four repetitions took 4.9 s instead of 10.1 s,
-  and four surrogate benchmarks with budgets (10, 12, 14) and 5,000 test designs took 28 s instead of 81 s.
+- With an executor, the compensation progress callback runs in the current process after the result of a unit arrives, in benchmark and repetition order.
+  The surrogate study prints the progress lines of each unit when its result arrives, in unit order.
+  Its records travel by pickling, so every retained model must be picklable; the Gaussian-process and scikit-learn SVM models are.
+- The total work stays the same. In one measurement with four processes, the fast compensation settings with four repetitions took 4.9 s instead of 10.1 s.
 
 ### Compensation study
 
@@ -218,21 +244,28 @@ Without one (the default), they run their units one after another in the current
 
 ### Surrogate study
 
-- Surrogate comparisons use nested random sample sets and paired initial designs.
-- Each benchmark runs one active-learning call, without a restart between checkpoints.
-  The learner fits a model after each acquired row. Each checkpoint reuses the learner's model whose training designs and measures equal the acquired rows up to that count.
-  It fits a new model only when no learner model matches, for example for an injected learner that does not use the study factory.
-  The fit is deterministic for the same rows, so the reused model equals a new fit, and the error rates do not change.
-  After an early stop, budgets that share one observed count share one error-rate computation.
-- The default test set holds 100,000 designs.
-  An error fraction `p` from `N` test designs has the standard error `sqrt(p * (1 - p) / N)`, about 0.0007 near `p = 0.05`.
-- The zero exploration factor ranks signed predicted-mean margins near the requirement boundary.
-  It does not select designs solely by the largest Gaussian-process deviation.
-- The acquisition function is `gaussian_straddle_acquisition`.
-  Its score is a boundary-seeking heuristic, not a probability of misclassification.
-- Active-learning checkpoints report actual observed training rows and requested rows separately.
-- If initialization returns no model, the benchmark study stops with the termination reason of the learner.
-  An early acquisition stop therefore cannot appear to have reached every requested training count.
+- All methods of one benchmark and run start from the same uniform initial observations and are measured on the same independent holdout set.
+  Each benchmark, run, and purpose (`initialization`, `holdout`, and each method name) has its own random stream, derived from `random_seed` and recorded as a `RngStreamIdentity` (see `benchmark_streams.py`).
+  Holdout draws therefore never repeat training draws, and the other selected benchmarks never change a benchmark's results.
+- Each active-learning method runs as one trainer call that resumes the shared initial model, so the top-down cadences run as scheduled.
+  The trainers never evaluate a design twice, so new observations equal new reference evaluations.
+- The study keeps a snapshot of the model at the checkpoints `number_initial_samples + {0, checkpoint_stride, ..., budget}`:
+  for each checkpoint, the first model whose training-design count reaches it, or the final model.
+  One update can add several designs, so a retained model can hold more designs than its checkpoint.
+- Each method record reports the observed training counts of its retained models and the stop reason of its trainer
+  (`evaluation-budget`, `iterations-completed`, or `no-novel-designs`); it never reports a requested count as reached.
+- Each retained model is measured on the holdout set: the error rate, the false-positive and false-negative masks, and the conditional rates.
+  A false positive is a bad design that the model accepts, and a false negative a good design that it rejects.
+  The false-positive rate divides by the bad holdout designs, the false-negative rate by the good ones.
+  A rate is NaN when its class is absent, because an absent class is no evidence of zero error.
+- The default holdout set holds 100,000 designs.
+  An error rate `p` from `N` holdout designs has the standard error `sqrt(p * (1 - p) / N)`, 0.00044 at `p = 0.02` for `N = 100,000`.
+- Labels use every output requirement, so two-output benchmarks such as `MicroActuator3D` work; `output_index` selects only the output that the figures show.
+  A benchmark without bad designs (regime `all-good-shape-only`, for example `Levy-2`) gets a `shape-only` record, and no method trains on it.
+- The default benchmark `MicroActuator3D-Log10Voltage` models `log10` of the pull-in voltage with the limit 2.
+  It has the same good and bad designs as `MicroActuator3D`, which models volts with the limit 100 V; the scale changes only what the Gaussian process fits.
+- `load_surrogate_record(path)` reads a saved record back without models, and `plot_benchmarking_surrogate` from `benchmarking_surrogate_figures.py` redraws its figures without training.
+  `plot_surrogate_snapshot(record, method, index)` draws one retained model for interactive inspection.
 
 A single seeded curve describes one run.
 A seed initializes the random number generator for repeatable sampling.

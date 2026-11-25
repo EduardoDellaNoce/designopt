@@ -42,12 +42,13 @@ Each component distribution and the X-Ray application has its own changelog:
     Without `keep_figures`, the call closes its figures before it returns.
     A function draws a figure only when it saves, shows, or keeps it.
     These functions are the `run()` of tutorials 02, 03, 06, and 09, `starting_recipes.run_region`, `inspect_optimization_decisions.run`,
-    the new `visualize_benchmark_functions.run`, `continuous_area_stiffness.run`, `uav_product_family.run`,
-    `xray_session.run`, and `xray_stored_data.run`.
+    the new `visualize_benchmark_functions.run`, `benchmarking_surrogate.run_surrogate_sweep`, `continuous_area_stiffness.run`,
+    `uav_product_family.run`, `xray_session.run`, and `xray_stored_data.run`.
   - The windows open only after the run folder closes, because an open run folder holds a process-wide lock on the console streams.
     `Console Output.txt` is then complete before a window opens.
-  - Large sets of diagnostic figures, the case figures of the continuous-area and drone product-family studies,
-    are saved and closed at once. They are never shown or kept. Only the summary figures are shown or kept.
+  - Large sets of diagnostic figures, the case figures of the continuous-area and drone product-family studies and the
+    snapshot figures of the surrogate study, are saved and closed at once. They are never shown or kept.
+    Only the summary figures are shown or kept.
   - The functions draw and save their figures with pyplot interactive mode off (`with matplotlib.pyplot.ioff():`), and then restore the previous mode.
     After `matplotlib.pyplot.ion()`, for example in IPython with a window backend, no window therefore opens before the show step, and `show_figures=False` opens none.
     A call that fails while it draws or saves closes the summary figures that it created, also in `continuous_area_stiffness.run` and `draw_family_figures`.
@@ -95,8 +96,8 @@ Each component distribution and the X-Ray application has its own changelog:
     and its projections differed from those of a saved or shown run with the same seed.
     A failed run keeps its run folder with the console log and the workbook copy, publishes no export, and releases its window.
   - New entry functions: `geometric_models.run` prints and returns the ellipse scores and origin distances of the script.
-    `visualize_benchmark_functions.run` prints the statistics table and saves and shows a surface and a projection
-    figure for each of the four default benchmarks, eight figures in all. Before, the script printed only the table.
+    `visualize_benchmark_functions.run` prints the statistics table and saves and shows the views of each selected benchmark
+    (see the **Breaking:** bullet of the catalogue summaries below). Before, the script printed only the table.
   - The summary prints moved from the script main blocks into the entry functions, so the console log records them.
     The tutorials and the truss, quadrotor, seed-search, sphere, product-family, and data-to-model `run()` functions
     print their results on every call, also with `results_folder=None`.
@@ -117,13 +118,17 @@ Each component distribution and the X-Ray application has its own changelog:
   and return when the user closes it.
 - **Result-signal change:** the example defaults change from short test budgets to the full configurations.
   Default counts, measures, error curves, statuses, and costs change, and several default runs are long.
-  Pass the former values for the former behavior; each `FAST_FIRST_RUN` holds them.
-  Tradeoff: on one development computer, the default runs of the surrogate and compensation studies each
-  took about 75 to 100 times as long as their fast first runs. The default continuous-area study is estimated at about
+  Pass the former values for the former behavior; each `FAST_FIRST_RUN` holds them, except the reduced configurations of the
+  rewritten surrogate study and of the continuous-area study.
+  Tradeoff: on one development computer, the default run of the compensation study took about 75 to 100 times as long as
+  its fast first run, and the default run of the four-method surrogate study took about 120 times as long as its fast
+  first run (one default run of 1,363 s while other work loaded the computer, so an upper estimate).
+  The default continuous-area study is estimated at about
   230 times its fast first run; its `FAST_FIRST_RUN` holds small budgets, not the former values.
-  - `benchmarking_surrogate.run_surrogate_sweep`: checkpoints 10, 15, 20, 25, and 30 (formerly 10, 15, 20, and 30),
-    100,000 test designs (2,000), and Gaussian-process fits that select their kernel and basis (a fixed family).
-    The new option `fast_model_fitting=True` restores the fixed family: faster, but it can be less accurate. It is off by default.
+  - `benchmarking_surrogate.run_surrogate_sweep`: the full four-method study (see its **Breaking:** bullet below): 10 initial designs,
+    at most 42 new designs per method, 100,000 holdout designs, Gaussian-process fits that select their kernel and basis, and
+    SVM fits that search their hyperparameters. The option `fast_model_fitting=True` fits fixed families instead:
+    faster, but it can be less accurate. It is off by default.
   - `benchmarking_solution_compensation_spaces.run_compensation_sweep`: every catalogue benchmark with A-space and B-space
     variables (formerly six), 10 repetitions (2), and 50 A-space samples per repetition (20).
   - `continuous_area_stiffness.run` (breaking) runs a batch study and returns a `ContinuousAreaStudy` with one
@@ -173,6 +178,52 @@ Each component distribution and the X-Ray application has its own changelog:
   estimates the fewest designs with cliques, repeats a genetic algorithm study, and optimizes multi-start independent designs.
   Then it compares the family cost with the independent designs and draws the figures (`uav_product_family_figures.py`).
   The default call runs the full study, which is very long; `FAST_FIRST_RUN` and `--fast-first-run` run every step with small budgets.
+- **Breaking:** `simple_examples.visualize_benchmark_functions` summarizes the benchmark catalogue in bounded batches.
+  It evaluates at most `batch_size` rows per call (default 10,000) and keeps at most `max_retained_points` rows per benchmark
+  (default 20,000), the retained rows, spread evenly over the evaluation order. Every evaluated row still enters the good and bad counts,
+  the extrema, and the mean and standard deviation, which merge exactly from the batches. `n_samples_2d`, a row budget (default 10,000),
+  replaces `n_levels_2d` (`n_levels_2d=k` equals `n_samples_2d=k*k`): the largest complete grid within the budget, `floor(sqrt(B))` by
+  `floor(B / floor(sqrt(B)))` levels, is evaluated, and the record reports the budget, the evaluated rows, the grid shape, and the sampling policy.
+  `BenchmarkStatistics` holds `retained_designs`, `retained_measures`, `retained_is_good`, and `retained_row_indices` instead of
+  `design_samples`, `output_values`, and `is_within_desired_limits`, and `percentage_good` becomes a property.
+  `OutputStatistics.median` is `None` (`n/a` in the table, `null` in `benchmark_summaries.json`) unless every evaluated row is retained:
+  an exact median needs every value at once, and the median of the retained rows is not the median of all values.
+  The defaults become the 28-benchmark study list (formerly four two-variable benchmarks) and 1,000,000 rows for three or more variables
+  (formerly 20,000), because batched evaluation removes the memory reason for the smaller count.
+  `plot_benchmark` returns a dictionary keyed by view name (`curve`, `surface`, `projection`, `projection-3d`) instead of a tuple,
+  accepts benchmarks with several outputs, and draws the new three-panel 3-D view `plot_benchmark_3d_projection` for three or more variables:
+  the retained designs colored by the displayed output, the good ones, and the bad ones. `output_index` selects the displayed output;
+  the good and bad labels use every output. `run` gains `n_samples_1d`, `n_samples_2d`, `n_samples_high_d`, `batch_size`,
+  `max_retained_points`, `output_index`, `create_figures`, and `figure_formats`; it saves `benchmark_summaries.json` and one
+  `<key>_retained.npz` per benchmark, and saves the figures with `core.plotting.save_figure` (tight bounding box, so the PNG margins change slightly).
+  The table prints its header first and the rows of each benchmark when it finishes, with the new columns `d` and `Evaluations`.
+  `FAST_FIRST_RUN` holds a reduced configuration (four benchmarks with one to three variables, 20,000 rows for three variables),
+  and the script accepts `--fast-first-run`. Before, every row was kept, the median was always reported, four benchmarks were the default,
+  and three or more variables or more than one output gave no figure.
+- **Breaking:** `simple_examples.benchmarking_surrogate` compares four methods at an equal budget of new reference evaluations:
+  random Latin hypercube sampling and Bayesian, top-down, and support vector machine (SVM) active learning. All methods of one benchmark
+  and run start from shared initial designs and are measured on a shared holdout set. `run_surrogate_sweep(options, *, executor,
+  results_folder, show_figures, keep_figures)` takes one `SurrogateStudyOptions` record and returns a `SurrogateStudyResult` with one
+  `SurrogateBenchmarkRecord` per benchmark and run: the holdout designs, outputs, and labels, and one `SurrogateMethodRecord` per method
+  with its retained checkpoint models, observed counts, stop reason, training rows, timings, and the error rate, the false-positive and
+  false-negative masks, and the conditional rates of each retained model (`holdout_classification_errors`; a rate is NaN when its class
+  is absent). Each benchmark, run, and purpose draws from its own random stream (`benchmark_streams.rng_stream_identity`).
+  Multi-output benchmarks are labeled with every requirement, and `output_index` selects the displayed output; an all-good benchmark
+  gets a `shape-only` record without training. A run folder holds one JSON and NPZ record pair per benchmark and run, rewritten after
+  each trained method, and `study.json`; `load_surrogate_record` reads a record back. The new module `benchmarking_surrogate_figures`
+  draws the comparison, results, and snapshot figures (`plot_benchmarking_surrogate`, `plot_surrogate_snapshot`); the study shows the
+  comparison and results figures and saves and closes the snapshot figures at once. Defaults: `MicroActuator3D-Log10Voltage`,
+  10 initial designs, at most 42 new designs per method, and 100,000 holdout designs. `FAST_FIRST_RUN` is now an options record with a
+  reduced configuration (Booth, 6 initial designs, at most 12 new designs, 10,000 holdout designs, the fast fitting policies).
+  Removed: `DEFAULT_BUDGETS`, `SurrogateSweepSettings`, `ConvergencePoint`, `BenchmarkSurrogateResult`, the former keywords,
+  `active_learning_function`, and `progress`. Reasons: the study now compares the four methods of the established design.
+  The Gaussian-straddle `train_active` arm is replaced, because the top-down limit route scores designs with the same function,
+  `gaussian_straddle_acquisition`. The two are not identical: the removed arm ranked sampled candidates with the exploration factor 0
+  (boundary proximity only), while the top-down limit route optimizes the score from trial starts with the factor 0.5 (`0.5*sigma - d`)
+  and adds exploration rounds. The cumulative `budgets` become `number_initial_samples`, `additional_sample_budget`, and
+  `checkpoint_stride`. Progress lines are printed directly, because the four methods have different stages.
+  Limit: the acquisition searches have an iteration limit (`acquisition_max_iterations`) but no function-evaluation limit,
+  because SciPy SLSQP, the optimizer of the top-down searches, has none.
 - **Result-signal change:** `uav_seed_search.uav_problem` requires a racer speed of at least 60 m/s (formerly 75 m/s)
   and a surveyor hover time of at least 50 min (formerly 90 min). The former values suited a model without the rotor-speed cap;
   with the cap, the racer and surveyor frame regions could not overlap those of the other products.
@@ -217,11 +268,6 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   five workers cut step 2 from about 15 s to about 8 s. `grow_solution_spaces` takes the run entropy instead of a generator.
 - `uav_seed_search.uav_variant_evaluator` returns an evaluator that can be pickled: its model call is a `functools.partial`
   of a module-level function instead of a local closure. The responses do not change.
-- `simple_examples.benchmarking_surrogate`: each active-learning checkpoint reuses the model that the learner fitted on exactly
-  the same rows, and fits a new model only when none matches. Before, every checkpoint fitted a new model on rows that the learner
-  had already fitted. After an early stop, budgets with one observed count share one error-rate computation.
-  The error rates do not change, because the fit is deterministic for equal rows. The `active-fit` progress stage now starts a
-  checkpoint, which can be a reuse. With two benchmarks, budgets (10, 12, 14), and 20,000 test designs, the sweep took 54 s instead of 78 s.
 - Tutorials 02, 03, 06, and 09, `starting_recipes.py`, and `visualize_benchmark_functions.py`
   import Matplotlib and the plotting views only when they need them. Before, every import of these scripts loaded them.
   An import without figures took about 1.2 to 1.8 s instead of 2.1 to 2.6 s. Numbers and figures do not change;
@@ -248,10 +294,9 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   With three runs per component in a small run, step 6 made 94 commonality searches instead of 245.
 - Add the option `executor` (default `None`) to `simple_examples.benchmarking_solution_compensation_spaces.run_compensation_sweep`
   and `simple_examples.benchmarking_surrogate.run_surrogate_sweep`. `None` keeps the serial loops and their progress timing.
-  An executor runs one task per benchmark repetition (compensation) or per benchmark (surrogate); the results do not depend on it.
+  An executor runs one task per benchmark repetition (compensation) or per benchmark and run (surrogate); the results do not depend on it.
   With an executor, progress reports arrive in the calling process after each unit, in benchmark and repetition order.
-  With four processes, the fast compensation settings with four repetitions took 4.9 s instead of 10.1 s,
-  and four surrogate benchmarks with budgets (10, 12, 14) and 5,000 test designs took 28 s instead of 81 s.
+  With four processes, the fast compensation settings with four repetitions took 4.9 s instead of 10.1 s.
 - Add the keyword `workers` (default 1) to `application_examples.continuous_area_stiffness.run`. More workers run the independent runs
   of the study in a process pool; the study record is the same for every worker count. The model and the region factories of a run are
   now `functools.partial` objects of module-level functions, so a run result can be pickled. With four workers, 6 runs with 20 iterations
