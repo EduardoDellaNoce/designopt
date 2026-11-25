@@ -28,7 +28,8 @@
 //! Options replace single settings (see `print_usage`). `--fast-first-run` applies
 //! first, so other options change its budgets.
 //!
-//! A plain run saves `Console Output.txt` and the SVG figures of each component into a new run folder
+//! A plain run saves `Console Output.txt` and the SVG figures of each component (solution spaces, cost
+//! comparison, one figure per searched assignment, and GA run distributions; see the `uav_figures` module) into a new run folder
 //! `RESULTS/application_uav_product_family/YYYY-MM-DD_HH-MM-SS` below the current folder, then opens
 //! the figure index. `--no-show` saves without opening the index, `--no-save` writes no file, and
 //! `--output DIRECTORY` replaces `RESULTS` as the parent of the run folder.

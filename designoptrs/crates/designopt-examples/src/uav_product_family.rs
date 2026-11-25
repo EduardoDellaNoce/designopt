@@ -602,8 +602,8 @@ pub fn project_box(bounds: &DesignBox, columns: &[usize]) -> Result<DesignBox> {
 /// Responses of the stored start designs, evaluated without any search.
 #[derive(Debug, Clone)]
 pub struct StoredDesignPreview {
-    /// Performance of each stored design, one product per row: thrust-to-weight ratio, hover time [min],
-    /// speed [m/s], propeller clearance [m], package size [inch].
+    /// Performance of each stored design, one product per row: thrust-to-weight ratio, hover time in minutes,
+    /// speed in m/s, propeller clearance in metres, package size in inches.
     pub performance: Array2<f64>,
     /// Hull deficit of each component of each stored design, one product per row, in component order
     /// (motor, frame, controller, battery, propeller). A nonpositive deficit lies inside the catalogue hull.
@@ -615,8 +615,8 @@ pub struct StoredDesignPreview {
 /// Inputs: `problem` gives the stored starts (`initial_designs`, one product per row), the payload of each
 /// product, and the battery voltage; `catalogues` gives the five component hulls.
 /// Output: two `(products, 5)` matrices, one product per row in product order. `performance` holds the
-/// thrust-to-weight ratio, the hover time [min], the speed [m/s], the propeller clearance [m], and the
-/// package size [inch]; `physical_feasibility` holds the hull deficit of each component in source units.
+/// thrust-to-weight ratio, the hover time in minutes, the speed in m/s, the propeller clearance in metres, and the
+/// package size in inches; `physical_feasibility` holds the hull deficit of each component in source units.
 /// Each row is one call of `quadrotor_uav_model` with `QuadrotorConfig::new(payload)` and the battery voltage
 /// of the problem.
 ///
