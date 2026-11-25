@@ -361,9 +361,9 @@ def run(
             # Interactive mode would display a figure when it is created; plt.ioff() turns it
             # off here and restores it on exit. figure_style() gives the library look.
             with plt.ioff(), plt.rc_context(figure_style()):
-                # The legend has five entries, two of them long, so the figure is wider than
-                # the one of the box lesson; a narrower figure cuts the legend.
-                figure = plt.figure(figsize=(7.2, 5.4))
+                # The one-column legend holds up to five entries, so the figure is taller than
+                # the one of the box lesson; the axes keep about the same size.
+                figure = plt.figure(figsize=(6.4, 6.0))
                 figures.append(figure)
                 try:
                     axes = figure.subplots()
@@ -421,8 +421,10 @@ def run(
                     axes.grid(True)
                     axes.set_title(f"{rule.value}: component requirement spaces")
                     # An "outside" legend location needs a figure legend with constrained layout.
+                    # One column keeps the legend as wide as its longest entry. Two columns put
+                    # both long entries in one row for the default groups, wider than the figure.
                     figure.legend(
-                        handles, labels, loc="outside upper center", ncols=2, frameon=False
+                        handles, labels, loc="outside upper center", ncols=1, frameon=False
                     )
                     if run_folder is not None:
                         figure.savefig(run_folder / "ellipses_and_components.png", dpi=150)
