@@ -6781,3 +6781,265 @@ class SensitivityView(TypedDict):
     reference: SensitivityPoint
     individual: Sequence[SensitivityPoint]
     others: Sequence[SensitivityPoint]
+
+
+# Population stage views, Bayesian progress figures, and surrogate figures.
+PopulationStageName: TypeAlias = Literal['differential_evolution', 'genetic_algorithm', 'particle_swarm']
+RingRoleName: TypeAlias = Literal['target', 'member', 'donor', 'trial', 'child', 'candidate', 'now', 'next']
+
+class DifferentialEvolutionStageRecord(TypedDict):
+    """Hold one differential-evolution generation: start population, three donor rows per target, donor and trial vectors, and acceptances."""
+    stage: Literal['differential_evolution']
+    iteration: int
+    starting_population: ArrayLike
+    donor_indices: Sequence[Sequence[int]] | ArrayLike
+    donor_vectors: ArrayLike
+    trial_vectors: ArrayLike
+    accepted: Sequence[bool] | ArrayLike
+
+class GeneticAlgorithmStageRecord(TypedDict):
+    """Hold one genetic-algorithm generation: start population, parent rows per couple, offspring, mutated designs, and the three masks."""
+    stage: Literal['genetic_algorithm']
+    iteration: int
+    starting_population: ArrayLike
+    parent_indices: Sequence[Sequence[int]] | ArrayLike
+    offspring: ArrayLike
+    mutated: ArrayLike
+    crossover_is_offspring: Sequence[bool] | ArrayLike
+    mutation_is_mutated: Sequence[bool] | ArrayLike
+    survivor_is_new: Sequence[bool] | ArrayLike
+
+class ParticleSwarmStageRecord(TypedDict):
+    """Hold one particle-swarm generation: positions before and after the move, velocities, and the best positions used."""
+    stage: Literal['particle_swarm']
+    iteration: int
+    starting_population: ArrayLike
+    population: ArrayLike
+    velocities: ArrayLike
+    starting_personal_best_positions: ArrayLike
+    starting_global_best_position: NotRequired[ArrayLike | None]
+
+PopulationStageRecord: TypeAlias = DifferentialEvolutionStageRecord | GeneticAlgorithmStageRecord | ParticleSwarmStageRecord
+
+class PopulationStageHistory(TypedDict):
+    """Hold the bounds, the retained initial and final populations, and the stage records of one population run."""
+    lower: ArrayLike
+    upper: ArrayLike
+    initial_population: NotRequired[ArrayLike | None]
+    final_population: NotRequired[ArrayLike | None]
+    records: Sequence[PopulationStageRecord]
+
+class ObjectiveGrid(TypedDict):
+    """Hold finite objective values on a grid of a two-variable problem, indexed [y, x]."""
+    x: ArrayLike
+    y: ArrayLike
+    values: ArrayLike
+
+class PopulationStageOptions(TypedDict, total=False):
+    """Set the names, axis limits, grid lines, legends, swarm panel grid, and pair selection of a stage view."""
+    variable_names: Sequence[str] | None
+    use_design_space_as_axis_limits: bool
+    show_grid: bool
+    include_legend: bool
+    number_of_rows: int | None
+    number_of_columns: int | None
+    selected_pairs: Sequence[Sequence[int]] | None
+
+class StageLayer(TypedDict):
+    """Hold the projected markers of one role in one stage panel, shape (n, 2)."""
+    role: str
+    points: FloatArray
+
+class StageConnectors(TypedDict):
+    """Hold the connector polylines of one role in one stage panel, each of shape (k, 2)."""
+    role: str
+    dashed: bool
+    polylines: list[FloatArray]
+
+class StageArrows(TypedDict):
+    """Hold the [start, end] arrows of one role in one stage panel, shape (n, 2, 2)."""
+    role: str
+    arrows: FloatArray
+
+class HighlightRing(TypedDict):
+    """Hold one ring of the highlighted decision: its position, role, and optional name."""
+    point: tuple[float, float]
+    role: RingRoleName
+    name: str | None
+
+class StageHighlight(TypedDict):
+    """Hold the dark links, the optional step arrow of shape (2, 2), and the rings of the highlighted decision."""
+    links: list[FloatArray]
+    dashed_links: bool
+    step: FloatArray | None
+    rings: list[HighlightRing]
+
+class StackNote(TypedDict):
+    """Hold the count of designs stacked on the most crowded point of a panel and where the note points."""
+    text: str
+    at: tuple[float, float]
+
+class StageLegendEntry(TypedDict):
+    """Hold one legend entry of a stage panel and whether a marker of it is drawn in this frame."""
+    text: str
+    present: bool
+
+class StagePanel(TypedDict):
+    """Hold the geometry of one stage panel: cell, pair, layers, connectors, arrows, highlight, notes, legend, and limits."""
+    cell: int
+    pair: list[int]
+    heading: str | None
+    layers: list[StageLayer]
+    connectors: list[StageConnectors]
+    arrows: list[StageArrows]
+    highlight: StageHighlight
+    stack_note: StackNote | None
+    legend: list[StageLegendEntry]
+    x_limits: tuple[float, float]
+    y_limits: tuple[float, float]
+    equal_aspect: bool
+    outside: FloatArray
+
+class PopulationStageData(TypedDict):
+    """Hold the inspectable geometry of one population stage view: the numbers that population_stage_svg draws."""
+    stage: PopulationStageName
+    iteration: int
+    population_size: int
+    pairs: list[list[int]]
+    grid: list[int]
+    panels: list[StagePanel]
+    title: list[str]
+    footnote: str | None
+    zoomed_variables: list[int]
+    outside_markers: int
+
+class BayesianCurve(TypedDict):
+    """Hold one labeled curve of [design, value] rows over the design axis of a Bayesian frame."""
+    label: str
+    points: ArrayLike
+
+class AcquisitionZeroTest(TypedDict):
+    """Hold the scale and the scale name of the numerically-zero test of an acquisition."""
+    scale: float
+    scale_label: str
+
+class BayesianAcquisitionPanel(TypedDict):
+    """Hold the acquisition name, optional abbreviation, optional values on the grid, and optional zero test of a frame."""
+    name: str
+    abbreviation: NotRequired[str | None]
+    values: NotRequired[ArrayLike | None]
+    zero_test: NotRequired[AcquisitionZeroTest | None]
+
+class BayesianFrame(TypedDict):
+    """Hold one Bayesian progress frame: grid, mean, deviation, labels, optional objective curve, designs, and acquisition."""
+    title: str
+    design: ArrayLike
+    mean: ArrayLike
+    standard_deviation: ArrayLike
+    mean_label: str
+    objective_curve: NotRequired[BayesianCurve | None]
+    earlier_designs: ArrayLike
+    earlier_label: str
+    new_designs: ArrayLike
+    acquisition: BayesianAcquisitionPanel
+
+class BayesianHistoryRecord(TypedDict):
+    """Hold one retained Bayesian iteration as the history view reads it: number, incumbent, and candidate scores."""
+    iteration: int
+    objective_value: float
+    predicted_improvement: ArrayLike
+
+class BayesianHistory(TypedDict):
+    """Hold the initial incumbent, the retained records, and the completed iteration count of a Bayesian run."""
+    initial_objective_value: float | None
+    records: Sequence[BayesianHistoryRecord | BayesianIteration]
+    n_iterations: int
+
+class SectionPrediction(TypedDict):
+    """Hold the mean, optional standard deviations, and optional noise statement that a section predict callable returns."""
+    mean: ArrayLike
+    standard_deviation: NotRequired[ArrayLike | None]
+    includes_observation_noise: NotRequired[bool | None]
+
+SectionPredictor: TypeAlias = Callable[[FloatArray], 'Prediction | SectionPrediction']
+
+class SectionPlotOptions(TypedDict, total=False):
+    """Set the point count, names, band, variable and measure selection, panel size, and point limit of a section figure."""
+    interpolation_points: int
+    design_variable_names: Sequence[str] | None
+    measure_names: Sequence[str] | None
+    show_uncertainty: bool
+    variable_indices: Sequence[int] | None
+    measure_indices: Sequence[int] | None
+    panel_width: int
+    panel_height: int
+    max_points: int
+
+PlotDomainName: TypeAlias = Literal['training', 'design_space']
+ProgressPredictor: TypeAlias = Callable[[FloatArray], ArrayLike]
+
+class ProgressSnapshot(TypedDict):
+    """Hold the pre-update training data and the mean predict callable of one learning round."""
+    training_designs: ArrayLike
+    training_measures: NotRequired[ArrayLike | None]
+    predict: ProgressPredictor
+
+class ProgressRound(TypedDict):
+    """Hold one retained top-down learning round: its iteration number, its selected designs, and its optional snapshot."""
+    iteration: int
+    selected_designs: ArrayLike
+    snapshot: NotRequired[ProgressSnapshot | None]
+
+class ProgressHistory(TypedDict):
+    """Hold a top-down learning history: the design space, the limits, the optional initial designs, and the rounds."""
+    design_space: DesignBox
+    lower_limits: ArrayLike
+    upper_limits: ArrayLike
+    initial_designs: NotRequired[ArrayLike | None]
+    rounds: Sequence[ProgressRound]
+
+class ProgressPlotOptions(TypedDict, total=False):
+    """Set the grids, domain, selections, names, slices, budgets, prediction batches, and size of the progress figures."""
+    interpolation_points: int
+    isosurface_points: int
+    plot_domain: PlotDomainName
+    measure_indices: Sequence[int] | None
+    iterations: Sequence[int] | None
+    design_variable_names: Sequence[str] | None
+    measure_names: Sequence[str] | None
+    equal_aspect: bool | None
+    slices: int | None
+    max_columns: int
+    maximum_figures: int
+    prediction_batch_size: int | None
+    width: int
+    height: int
+    max_points: int
+
+class ProgressFigure(TypedDict):
+    """Hold one drawn progress figure: its round, its measure, whether a model snapshot was drawn, and the plot."""
+    iteration: int
+    measure_index: int
+    model_available: bool
+    plot: SvgPlot
+
+class RegressionMetricsView(TypedDict):
+    """Hold the two displayed metrics of a cross-validation figure, one value per measure."""
+    r_squared: ArrayLike
+    rmse: ArrayLike
+
+CrossValidationPanelsName: TypeAlias = Literal['pooled', 'per-fold']
+
+class CrossValidationPlotOptions(TypedDict, total=False):
+    """Set the panel layout, names, reference lines, metric titles, residual panels, and size of a cross-validation figure."""
+    panels: CrossValidationPanelsName
+    measure_names: Sequence[str] | None
+    show_reference_line: bool
+    show_metrics: bool
+    show_residuals: bool
+    max_columns: int
+    panel_width: int
+    panel_height: int
+    max_points: int
+
+ClassLabel: TypeAlias = bool | int | float | str

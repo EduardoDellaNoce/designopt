@@ -179,6 +179,9 @@
   - `designopt-python` and the Python package also expose the SSO run-history and comparison views, the region-state
     evolution figures, the box scene, the styled projection with its style records and the X-Ray projection style, and
     the batch comparison and sensitivity figures with their folder-name and identifier rules.
+  - `designopt-python` and the Python package also expose the population stage views, the Bayesian frame and history
+    views, the surrogate section and top-down learning-progress figures (with Python prediction callables), and the
+    cross-validation and classifier training figures. Results do not change.
 
 ### Shared option, evidence, and reason names with DesignOptPy (breaking; result signal)
 

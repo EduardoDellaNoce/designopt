@@ -145,6 +145,33 @@
   `batch_measure_scale_relative(normalization, source)` (`BatchMeasureScale`), `export_component(name)` (one portable
   folder name per case ID), and `identifier(text)` (the figure text of a case ID). These functions draw supplied records
   and run no batch. Results of existing functions do not change.
+- Add the population stage views `population_stage_svg(history, *, frame=None, contour=None, style=None, options=None)`
+  and `population_stage_data(history, *, frame=None, contour=None, style=None)` for differential evolution, the genetic
+  algorithm, and particle swarm. `history` is a `PopulationStageHistory` with one `DifferentialEvolutionStageRecord`,
+  `GeneticAlgorithmStageRecord`, or `ParticleSwarmStageRecord` per retained generation; each record names its `stage`
+  (`"differential_evolution"`, `"genetic_algorithm"`, or `"particle_swarm"`). `contour` takes an `ObjectiveGrid`,
+  `style` the `PopulationStageOptions` keys, and `frame=k` draws animation frame `k`; every frame of one history has
+  one size. `population_stage_data` returns the drawn geometry (`PopulationStageData`, `StagePanel`, and its parts).
+  New constants: `MAX_STAGE_PAIR_ROWS` (3), `MAX_SWARM_PANELS` (9), `MAX_CONNECTED_GROUPS` (12), `STACK_TOLERANCE`
+  (0.005).
+- Add `bayesian_frame_svg(frame, *, include_legend=True, options=None)` (a `BayesianFrame`: the prediction with its
+  95 % band above and the acquisition of the previous model below) and `bayesian_history_svg(history, *,
+  include_legend=True, options=None)` (a `BayesianHistory`; the `history` records of a `bayesian_optimization` result
+  pass unchanged), with `bayesian_history_objective_points`, `bayesian_history_acquisition_points`,
+  `bayesian_history_segments`, and `bayesian_history_objective_axis_is_logarithmic`, which return what the history
+  view draws.
+- Add `surrogate_sections_svg(training_designs, training_measures, predict, *, options=None)` (`predict` returns a
+  `Prediction` or a `SectionPrediction` mapping and runs once per selected variable; `options` takes the
+  `SectionPlotOptions` keys) and `top_down_iteration_progress_svg(history, *, options=None)` (a `ProgressHistory` of
+  `ProgressRound` records, each with an optional `ProgressSnapshot` and its mean `predict` callable; returns a list of
+  `ProgressFigure`; `options` takes the `ProgressPlotOptions` keys, `plot_domain` `"training"` or `"design_space"`).
+  The first exception of a callable is raised unchanged; a reply of another kind raises `TypeError`, and a malformed
+  prediction raises `RuntimeError`.
+- Add `cross_validation_svg(true_measures, predictions, fold_index, metrics, fold_metrics, *, options=None)`
+  (`CrossValidationPlotOptions`, `panels` `"pooled"` or `"per-fold"`; the fields of a `cross_validate` result pass
+  unchanged), `classifier_training_svg(samples, labels, *, positive_class=None, support_vectors=None, options=None)`,
+  and `classifier_training_scene(samples, labels, *, positive_class=None, support_vectors=None)`. Labels are Boolean,
+  numeric, or text; a `positive_class` of another kind raises `TypeError`.
 
 - Result signal: `optimize_constrained` with `method="penalty"` or `"barrier"` keeps the native 100 outer iterations when
   `common.max_iterations` is omitted. Before, both methods stopped after 50 outer iterations, with or without a `common`
