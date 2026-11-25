@@ -51,8 +51,9 @@
   draws the solution space of each product in the color of its group (`PRODUCT_COLORS[g]`), the catalogue hull, and per
   group the bounds, the start (the box midpoint, or the commonality witness of the group's pattern), and the optimized
   design only with a finite cost; the legend names the members of each group, and the title gives the one-based group
-  labels and the cost or `unavailable`. The binary sets the switch when the run saves. Formerly the binary drew no
-  assignment figure.
+  labels and the cost or `unavailable`. In 3D the start and the optimized design are points of radius 3 and 6 pixels
+  in the group color without a legend key, because a scene point key states the number of points in its color. The
+  binary sets the switch when the run saves. Formerly the binary drew no assignment figure.
 - **Breaking:** with step 6, the run-distribution figure of each component is
   `component-<k>-<name>/metaheuristic-run-distributions.svg`: three histograms (`histogram_svg` of `designopt-plotting`)
   of the finite final costs with a solid `Best` and a dashed `Median` line, of the finite-cost assignment counts in unit

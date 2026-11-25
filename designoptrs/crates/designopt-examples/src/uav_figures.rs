@@ -39,10 +39,11 @@
 //!   at the depth of its nearest point. The facet outlines stay drawn, so every region stays
 //!   visible. Dashed segments (box solution spaces) are reference geometry: the renderer draws
 //!   them first and those behind the center of the data box at 40 % opacity.
-//! - In 3D assignment figures, a point has no marker shape, so the start is a point of radius 3
-//!   pixels and the optimized design a point of radius 6 pixels. A scene legend key has no size,
-//!   so the two keys look the same, and the scene legend appends to each point key the number of
-//!   points in its color: the neutral keys count only the points of a fifth group.
+//! - In 3D assignment figures, a point has no marker shape, so the start of a group is a point of
+//!   radius 3 pixels and its optimized design a point of radius 6 pixels, in the group color. The
+//!   scene legend has no key for them: a scene key has no size, so the two keys would look the
+//!   same, and a scene point key states the number of points in its color, so a neutral key would
+//!   count only the points of a fifth group. The 2D figures keep the cross and circle keys.
 //!
 //! Colors follow the color roles of the plotting crate: products take [`PRODUCT_COLORS`] (no
 //! green or red, which mean good and bad), the catalogue hull is [`HULL_COLOR`], and the legend
@@ -1449,15 +1450,8 @@ fn assignment_figure(
             color: NEUTRAL_COLOR,
             symbol: SceneSymbol::DashedLine,
         });
-        for (shown, label) in [(any_start, "Start"), (any_optimized, "Optimized design")] {
-            if shown {
-                scene.legend.push(SceneLegendEntry {
-                    label: label.into(),
-                    color: NEUTRAL_COLOR,
-                    symbol: SceneSymbol::Point,
-                });
-            }
-        }
+        // No key for the start and optimized points: a scene point key counts the points of its color, and
+        // these points take the group colors, so a neutral key would state a wrong count (module doc, Limits).
         if catalogue.is_some() {
             scene.legend.push(SceneLegendEntry {
                 label: "Physical feasibility".into(),
