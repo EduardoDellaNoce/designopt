@@ -229,7 +229,8 @@ Each component distribution and the X-Ray application has its own changelog:
   - Assignment figures: each group has one color, and each product is drawn in the color of its group. Before, the products had
     product colors and the groups separate colors, so the figure did not show which products share a design. A legend now names
     the members of each group, the group bounds, the start, the optimized design, and the catalogue hull; before, the figure had
-    no legend. The title gives one-based group labels, `motor, Component: groups [1, 2, 1, 3, 4]; cost 1.663e+08`; before, it
+    no legend. A 3-D figure puts the legend in two columns below the axes, so it covers neither the view nor the tick labels.
+    The title gives one-based group labels, `motor, Component: groups [1, 2, 1, 3, 4]; cost 1.663e+08`; before, it
     printed the zero-based label list. The optimized design is drawn only for a finite cost and a finite, complete design; before,
     it was drawn whenever a design existed, also with an infinite cost. A group without a matching commonality pattern keeps its
     color and its design slice; before, it was skipped, which shifted the colors and the design slices of every later group.

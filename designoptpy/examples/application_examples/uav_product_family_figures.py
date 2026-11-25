@@ -974,8 +974,10 @@ def _draw_assignments(
     draws neither. The optimized design is drawn only when the candidate cost is finite and
     the design is finite and complete, so the figure states only verified facts. The title
     gives the one-based group label of each product and the cost with four significant
-    digits, or ``unavailable``. Assignments without a cost search (an empty group
-    intersection or a failed pattern) are not drawn.
+    digits, or ``unavailable``. A 2-D figure places the legend at the best free spot inside
+    the axes; a 3-D figure puts it in two columns below the axes, because a 3-D view leaves
+    no free corner. Assignments without a cost search (an empty group intersection or a
+    failed pattern) are not drawn.
     """
     component = family.components[index]
     width = len(QUADROTOR_COMPONENTS[name].indices)
@@ -1079,7 +1081,14 @@ def _draw_assignments(
             )
         if catalogue is not None:
             handles.append(Line2D([], [], color="black", lw=1.5, label="Physical feasibility"))
-        axes.legend(handles=handles, loc="best", fontsize="small")
+        if isinstance(axes, Axes3D):
+            # A 3-D view fills its axes, so no corner is free: inside the axes the legend
+            # covers the plot or the tick labels. The constrained layout reserves rows for it
+            # below the axes. Two columns fit the longest group label (one group of all
+            # products) in the default figure width.
+            figure.legend(handles=handles, loc="outside lower center", ncols=2, fontsize="small")
+        else:
+            axes.legend(handles=handles, loc="best", fontsize="small")
         sink.finish(figure, f"{folder}/{family.kind}", f"assignment-{number}")
 
 

@@ -395,6 +395,7 @@ Figures:
   The kinds of space differ by line style: dashed for the box solution space, solid for the component solution space, and dotted for the compensation space.
   Their legend keys, the reference lines, and the independent designs are dark grey; the catalogue hull is black.
 - An assignment figure draws each product in the color of its group, and its legend names the members of each group.
+  A 3-D assignment figure shows the legend below the axes, so it covers neither the view nor the tick labels.
   The title gives the one-based group of each product, for example `motor, Component: groups [1, 2, 1, 3, 4]; cost 1.663e+08`.
   The optimized design of a group is drawn only for a finite cost and a finite, complete design.
 - The assignment-count panel of the run distributions has one unit bin per integer count.
