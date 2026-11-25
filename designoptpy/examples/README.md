@@ -205,6 +205,8 @@ The tutorials are all short; the [tutorial guide](tutorials/README.md#relative-r
 | `simple_examples/data_to_model_to_solution_space.py` | about 1.1 | none | short |
 | `simple_examples/visualize_benchmark_functions.py` | about 1.8 | none | short |
 | `simple_examples/inspect_optimization_decisions.py` | about 2.3 | none | short |
+| `simple_examples/two_ellipses_box_requirement_space.py` | about 2.5 | none | short |
+| `simple_examples/two_ellipses_component_requirement_space.py` | about 4 | none | short |
 | `simple_examples/benchmarking_solution_compensation_spaces.py` | about 140 | about 2.5 | long |
 | `simple_examples/benchmarking_surrogate.py` | about 150 | about 1.9 | long |
 | `application_examples/quadrotor_uav.py` | about 0.3 | none | short |
@@ -213,11 +215,17 @@ The tutorials are all short; the [tutorial guide](tutorials/README.md#relative-r
 | `application_examples/xray_session.py` | about 3 | none | short |
 | `application_examples/uav_seed_search.py` | about 3.5 | none | short |
 | `application_examples/xray_stored_data.py` | about 4 | none | short |
+| `application_examples/bead_slide_solution_spaces.py` | about 200 (one run) | about 45 | long |
 | `application_examples/continuous_area_stiffness.py` | about 1700 (estimate) | about 12 | very long |
 | `application_examples/uav_product_family.py` | about 3000 | about 19 | very long |
 
 The default runs of the four long studies were not measured again.
 Their values come from earlier measurements, which also opened no window.
+
+The two ellipse lessons and the bead-slide study were timed later, in one session with a new `solution_space_sphere.py` reference,
+while much other work ran on the computer. The default bead-slide study was timed once.
+Its three searches took about seven tenths of that run, and the export of its figures most of the rest.
+Most of its fast first run is the export of the summary, comparison, and case figures in PNG and PDF; the three searches take about one eighth of it.
 
 The default continuous-area study is too long for one timed run, so its value is an estimate.
 The four runs with 500 samples (division counts 1 to 4) and the run with 4 divisions and 100 samples were timed one by one.

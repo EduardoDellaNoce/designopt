@@ -88,7 +88,8 @@ The solution-space study `bead_slide_solution_spaces.run()` makes the curve heig
 - A design is good when its travel time is at most `travel_time_limit`, by default the straight-line time.
   The model has no physical feasibility requirement, so every good design is valid.
 - The study minimizes the travel time from the straight line with `optimize_quantities_of_interest` (SLSQP by default),
-  solves the cycloid with its evidence, and checks the order: no curve is faster than the cycloid.
+  solves the cycloid with its evidence, and prints the three times.
+  No curve is faster than the cycloid, and the solver starts from the straight line, so the minimum time lies between the two other times.
 - From the numerical minimum-time curve, it searches a box solution space and component solution spaces with planar trimming
   and with corner removal. Neighboring heights form components of at most `component_group_size` heights (1 to 3).
   Each search receives a copy of one generator, so all three start from the same random state (common random numbers).

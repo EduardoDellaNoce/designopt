@@ -1211,6 +1211,14 @@ def _plot_component_figure(
             plot_box(axes, restricted, color=colors[0], line_width=1.6, linestyle="--")
             plot_region(axes, planar, step_size=0.01, colors=[colors[1]], alpha=0.3)
             plot_region(axes, corner, step_size=0.01, colors=[colors[2]], alpha=0.3)
+            # The filled regions end the axes at their envelope, where a region edge would hide
+            # the box outline. A margin of 5 percent on each side keeps both edges visible.
+            for get_limits, set_limits in (
+                (axes.get_xlim, axes.set_xlim),
+                (axes.get_ylim, axes.set_ylim),
+            ):
+                low, high = get_limits()
+                set_limits(low - 0.05 * (high - low), high + 0.05 * (high - low))
             axes.set_ylabel(labels[1])
         else:
             axes = cast(Axes3D, figure.add_subplot(projection="3d"))
