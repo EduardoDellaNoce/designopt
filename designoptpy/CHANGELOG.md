@@ -178,6 +178,12 @@ Each component distribution and the X-Ray application has its own changelog:
   with the cap, the racer and surveyor frame regions could not overlap those of the other products.
   The repaired seeds of these products change. `uav_problem` also holds the production volumes and the cost parameters of the family,
   and `quadrotor_uav` exposes its component table as `QUADROTOR_COMPONENTS` and the hull facets through `component_hull_facets`.
+- **Result-signal change:** `quadrotor_uav.frame_cost` prices a frame with `2.7722 * size**2 + 18.855` (formerly `+ 18.553`, the refit
+  constant with two digits exchanged; least squares on the 45 supplier frame rows gives 18.85525). Every frame costs 0.302 more. The
+  frame cost column of `drone_individual_design_model` and the family and independent costs of `uav_product_family` change: with the
+  study volumes, the frame cost of an assignment rises by 57,428 to 58,240 and that of the independent designs by 58,240. For a fixed
+  assignment the rise does not depend on the design, so the cheapest designs stay the same up to rounding. Performance, physical
+  feasibility, seeds, and regions do not change.
 - Result-signal changes that the examples inherit from their components (see the component changelogs):
   the continuous-area study validates each component region with draws inside the region, so its component validation counts and purities change;
   `point_optimization.run_constrained_workflows` can report a SciPy stall as `STALLED` and can return the search phase of its refinement workflow;

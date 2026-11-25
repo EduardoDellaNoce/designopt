@@ -286,6 +286,28 @@ def test_catalogue_costs_follow_rating_trends_and_ignore_unused_properties(
     assert_allclose(costs[2], costs[0], rtol=1e-12, atol=1e-12)
 
 
+def test_frame_cost_uses_the_refit_constant() -> None:
+    """A frame costs ``2.7722 * size**2 + 18.855``, the least-squares refit of the supplier rows.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    Hand computation: a 5-inch frame costs ``2.7722 * 25 + 18.855 = 88.16`` and a 2-inch frame
+    ``2.7722 * 4 + 18.855 = 29.9438``. The frame mass does not enter the formula.
+
+    Regression: the constant 18.553, with two digits exchanged, returns, or the slope changes.
+    """
+    assert_allclose(
+        frame_cost(np.array([[5.0, 120.0], [2.0, 50.0]])), [88.16, 29.9438], rtol=1e-14
+    )
+
+
 def test_insufficient_thrust_retains_conditional_energy_duration(
     component_catalogues: Path,
 ) -> None:

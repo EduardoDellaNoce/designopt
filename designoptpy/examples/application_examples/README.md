@@ -329,7 +329,8 @@ Defaults and run time:
 - The default call runs the full study: 300 exploration and 300 consolidation iterations with 300 samples each, padding of 1,000 to 10,000 rows per component iteration, five metaheuristic runs, and random seed 4.
 - The component searches of step 2 take about four fifths of the time, and the metaheuristic study about one eighth.
   The default run is very long; the [examples README](../README.md#relative-run-times) gives the measured ratio.
-- In a default run with random seed 4 and the former single random generator, the box family cost 10.36 percent less and the component family 9.67 percent less than the independent designs.
+- In a default run with random seed 4, the former single random generator, and the former frame price constant 18.553, the box family cost 10.36 percent less and the component family 9.67 percent less than the independent designs.
+  The corrected constant 18.855 moves each percentage by less than 0.007 percentage points.
   Every commonality pattern was decided (none unresolved), and every genetic algorithm run found a finite family.
   The per-product streams of step 2 and the per-run streams of step 6 (see below) change the seeded draws, so a new default run gives other percentages within sampling variation.
   The box family is the cheaper one here: the box frame regions of the cinematic product and the surveyor overlap, but their component frame regions do not.
