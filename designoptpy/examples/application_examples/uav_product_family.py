@@ -220,6 +220,73 @@ class UavFamilyError(RuntimeError):
 
 
 @dataclass(frozen=True, slots=True)
+class UavFigureOptions:
+    """Store the display settings of the study figures (``uav_product_family_figures.py``).
+
+    The defaults draw every element of every figure at the default sizes. The record holds
+    no Matplotlib object, so this module needs no Matplotlib import.
+
+    Attributes
+    ----------
+    figure_size : tuple of (float, float) or None, default=None
+        Width and height in inches of the cost figure. Every other figure keeps its
+        proportion to it: each width scales by ``width / 6.4`` and each height by
+        ``height / 4.4``, the default cost-figure size. ``None`` keeps the default sizes:
+        solution spaces ``(12.6, 8.0)`` for a two-coordinate component and ``(8.4, 14.6)`` for
+        a three-coordinate component, cost ``(6.4, 4.4)``, one assignment ``(6.4, 5.0)``, run
+        distributions ``(4.0 * panels, 4.0)``, and compensation work counts ``(6.4, 4.0)``.
+        Both numbers must be positive and finite. The SSO convergence views keep their own
+        sizes.
+    metaheuristic_median : bool, default=True
+        Draw the dashed ``Median`` line in the final-cost and the runtime panels of the
+        run-distribution figure.
+    metaheuristic_runtime : bool, default=True
+        Draw the third panel of the run-distribution figure, the histogram of the run times.
+        ``False`` draws the final-cost and the assignment-count panels only.
+    cost_parameters_in_title : bool, default=True
+        Write the economies-of-scale exponent ``e`` and the complexity cost into the title of
+        the cost figure, for example ``motor: e = -0.01, complexity cost 3.5e+06``. ``False``
+        gives the title ``motor: cost against the number of designs``.
+
+    Raises
+    ------
+    ValueError
+        If ``figure_size`` is not ``None`` or two positive finite numbers.
+    """
+
+    figure_size: tuple[float, float] | None = None
+    metaheuristic_median: bool = True
+    metaheuristic_runtime: bool = True
+    cost_parameters_in_title: bool = True
+
+    def __post_init__(self) -> None:
+        """Validate the figure size.
+
+        No call-time inputs.
+
+        Returns
+        -------
+        None
+            No return value.
+
+        Raises
+        ------
+        ValueError
+            If ``figure_size`` is not ``None`` or two positive finite numbers.
+        """
+        if self.figure_size is not None:
+            size = np.asarray(self.figure_size)
+            if (
+                size.shape != (2,)
+                or size.dtype.kind not in "iuf"
+                or not np.all(np.isfinite(size))
+                or np.any(size <= 0.0)
+            ):
+                raise ValueError("figure_size must hold two positive finite numbers (inches)")
+            object.__setattr__(self, "figure_size", (float(size[0]), float(size[1])))
+
+
+@dataclass(frozen=True, slots=True)
 class UavFamilyOptions:
     """Store the settings of the product-family study.
 
@@ -235,11 +302,19 @@ class UavFamilyOptions:
         stream of this seed in step order.
     case_figures : bool, default=True
         With a run folder, also draw the case figures: one figure per assignment of each
-        family search, the convergence figures of every SSO search, and with step 4 the
-        evaluation count of each product. They number in the hundreds, so each one is saved
-        in the run folder and closed at once; they are never shown or kept. Without a run
-        folder, they are not drawn. ``False`` saves only the summary figures. The keywords of
-        :func:`run` decide where the summary figures go.
+        family search, the convergence figures of every SSO search (with step 4 also of the
+        A-space searches of the compensation study), and with step 4 the evaluation count of
+        each product. They number in the hundreds, so each one is saved in the run folder and
+        closed at once; they are never shown or kept. Without a run folder, they are not
+        drawn. ``False`` saves only the summary figures. The keywords of :func:`run` decide
+        where the summary figures go.
+    create_figures : bool, default=True
+        Draw the figures of the run. ``False`` draws no figure, also with a run folder, and
+        skips the region reconstruction of the figures; the run then saves only its console
+        log. ``case_figures`` keeps its meaning when this setting is true.
+    figures : UavFigureOptions, default=UavFigureOptions()
+        Display settings of the figures: the base size and the median, runtime, and
+        cost-title toggles.
     logging_level : str or None, default="info"
         Severity threshold of the SSO progress records (``"debug"``, ``"info"``, ``"warning"``,
         ``"error"``, or ``None``/``"off"``). Configure a log handler to display them.
@@ -365,6 +440,8 @@ class UavFamilyOptions:
 
     Raises
     ------
+    TypeError
+        If ``figures`` is not a :class:`UavFigureOptions` record.
     ValueError
         If a count is not a positive integer, a rate or tolerance is outside its range, or the
         shape definition is unknown.
@@ -372,6 +449,8 @@ class UavFamilyOptions:
 
     random_seed: int | None = 4
     case_figures: bool = True
+    create_figures: bool = True
+    figures: UavFigureOptions = field(default_factory=UavFigureOptions)
     logging_level: str | None = "info"
     run_optimization: bool = True
     use_compensation: bool = False
@@ -420,9 +499,13 @@ class UavFamilyOptions:
 
         Raises
         ------
+        TypeError
+            If ``figures`` is not a :class:`UavFigureOptions` record.
         ValueError
             If a setting is outside its documented range.
         """
+        if not isinstance(self.figures, UavFigureOptions):
+            raise TypeError("figures must be a UavFigureOptions record")
         positive = (
             "maximum_iterations",
             "number_samples",
@@ -4041,11 +4124,14 @@ def run(
     ``random_seed``; the seed and A-space searches of step 4 draw from one study stream of
     ``random_seed`` in step order (:func:`unit_stream`).
 
-    The run draws figures only when it saves, shows, or keeps them. The summary figures show,
-    for each component, the solution spaces, the family cost against the number of component
-    designs, and with step 6 the run distributions. ``results_folder``, ``show_figures``, and
-    ``keep_figures`` decide whether they are saved, shown, and kept. The case figures are
-    only saved (see :attr:`UavFamilyOptions.case_figures`). The preview draws no figure.
+    The run draws figures only when :attr:`UavFamilyOptions.create_figures` holds and the run
+    saves, shows, or keeps them. The summary figures show, for each component, the solution
+    spaces, the family cost against the number of component designs, and with step 6 the run
+    distributions. ``results_folder``, ``show_figures``, and ``keep_figures`` decide whether
+    they are saved, shown, and kept. The case figures are only saved (see
+    :attr:`UavFamilyOptions.case_figures`). :attr:`UavFamilyOptions.figures` sets their sizes
+    and display toggles. The preview draws no figure. ``step_seconds["figures"]`` exists only
+    when the run drew figures.
 
     The windows open only after the run folder closes. While the run folder is open, it
     captures the console output of the whole process. Showing after it closes makes
@@ -4057,8 +4143,11 @@ def run(
     component searches whose evaluations each run a B-space search.
     """
     settings = UavFamilyOptions() if options is None else options
-    # A figure is useful only when the run saves, shows, or keeps it.
-    draw_figures = results_folder is not None or show_figures or keep_figures
+    # A figure is useful only when the run saves, shows, or keeps it, and create_figures=False
+    # turns every figure off.
+    draw_figures = settings.create_figures and (
+        results_folder is not None or show_figures or keep_figures
+    )
     started = time.perf_counter()
     # The catalogue facets load before the run folder opens, so a missing catalogue creates
     # no folder. They load once; a file that changes during the run is not detected.
@@ -4087,7 +4176,12 @@ def run(
             f"component solution space search runs {settings.maximum_iterations} exploration "
             f"and {settings.maximum_iterations} consolidation iterations with "
             f"{settings.number_samples} samples per iteration. For a short first run, stop "
-            "with Ctrl+C and call run(FAST_FIRST_RUN).",
+            "with Ctrl+C and call run(FAST_FIRST_RUN)."
+            + (
+                ""
+                if settings.create_figures
+                else " The run draws no figure (create_figures=False)."
+            ),
             flush=True,
         )
         evaluators = tuple(
@@ -4206,12 +4300,16 @@ def run(
                 from .uav_product_family_figures import draw_family_figures
             else:
                 from uav_product_family_figures import draw_family_figures
+            # The case figures are only saved, so they need the run folder.
+            case = settings.case_figures and run_folder is not None
             figures = draw_family_figures(
                 result,
                 save_folder=run_folder,
-                case_figures=settings.case_figures and run_folder is not None,
+                assignment_figures=case,
+                search_metric_figures=case,
                 # A shown summary figure must stay open after the run folder closes.
                 keep_figures=show_figures or keep_figures,
+                options=settings.figures,
             )
             steps["figures"] = time.perf_counter() - step_started
         elapsed = time.perf_counter() - started

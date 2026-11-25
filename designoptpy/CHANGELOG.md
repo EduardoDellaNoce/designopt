@@ -203,6 +203,42 @@ Each component distribution and the X-Ray application has its own changelog:
     (`scipy_compensation_optimizer(maximum_evaluations=...)`).
   An exhausted allowance stops that search; the independent checks still decide. With the defaults, the allowances do not bind in
   `run(FAST_FIRST_RUN)`, so its seeds, regions, and family costs do not change.
+- **Breaking:** `uav_product_family_figures.draw_family_figures` replaces the keyword `case_figures` with two switches,
+  `assignment_figures` (one figure per searched assignment) and `search_metric_figures` (the convergence figures of every SSO search
+  and the evaluation counts of the compensation study), both default `False`, and gains `options: UavFigureOptions | None`
+  (`None` uses the settings of the run). Either switch without `save_folder` raises `ValueError`, as `case_figures` did. No alias
+  keeps the old keyword. `run()` passes `case_figures and run_folder is not None` to both switches.
+- Add `uav_product_family.UavFigureOptions`, the display settings of the drone figures, and the fields `UavFamilyOptions.figures`
+  (default `UavFigureOptions()`) and `UavFamilyOptions.create_figures` (default `True`). `figure_size=(W, H)` sets the cost figure to
+  `W` by `H` inches and scales every other figure in proportion (`W / 6.4`, `H / 4.4`); `metaheuristic_median`,
+  `metaheuristic_runtime`, and `cost_parameters_in_title` (each default `True`) turn off the median lines, the runtime panel, and the
+  cost parameters of the cost title. `create_figures` returns with a new meaning: the field removed on 2026-11-17 (see the
+  "every example saves its results and shows its figures" entry) let `results_folder`, `show_figures`, and `keep_figures` decide
+  alone; now `create_figures=False` draws no figure, also with a run folder, skips the region reconstruction of the figures, and
+  adds the sentence `The run draws no figure (create_figures=False).` to the start notice. The defaults keep every figure.
+- Plots: the drone product-family figures follow the color roles of the shared figure style and are drawn inside
+  `plt.rc_context(figure_style())` (Computer Modern text, the style sizes, and the style grid). Before, they used the Matplotlib
+  defaults, Paul Tol red and green for the second and third product and for reference lines, and Okabe-Ito colors for the groups,
+  whose first group was black like the catalogue hull. Now each product takes blue, cyan, yellow, purple, or dark grey; the cost
+  figure draws the box family yellow and dashed, the component family blue and solid, the compensation family purple and dotted
+  (before dash-dotted), and the independent designs as a dark grey cross (before green), and it draws no cross for an unavailable
+  independent cost; the histograms draw the best line solid and the median line dashed, both dark grey (before green and red); the
+  evaluation counts are blue with a dark grey exploration line (before black). The legend keys of the kinds of space are dark grey
+  (before 35 percent grey) and drawn with the line style, line width, and fill of their element. The run-distribution figure is
+  4.0 inches wide per panel (before always 12.0 inches). Corrections:
+  - Assignment figures: each group has one color, and each product is drawn in the color of its group. Before, the products had
+    product colors and the groups separate colors, so the figure did not show which products share a design. A legend now names
+    the members of each group, the group bounds, the start, the optimized design, and the catalogue hull; before, the figure had
+    no legend. The title gives one-based group labels, `motor, Component: groups [1, 2, 1, 3, 4]; cost 1.663e+08`; before, it
+    printed the zero-based label list. The optimized design is drawn only for a finite cost and a finite, complete design; before,
+    it was drawn whenever a design existed, also with an infinite cost. A group without a matching commonality pattern keeps its
+    color and its design slice; before, it was skipped, which shifted the colors and the design slices of every later group.
+  - Convergence figures: with the compensation study, the case figures also hold the convergence views of the A-space search of
+    each product (`product-<p>/compensation/<view>`); before, only the box and component searches had them. The evaluation-count
+    figure draws the exploration line only when a consolidation iteration follows; before, it drew the line also after the last
+    iteration.
+  - Run distributions: the assignment-count panel uses unit bins centered on the integer counts; before, it used the square-root
+    bin rule, so neighboring counts could fall into one fractional bin.
 - Result-signal changes that the examples inherit from their components (see the component changelogs):
   the continuous-area study validates each component region with draws inside the region, so its component validation counts and purities change;
   `point_optimization.run_constrained_workflows` can report a SciPy stall as `STALLED` and can return the search phase of its refinement workflow;

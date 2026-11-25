@@ -1,7 +1,7 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Check the quadrotor product-family study: costs, hull rows, cost searches, and its run.
+"""Check the quadrotor product-family study: costs, hull rows, searches, figures, and its run.
 
 The assignment cost follows the economies-of-scale formula ``n * c(x) * n**e`` plus one
 complexity cost per design, so a manual calculation checks it. The hull rows must hold at every
@@ -21,6 +21,8 @@ from typing import cast
 import matplotlib.pyplot as plt
 import numpy as np
 import pytest
+from matplotlib.figure import Figure
+from matplotlib.patches import Rectangle
 from numpy.testing import assert_allclose
 
 from designoptpy.core.geometry import Box
@@ -46,6 +48,7 @@ from examples.application_examples.uav_product_family import (
     HybridSearchOutput,
     UavFamilyOptions,
     UavFamilyResult,
+    UavFigureOptions,
     _cost_function,
     assignment_cost,
     box_family_search,
@@ -878,19 +881,25 @@ def test_saved_figures_are_written_and_only_kept_summary_figures_stay_open(
 
     Notes
     -----
-    A saved run draws the summary and the case figures of each component and the convergence
-    figures of every search. With ``keep_figures``, it returns the summary figures of the tiny
-    study (a solution-space, a cost, and a run-distribution figure per component) as open
-    pyplot figures, so ``plt.show()`` can display them. The case figures, which number in the
+    A saved run draws the summary figures of each component, the assignment figures, and the
+    convergence figures of every search, with the compensation study also of its A-space
+    searches. With ``keep_figures``, it returns the summary figures of the tiny study (a
+    solution-space, a cost, and a run-distribution figure per component) as open pyplot
+    figures, so ``plt.show()`` can display them. The case figures, which number in the
     hundreds in a full study, are saved and released at once, so no other figure stays open.
     A summary figure that is not kept follows the same release path as the case figures.
 
-    Regression: saved runs that skip the summary figures, keep case figures open, or close
-    the summary figures that the caller asked to keep.
+    Regression: saved runs that skip the summary figures or the compensation convergence
+    figures, keep case figures open, or close the summary figures that the caller asked to
+    keep.
     """
     open_before = set(plt.get_fignums())
     kept = draw_family_figures(
-        tiny_study, save_folder=tmp_path, case_figures=True, keep_figures=True
+        tiny_study,
+        save_folder=tmp_path,
+        assignment_figures=True,
+        search_metric_figures=True,
+        keep_figures=True,
     )
     assert len(kept) == 3 * len(COMPONENT_NAMES)
     assert set(plt.get_fignums()) - open_before == {figure.number for figure in kept}
@@ -898,7 +907,214 @@ def test_saved_figures_are_written_and_only_kept_summary_figures_stay_open(
         folder = tmp_path / f"component-{index}-{name}"
         assert (folder / "solution-spaces.png").is_file()
         assert (folder / "cost-vs-number-of-designs.png").is_file()
-    assert (tmp_path / "product-1" / "compensation" / "evaluations-per-iteration.png").is_file()
+    product = tmp_path / "product-1"
+    assert (product / "box" / "TotalMeasure.png").is_file()
+    assert (product / "compensation" / "TotalMeasure.png").is_file()
+    assert (product / "compensation" / "evaluations-per-iteration.png").is_file()
+
+
+def _summary_figure(figures: Sequence[Figure], title: str) -> Figure:
+    """Return the one kept figure whose figure title or first axes title is ``title``.
+
+    Parameters
+    ----------
+    figures : sequence of Figure
+        Kept summary figures of one drawing call.
+    title : str
+        Exact figure title (``suptitle``) or title of the first axes.
+
+    Returns
+    -------
+    Figure
+        The only figure with that title.
+    """
+    matches = [
+        figure
+        for figure in figures
+        if figure.get_suptitle() == title or (figure.axes and figure.axes[0].get_title() == title)
+    ]
+    assert len(matches) == 1, title
+    return matches[0]
+
+
+def test_uav_figure_options_select_panels_lines_and_titles(
+    tiny_study: UavFamilyResult,
+) -> None:
+    """The display toggles remove the runtime panel, the median lines, and the cost parameters.
+
+    Parameters
+    ----------
+    tiny_study : UavFamilyResult
+        Shared result of the tiny study (one genetic run per component).
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression. The autouse fixture of
+        ``conftest.py`` closes the kept figures.
+
+    Notes
+    -----
+    With every toggle off, the motor run-distribution figure has two panels and no
+    ``Median`` line, and the cost title names no parameter. With the defaults it has three
+    panels and a ``Median`` line in the runtime panel: run times are always finite, while the
+    single run of the tiny study can lack a finite cost. The default cost title states
+    ``e = -0.01`` and the complexity cost 3,500,000 with four significant digits.
+
+    Regression: a display toggle that does not reach its figure.
+    """
+    assert tiny_study.metaheuristic is not None
+    failed = 1 - tiny_study.metaheuristic[0].statistics.number_finite_runs
+    runs_title = f"motor metaheuristic runs (N = 1, failed = {failed})"
+    reduced = draw_family_figures(
+        tiny_study,
+        keep_figures=True,
+        options=UavFigureOptions(
+            metaheuristic_median=False,
+            metaheuristic_runtime=False,
+            cost_parameters_in_title=False,
+        ),
+    )
+    runs = _summary_figure(reduced, runs_title)
+    assert len(runs.axes) == 2
+    assert all(line.get_label() != "Median" for axes in runs.axes for line in axes.lines)
+    _summary_figure(reduced, "motor: cost against the number of designs")
+    # Close the first set, so the open pyplot figures stay below the warning limit of 20.
+    for figure in reduced:
+        plt.close(figure)
+    full = draw_family_figures(tiny_study, keep_figures=True)
+    runs = _summary_figure(full, runs_title)
+    assert len(runs.axes) == 3
+    assert "Median" in [line.get_label() for line in runs.axes[2].lines]
+    _summary_figure(full, "motor: e = -0.01, complexity cost 3.5e+06")
+
+
+def test_uav_figure_size_sets_the_cost_figure_and_keeps_the_proportions(
+    tiny_study: UavFamilyResult,
+) -> None:
+    """A base size of (3.2, 2.2) inches halves every default figure size.
+
+    Parameters
+    ----------
+    tiny_study : UavFamilyResult
+        Shared result of the tiny study.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    The base size is the cost-figure size; the default is (6.4, 4.4) inches. Half of it
+    scales every width and every height by one half, so the cost figure is (3.2, 2.2) and the
+    solution-space figure of the three-coordinate motor is half of its default (8.4, 14.6).
+
+    Regression: a size that applies to one figure only, or swaps width and height.
+    """
+    kept = draw_family_figures(
+        tiny_study, keep_figures=True, options=UavFigureOptions(figure_size=(3.2, 2.2))
+    )
+    cost = _summary_figure(kept, "motor: e = -0.01, complexity cost 3.5e+06")
+    assert_allclose(cost.get_size_inches(), [3.2, 2.2], rtol=0.0, atol=1e-9)
+    spaces = _summary_figure(kept, "Component 1: motor solution spaces")
+    assert_allclose(spaces.get_size_inches(), [4.2, 7.3], rtol=0.0, atol=1e-9)
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [{"figure_size": (0, 2)}, {"figure_size": (1, float("nan"))}],
+    ids=["zero-width", "nan-height"],
+)
+def test_options_reject_invalid_figure_settings(settings: dict[str, object]) -> None:
+    """A figure setting outside its domain raises ``ValueError`` when the record is built.
+
+    Parameters
+    ----------
+    settings : dict of str to object
+        One invalid field of ``UavFigureOptions``.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    A figure size needs two positive finite numbers.
+
+    Regression: an invalid setting reaches Matplotlib.
+    """
+    with pytest.raises(ValueError, match=next(iter(settings))):
+        UavFigureOptions(**settings)  # type: ignore[arg-type]
+
+
+def test_assignment_count_histogram_has_one_bin_per_integer(
+    tiny_study: UavFamilyResult,
+) -> None:
+    """The assignment-count panel puts each integer count into its own unit bin.
+
+    Parameters
+    ----------
+    tiny_study : UavFamilyResult
+        Shared result of the tiny study (one genetic run per component).
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    The bins of the count panel run from ``min - 0.5`` to ``max + 0.5`` in steps of 1. With
+    one run, the panel holds one bar of width 1 centered on the count of that run.
+
+    Regression: integer counts in fractional bins.
+    """
+    metaheuristic = tiny_study.metaheuristic
+    assert metaheuristic is not None
+    motor = metaheuristic[0]
+    count = float(motor.finite_cost_assignments[0])
+    kept = draw_family_figures(tiny_study, keep_figures=True)
+    runs = _summary_figure(
+        kept,
+        f"motor metaheuristic runs (N = 1, failed = {1 - motor.statistics.number_finite_runs})",
+    )
+    bars = [patch for patch in runs.axes[1].patches if isinstance(patch, Rectangle)]
+    heights = [bar.get_height() for bar in bars]
+    assert heights.count(1.0) == 1 and sum(heights) == 1.0
+    bar = bars[heights.index(1.0)]
+    assert bar.get_width() == pytest.approx(1.0, abs=1e-12)
+    assert bar.get_x() + bar.get_width() / 2.0 == pytest.approx(count, abs=1e-12)
+
+
+@pytest.mark.slow
+def test_create_figures_false_draws_no_figure(tmp_path: Path) -> None:
+    """``create_figures=False`` saves no figure file, also with a run folder.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Temporary parent of the run folder.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    The run folder records the console log. Without figures, it holds no PNG or PDF file,
+    and the step times have no ``"figures"`` entry.
+
+    Regression: a run folder forces figures.
+    """
+    result = run(
+        replace(_TINY_STUDY, create_figures=False), results_folder=tmp_path, show_figures=False
+    )
+    assert result.run_folder is not None
+    assert not [path for path in result.run_folder.rglob("*") if path.suffix in (".png", ".pdf")]
+    assert "figures" not in result.step_seconds
 
 
 def test_preview_runs_no_search() -> None:

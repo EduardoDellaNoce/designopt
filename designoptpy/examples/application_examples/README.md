@@ -376,9 +376,27 @@ Figures:
 - `keep_figures=True` keeps the summary figures open after `run()` returns, also when they are saved, and returns them in `result.figures`.
   With `show_figures=True`, the windows open without waiting. With `show_figures=False`, call `matplotlib.pyplot.show()` to display them.
 - `UavFamilyOptions.case_figures` (default `True`) adds the case figures: one figure per assignment of each family search,
-  the convergence figures of every SSO search, and with step 4 the evaluation count of each product.
+  the convergence figures of every SSO search (with step 4 also of the A-space searches of the compensation study), and with step 4 the evaluation count of each product.
   They number in the hundreds, so they are drawn only with a run folder. Each one is saved and closed at once; it is never shown or kept.
-- The run draws figures only when it saves, shows, or keeps them. The preview with `run_optimization=False` draws no figure.
+  `draw_family_figures` takes the two groups as separate switches, `assignment_figures` and `search_metric_figures`.
+- The run draws figures only when `UavFamilyOptions.create_figures` (default `True`) holds and the run saves, shows, or keeps them.
+  `create_figures=False` draws no figure, also with a run folder, and skips the region reconstruction of the figures. The preview with `run_optimization=False` draws no figure.
+- `UavFamilyOptions.figures` holds the display settings, a `UavFigureOptions` record:
+    - `figure_size=None` (default) keeps the default sizes. `figure_size=(W, H)` sets the cost figure to `W` by `H` inches and scales every other figure in proportion:
+      each width by `W / 6.4` and each height by `H / 4.4`. The defaults are 12.6 by 8.0 inches (solution spaces of a two-coordinate component),
+      8.4 by 14.6 (three coordinates), 6.4 by 4.4 (cost), 6.4 by 5.0 (one assignment), 4.0 inches per panel by 4.0 (run distributions), and 6.4 by 4.0 (evaluation counts).
+      The SSO convergence views keep their own sizes.
+    - `metaheuristic_median=False` removes the dashed median lines of the run distributions, and `metaheuristic_runtime=False` removes their runtime panel.
+    - `cost_parameters_in_title=False` replaces the cost title `motor: e = -0.01, complexity cost 3.5e+06` by `motor: cost against the number of designs`.
+- Colors follow the color roles of the shared figure style: green and red mean only good and bad designs, so these figures use neither.
+  Each product, and each group of an assignment figure, has one color: blue, cyan, yellow, purple, then dark grey.
+  The kinds of space differ by line style: dashed for the box solution space, solid for the component solution space, and dotted for the compensation space.
+  Their legend keys, the reference lines, and the independent designs are dark grey; the catalogue hull is black.
+- An assignment figure draws each product in the color of its group, and its legend names the members of each group.
+  The title gives the one-based group of each product, for example `motor, Component: groups [1, 2, 1, 3, 4]; cost 1.663e+08`.
+  The optimized design of a group is drawn only for a finite cost and a finite, complete design.
+- The assignment-count panel of the run distributions has one unit bin per integer count.
+  The evaluation-count figure marks the end of the exploration phase only when consolidation iterations follow.
 
 ## Drone catalogues
 
