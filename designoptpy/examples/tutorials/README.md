@@ -59,7 +59,7 @@ Script options:
 
 Tutorial 01 introduces the mapping and evaluation pattern used by later lessons.
 Tutorials 03–05 extend evaluation with surrogate models, fidelity selection, and compensation.
-Tutorials 06–09 cover point optimization, batch analysis, requirement rules, and component decomposition.
+Tutorials 06–10 cover point optimization, batch analysis, requirement rules, component decomposition, and independent replicates.
 Follow the prerequisites listed below, then choose lessons for the behavior you need.
 
 ### Tutorial 01: System mapping
@@ -406,6 +406,44 @@ Checks that the lesson provides:
 `run()` returns a `ComponentLesson` record with the search result, the layout, the component measures, and the comparison row.
 
 **Prerequisites:** Tutorial 02.
+
+### Tutorial 10: Independent replicates
+
+**File:** [tutorial_10_independent_replicates.py](tutorial_10_independent_replicates.py)
+
+Repeat a paired SSO batch with `batch_sso_stochastic_analysis` over independent seeds.
+Summarize the outcomes with `descriptive_statistics` and the paired differences with `paired_difference_statistics`.
+
+One batch with one seed compares two configurations once, and the comparison can reflect the random draws of that seed.
+Independent replicates, the same batch with the seeds `seed, seed + 1, ...`, show whether a difference exceeds the variation between seeds.
+NumPy hashes each integer seed, so consecutive seeds give statistically independent streams, and each replicate can be repeated by its seed alone.
+
+- The problem is the sphere of Tutorial 02. Both configurations use the growth rate 0.2 without adaptive growth, the consolidation purity 1, and no leanness.
+  `larger` samples 200 designs per iteration; `smaller` samples 100 and names `larger` as its reference.
+- Within one replicate, both configurations start from the same generator state: common random numbers.
+- The outcome of a run is its last sampled volume before trimming. A run without an iteration has no outcome; it counts as missing, never as zero.
+- The lesson prints one timed line per replicate, then a table with the mean, the sample standard deviation, the standard error, and the available count of each configuration:
+
+```text
+Last sampled volume before trimming over 10 replicates
+  Case             Mean  Std. dev.  Std. err.  Available
+  larger          229.2       10.3      3.257         10
+  smaller         235.9      11.69      3.698         10
+  Paired difference smaller - larger: mean 6.75, standard error 6.06, 10 complete pairs
+```
+
+- The standard error divides the sample standard deviation by the square root of the available count. Fewer than two available outcomes give `-`, not zero.
+- The paired line summarizes `smaller - larger` per replicate. Its variance is `var(a) + var(b) - 2 cov(a, b)`, smaller than the sum of the variances when common random numbers correlate the outcomes.
+  A mean difference within about two standard errors is consistent with seed variation (a normal approximation, valid for many replicates). In the run above, 6.75 is about one standard error.
+- The `larger` runs evaluate exactly their 8000 scheduled rows, which equals the evaluation cap `2 * 20 * 200`, so `evaluation-limit` appears among their stopping reasons.
+  The cap refuses no batch, so it does not change the outcome.
+- Limits: a completed run does not certify convergence; a supplied function with its own random numbers needs separate control; very small budgets can give identical outcomes.
+- The lesson draws no figure. Its runs keep the warning threshold, so they print no per-iteration records.
+  `run(**FAST_FIRST_RUN)` or `--fast-first-run` runs 3 replicates instead of 10.
+
+`run()` returns a `ReplicateLesson` record with the cases, the seeds, the batch result of each replicate, the outcomes, and the statistics.
+
+**Prerequisites:** Tutorial 07.
 
 ## Choose a bounded workflow
 

@@ -7,10 +7,11 @@ Each lesson uses small controlled designs with hand-computed or bounded expected
 Stochastic lessons use random samples or choices. Their checks use invariants such as bounds,
 positive widths, and finite values, and an independent sampled purity.
 
-Every call opts out of the default outputs explicitly. Lessons without a figure pass
-``results_folder=None`` and write no file. Lessons with a figure record their run in a
-temporary folder and pass ``show_figures=False``: the figure is saved there as a Portable
-Network Graphics (PNG) file and closed, and no window opens.
+Every call opts out of the default outputs explicitly. Lessons without a figure or a results
+file pass ``results_folder=None`` and write no file. Lessons with a figure or a results file
+record their run in a temporary folder and pass ``show_figures=False`` where they draw: the
+figures are saved there as Portable Network Graphics (PNG) files and closed, ``Results.json``
+holds the settings and numbers of the run, and no window opens.
 """
 
 from __future__ import annotations
@@ -42,6 +43,7 @@ from examples.tutorials.tutorial_09_component_solution_space import (
     lesson_options as component_options,
 )
 from examples.tutorials.tutorial_09_component_solution_space import run as component_lesson
+from examples.tutorials.tutorial_10_independent_replicates import run as replicate_lesson
 
 PNG_SIGNATURE = b"\x89PNG"
 
@@ -390,6 +392,48 @@ def test_component_lesson_finds_a_coupled_product_and_saves_its_views(tmp_path: 
     (evolution_folder,) = tmp_path.rglob("evolution")
     assert list(evolution_folder.rglob("*.png"))
     assert list(tmp_path.rglob(RUN_RESULTS_FILE))
+
+
+def test_replicate_lesson_repeats_seeded_outcomes_and_saves_results(tmp_path: Path) -> None:
+    """Replicates use the seeds ``seed + i``, repeat exactly, and keep their pairing.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary parent of the run folder that receives ``Results.json``.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    Replicate ``i`` uses the integer seed ``4 + i``, so a second call with the same settings
+    gives the same outcomes. ``smaller`` samples ``20 // 2 = 10`` designs per iteration. Each
+    configuration has one outcome per replicate, available or missing, so its available and
+    missing counts sum to the replicate count.
+
+    Regression: replicate seeds not reproducible, pairing lost, or unavailable outcomes
+    counted as zero.
+    """
+    settings = {"replicate_count": 3, "maximum_iterations": 2, "number_samples": 20, "seed": 4}
+    lesson = replicate_lesson(**settings, results_folder=tmp_path)
+    repeated = replicate_lesson(**settings, results_folder=None)
+    assert lesson.replicate_seeds == (4, 5, 6)
+    assert lesson.outcomes == repeated.outcomes
+    for statistics in lesson.summary:
+        assert statistics.count + statistics.missing == 3
+    assert lesson.cases[1].options["number_samples"] == 10
+    assert lesson.cases[1].reference_id == "larger"
+    (results_path,) = tmp_path.rglob(RUN_RESULTS_FILE)
+    document = read_run_results(results_path)
+    settings_record, results = document["settings"], document["results"]
+    assert isinstance(settings_record, dict) and isinstance(results, dict)
+    assert settings_record["replicate_count"] == 3
+    assert results["replicate_seeds"] == [4, 5, 6]
+    replicates = results["replicates"]
+    assert isinstance(replicates, list) and len(replicates) == 3
 
 
 def test_starting_recipes_bound_work_and_save_the_region_figure(tmp_path: Path) -> None:

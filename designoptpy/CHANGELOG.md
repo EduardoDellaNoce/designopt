@@ -15,7 +15,7 @@ Each component distribution and the X-Ray application has its own changelog:
   No alias keeps the old names. The component folders are `packages/designoptpy-*` and `apps/designoptpy-xray`.
 - Umbrella: `designoptpy` contains no code of its own. It installs `designoptpy-core[all]`, `designoptpy-point[all]`,
   `designoptpy-surrogate`, `designoptpy-sso`, `designoptpy-truss`, and `designoptpy-xray`. It declares no extras.
-- Examples (`examples/`, MIT OR Apache-2.0 license, not published): nine numbered tutorials with bounded starting recipes,
+- Examples (`examples/`, MIT OR Apache-2.0 license, not published): ten numbered tutorials with bounded starting recipes,
   mathematical examples and benchmark studies, and physical applications.
   The applications cover trusses, bars with varying area, a bead slide, car crashes, an X-Ray session, and quadrotor drones.
   The examples have no changelog of their own.
@@ -226,6 +226,12 @@ Each component distribution and the X-Ray application has its own changelog:
   per phase (formerly 100 samples and 5 + 3 iterations); the lesson defines `lesson_options()` and `FAST_FIRST_RUN`, and
   its script accepts `--fast-first-run`. New keyword `validation_samples`. A supplied `rng` generator no longer advances:
   the search receives a full copy of it, so an integer seed gives the same draws.
+- Add tutorial 10, `tutorial_10_independent_replicates.py`: it repeats the paired `larger`/`smaller` box SSO batch on the
+  sphere over the seeds `seed + i` (default 10 replicates from seed 4) and prints one timed line per replicate, a summary
+  table with the mean, sample standard deviation, standard error, and available count of each configuration
+  (`descriptive_statistics`), and the paired difference `smaller - larger` (`paired_difference_statistics`). Unavailable
+  outcomes count as missing, never as zero. It writes `Results.json` and prints its elapsed time; `FAST_FIRST_RUN` and
+  `--fast-first-run` run 3 replicates.
 - Result-signal changes that the examples inherit from their components (see the component changelogs):
   the continuous-area study validates each component region with draws inside the region, so its component validation counts and purities change;
   `point_optimization.run_constrained_workflows` can report a SciPy stall as `STALLED` and can return the search phase of its refinement workflow;

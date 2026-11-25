@@ -1425,6 +1425,9 @@ descriptive_statistics([220.6, 239.6, None])  # count 2, missing 1, mean 230.1
 paired_difference_statistics([(246.0, 220.6), (214.4, 239.6)])  # differences 25.4 and -25.2
 ```
 
+The batch functions do not create independent repeated-run seeds automatically.
+Tutorial 10 of the examples shows the pattern: one seed per replicate, `seed + i`, and these statistics over the replicates.
+
 ## Product families
 
 A product family is a set of variants that can share some component designs.
