@@ -339,11 +339,11 @@ def run(
         print(f"Greedy grouping: labels {grouping.assignment.groups}", flush=True)
         for group, members in enumerate(grouping.assignment.memberships):
             products = ", ".join(str(member + 1) for member in members)
-            print(
-                f"  group {group}: products {products} share "
-                f"{_interval(float(shared[0, group]), float(shared[1, group]))}",
-                flush=True,
-            )
+            interval = _interval(float(shared[0, group]), float(shared[1, group]))
+            if len(members) == 1:
+                print(f"  group {group}: product {products} uses {interval}", flush=True)
+            else:
+                print(f"  group {group}: products {products} share {interval}", flush=True)
         print(
             f"{grouping.assignment.number_of_groups} groups; minimal for one-dimensional "
             "intervals.",
