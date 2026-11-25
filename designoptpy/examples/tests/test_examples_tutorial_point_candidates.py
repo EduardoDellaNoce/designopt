@@ -16,6 +16,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from examples.tutorials.tutorial_06_point_optimization import check_distance
 from examples.tutorials.tutorial_06_point_optimization import run as point_lesson
 
 PNG_SIGNATURE = b"\x89PNG"
@@ -85,6 +86,33 @@ def test_point_lesson_repeats_a_random_solver_with_its_seed() -> None:
         np.array_equal(first.distance.design, other.distance.design)
         and np.array_equal(first.score.design, other.score.design)
     )
+
+
+def test_distance_check_measures_large_coordinates_without_overflow() -> None:
+    """A large finite design gets its finite distance, and an unrepresentable one raises.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    The distance of ``[1e200, 0, 0]`` is ``1e200``, a float64 value, although its square is
+    not. The distance of ``[1.7e308, 1.7e308, 0]`` is about ``2.4e308``, above the largest
+    float64 value.
+
+    Regression: a sum of squares that overflows and reports the distance and the gap as
+    infinity for a design whose distance is representable.
+    """
+    check = check_distance([1e200, 0.0, 0.0], 2.0)
+    assert check.distance == 1e200
+    assert check.distance_gap == 1e200
+    assert not check.requirements_satisfied
+    with pytest.raises(ValueError, match="exceeds the float64 range"):
+        check_distance([1.7e308, 1.7e308, 0.0], 2.0)
 
 
 @pytest.mark.parametrize(

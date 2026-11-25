@@ -105,6 +105,7 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import logging
+import math
 import time
 from collections.abc import Callable
 from contextlib import nullcontext
@@ -272,12 +273,18 @@ def check_distance(design: ArrayLike, reference_distance: float) -> DistanceChec
     Raises
     ------
     ValueError
-        If ``design`` is not a finite real design of three coordinates.
+        If ``design`` is not a finite real design of three coordinates, or if its distance
+        exceeds the largest float64 value (about ``1.8e308``).
 
     Notes
     -----
     The check uses no tolerance: a candidate that lies ``1e-11`` outside a limit fails the
     requirement check. The bounds are inclusive.
+
+    The distance is ``math.hypot`` of the coordinates. It divides the coordinates by the
+    largest magnitude before it squares them, so a finite design with a representable
+    distance gives a finite distance. A direct sum of squares overflows to infinity for
+    coordinates above about ``1e154``.
     """
     values = np.asarray(design)
     if (
@@ -288,7 +295,9 @@ def check_distance(design: ArrayLike, reference_distance: float) -> DistanceChec
     ):
         raise ValueError("design must be a finite three-coordinate design")
     coordinates = np.asarray(values, dtype=np.float64).reshape(3)
-    distance = float(np.linalg.norm(coordinates))
+    distance = math.hypot(*(float(value) for value in coordinates))
+    if not math.isfinite(distance):
+        raise ValueError("the distance of design exceeds the float64 range")
     return DistanceCheck(
         distance=distance,
         is_within_bounds=bool(
