@@ -114,10 +114,11 @@ The outer radius `r`, the wall thickness `t`, and the Young's modulus `E` of eac
   the metric figures of each method (`ResultsBox`, `ResultsPlanarTrimming`, `ResultsCornerRemoval`), and their comparison (`ResultsComparison`).
   Each case figure is saved and closed at once, so it is never shown or kept.
 - With a run folder, the figures are saved as PNG files, and `Summary.csv` holds one row per method and case.
-- `run(**FAST_FIRST_RUN)` runs 50 and 100 samples per iteration with 20 iterations per phase on the default truss.
+- `run(**FAST_FIRST_RUN)` runs a reduced configuration: the 2-bar planar truss with 50 and 100 samples per iteration and 10 iterations per phase, four cases in all.
+  The default study keeps the 12-bar spatial truss and its full budgets.
   `uv run python examples/application_examples/truss_bar_property_solution_spaces.py --fast-first-run` records it and shows its summary figures.
-  It still takes minutes, because the 12-bar truss has 12 components of three variables with three-dimensional region figures.
-  With these small budgets, the component regions of the three-variable cases can be smaller than the box.
+  It still takes a few minutes, and the export of the case figures takes more than half of that time.
+  In each case of this run, the component regions are larger than the box, which is the lesson of the study.
 
 ## Truss movable nodes
 

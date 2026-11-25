@@ -31,7 +31,8 @@ search time of each method against the sample count. These are the summary figur
 The default study has 2 variable counts and 10 sample counts of the 12-bar spatial truss, so it
 holds 20 cases with 200 iterations per phase. It is a very long run, the longest example; the
 README of the examples gives its cost relative to the other examples. A fast first run with the
-small settings of :data:`FAST_FIRST_RUN` is shorter::
+small settings of :data:`FAST_FIRST_RUN` is a reduced configuration: the 2-bar planar truss with
+50 and 100 samples and 10 iterations per phase, four cases in all::
 
     from examples.application_examples.truss_bar_property_solution_spaces import (
         FAST_FIRST_RUN,
@@ -208,12 +209,16 @@ class BarPropertySettings(TypedDict, total=False):
     logging_level: int | str | None
 
 
-#: Small settings of a fast first run: 50 and 100 samples per iteration and 20 iterations per
-#: phase. The other settings keep their defaults. The smaller budgets reduce the work and give
-#: smaller regions than the default study.
+#: Small settings of a fast first run, a reduced configuration of the study: the 2-bar planar
+#: truss, 50 and 100 samples per iteration, and 10 iterations per phase. The other settings keep
+#: their defaults, for example three and then two variables per element, so the run has four
+#: cases. The 2-bar truss has 2 components instead of 12, and the smaller budgets reduce the
+#: work further. In each case of this run, the component regions are larger than the box. The
+#: default study stays the full configuration.
 FAST_FIRST_RUN: Final[BarPropertySettings] = {
+    "topology": "2-bar-planar",
     "sample_counts": (50, 100),
-    "maximum_iterations_per_phase": 20,
+    "maximum_iterations_per_phase": 10,
 }
 
 

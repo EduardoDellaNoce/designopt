@@ -218,19 +218,21 @@ The tutorials are all short; the [tutorial guide](tutorials/README.md#relative-r
 | `application_examples/truss_movable_node_solution_spaces.py` | more than 1100 (estimate) | about 14 | very long |
 | `application_examples/continuous_area_stiffness.py` | about 1700 (estimate) | about 12 | very long |
 | `application_examples/uav_product_family.py` | about 3000 | about 19 | very long |
-| `application_examples/truss_bar_property_solution_spaces.py` | more than 15000 (estimate) | about 380 | very long |
+| `application_examples/truss_bar_property_solution_spaces.py` | more than 15000 (estimate) | about 80 | very long |
 
 The default runs of the four long studies were not measured again.
 Their values come from earlier measurements, which also opened no window.
 
 The three truss studies were measured later, while other work kept the processor fully loaded, so read their values as upper estimates.
-The reference run took 1.7 s then. Each `--fast-first-run` value comes from two runs, and from one run for the element-property study.
+The reference run took 1.7 s then. Each `--fast-first-run` value comes from two runs.
+The element-property `--fast-first-run` value comes from two later runs, after its reduced configuration changed; the reference run took 1.8 s then.
 Their default values are estimates:
 
 - Movable-node optimization: one default run without a run folder and without figures. Its displacement problem stalled after 12 SQP iterations.
 - Movable-node solution spaces: the searches with 5 instead of 300 iterations per phase, scaled linearly to 300 iterations.
   The searches can slow down as their padding grows, and the truss figures and their rotating views add to that time.
-- Element properties: the fast first run scaled by the iteration count (200 instead of 20), the number of cases (20 instead of 4),
+- Element properties: one earlier timed run of the default 12-bar truss with 50 and 100 samples and 20 iterations per phase (about 380),
+  scaled by the iteration count (200 instead of 20), the number of cases (20 instead of 4),
   and the padding rows of each component iteration, which bound the work of one iteration from below. Larger sample counts add to that time.
 
 The default continuous-area study is too long for one timed run, so its value is an estimate.

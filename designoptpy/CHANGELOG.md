@@ -183,7 +183,8 @@ Each component distribution and the X-Ray application has its own changelog:
   and corner-removal searches from common random numbers, validates each region with independent draws, and prints one line per method.
   It saves `Summary.csv`, the region figures of each bar, the metric figures, and the comparison of each case, and shows the material,
   truss, measure, and search-time figures. The default call (20 cases of the 12-bar spatial truss) is very long, the longest example;
-  `FAST_FIRST_RUN` and `--fast-first-run` run 50 and 100 samples with 20 iterations per phase.
+  `FAST_FIRST_RUN` and `--fast-first-run` run a reduced configuration: the 2-bar planar truss with 50 and 100 samples
+  and 10 iterations per phase.
 - Add `application_examples.truss_movable_node_optimization.run`: the movable-node optimization lesson on a truss of `movable_node_truss_study`.
   It minimizes the displacement and the mass over the node coordinates from the initial truss, and then the combined margin score
   (`-sqrt(margin_d * margin_m)` for a good design) from the displacement design, which avoids the kink of the score at the initial truss.
