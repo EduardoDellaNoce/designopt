@@ -53,6 +53,29 @@
 - `truss_batches.rs` binds `movable_node_positions` (a float64 array of shape `(n_samples, n_nodes, n_dimensions)`).
   The GIF summary dictionary is shared by `write_gif` and `azimuth_rotation_gif` (`plotting_animation::gif_summary`).
 - None of these changes alters an existing count, status, or default.
+- New `plotting_population.rs`: `population_stage_svg` and `population_stage_data` over the native
+  `PopulationStageHistory`. A record mapping names its `stage` (`PopulationStage::from_name`; another name raises
+  `stage must be differential_evolution, genetic_algorithm, or particle_swarm`) and holds the fields of that native
+  variant; a key of another stage raises `unknown plotting field: <name>`. The `style` keys are the
+  `PopulationStageOptions` fields (`unknown population stage option: <name>`); `variable_names=None` maps to the native
+  empty list, and an explicit empty sequence raises the name-count error. `population_stage_data` builds one dictionary
+  key per native field, because the native geometry records do not serialize. The module adds `MAX_STAGE_PAIR_ROWS`,
+  `MAX_SWARM_PANELS`, `MAX_CONNECTED_GROUPS`, and `STACK_TOLERANCE`.
+- New `plotting_bayesian.rs`: `bayesian_frame_svg` and `bayesian_history_svg` with `include_legend` (the
+  `BayesianFigureOptions` field), and `bayesian_history_objective_points`, `bayesian_history_acquisition_points`,
+  `bayesian_history_segments`, and `bayesian_history_objective_axis_is_logarithmic` over the `BayesianHistory` methods.
+  A history record reads only `iteration`, `objective_value`, and `predicted_improvement`, so the `BayesianIteration`
+  records of a result pass unchanged; the history and frame mappings reject unknown keys.
+- New `plotting_surrogate.rs`: `surrogate_sections_svg` and `top_down_iteration_progress_svg` with Python prediction
+  callables. The first exception is kept by `callback_failure` and raised unchanged; a reply of another kind raises
+  `TypeError`, and a reply array that is not two-dimensional raises `RuntimeError` with the native malformed-prediction
+  text. A section reply may be a native `Prediction` (`UncertaintyKind::Response` gives
+  `includes_observation_noise=true`). `cross_validation_svg` reads only `r_squared` and `rmse` of each metrics mapping,
+  so `RegressionMetrics` records pass unchanged. `classifier_training_svg` and `classifier_training_scene` map Boolean,
+  numeric, and text label arrays to the three `ClassLabels` variants with the DesignOptPy `TypeError` texts. The option
+  readers use `PlotDomain::from_name` and `CrossValidationPanels::from_name`.
+- `plotting_scene::PyScene3d` and its `inner` field are `pub(super)`, so other plotting files return scenes.
+- None of these additions alters an existing count, status, or default.
 - Result signal: `optimize_constrained` with `method="penalty"` or `"barrier"` starts the `common` controls from the native
   `PenaltyOptions::default().common`, so an omitted `max_iterations` keeps 100 outer iterations. Before, both methods started
   from the generic `ConstrainedOptions::default()` and stopped after 50 outer iterations, with or without a `common` record.

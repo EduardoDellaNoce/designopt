@@ -176,6 +176,9 @@
     `"line"` and `"stairs"`, and expose the new figure options, the point-optimization figures, the animation writers,
     the hull, palette, azimuth-turn, truss-structure, and component figures, and the new X-Ray and batch-table options.
     See `crates/designopt-python/CHANGELOG.md` and `python/CHANGELOG.md`.
+  - `designopt-python` and the Python package also expose the population stage views, the Bayesian frame and history
+    views, the surrogate section and top-down learning-progress figures (with Python prediction callables), and the
+    cross-validation and classifier training figures. Results do not change.
 
 ### Shared option, evidence, and reason names with DesignOptPy (breaking; result signal)
 

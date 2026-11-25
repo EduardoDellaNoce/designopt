@@ -3569,3 +3569,65 @@ def movable_node_positions(designs: ArrayLike, definition: TrussApplicationDefin
     ...
 
 __all__ += ['convex_hull_svg', 'convex_hull_scene', 'color_palette_ibm', 'color_palette_okabe_ito', 'color_palette_tol', 'azimuth_rotation_frame_count', 'azimuth_rotation_frame', 'azimuth_rotation_gif', 'truss_structure_svg', 'component_boxes_svg', 'component_regions_svg', 'movable_node_positions']
+
+# Population stage views, Bayesian progress figures, and surrogate figures.
+from .contracts import BayesianFrame, BayesianHistory, ClassLabel, CrossValidationPlotOptions, ObjectiveGrid, PopulationStageData, PopulationStageHistory, PopulationStageOptions, ProgressFigure, ProgressHistory, ProgressPlotOptions, RegressionMetricsView, SectionPlotOptions, SectionPredictor
+
+MAX_STAGE_PAIR_ROWS: int
+MAX_SWARM_PANELS: int
+MAX_CONNECTED_GROUPS: int
+STACK_TOLERANCE: float
+
+def population_stage_data(history: PopulationStageHistory, *, frame: int | None=None, contour: ObjectiveGrid | None=None, style: PopulationStageOptions | None=None) -> PopulationStageData:
+    """Return the geometry of one population stage view: the numbers that population_stage_svg draws."""
+    ...
+
+def population_stage_svg(history: PopulationStageHistory, *, frame: int | None=None, contour: ObjectiveGrid | None=None, style: PopulationStageOptions | None=None, options: PlotOptions | None=None) -> SvgPlot:
+    """Draw one population stage view; frame=None is the static view of the last record and frame=k one animation frame."""
+    ...
+
+def bayesian_frame_svg(frame: BayesianFrame, *, include_legend: bool=True, options: PlotOptions | None=None) -> SvgPlot:
+    """Draw one Bayesian progress frame: the prediction with its 95 % band above and the acquisition below."""
+    ...
+
+def bayesian_history_svg(history: BayesianHistory, *, include_legend: bool=True, options: PlotOptions | None=None) -> SvgPlot:
+    """Draw the best objective and the largest acquisition value of each retained iteration of a Bayesian run."""
+    ...
+
+def bayesian_history_objective_points(history: BayesianHistory) -> FloatArray:
+    """Return the [iteration, best objective] points of the history view, the initial value first (NaN for None)."""
+    ...
+
+def bayesian_history_acquisition_points(history: BayesianHistory) -> FloatArray:
+    """Return the [iteration, largest predicted improvement] points of the history view (NaN without scores)."""
+    ...
+
+def bayesian_history_segments(points: ArrayLike) -> list[list[int]]:
+    """Return the runs of finite rows with consecutive iteration numbers that the history view joins by lines."""
+    ...
+
+def bayesian_history_objective_axis_is_logarithmic(history: BayesianHistory) -> bool:
+    """Return whether the best-objective panel of the history view uses a logarithmic axis."""
+    ...
+
+def surrogate_sections_svg(training_designs: ArrayLike, training_measures: ArrayLike, predict: SectionPredictor, *, options: SectionPlotOptions | None=None) -> SvgPlot:
+    """Draw one-variable sections of a model through the mean of its training designs."""
+    ...
+
+def top_down_iteration_progress_svg(history: ProgressHistory, *, options: ProgressPlotOptions | None=None) -> list[ProgressFigure]:
+    """Draw one top-down learning progress figure per selected measure and selected round."""
+    ...
+
+def cross_validation_svg(true_measures: ArrayLike, predictions: ArrayLike, fold_index: Sequence[int], metrics: RegressionMetricsView | RegressionMetrics, fold_metrics: Sequence[RegressionMetricsView | RegressionMetrics | None], *, options: CrossValidationPlotOptions | None=None) -> SvgPlot:
+    """Compare held-out predictions with observations, pooled or with one panel per fold and measure."""
+    ...
+
+def classifier_training_svg(samples: ArrayLike, labels: ArrayLike, *, positive_class: ClassLabel | None=None, support_vectors: ArrayLike | None=None, options: PlotOptions | None=None) -> SvgPlot:
+    """Draw two-column classifier training designs as the accepted group, the rejected group, and support-vector rings."""
+    ...
+
+def classifier_training_scene(samples: ArrayLike, labels: ArrayLike, *, positive_class: ClassLabel | None=None, support_vectors: ArrayLike | None=None) -> Scene3d:
+    """Convert three-column classifier training designs into a scene with the two groups and the support vectors."""
+    ...
+
+__all__ += ['MAX_STAGE_PAIR_ROWS', 'MAX_SWARM_PANELS', 'MAX_CONNECTED_GROUPS', 'STACK_TOLERANCE', 'population_stage_data', 'population_stage_svg', 'bayesian_frame_svg', 'bayesian_history_svg', 'bayesian_history_objective_points', 'bayesian_history_acquisition_points', 'bayesian_history_segments', 'bayesian_history_objective_axis_is_logarithmic', 'surrogate_sections_svg', 'top_down_iteration_progress_svg', 'cross_validation_svg', 'classifier_training_svg', 'classifier_training_scene']

@@ -897,3 +897,469 @@ By default, each component gets one tile panel, titled by `titles` or "component
 component on one pair of axes or in one scene; it needs components of one coordinate count, two or three.
 `columns` or `titles` with an overlay, and a `camera` without a three-coordinate component, raise `ValueError`.
 Tiles sum the panel counts; an overlay of boxes counts boxes, and an overlay of regions counts region triangles.
+
+## Population stage views
+
+```python
+PopulationStageName: TypeAlias = Literal['differential_evolution', 'genetic_algorithm', 'particle_swarm']
+RingRoleName: TypeAlias = Literal['target', 'member', 'donor', 'trial', 'child', 'candidate', 'now', 'next']
+
+class DifferentialEvolutionStageRecord(TypedDict):
+    stage: Literal['differential_evolution']
+    iteration: int
+    starting_population: ArrayLike
+    donor_indices: Sequence[Sequence[int]] | ArrayLike
+    donor_vectors: ArrayLike
+    trial_vectors: ArrayLike
+    accepted: Sequence[bool] | ArrayLike
+
+class GeneticAlgorithmStageRecord(TypedDict):
+    stage: Literal['genetic_algorithm']
+    iteration: int
+    starting_population: ArrayLike
+    parent_indices: Sequence[Sequence[int]] | ArrayLike
+    offspring: ArrayLike
+    mutated: ArrayLike
+    crossover_is_offspring: Sequence[bool] | ArrayLike
+    mutation_is_mutated: Sequence[bool] | ArrayLike
+    survivor_is_new: Sequence[bool] | ArrayLike
+
+class ParticleSwarmStageRecord(TypedDict):
+    stage: Literal['particle_swarm']
+    iteration: int
+    starting_population: ArrayLike
+    population: ArrayLike
+    velocities: ArrayLike
+    starting_personal_best_positions: ArrayLike
+    starting_global_best_position: NotRequired[ArrayLike | None]
+
+PopulationStageRecord: TypeAlias = DifferentialEvolutionStageRecord | GeneticAlgorithmStageRecord | ParticleSwarmStageRecord
+
+class PopulationStageHistory(TypedDict):
+    lower: ArrayLike
+    upper: ArrayLike
+    initial_population: NotRequired[ArrayLike | None]
+    final_population: NotRequired[ArrayLike | None]
+    records: Sequence[PopulationStageRecord]
+
+class ObjectiveGrid(TypedDict):
+    x: ArrayLike
+    y: ArrayLike
+    values: ArrayLike
+
+class PopulationStageOptions(TypedDict, total=False):
+    variable_names: Sequence[str] | None
+    use_design_space_as_axis_limits: bool
+    show_grid: bool
+    include_legend: bool
+    number_of_rows: int | None
+    number_of_columns: int | None
+    selected_pairs: Sequence[Sequence[int]] | None
+
+class StageLayer(TypedDict):
+    role: str
+    points: FloatArray
+
+class StageConnectors(TypedDict):
+    role: str
+    dashed: bool
+    polylines: list[FloatArray]
+
+class StageArrows(TypedDict):
+    role: str
+    arrows: FloatArray
+
+class HighlightRing(TypedDict):
+    point: tuple[float, float]
+    role: RingRoleName
+    name: str | None
+
+class StageHighlight(TypedDict):
+    links: list[FloatArray]
+    dashed_links: bool
+    step: FloatArray | None
+    rings: list[HighlightRing]
+
+class StackNote(TypedDict):
+    text: str
+    at: tuple[float, float]
+
+class StageLegendEntry(TypedDict):
+    text: str
+    present: bool
+
+class StagePanel(TypedDict):
+    cell: int
+    pair: list[int]
+    heading: str | None
+    layers: list[StageLayer]
+    connectors: list[StageConnectors]
+    arrows: list[StageArrows]
+    highlight: StageHighlight
+    stack_note: StackNote | None
+    legend: list[StageLegendEntry]
+    x_limits: tuple[float, float]
+    y_limits: tuple[float, float]
+    equal_aspect: bool
+    outside: FloatArray
+
+class PopulationStageData(TypedDict):
+    stage: PopulationStageName
+    iteration: int
+    population_size: int
+    pairs: list[list[int]]
+    grid: list[int]
+    panels: list[StagePanel]
+    title: list[str]
+    footnote: str | None
+    zoomed_variables: list[int]
+    outside_markers: int
+
+MAX_STAGE_PAIR_ROWS: int
+MAX_SWARM_PANELS: int
+MAX_CONNECTED_GROUPS: int
+STACK_TOLERANCE: float
+
+def population_stage_data(history: PopulationStageHistory, *, frame: int | None=None, contour: ObjectiveGrid | None=None, style: PopulationStageOptions | None=None) -> PopulationStageData:
+    ...
+
+def population_stage_svg(history: PopulationStageHistory, *, frame: int | None=None, contour: ObjectiveGrid | None=None, style: PopulationStageOptions | None=None, options: PlotOptions | None=None) -> SvgPlot:
+    ...
+```
+
+A stage view replays one retained generation of a population run. Differential evolution and the genetic algorithm get
+four panels per coordinate pair, one for each stage of a generation: donor selection, donor vectors, recombination, and
+survivor selection; or parent selection, crossover, mutation, and survivor selection. Particle swarm gets one panel per
+pair with the current and the next swarm, the personal and global best positions, and the velocity arrows. Dark rings
+and links trace one decision through every panel: the first target whose trial was accepted, the first couple that
+crossed over, or the particle with the largest velocity. Green filled markers are kept designs and red open markers
+discarded designs; the marker shape tells the role of a design in its decision.
+
+`history` holds the bounds (at least two finite variables), the optional `initial_population` and `final_population`
+(None or absent when the run did not retain them; they set the marker size and enter observed axis limits), and one
+record per retained generation. Every record names its `stage` with the `PopulationStageName` values (with underscores,
+the shared stage names); all records of one history have one stage. Indices are zero-based rows of
+`starting_population`, and every array has one design per row. An unknown stage, a key of another stage, or an unknown
+history key raises `ValueError`. The record fields are the DesignOptPy names. A `PopulationIteration["details"]` record
+of `optimize_population` maps to a stage record. Retain the details and the populations with
+`options={"population": {"history": {"algorithm_details": True, "populations": True}}}`:
+
+| `details["kind"]` | `stage` | Field mapping |
+| --- | --- | --- |
+| `"differential-evolution"` | `"differential_evolution"` | `starting_population`, `donor_indices`, `donors` -> `donor_vectors`, `trials` -> `trial_vectors`, `accepted` |
+| `"genetic-algorithm"` | `"genetic_algorithm"` | `starting_population`, `parent_indices`, `offspring`, `candidates` -> `mutated`, `crossed` -> `crossover_is_offspring`, `mutated` -> `mutation_is_mutated`, `accepted` -> `survivor_is_new` |
+| `"particle-swarm"` | `"particle_swarm"` | `starting_population`, `velocities`, `starting_personal_best` -> `starting_personal_best_positions`, `starting_global_best` -> `starting_global_best_position`; `population` is `iteration["population"]["points"]` |
+
+`iteration` is the `iteration` of the `PopulationIteration`. Covariance matrix adaptation records have no stage view.
+
+`frame=None` draws the static view of the last record: absent legend entries are removed, and each variable whose
+designs fill at most 15 % of its axis range is zoomed, so a converged population stays readable. `frame=k` draws
+animation frame `k` (one frame per record): bound limits, no zoom, every legend entry in its slot (absent entries faded),
+and the same width, height, and panel geometry in every frame. Pass the list
+`[population_stage_svg(history, frame=k) for k in range(len(history["records"]))]` to `write_frame_sequence` or
+`write_gif`. A frame outside the records raises `ValueError("frame k is outside the n frames of this view")`.
+
+Without `selected_pairs`, a view shows the first `MAX_STAGE_PAIR_ROWS` (3) pairs of differential evolution and the
+genetic algorithm, or the first `MAX_SWARM_PANELS` (9) pairs of particle swarm, and the title names the pair count.
+`selected_pairs` keeps its order and orientation; one selected pair gives the four stage panels a two-by-two grid.
+`number_of_rows` and `number_of_columns` set the particle-swarm grid only. A panel joins the designs of at most
+`MAX_CONNECTED_GROUPS` (12) decisions, evenly spaced by index; the markers still show every design. A stack note counts
+the designs within `STACK_TOLERANCE` (0.5 %) of the bound range of the most crowded point. `variable_names=None` gives
+`x1`, `x2`, and so on; an empty sequence raises the name-count `ValueError`. `contour` is the objective grid of a
+two-variable problem (`values[row_y, column_x]`, finite, strictly increasing nodes), for example
+`{"x": grid.x, "y": grid.y, "values": grid.values}` of a finite `LandscapeGrid`. `options` sets the panel size, the
+title, the item limit, and the text sizes; a scale that is not linear raises `ValueError`.
+
+`population_stage_data` returns the numbers that `population_stage_svg` draws: the pairs, the grid `[rows, columns]`,
+and, per panel, the marker layers (shape `(n, 2)`; nonfinite positions stay in the list and are not drawn), the
+connector polylines, the velocity arrows (shape `(n, 2, 2)`), the highlighted rings and links, the stack note, the
+legend, the axis limits, and the markers outside a zoom window. `plotted` of the figure counts the finite design markers
+and `skipped` the markers with a nonfinite coordinate.
+
+Theory: each panel is a projection onto two design coordinates, so it hides the other coordinates. Two designs that
+coincide in a panel can differ elsewhere, and a binomial trial lies at its target, at its donor, or at a corner of the
+box they span, depending on which shown coordinate came from the donor. The views draw the saved decisions of the run;
+they never rerun an operator, so the random draws of the run are shown as they happened.
+
+## Bayesian progress figures
+
+```python
+class BayesianCurve(TypedDict):
+    label: str
+    points: ArrayLike
+
+class AcquisitionZeroTest(TypedDict):
+    scale: float
+    scale_label: str
+
+class BayesianAcquisitionPanel(TypedDict):
+    name: str
+    abbreviation: NotRequired[str | None]
+    values: NotRequired[ArrayLike | None]
+    zero_test: NotRequired[AcquisitionZeroTest | None]
+
+class BayesianFrame(TypedDict):
+    title: str
+    design: ArrayLike
+    mean: ArrayLike
+    standard_deviation: ArrayLike
+    mean_label: str
+    objective_curve: NotRequired[BayesianCurve | None]
+    earlier_designs: ArrayLike
+    earlier_label: str
+    new_designs: ArrayLike
+    acquisition: BayesianAcquisitionPanel
+
+class BayesianHistoryRecord(TypedDict):
+    iteration: int
+    objective_value: float
+    predicted_improvement: ArrayLike
+
+class BayesianHistory(TypedDict):
+    initial_objective_value: float | None
+    records: Sequence[BayesianHistoryRecord | BayesianIteration]
+    n_iterations: int
+
+def bayesian_frame_svg(frame: BayesianFrame, *, include_legend: bool=True, options: PlotOptions | None=None) -> SvgPlot:
+    ...
+
+def bayesian_history_svg(history: BayesianHistory, *, include_legend: bool=True, options: PlotOptions | None=None) -> SvgPlot:
+    ...
+
+def bayesian_history_objective_points(history: BayesianHistory) -> FloatArray:
+    ...
+
+def bayesian_history_acquisition_points(history: BayesianHistory) -> FloatArray:
+    ...
+
+def bayesian_history_segments(points: ArrayLike) -> list[list[int]]:
+    ...
+
+def bayesian_history_objective_axis_is_logarithmic(history: BayesianHistory) -> bool:
+    ...
+```
+
+`bayesian_frame_svg` draws one progress frame of a one-variable Bayesian run. The upper panel shades the band
+`mean ± 1.96 standard_deviation`, and draws the objective curve (dark dashed), the mean (blue), the earlier designs
+(dark circles), and the new designs (yellow diamonds). The lower panel, on the same design axis, draws the acquisition
+(purple) and a dotted line at each new design. The caller fills the frame from a retained run: the design grid (at least
+two finite, strictly increasing values), the mean and the standard deviation of the model on it, the
+`[design, objective]` rows of the earlier and the new designs (an empty sequence for none), and the acquisition
+values. `values=None` marks the initial frame, which has no acquisition. A `zero_test` makes an acquisition at most
+`1e-12 * scale` show a note instead of a curve. `objective_curve`, `abbreviation`, `values`, and `zero_test` may be None
+or absent. The initial frame and the iteration frames of one `options` and one `include_legend` value have one size,
+so the frames can form an animation. `options["title"]`, when not empty, replaces `frame["title"]`; `options` sets the
+prediction panel size and the text sizes. A grid that does not increase strictly, misaligned or negative values, and a
+band edge that overflows raise `ValueError`.
+
+`bayesian_history_svg` draws the scalar history of a run of any dimension and needs no model: the best objective after
+each retained iteration as a step line above, and the largest acquisition value of each iteration below, on one
+iteration axis. Build the history from a `bayesian_optimization` result:
+`{"initial_objective_value": result["initial_objective_value"], "records": result["history"], "n_iterations":
+result["n_iterations"]}`. A record needs `iteration`, `objective_value`, and `predicted_improvement`; other keys of a
+`BayesianIteration` are not read. The history mapping itself takes only its three keys.
+Retention gaps (`history_stride`, `history_limit`) break both lines, and a record without candidate scores breaks only
+the acquisition line. The best-objective panel uses a logarithmic axis when the finite values are positive and span
+more than two decades.
+
+The four helpers return what the history view draws: `bayesian_history_objective_points` (`[0, initial value]`, NaN for
+None, then `[iteration, objective_value]` per record), `bayesian_history_acquisition_points` (`[iteration, largest
+score]`; NaN for a record without scores or with a NaN score), `bayesian_history_segments` (runs of finite rows whose
+iteration numbers differ by exactly one; a run of one row is drawn as a marker only), and
+`bayesian_history_objective_axis_is_logarithmic`.
+
+Theory: the previous model chose the new design, so the acquisition panel shows the acquisition of the previous model,
+while the upper panel shows the model updated with the new observation. The band is the central 95 % interval of a
+Gaussian prediction; it shows the predictive spread of the model, not a calibrated probability. Far below the objective
+scale, an expected improvement is rounding noise of the normal tail; drawn to its own scale it would look like
+structure, so the zero test shows it as numerically zero. A line across a retention gap would claim values for
+iterations that the result does not hold, so the history view breaks it.
+
+## Surrogate sections and learning progress
+
+```python
+class SectionPrediction(TypedDict):
+    mean: ArrayLike
+    standard_deviation: NotRequired[ArrayLike | None]
+    includes_observation_noise: NotRequired[bool | None]
+
+SectionPredictor: TypeAlias = Callable[[FloatArray], Prediction | SectionPrediction]
+
+class SectionPlotOptions(TypedDict, total=False):
+    interpolation_points: int
+    design_variable_names: Sequence[str] | None
+    measure_names: Sequence[str] | None
+    show_uncertainty: bool
+    variable_indices: Sequence[int] | None
+    measure_indices: Sequence[int] | None
+    panel_width: int
+    panel_height: int
+    max_points: int
+
+PlotDomainName: TypeAlias = Literal['training', 'design_space']
+ProgressPredictor: TypeAlias = Callable[[FloatArray], ArrayLike]
+
+class ProgressSnapshot(TypedDict):
+    training_designs: ArrayLike
+    training_measures: NotRequired[ArrayLike | None]
+    predict: ProgressPredictor
+
+class ProgressRound(TypedDict):
+    iteration: int
+    selected_designs: ArrayLike
+    snapshot: NotRequired[ProgressSnapshot | None]
+
+class ProgressHistory(TypedDict):
+    design_space: DesignBox
+    lower_limits: ArrayLike
+    upper_limits: ArrayLike
+    initial_designs: NotRequired[ArrayLike | None]
+    rounds: Sequence[ProgressRound]
+
+class ProgressPlotOptions(TypedDict, total=False):
+    interpolation_points: int
+    isosurface_points: int
+    plot_domain: PlotDomainName
+    measure_indices: Sequence[int] | None
+    iterations: Sequence[int] | None
+    design_variable_names: Sequence[str] | None
+    measure_names: Sequence[str] | None
+    equal_aspect: bool | None
+    slices: int | None
+    max_columns: int
+    maximum_figures: int
+    prediction_batch_size: int | None
+    width: int
+    height: int
+    max_points: int
+
+class ProgressFigure(TypedDict):
+    iteration: int
+    measure_index: int
+    model_available: bool
+    plot: SvgPlot
+
+def surrogate_sections_svg(training_designs: ArrayLike, training_measures: ArrayLike, predict: SectionPredictor, *, options: SectionPlotOptions | None=None) -> SvgPlot:
+    ...
+
+def top_down_iteration_progress_svg(history: ProgressHistory, *, options: ProgressPlotOptions | None=None) -> list[ProgressFigure]:
+    ...
+```
+
+Both figures query a model through a Python callable, so they work with any model. The callable receives a float64
+query matrix with one design per row and the columns of the design space. The first exception of a callable is raised
+unchanged after the native call. A reply of another kind raises `TypeError`, an array reply that is not
+two-dimensional raises `RuntimeError` with the native text of a malformed prediction, and a reply with another row or
+column count, or a nonfinite value, raises the native `RuntimeError`. A `predict` value that is not callable raises
+`TypeError("predict must be callable")` before any model work. `options` holds the native option record of each figure,
+not `PlotOptions`: these figures use the default text sizes, and their own keys set the panel or figure size. An unknown
+key raises `ValueError("unknown section plot option: <name>")` or `ValueError("unknown progress plot option: <name>")`.
+
+`surrogate_sections_svg` draws one-variable sections of a fitted model through the column mean of its training designs:
+one panel per selected measure (rows) and design variable (columns). For each selected variable, `predict` runs exactly
+once with `interpolation_points` rows (default 100): the mean design, with that variable swept from its training minimum
+to its training maximum. So the figure costs one call and `interpolation_points` predicted rows per selected variable.
+`predict` returns a `Prediction` (so `predict=surrogate.predict` works directly; its `uncertainty_kind` `"response"`
+means that the band includes observation noise, `"latent"` that it excludes it) or a `SectionPrediction` mapping. With
+`show_uncertainty` (default True), a section whose prediction has standard deviations draws the band of the mean ±2
+standard deviations, and a note names the largest band half-width per measure. `show_uncertainty=False` ignores the
+returned deviations, so a caller can skip the variance work. `plotted` counts the training points over all panels.
+Theory: a section holds every variable but one at the training mean, so it shows the response along one coordinate
+direction only and can pass through variable combinations that the training data do not contain. A projected training
+point can lie far from a correct section, because its other coordinates differ from the mean; that distance is not a
+prediction error.
+
+`top_down_iteration_progress_svg` draws one figure per selected measure and selected round of a top-down learning
+history. `history["design_space"]` is a `DesignBox` of two or three variables; `lower_limits` and `upper_limits` hold one
+limit per measure (`-inf` or `+inf` marks an absent limit; NaN raises `ValueError`). Each round has its one-based
+`iteration`, its `selected_designs` (shape `(0, d)` for a round without a novel design), and an optional `snapshot`: the
+training data of the model before the update of the round and its `predict`, which returns the mean prediction with
+shape `(rows, measures)`. Grid rows go to `predict` in consecutive batches of at most `prediction_batch_size` rows
+(default 10000; None predicts each grid in one call), so the figures do not depend on the batch size. A round with a
+snapshot shows where its model predicts the limits: limit contours and the hatched violation region in two dimensions,
+maps at `slices` slabs of the third variable, or limit isosurfaces in three dimensions. A round without a snapshot shows
+the measured designs only, and its `ProgressFigure` has `model_available=False`. `plot_domain="training"` (default)
+queries the training extrema of each snapshot; `"design_space"` queries the whole box and outlines the training range.
+Every check (options, limits, round numbers, selections, and the figure budget `maximum_figures`) runs before the
+first prediction. Cost: a two-dimensional map costs `interpolation_points**2` predicted rows and a three-dimensional
+view `isosurface_points**3`. Theory: a predicted boundary is a level set of the model prediction, so it needs the model
+state before the update; without a snapshot the figure cannot reconstruct it.
+
+The rounds of a `train_learning_workflow` result with `strategy="scheduled_top_down"` and
+`options={"snapshot": {"mode": "full-models"}}` follow from its retained records. A record whose snapshot is not a
+model (for example `"parameters"`) gives a round without a snapshot:
+
+```python
+def progress_rounds(result: LearningWorkflowResult) -> list[ProgressRound]:
+    rounds: list[ProgressRound] = []
+    for record in result["history"] or []:
+        snapshot = record["snapshot"]
+        model = snapshot["model"] if snapshot is not None and snapshot["kind"] == "model" else None
+        data = model.training_data if isinstance(model, Surrogate) else None
+        rounds.append({"iteration": record["iteration"], "selected_designs": record["designs"],
+            "snapshot": None if data is None else {"training_designs": data["samples"],
+                "training_measures": data["measures"],
+                "predict": lambda x, model=model: model.predict(x, uncertainty=False).mean}})
+    return rounds
+
+figures = top_down_iteration_progress_svg({"design_space": bounds, "lower_limits": limits.lower,
+    "upper_limits": limits.upper, "initial_designs": initial_designs, "rounds": progress_rounds(result)})
+```
+
+## Cross-validation and classifier training figures
+
+```python
+class RegressionMetricsView(TypedDict):
+    r_squared: ArrayLike
+    rmse: ArrayLike
+
+CrossValidationPanelsName: TypeAlias = Literal['pooled', 'per-fold']
+
+class CrossValidationPlotOptions(TypedDict, total=False):
+    panels: CrossValidationPanelsName
+    measure_names: Sequence[str] | None
+    show_reference_line: bool
+    show_metrics: bool
+    show_residuals: bool
+    max_columns: int
+    panel_width: int
+    panel_height: int
+    max_points: int
+
+ClassLabel: TypeAlias = bool | int | float | str
+
+def cross_validation_svg(true_measures: ArrayLike, predictions: ArrayLike, fold_index: Sequence[int], metrics: RegressionMetricsView | RegressionMetrics, fold_metrics: Sequence[RegressionMetricsView | RegressionMetrics | None], *, options: CrossValidationPlotOptions | None=None) -> SvgPlot:
+    ...
+
+def classifier_training_svg(samples: ArrayLike, labels: ArrayLike, *, positive_class: ClassLabel | None=None, support_vectors: ArrayLike | None=None, options: PlotOptions | None=None) -> SvgPlot:
+    ...
+
+def classifier_training_scene(samples: ArrayLike, labels: ArrayLike, *, positive_class: ClassLabel | None=None, support_vectors: ArrayLike | None=None) -> Scene3d:
+    ...
+```
+
+`cross_validation_svg` compares held-out predictions with observations. The five arguments are the fields of a
+`cross_validate` result and pass unchanged: `cross_validation_svg(r["true_measures"], r["predictions"],
+r["fold_index"], r["metrics"], r["fold_metrics"])`. Only `r_squared` and `rmse` of a metrics mapping are read; a fold
+record of None reads `unavailable`. `panels="pooled"` (default) draws one panel per measure; `"per-fold"` draws one per
+measure and fold, each measure on a new row. All panels of one measure share one square range, so both axes have one
+screen scale and the panels stay comparable. `show_residuals=True` adds a residual panel (held-out prediction minus
+observation) below each panel. The metrics are displayed as supplied, never recomputed. `plotted` counts every drawn
+marker (with residual panels, a row counts twice) and `skipped` the omitted markers of nonfinite rows or residuals.
+Another layout name raises `ValueError("panels must be pooled or per-fold")`, and an unknown key
+`ValueError("unknown cross-validation plot option: <name>")`. Theory: a held-out prediction comes from a model fitted
+without the fold of its row, so its distance from the identity line is an out-of-fold error. A pooled metric averages
+over the folds and hides their spread, which the per-fold panels show.
+
+`classifier_training_svg` (two columns) and `classifier_training_scene` (three columns) split classifier training
+designs into the accepted group, the rows whose label equals `positive_class`, and the rejected group of all other rows,
+and mark the support vectors. `labels` are Boolean, numeric (integer, unsigned, or float; copied as float64), or text
+(a `str` array or an object array of `str`), of any shape, flattened in row-major order. `positive_class=None` selects
+True, the largest number, or the last text in code-point order. A `positive_class` of another kind raises
+`TypeError("positive_class must have the type of the labels")` (a `bool` is not numeric), labels of another kind raise
+`TypeError("labels must be Boolean, numeric, or text")`, and a numeric or text class that equals no label raises
+`ValueError`. The figure draws the accepted group as green circles, the rejected group as red crosses, and each support
+vector as a grey ring; the legend names `accepted (label: <p>)` and the rejected labels. `options` takes `PlotOptions`
+with linear axes. The scene holds one grey point per support vector, then the accepted and the rejected rows; render it
+with `Scene3d.svg` or extend it with other scene primitives. The figures show the data that a classifier learned from;
+they do not evaluate its accuracy.
