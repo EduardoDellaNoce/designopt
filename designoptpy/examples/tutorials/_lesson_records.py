@@ -229,6 +229,25 @@ def print_reference_comparisons(rows: Sequence[ReferenceComparison]) -> None:
     print(flush=True)
 
 
+def seed_record(rng: np.random.Generator | int | None) -> int | None:
+    """Return the integer seed of a lesson for the results file, or ``None``.
+
+    Parameters
+    ----------
+    rng : numpy.random.Generator, int, or None
+        The ``rng`` argument of a lesson.
+
+    Returns
+    -------
+    int or None
+        ``rng`` as an integer when it is a Python or NumPy integer, otherwise ``None``: a
+        generator or fresh entropy has no seed that the file could record.
+    """
+    if isinstance(rng, (int, np.integer)) and not isinstance(rng, (bool, np.bool_)):
+        return int(rng)
+    return None
+
+
 def _optional_measure(value: float | None) -> float | None:
     """Return a finite measure as a float, and ``None`` for a missing or nonfinite measure.
 

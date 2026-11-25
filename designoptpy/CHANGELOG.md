@@ -41,7 +41,7 @@ Each component distribution and the X-Ray application has its own changelog:
     with `show_figures=False`, nothing displays until the caller calls `matplotlib.pyplot.show()`.
     Without `keep_figures`, the call closes its figures before it returns.
     A function draws a figure only when it saves, shows, or keeps it.
-    These functions are the `run()` of tutorials 02, 03, 06, and 09, `starting_recipes.run_region`, `inspect_optimization_decisions.run`,
+    These functions are the `run()` of tutorials 02, 03, 05, 06, and 09, `starting_recipes.run_region`, `inspect_optimization_decisions.run`,
     the new `visualize_benchmark_functions.run`, `continuous_area_stiffness.run`, `uav_product_family.run`,
     `xray_session.run`, and `xray_stored_data.run`.
   - The windows open only after the run folder closes, because an open run folder holds a process-wide lock on the console streams.
@@ -193,6 +193,16 @@ Each component distribution and the X-Ray application has its own changelog:
   `sphere_metrics` (saved and closed at once), and `Results.json`, and it prints its elapsed time. New keywords:
   `sphere_search_options`, `projection_samples`, and `validation_samples`. A supplied `rng` generator no longer advances:
   each search receives a full copy of one start generator, so an integer seed gives the same disk box as before.
+- **Breaking:** tutorial 05 teaches compensation on the sphere of tutorial 02 and `run()` returns a `CompensationLesson`
+  record instead of a `DesignEvaluation`. Before, it held one variable `a` fixed, searched `b` for the band
+  `(a + b - 1)^2 <= 0.01`, and printed four rows. Now the A-space is `[x1, x2]` and the B-space is `x3`. The lesson evaluates
+  three A-space designs and prints the selected `x3`, the deficit, and whether a witness was found; then it searches a
+  full-design box and a compensation box with the same options and start generator, prints the reference comparison table
+  against the largest cube and the largest square in the A-space disk (area 50), draws `a_space_boxes.png`, writes
+  `Results.json`, and prints its elapsed time. New keywords: `options`, `maximum_closest_evaluated`,
+  `witness_maximum_iterations`, `rng`, `validation_samples`, `show_figures`, and `keep_figures`; the lesson defines
+  `lesson_options()` and `FAST_FIRST_RUN`, and its script accepts `--no-show` and `--fast-first-run` and displays the INFO
+  progress records of the searches.
 - Result-signal changes that the examples inherit from their components (see the component changelogs):
   the continuous-area study validates each component region with draws inside the region, so its component validation counts and purities change;
   `point_optimization.run_constrained_workflows` can report a SciPy stall as `STALLED` and can return the search phase of its refinement workflow;

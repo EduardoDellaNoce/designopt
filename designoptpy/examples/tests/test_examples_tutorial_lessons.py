@@ -22,13 +22,14 @@ import numpy as np
 from numpy.testing import assert_allclose, assert_array_equal
 
 from designoptpy.core.io import RUN_RESULTS_FILE, read_run_results
-from designoptpy.sso import BoxSsoOptions
+from designoptpy.sso import BoxSsoOptions, CompensationEvaluationMetadata
 from examples.tutorials.starting_recipes import run_budget_limited_point, run_point, run_region
 from examples.tutorials.tutorial_01_system_mapping import run as mapping_lesson
 from examples.tutorials.tutorial_02_box_solution_space import run as box_lesson
 from examples.tutorials.tutorial_02_box_solution_space import sampled_purity as box_purity
 from examples.tutorials.tutorial_03_surrogate_model import run as surrogate_lesson
 from examples.tutorials.tutorial_04_multi_fidelity import run as multi_fidelity
+from examples.tutorials.tutorial_05_compensation import lesson_options as compensation_options
 from examples.tutorials.tutorial_05_compensation import run as compensation_lesson
 from examples.tutorials.tutorial_06_point_optimization import run as point_lesson
 from examples.tutorials.tutorial_07_batch_analysis import run as batch_lesson
@@ -189,10 +190,13 @@ def test_multi_fidelity_corrects_the_boundary_classification() -> None:
     assert result.metadata is not None
 
 
-def test_compensation_lesson_retains_feasible_compensating_designs() -> None:
-    """Returned optimized B designs satisfy their bounds and physical requirements.
+def test_compensation_lesson_finds_witnesses_and_a_wider_a_space_box(tmp_path: Path) -> None:
+    """The demonstration finds witnesses only inside the disk, and the boxes stay in bounds.
 
-    No inputs.
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary parent of the run folder that receives the figure and results.
 
     Returns
     -------
@@ -201,16 +205,38 @@ def test_compensation_lesson_retains_feasible_compensating_designs() -> None:
 
     Notes
     -----
-    Nonpositive deficits identify satisfied requirements; 1e-6 allows solver tolerance.
+    ``x3 = 0`` minimizes the distance of ``[x1, x2, x3]`` from the origin, so the best
+    deficit of an A-space design is ``(sqrt(x1**2 + x2**2) - 5) / 5``: -1 for ``[0, 0]``,
+    ``(sqrt(18) - 5) / 5 = -0.15147186257614303`` for ``[3, 3]``, and
+    ``(sqrt(40.5) - 5) / 5 = 0.27279220613578553`` for ``[4.5, 4.5]``. Only the first two
+    have a witness. The tolerance 1e-6 allows the witness solver tolerance. The largest
+    square in the A-space disk of radius 5 has the half-width ``5 / sqrt(2)``.
 
-    Regression: the compensation tutorial returning violating or out-of-bounds compensating designs.
+    Regression: a lesson that reports a witness for an infeasible A design, a wrong analytic
+    square, or no figure.
     """
-    compensation = compensation_lesson(results_folder=None)
-    assert np.all(compensation.performance_deficit <= 1e-6)
-    assert compensation.metadata is not None
-    for sample in compensation.metadata.samples:
+    lesson = compensation_lesson(
+        options=compensation_options(number_samples=40, maximum_iterations=3),
+        validation_samples=500,
+        results_folder=tmp_path,
+        show_figures=False,
+    )
+    deficits = lesson.demonstration.performance_deficit[:, 0]
+    assert_allclose(deficits, [-1.0, -0.15147186257614303, 0.27279220613578553], atol=1e-6)
+    assert_array_equal(deficits <= 0.0, [True, True, False])
+    metadata = lesson.demonstration.metadata
+    assert isinstance(metadata, CompensationEvaluationMetadata)
+    for sample in metadata.samples:
         assert sample.b_space_optimal is not None
-        assert np.all((sample.b_space_optimal >= 0.0) & (sample.b_space_optimal <= 1.0))
+        assert np.all((sample.b_space_optimal >= -6.0) & (sample.b_space_optimal <= 6.0))
+    box = lesson.compensation.candidate_box
+    assert box.lower.shape == (2,)
+    assert np.all(box.lower >= -6.0) and np.all(box.upper <= 6.0)
+    assert_allclose(lesson.compensation_reference.upper, 5.0 / np.sqrt(2.0), rtol=1e-15)
+    (figure_path,) = tmp_path.rglob("a_space_boxes.png")
+    assert figure_path.read_bytes().startswith(PNG_SIGNATURE)
+    (results_path,) = tmp_path.rglob(RUN_RESULTS_FILE)
+    assert read_run_results(results_path)["run_name"] == "tutorial_05_compensation"
 
 
 def test_point_lesson_reaches_the_analytic_optimum_and_saves_two_views(tmp_path: Path) -> None:

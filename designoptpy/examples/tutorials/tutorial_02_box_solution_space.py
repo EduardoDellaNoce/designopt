@@ -47,6 +47,7 @@ if TYPE_CHECKING or __package__:
         comparison_record,
         print_reference_comparisons,
         reference_comparison,
+        seed_record,
     )
 else:
     from _lesson_records import (
@@ -56,6 +57,7 @@ else:
         comparison_record,
         print_reference_comparisons,
         reference_comparison,
+        seed_record,
     )
 
 if TYPE_CHECKING:
@@ -831,7 +833,7 @@ def run(
                 run_name="tutorial_02_box_solution_space",
                 elapsed_seconds=elapsed,
                 settings={
-                    "seed": _integer_seed(rng),
+                    "seed": seed_record(rng),
                     "projection_samples": projection_samples,
                     "validation_samples": validation_samples,
                 },
@@ -864,25 +866,6 @@ def run(
         comparisons=(disk_row, sphere_row),
         sphere_projections=sphere_projections,
     )
-
-
-def _integer_seed(rng: np.random.Generator | int | None) -> int | None:
-    """Return an integer seed for the results file, or ``None`` for another generator source.
-
-    Parameters
-    ----------
-    rng : numpy.random.Generator, int, or None
-        The ``rng`` argument of :func:`run`.
-
-    Returns
-    -------
-    int or None
-        ``rng`` as an integer when it is one, otherwise ``None``: a generator or fresh
-        entropy has no seed that the file could record.
-    """
-    if isinstance(rng, (int, np.integer)) and not isinstance(rng, (bool, np.bool_)):
-        return int(rng)
-    return None
 
 
 def _projection_record(

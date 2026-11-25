@@ -17,7 +17,7 @@ Each numbered lesson provides a `run()` function with a typed return value.
 [starting_recipes.py](starting_recipes.py) provides three recipe functions instead (see [Choose a bounded workflow](#choose-a-bounded-workflow)).
 Import a function to inspect its result, or execute a script with `uv run python examples/tutorials/tutorial_NN_name.py`.
 A script run and a plain function call print the same results and save and show the same files and figures.
-The scripts of tutorials 02 and 09 also display the progress records of the search, one per iteration.
+The scripts of tutorials 02, 05, and 09 also display the progress records of the search, one per iteration.
 
 What a lesson does when it runs:
 
@@ -29,9 +29,9 @@ What a lesson does when it runs:
 - The run folder holds `Console Output.txt`, a copy of the console output.
   It also holds the figures of the lesson as Portable Network Graphics (PNG) files.
   It never holds copies of source files.
-- Tutorials 02, 03, 06, and 09 and the region recipe then show their figures in windows.
+- Tutorials 02, 03, 05, 06, and 09 and the region recipe then show their figures in windows.
   The run ends when you close the windows.
-  Tutorials 01, 04, 05, 07, and 08 have no figures.
+  Tutorials 01, 04, 07, and 08 have no figures.
 
 Function options:
 
@@ -51,7 +51,7 @@ Function options:
 Script options:
 
 - `--no-save` writes no run folder.
-- `--no-show` opens no window. Only the scripts with figures accept it: tutorials 02, 03, 06, and 09, and `starting_recipes.py`.
+- `--no-show` opens no window. Only the scripts with figures accept it: tutorials 02, 03, 05, 06, and 09, and `starting_recipes.py`.
   The figures are still saved in the run folder.
 - On a computer without a display, use `--no-show`, or `show_figures=False` from Python.
 
@@ -233,23 +233,37 @@ It leaves unselected approximate results unchanged, so its accuracy depends on t
 **File:** [tutorial_05_compensation.py](tutorial_05_compensation.py)
 
 Split variables with `CompensationEvaluator` and inspect `CompensationEvaluationMetadata`.
-The A-space contains the fixed early choices.
-The B-space contains the variables that the optimizer sets for each A-space sample.
-The example holds `a` fixed and searches `b` within `[0, 1]` for a satisfying candidate.
-It accepts squared error `(a + b - 1)**2 <= 0.01` around the target `a + b = 1`.
+Then search a box over the early decisions with `optimize_box` and compare it with a full-design box.
+The example uses the sphere of Tutorial 02: a design `[x1, x2, x3]` is good when its distance from the origin is at most 5.
 
-Taking the square root gives the equivalent absolute-error band `abs(a + b - 1) <= 0.1`.
-A satisfying compensation lies within this band. It need not satisfy exact equality.
-A nonnegative `performance_upper` sets the squared-error limit.
-Its square root sets the half-width of the band.
+- The A-space contains the early decisions `[x1, x2]`. The B-space contains the late decision `x3`, which is chosen again for each A-space design.
+- For each A-space design, a witness search, a bounded point optimization in the B-space, looks for an `x3` in `[-6, 6]` that makes the full design good.
+  Such an `x3` is a witness. The A-space design is good when a witness exists.
+- A failed finite search is inconclusive; it does not prove that compensation is impossible.
 
-How compensation works:
+The lesson in five steps:
 
-- A-space variables define the reported solution space.
-  They stay fixed during each compensation evaluation.
-- The search changes B-space values to restore requirement satisfaction.
-- This permits good A-space choices that would fail if every variable stayed fixed.
-- The outcome depends on the B-space bounds and on the ability of the optimizer to find a good response.
+1. It evaluates the A-space designs `[0, 0]`, `[3, 3]`, and `[4.5, 4.5]` and prints the selected `x3`, the deficit, and whether a witness was found.
+   `x3 = 0` minimizes the distance, so `x1^2 + x2^2 = 0, 18, 40.5` decides: a witness exists exactly when this is at most 25.
+2. It searches a full-design box over `[x1, x2, x3]` from `[3, 0, 0]`.
+3. It searches a compensation box over the A-space `[x1, x2]` from `[3, 0]`, with the same options and the same start generator.
+4. It prints the reference comparison table of both boxes:
+   - The A-space designs with a witness fill the disk `x1^2 + x2^2 <= 25`. The largest square in it has the half-width `5/sqrt(2)` (about 3.5355) and the area 50.
+   - The full-design reference is the largest cube in the sphere, half-width `5/sqrt(3)` (about 2.8868), volume 192.4501.
+   - The A-space box is validated with the exact witness: `[x1, x2]` has a witness exactly when `[x1, x2, 0]` is good.
+5. `a_space_boxes.png` draws both boxes and both references in the `(x1, x2)` plane, the disk of A-space designs with a witness, and the initial design.
+   Blue is the compensation box, purple the projected full-design box; dashed outlines are the analytic references.
+
+Adaptive `x3` choices permit a wider A-space box than the projection of the full-design box: compare 3.5355 with 2.8868.
+`run()` returns a `CompensationLesson` record with the evaluator, the demonstration evaluation, both searches, both references, and both comparison rows.
+
+Witness search controls:
+
+- `maximum_optimizations` caps the solver starts of each A-space design, `maximum_closest_evaluated` caps the earlier witnesses used as starts, and `witness_maximum_iterations` caps the SLSQP iterations of each witness search.
+- Starts come from the closest earlier witnesses, then the B-space part of the initial design, then the B-space center; identical starts are removed.
+  Every witness of this sphere is `x3 = 0`, so these limits do not change the boxes here.
+  On other problems, smaller limits reduce work and can miss witnesses, which can shrink the compensation box.
+- Most of the run goes to the witness searches. `run(**FAST_FIRST_RUN)` or `--fast-first-run` uses 5 iterations per phase instead of 20.
 
 **Prerequisites:** Tutorial 02.
 
