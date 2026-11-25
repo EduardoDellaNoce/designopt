@@ -440,7 +440,7 @@ Last sampled volume before trimming over 10 replicates
 ```
 
 - The standard error divides the sample standard deviation by the square root of the available count. Fewer than two available outcomes give `-`, not zero.
-- The paired line summarizes `smaller - larger` per replicate. Its variance is `var(a) + var(b) - 2 cov(a, b)`, smaller than the sum of the variances when common random numbers correlate the outcomes.
+- The paired line summarizes `smaller - larger` per replicate. Its variance is `var(a) + var(b) - 2 cov(a, b)`, smaller than the sum of the variances only when common random numbers correlate the outcomes positively. A shared start state does not guarantee a positive covariance.
   A mean difference within about two standard errors is consistent with seed variation (a normal approximation, valid for many replicates). In the run above, 6.75 is about one standard error.
 - The `larger` runs evaluate exactly their 8000 scheduled rows, which equals the evaluation cap `2 * 20 * 200`, so `evaluation-limit` appears among their stopping reasons.
   The cap refuses no batch, so it does not change the outcome.

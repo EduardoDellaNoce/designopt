@@ -197,7 +197,8 @@ def run(
 
     Paired difference: within a replicate both configurations share the start state, so the
     variance of their difference is ``var(a) + var(b) - 2 cov(a, b)``. It is smaller than the
-    sum of the two variances when common random numbers correlate the outcomes. Compare the
+    sum of the two variances only when common random numbers correlate the outcomes
+    positively; a shared start state does not guarantee a positive covariance. Compare the
     mean difference with its standard error: a mean difference within about two standard
     errors is consistent with seed variation. This rule uses the normal approximation, which
     is valid for many replicates.

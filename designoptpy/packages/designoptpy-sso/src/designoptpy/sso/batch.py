@@ -1585,12 +1585,15 @@ def paired_difference_statistics(
 
     Notes
     -----
-    Pairing keeps the covariance reduction that common random numbers give: when both
-    outcomes of a replicate start from the same random state, they are positively
-    correlated, and the variance of their difference, ``var(a) + var(b) - 2 cov(a, b)``, is
-    smaller than the sum of the two variances. A pair must therefore never be matched with
-    the outcome of another replicate. DesignOptRs ``paired_difference_statistics`` has the
-    same contract.
+    Pairing keeps the covariance reduction that common random numbers can give. Both
+    outcomes of a replicate start from the same random state, so they can be correlated. The
+    variance of their difference is ``var(a) + var(b) - 2 cov(a, b)``. It is smaller than the
+    sum of the two variances only when the paired outcomes have positive covariance. A shared
+    random state does not guarantee this: outcomes that respond to the shared draws in
+    opposite directions have negative covariance, and their difference varies more than
+    either outcome. A pair must never be matched with the outcome of another replicate,
+    because that removes the covariance term. DesignOptRs ``paired_difference_statistics``
+    has the same contract.
     """
     differences: list[float | None] = []
     for case_value, reference_value in pairs:
