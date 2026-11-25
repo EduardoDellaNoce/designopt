@@ -45,13 +45,14 @@ The [bounded starting recipes](../tutorials/README.md#choose-a-bounded-workflow)
 Each script prints its results and saves them in a new `RESULTS/<workflow>/<timestamp>` folder below the current folder.
 The folder holds `Console Output.txt`, a copy of the console output.
 `point_optimization.py` runs two workflows, so it saves two folders.
-`inspect_optimization_decisions.py` and `visualize_benchmark_functions.py` also draw figures.
+`inspect_optimization_decisions.py`, `visualize_benchmark_functions.py`, and `benchmarking_solution_compensation_spaces.py` also draw figures.
 They save each figure as a Portable Network Graphics (PNG) file in the run folder.
+The compensation study also saves each figure as a PDF file.
 At the end, they show the figures and wait until you close the windows.
 The other examples draw no figure.
 
 - `--no-save` writes no file. Every script accepts it.
-- `--no-show` opens no window. Only the two scripts with figures accept it.
+- `--no-show` opens no window. Only the scripts with figures accept it.
 
 A call of an entry function from Python saves and shows the same output.
 Its keywords select the same choices:
@@ -75,7 +76,7 @@ The windows open only after the run folder closes, because the run folder copies
 | Example | Purpose | Output when run directly |
 | --- | --- | --- |
 | [visualize_benchmark_functions.py](visualize_benchmark_functions.py) | Inspect analytical test functions before comparing algorithms. | A statistics table, and a surface and a classification projection for each of four two-variable benchmarks. Import its plotting functions to create other curves, surfaces, or projections. |
-| [benchmarking_solution_compensation_spaces.py](benchmarking_solution_compensation_spaces.py) | Compare two evaluator configurations that adjust some variables to compensate for fixed choices in others. | Found-satisfying and returned-violating compensation counts for every catalogue benchmark with A-space and B-space variables. Read tutorial 05 first. |
+| [benchmarking_solution_compensation_spaces.py](benchmarking_solution_compensation_spaces.py) | Compare three start-reuse policies (Old, ModeA, ModeB) of the compensation search. | Per benchmark: valid and failed-search counts with their model evaluations, witnessed false negatives, and a figure. Read tutorial 05 first. |
 | [benchmarking_surrogate.py](benchmarking_surrogate.py) | Compare random sampling and active learning when training Gaussian-process approximations. | Classification-error curves printed as tables across training-set sizes, measured on 100,000 test designs. Read tutorial 03 first. |
 
 The library registry `designoptpy.point.benchmarks.BENCHMARK_REGISTRY` defines objectives, bounds, output limits, and variable partitions.
@@ -83,13 +84,18 @@ The default call of each study runs the full study, so the two studies are the l
 The [run-time table](../README.md#relative-run-times) compares them with the other examples.
 
 - Each study module defines `FAST_FIRST_RUN`, the small settings of a short first run.
-  These are the former defaults of the study.
+  For the surrogate study, these are the former defaults of the study.
+  The compensation `FAST_FIRST_RUN` holds six benchmarks, 2 runs of 20 A-space designs, and a witness budget of 10,000 rows per A-space design.
+  It is not a former default, because the former study had no witness search.
 - `uv run python examples/simple_examples/benchmarking_surrogate.py --fast-first-run` runs them directly.
-- From Python, `run_surrogate_sweep(**FAST_FIRST_RUN)` runs them.
-- `run_compensation_sweep` and `run_surrogate_sweep` print their summary tables at the end and save the console output in a new `RESULTS/<study>/<timestamp>` folder.
+- From Python, `run_surrogate_sweep(**FAST_FIRST_RUN)` and `run_compensation_sweep(**FAST_FIRST_RUN)` run them.
+- `run_surrogate_sweep` prints its summary table at the end and saves the console output in a new `RESULTS/<study>/<timestamp>` folder.
+  `run_compensation_sweep` prints the summary of each benchmark after its runs. Its run folder also holds one figure per benchmark,
+  `<key>-ModelEvaluations.png` and `<key>-ModelEvaluations.pdf`.
   `results_folder=None` writes no file.
 - Direct script execution also reports current work through a progress callback.
   Without a callback, a call prints only the run folder and the summary.
+  A compensation call also prints one line for each skipped benchmark key and a last `Elapsed time` line.
 
 Select benchmarks and sample counts explicitly for a bounded study.
 For live surrogate progress in a session, supply a callback:
@@ -112,14 +118,18 @@ The surrogate callback receives a benchmark key, a stage, and a count while work
 - `active-learning` starts the requested training-row target.
 - `active-round` reports completed acquisition rounds.
 
-The compensation callback receives `(benchmark_key, mode_name, repetition)` before it evaluates each mode.
-Repetition is one-based.
+The compensation callback receives `(benchmark_key, stage, count)` immediately before the work of each stage:
+
+- `preparation` starts the preparation of a benchmark; `count` is the number of preparation starts.
+- `witness-search`, `Old`, `ModeA`, and `ModeB` start the stages of one run, in this order; `count` is the one-based run number.
+
 A callback exception stops the study.
 Neither callback changes the selected scientific policy.
 
 Scope of the studies:
 
-- The compensation example has no independent B-space witness search and draws no figure.
+- The compensation example checks each A-space design with an independent B-space witness search, and it draws one figure per benchmark:
+  the model evaluations of each policy per run, for the searches that found a valid design and for the failed searches.
 - The surrogate example compares random Gaussian-process sampling with active learning only.
 - By default, every Gaussian-process fit of the surrogate example selects its kernel and basis by cross-validation, as the default `GaussianProcessSurrogate` does.
 - `fast_model_fitting=True` fits one fixed family instead (squared-exponential kernel, constant basis).
@@ -192,29 +202,42 @@ finally:
 `run_compensation_sweep` and `run_surrogate_sweep` accept an optional `executor`, for example a `concurrent.futures.ProcessPoolExecutor`.
 Without one (the default), they run their units one after another in the current process.
 
-- A unit is one benchmark repetition of the compensation study, or one benchmark of the surrogate study.
-  Each unit draws from its own seed and builds its own evaluators or generators, so the results do not depend on the executor.
+- A unit is one preparation or one run of one benchmark of the compensation study, or one benchmark of the surrogate study.
+  The compensation study submits the preparations first and the runs of a benchmark when its preparation arrives, because every run reuses the prepared designs.
+  Each unit draws from its own random streams or seed and builds its own evaluators or generators, so the results do not depend on the executor.
 - The searches and fits are many small Python-level calls that hold the interpreter lock, so threads give little; processes work in parallel.
-- With an executor, the progress callback runs in the current process after the result of a unit arrives, in benchmark and repetition order.
+- With an executor, the progress callback runs in the current process after the result of a unit arrives, in benchmark and run order.
+  The compensation study then needs a picklable `solver`, such as the default `slsqp_solver`.
   The surrogate study needs a picklable `active_learning_function`, such as the default `train_active`.
-- The total work stays the same. In one measurement with four processes, the fast compensation settings with four repetitions took 4.9 s instead of 10.1 s,
+- The total work stays the same. In one measurement with four processes, the compensation `FAST_FIRST_RUN` took 2.7 s instead of 5.8 s,
   and four surrogate benchmarks with budgets (10, 12, 14) and 5,000 test designs took 28 s instead of 81 s.
 
 ### Compensation study
 
-- Each compensation repetition creates fresh evaluators, so cached candidates do not pass between repetitions.
-- A found satisfying compensation supplies a B-space witness for the sampled fixed A-space choice.
-- A returned violating compensation shows that the returned candidate fails a requirement.
-  It does not prove that every allowed B-space choice fails.
-  It does not show that the A-space choice is infeasible.
-- ModeA reuses one successful nearby candidate and leaves optimization attempts uncapped.
-- ModeB reuses all nearby candidates, including unsuccessful ones, and caps attempts at three.
-  Three attempts can reduce work and the chance of finding a satisfying compensation.
-- The modes change the cache policy and the search policy together.
-  They do not isolate the effect of the cap.
-- The default study draws 10 repetitions of 50 A-space samples per benchmark.
-- A count of zero does not prove that no good A-space choice exists.
-  If good choices fill the fraction `p` of the A-space box, `N` uniform samples miss them all with the probability `(1 - p)**N`, about `exp(-1)` for `p = 1/N`.
+The study compares three start-reuse policies of the compensation search on the same A-space designs.
+The A-space holds the fixed early-decision variables, and the B-space holds the late-decision (compensation) variables that a search changes.
+The benchmarks have no physical feasibility requirements, so a valid design is a good design here.
+A valid design found for a fixed A-space design is a witness: it proves that the B-space can compensate that A-space design.
+
+- Preparation: once per benchmark, the study solves from Latin hypercube starts in the whole design space (10 per design variable)
+  until it holds one valid design per design variable, the prepared designs. Every policy of every run receives them.
+- Old reuses no earlier result. Its starts are the B-space values of the prepared designs and the B-space center.
+  It ranks with the worst-case score, the largest deficit, and each of its solves stops at the first evaluated design with a score below 0, a valid design.
+- ModeA stores the prepared designs and the valid results of the run, and reuses the one stored design nearest in the A-space.
+- ModeB reuses every stored design, also the results of failed searches, and refines at most three starts.
+- Stopping rules: every solve has a limit of 1,000 SLSQP iterations and 3,000 evaluations.
+  The preparation and Old stop SLSQP at an absolute score change of `1e-6`, ModeA and ModeB at `1e-3`.
+  Part of the cost difference between the policies therefore comes from these stopping rules, not from the start reuse.
+- Each run creates fresh evaluators, so stored designs do not pass between runs.
+- The independent check draws uniform B-space values for each A-space design, in batches of 10,000 rows, until it finds a witness or uses its budget.
+  A witnessed false negative is an A-space design whose policy search failed although the check found a witness.
+- The counts are model rows. The preparation, the policy searches, and the witness search have separate counts.
+- Each benchmark, run, and purpose (`preparation` or `witness-samples`) draws from its own random stream (see `benchmark_streams.py`),
+  so the other selected benchmarks never change the results of a benchmark.
+- The default study runs 10 runs of 100 A-space designs on each of the 23 study benchmarks (`DEFAULT_BENCHMARK_KEYS`),
+  with a witness budget of 1,000,000 rows per A-space design. `benchmark_keys=None` selects every registry key.
+- A failed search and a witness search without a witness prove nothing.
+  If valid B-space values fill the fraction `p` of the B-space box, `N` uniform samples miss them all with the probability `(1 - p)**N`, about `exp(-1)` for `p = 1/N`.
 
 ### Surrogate study
 

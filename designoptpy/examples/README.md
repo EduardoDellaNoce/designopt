@@ -85,6 +85,7 @@ A script run and a plain function call print, save, and show the same output.
   It never holds copies of source files.
 - An example with figures saves them in the run folder as Portable Network Graphics (PNG) files.
   The continuous-area study also saves each figure as a PDF file.
+  The compensation study (`benchmarking_solution_compensation_spaces.py`) saves one figure per benchmark as a PNG and a PDF file.
   After the run folder closes, the example shows the figures in windows.
   The run ends when you close the windows.
 - The X-Ray examples save an `XRay-<timestamp>` export folder inside the run folder.
@@ -98,7 +99,7 @@ These scripts have figures or a window:
 | Folder | Scripts with figures or a window |
 | --- | --- |
 | [tutorials](tutorials/README.md) | `tutorial_02_box_solution_space.py`, `tutorial_03_surrogate_model.py`, `tutorial_06_point_optimization.py`, `tutorial_09_component_solution_space.py`, and `starting_recipes.py` |
-| [simple_examples](simple_examples/README.md) | `inspect_optimization_decisions.py` and `visualize_benchmark_functions.py` |
+| [simple_examples](simple_examples/README.md) | `inspect_optimization_decisions.py`, `visualize_benchmark_functions.py`, and `benchmarking_solution_compensation_spaces.py` |
 | [application_examples](application_examples/README.md) | `continuous_area_stiffness.py`, `uav_product_family.py`, `xray_session.py`, and `xray_stored_data.py` |
 
 The other scripts draw no figure.
@@ -204,7 +205,7 @@ The tutorials are all short; the [tutorial guide](tutorials/README.md#relative-r
 | `simple_examples/data_to_model_to_solution_space.py` | about 1.1 | none | short |
 | `simple_examples/visualize_benchmark_functions.py` | about 1.8 | none | short |
 | `simple_examples/inspect_optimization_decisions.py` | about 2.3 | none | short |
-| `simple_examples/benchmarking_solution_compensation_spaces.py` | about 140 | about 2.5 | long |
+| `simple_examples/benchmarking_solution_compensation_spaces.py` | about 2000 (estimate) | about 5 | very long |
 | `simple_examples/benchmarking_surrogate.py` | about 150 | about 1.9 | long |
 | `application_examples/quadrotor_uav.py` | about 0.3 | none | short |
 | `application_examples/truss_analysis.py` | about 0.6 | none | short |
@@ -215,7 +216,13 @@ The tutorials are all short; the [tutorial guide](tutorials/README.md#relative-r
 | `application_examples/continuous_area_stiffness.py` | about 1700 (estimate) | about 12 | very long |
 | `application_examples/uav_product_family.py` | about 3000 | about 19 | very long |
 
-The default runs of the four long studies were not measured again.
+On 2026-11-25, the `benchmarking_solution_compensation_spaces.py` row was measured again for the three-policy study.
+Its `--fast-first-run` ran five times, each directly after a run of `solution_space_sphere.py`.
+The ratio divides the shortest time of the script (13.0 s) by the shortest time of these reference runs (2.5 s).
+Its default study is too long for one timed run, so its value is an estimate.
+One run of each of the 23 benchmarks, with every other default setting, took 575 s.
+The preparation time plus 10 times the run time, summed over the benchmarks, gives about 5,200 s, and the ratio divides it by the same reference time.
+The default runs of the three other long studies were not measured again.
 Their values come from earlier measurements, which also opened no window.
 
 The default continuous-area study is too long for one timed run, so its value is an estimate.

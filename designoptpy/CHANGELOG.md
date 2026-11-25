@@ -42,8 +42,8 @@ Each component distribution and the X-Ray application has its own changelog:
     Without `keep_figures`, the call closes its figures before it returns.
     A function draws a figure only when it saves, shows, or keeps it.
     These functions are the `run()` of tutorials 02, 03, 06, and 09, `starting_recipes.run_region`, `inspect_optimization_decisions.run`,
-    the new `visualize_benchmark_functions.run`, `continuous_area_stiffness.run`, `uav_product_family.run`,
-    `xray_session.run`, and `xray_stored_data.run`.
+    the new `visualize_benchmark_functions.run`, `benchmarking_solution_compensation_spaces.run_compensation_sweep`,
+    `continuous_area_stiffness.run`, `uav_product_family.run`, `xray_session.run`, and `xray_stored_data.run`.
   - The windows open only after the run folder closes, because an open run folder holds a process-wide lock on the console streams.
     `Console Output.txt` is then complete before a window opens.
   - Large sets of diagnostic figures, the case figures of the continuous-area and drone product-family studies,
@@ -117,15 +117,18 @@ Each component distribution and the X-Ray application has its own changelog:
   and return when the user closes it.
 - **Result-signal change:** the example defaults change from short test budgets to the full configurations.
   Default counts, measures, error curves, statuses, and costs change, and several default runs are long.
-  Pass the former values for the former behavior; each `FAST_FIRST_RUN` holds them.
-  Tradeoff: on one development computer, the default runs of the surrogate and compensation studies each
-  took about 75 to 100 times as long as their fast first runs. The default continuous-area study is estimated at about
+  Pass the former values for the former behavior; each `FAST_FIRST_RUN` holds them, except the reduced configurations of the
+  three-policy compensation study and of the continuous-area study.
+  Tradeoff: on one development computer, the default run of the surrogate study took about 75 to 100 times as long as its
+  fast first run, and the default run of the three-policy compensation study is estimated at about 400 times its fast first run
+  (see its **Result-signal change:** bullet below). The default continuous-area study is estimated at about
   230 times its fast first run; its `FAST_FIRST_RUN` holds small budgets, not the former values.
   - `benchmarking_surrogate.run_surrogate_sweep`: checkpoints 10, 15, 20, 25, and 30 (formerly 10, 15, 20, and 30),
     100,000 test designs (2,000), and Gaussian-process fits that select their kernel and basis (a fixed family).
     The new option `fast_model_fitting=True` restores the fixed family: faster, but it can be less accurate. It is off by default.
-  - `benchmarking_solution_compensation_spaces.run_compensation_sweep`: every catalogue benchmark with A-space and B-space
-    variables (formerly six), 10 repetitions (2), and 50 A-space samples per repetition (20).
+  - `benchmarking_solution_compensation_spaces.run_compensation_sweep`: the full three-policy study (see its **Breaking:** and
+    **Result-signal change:** bullets below): the 23 study benchmarks (formerly six), 10 runs (2 repetitions), 100 A-space designs
+    per run (20), and a witness budget of 1,000,000 rows per A-space design.
   - `continuous_area_stiffness.run` (breaking) runs a batch study and returns a `ContinuousAreaStudy` with one
     `ContinuousAreaRun` per division count, sample count, and seed. Defaults: division counts 1 to 4 (formerly one count,
     1), sample counts 100 to 500 in steps of 100 (32), seed 4, 50 iterations per phase (2), 1,000 to 10,000 padding rows,
@@ -147,6 +150,43 @@ Each component distribution and the X-Ray application has its own changelog:
   - `point_optimization.run_constrained_workflows`: the default settings of each solver instead of five pattern-search
     iterations, 30 SLSQP iterations, and a genetic algorithm of five iterations with eight members.
   - `truss_analysis.run_tube_designs`: 200 sampled designs (4).
+- **Breaking:** `simple_examples.benchmarking_solution_compensation_spaces.run_compensation_sweep` compares three start-reuse
+  policies of the compensation search, `Old`, `ModeA`, and `ModeB` (`POLICY_NAMES`), and returns a `CompensationStudy`.
+  Before, it compared ModeA and ModeB and returned a tuple of `CompensationBenchmarkResult` records with satisfying and
+  returned-violating counts. Each benchmark now has one preparation: solves from Latin hypercube starts that keep valid designs,
+  the prepared designs. Old starts from the B-space values of the prepared designs and the B-space center, ranks with the
+  worst-case score, and ends each solve at the first valid design. ModeA and ModeB store the prepared designs. In each run,
+  an independent witness search (`search_compensation_witnesses`) draws uniform B-space values for each A-space design, so the
+  study reports witnessed false negatives: failed policy searches although a valid design exists. Each run and policy keeps its
+  valid and failed-search counts, their model evaluations, and the evaluator metadata (`summarize_policy_run`, `PolicyRunResult`).
+  The preparation, policy, and witness-search costs are counted separately.
+  New keywords: `n_preparation_starts`, `n_prepared_designs`, `max_iterations`, `max_evaluations`, `maximum_optimizations`,
+  `mode_b_maximum_optimizations`, `mode_b_maximum_closest_evaluated`, `n_witness_samples`, `solver`, `show_figures`, and `keep_figures`.
+  `benchmark_keys=None` selects every registry key in sorted order. New names: the records `CompensationStudy`, `PreparationResult`,
+  `CompensationRunResult`, `CompensationBenchmarkResult` (redefined), `PolicyRunResult`, `PolicyTotals`, `WitnessSearchResult`,
+  `CompensationWitness`, and `LimitedSolveOutput`; `LimitedSolve` (a study solver with an evaluation limit and an objective limit);
+  the solver protocol `StudySolver` and its default `slsqp_solver`; `print_compensation_summary` (new table); and
+  `plot_policy_evaluations`. Removed, with no alias: `CompensationModeResult`. The progress callback receives
+  `(benchmark_key, stage, count)` with the stages `preparation`, `witness-search`, `Old`, `ModeA`, and `ModeB`
+  (formerly `(benchmark_key, mode_name, repetition)` with `ModeA` and `ModeB`). Validation: a Boolean or float count now
+  raises `TypeError` (formerly `ValueError`), and an empty or repeated `benchmark_keys` raises `ValueError`.
+  Every check runs before the run folder exists.
+- Plots: `run_compensation_sweep` draws one figure per benchmark (`plot_policy_evaluations`): the model evaluations of each policy
+  per run, in a panel for the searches that found a valid design and a panel for the failed searches. With a run folder, it saves
+  the figure as `<key>-ModelEvaluations.png` and `.pdf`. The figures are shown after the run folder closes, as in the other
+  examples; with `show_figures=False` and without `keep_figures`, each saved figure closes at once.
+  The script accepts `--no-show`. Before, the study drew no figure.
+- **Result-signal change:** the default compensation study changes. It runs the 23 benchmarks of the study list
+  `DEFAULT_BENCHMARK_KEYS` (formerly every catalogue benchmark with an A-space and a B-space variable, 57 keys) and 100 A-space
+  designs per run (formerly 50). Each benchmark, run, and purpose draws from its own random stream
+  (`benchmark_streams.rng_stream_identity`; formerly the seed `seed + i` per repetition), so the other selected benchmarks no longer
+  change the results of a benchmark. A preparation phase supplies valid starts. Every solve has the SLSQP limits of 1,000 iterations
+  and 3,000 evaluations (formerly the SciPy default of 100 iterations and no evaluation limit), and ModeA and ModeB stop SLSQP at an
+  absolute score change of `1e-3` (formerly `1e-6`). Counts and costs change. `FAST_FIRST_RUN` now also sets `n_witness_samples`
+  (10,000) and no longer reproduces the former results.
+  Tradeoff: the default run is much longer. On one development computer, the fast first run took about 13 s as a direct script run.
+  One run of each of the 23 benchmarks with every other default setting took 575 s; the preparation time plus 10 times the run
+  time estimates the full default study at about 5,200 s (1.5 h).
 - **Breaking:** `engineering_applications.run()` no longer accepts `max_iterations`.
   A stop at that limit could only raise `RuntimeError`, because the bracketed angle solve converges for every valid endpoint.
   `solve_brachistochrone` keeps its own `max_iterations`.
@@ -248,9 +288,9 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   With three runs per component in a small run, step 6 made 94 commonality searches instead of 245.
 - Add the option `executor` (default `None`) to `simple_examples.benchmarking_solution_compensation_spaces.run_compensation_sweep`
   and `simple_examples.benchmarking_surrogate.run_surrogate_sweep`. `None` keeps the serial loops and their progress timing.
-  An executor runs one task per benchmark repetition (compensation) or per benchmark (surrogate); the results do not depend on it.
-  With an executor, progress reports arrive in the calling process after each unit, in benchmark and repetition order.
-  With four processes, the fast compensation settings with four repetitions took 4.9 s instead of 10.1 s,
+  An executor runs one task per preparation and per run of a benchmark (compensation) or per benchmark (surrogate); the results do not depend on it.
+  With an executor, progress reports arrive in the calling process after each unit, in benchmark and run order.
+  With four processes, the compensation `FAST_FIRST_RUN` took 2.7 s instead of 5.8 s (measured again for the three-policy study),
   and four surrogate benchmarks with budgets (10, 12, 14) and 5,000 test designs took 28 s instead of 81 s.
 - Add the keyword `workers` (default 1) to `application_examples.continuous_area_stiffness.run`. More workers run the independent runs
   of the study in a process pool; the study record is the same for every worker count. The model and the region factories of a run are
