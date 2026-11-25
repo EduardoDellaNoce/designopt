@@ -601,3 +601,16 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   model snapshot of any record holds zero training designs, before any selection, prediction, or figure, with the text of
   DesignOptRs. Before, the training domain failed with a NumPy reduction error, and the design-space domain drew a figure
   from a model without training designs.
+
+### Boundary-band refit (P36)
+
+- Add `select_boundary_band(deficits, *, band=0.1, minimum_count=20)` and its record `BoundaryBandSelection`, exported
+  by `designoptpy.surrogate`. The function selects the evaluated training designs whose absolute deficit (the absolute
+  value of the largest deficit of each row) is at most `band`, an inclusive band. When fewer than `minimum_count` designs
+  lie in the band, it selects the `min(minimum_count, n_samples)` designs nearest to a limit instead, in a stable order,
+  and sets `is_widened`. The record keeps the band, the minimum count, the absolute deficits, the selection mask, the
+  number of selected designs, and the largest selected absolute deficit (None without a selected design), so the
+  evidence of a two-stage refit can be inspected. Before, a refit on the designs near a limit had to be written by hand.
+  NaN or infinite deficits and invalid controls raise before any work. A refit on the selection, resumed with
+  `train_top_down_mapping(initial_model=...)`, is a local fit near the limits; tutorial 03 teaches it. No existing
+  result changes.
