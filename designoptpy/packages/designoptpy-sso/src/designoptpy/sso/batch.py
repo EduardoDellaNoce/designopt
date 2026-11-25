@@ -32,7 +32,7 @@ import math
 import re
 import warnings
 from collections import deque
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, fields, replace
 from datetime import date, time, timedelta
@@ -1378,6 +1378,228 @@ def run_batch(
             )
         )
     )
+
+
+@dataclass(frozen=True, slots=True, kw_only=True, eq=False)
+class DescriptiveStatistics(ImmutableArrayRecord):
+    """Summary of finite scalar observations, with unavailable observations counted apart.
+
+    Attributes
+    ----------
+    count : int
+        Number of available finite observations.
+    missing : int
+        Number of unavailable observations (``None``).
+    mean : float or None
+        Arithmetic mean of the available observations. ``None`` without an observation.
+    sample_variance : float or None
+        Unbiased sample variance with the divisor ``count - 1``. ``None`` below two
+        observations.
+    standard_error : float or None
+        Standard error of the mean, ``sqrt(sample_variance) / sqrt(count)``. ``None`` below
+        two observations.
+    minimum, maximum : float or None
+        Smallest and largest available observation. ``None`` without an observation.
+
+    Notes
+    -----
+    The sample standard deviation is ``sqrt(sample_variance)``. With fewer than two
+    observations no variation can be estimated, so the variance and the standard error are
+    ``None``, not zero.
+    """
+
+    count: int
+    missing: int
+    mean: float | None
+    sample_variance: float | None
+    standard_error: float | None
+    minimum: float | None
+    maximum: float | None
+
+
+def _statistical_observation(value: object) -> float | None:
+    """Check one optional observation and return it as a float or ``None``.
+
+    Parameters
+    ----------
+    value : object
+        ``None`` or a real number. NumPy integer and floating scalars are real numbers.
+
+    Returns
+    -------
+    float or None
+        ``float(value)``, which can be NaN or infinite, or ``None`` for an unavailable value.
+
+    Raises
+    ------
+    TypeError
+        If ``value`` is a Boolean or not a real number.
+    """
+    if value is None:
+        return None
+    if isinstance(value, (bool, np.bool_)) or not isinstance(value, Real):
+        raise TypeError("statistical observations must be real numbers or None")
+    return float(value)
+
+
+def descriptive_statistics(values: Iterable[float | None]) -> DescriptiveStatistics:
+    """Return the count, mean, sample variance, standard error, and range of observations.
+
+    ``None`` is an unavailable observation: it adds one to ``missing`` and takes no part in
+    the estimates. Every other value must be a finite real number.
+
+    Parameters
+    ----------
+    values : Iterable[float | None]
+        Observations in any order, each a finite real number or ``None``. The numerical
+        domain is finite float64 values.
+
+    Returns
+    -------
+    DescriptiveStatistics
+        ``count`` and ``missing`` always. ``mean``, ``minimum``, and ``maximum`` from one
+        available observation, ``sample_variance`` and ``standard_error`` from two. An
+        estimate that the observations cannot identify is ``None``.
+
+    Raises
+    ------
+    TypeError
+        If an observation is a Boolean or not a real number
+        (``statistical observations must be real numbers or None``).
+    ValueError
+        If an observation is NaN or infinite (``statistical observations must be finite or
+        unavailable``). Also, with the messages ``statistical centered differences exceed
+        the floating-point range``, ``statistical moments exceed the floating-point range``,
+        and ``statistical mean or sample variance is not representable without overflow or
+        positive-variance underflow``, if the observations span more than the float64 range
+        allows.
+
+    Notes
+    -----
+    NaN in an outcome is a defect, not a missing run, so it raises instead of being skipped.
+
+    The divisor ``count - 1`` gives the unbiased estimate of the variance of one outcome.
+    The standard error estimates the uncertainty of the mean of ``count`` independent
+    observations.
+
+    The function updates the mean and the central sum of squares once per observation
+    (Welford's recurrence). It centers every value at the first observation, so a small
+    spread around a large offset keeps its digits: ``[1e9 + 1, 1e9 + 2, 1e9 + 3]`` gives the
+    variance 1.0 exactly. It stores the central sum divided by the square of the largest
+    update seen so far and restores that scale only after the division by ``count - 1``, so
+    no intermediate sum overflows. DesignOptRs ``descriptive_statistics`` uses the same steps
+    and messages.
+    """
+    count = 0
+    missing = 0
+    origin: float | None = None
+    centered_mean = 0.0
+    moment_scale = 0.0
+    scaled_m2 = 0.0
+    minimum = math.inf
+    maximum = -math.inf
+    for item in values:
+        value = _statistical_observation(item)
+        if value is None:
+            missing += 1
+            continue
+        if not math.isfinite(value):
+            raise ValueError("statistical observations must be finite or unavailable")
+        count += 1
+        if origin is None:
+            origin = value
+        centered = value - origin
+        delta = centered - centered_mean
+        centered_mean += delta / count
+        remainder = centered - centered_mean
+        if not all(math.isfinite(part) for part in (centered, delta, centered_mean, remainder)):
+            raise ValueError("statistical centered differences exceed the floating-point range")
+        # Welford adds delta * remainder to the central sum. Store that sum divided by a common
+        # squared scale, and rescale it when a larger update arrives.
+        update_scale = max(abs(delta), abs(remainder))
+        if update_scale > moment_scale:
+            ratio = moment_scale / update_scale
+            scaled_m2 = (scaled_m2 * ratio) * ratio
+            moment_scale = update_scale
+        if moment_scale > 0.0:
+            scaled_m2 += (delta / moment_scale) * (remainder / moment_scale)
+        minimum = min(minimum, value)
+        maximum = max(maximum, value)
+        if not math.isfinite(scaled_m2):
+            raise ValueError("statistical moments exceed the floating-point range")
+    mean = None if origin is None else origin + centered_mean
+    # Divide before restoring the squared scale: the unscaled central sum need not fit in float64.
+    variance = (moment_scale * (scaled_m2 / (count - 1))) * moment_scale if count >= 2 else None
+    if (mean is not None and not math.isfinite(mean)) or (
+        variance is not None
+        and (
+            not math.isfinite(variance)
+            or variance < 0.0
+            or (variance == 0.0 and minimum != maximum)
+        )
+    ):
+        raise ValueError(
+            "statistical mean or sample variance is not representable without overflow or "
+            "positive-variance underflow"
+        )
+    return DescriptiveStatistics(
+        count=count,
+        missing=missing,
+        mean=mean,
+        sample_variance=variance,
+        standard_error=None if variance is None else math.sqrt(variance) / math.sqrt(count),
+        minimum=minimum if count > 0 else None,
+        maximum=maximum if count > 0 else None,
+    )
+
+
+def paired_difference_statistics(
+    pairs: Iterable[tuple[float | None, float | None]],
+) -> DescriptiveStatistics:
+    """Return the statistics of the paired differences ``case - reference``.
+
+    Each pair holds the outcome of one case and of its reference from the same replicate.
+    A pair with an unavailable member gives an unavailable difference, so it adds one to
+    ``missing``. The differences go to :func:`descriptive_statistics`.
+
+    Parameters
+    ----------
+    pairs : Iterable[tuple[float | None, float | None]]
+        ``(case, reference)`` pairs, one per replicate. Each member is a finite real number or
+        ``None``.
+
+    Returns
+    -------
+    DescriptiveStatistics
+        Statistics of the available differences ``case - reference``.
+
+    Raises
+    ------
+    TypeError
+        If a member is a Boolean or not a real number.
+    ValueError
+        If a member is NaN or infinite (``paired observations must be finite or
+        unavailable``), checked for every pair before any difference is summarized, or if
+        :func:`descriptive_statistics` rejects the differences, for example a difference
+        that overflows to infinity.
+
+    Notes
+    -----
+    Pairing keeps the covariance reduction that common random numbers give: when both
+    outcomes of a replicate start from the same random state, they are positively
+    correlated, and the variance of their difference, ``var(a) + var(b) - 2 cov(a, b)``, is
+    smaller than the sum of the two variances. A pair must therefore never be matched with
+    the outcome of another replicate. DesignOptRs ``paired_difference_statistics`` has the
+    same contract.
+    """
+    differences: list[float | None] = []
+    for case_value, reference_value in pairs:
+        case = _statistical_observation(case_value)
+        reference = _statistical_observation(reference_value)
+        if any(value is not None and not math.isfinite(value) for value in (case, reference)):
+            raise ValueError("paired observations must be finite or unavailable")
+        differences.append(None if case is None or reference is None else case - reference)
+    return descriptive_statistics(differences)
 
 
 # Configured-function fields that accept bound keywords through "<field>_options".

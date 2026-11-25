@@ -1389,6 +1389,42 @@ Executed values attribute an effect only to settings that ran. For example, case
 The executed `growth_rate` is the requested rate: the run clips it at its start, and the plot shows the clipped start from the recorded first exploration growth rate, with the label `option growth_rate (<source>, before clipping)`.
 `sensitivity_selections(cases, executed_options=...)`, exported from `designoptpy.sso`, returns the selected runs of every figure without Matplotlib: per reference case and option, the zero-based positions and option values of the related and the individual runs, and the `OptionValueSource` (`executed` or `declared`).
 
+### Replicate statistics
+
+One batch with one seed shows one difference between two cases.
+Independent replicates, the same batch repeated with other seeds, show whether that difference exceeds the variation between seeds.
+`descriptive_statistics(values)` summarizes the outcomes of one case over the replicates.
+`paired_difference_statistics(pairs)` summarizes the per-replicate differences `case - reference` of `(case, reference)` pairs.
+Both are exported from `designoptpy.sso` and return a `DescriptiveStatistics` record. DesignOptRs has the same functions, fields, and error messages.
+
+| Field | Meaning |
+| --- | --- |
+| `count` | available finite observations |
+| `missing` | unavailable observations (`None`) |
+| `mean` | arithmetic mean; `None` without an observation |
+| `sample_variance` | unbiased sample variance with the divisor `count - 1`; `None` below two observations |
+| `standard_error` | `sqrt(sample_variance) / sqrt(count)`, the uncertainty of the mean; `None` below two observations |
+| `minimum`, `maximum` | range of the available observations; `None` without an observation |
+
+`None` and NaN mean different things:
+
+- `None` is an unavailable outcome, for example a run without a history. It adds one to `missing` and never counts as zero.
+- NaN or an infinity is a malformed outcome. It raises `ValueError` (`statistical observations must be finite or unavailable`, or `paired observations must be finite or unavailable` for a pair member). A Boolean or a value that is not a real number raises `TypeError`.
+- A pair with an unavailable member gives an unavailable difference.
+
+The sample standard deviation is `sqrt(sample_variance)`.
+One observation cannot show variation, so the variance and the standard error are `None`, not zero.
+The functions update the mean and the central sum of squares once per observation (Welford's recurrence), centered at the first observation, so a small spread around a large offset keeps its digits.
+A scaled central sum avoids intermediate overflow; observations whose moments exceed the float64 range raise `ValueError`.
+Pairing keeps the covariance reduction of common random numbers: the variance of a difference is `var(a) + var(b) - 2 cov(a, b)`, smaller than the sum when the paired outcomes are positively correlated.
+
+```python
+from designoptpy.sso import descriptive_statistics, paired_difference_statistics
+
+descriptive_statistics([220.6, 239.6, None])  # count 2, missing 1, mean 230.1
+paired_difference_statistics([(246.0, 220.6), (214.4, 239.6)])  # differences 25.4 and -25.2
+```
+
 ## Product families
 
 A product family is a set of variants that can share some component designs.
