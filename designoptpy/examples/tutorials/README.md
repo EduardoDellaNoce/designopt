@@ -412,22 +412,31 @@ Pass `--no-save` to write no file, and `--no-show` to open no figure window.
 
 ### Relative run times
 
-Every lesson is short.
+Most lessons are short. Two are longer:
+
+- Tutorial 04 trains its surrogate with one million candidates per acquisition. `--fast-first-run` runs its short settings,
+  about one tenth of the default run.
+- A saved run of tutorial 07 draws 61 figures. It took 80 s and 179 s in two saved runs on one development computer under heavy load,
+  and the batch itself took 34 s of it. `case_figures=False` skips the 54 case figures.
+
 The table gives the time of one direct script run, `uv run python examples/tutorials/<file>`, as a multiple of the Tutorial 02 run.
 Each run saved its run folder and figures. Scripts with figures ran with `--no-show`, so the times exclude the time a window stays open.
-The values are the shortest of six runs of each script on one development computer while other work ran on it.
 Each time includes the start of the interpreter and the imports, which are most of the work of the shortest lessons.
 Another computer or another load changes the times, so read the values as rough ratios.
+
+- Tutorials 01, 02, 05, 08, and 09 and `starting_recipes.py`: the shortest of six runs of each script on one development computer while other work ran on it.
+- Tutorials 03, 04, 06, and 07 (measured on 2026-11-25): one run each, between three runs of Tutorial 02 on the same computer under heavy load.
+  The reference is the shortest of those three runs.
 
 | Script | Relative run time |
 | --- | --- |
 | `tutorial_01_system_mapping.py` | about 0.2 |
 | `tutorial_02_box_solution_space.py` | 1 (reference) |
-| `tutorial_03_surrogate_model.py` | about 1.4 |
-| `tutorial_04_multi_fidelity.py` | about 0.3 |
+| `tutorial_03_surrogate_model.py` | about 1 |
+| `tutorial_04_multi_fidelity.py` | about 4; `--fast-first-run` about 0.5 |
 | `tutorial_05_compensation.py` | about 0.8 |
-| `tutorial_06_point_optimization.py` | about 1.6 |
-| `tutorial_07_batch_analysis.py` | about 0.3 |
+| `tutorial_06_point_optimization.py` | about 0.4 |
+| `tutorial_07_batch_analysis.py` | about 7 |
 | `tutorial_08_requirement_spaces.py` | about 0.2 |
 | `tutorial_09_component_solution_space.py` | about 1.3 |
 | `starting_recipes.py` | about 1.2 |

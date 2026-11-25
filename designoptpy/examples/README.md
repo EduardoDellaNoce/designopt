@@ -81,7 +81,7 @@ A script run and a plain function call print, save, and show the same output.
 
 - The run first prints the path of a new run folder, `RESULTS/<workflow>/<timestamp>`, below the current folder.
 - The run folder holds `Console Output.txt`, a copy of the console output while the run folder is open.
-  It also holds the saved figures and copied input data, such as the X-Ray workbook.
+  It also holds the saved figures and copied input data, such as the X-Ray workbook or the case table of tutorial 07.
   It never holds copies of source files.
 - An example with figures saves them in the run folder as Portable Network Graphics (PNG) files.
   The continuous-area study also saves each figure as a PDF file.
@@ -89,7 +89,7 @@ A script run and a plain function call print, save, and show the same output.
   The run ends when you close the windows.
 - The X-Ray examples save an `XRay-<timestamp>` export folder inside the run folder.
   Then they open the interactive X-Ray window.
-- The continuous-area and drone product-family studies also make many diagnostic figures, the case figures.
+- The continuous-area and drone product-family studies and tutorial 07 also make many diagnostic figures, the case figures.
   A study saves each case figure and closes it at once. It shows only its summary figures.
 - `point_optimization.py` and `starting_recipes.py` call two entry functions, so each script run creates two run folders.
 
@@ -97,8 +97,8 @@ These scripts have figures or a window:
 
 | Folder | Scripts with figures or a window |
 | --- | --- |
-| [tutorials](tutorials/README.md) | `tutorial_02_box_solution_space.py`, `tutorial_03_surrogate_model.py`, `tutorial_06_point_optimization.py`, `tutorial_09_component_solution_space.py`, and `starting_recipes.py` |
-| [simple_examples](simple_examples/README.md) | `inspect_optimization_decisions.py` and `visualize_benchmark_functions.py` |
+| [tutorials](tutorials/README.md) | `tutorial_02_box_solution_space.py`, `tutorial_03_surrogate_model.py`, `tutorial_04_multi_fidelity.py`, `tutorial_06_point_optimization.py`, `tutorial_07_batch_analysis.py`, `tutorial_09_component_solution_space.py`, and `starting_recipes.py` |
+| [simple_examples](simple_examples/README.md) | `inspect_optimization_decisions.py`, `steepest_descent.py`, `surrogate_regression.py`, and `visualize_benchmark_functions.py` |
 | [application_examples](application_examples/README.md) | `continuous_area_stiffness.py`, `uav_product_family.py`, `xray_session.py`, and `xray_stored_data.py` |
 
 The other scripts draw no figure.
@@ -155,8 +155,8 @@ Some example studies are long; the [run-time table](#relative-run-times) compare
   Then you can still change any other keyword.
 - Smaller settings reduce work and can change solution quality.
 
-The tutorials have no `FAST_FIRST_RUN`, because every lesson is short.
-They accept their search settings as keywords too.
+Tutorial 04 is the only tutorial with a `FAST_FIRST_RUN`, because its default training uses one million candidates per acquisition.
+The other lessons have none. They accept their search settings as keywords too.
 For example, configure a shorter box lesson explicitly:
 
 ```python
@@ -193,7 +193,7 @@ Each value of a short default run is the shortest of five runs, and each `--fast
 The runs used one development computer while other work ran on it.
 Each time includes the start of the interpreter and the imports, which are most of the work of the shortest scripts.
 Another computer or another load changes the times, so read the values as rough ratios.
-The tutorials are all short; the [tutorial guide](tutorials/README.md#relative-run-times) compares them.
+The [tutorial guide](tutorials/README.md#relative-run-times) compares the tutorials.
 
 | Script | Default run | `--fast-first-run` | Length of the default run |
 | --- | --- | --- | --- |
@@ -202,7 +202,9 @@ The tutorials are all short; the [tutorial guide](tutorials/README.md#relative-r
 | `simple_examples/point_optimization.py` | about 0.7 | none | short |
 | `simple_examples/product_family_design.py` | about 0.7 | none | short |
 | `simple_examples/data_to_model_to_solution_space.py` | about 1.1 | none | short |
+| `simple_examples/surrogate_regression.py` | about 1.2 | none | short |
 | `simple_examples/visualize_benchmark_functions.py` | about 1.8 | none | short |
+| `simple_examples/steepest_descent.py` | about 2.2 | none | short |
 | `simple_examples/inspect_optimization_decisions.py` | about 2.3 | none | short |
 | `simple_examples/benchmarking_solution_compensation_spaces.py` | about 140 | about 2.5 | long |
 | `simple_examples/benchmarking_surrogate.py` | about 150 | about 1.9 | long |
@@ -214,6 +216,9 @@ The tutorials are all short; the [tutorial guide](tutorials/README.md#relative-r
 | `application_examples/xray_stored_data.py` | about 4 | none | short |
 | `application_examples/continuous_area_stiffness.py` | about 1700 (estimate) | about 12 | very long |
 | `application_examples/uav_product_family.py` | about 3000 | about 19 | very long |
+
+The rows of `surrogate_regression.py` and `steepest_descent.py` were measured on 2026-11-25: the shortest of two runs each,
+between three runs of the reference on the same computer under heavy load.
 
 The default runs of the four long studies were not measured again.
 Their values come from earlier measurements, which also opened no window.
