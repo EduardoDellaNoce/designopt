@@ -689,10 +689,17 @@ def draw_proposals(lesson: ProposalLesson, *, show_cut_geometry: bool = True) ->
     rows, columns, size = layout.get(lesson.kind, (2, 4, (14.5, 8.8)))
     if len(lesson.cuts) > rows * columns:
         raise ValueError("the lesson has more proposals than the figure has panels")
+    projection = "3d" if lesson.samples.shape[1] == 3 else None
     with plt.rc_context(figure_style()):
         figure = plt.figure(figsize=size)
         try:
-            projection = "3d" if lesson.samples.shape[1] == 3 else None
+            if projection == "3d":
+                # The constrained layout leaves the axis names of three-dimensional axes out
+                # of its space calculation (a Matplotlib design), and this camera puts the
+                # x3 name left of each panel. A left strip of 0.4 inch keeps the x3 name of
+                # the first column inside the figure.
+                left = 0.4 / size[0]
+                figure.set_layout_engine("constrained", rect=(left, 0.0, 1.0 - left, 1.0))
             panels = figure.subplots(
                 rows, columns, squeeze=False, subplot_kw={"projection": projection}
             )
