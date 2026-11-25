@@ -284,7 +284,8 @@ def pareto_search_demo(
     max_iterations : int, default=100
         Nonnegative generation limit.
     population_size : int, default=40
-        Positive population size. The solver default is 100; 40 keeps the demo short.
+        Population size of at least two, the domain of the Pareto search. The solver default
+        is 100; 40 keeps the demo short.
     hypervolume_target : float or None, default=None
         Positive, finite hypervolume target with the reference point ``[1, 1]``; the search
         stops when its checked archive reaches it. A target above
@@ -313,7 +314,7 @@ def pareto_search_demo(
     and draws no figure.
     """
     validate_integer(max_iterations, "max_iterations", minimum=0)
-    validate_integer(population_size, "population_size", minimum=1)
+    validate_integer(population_size, "population_size", minimum=2)
     if hypervolume_target is not None:
         if isinstance(hypervolume_target, (bool, np.bool_)) or not isinstance(
             hypervolume_target, (int, float, np.integer, np.floating)
