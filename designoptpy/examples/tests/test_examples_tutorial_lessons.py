@@ -33,6 +33,7 @@ from examples.tutorials.tutorial_05_compensation import lesson_options as compen
 from examples.tutorials.tutorial_05_compensation import run as compensation_lesson
 from examples.tutorials.tutorial_06_point_optimization import run as point_lesson
 from examples.tutorials.tutorial_07_batch_analysis import run as batch_lesson
+from examples.tutorials.tutorial_08_requirement_spaces import lesson_options as requirement_options
 from examples.tutorials.tutorial_08_requirement_spaces import run as requirement_lesson
 from examples.tutorials.tutorial_09_component_solution_space import run as component_lesson
 from examples.tutorials.tutorial_09_component_solution_space import (
@@ -295,10 +296,13 @@ def test_batch_lesson_returns_finite_evidence_for_different_sample_budgets() -> 
     assert all(np.isfinite(run.result["sample_mean"]) for run in study.runs)
 
 
-def test_requirement_lesson_returns_inclusive_omega_labels() -> None:
-    """The four controlled designs distinguish each requirement-space convention.
+def test_requirement_lesson_keeps_omega_labels_and_searches_each_rule(tmp_path: Path) -> None:
+    """The label table is unchanged, and each rule gets a bounded box without a reference.
 
-    No inputs.
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary parent of the run folder that receives the figures and results.
 
     Returns
     -------
@@ -310,13 +314,34 @@ def test_requirement_lesson_returns_inclusive_omega_labels() -> None:
     Each controlled design separates performance acceptance from physical feasibility. In
     row order, good=[true,true,false,false] and feasible=[true,false,true,false]. Omega0
     accepts good; Omega1 accepts good and feasible. Omega3 accepts good or not feasible.
+    The two-sphere problem has no analytic box, so every comparison must leave its reference
+    and ratio unavailable, and the sampled purity and the useful fraction are fractions.
 
-    Regression: requirement-space conventions changing the tutorial's inclusive classification.
+    Regression: the box search or a rule silently dropped, or a ratio invented for a problem
+    without reference.
     """
-    labels = requirement_lesson(results_folder=None)
-    assert_array_equal(labels["Omega0"][0], [True, True, False, False])
-    assert_array_equal(labels["Omega1"][0], [True, False, False, False])
-    assert_array_equal(labels["Omega3"][0], [True, True, False, True])
+    lesson = requirement_lesson(
+        options=requirement_options(number_samples=40, maximum_iterations=2),
+        validation_samples=500,
+        results_folder=tmp_path,
+        show_figures=False,
+    )
+    assert_array_equal(lesson.labels["Omega0"][0], [True, True, False, False])
+    assert_array_equal(lesson.labels["Omega1"][0], [True, False, False, False])
+    assert_array_equal(lesson.labels["Omega3"][0], [True, True, False, True])
+    assert list(lesson.searches) == ["Omega0", "Omega1", "Omega2", "Omega3"]
+    for name, result in lesson.searches.items():
+        box = result.candidate_box
+        assert np.all(box.lower >= -4.0) and np.all(box.upper <= 4.0)
+        row = lesson.comparisons[name]
+        assert row.reference_volume is None and row.volume_ratio is None
+        assert row.purity is not None and 0.0 <= row.purity <= 1.0
+        assert row.useful_fraction is not None and 0.0 <= row.useful_fraction <= 1.0
+    (figure_path,) = tmp_path.rglob("requirement_space_boxes.png")
+    assert figure_path.read_bytes().startswith(PNG_SIGNATURE)
+    assert list(tmp_path.rglob(RUN_RESULTS_FILE))
+    (omega2_views,) = tmp_path.rglob("metrics/Omega2")
+    assert list(omega2_views.glob("*.png"))
 
 
 def test_component_lesson_returns_mostly_feasible_regions_and_saves_its_figure(

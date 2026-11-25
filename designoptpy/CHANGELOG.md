@@ -41,13 +41,14 @@ Each component distribution and the X-Ray application has its own changelog:
     with `show_figures=False`, nothing displays until the caller calls `matplotlib.pyplot.show()`.
     Without `keep_figures`, the call closes its figures before it returns.
     A function draws a figure only when it saves, shows, or keeps it.
-    These functions are the `run()` of tutorials 02, 03, 05, 06, and 09, `starting_recipes.run_region`, `inspect_optimization_decisions.run`,
+    These functions are the `run()` of tutorials 02, 03, 05, 06, 08, and 09, `starting_recipes.run_region`, `inspect_optimization_decisions.run`,
     the new `visualize_benchmark_functions.run`, `continuous_area_stiffness.run`, `uav_product_family.run`,
     `xray_session.run`, and `xray_stored_data.run`.
   - The windows open only after the run folder closes, because an open run folder holds a process-wide lock on the console streams.
     `Console Output.txt` is then complete before a window opens.
   - Large sets of diagnostic figures, the case figures of the continuous-area and drone product-family studies and the
-    convergence views of the tutorial 02 sphere search, are saved and closed at once. They are never shown or kept.
+    convergence views of the tutorial 02 sphere search and of the tutorial 08 searches, are saved and closed at once.
+    They are never shown or kept.
     Only the summary figures are shown or kept.
   - The functions draw and save their figures with pyplot interactive mode off (`with matplotlib.pyplot.ioff():`), and then restore the previous mode.
     After `matplotlib.pyplot.ion()`, for example in IPython with a window backend, no window therefore opens before the show step, and `show_figures=False` opens none.
@@ -203,6 +204,16 @@ Each component distribution and the X-Ray application has its own changelog:
   `witness_maximum_iterations`, `rng`, `validation_samples`, `show_figures`, and `keep_figures`; the lesson defines
   `lesson_options()` and `FAST_FIRST_RUN`, and its script accepts `--no-show` and `--fast-first-run` and displays the INFO
   progress records of the searches.
+- **Breaking:** tutorial 08 `run()` returns a `RequirementSpaceLesson` record instead of the label dictionary; the labels
+  are its `labels` field, unchanged. After the label table, the lesson searches a box under each requested rule
+  (`requirement_spaces`, default all four, any letter case) for two balls: good designs within 2 of `[-1, -1, -1]` and
+  physically feasible designs within 3 of `[1, 1, 1]`, from `[0, 0, 0]` in `[-4, 4]^3` with end-only leanness and one shared
+  start state (common random numbers). It validates each box with new uniform designs and prints the sampled purity and the
+  useful fraction (no analytic reference, so no ratio). It draws `requirement_space_boxes.png` (one 3-D panel per rule), saves
+  the convergence views in `metrics/<rule>` and closes them at once, writes `Results.json`, and prints its elapsed time.
+  New keywords: `options`, `requirement_spaces`, `rng`, `validation_samples`, `show_figures`, and `keep_figures`; the lesson
+  defines `lesson_options()` and `FAST_FIRST_RUN`, and its script accepts `--no-show` and `--fast-first-run` and displays
+  the INFO progress records of the searches.
 - Result-signal changes that the examples inherit from their components (see the component changelogs):
   the continuous-area study validates each component region with draws inside the region, so its component validation counts and purities change;
   `point_optimization.run_constrained_workflows` can report a SciPy stall as `STALLED` and can return the search phase of its refinement workflow;

@@ -17,7 +17,7 @@ Each numbered lesson provides a `run()` function with a typed return value.
 [starting_recipes.py](starting_recipes.py) provides three recipe functions instead (see [Choose a bounded workflow](#choose-a-bounded-workflow)).
 Import a function to inspect its result, or execute a script with `uv run python examples/tutorials/tutorial_NN_name.py`.
 A script run and a plain function call print the same results and save and show the same files and figures.
-The scripts of tutorials 02, 05, and 09 also display the progress records of the search, one per iteration.
+The scripts of tutorials 02, 05, 08, and 09 also display the progress records of the search, one per iteration.
 
 What a lesson does when it runs:
 
@@ -29,9 +29,9 @@ What a lesson does when it runs:
 - The run folder holds `Console Output.txt`, a copy of the console output.
   It also holds the figures of the lesson as Portable Network Graphics (PNG) files.
   It never holds copies of source files.
-- Tutorials 02, 03, 05, 06, and 09 and the region recipe then show their figures in windows.
+- Tutorials 02, 03, 05, 06, 08, and 09 and the region recipe then show their figures in windows.
   The run ends when you close the windows.
-  Tutorials 01, 04, 07, and 08 have no figures.
+  Tutorials 01, 04, and 07 have no figures.
 
 Function options:
 
@@ -51,7 +51,7 @@ Function options:
 Script options:
 
 - `--no-save` writes no run folder.
-- `--no-show` opens no window. Only the scripts with figures accept it: tutorials 02, 03, 05, 06, and 09, and `starting_recipes.py`.
+- `--no-show` opens no window. Only the scripts with figures accept it: tutorials 02, 03, 05, 06, 08, and 09, and `starting_recipes.py`.
   The figures are still saved in the run folder.
 - On a computer without a display, use `--no-show`, or `show_figures=False` from Python.
 
@@ -313,6 +313,7 @@ Batch analysis supports option-sensitivity studies and algorithm tuning.
 
 Apply all four `RequirementSpace` values, Omega-0 through Omega-3, to the same designs.
 Use `requirement_space_labels` to inspect acceptable and useful labels under each rule.
+Then search a box under each rule with `BoxSsoOptions.requirement_space` and compare the boxes.
 
 Performance satisfaction (`good`) and physical feasibility (`feasible`) are separate Boolean conditions.
 
@@ -334,6 +335,27 @@ The returned row order is good/feasible, good/infeasible, bad/feasible, and bad/
 Omega-3 accepts infeasible rows, so their performance does not force trimming.
 Those rows remain not useful and cannot support useful geometry.
 The rule changes labels without changing responses or proving physical feasibility.
+
+Part 2 searches a box under each rule for a problem with two requirement groups:
+
+- A design is good when its distance from `[-1, -1, -1]` is at most 2 (the performance requirement).
+- A design is physically feasible when its distance from `[1, 1, 1]` is at most 3 (the physical feasibility requirement).
+- A valid design is good and physically feasible. The initial design `[0, 0, 0]` is valid: both distances are `sqrt(3)`.
+
+The two groups have separate measures and limits, as a beam can meet its weight target and still exceed its stress limit.
+The limits give a raw value its meaning: a Boolean channel uses the limits 1 and 1, and a signed constraint `g(x) <= 0` uses the limits `-inf` and 0.
+
+- Every search uses 300 samples and 20 iterations per phase in `[-4, 4]^3`, with leanness only at the end (`end-only`).
+- All rules start from the same generator state, so the differences between the boxes come from the rule. This is the common random numbers technique.
+- No closed-form box exists, so the table has no reference and no ratio.
+  It reports the sampled purity (the fraction of acceptable validation designs), and the lesson prints the useful fraction of each box.
+- `requirement_space_boxes.png` shows one 3-D panel per rule: the ball of good designs (green), the ball of physically feasible designs (purple),
+  the returned box (blue), and the initial design. The panel title gives the purity and the useful fraction.
+- A saved run also saves the convergence views of each search in `metrics/<rule>`. They are saved and closed at once and never shown.
+- `requirement_spaces=("Omega1", "Omega0")` compares two rules: Omega-1 accepts only valid designs, so its box stays inside both balls.
+- The default run takes longer than most lessons. `run(**FAST_FIRST_RUN)` or `--fast-first-run` uses 100 samples and 5 iterations per phase.
+
+`run()` returns a `RequirementSpaceLesson` record with the Part 1 labels, the evaluator, the search of each rule, and the validation row of each box.
 
 **Prerequisites:** Tutorial 01.
 
