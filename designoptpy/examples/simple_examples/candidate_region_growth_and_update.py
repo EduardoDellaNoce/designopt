@@ -428,7 +428,8 @@ def fit_and_grow(
     candidate_method : {"planar-trimming", "convex-hull"}, default="planar-trimming"
         Representation of the region.
     number_samples : int, default=1000
-        Samples, at least 4.
+        Samples, at least 4. The convex hull also needs at least three acceptable samples
+        that do not lie on one line (see Raises), so a small count can fail for it.
     growth_rate : float, default=0.1
         Finite nonnegative expansion as a fraction of the domain width.
     passes : TrimmingPasses, default=TrimmingPasses.SINGLE
@@ -447,16 +448,25 @@ def fit_and_grow(
     ------
     ValueError
         If ``candidate_method`` names no representation, ``number_samples`` is below 4, or
-        ``growth_rate`` is not finite or is negative.
+        ``growth_rate`` is not finite or is negative. For ``"convex-hull"``, also if the
+        acceptable samples hold fewer than three points that do not lie on one line (three
+        noncollinear points): a two-dimensional hull with an area needs three such points.
+        The hull fit of :class:`~designoptpy.sso.ConvexHullRegion` raises this error after
+        the draw, for example
+        ``"a full-dimensional convex hull needs at least dimension + 1 points"``.
+        With ``number_samples=4`` and ``rng=4``, none of the four samples is acceptable.
     TypeError
         If ``number_samples`` is not an integer, ``growth_rate`` is not a real number, or
         ``passes`` is not a :class:`~designoptpy.sso.TrimmingPasses` value.
 
     Notes
     -----
-    Every check runs before the first draw, so a supplied generator does not advance on
-    invalid input. Planar trimming uses ``SINGLE`` passes because they are fast. With seed 4,
-    ``SINGLE`` keeps 109 of 361 acceptable samples and ``REDUCED`` keeps 119.
+    Every input check runs before the first draw, so a supplied generator does not advance on
+    invalid input. The hull requirement depends on the drawn labels, so the hull fit checks it
+    after the draw, and a supplied generator has then advanced. The annulus covers the area
+    ``pi * (0.4**2 - 0.2**2)``, about 38 percent of the domain, so about 38 percent of the
+    samples are acceptable on average. Planar trimming uses ``SINGLE`` passes because they are
+    fast. With seed 4, ``SINGLE`` keeps 109 of 361 acceptable samples and ``REDUCED`` keeps 119.
     """
     method = _checked_method(candidate_method)
     count = validate_integer(number_samples, "number_samples", minimum=4)
@@ -500,7 +510,8 @@ def fit_and_update(
     candidate_method : {"planar-trimming", "convex-hull"}, default="planar-trimming"
         Representation of the region.
     number_samples : int, default=1000
-        Samples of each batch, at least 4.
+        Samples of each batch, at least 4. The convex hull also needs enough acceptable
+        samples in each batch (see Raises), so a small count can fail for it.
     passes : TrimmingPasses, default=TrimmingPasses.SINGLE
         Trimming passes of both planar trims; the convex hull ignores it.
     rng : numpy.random.Generator, int, or None, default=4
@@ -517,6 +528,16 @@ def fit_and_update(
     ------
     ValueError
         If ``candidate_method`` names no representation, or ``number_samples`` is below 4.
+        For ``"convex-hull"``, also if a hull has no area: a two-dimensional hull needs at
+        least three points that do not lie on one line (three noncollinear points). The
+        first fit needs three such points among the acceptable first-batch samples. The
+        update needs three such points among the acceptable second-batch samples when the
+        second batch also holds not acceptable samples, because the hull of these points
+        restricts the earlier evidence. The refit needs three such points in the merged
+        acceptable evidence. The hull functions of :class:`~designoptpy.sso.ConvexHullRegion`
+        raise this error after the draw, for example
+        ``"a full-dimensional convex hull needs at least dimension + 1 points"`` with
+        ``number_samples=4`` and ``rng=4``.
     TypeError
         If ``number_samples`` is not an integer, or ``passes`` is not a
         :class:`~designoptpy.sso.TrimmingPasses` value.
@@ -525,8 +546,9 @@ def fit_and_update(
     -----
     Planar trimming only adds cuts, so the updated planar region lies inside the fitted region.
     The hull update gives no such guarantee: it removes the earlier acceptable samples that the
-    new outside labels contradict and refits the hull of the merged evidence. Every check runs
-    before the first draw.
+    new outside labels contradict and refits the hull of the merged evidence. Every input check
+    runs before the first draw. The hull requirements depend on the drawn labels, so the hull
+    functions check them after the draw, and a supplied generator has then advanced.
     """
     method = _checked_method(candidate_method)
     count = validate_integer(number_samples, "number_samples", minimum=4)
@@ -1299,6 +1321,7 @@ def run(
         Representations of the two annulus lessons, without repetition, in row order.
     number_samples : int, default=1000
         Samples of each annulus batch, at least 4. :func:`trim_grow_trim` keeps its own 50.
+        The convex hull also needs enough acceptable samples (see Raises).
     passes : TrimmingPasses, default=TrimmingPasses.SINGLE
         Trimming passes of planar trimming in the annulus lessons.
     rng : numpy.random.Generator, int, or None, default=4
@@ -1335,7 +1358,11 @@ def run(
     ValueError
         If ``candidate_methods`` is empty, repeats a name, or holds an unknown name,
         ``number_samples`` is below 4, or ``numpy.random.default_rng`` rejects the value of
-        ``rng``.
+        ``rng``. With ``"convex-hull"``, also if the drawn acceptable samples are too few for
+        a hull with an area (the requirements of :func:`fit_and_grow` and
+        :func:`fit_and_update`). This error depends on the drawn samples, so it occurs after
+        the run folder is created; the run folder then holds the console output up to the
+        error.
 
     Notes
     -----
