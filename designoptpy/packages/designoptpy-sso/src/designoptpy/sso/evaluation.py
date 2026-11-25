@@ -1465,6 +1465,14 @@ class CompensationEvaluationMetadata(ImmutableArrayRecord):
         )
 
 
+class _EvaluationAllowanceError(Exception):
+    """Stop a capped B-space search before a call of ``evaluate_b_space`` beyond its allowance.
+
+    :func:`scipy_compensation_optimizer` raises it inside its evaluation function and catches it
+    around :func:`scipy.optimize.minimize`, so SciPy stops without the extra call.
+    """
+
+
 def scipy_compensation_optimizer(
     evaluate_b_space: Callable[[FloatArray], DesignEvaluation],
     initial_design: FloatArray,
@@ -1475,6 +1483,7 @@ def scipy_compensation_optimizer(
     minimize_options: Mapping[str, object] | None = None,
     scoring: CompensationScoring | None = None,
     noisy_repeats: bool = False,
+    maximum_evaluations: int | None = None,
 ) -> CompensationOptimizationStep:
     """Minimize performance deficit score over bounded B-space variables.
 
@@ -1501,6 +1510,13 @@ def scipy_compensation_optimizer(
     noisy_repeats : bool, default=False
         If True, the function does not reuse exact-point cache entries. This suits explicitly
         noisy model evaluation.
+    maximum_evaluations : int or None, default=None
+        Most calls of ``evaluate_b_space`` in this solve, including the evaluation of
+        ``initial_design``, an integer of at least 1. With exact-point reuse, each distinct
+        point costs one call; with ``noisy_repeats``, every query costs one call. ``None``
+        sets no allowance and keeps the solve unchanged. When SciPy ends before the
+        allowance is used up, the result is the same as without it. See the Notes for the
+        result after an exhausted allowance.
 
     Returns
     -------
@@ -1511,9 +1527,36 @@ def scipy_compensation_optimizer(
         A returned design alone does not certify feasibility or convergence.
         If every B coordinate is fixed, the function returns its evaluation without calling
         SciPy, and ``optimizer_output`` is ``None``.
+        After an exhausted ``maximum_evaluations``, the function returns the incumbent (see
+        the Notes) with its stored evaluation and score.
+
+    Raises
+    ------
+    ValueError
+        If ``maximum_evaluations`` is not ``None`` or an integer of at least 1 (a Boolean is
+        not an integer). The check runs before any evaluation.
 
     Notes
     -----
+    The evaluation allowance ``maximum_evaluations`` bounds the model work of one solve.
+    Before a call of ``evaluate_b_space`` that would exceed it, the function stops SciPy and
+    makes no further call, also with ``noisy_repeats``. It then returns the incumbent, the
+    best design that the solve evaluated: among the evaluated designs that are not
+    model-rejected and whose physical feasibility deficits are all at most zero, the one with
+    the smallest score; else the not-rejected design with the smallest score; else the
+    initial design. Equal scores keep the earlier design. ``optimizer_output`` then holds a
+    :class:`scipy.optimize.OptimizeResult` with ``x`` (the incumbent), ``fun`` (its score),
+    ``success=False``, ``status=-1``, ``message="maximum_evaluations reached"``, and ``nfev``
+    (the calls made); the result record stores it, as any SciPy result, as a read-only
+    mapping with these keys. After a normal SciPy end, the evaluation of the returned design also
+    counts toward the allowance; when it would exceed the allowance, the incumbent rule
+    applies instead. With every B coordinate fixed, the evaluation of ``lower_bound`` counts
+    as well: when it would exceed the allowance, the function returns the initial design with
+    its stored evaluation and score, and ``optimizer_output`` stays ``None``, because no SciPy
+    run took place. An exhausted allowance stops this local search. It proves neither that
+    no compensating B-space design exists for the fixed A-space design nor that the incumbent
+    is optimal.
+
     Physical deficits are supplied to SciPy with the ``-deficit >= 0`` sign convention.
     Signed-infinity deficits use finite solver residuals. A separate unweighted inequality rejects
     known model failures.
@@ -1534,8 +1577,56 @@ def scipy_compensation_optimizer(
     Inspect the raw solver outcome and actual deficits together.
     """
 
+    if maximum_evaluations is not None and (
+        isinstance(maximum_evaluations, (bool, np.bool_))
+        or not isinstance(maximum_evaluations, (int, np.integer))
+        or maximum_evaluations < 1
+    ):
+        raise ValueError("maximum_evaluations must be a positive integer or None")
     scoring = CompensationScoring() if scoring is None else scoring
     cache: dict[bytes, tuple[DesignEvaluation, float]] = {}
+    # Calls of evaluate_b_space so far. With an allowance, also the two incumbents of a stop,
+    # each as (design, evaluation, score): the best evaluated design that the model did not
+    # reject and that meets every physical requirement, and the best design that the model
+    # did not reject.
+    calls = 0
+    best_feasible: tuple[FloatArray, DesignEvaluation, float] | None = None
+    best_accepted: tuple[FloatArray, DesignEvaluation, float] | None = None
+
+    def call(point: FloatArray) -> tuple[DesignEvaluation, float]:
+        """Evaluate one B-space point within the allowance and update the incumbents.
+
+        Parameters
+        ----------
+        point : FloatArray
+            B-space candidate vector in the same component order as ``initial_design``.
+
+        Returns
+        -------
+        tuple[DesignEvaluation, float]
+            New single-row evaluation and its aggregate performance-deficit score.
+
+        Raises
+        ------
+        _EvaluationAllowanceError
+            If the call would exceed ``maximum_evaluations``. No evaluation runs then.
+        """
+        nonlocal calls, best_feasible, best_accepted
+        if maximum_evaluations is not None and calls >= maximum_evaluations:
+            raise _EvaluationAllowanceError
+        result = evaluate_b_space(point)
+        calls += 1
+        score = scoring.score(result)
+        if maximum_evaluations is not None and not np.any(result.model_rejected):
+            # A strict comparison keeps the earlier design among equal scores.
+            record = (point.copy(), result, score)
+            if best_accepted is None or score < best_accepted[2]:
+                best_accepted = record
+            if np.all(result.physical_feasibility_deficit <= 0.0) and (
+                best_feasible is None or score < best_feasible[2]
+            ):
+                best_feasible = record
+        return result, score
 
     def evaluated(value: FloatArray) -> tuple[DesignEvaluation, float]:
         """Evaluate and cache a B-space point and its aggregate score.
@@ -1551,17 +1642,20 @@ def scipy_compensation_optimizer(
         tuple[DesignEvaluation, float]
             Cached or newly computed single-row evaluation and its aggregate
             performance-deficit score.
+
+        Raises
+        ------
+        _EvaluationAllowanceError
+            If a new evaluation would exceed ``maximum_evaluations``.
         """
         point = np.asarray(value, dtype=float)
         if noisy_repeats:
-            result = evaluate_b_space(point)
-            return result, scoring.score(result)
+            return call(point)
         # Keep every point of this solve: the finite-difference loops of the objective and of
         # each constraint query the same points one loop after the other.
         key = point.tobytes()
         if key not in cache:
-            result = evaluate_b_space(point)
-            cache[key] = result, scoring.score(result)
+            cache[key] = call(point)
         return cache[key]
 
     def objective(value: FloatArray) -> float:
@@ -1582,7 +1676,9 @@ def scipy_compensation_optimizer(
         result, score = evaluated(value)
         return 1.0 if np.any(result.model_rejected) else score
 
-    initial_evaluation, _ = evaluated(initial_design)
+    # The allowance is at least 1, so the initial evaluation always runs.
+    initial_point = np.array(initial_design, dtype=float)
+    initial_evaluation, initial_score = evaluated(initial_point)
     constraints: list[dict[str, object]] = []
     if initial_evaluation.physical_feasibility_deficit.shape[1]:
         width = initial_evaluation.physical_feasibility_deficit.shape[1]
@@ -1640,21 +1736,41 @@ def scipy_compensation_optimizer(
 
     constraints.append({"type": "ineq", "fun": rejection_constraint})
     if np.all(lower_bound == upper_bound):
-        final, score = evaluated(lower_bound)
+        try:
+            final, score = evaluated(lower_bound)
+        except _EvaluationAllowanceError:
+            # No SciPy run took place, so no optimizer output exists.
+            return CompensationOptimizationStep(initial_point, initial_evaluation, initial_score)
         return CompensationOptimizationStep(lower_bound, final, score)
     # SciPy loads at the first optimization, so importing designoptpy.sso stays light.
-    from scipy.optimize import Bounds, minimize
+    from scipy.optimize import Bounds, OptimizeResult, minimize
 
-    optimized = minimize(
-        objective,
-        initial_design,
-        method=method,
-        bounds=Bounds(lower_bound, upper_bound),
-        constraints=constraints,
-        options=dict(minimize_options or {}),
-    )
-    design = np.asarray(optimized.x, dtype=float)
-    final_evaluation, score = evaluated(design)
+    try:
+        optimized = minimize(
+            objective,
+            initial_design,
+            method=method,
+            bounds=Bounds(lower_bound, upper_bound),
+            constraints=constraints,
+            options=dict(minimize_options or {}),
+        )
+        design = np.asarray(optimized.x, dtype=float)
+        final_evaluation, score = evaluated(design)
+    except _EvaluationAllowanceError:
+        # The incumbent: the best feasible design, else the best design that the model did not
+        # reject, else the initial design. Its stored evaluation needs no further call.
+        best_design, best_evaluation, best_score = (
+            best_feasible or best_accepted or (initial_point, initial_evaluation, initial_score)
+        )
+        stop = OptimizeResult(
+            x=best_design.copy(),
+            fun=best_score,
+            success=False,
+            status=-1,
+            message="maximum_evaluations reached",
+            nfev=calls,
+        )
+        return CompensationOptimizationStep(best_design, best_evaluation, best_score, stop)
     return CompensationOptimizationStep(design, final_evaluation, score, optimized)
 
 

@@ -76,12 +76,15 @@ from designoptpy.core.io import RunArchive
 from designoptpy.core.sampling import latin_hypercube_sample
 from designoptpy.point import (
     Bounds,
+    EvaluationBudget,
     NonlinearConstraints,
     OptimizationProblem,
     OptimizationResult,
     PatternSearchOptions,
     PatternSearchResult,
+    StationarityOptions,
     pattern_search,
+    scipy_minimize,
     solve,
 )
 from designoptpy.point.adapters import ScipyMinimizeOptions
@@ -271,28 +274,52 @@ class UavFamilyOptions:
     shape_definition : {"none", "extremes", "extremes-and-anchors"}, default="none"
         Rows of each planar region that trimming keeps as shape rows (the planar default).
     seed_repair_iterations : int, default=60
-        Iteration limit of each phase I seed repair (SciPy SLSQP), steps 1 and 4.
+        Iteration limit of each phase I seed repair (SciPy SLSQP), steps 1 and 4. Both this
+        limit and ``seed_repair_maximum_evaluations`` apply.
+    seed_repair_maximum_evaluations : int or None, default=None
+        Evaluation allowance of each phase I seed repair, steps 1 and 4: the objective and
+        constraint callback rows at the accounting boundary of the point solvers
+        (:class:`~designoptpy.point.EvaluationBudget`, see
+        :func:`~uav_seed_search.repair_seed`). ``None`` sets no allowance, so the iteration
+        limit alone bounds the repair. An exhausted allowance stops the repair; the
+        independent check still decides whether the seed qualifies.
     compensation_seed_attempts : int or None, default=None
         Sampled starts of each seed search of step 4. ``None`` gives ten per searched
         coordinate: 130 full-design starts and 30 propeller starts per product.
-    recovery_max_evaluations : int, default=1000
-        Pattern-search allowance of each full-design recovery of step 4.
-    family_max_evaluations : int or None, default=None
-        Pattern-search allowance of each assignment cost search (steps 3, 4, and 6). ``None``
-        leaves the stopping rules of pattern search as the only bound.
+    recovery_maximum_evaluations : int, default=1000
+        Evaluation allowance of each full-design recovery of step 4, in pattern-search
+        evaluations.
+    family_maximum_evaluations : int or None, default=None
+        Evaluation allowance of each assignment cost search (steps 3, 4, and 6), in
+        pattern-search evaluations. ``None`` leaves the stopping rules of pattern search as the
+        only bound.
     commonality_max_iterations : int, default=100
         Iteration limit of the SciPy SLSQP score search of each commonality check (steps 3 to
-        6). SLSQP has no evaluation limit; 100 is its own default.
+        6); 100 is the SLSQP default. Both this limit and
+        ``commonality_maximum_evaluations`` apply.
+    commonality_maximum_evaluations : int, default=3000
+        Evaluation allowance of the score search of each commonality check (steps 3 to 6): the
+        score-objective and inequality callback rows of the SLSQP score search
+        (:func:`budgeted_score_search`). An exhausted allowance stops the search; the
+        independent check of the commonality workflow still decides.
     refinement_iterations : int, default=100
         Iteration limit of the SLSQP refinement of each cost search.
     constraint_backoff : float, default=1e-4
         Inward back-off ``d`` of the refinement of the component cost searches (Notes of
         :func:`hybrid_family_optimizer`).
-    individual_max_evaluations : int or None, default=100000
-        Pattern-search allowance of each independent-design search of step 7. ``None`` leaves
-        the stopping rules as the only bound.
+    individual_maximum_evaluations : int or None, default=100000
+        Evaluation allowance of each independent-design search of step 7, in pattern-search
+        evaluations. ``None`` leaves the stopping rules as the only bound.
     compensation_max_iterations : int, default=100
-        SLSQP iteration limit of each B-space search of step 4.
+        SLSQP iteration limit of each B-space search of step 4. Both this limit and
+        ``compensation_maximum_evaluations`` apply.
+    compensation_maximum_evaluations : int, default=3000
+        Evaluation allowance of each B-space (propeller) search of step 4: the calls of its
+        model in one search (``maximum_evaluations`` of
+        :func:`~designoptpy.sso.scipy_compensation_optimizer`; one call per distinct design).
+        A call can reuse a stored evaluation of the compensation evaluator, so the base-model
+        evaluations are at most this count. An exhausted allowance stops the search; the
+        independent check of the compensation evaluator still decides.
     constraint_tolerance : float, default=0.0
         Constraint tolerance of the pattern searches and of the genetic algorithm family runs.
         With 0, a design is feasible only when every constraint value is nonpositive.
@@ -361,14 +388,17 @@ class UavFamilyOptions:
     check_redundancy_cadence: int = 5
     shape_definition: ShapeDefinition = "none"
     seed_repair_iterations: int = 60
+    seed_repair_maximum_evaluations: int | None = None
     compensation_seed_attempts: int | None = None
-    recovery_max_evaluations: int = 1000
-    family_max_evaluations: int | None = None
+    recovery_maximum_evaluations: int = 1000
+    family_maximum_evaluations: int | None = None
     commonality_max_iterations: int = 100
+    commonality_maximum_evaluations: int = 3000
     refinement_iterations: int = 100
     constraint_backoff: float = 1e-4
-    individual_max_evaluations: int | None = 100_000
+    individual_maximum_evaluations: int | None = 100_000
     compensation_max_iterations: int = 100
+    compensation_maximum_evaluations: int = 3000
     constraint_tolerance: float = 0.0
     number_metaheuristic_runs: int = 5
     metaheuristic_population_size: int = 5
@@ -398,10 +428,12 @@ class UavFamilyOptions:
             "number_samples",
             "check_redundancy_cadence",
             "seed_repair_iterations",
-            "recovery_max_evaluations",
+            "recovery_maximum_evaluations",
             "commonality_max_iterations",
+            "commonality_maximum_evaluations",
             "refinement_iterations",
             "compensation_max_iterations",
+            "compensation_maximum_evaluations",
             "number_metaheuristic_runs",
             "metaheuristic_generations",
             "workers",
@@ -410,17 +442,15 @@ class UavFamilyOptions:
             if not _is_integer(getattr(self, name), 1):
                 raise ValueError(f"{name} must be a positive integer")
         for name in (
+            "seed_repair_maximum_evaluations",
             "compensation_seed_attempts",
-            "family_max_evaluations",
+            "family_maximum_evaluations",
+            "individual_maximum_evaluations",
             "search_history_limit",
         ):
             value = getattr(self, name)
             if value is not None and not _is_integer(value, 1):
                 raise ValueError(f"{name} must be a positive integer or None")
-        if self.individual_max_evaluations is not None and not _is_integer(
-            self.individual_max_evaluations, 1
-        ):
-            raise ValueError("individual_max_evaluations must be a positive integer or None")
         if not _is_integer(self.metaheuristic_population_size, 2):
             raise ValueError("metaheuristic_population_size must be an integer of at least 2")
         if not (_is_integer(self.minimum_padding, 0) and _is_integer(self.maximum_padding, 0)):
@@ -451,10 +481,10 @@ FAST_FIRST_RUN: Final[UavFamilyOptions] = UavFamilyOptions(
     maximum_iterations=1,
     number_samples=10,
     number_metaheuristic_runs=2,
-    family_max_evaluations=50,
+    family_maximum_evaluations=50,
     commonality_max_iterations=10,
     refinement_iterations=10,
-    individual_max_evaluations=50,
+    individual_maximum_evaluations=50,
 )
 
 
@@ -784,6 +814,132 @@ def _batch(
     return batched
 
 
+def budgeted_score_search(
+    objective: Callable[[FloatArray], float],
+    initial_design: FloatArray,
+    lower_bounds: FloatArray,
+    upper_bounds: FloatArray,
+    constraint: Callable[[FloatArray], FloatArray] | None,
+    equality_constraint: Callable[[FloatArray], FloatArray] | None = None,
+    *,
+    maximum_iterations: int = 100,
+    maximum_evaluations: int | None = None,
+) -> SubproblemResult:
+    """Minimize the score of a commonality check with SLSQP inside an evaluation allowance.
+
+    The function has the signature of :class:`~designoptpy.sso.family.BoundedOptimizer`, so
+    :class:`~designoptpy.sso.family.CommonDesignOptions` takes it as ``score_optimizer``. It
+    minimizes ``objective`` from ``initial_design`` inside the bounds, subject to
+    ``constraint(x) <= 0`` and ``equality_constraint(x) = 0``, with SciPy Sequential Least
+    Squares Programming (SLSQP). The point adapter :func:`~designoptpy.point.scipy_minimize`
+    runs SLSQP, so the evaluation allowance of the point solvers
+    (:class:`~designoptpy.point.EvaluationBudget`) bounds the work.
+
+    Parameters
+    ----------
+    objective : callable
+        Score of one design vector; a finite real number.
+    initial_design : ndarray of shape (d,)
+        Start inside the bounds.
+    lower_bounds, upper_bounds : ndarray of shape (d,)
+        Finite bounds with ``lower <= upper``.
+    constraint : callable or None
+        Inequality residuals of one design; nonpositive values are feasible.
+    equality_constraint : callable or None, default=None
+        Equality residuals of one design; zero is feasible.
+    maximum_iterations : int, default=100
+        SLSQP iteration limit (``maxiter``), a positive integer; 100 is the SLSQP default.
+    maximum_evaluations : int or None, default=None
+        Most objective and constraint callback rows of the search, a positive integer. Each
+        inequality and equality callback counts its own rows. ``None`` sets no allowance.
+
+    Returns
+    -------
+    SubproblemResult
+        Proposed design, its objective value ``objective(design)``, and the
+        :class:`~designoptpy.point.OptimizationResult` of the adapter as ``output``. A
+        nonfinite design gives ``design=None`` and an infinite cost, as
+        :func:`~designoptpy.sso.family.scipy_bounded_optimizer` does. An exhausted allowance
+        gives the status ``MAX_EVALUATIONS`` and the last accepted SLSQP iterate (or the
+        start). The commonality workflow checks the proposal; the status is no evidence.
+
+    Raises
+    ------
+    ValueError
+        If ``maximum_iterations`` is not a positive integer, if ``maximum_evaluations`` is not
+        ``None`` or a positive integer, or if the start lies outside the bounds.
+
+    Notes
+    -----
+    SciPy receives the same objective and inequality values as in a direct call of
+    :func:`~designoptpy.sso.family.scipy_bounded_optimizer` with ``options={"maxiter": N}``,
+    and both calls use the finite differences of SciPy. So SLSQP follows the same path and
+    returns the same design. The adapter adds rows that the direct call does not request:
+    the objective and the constraint residuals at the start, and the feasibility check of the
+    returned design. These rows count toward the allowance. The first-order stationarity
+    check of the adapter is off (``StationarityOptions(verify=False)``), so it adds no rows.
+    The adapter rejects a nonfinite objective value; the score objective of the commonality
+    workflow is finite by construction.
+
+    An exhausted allowance stops the local search. It proves neither that no common design
+    exists nor that the returned design has the best score; the independent check of the
+    commonality workflow still decides.
+
+    Limit: :class:`~designoptpy.sso.family.CommonDesignOptions` runs its early linear-program
+    test (``linear_program_before_score_search``, also with ``accept_linear_program_witness``)
+    only with the default ``scipy_bounded_optimizer``. A caller who sets it together with this
+    score search gets no early test. The study sets neither, so nothing changes there.
+    """
+    if not _is_integer(maximum_iterations, 1):
+        raise ValueError("maximum_iterations must be a positive integer")
+    if maximum_evaluations is not None and not _is_integer(maximum_evaluations, 1):
+        raise ValueError("maximum_evaluations must be a positive integer or None")
+
+    def batch_objective(points: FloatArray) -> FloatArray:
+        """Return the score of each design row.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Design matrix of shape ``(n_samples, d)``.
+
+        Returns
+        -------
+        FloatArray
+            Score of each row, shape ``(n_samples,)``.
+        """
+        return np.array([objective(point) for point in points], dtype=np.float64)
+
+    problem = OptimizationProblem(
+        objective=batch_objective,
+        initial_design=np.asarray(initial_design, dtype=np.float64),
+        bounds=Bounds(
+            np.asarray(lower_bounds, dtype=np.float64), np.asarray(upper_bounds, dtype=np.float64)
+        ),
+        constraints=None
+        if constraint is None and equality_constraint is None
+        else NonlinearConstraints(
+            inequality=_batch(constraint), equality=_batch(equality_constraint)
+        ),
+        evaluation_budget=None
+        if maximum_evaluations is None
+        else EvaluationBudget(total=int(maximum_evaluations)),
+        name="commonality score search",
+    )
+    result = scipy_minimize(
+        problem,
+        options=ScipyMinimizeOptions(
+            method="SLSQP",
+            scipy_options={"maxiter": int(maximum_iterations)},
+            stationarity=StationarityOptions(verify=False),
+        ),
+    )
+    design = np.asarray(result.point, dtype=np.float64).reshape(-1)
+    if not np.all(np.isfinite(design)):
+        return SubproblemResult(None, np.inf, result)
+    return SubproblemResult(design, float(objective(design)), result)
+
+
 def hybrid_family_optimizer(
     objective: Callable[[FloatArray], float],
     initial_design: FloatArray,
@@ -1048,7 +1204,8 @@ def qualify_seeds(
     evaluators : sequence of MappingEvaluator
         Deficit evaluator of each product (:func:`~uav_seed_search.uav_variant_evaluator`).
     settings : UavFamilyOptions
-        Study settings; ``seed_repair_iterations`` limits each phase I repair.
+        Study settings; ``seed_repair_iterations`` and ``seed_repair_maximum_evaluations``
+        limit each phase I repair.
 
     Returns
     -------
@@ -1072,6 +1229,7 @@ def qualify_seeds(
         options=ScipyMinimizeOptions(
             method="SLSQP", scipy_options={"maxiter": settings.seed_repair_iterations}
         ),
+        maximum_evaluations=settings.seed_repair_maximum_evaluations,
     )
     searches: list[UavSeedSearchResult] = []
     for variant, name in enumerate(problem.variant_names):
@@ -1565,7 +1723,7 @@ def box_family_search(
         component = QUADROTOR_COMPONENTS[name]
         component_boxes = np.array(boxes[:, list(component.indices), :])
         optimizer_options: dict[str, object] = {
-            "max_evaluations": settings.family_max_evaluations,
+            "max_evaluations": settings.family_maximum_evaluations,
             "constraint_tolerance": settings.constraint_tolerance,
             "constraint_backoff": 0.0,
             "refinement_iterations": settings.refinement_iterations,
@@ -1656,7 +1814,8 @@ def common_design_options(
     name : ComponentName
         Component type.
     settings : UavFamilyOptions
-        Study settings; ``commonality_max_iterations`` limits the SLSQP score search.
+        Study settings; ``commonality_max_iterations`` and ``commonality_maximum_evaluations``
+        limit the SLSQP score search (:func:`budgeted_score_search`).
     with_constraint : bool
         Include the hull constraint. The cost workflows pass the constraint themselves and
         reject it in these settings.
@@ -1664,7 +1823,8 @@ def common_design_options(
     Returns
     -------
     CommonDesignOptions
-        Score-search limit, the hull constraint (when requested), and the hull facet rows of
+        Score search :func:`budgeted_score_search` with its iteration and evaluation limits,
+        the hull constraint (when requested), and the hull facet rows of
         :func:`component_hull_rows` for the linear-program test.
     """
     columns = list(QUADROTOR_COMPONENTS[name].indices)
@@ -1675,7 +1835,11 @@ def common_design_options(
         data_folder=settings.feasibility_data_folder,
     )
     return CommonDesignOptions(
-        score_optimizer_options={"options": {"maxiter": settings.commonality_max_iterations}},
+        score_optimizer=budgeted_score_search,
+        score_optimizer_options={
+            "maximum_iterations": settings.commonality_max_iterations,
+            "maximum_evaluations": settings.commonality_maximum_evaluations,
+        },
         constraint_function=hull_constraint(name, data_folder=settings.feasibility_data_folder)
         if with_constraint
         else None,
@@ -1765,7 +1929,7 @@ def component_family_search(
                 bounds.append((np.asarray(lower, dtype=np.float64), np.asarray(upper)))
                 starts.append(np.asarray(start, dtype=np.float64))
         optimizer_options: dict[str, object] = {
-            "max_evaluations": settings.family_max_evaluations,
+            "max_evaluations": settings.family_maximum_evaluations,
             "constraint_tolerance": settings.constraint_tolerance,
             "constraint_backoff": settings.constraint_backoff,
             "refinement_iterations": settings.refinement_iterations,
@@ -2241,6 +2405,7 @@ def compensation_study(
         options=ScipyMinimizeOptions(
             method="SLSQP", scipy_options={"maxiter": settings.seed_repair_iterations}
         ),
+        maximum_evaluations=settings.seed_repair_maximum_evaluations,
     )
     shared_names = COMPONENT_NAMES[:-1]
     a_layout = component_layout(shared_names)
@@ -2273,7 +2438,8 @@ def compensation_study(
                 "minimize_options": {
                     "maxiter": settings.compensation_max_iterations,
                     "ftol": 1e-2,
-                }
+                },
+                "maximum_evaluations": settings.compensation_maximum_evaluations,
             },
             maximum_closest_evaluated=1,
             append_new_closest=True,
@@ -2405,7 +2571,7 @@ def _propose_recovery(
     b_start : ndarray of shape (3,)
         Propeller start.
     settings : UavFamilyOptions
-        Study settings: ``recovery_max_evaluations``, ``constraint_tolerance``.
+        Study settings: ``recovery_maximum_evaluations``, ``constraint_tolerance``.
 
     Returns
     -------
@@ -2465,7 +2631,7 @@ def _propose_recovery(
         lower,
         upper,
         deficits,
-        max_evaluations=settings.recovery_max_evaluations,
+        max_evaluations=settings.recovery_maximum_evaluations,
         constraint_tolerance=settings.constraint_tolerance,
         refinement_iterations=settings.refinement_iterations,
         history_limit=settings.search_history_limit,
@@ -2925,7 +3091,7 @@ def metaheuristic_study(
             metaheuristic_options=genetic,
             optimizer=hybrid_family_optimizer,
             optimizer_options={
-                "max_evaluations": settings.family_max_evaluations,
+                "max_evaluations": settings.family_maximum_evaluations,
                 "constraint_tolerance": settings.constraint_tolerance,
                 "constraint_backoff": settings.constraint_backoff,
                 "refinement_iterations": settings.refinement_iterations,
@@ -3283,7 +3449,7 @@ def independent_designs(
     starts : sequence of (str, ndarray)
         Named starts; the first is the seed.
     settings : UavFamilyOptions
-        Study settings: ``individual_max_evaluations`` and ``constraint_tolerance``.
+        Study settings: ``individual_maximum_evaluations`` and ``constraint_tolerance``.
 
     Returns
     -------
@@ -3418,8 +3584,8 @@ def _search_from_start(
         options=PatternSearchOptions(
             max_iterations=100 * design.size,
             max_evaluations=_UNLIMITED_EVALUATIONS
-            if settings.individual_max_evaluations is None
-            else settings.individual_max_evaluations,
+            if settings.individual_maximum_evaluations is None
+            else settings.individual_maximum_evaluations,
             history_limit=settings.search_history_limit,
         ),
     )

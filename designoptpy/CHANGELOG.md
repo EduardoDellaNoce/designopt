@@ -184,6 +184,25 @@ Each component distribution and the X-Ray application has its own changelog:
   study volumes, the frame cost of an assignment rises by 57,428 to 58,240 and that of the independent designs by 58,240. For a fixed
   assignment the rise does not depend on the design, so the cheapest designs stay the same up to rounding. Performance, physical
   feasibility, seeds, and regions do not change.
+- **Breaking:** `uav_product_family.UavFamilyOptions` renames `family_max_evaluations`, `recovery_max_evaluations`, and
+  `individual_max_evaluations` to `family_maximum_evaluations`, `recovery_maximum_evaluations`, and `individual_maximum_evaluations`.
+  Defaults and meaning do not change. No alias keeps the old names. Reason: one spelling of the evaluation allowances in one options
+  record, the spelling of the DesignOptRs study options.
+- Add three evaluation allowances to the drone product-family study. Before, the seed repair, the commonality score search, and the
+  B-space search were bounded by their SLSQP iteration limits only. The iteration limits stay; both limits apply.
+  - `UavFamilyOptions.seed_repair_maximum_evaluations` (default `None`, no cap) and `uav_seed_search.repair_seed(maximum_evaluations=...)`
+    cap the objective and constraint callback rows of each phase I repair of steps 1 and 4 (`EvaluationBudget`). An exhausted cap
+    returns `MAX_EVALUATIONS` with the last accepted iterate.
+  - `UavFamilyOptions.commonality_maximum_evaluations` (default 3000) caps the callback rows of the score search of each commonality
+    check of steps 3 to 6. The new function `uav_product_family.budgeted_score_search` runs that SLSQP search through
+    `designoptpy.point.scipy_minimize` with the stationarity check off, and `common_design_options` sets it as `score_optimizer`.
+    It returns the same design as the former direct call of `scipy_bounded_optimizer`; the adapter adds its start rows and its final
+    check, which count toward the allowance. Limit: the early linear-program test of `CommonDesignOptions` runs only with the default
+    score optimizer; the study does not set it.
+  - `UavFamilyOptions.compensation_maximum_evaluations` (default 3000) caps the calls of the model in each B-space search of step 4
+    (`scipy_compensation_optimizer(maximum_evaluations=...)`).
+  An exhausted allowance stops that search; the independent checks still decide. With the defaults, the allowances do not bind in
+  `run(FAST_FIRST_RUN)`, so its seeds, regions, and family costs do not change.
 - Result-signal changes that the examples inherit from their components (see the component changelogs):
   the continuous-area study validates each component region with draws inside the region, so its component validation counts and purities change;
   `point_optimization.run_constrained_workflows` can report a SciPy stall as `STALLED` and can return the search phase of its refinement workflow;

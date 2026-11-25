@@ -303,9 +303,7 @@ def test_frame_cost_uses_the_refit_constant() -> None:
 
     Regression: the constant 18.553, with two digits exchanged, returns, or the slope changes.
     """
-    assert_allclose(
-        frame_cost(np.array([[5.0, 120.0], [2.0, 50.0]])), [88.16, 29.9438], rtol=1e-14
-    )
+    assert_allclose(frame_cost(np.array([[5.0, 120.0], [2.0, 50.0]])), [88.16, 29.9438], rtol=1e-14)
 
 
 def test_insufficient_thrust_retains_conditional_energy_duration(

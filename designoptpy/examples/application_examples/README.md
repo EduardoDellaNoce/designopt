@@ -258,7 +258,8 @@ The keyword `battery_voltage` (default 24 V) sets the bound and the battery ener
 - `uav_seed_search` checks each start, repairs only a start that fails, and checks the repaired design again.
 - The repair minimizes the largest requirement deficit with SciPy Sequential Least Squares Programming (SLSQP).
   This is the phase I feasibility problem of constrained optimization.
-- SLSQP has no evaluation limit, so the default limit of 60 iterations sets the work.
+- The default limit of 60 iterations sets the work. `repair_seed(maximum_evaluations=N)` also caps the objective and constraint callback rows of the repair
+  (`EvaluationBudget` of the point solvers); an exhausted cap stops the repair with the status `MAX_EVALUATIONS`, and the independent check still decides.
 - On the five stored starts, the repair used 755 to 1017 model evaluations and qualified every start.
   The repair keeps the deficits of the last `d + 2` rows, so the difference step in the margin `s` reuses the unchanged design instead of a new model call.
 - Only the independent check qualifies a design. The solver status never does.
@@ -302,7 +303,9 @@ Cost searches:
   The function returns the cheaper of the two phase designs that pass that check.
   Tradeoff: the refined design lies inside the boundary by about its back-offs, so it can cost slightly more than a design on the boundary.
   The box searches use no back-off.
-- The commonality checks use a local SLSQP score search with `commonality_max_iterations` iterations; SLSQP has no evaluation limit.
+- The commonality checks use a local SLSQP score search (`budgeted_score_search`) with two limits: `commonality_max_iterations` iterations (default 100)
+  and `commonality_maximum_evaluations` callback rows (default 3000). The search runs through the point adapter `scipy_minimize`, so it follows the
+  path of a direct SLSQP call and only the allowance is new. An exhausted allowance stops the search; the independent check still decides.
 - The commonality search is deterministic, so steps 3 and 5 share one memoizing finder per component (`memoized_common_design`).
   Step 5 then searches only the subsets that step 3 did not search; its covers, witnesses, and counters do not change, but its time counts only those searches.
   In a small run, step 5 took 0.02 s instead of 5.6 s.
@@ -318,7 +321,19 @@ Cost searches:
   Tradeoff: both searches are local, so designs and costs can differ from the joint search, mostly at the level of the search tolerances; a nonconvex group can end in another local minimum.
   The genetic runs of step 6 keep the joint search, because the library optimizer does not receive the assignment.
   On regions of 10 iterations with 100 samples (11 component assignments), the component cost searches of step 3 took about 22 s instead of 47 s, with equal or lower costs.
-- `family_max_evaluations=None` (default) and `individual_max_evaluations=100000` bound the pattern searches; `None` leaves the mesh and iteration limits of pattern search as the only bound.
+- Six evaluation allowances bound the searches. The iteration limits apply as well. An exhausted allowance stops that search;
+  it proves neither that no qualified design exists nor that a result is optimal, and the independent check of each design still decides.
+
+  | Search | Field | Default | Unit |
+  | --- | --- | --- | --- |
+  | Phase I seed repair, steps 1 and 4 | `seed_repair_maximum_evaluations` | `None` (iteration limit 60 alone) | objective and constraint callback rows of the point accounting boundary (`EvaluationBudget`) |
+  | Commonality score search, steps 3 to 6 | `commonality_maximum_evaluations` | 3000 | score-objective and inequality callback rows of the SLSQP score search |
+  | B-space (propeller) search of step 4 | `compensation_maximum_evaluations` | 3000 | calls of `evaluate_b_space` in one B-space search (one call per distinct design); a call can reuse a stored evaluation, so base-model evaluations are at most this count |
+  | Assignment cost search, steps 3, 4, and 6 | `family_maximum_evaluations` | `None` | pattern-search evaluations |
+  | Full-design recovery of step 4 | `recovery_maximum_evaluations` | 1000 | pattern-search evaluations |
+  | Independent-design search of step 7 | `individual_maximum_evaluations` | 100000 | pattern-search evaluations |
+
+  `None` leaves the other limits of that search as the only bound: the iteration limit of the seed repair, and the mesh and iteration limits of pattern search.
 - `search_history_limit=None` (default) keeps every iteration record of each pattern search in the result: the poll designs, objectives, and violations.
   A positive value keeps only the latest records. Designs, costs, and evaluation counts do not change, and no step reads the history.
   In the component family of step 3 on regions of 10 iterations with 100 samples, a limit of 1 kept 11 of 1,047 records (3,327 of 252,890 floats).

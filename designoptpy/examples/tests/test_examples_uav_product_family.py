@@ -24,11 +24,13 @@ import pytest
 from numpy.testing import assert_allclose
 
 from designoptpy.core.geometry import Box
+from designoptpy.point import OptimizationResult, OptimizationStatus
 from designoptpy.sso.family import (
     AssignmentScheme,
     CommonDesignOptions,
     CommonDesignResult,
     find_common_design,
+    scipy_bounded_optimizer,
 )
 from designoptpy.sso.regions import BoundingBoxRegion, RegionQuery
 from examples.application_examples import uav_product_family
@@ -47,6 +49,7 @@ from examples.application_examples.uav_product_family import (
     _cost_function,
     assignment_cost,
     box_family_search,
+    budgeted_score_search,
     candidate_regions,
     component_family_search,
     component_hull_rows,
@@ -59,7 +62,11 @@ from examples.application_examples.uav_product_family import (
     unit_stream,
 )
 from examples.application_examples.uav_product_family_figures import draw_family_figures
-from examples.application_examples.uav_seed_search import uav_problem, uav_variant_evaluator
+from examples.application_examples.uav_seed_search import (
+    repair_seed,
+    uav_problem,
+    uav_variant_evaluator,
+)
 
 #: Smallest study that runs every step, including the compensation study: one SSO iteration
 #: per phase with ten samples, one start per compensation seed search, one genetic algorithm
@@ -72,8 +79,8 @@ _TINY_STUDY = replace(
     number_metaheuristic_runs=1,
     metaheuristic_population_size=2,
     metaheuristic_generations=2,
-    family_max_evaluations=20,
-    individual_max_evaluations=20,
+    family_maximum_evaluations=20,
+    individual_maximum_evaluations=20,
     commonality_max_iterations=5,
     refinement_iterations=5,
     logging_level=None,
@@ -310,6 +317,142 @@ def test_search_history_limit_keeps_the_search_and_shortens_its_record() -> None
     assert results[1].cost == results[0].cost
     np.testing.assert_array_equal(results[1].design, results[0].design)
     np.testing.assert_array_equal(short.history[-1].point, full.history[-1].point)
+
+
+def test_seed_repair_stops_at_its_evaluation_allowance() -> None:
+    """A seed repair with an allowance of 10 callback rows stops with ``MAX_EVALUATIONS``.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    The stored Indoor design hovers for 24.9 min against its requirement of 30 min, so it fails
+    and the phase I repair must work. One SLSQP iteration of the 13 coordinates and the margin
+    ``s`` alone needs more than 10 rows, so the allowance stops the repair. The objective and
+    constraint rows of its counts then stay within the allowance.
+
+    Regression: the evaluation allowance of the seed repair is ignored.
+    """
+    problem = uav_problem()
+    indoor = 0
+    evaluator = uav_variant_evaluator(problem, indoor)
+    start = problem.initial_designs[indoor]
+    hover_time = evaluator.evaluate(start[None, :]).performance_deficit[0, 1]
+    assert hover_time > 0.0
+    repair = repair_seed(
+        evaluator, start, problem.design_lower, problem.design_upper, maximum_evaluations=10
+    )
+    result = repair.solver_result
+    assert isinstance(result, OptimizationResult)
+    assert result.status is OptimizationStatus.MAX_EVALUATIONS
+    assert result.counts.objective + result.counts.constraints <= 10
+
+
+def test_budgeted_score_search_matches_slsqp_and_respects_its_allowance() -> None:
+    """The budgeted score search returns the SLSQP design and stops at its allowance.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    The toy problem minimizes ``(x0 - 0.3)**2 + (x1 - 0.6)**2`` subject to ``x0 + x1 <= 0.8``
+    in the unit square from ``[0.9, 0.1]``; its optimum is ``[0.25, 0.55]``. SciPy receives the
+    same objective and constraint values through the point adapter as in a direct call of
+    ``scipy_bounded_optimizer`` with ``maxiter=100``, so both calls return the same design. An
+    allowance of 4 rows stops the search before its first iteration ends.
+
+    Regression: a changed score-search path, or an ignored allowance.
+    """
+
+    def objective(design: np.ndarray) -> float:
+        """Return the squared distance of one design from (0.3, 0.6).
+
+        Parameters
+        ----------
+        design : np.ndarray
+            Design of shape (2,) inside the unit square.
+
+        Returns
+        -------
+        float
+            ``(x0 - 0.3)**2 + (x1 - 0.6)**2``.
+        """
+        return float((design[0] - 0.3) ** 2 + (design[1] - 0.6) ** 2)
+
+    def constraint(design: np.ndarray) -> np.ndarray:
+        """Return the residual of ``x0 + x1 <= 0.8``.
+
+        Parameters
+        ----------
+        design : np.ndarray
+            Design of shape (2,).
+
+        Returns
+        -------
+        np.ndarray
+            ``[x0 + x1 - 0.8]``; nonpositive inside.
+        """
+        return np.array([float(np.sum(design)) - 0.8])
+
+    start, lower, upper = np.array([0.9, 0.1]), np.zeros(2), np.ones(2)
+    budgeted = budgeted_score_search(objective, start, lower, upper, constraint)
+    direct = scipy_bounded_optimizer(
+        objective, start, lower, upper, constraint, options={"maxiter": 100}
+    )
+    assert budgeted.design is not None and direct.design is not None
+    assert_allclose(budgeted.design, direct.design, rtol=0.0, atol=1e-10)
+    capped = budgeted_score_search(
+        objective, start, lower, upper, constraint, maximum_evaluations=4
+    )
+    output = capped.output
+    assert isinstance(output, OptimizationResult)
+    assert output.status is OptimizationStatus.MAX_EVALUATIONS
+    assert output.counts.objective + output.counts.constraints <= 4
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "seed_repair_maximum_evaluations",
+        "commonality_maximum_evaluations",
+        "compensation_maximum_evaluations",
+    ],
+)
+@pytest.mark.parametrize("value", [0, -1, True, 2.5])
+def test_options_reject_invalid_evaluation_allowances(field: str, value: float) -> None:
+    """Each new evaluation allowance must be a positive integer.
+
+    Parameters
+    ----------
+    field : str
+        Name of the allowance field of ``UavFamilyOptions``.
+    value : float
+        Invalid allowance: zero, a negative count, a Boolean, or a fraction.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    A Boolean is not a count, and a search needs at least one evaluation. The options check
+    rejects these values before any run starts.
+
+    Regression: an invalid allowance reaches a solver.
+    """
+    with pytest.raises(ValueError, match=field):
+        UavFamilyOptions(**{field: value})  # type: ignore[arg-type]
 
 
 def test_tiny_study_gives_valid_independent_designs_no_dearer_than_the_seeds(

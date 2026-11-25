@@ -43,6 +43,7 @@ from designoptpy.core.arrays import ImmutableArrayRecord, as_float_array, as_sam
 from designoptpy.core.io import RunArchive
 from designoptpy.point import (
     Bounds,
+    EvaluationBudget,
     NonlinearConstraints,
     OptimizationProblem,
     OptimizationResult,
@@ -74,10 +75,11 @@ type FloatArray = NDArray[np.float64]
 _LOGGER = logging.getLogger(__name__)
 
 #: Default solver controls of :func:`repair_seed`: SciPy Sequential Least Squares Programming
-#: (SLSQP) with at most 60 iterations. SLSQP has no evaluation limit, so the iteration limit
-#: sets the work. On the five stored starts of :func:`uav_problem`, 60 SLSQP iterations used
-#: 755 to 1017 model evaluations; Racer, Surveyor, and Spot-sprayer reached the iteration limit
-#: with qualified designs.
+#: (SLSQP) with at most 60 iterations. The iteration limit sets the work unless the call also
+#: sets ``maximum_evaluations``, a cap on the objective and constraint callback rows. On the
+#: five stored starts of :func:`uav_problem`, 60 SLSQP iterations used 755 to 1017 model
+#: evaluations; Racer, Surveyor, and Spot-sprayer reached the iteration limit with qualified
+#: designs.
 DEFAULT_REPAIR_OPTIONS = ScipyMinimizeOptions(method="SLSQP", scipy_options={"maxiter": 60})
 
 
@@ -475,6 +477,7 @@ def repair_seed(
     upper: FloatArray,
     *,
     options: ScipyMinimizeOptions | None = None,
+    maximum_evaluations: int | None = None,
 ) -> SeedRepair:
     """Solve the phase I feasibility problem from one start.
 
@@ -496,6 +499,13 @@ def repair_seed(
         SciPy solver controls. ``None`` uses :data:`DEFAULT_REPAIR_OPTIONS`: SLSQP with at
         most 60 iterations. Pass a record through ``functools.partial`` to change them in
         :func:`uav_seed_search`.
+    maximum_evaluations : int or None, default=None
+        Most objective and constraint callback rows of the repair, counted at the accounting
+        boundary of the point solvers (:class:`~designoptpy.point.EvaluationBudget`), an
+        integer of at least 1. ``None`` sets no cap, so the iteration limit alone bounds the
+        work. A row that reuses a recent deficit still counts. An exhausted allowance stops
+        the repair with the status ``MAX_EVALUATIONS`` and its last accepted iterate; the
+        independent check still decides whether that design qualifies.
 
     Returns
     -------
@@ -506,8 +516,8 @@ def repair_seed(
     Raises
     ------
     ValueError
-        If the start is not a finite real vector with one value per bound, or if the bounds
-        are invalid.
+        If the start is not a finite real vector with one value per bound, if the bounds are
+        invalid, or if ``maximum_evaluations`` is not ``None`` or a positive integer.
 
     Notes
     -----
@@ -534,12 +544,18 @@ def repair_seed(
     coordinate and one step in ``s``, which leaves the design unchanged. The constraint
     callback keeps the deficits of the last ``d + 2`` distinct rows and reuses them for an
     identical row (exact reuse of a deterministic model), so the step in ``s`` costs no model
-    evaluation. Each iteration then costs about ``d + 1`` model evaluations. SLSQP has no
-    evaluation limit, so its iteration limit ``maxiter`` sets the work. On the five stored
-    starts of :func:`uav_problem`, the default 60 iterations used 755 to 1017 model
-    evaluations. The Racer, Surveyor, and Spot-sprayer repairs
-    reached the iteration limit with qualified designs. The independent check, not the solver
-    status or the work limit, decides whether a repaired design qualifies.
+    evaluation. Each iteration then costs about ``d + 1`` model evaluations. The iteration
+    limit ``maxiter`` sets the work, unless ``maximum_evaluations`` caps the callback rows
+    first. The cap counts every objective and constraint row that SciPy and the adapter
+    request, including the finite-difference probes and the rows that reuse a recent deficit.
+    Only a constraint row can evaluate the model, so the model evaluations of the solve stay
+    within the cap; the evaluation of the start in step 1 runs before the solve and is not
+    counted. Before a batch that would exceed the cap, the adapter stops SciPy and returns
+    ``MAX_EVALUATIONS``. On the five stored starts of
+    :func:`uav_problem`, the default 60 iterations used 755 to 1017 model evaluations. The
+    Racer, Surveyor, and Spot-sprayer repairs reached the iteration limit with qualified
+    designs. The independent check, not the solver status or the work limit, decides whether
+    a repaired design qualifies.
 
     The repair is local. Its result can be unqualified, and the solver status never qualifies
     a design. The repaired design moves away from the start while its margin grows.
@@ -553,6 +569,12 @@ def repair_seed(
         or not np.all(np.isfinite(initial))
     ):
         raise ValueError("start must be a finite real vector with one value per bound")
+    if maximum_evaluations is not None and (
+        isinstance(maximum_evaluations, (bool, np.bool_))
+        or not isinstance(maximum_evaluations, (int, np.integer))
+        or maximum_evaluations < 1
+    ):
+        raise ValueError("maximum_evaluations must be a positive integer or None")
     controls = DEFAULT_REPAIR_OPTIONS if options is None else options
     width = upper_bound - lower_bound
     dimension = width.size
@@ -634,6 +656,9 @@ def repair_seed(
             np.append(np.zeros(dimension), -np.inf), np.append(np.ones(dimension), np.inf)
         ),
         constraints=NonlinearConstraints(inequality=margin_constraints),
+        evaluation_budget=None
+        if maximum_evaluations is None
+        else EvaluationBudget(total=int(maximum_evaluations)),
         name="quadrotor phase I repair",
     )
     result = scipy_minimize(problem, options=controls)
