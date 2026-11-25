@@ -18,10 +18,12 @@ import numpy as np
 import pytest
 
 from designoptpy.sso import CandidateRegion, ConvexHullRegion
+from designoptpy.surrogate import classify_designs
 from examples.simple_examples.hollow_sphere_component_solution_spaces import (
     run as component_study,
 )
 from examples.simple_examples.hollow_sphere_projection import run as projection_study
+from examples.simple_examples.hollow_sphere_surrogate_comparison import run as surrogate_study
 
 
 def test_hollow_sphere_component_study_starts_in_a_thick_shell_and_saves_its_record(
@@ -164,3 +166,59 @@ def test_hollow_sphere_projection_evaluates_each_pair_with_and_without_figures(
     assert (run_folder / "SelectiveDesignSpaceProjection.png").is_file()
     console = (run_folder / "Console Output.txt").read_text(encoding="utf-8")
     assert "Projection evaluated: 12 designs." in console
+
+
+def test_hollow_sphere_surrogate_records_follow_the_shell_and_the_predictions() -> None:
+    """Verify the true labels, the error masks and fractions, and the model predictions.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    A validation design is good when ``1 <= ||x - [3, 0, 0]|| <= 3``. For every method, a
+    false positive is a predicted-good bad design, a false negative a predicted-bad good
+    design, and the error fraction the share of wrong predictions. The Latin hypercube labels
+    come from its model's predicted distance and the two radii; the SVM labels come from its
+    classifier. The Latin hypercube uses the top-down training count. One top-down iteration
+    and 16 evaluations keep the run short.
+
+    Regression: Prevent true labels other than the shell, error masks or fractions that
+    disagree with the predictions, or predictions that do not come from the trained models.
+    """
+    study = surrogate_study(
+        top_down_iterations=1,
+        max_evaluations=16,
+        validation_samples=300,
+        results_folder=None,
+        show_figures=False,
+    )
+    distance = np.linalg.norm(study.validation_designs - np.array([3.0, 0.0, 0.0]), axis=1)
+    truth = (distance >= 1.0) & (distance <= 3.0)
+    np.testing.assert_array_equal(study.validation_labels, truth)
+    assert list(study.validations) == [
+        "top-down",
+        "latin-hypercube",
+        "bayesian-uncertainty",
+        "svm-active",
+    ]
+    for validation in study.validations.values():
+        predicted = validation.predicted_labels
+        np.testing.assert_array_equal(validation.false_positive, predicted & ~truth)
+        np.testing.assert_array_equal(validation.false_negative, ~predicted & truth)
+        assert abs(validation.error_fraction - float(np.mean(predicted != truth))) <= 1e-12
+    latin_mean = study.latin_hypercube_model.predict(study.validation_designs).mean
+    np.testing.assert_array_equal(
+        study.validations["latin-hypercube"].predicted_labels,
+        classify_designs(latin_mean, 1.0, 3.0),
+    )
+    assert study.svm_active.model is not None
+    np.testing.assert_array_equal(
+        study.validations["svm-active"].predicted_labels,
+        study.svm_active.model.predict(study.validation_designs).labels,
+    )
+    assert study.latin_hypercube_designs.shape[0] == study.top_down.design_samples.shape[0]
