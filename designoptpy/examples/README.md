@@ -82,7 +82,8 @@ A script run and a plain function call print, save, and show the same output.
 - The run first prints the path of a new run folder, `RESULTS/<workflow>/<timestamp>`, below the current folder.
 - The run folder holds `Console Output.txt`, a copy of the console output while the run folder is open.
   It also holds the saved figures and copied input data, such as the X-Ray workbook.
-  It never holds copies of source files.
+  `coefficient_extraction.py` also saves its recovered coefficients there as `coefficients.json`.
+  The run folder never holds copies of source files.
 - An example with figures saves them in the run folder as Portable Network Graphics (PNG) files.
   The continuous-area study also saves each figure as a PDF file.
   After the run folder closes, the example shows the figures in windows.
@@ -98,8 +99,8 @@ These scripts have figures or a window:
 | Folder | Scripts with figures or a window |
 | --- | --- |
 | [tutorials](tutorials/README.md) | `tutorial_02_box_solution_space.py`, `tutorial_03_surrogate_model.py`, `tutorial_06_point_optimization.py`, `tutorial_09_component_solution_space.py`, and `starting_recipes.py` |
-| [simple_examples](simple_examples/README.md) | `inspect_optimization_decisions.py` and `visualize_benchmark_functions.py` |
-| [application_examples](application_examples/README.md) | `continuous_area_stiffness.py`, `uav_product_family.py`, `xray_session.py`, and `xray_stored_data.py` |
+| [simple_examples](simple_examples/README.md) | `inspect_optimization_decisions.py`, `visualize_benchmark_functions.py`, and the numerical tool demos `convex_hull_membership.py`, `ellipse_classification.py`, `bounding_box_samples.py`, `sampling_methods.py`, `runge_kutta_oscillator.py`, `signal_filtering.py`, `color_gallery.py`, and `performance_score_contour.py` |
+| [application_examples](application_examples/README.md) | `continuous_area_stiffness.py`, `truss_analysis_cases.py`, `uav_product_family.py`, `xray_session.py`, and `xray_stored_data.py` |
 
 The other scripts draw no figure.
 

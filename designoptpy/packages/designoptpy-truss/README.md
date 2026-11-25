@@ -511,6 +511,7 @@ When an option fails after drawing has started, the functions remove what they a
 `plot_truss_response_ranking` sorts the element responses into a bar chart with the same colors, which shows their
 distribution also for dense trusses.
 The three functions take the node coordinates, connectivity, supports, and loads in the convention of `TrussModel`.
+[truss_analysis_cases.py](../../examples/application_examples/truss_analysis_cases.py) solves five planar and spatial trusses and draws their deformation, strain, and stress panels with these functions.
 
 ### Structure figure of movable-node trusses
 

@@ -40,18 +40,37 @@ Inspect each phase's status and actual evaluation counts before using the final 
 Inequality residuals use `c(x) <= 0`; check those residuals and the bounds independently.
 The [bounded starting recipes](../tutorials/README.md#choose-a-bounded-workflow) add an analytic acceptance check and a deliberately budget-limited outcome.
 
+## Numerical tool demos
+
+Each tool demo teaches one numerical tool of `designoptpy-core` or `designoptpy-point` with fixed inputs.
+It prints its results with a known reference value where one exists, and it states the theory in its module docstring.
+A default run takes a few seconds; `sampling_methods.py` is the longest, at about 10 seconds.
+
+| Example | Question it answers | What running it produces |
+| --- | --- | --- |
+| [convex_hull_membership.py](convex_hull_membership.py) | How do the facet-normal and the linear-programming tests decide whether a point lies in a convex hull? | The area 2 of a rectangle hull, the labels and scores of four queries from both methods (they agree), the rank error of a segment hull, and the linear-programming labels of two segment queries. Figure `convex_hull_membership.png`. |
+| [ellipse_classification.py](ellipse_classification.py) | How does the normalized squared radius classify samples against a rotated ellipse and a rotated ellipsoid? | Inside counts and sampled inside fractions (0.472 and 0.258 with the default seed) beside the exact area and volume ratios 0.4712389 and 0.2617994. Figures `ellipse_2d.png` and `ellipsoid_3d.png`. |
+| [bounding_box_samples.py](bounding_box_samples.py) | How do strict and relaxed bounding boxes, boundary samples, and shape-definition samples describe labeled samples? | The bounds of both boxes, the count of excluded samples inside the strict box, and the counts of boundary and shape-definition samples. Figure `bounding_boxes.png`. |
+| [sampling_methods.py](sampling_methods.py) | How do random, Latin-hypercube, hit-and-run, and full factorial samples cover a box, a region outside a circle, and a narrow corner? | The row count and the smallest distance between two rows of each method and region. Figures `sampling_box.png`, `sampling_outside_circle.png`, and `sampling_corner.png`. |
+| [runge_kutta_oscillator.py](runge_kutta_oscillator.py) | How accurate are explicit Runge-Kutta methods on a mass-spring oscillator with an analytic solution? | The largest position errors (about 4.3e-08 for `4thOrder` and 1.5e-02 for `ForwardEuler`), the final states, and the energy ratios, with the analytic energy growth of Forward Euler. Figure `oscillator_position.png`. |
+| [signal_filtering.py](signal_filtering.py) | How do Spencer smoothing, a low-pass filter, and a derivative filter treat a noisy signal? | Root-mean-square errors of the smoothed and filtered signals and derivatives, a chunked filter run equal to the complete run, and the outcomes of both time-constant policies. Figures `signal_smoothing.png` and `signal_derivative.png`. |
+| [coefficient_extraction.py](coefficient_extraction.py) | How do probe designs recover the coefficients of affine and quadratic callbacks? | The exact coefficients of two known four-variable polynomials, the probe row counts, and the symbolic Hessian `H = 2 Q` of the quadratic program form. It writes `coefficients.json` and draws no figure. |
+| [color_gallery.py](color_gallery.py) | Which palettes and colormaps does DesignOptPy offer, and when is each one used? | 21 palettes and 54 colormaps with their color counts and the usage rules of the figure style. Figures `palettes.png` and `colormaps.png`. |
+| [performance_score_contour.py](performance_score_contour.py) | How do two measures become deficits, good/bad labels, and ranking scores? | The grid summary (49 good rows of 441), the score range, and two worked examples. Figure `score_contour.png` with the signed score contours. |
+
 ## What a run saves and shows
 
 Each script prints its results and saves them in a new `RESULTS/<workflow>/<timestamp>` folder below the current folder.
 The folder holds `Console Output.txt`, a copy of the console output.
 `point_optimization.py` runs two workflows, so it saves two folders.
-`inspect_optimization_decisions.py` and `visualize_benchmark_functions.py` also draw figures.
+`coefficient_extraction.py` also saves the recovered coefficients as `coefficients.json`.
+`inspect_optimization_decisions.py`, `visualize_benchmark_functions.py`, and every [numerical tool demo](#numerical-tool-demos) except `coefficient_extraction.py` also draw figures.
 They save each figure as a Portable Network Graphics (PNG) file in the run folder.
 At the end, they show the figures and wait until you close the windows.
 The other examples draw no figure.
 
 - `--no-save` writes no file. Every script accepts it.
-- `--no-show` opens no window. Only the two scripts with figures accept it.
+- `--no-show` opens no window. Only the scripts with figures accept it.
 
 A call of an entry function from Python saves and shows the same output.
 Its keywords select the same choices:

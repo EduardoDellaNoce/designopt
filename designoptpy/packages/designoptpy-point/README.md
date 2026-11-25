@@ -1289,6 +1289,7 @@ Final check of the callback wrappers:
 - The route needs the optional extra `designoptpy-point[symbolic]`. Without SymPy it raises `ImportError` that names SymPy and this extra.
 
 Use coefficient-form LP and QP models when the coefficients are already known.
+[coefficient_extraction.py](../../examples/simple_examples/coefficient_extraction.py) recovers a known affine and a known quadratic polynomial, compares `H = 2 Q` symbolically, and saves the coefficients.
 
 ## Supply collaborators
 

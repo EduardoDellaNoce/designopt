@@ -18,10 +18,11 @@ Each module has a callable `run()` entry point with inspectable return values.
 - Run folders contain `Console Output.txt`, the figures, and input data, including the X-Ray workbook, without source copies.
   The X-Ray examples also write their `XRay-<timestamp>` export folder there.
 - The continuous-area study and the drone product-family study then show their summary figures.
+  The truss-cases lesson shows one figure per truss.
   The X-Ray examples open the X-Ray window. The run ends when you close the windows.
-  The truss, bead-slide, drone-model, and seed-search examples draw no figure.
+  The three-bar truss, bead-slide, drone-model, and seed-search examples draw no figure.
 - `results_folder=None`, or the script option `--no-save`, writes no file.
-- `show_figures=False`, or the script option `--no-show`, opens no window. Only the four scripts with figures or a window accept `--no-show`.
+- `show_figures=False`, or the script option `--no-show`, opens no window. Only the five scripts with figures or a window accept `--no-show`.
 - `keep_figures=True` keeps the figures or the X-Ray window open after `run()` returns.
 - The [examples README](../README.md#what-a-run-saves-and-shows) describes these options in full.
 - A debugger breakpoint in a run function lets you inspect each algorithm step.
@@ -29,6 +30,7 @@ Each module has a callable `run()` entry point with inspectable return values.
 | Example | Physical problem | What to expect |
 | --- | --- | --- |
 | [truss_analysis.py](truss_analysis.py) | Calculate displacement and stress in a triangular three-bar structure under a downward load. | Prints nodal displacements, bar stresses, and bar forces beside hand statics, and counts the sampled tube designs that meet the strength limits. `run()` also returns reactions and strains. Start with this application. |
+| [truss_analysis_cases.py](truss_analysis_cases.py) | Calculate the response of five planar and spatial trusses, in millimeters and newtons. | Prints displacements, reactions, axial forces, geometric and constitutive strains, and stresses of each truss, with a hand-statics check of the two-bar truss. Saves and shows one three-panel figure per truss: the magnified deformation with supports and loads, the geometric strain, and the stress. |
 | [continuous_area_stiffness.py](continuous_area_stiffness.py) | Calculate the axial stiffness of two parallel bars whose cross-sectional area varies along each bar. | Runs a batch over division counts and sample counts. Each run searches box, planar-trimming, and corner-removal solution spaces for a stiffness within 10 percent of the initial design and checks each region with 1,000 independent validation draws. Prints each run with the normalized measure, termination reason, and validation purity of each method, then plots the measures, their tendency over the division counts, and sampled area distributions. It saves these figures and shows them when the study ends. |
 | [engineering_applications.py](engineering_applications.py) | Calculate gravity-driven bead motion and crash-energy absorption by two deforming structures. | Solves the bead's fastest-descent curve and prints analytical and numerical travel times. Import `car_crash_2d` or `car_crash_5d` to evaluate crash energy, peak acceleration, and deformation order. Import `car_crash_good_geometry` for the analytic region of good designs and its largest box. |
 | [xray_session.py](xray_session.py) | Classify crash designs by forces, vehicle mass, and deformation distances. | Evaluates two-variable projections of the five-variable design space with the adjacent workbook. A default run saves images and data in its run folder, then opens the X-Ray window and waits until you close it. |
@@ -82,6 +84,17 @@ Joint restraint, imperfections, bending, and large displacements can require a d
   This parameterization avoids invalid independent radius and thickness draws.
 - Material inputs use pascals (Pa) and kilograms per cubic metre.
 - Stress-to-yield and buckling ratios have an upper acceptance limit of one.
+
+`truss_analysis_cases.py` solves five trusses with the same model: a two-bar and a six-bar planar truss, and a three-bar,
+a twelve-bar, and a six-bar spatial truss.
+
+- Coordinates are in millimeters (mm) and forces in newtons (N).
+  Every bar has the area 100 mm^2 and Young's modulus 210,000 MPa, so stresses are in MPa.
+- The cases after the first are illustrative calculations, not qualified designs.
+  The sixth bar of the twelve-bar truss comes from an unverified model sketch.
+- The geometric strain uses the exact deformed bar lengths; the constitutive strain is `stress / E`.
+  A bar without axial force can still show a small geometric strain when its ends move across it.
+- `deformation_scale` (default 1000) magnifies the displacements in the figures only. It changes no result.
 
 ## Continuous-area stiffness
 
