@@ -201,15 +201,18 @@ The tutorials are all short; the [tutorial guide](tutorials/README.md#relative-r
 | `simple_examples/geometric_models.py` | about 0.2 | none | short |
 | `simple_examples/point_optimization.py` | about 0.7 | none | short |
 | `simple_examples/product_family_design.py` | about 0.7 | none | short |
-| `simple_examples/data_to_model_to_solution_space.py` | about 1.1 | none | short |
 | `simple_examples/visualize_benchmark_functions.py` | about 1.8 | none | short |
 | `simple_examples/inspect_optimization_decisions.py` | about 2.3 | none | short |
+| `simple_examples/data_to_model_to_solution_space.py` | about 3.5 | none | short |
 | `simple_examples/benchmarking_solution_compensation_spaces.py` | about 140 | about 2.5 | long |
 | `simple_examples/benchmarking_surrogate.py` | about 150 | about 1.9 | long |
 | `application_examples/quadrotor_uav.py` | about 0.3 | none | short |
 | `application_examples/truss_analysis.py` | about 0.6 | none | short |
 | `application_examples/engineering_applications.py` | about 0.7 | none | short |
+| `application_examples/crash_point_optimization.py` | about 0.9 | none | short |
+| `application_examples/crash_score_landscape.py` | about 1.1 | none | short |
 | `application_examples/xray_session.py` | about 3 | none | short |
+| `application_examples/crash_box_solution_space.py` | about 3.5 | none | short |
 | `application_examples/uav_seed_search.py` | about 3.5 | none | short |
 | `application_examples/xray_stored_data.py` | about 4 | none | short |
 | `application_examples/continuous_area_stiffness.py` | about 1700 (estimate) | about 12 | very long |
@@ -217,6 +220,8 @@ The tutorials are all short; the [tutorial guide](tutorials/README.md#relative-r
 
 The default runs of the four long studies were not measured again.
 Their values come from earlier measurements, which also opened no window.
+The three crash studies and the data-to-model lesson were measured later, together with a new reference run, on a computer under heavy load;
+their values are rougher than the others.
 
 The default continuous-area study is too long for one timed run, so its value is an estimate.
 The four runs with 500 samples (division counts 1 to 4) and the run with 4 divisions and 100 samples were timed one by one.

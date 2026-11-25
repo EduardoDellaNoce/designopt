@@ -322,7 +322,8 @@ The largest good box is then `F1 in [294480, 516720] N`, `F2 in [516720, 627840]
 - `max_iterations` adds an iteration limit to `BASE_SOLVER_OPTIONS`. With another solver or explicit `solver_options`, it raises `ValueError`,
   because the solver options records have no common iteration field.
 - A saved run holds `crash_candidates.png`: score contours over a `landscape_resolution x landscape_resolution` grid (default 101),
-  blue below zero (good designs) and purple above (bad designs), the border of good designs, the start, and both candidates. The landscape is evaluated only when the figure is drawn.
+  blue below zero (good designs) and purple above (bad designs), the border of good designs, the start, and both candidates.
+  The landscape is evaluated only when the figure is drawn.
 - Try `run(max_iterations=10)` (a budget stop: no useful completion),
   `run(normalization_factors=(5.3e5, 313.92, 1.7e6))` (the score search converges at the bad start, and its candidate is not valid),
   and `run(solver="pattern-search")` (the quantity candidate converges far from the optimum, a local stop).
