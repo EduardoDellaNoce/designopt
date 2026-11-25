@@ -667,10 +667,11 @@ impl BoxSampler for PythonSampler<'_, '_> {
 }
 
 /// Adapt a custom geometric trimmer while native code checks containment and truthful trimming evidence.
-struct PythonTrimmer<'a, 'py> {
-    py: Python<'py>,
-    callback: Bound<'py, PyAny>,
-    errors: &'a RefCell<Option<PyErr>>,
+/// The box SSO workflows and the X-Ray stored trim use it with the same call protocol.
+pub(super) struct PythonTrimmer<'a, 'py> {
+    pub(super) py: Python<'py>,
+    pub(super) callback: Bound<'py, PyAny>,
+    pub(super) errors: &'a RefCell<Option<PyErr>>,
 }
 impl BoxTrimmer for PythonTrimmer<'_, '_> {
     /// Pass owned samples/labels/orders, immutable geometry, and native options; require every TrimResult field.

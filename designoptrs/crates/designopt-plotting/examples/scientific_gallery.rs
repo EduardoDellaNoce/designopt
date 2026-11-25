@@ -168,16 +168,16 @@ fn main() -> Result<()> {
     let nodes = array![[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [1.0, 1.0, 1.0]];
     let displacements = array![[0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.1, 0.0, -0.2]];
     let truss = TrussData {
-        nodes: nodes.view(),
-        members: &[[0, 1], [0, 2], [1, 2]],
-        areas: Some(&[1.0, 2.0, 1.5]),
-        responses: Some(&[0.0, -20.0, 35.0]),
-        displacement: Some(displacements.view()),
+        node_positions: nodes.view(),
+        connectivity: &[[0, 1], [0, 2], [1, 2]],
+        cross_section_areas: Some(&[1.0, 2.0, 1.5]),
+        element_response: Some(&[0.0, -20.0, 35.0]),
+        node_displacements: Some(displacements.view()),
     };
     truss_diagnostic_svg(
         &truss,
         &TrussPlotOptions {
-            member_numbers: true,
+            show_bar_numbers: true,
             response_label: "Member stress (MPa)".into(),
             // This camera looks at the plane of the three nodes almost face-on.
             camera: Some(Camera3d {

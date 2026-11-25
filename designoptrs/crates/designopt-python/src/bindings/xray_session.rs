@@ -1221,6 +1221,28 @@ impl PyXRaySession {
         Ok(PyBytes::new(py, &bytes.map_err(xray_error)?))
     }
 
+    /// Return the XLSX bytes of the results workbook of the current projections: sheet `Results`
+    /// with one row per projection row (the panel index and axes, the designs, the measures and
+    /// deficits when retained, the classification, and the label columns), continued on
+    /// `Results 2` and later sheets after 1,048,575 rows, and a last sheet `Columns` that describes
+    /// each column. A nonfinite number is the text `inf`, `-inf`, or `nan`. Errors: `RuntimeError`
+    /// without current projections; `ValueError` for more than 16,384 columns, a name with a
+    /// control character, or a text cell above 32,767 characters.
+    fn results_workbook<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
+        let bytes = self.inner.results_workbook();
+        take_error(&self.errors)?;
+        Ok(PyBytes::new(py, &bytes.map_err(xray_error)?))
+    }
+
+    /// Write the results workbook of `results_workbook` to a new file. The destination must not
+    /// exist (`OSError`); a rejected export creates no file, and a failed write removes the
+    /// incomplete file.
+    fn export_results_workbook(&self, path: PathBuf) -> PyResult<()> {
+        let result = self.inner.export_results_workbook(path);
+        take_error(&self.errors)?;
+        result.map_err(xray_error)
+    }
+
     /// Render one current native projection as a bounded SVG document without opening a window.
     #[pyo3(signature = (projection_index, *, width=720, height=540))]
     fn projection_svg(
@@ -1325,19 +1347,26 @@ impl PyXRaySession {
 
     /// Select an observed-only box without mutating the session. Installing its bounds is a separate explicit edit.
     /// None uses reduced passes and a 200-pass cap. No sampling or model evaluation occurs.
-    #[pyo3(signature = (*, options=None, seed=0))]
+    /// `measure`, `ordering`, and `trimmer` have the rules of `XRayDomain.trim_stored_box`.
+    #[pyo3(signature = (*, options=None, seed=0, measure=None, ordering=None, trimmer=None))]
     fn trim_stored_box<'py>(
         &self,
         py: Python<'py>,
         options: Option<&Bound<'py, PyDict>>,
         #[pyo3(from_py_with = super::scalars::checked_extract)] seed: u64,
+        measure: Option<Bound<'py, PyAny>>,
+        ordering: Option<Bound<'py, PyAny>>,
+        trimmer: Option<Bound<'py, PyAny>>,
     ) -> PyResult<Bound<'py, PyDict>> {
-        let options = options
-            .map(|value| super::sso::sso_options(Some(value)))
-            .transpose()?;
-        let result = designopt_xray::trim_stored_box(&self.inner.domain, options.as_ref(), seed)
-            .map_err(xray_error)?;
-        super::xray::stored_box_to_python(py, result)
+        super::xray::stored_trim(
+            py,
+            &self.inner.domain,
+            options,
+            seed,
+            measure,
+            ordering,
+            trimmer,
+        )
     }
 }
 
@@ -1377,7 +1406,7 @@ fn selected_to_python<'py>(
     Ok(item)
 }
 
-/// Read a bounded native XRay workbook using explicit evaluator identity/version without loading executable code.
+/// Read a bounded native XLSX or ODS XRay workbook using explicit evaluator identity/version without loading executable code.
 #[pyfunction(name = "read_xray_workbook", signature = (path, evaluator_id, evaluator_version, *, limits=None, workbook_limits=None))]
 fn py_read_workbook(
     path: PathBuf,

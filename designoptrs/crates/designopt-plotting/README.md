@@ -847,9 +847,11 @@ write_gallery_index(&folder, "Rotation study")?;
 
 ## Structural diagnostic diagrams
 
-`TrussData` borrows finite 2D/3D nodes, member indices, optional positive areas, responses, and displacements.
-`TrussPlotOptions` controls deformation scale, line widths, member numbers, node markers, response label/range, camera,
-layer line styles, and the member-number text style.
+`TrussData` borrows finite 2D/3D nodes (`node_positions`), member indices (`connectivity`), and the optional positive
+areas (`cross_section_areas`), member responses (`element_response`), and displacements (`node_displacements`).
+`TrussPlotOptions` controls deformation scale, line widths (`minimum_linewidth`, `maximum_linewidth`), member numbers
+(`show_bar_numbers`), node markers, response label/range, camera, layer line styles, and the member-number text style.
+The field names are the DesignOptPy names of the same truss figure.
 `truss_diagnostic_svg` retains the undeformed geometry as dashed reference lines when displacement data exist.
 It draws the supplied scaled deformation and does not recompute equilibrium or member responses.
 Without a minimum width, member widths scale from zero area to the maximum supplied area.

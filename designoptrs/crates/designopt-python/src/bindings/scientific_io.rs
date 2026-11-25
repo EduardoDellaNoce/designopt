@@ -370,7 +370,8 @@ impl PyWorkbook {
         }
         Ok(output)
     }
-    /// Read bounded XLSX values using saved formula results; no formula evaluation or external process occurs.
+    /// Read bounded XLSX or ODS values using saved formula results; no formula evaluation or external process occurs.
+    /// A path whose suffix is `.ods` in any letter case is an OpenDocument spreadsheet; every other path is XLSX.
     #[staticmethod]
     #[pyo3(signature=(path, *, limits=None))]
     fn read(path: PathBuf, limits: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
@@ -435,7 +436,7 @@ fn model_data_to_python<'py>(
     Ok(output)
 }
 
-/// Read bounded native workbook training data; missing or unparseable numeric cells remain NaN.
+/// Read bounded native XLSX or ODS workbook training data; missing or unparseable numeric cells remain NaN.
 #[pyfunction(name="read_workbook_model_data", signature=(path, quantity_columns, *, has_header=true, limits=None))]
 fn py_model_data<'py>(
     py: Python<'py>,

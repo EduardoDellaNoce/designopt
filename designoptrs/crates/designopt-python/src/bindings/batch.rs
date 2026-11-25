@@ -320,16 +320,36 @@ fn py_paired_statistics(
     )
 }
 
-/// Read a bounded native CSV/XLSX case table, apply fixed box defaults, and validate all run-ready records.
-#[pyfunction(signature = (path, *, fixed_options=None, sheet=None))]
+/// Convert the optional `delimiter` keyword of the batch table readers to its native byte.
+///
+/// Input: None (the suffix rule: comma for `.csv`, tab for `.tsv`, detection from the header line for
+/// `.txt` and `.dat`) or one ASCII character. A longer text or a non-ASCII character raises the native
+/// `ValueError` text; the native `BatchTableOptions::validate` checks the remaining byte rules.
+fn table_delimiter(delimiter: Option<String>) -> PyResult<Option<u8>> {
+    delimiter
+        .map(|text| match text.as_bytes() {
+            [byte] if byte.is_ascii() => Ok(*byte),
+            _ => Err(PyValueError::new_err(
+                "delimiter must be one ASCII character other than a double quote, a line break, or NUL",
+            )),
+        })
+        .transpose()
+}
+
+/// Read a bounded native CSV/TSV/TXT/DAT, XLSX, or ODS case table, apply fixed box defaults, and validate all
+/// run-ready records. `delimiter` replaces the suffix rule of delimited text; a workbook path with a delimiter is
+/// an input error.
+#[pyfunction(signature = (path, *, fixed_options=None, sheet=None, delimiter=None))]
 fn read_box_batch_cases(
     py: Python<'_>,
     path: PathBuf,
     fixed_options: Option<&Bound<'_, PyDict>>,
     sheet: Option<String>,
+    delimiter: Option<String>,
 ) -> PyResult<Py<PyAny>> {
     let options = BatchTableOptions {
         sheet,
+        delimiter: table_delimiter(delimiter)?,
         ..BatchTableOptions::default()
     };
     let literal = read_batch_cases(path, &options).map_err(native_error)?;
@@ -338,16 +358,19 @@ fn read_box_batch_cases(
     to_python(py, &cases)
 }
 
-/// Read a bounded native CSV/XLSX case table and resolve component options through native preparation.
-#[pyfunction(signature = (path, *, fixed_options=None, sheet=None))]
+/// Read a bounded native CSV/TSV/TXT/DAT, XLSX, or ODS case table and resolve component options through native
+/// preparation. `delimiter` has the rule of `read_box_batch_cases`.
+#[pyfunction(signature = (path, *, fixed_options=None, sheet=None, delimiter=None))]
 fn read_component_batch_cases(
     py: Python<'_>,
     path: PathBuf,
     fixed_options: Option<&Bound<'_, PyDict>>,
     sheet: Option<String>,
+    delimiter: Option<String>,
 ) -> PyResult<Py<PyAny>> {
     let options = BatchTableOptions {
         sheet,
+        delimiter: table_delimiter(delimiter)?,
         ..BatchTableOptions::default()
     };
     let literal = read_batch_cases(path, &options).map_err(native_error)?;

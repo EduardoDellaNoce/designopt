@@ -27,15 +27,15 @@ fn member_note(members: usize, unavailable: usize) -> String {
 /// Borrowed structural geometry and optional numerical evidence.
 pub struct TrussData<'a> {
     /// Finite node rows, with two or three coordinate columns.
-    pub nodes: ArrayView2<'a, f64>,
+    pub node_positions: ArrayView2<'a, f64>,
     /// Zero-based distinct endpoint indices for each member.
-    pub members: &'a [[usize; 2]],
+    pub connectivity: &'a [[usize; 2]],
     /// Optional positive finite cross-sectional areas, one per member.
-    pub areas: Option<&'a [f64]>,
+    pub cross_section_areas: Option<&'a [f64]>,
     /// Optional response scalars. Missing responses omit their members and are counted.
-    pub responses: Option<&'a [f64]>,
+    pub element_response: Option<&'a [f64]>,
     /// Optional finite displacement rows, matching the undeformed node matrix.
-    pub displacement: Option<ArrayView2<'a, f64>>,
+    pub node_displacements: Option<ArrayView2<'a, f64>>,
 }
 
 /// Drawing style of one truss layer. `None` keeps the default of the layer.
@@ -112,11 +112,11 @@ pub struct TrussPlotOptions {
     /// Finite displacement multiplier. Zero retains the undeformed shape.
     pub deformation_scale: f64,
     /// Minimum stroke width in (0,32]. None scales areas from zero to their maximum.
-    pub min_line_width: Option<f64>,
+    pub minimum_linewidth: Option<f64>,
     /// Maximum stroke width in (0,32]. Equal member areas all use this width.
-    pub max_line_width: f64,
+    pub maximum_linewidth: f64,
     /// Include one-based member numbers at displayed member midpoints.
-    pub member_numbers: bool,
+    pub show_bar_numbers: bool,
     /// Include markers at displayed node positions.
     pub node_markers: bool,
     /// Scalar label and units displayed beside the response color scale.
@@ -145,7 +145,7 @@ pub struct TrussPlotOptions {
     /// Default: every field `None`. The deformed layer is then the displayed truss, with the
     /// default color `BLUE` (or the response colors), area-scaled widths, and solid lines.
     pub deformed_options: TrussLineStyle,
-    /// Text style of the member numbers, used only with `member_numbers`, in 2D and in 3D.
+    /// Text style of the member numbers, used only with `show_bar_numbers`, in 2D and in 3D.
     /// Default: `TrussTextStyle::default()`, `NEUTRAL_COLOR` text of [`PlotOptions::text_font_size`]
     /// (12 pixels by default) on a white chip.
     pub bar_number_options: TrussTextStyle,
@@ -157,9 +157,9 @@ impl Default for TrussPlotOptions {
     fn default() -> Self {
         Self {
             deformation_scale: 1.0,
-            min_line_width: None,
-            max_line_width: 6.0,
-            member_numbers: false,
+            minimum_linewidth: None,
+            maximum_linewidth: 6.0,
+            show_bar_numbers: false,
             node_markers: true,
             response_label: "member response".into(),
             area_label: "area".into(),
@@ -238,30 +238,30 @@ pub fn truss_diagnostic_svg(
     {
         return Err(invalid("truss label font size must lie in (0,64]"));
     }
-    if !(2..=3).contains(&data.nodes.ncols())
-        || data.nodes.nrows() > options.max_points
-        || data.members.len() > options.max_points
-        || data.nodes.iter().any(|v| !v.is_finite())
+    if !(2..=3).contains(&data.node_positions.ncols())
+        || data.node_positions.nrows() > options.max_points
+        || data.connectivity.len() > options.max_points
+        || data.node_positions.iter().any(|v| !v.is_finite())
         || !style.deformation_scale.is_finite()
-        || !style.max_line_width.is_finite()
-        || style.max_line_width <= 0.0
-        || style.max_line_width > 32.0
+        || !style.maximum_linewidth.is_finite()
+        || style.maximum_linewidth <= 0.0
+        || style.maximum_linewidth > 32.0
         || style
-            .min_line_width
-            .is_some_and(|v| !v.is_finite() || v <= 0.0 || v > style.max_line_width)
-        || data.areas.is_some_and(|v| {
-            v.len() != data.members.len() || v.iter().any(|v| !v.is_finite() || *v <= 0.0)
+            .minimum_linewidth
+            .is_some_and(|v| !v.is_finite() || v <= 0.0 || v > style.maximum_linewidth)
+        || data.cross_section_areas.is_some_and(|v| {
+            v.len() != data.connectivity.len() || v.iter().any(|v| !v.is_finite() || *v <= 0.0)
         })
         || data
-            .responses
-            .is_some_and(|v| v.len() != data.members.len())
+            .element_response
+            .is_some_and(|v| v.len() != data.connectivity.len())
+        || data.node_displacements.is_some_and(|d| {
+            d.dim() != data.node_positions.dim() || d.iter().any(|v| !v.is_finite())
+        })
         || data
-            .displacement
-            .is_some_and(|d| d.dim() != data.nodes.dim() || d.iter().any(|v| !v.is_finite()))
-        || data
-            .members
+            .connectivity
             .iter()
-            .any(|m| m[0] == m[1] || m.iter().any(|&i| i >= data.nodes.nrows()))
+            .any(|m| m[0] == m[1] || m.iter().any(|&i| i >= data.node_positions.nrows()))
     {
         return Err(invalid(
             "truss diagram requires bounded matching finite geometry, valid members, positive areas, and valid stroke widths",
@@ -276,13 +276,13 @@ pub fn truss_diagnostic_svg(
         ));
     }
     let original: Vec<[f64; 3]> = data
-        .nodes
+        .node_positions
         .rows()
         .into_iter()
         .map(|r| [r[0], r[1], if r.len() == 3 { r[2] } else { 0.0 }])
         .collect();
     let mut deformed = original.clone();
-    if let Some(d) = data.displacement {
+    if let Some(d) = data.node_displacements {
         for (i, p) in deformed.iter_mut().enumerate() {
             for j in 0..d.ncols() {
                 p[j] += style.deformation_scale * d[[i, j]];
@@ -292,29 +292,40 @@ pub fn truss_diagnostic_svg(
     if deformed.iter().flatten().any(|v| !v.is_finite()) {
         return Err(invalid("scaled deformed truss coordinates overflowed"));
     }
-    let areas = Axis::from_values(data.areas.into_iter().flat_map(|v| v.iter().copied()), None);
+    let areas = Axis::from_values(
+        data.cross_section_areas
+            .into_iter()
+            .flat_map(|v| v.iter().copied()),
+        None,
+    );
     let area_max = data
-        .areas
+        .cross_section_areas
         .and_then(|v| v.iter().copied().reduce(f64::max))
         .unwrap_or(1.0);
     let all_equal = data
-        .areas
+        .cross_section_areas
         .is_none_or(|v| v.first().is_none_or(|first| v.iter().all(|a| a == first)));
-    let response_values = data.responses.unwrap_or(&[]);
+    let response_values = data.element_response.unwrap_or(&[]);
     let (responses, map) = scalar_key(response_values.iter().copied(), style.response_limits);
     // Stroke width of each member: equal areas use the maximum width; otherwise widths follow the
-    // areas, linearly from `min_line_width`, or in proportion to the largest area.
+    // areas, linearly from `minimum_linewidth`, or in proportion to the largest area.
     let width_of = |i: usize| -> f64 {
         if all_equal {
-            style.max_line_width
-        } else if let Some(min) = style.min_line_width {
-            min + (style.max_line_width - min)
-                * areas.fraction(data.areas.expect("areas exist for unequal areas")[i])
+            style.maximum_linewidth
+        } else if let Some(min) = style.minimum_linewidth {
+            min + (style.maximum_linewidth - min)
+                * areas.fraction(
+                    data.cross_section_areas
+                        .expect("areas exist for unequal areas")[i],
+                )
         } else {
-            (style.max_line_width
-                * (data.areas.expect("areas exist for unequal areas")[i] / area_max))
-                .max(style.max_line_width.min(1.5))
-                .min(style.max_line_width)
+            (style.maximum_linewidth
+                * (data
+                    .cross_section_areas
+                    .expect("areas exist for unequal areas")[i]
+                    / area_max))
+                .max(style.maximum_linewidth.min(1.5))
+                .min(style.maximum_linewidth)
         }
     };
     // Effective layer styles: a layer field wins over the shared field, which wins over the
@@ -322,7 +333,7 @@ pub fn truss_diagnostic_svg(
     // undeformed layer is the reference; without one, the undeformed layer is displayed.
     let undeformed_style = style.undeformed_options.over_shared(&style.truss_options);
     let deformed_style = style.deformed_options.over_shared(&style.truss_options);
-    let displayed = if data.displacement.is_some() {
+    let displayed = if data.node_displacements.is_some() {
         &deformed_style
     } else {
         &undeformed_style
@@ -339,20 +350,20 @@ pub fn truss_diagnostic_svg(
         .fontsize
         .unwrap_or(options.text_font_size);
     let number_color = style.bar_number_options.color.unwrap_or(NEUTRAL_COLOR);
-    let response_of = |i: usize| data.responses.map_or(0.0, |v| v[i]);
-    let omitted = (0..data.members.len())
+    let response_of = |i: usize| data.element_response.map_or(0.0, |v| v[i]);
+    let omitted = (0..data.connectivity.len())
         .filter(|&i| !response_of(i).is_finite())
         .count();
     // Response colors win over the style color, so the color key stays true for every member.
     let color_of = |i: usize| {
-        if data.responses.is_some() {
+        if data.element_response.is_some() {
             crate::frame::key_color(map, responses, response_of(i))
         } else {
             displayed.color.unwrap_or(BLUE)
         }
     };
     let mut legend = Vec::new();
-    if data.displacement.is_some() {
+    if data.node_displacements.is_some() {
         // The keys copy the effective styles. Without an explicit width they keep their own
         // widths, 1.6 pixels for the reference and 3 pixels for the displayed truss.
         legend.push(LegendEntry {
@@ -372,7 +383,7 @@ pub fn truss_diagnostic_svg(
                 number(style.deformation_scale)
             ),
             // The key copies the member colors: a ramp for response colors, else the line color.
-            handle: if data.responses.is_some() {
+            handle: if data.element_response.is_some() {
                 Handle::Ramp { map, width, dash }
             } else {
                 Handle::Line {
@@ -387,7 +398,7 @@ pub fn truss_diagnostic_svg(
     // Unequal areas: two keys give the widths of the smallest and the largest area. An explicit
     // width of the displayed truss replaces the area widths, so the keys are left out.
     if let Some(values) = data
-        .areas
+        .cross_section_areas
         .filter(|_| !all_equal && displayed.linewidth.is_none())
     {
         for (text, index) in [
@@ -435,7 +446,7 @@ pub fn truss_diagnostic_svg(
         note.push_str("colors saturate outside the key range");
     }
     let colorbar = data
-        .responses
+        .element_response
         .is_some_and(|values| values.iter().any(|v| v.is_finite()))
         .then(|| Colorbar {
             axis: responses,
@@ -445,12 +456,12 @@ pub fn truss_diagnostic_svg(
             data: crate::frame::data_range(response_values.iter().copied()),
             bands: None,
         });
-    let plotted = data.members.len() - omitted;
+    let plotted = data.connectivity.len() - omitted;
     // Two-column nodes without a camera are a plane truss: draw it on Cartesian axes, as
     // `truss_svg` does, so axes, ticks, and the color key match the other 2D figures.
-    if data.nodes.ncols() == 2 && style.camera.is_none() {
+    if data.node_positions.ncols() == 2 && style.camera.is_none() {
         let shown = || {
-            deformed.iter().chain(if data.displacement.is_some() {
+            deformed.iter().chain(if data.node_displacements.is_some() {
                 original.iter()
             } else {
                 [].iter()
@@ -472,9 +483,9 @@ pub fn truss_diagnostic_svg(
             let (x2, y2) = canvas.point(b[0], b[1]);
             format!("M{x1:.3},{y1:.3}L{x2:.3},{y2:.3}")
         };
-        if data.displacement.is_some() {
+        if data.node_displacements.is_some() {
             let reference: String = data
-                .members
+                .connectivity
                 .iter()
                 .map(|&[a, b]| segment(&canvas, original[a], original[b]))
                 .collect();
@@ -486,12 +497,12 @@ pub fn truss_diagnostic_svg(
             )
             .unwrap();
         }
-        for (i, &[a, b]) in data.members.iter().enumerate() {
+        for (i, &[a, b]) in data.connectivity.iter().enumerate() {
             let path = segment(&canvas, deformed[a], deformed[b]);
             if response_of(i).is_finite() {
                 // Response colors and the default blue are written unchanged; only a style
                 // color follows the light-color rule of the native lines.
-                let color = if data.responses.is_none() && displayed.color.is_some() {
+                let color = if data.element_response.is_none() && displayed.color.is_some() {
                     line_color(color_of(i))
                 } else {
                     color_of(i)
@@ -526,8 +537,8 @@ pub fn truss_diagnostic_svg(
                 .unwrap();
             }
         }
-        if style.member_numbers {
-            for (i, &[a, b]) in data.members.iter().enumerate() {
+        if style.show_bar_numbers {
+            for (i, &[a, b]) in data.connectivity.iter().enumerate() {
                 let (x1, y1) = canvas.point(deformed[a][0], deformed[a][1]);
                 let (x2, y2) = canvas.point(deformed[b][0], deformed[b][1]);
                 let (x, y, text) = ((x1 + x2) / 2.0, (y1 + y2) / 2.0, (i + 1).to_string());
@@ -552,12 +563,12 @@ pub fn truss_diagnostic_svg(
                 }
             }
         }
-        let count = member_note(data.members.len(), omitted);
+        let count = member_note(data.connectivity.len(), omitted);
         return Ok(canvas.finish_with_note(&count, plotted, omitted));
     }
     let mut scene = Scene3d::default();
-    for (i, &[a, b]) in data.members.iter().enumerate() {
-        if data.displacement.is_some() {
+    for (i, &[a, b]) in data.connectivity.iter().enumerate() {
+        if data.node_displacements.is_some() {
             scene.lines.push(Line3d {
                 points: [original[a], original[b]],
                 color: reference_color,
@@ -582,7 +593,7 @@ pub fn truss_diagnostic_svg(
             width: member_width(i),
             pattern: displayed_pattern,
         });
-        if style.member_numbers {
+        if style.show_bar_numbers {
             scene.labels.push(Label3d {
                 position: std::array::from_fn(|j| deformed[a][j] * 0.5 + deformed[b][j] * 0.5),
                 text: (i + 1).to_string(),
@@ -591,7 +602,7 @@ pub fn truss_diagnostic_svg(
     }
     if style.node_markers {
         // Nodes are at least as wide as the members, so they stay visible at member ends.
-        let radius = (style.max_line_width / 2.0 + 1.0).max(2.5);
+        let radius = (style.maximum_linewidth / 2.0 + 1.0).max(2.5);
         scene
             .points
             .extend(deformed.iter().map(|&position| Point3d {
@@ -601,7 +612,7 @@ pub fn truss_diagnostic_svg(
             }));
     }
     let camera = style.camera.clone().unwrap_or_default();
-    let count = member_note(data.members.len(), omitted);
+    let count = member_note(data.connectivity.len(), omitted);
     let mut plot = render_scene(
         &scene,
         &camera,

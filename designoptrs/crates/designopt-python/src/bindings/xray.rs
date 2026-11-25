@@ -332,19 +332,19 @@ impl PyXRayDomain {
 
     /// Select a contained box using only observed rows. Unsampled designs remain untested.
     /// None uses reduced passes and a 200-pass cap. Effective options affect trimming, not growth or sampling.
-    #[pyo3(signature = (*, options=None, seed=0))]
+    /// `measure`, `ordering`, and `trimmer` replace the built-in strategies with the callables of
+    /// `optimize_box` (see `stored_trim`); None keeps each built-in strategy.
+    #[pyo3(signature = (*, options=None, seed=0, measure=None, ordering=None, trimmer=None))]
     fn trim_stored_box<'py>(
         &self,
         py: Python<'py>,
         options: Option<&Bound<'py, PyDict>>,
         #[pyo3(from_py_with = super::scalars::checked_extract)] seed: u64,
+        measure: Option<Bound<'py, PyAny>>,
+        ordering: Option<Bound<'py, PyAny>>,
+        trimmer: Option<Bound<'py, PyAny>>,
     ) -> PyResult<Bound<'py, PyDict>> {
-        let options = options
-            .map(|value| super::sso::sso_options(Some(value)))
-            .transpose()?;
-        let result = designopt_xray::trim_stored_box(&self.inner, options.as_ref(), seed)
-            .map_err(xray_error)?;
-        stored_box_to_python(py, result)
+        stored_trim(py, &self.inner, options, seed, measure, ordering, trimmer)
     }
 
     /// Return complete native configuration JSON, preserving signed infinite limit tokens.
@@ -1033,4 +1033,97 @@ pub(super) fn stored_box_to_python<'py>(
         super::sso::options_to_python(py, &result.options)?,
     )?;
     Ok(item)
+}
+
+/// Trim the stored rows of `domain` with optional Python strategies (native `trim_stored_box_with`).
+///
+/// The strategies use the call protocols of `optimize_box`:
+/// - `measure(box: DesignBox, fraction: float | None) -> float`, a finite nonnegative box measure;
+/// - `ordering(scores: ndarray) -> list[list[int]]`, complete local permutations of the invalid
+///   trim rows from their scores;
+/// - `trimmer(samples, viable, orders, candidate: DesignBox, options: dict) -> dict` with the
+///   `trim_box` result keys.
+///
+/// A missing strategy keeps the built-in one, so no strategy gives the result of the plain trim.
+/// A strategy is called only when a trim row is invalid. A value that is not callable raises
+/// `TypeError` before any trim work. A custom measure without a custom trimmer needs one trimming
+/// worker (`ValueError` otherwise), because it runs on the calling thread. The first exception of a
+/// strategy is raised unchanged; native checks of the replies raise `ValueError`.
+pub(super) fn stored_trim<'py>(
+    py: Python<'py>,
+    domain: &XRayDomain,
+    options: Option<&Bound<'py, PyDict>>,
+    seed: u64,
+    measure: Option<Bound<'py, PyAny>>,
+    ordering: Option<Bound<'py, PyAny>>,
+    trimmer: Option<Bound<'py, PyAny>>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let options = options
+        .map(|value| super::sso::sso_options(Some(value)))
+        .transpose()?;
+    for (name, value) in [
+        ("measure", &measure),
+        ("ordering", &ordering),
+        ("trimmer", &trimmer),
+    ] {
+        if value.as_ref().is_some_and(|value| !value.is_callable()) {
+            return Err(pyo3::exceptions::PyTypeError::new_err(format!(
+                "stored trim {name} must be callable"
+            )));
+        }
+    }
+    let errors = RefCell::new(None);
+    let measure_callback = |bounds: &designopt_core::DesignBox,
+                            fraction: Option<f64>|
+     -> designopt_core::Result<f64> {
+        let result = measure
+            .as_ref()
+            .expect("measure adapter is used only when supplied")
+            .call1((
+                PyDesignBox {
+                    inner: bounds.clone(),
+                },
+                fraction,
+            ))
+            .and_then(|value| super::scalars::checked_extract::<f64>(&value));
+        match result {
+            Ok(value) => Ok(value),
+            Err(error) => callback_failure(&errors, error),
+        }
+    };
+    let mut order = |scores: ndarray::ArrayView1<'_, f64>| match ordering
+        .as_ref()
+        .expect("ordering adapter is used only when supplied")
+        .call1((scores.to_owned().into_pyarray(py),))
+        .and_then(|value| super::scalars::checked_extract::<Vec<Vec<usize>>>(&value))
+    {
+        Ok(value) => Ok(value),
+        Err(error) => callback_failure(&errors, error),
+    };
+    let mut trimming = trimmer.as_ref().map(|callback| super::sso::PythonTrimmer {
+        py,
+        callback: callback.clone(),
+        errors: &errors,
+    });
+    let mut callbacks = designopt_xray::StoredTrimCallbacks {
+        measure: if measure.is_some() {
+            Some(&measure_callback)
+        } else {
+            None
+        },
+        ordering: if ordering.is_some() {
+            Some(&mut order)
+        } else {
+            None
+        },
+        trimmer: trimming
+            .as_mut()
+            .map(|value| value as &mut dyn designopt_sso::BoxTrimmer),
+    };
+    let result =
+        designopt_xray::trim_stored_box_with(domain, options.as_ref(), seed, &mut callbacks);
+    if let Some(error) = errors.borrow_mut().take() {
+        return Err(error);
+    }
+    stored_box_to_python(py, result.map_err(xray_error)?)
 }

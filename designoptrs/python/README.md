@@ -32,6 +32,8 @@ Boolean arrays retain the existing numeric-array policy.
 The low-level result can be positive infinity after final overflow, or subnormal/zero after underflow.
 Each row uses the native scalar volume kernel and its coordinate multiplication order.
 The `designopt-python` crate enables bindings only with its `python` feature.
+That feature also enables the `gif-export` feature of `designopt-plotting`, so `write_gif` can render SVG frames with
+`resvg` and encode them with the `gif` crate. This costs build time and wheel size; no other feature is needed.
 
 ## Interface guides
 

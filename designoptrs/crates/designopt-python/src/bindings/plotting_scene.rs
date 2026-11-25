@@ -31,6 +31,13 @@ pub(super) fn camera_options(options: Option<&Bound<'_, PyDict>>) -> PyResult<Ca
     Ok(result)
 }
 
+/// Parse one native line pattern name: "solid", "dashed", or "dotted" (`LinePattern::from_name`).
+pub(super) fn line_pattern(value: &Bound<'_, PyAny>) -> PyResult<LinePattern> {
+    let name: String = checked_extract(value)?;
+    LinePattern::from_name(&name)
+        .ok_or_else(|| PyValueError::new_err("line pattern must be solid, dashed, or dotted"))
+}
+
 /// Immutable owned geometry for native orthographic rendering; numerical fields remain inspectable.
 #[pyclass(name = "Scene3d", frozen, module = "designoptrs")]
 struct PyScene3d {
@@ -43,16 +50,30 @@ impl PyScene3d {
     /// "surface" (default), "point", "line", "dashed-line", or "dotted-line".
     /// A line has `points`, optional `color`, optional `width`, and optional `pattern`:
     /// "solid" (default), "dashed", or "dotted".
+    /// Optional `axis_limits` holds one finite ordered `[low, high]` range per coordinate; the box
+    /// axes then span these ranges and every finite primitive. `None` fits the box to the
+    /// primitives. A nonempty `title` is drawn as the plot title, so `options["title"]` must then
+    /// be empty when the scene is rendered.
     #[new]
-    #[pyo3(signature=(*,points=None,lines=None,triangles=None,labels=None,legend=None))]
+    #[pyo3(signature=(*,points=None,lines=None,triangles=None,labels=None,legend=None,axis_limits=None,title=String::new()), text_signature="(*, points=None, lines=None, triangles=None, labels=None, legend=None, axis_limits=None, title='')")]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Each primitive list, the axis ranges, and the title are distinct optional scene inputs."
+    )]
     fn new(
         points: Option<Vec<Bound<'_, PyDict>>>,
         lines: Option<Vec<Bound<'_, PyDict>>>,
         triangles: Option<Vec<Bound<'_, PyDict>>>,
         labels: Option<Vec<Bound<'_, PyDict>>>,
         legend: Option<Vec<Bound<'_, PyDict>>>,
+        #[pyo3(from_py_with = checked_extract)] axis_limits: Option<[[f64; 2]; 3]>,
+        title: String,
     ) -> PyResult<Self> {
-        let mut result = Scene3d::default();
+        let mut result = Scene3d {
+            axis_limits,
+            title,
+            ..Scene3d::default()
+        };
         for item in points.unwrap_or_default() {
             check_keys(&item, &["position", "color", "radius"])?;
             result.points.push(Point3d {
@@ -83,22 +104,11 @@ impl PyScene3d {
                     .map(|v| checked_extract(&v))
                     .transpose()?
                     .unwrap_or(1.5),
-                pattern: match item
+                pattern: item
                     .get_item("pattern")?
-                    .map(|v| v.extract::<String>())
+                    .map(|v| line_pattern(&v))
                     .transpose()?
-                    .as_deref()
-                    .unwrap_or("solid")
-                {
-                    "solid" => LinePattern::Solid,
-                    "dashed" => LinePattern::Dashed,
-                    "dotted" => LinePattern::Dotted,
-                    _ => {
-                        return Err(PyValueError::new_err(
-                            "line pattern must be solid, dashed, or dotted",
-                        ));
-                    }
-                },
+                    .unwrap_or(LinePattern::Solid),
             });
         }
         for item in triangles.unwrap_or_default() {
@@ -176,14 +186,7 @@ impl PyScene3d {
             item.set_item("points", v.points)?;
             item.set_item("color", v.color)?;
             item.set_item("width", v.width)?;
-            item.set_item(
-                "pattern",
-                match v.pattern {
-                    LinePattern::Solid => "solid",
-                    LinePattern::Dashed => "dashed",
-                    LinePattern::Dotted => "dotted",
-                },
-            )?;
+            item.set_item("pattern", v.pattern.as_str())?;
             lines.append(item)?;
         }
         for v in &self.inner.triangles {
@@ -221,6 +224,8 @@ impl PyScene3d {
         output.set_item("triangles", triangles)?;
         output.set_item("labels", labels)?;
         output.set_item("legend", legend)?;
+        output.set_item("axis_limits", self.inner.axis_limits)?;
+        output.set_item("title", &self.inner.title)?;
         Ok(output)
     }
     /// Render parallel viewing rays and native depth sorting; this display approximation has no geometric visibility certificate.
@@ -272,16 +277,419 @@ fn py_ellipsoid(
     })
 }
 
+/// Copy zero-based facet rows into a native index matrix with one column per coordinate.
+///
+/// Input: a sequence of integer rows (a list or a NumPy integer array). Output: the rows as a
+/// matrix. Rows of different lengths raise `ValueError`; Boolean and fractional entries raise
+/// `TypeError`. The native figure checks the width, the indices, and the facet count.
+fn facet_matrix(value: &Bound<'_, PyAny>) -> PyResult<ndarray::Array2<usize>> {
+    let rows: Vec<Vec<usize>> = checked_extract(value)?;
+    let width = rows.first().map_or(0, Vec::len);
+    if rows.iter().any(|row| row.len() != width) {
+        return Err(PyValueError::new_err(
+            "hull facet rows must all have the same number of indices",
+        ));
+    }
+    ndarray::Array2::from_shape_vec((rows.len(), width), rows.concat())
+        .map_err(|error| PyValueError::new_err(error.to_string()))
+}
+
+/// Draw the supplied facets of a one- or two-coordinate convex hull, such as the facets of
+/// `compute_convex_hull`; the figure does not compute, check, or repair a hull.
+///
+/// Inputs: `points` (finite, one point per row, one or two columns) and `facet_indices` (at least
+/// one facet row of zero-based point rows, one per coordinate). One coordinate draws a horizontal
+/// segment at `y = 0` between the extreme indexed values; two coordinates draw each edge as one
+/// solid segment on equal axis scales. Output: `plotted` is the facet count and `skipped` is zero.
+/// Errors (`ValueError`): three or more coordinates (use `convex_hull_scene`), nonfinite points, no
+/// facet, a wrong facet width, an index outside the points, and more than `max_points / 2` facets.
+#[pyfunction(name="convex_hull_svg",signature=(points,facet_indices,*,options=None))]
+fn py_convex_hull_svg(
+    points: RealArray2,
+    facet_indices: &Bound<'_, PyAny>,
+    options: Option<&Bound<'_, PyDict>>,
+) -> PyResult<PySvgPlot> {
+    let facets = facet_matrix(facet_indices)?;
+    Ok(PySvgPlot {
+        inner: convex_hull_svg(points.as_array(), facets.view(), &plot_options(options)?)
+            .map_err(native_error)?,
+    })
+}
+
+/// Convert the supplied triangular facets of a three-coordinate convex hull to a scene: one
+/// translucent triangle (opacity 0.15) per facet. Render it with `Scene3d.svg`.
+///
+/// Inputs: `points` (finite, three columns) and `facet_indices` (at least one row of three
+/// zero-based point rows). Errors (`ValueError`): another coordinate count (use `convex_hull_svg`),
+/// nonfinite points, no facet, a facet width other than three, and an index outside the points.
+#[pyfunction(name="convex_hull_scene",signature=(points,facet_indices))]
+fn py_convex_hull_scene(
+    points: RealArray2,
+    facet_indices: &Bound<'_, PyAny>,
+) -> PyResult<PyScene3d> {
+    let facets = facet_matrix(facet_indices)?;
+    Ok(PyScene3d {
+        inner: convex_hull_scene(points.as_array(), facets.view()).map_err(native_error)?,
+    })
+}
+
+/// Parse the azimuth turn mapping into `AzimuthRotationOptions`; omitted keys keep the native
+/// defaults (start at the supplied camera, 5 seconds at 30 frames per second).
+///
+/// Keys: `initial_azimuth` (degrees or None), `elevation` (degrees in [-90, 90] or None),
+/// `camera_position` (`[x, y, z]` viewing direction or None; it cannot be combined with the two
+/// angles), `duration` (seconds), and `frames_per_second`. Unknown keys raise
+/// `ValueError("unknown rotation option: {name}")`; the native `frame_count` checks the values.
+fn rotation_options(options: Option<&Bound<'_, PyDict>>) -> PyResult<AzimuthRotationOptions> {
+    let mut result = AzimuthRotationOptions::default();
+    for (key, value) in options.into_iter().flatten() {
+        match key.extract::<String>()?.as_str() {
+            "initial_azimuth" => result.initial_azimuth = checked_extract(&value)?,
+            "elevation" => result.elevation = checked_extract(&value)?,
+            "camera_position" => result.camera_position = checked_extract(&value)?,
+            "duration" => result.duration = checked_extract(&value)?,
+            "frames_per_second" => result.frames_per_second = checked_extract(&value)?,
+            name => {
+                return Err(PyValueError::new_err(format!(
+                    "unknown rotation option: {name}"
+                )));
+            }
+        }
+    }
+    Ok(result)
+}
+
+/// Return the number of frames of one azimuth turn: `round(duration * frames_per_second)` with
+/// ties to even, in `[1, 2**53)`. `rotation` takes the keys of `azimuth_rotation_frame`; invalid
+/// values raise `ValueError`.
+#[pyfunction(name="azimuth_rotation_frame_count",signature=(rotation=None))]
+fn py_azimuth_rotation_frame_count(rotation: Option<&Bound<'_, PyDict>>) -> PyResult<usize> {
+    rotation_options(rotation)?
+        .frame_count()
+        .map_err(native_error)
+}
+
+/// Render frame `frame` (zero-based) of one full azimuth turn of a scene.
+///
+/// Inputs: the scene, the start `camera` (keys of `Scene3d.svg`; None is the default camera),
+/// the frame index below `azimuth_rotation_frame_count(rotation)`, the turn `rotation` (see
+/// `rotation_options`), and the figure `options`. The azimuth of frame `k` of `n` is
+/// `start + 360 * k / n`, wrapped into [0, 360); the last frame stops one step before the start
+/// view. Every frame of one turn has the same scale and the same SVG size. Output:
+/// `{"index": k, "camera": {...}, "plot": SvgPlot}`. Errors (`ValueError`): invalid rotation,
+/// plot, or camera values, and a frame outside the turn.
+#[pyfunction(name="azimuth_rotation_frame",signature=(scene,camera,frame,*,rotation=None,options=None))]
+fn py_azimuth_rotation_frame<'py>(
+    py: Python<'py>,
+    scene: &PyScene3d,
+    camera: Option<&Bound<'py, PyDict>>,
+    #[pyo3(from_py_with = checked_extract)] frame: usize,
+    rotation: Option<&Bound<'py, PyDict>>,
+    options: Option<&Bound<'py, PyDict>>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let view = azimuth_rotation_frame(
+        &scene.inner,
+        &camera_options(camera)?,
+        &rotation_options(rotation)?,
+        &plot_options(options)?,
+        frame,
+    )
+    .map_err(native_error)?;
+    let camera = PyDict::new(py);
+    camera.set_item("azimuth", view.camera.azimuth)?;
+    camera.set_item("elevation", view.camera.elevation)?;
+    camera.set_item("normalize_axes", view.camera.normalize_axes)?;
+    camera.set_item("axis_labels", view.camera.axis_labels.to_vec())?;
+    let output = PyDict::new(py);
+    output.set_item("index", view.index)?;
+    output.set_item("camera", camera)?;
+    output.set_item("plot", PySvgPlot { inner: view.plot })?;
+    Ok(output)
+}
+
+/// Parse the GIF options of `azimuth_rotation_gif`: the shared keys `loop` (repeats after the
+/// first play; 0 repeats forever), `duration` (delay of every frame in milliseconds, or None for
+/// `round(1000 / frames_per_second)`), and `comment`, and the native keys `scale` and
+/// `quantization_speed` of `write_gif`. Unknown keys raise `ValueError("unknown GIF option: {name}")`.
+fn rotation_gif_options(
+    options: Option<&Bound<'_, PyDict>>,
+) -> PyResult<designopt_plotting::animation::GifOptions> {
+    let mut result = designopt_plotting::animation::GifOptions::default();
+    for (key, value) in options.into_iter().flatten() {
+        match key.extract::<String>()?.as_str() {
+            "loop" => result.loop_count = checked_extract(&value)?,
+            "duration" => result.frame_delay_milliseconds = checked_extract(&value)?,
+            "comment" => result.comment = value.extract()?,
+            "scale" => result.scale = checked_extract(&value)?,
+            "quantization_speed" => result.quantization_speed = checked_extract(&value)?,
+            name => {
+                return Err(PyValueError::new_err(format!("unknown GIF option: {name}")));
+            }
+        }
+    }
+    Ok(result)
+}
+
+/// Write one full azimuth turn of a scene as a looping GIF file, one frame at a time.
+///
+/// Inputs: the scene, the start `camera`, and the target `path` (its folder must exist), and the
+/// `rotation` and `options` of `azimuth_rotation_frame`. `gif_options` takes `loop`, `duration`,
+/// `comment`, `scale`, and `quantization_speed` (see `rotation_gif_options`). Output: the
+/// `write_gif` summary with `azimuth_rotation_frame_count(rotation)` frames. Memory does not grow
+/// with the frame count. Errors: `ValueError` for invalid values before any file work, and
+/// `OSError` when the file cannot be written; a failed export keeps an existing file at `path`.
+#[pyfunction(name="azimuth_rotation_gif",signature=(scene,camera,path,*,rotation=None,options=None,gif_options=None))]
+fn py_azimuth_rotation_gif<'py>(
+    py: Python<'py>,
+    scene: &PyScene3d,
+    camera: Option<&Bound<'py, PyDict>>,
+    path: std::path::PathBuf,
+    rotation: Option<&Bound<'py, PyDict>>,
+    options: Option<&Bound<'py, PyDict>>,
+    gif_options: Option<&Bound<'py, PyDict>>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let summary = azimuth_rotation_gif(
+        &scene.inner,
+        &camera_options(camera)?,
+        &rotation_options(rotation)?,
+        &plot_options(options)?,
+        Some(&rotation_gif_options(gif_options)?),
+        path,
+    )
+    .map_err(native_error)?;
+    super::plotting_animation::gif_summary(py, &summary)
+}
+
+/// Parse one truss layer style mapping: `color` ([r, g, b] or None), `linewidth` (float or None),
+/// and `linestyle` ("solid", "dashed", "dotted", or None). An omitted or None field keeps the
+/// field of the shared style or the layer default. Unknown keys raise
+/// `ValueError("unknown truss line option: {name}")`.
+pub(super) fn truss_line_style(value: &Bound<'_, PyAny>) -> PyResult<TrussLineStyle> {
+    truss_line_style_over(TrussLineStyle::default(), value)
+}
+
+/// Parse a truss layer style mapping over `base`: each given key replaces the field of `base`,
+/// and an omitted key keeps it. The keys and errors are those of `truss_line_style`.
+fn truss_line_style_over(
+    base: TrussLineStyle,
+    value: &Bound<'_, PyAny>,
+) -> PyResult<TrussLineStyle> {
+    let mut result = base;
+    for (key, value) in value.cast::<PyDict>()? {
+        match key.extract::<String>()?.as_str() {
+            "color" => result.color = checked_extract(&value)?,
+            "linewidth" => result.linewidth = checked_extract(&value)?,
+            "linestyle" => {
+                result.linestyle = if value.is_none() {
+                    None
+                } else {
+                    Some(line_pattern(&value)?)
+                }
+            }
+            name => {
+                return Err(PyValueError::new_err(format!(
+                    "unknown truss line option: {name}"
+                )));
+            }
+        }
+    }
+    Ok(result)
+}
+
+/// Parse the member-number text style mapping: `fontsize` (float or None), `color`
+/// ([r, g, b] or None), and `bbox` (bool, default True: the white chip behind the text).
+/// Unknown keys raise `ValueError("unknown truss label option: {name}")`.
+pub(super) fn truss_text_style(value: &Bound<'_, PyAny>) -> PyResult<TrussTextStyle> {
+    let mut result = TrussTextStyle::default();
+    for (key, value) in value.cast::<PyDict>()? {
+        match key.extract::<String>()?.as_str() {
+            "fontsize" => result.fontsize = checked_extract(&value)?,
+            "color" => result.color = checked_extract(&value)?,
+            "bbox" => result.bbox = checked_extract(&value)?,
+            name => {
+                return Err(PyValueError::new_err(format!(
+                    "unknown truss label option: {name}"
+                )));
+            }
+        }
+    }
+    Ok(result)
+}
+
+/// Parse the options of one truss of the structure figure over `base`, the defaults of its kind.
+///
+/// Keys: the native `TrussDeformationOptions` fields `deformation_scale`, `minimum_linewidth`,
+/// `maximum_linewidth`, `truss_options`, `undeformed_options`, `deformed_options`,
+/// `show_bar_numbers`, `bar_number_options`, and `node_markers`. A given key replaces the default
+/// field; `truss_options` is merged key by key over the default shared style, so the light grey
+/// color of the initial truss stays unless the caller sets `color`. Unknown keys raise
+/// `ValueError("unknown truss deformation option: {name}")`.
+fn truss_deformation_options(
+    base: TrussDeformationOptions,
+    value: &Bound<'_, PyAny>,
+) -> PyResult<TrussDeformationOptions> {
+    let mut result = base;
+    for (key, value) in value.cast::<PyDict>()? {
+        match key.extract::<String>()?.as_str() {
+            "deformation_scale" => result.deformation_scale = checked_extract(&value)?,
+            "minimum_linewidth" => result.minimum_linewidth = checked_extract(&value)?,
+            "maximum_linewidth" => result.maximum_linewidth = checked_extract(&value)?,
+            "truss_options" => {
+                result.truss_options = truss_line_style_over(result.truss_options, &value)?
+            }
+            "undeformed_options" => result.undeformed_options = truss_line_style(&value)?,
+            "deformed_options" => result.deformed_options = truss_line_style(&value)?,
+            "show_bar_numbers" => result.show_bar_numbers = checked_extract(&value)?,
+            "bar_number_options" => result.bar_number_options = truss_text_style(&value)?,
+            "node_markers" => result.node_markers = checked_extract(&value)?,
+            name => {
+                return Err(PyValueError::new_err(format!(
+                    "unknown truss deformation option: {name}"
+                )));
+            }
+        }
+    }
+    Ok(result)
+}
+
+/// Parse the `style` mapping of `truss_structure_svg` into `TrussStructureOptions`; omitted keys
+/// keep the native defaults.
+///
+/// Keys: `initial_options`, `optimized_options`, and `sample_options` (see
+/// `truss_deformation_options`), `sample_colors` (empty or one `[r, g, b]` per sample),
+/// `show_wall`, `wall_position`, `wall_margin_fraction`, `show_loads`, `load_length`,
+/// `show_supports`, `show_axes`, `show_legend`, and `camera` (a camera mapping, or None). Unknown
+/// keys raise `ValueError("unknown truss structure option: {name}")`.
+fn truss_structure_options(options: Option<&Bound<'_, PyDict>>) -> PyResult<TrussStructureOptions> {
+    let mut result = TrussStructureOptions::default();
+    for (key, value) in options.into_iter().flatten() {
+        match key.extract::<String>()?.as_str() {
+            "initial_options" => {
+                result.initial_options = truss_deformation_options(result.initial_options, &value)?
+            }
+            "optimized_options" => {
+                result.optimized_options =
+                    truss_deformation_options(result.optimized_options, &value)?
+            }
+            "sample_options" => {
+                result.sample_options = truss_deformation_options(result.sample_options, &value)?
+            }
+            "sample_colors" => result.sample_colors = checked_extract(&value)?,
+            "show_wall" => result.show_wall = checked_extract(&value)?,
+            "wall_position" => result.wall_position = checked_extract(&value)?,
+            "wall_margin_fraction" => result.wall_margin_fraction = checked_extract(&value)?,
+            "show_loads" => result.show_loads = checked_extract(&value)?,
+            "load_length" => result.load_length = checked_extract(&value)?,
+            "show_supports" => result.show_supports = checked_extract(&value)?,
+            "show_axes" => result.show_axes = checked_extract(&value)?,
+            "show_legend" => result.show_legend = checked_extract(&value)?,
+            "camera" => {
+                result.camera = if value.is_none() {
+                    None
+                } else {
+                    Some(camera_options(Some(value.cast::<PyDict>()?))?)
+                }
+            }
+            name => {
+                return Err(PyValueError::new_err(format!(
+                    "unknown truss structure option: {name}"
+                )));
+            }
+        }
+    }
+    Ok(result)
+}
+
+/// Draw the structure figure of a movable-node truss: the initial, optimized, and sampled
+/// trusses with the support wall, the load arrows, the supports, and a legend.
+///
+/// Inputs: the base `node_positions` (two or three columns; NaN marks a movable coordinate that a
+/// design fills, in row-major order) and `connectivity` (zero-based member endpoints), and the
+/// optional `node_forces` (one row per node), `prescribed_displacements` (finite at a supported
+/// coordinate, NaN at a free one), `cross_section_areas` (one per member), `initial_design`,
+/// `optimized_design` (one value per movable coordinate), `sample_designs` (one design per row),
+/// and the displacements of each drawn truss (`initial_displacements` and
+/// `optimized_displacements` of the node shape; `sample_displacements` of shape
+/// `(n_samples, n_nodes, n_dimensions)`). `style` holds the `TrussStructureOptions` keys (see
+/// `truss_structure_options`). Output: `plotted` counts the member segments of the displayed
+/// layers; `skipped` is 0. The figure runs no structural analysis. Errors (`ValueError`): the
+/// input errors of the native figure, such as nothing to draw or a design of the wrong length.
+#[pyfunction(name="truss_structure_svg",signature=(node_positions,connectivity,*,node_forces=None,prescribed_displacements=None,cross_section_areas=None,initial_design=None,initial_displacements=None,optimized_design=None,optimized_displacements=None,sample_designs=None,sample_displacements=None,style=None,options=None))]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "The base structure, each optional design and displacement set, the style, and the options are distinct native fields."
+)]
+fn py_truss_structure(
+    node_positions: RealArray2,
+    connectivity: &Bound<'_, PyAny>,
+    node_forces: Option<RealArray2>,
+    prescribed_displacements: Option<RealArray2>,
+    cross_section_areas: Option<RealArray1>,
+    initial_design: Option<RealArray1>,
+    initial_displacements: Option<RealArray2>,
+    optimized_design: Option<RealArray1>,
+    optimized_displacements: Option<RealArray2>,
+    sample_designs: Option<RealArray2>,
+    sample_displacements: Option<super::RealArrayDyn>,
+    style: Option<&Bound<'_, PyDict>>,
+    options: Option<&Bound<'_, PyDict>>,
+) -> PyResult<PySvgPlot> {
+    let connectivity = checked_extract::<Vec<[usize; 2]>>(connectivity)?;
+    let sample_displacements = sample_displacements
+        .map(|values| {
+            values.0.into_dimensionality::<ndarray::Ix3>().map_err(|_| {
+                PyValueError::new_err(
+                    "sample_displacements must have shape (n_samples, n_nodes, n_dimensions)",
+                )
+            })
+        })
+        .transpose()?;
+    let areas = cross_section_areas.map(|values| values.0.to_vec());
+    let initial = initial_design.map(|values| values.0.to_vec());
+    let optimized = optimized_design.map(|values| values.0.to_vec());
+    let data = TrussStructureData {
+        node_forces: node_forces.as_ref().map(|values| values.as_array()),
+        prescribed_displacements: prescribed_displacements
+            .as_ref()
+            .map(|values| values.as_array()),
+        cross_section_areas: areas.as_deref(),
+        initial_design: initial.as_deref(),
+        initial_displacements: initial_displacements
+            .as_ref()
+            .map(|values| values.as_array()),
+        optimized_design: optimized.as_deref(),
+        optimized_displacements: optimized_displacements
+            .as_ref()
+            .map(|values| values.as_array()),
+        sample_designs: sample_designs.as_ref().map(|values| values.as_array()),
+        sample_displacements: sample_displacements.as_ref().map(|values| values.view()),
+        ..TrussStructureData::new(node_positions.as_array(), &connectivity)
+    };
+    Ok(PySvgPlot {
+        inner: truss_structure_svg(
+            &data,
+            &truss_structure_options(style)?,
+            &plot_options(options)?,
+        )
+        .map_err(native_error)?,
+    })
+}
+
 /// Parse structural display choices; supplied finite-element results are never recomputed by plotting.
+///
+/// Keys are the native `TrussPlotOptions` fields. `truss_options` is the line style shared by the
+/// undeformed and the deformed layer; `undeformed_options` and `deformed_options` replace its
+/// fields per layer (see `truss_line_style`); `bar_number_options` styles the member numbers
+/// (see `truss_text_style`).
 fn truss_options(options: Option<&Bound<'_, PyDict>>) -> PyResult<TrussPlotOptions> {
     let mut result = TrussPlotOptions::default();
     if let Some(options) = options {
         for (key, value) in options {
             match key.extract::<String>()?.as_str() {
                 "deformation_scale" => result.deformation_scale = checked_extract(&value)?,
-                "min_line_width" => result.min_line_width = checked_extract(&value)?,
-                "max_line_width" => result.max_line_width = checked_extract(&value)?,
-                "member_numbers" => result.member_numbers = checked_extract(&value)?,
+                "minimum_linewidth" => result.minimum_linewidth = checked_extract(&value)?,
+                "maximum_linewidth" => result.maximum_linewidth = checked_extract(&value)?,
+                "show_bar_numbers" => result.show_bar_numbers = checked_extract(&value)?,
                 "node_markers" => result.node_markers = checked_extract(&value)?,
                 "response_label" => result.response_label = value.extract()?,
                 "area_label" => result.area_label = value.extract()?,
@@ -293,6 +701,10 @@ fn truss_options(options: Option<&Bound<'_, PyDict>>) -> PyResult<TrussPlotOptio
                         Some(camera_options(Some(value.cast::<PyDict>()?))?)
                     }
                 }
+                "truss_options" => result.truss_options = truss_line_style(&value)?,
+                "undeformed_options" => result.undeformed_options = truss_line_style(&value)?,
+                "deformed_options" => result.deformed_options = truss_line_style(&value)?,
+                "bar_number_options" => result.bar_number_options = truss_text_style(&value)?,
                 name => {
                     return Err(PyValueError::new_err(format!(
                         "unknown truss plot option: {name}"
@@ -304,29 +716,33 @@ fn truss_options(options: Option<&Bound<'_, PyDict>>) -> PyResult<TrussPlotOptio
     Ok(result)
 }
 /// Render owned supplied structural geometry, displacements, areas, and responses with a numerical response color key.
-#[pyfunction(name="truss_diagnostic_svg",signature=(nodes,members,*,areas=None,responses=None,displacement=None,style=None,options=None))]
+/// The keywords are the native `TrussData` fields: `node_positions` (two or three columns),
+/// `connectivity` (zero-based member endpoints), and the optional `cross_section_areas`,
+/// `element_response` (one value per member; a member with a nonfinite value is drawn as a dotted
+/// grey line and counted in `skipped`), and `node_displacements` (one row per node).
+#[pyfunction(name="truss_diagnostic_svg",signature=(node_positions,connectivity,*,cross_section_areas=None,element_response=None,node_displacements=None,style=None,options=None))]
 #[allow(
     clippy::too_many_arguments,
     reason = "Independent optional native structural evidence stays explicit at the public boundary."
 )]
 fn py_truss(
-    nodes: RealArray2,
-    members: &Bound<'_, PyAny>,
-    areas: Option<RealArray1>,
-    responses: Option<RealArray1>,
-    displacement: Option<RealArray2>,
+    node_positions: RealArray2,
+    connectivity: &Bound<'_, PyAny>,
+    cross_section_areas: Option<RealArray1>,
+    element_response: Option<RealArray1>,
+    node_displacements: Option<RealArray2>,
     style: Option<&Bound<'_, PyDict>>,
     options: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<PySvgPlot> {
-    let members = checked_extract::<Vec<[usize; 2]>>(members)?;
-    let areas = areas.map(|v| v.0.to_vec());
-    let responses = responses.map(|v| v.0.to_vec());
+    let connectivity = checked_extract::<Vec<[usize; 2]>>(connectivity)?;
+    let cross_section_areas = cross_section_areas.map(|v| v.0.to_vec());
+    let element_response = element_response.map(|v| v.0.to_vec());
     let data = TrussData {
-        nodes: nodes.as_array(),
-        members: &members,
-        areas: areas.as_deref(),
-        responses: responses.as_deref(),
-        displacement: displacement.as_ref().map(|v| v.as_array()),
+        node_positions: node_positions.as_array(),
+        connectivity: &connectivity,
+        cross_section_areas: cross_section_areas.as_deref(),
+        element_response: element_response.as_deref(),
+        node_displacements: node_displacements.as_ref().map(|v| v.as_array()),
     };
     Ok(PySvgPlot {
         inner: truss_diagnostic_svg(&data, &truss_options(style)?, &plot_options(options)?)
@@ -340,5 +756,11 @@ pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(py_surface, module)?)?;
     module.add_function(wrap_pyfunction!(py_ellipsoid, module)?)?;
     module.add_function(wrap_pyfunction!(py_truss, module)?)?;
+    module.add_function(wrap_pyfunction!(py_truss_structure, module)?)?;
+    module.add_function(wrap_pyfunction!(py_convex_hull_svg, module)?)?;
+    module.add_function(wrap_pyfunction!(py_convex_hull_scene, module)?)?;
+    module.add_function(wrap_pyfunction!(py_azimuth_rotation_frame_count, module)?)?;
+    module.add_function(wrap_pyfunction!(py_azimuth_rotation_frame, module)?)?;
+    module.add_function(wrap_pyfunction!(py_azimuth_rotation_gif, module)?)?;
     Ok(())
 }

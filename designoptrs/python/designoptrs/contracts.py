@@ -5505,9 +5505,15 @@ class WorkbookModelData(TypedDict):
 
 Color: TypeAlias = Sequence[int]
 CoordinateOrder: TypeAlias = Literal['as-provided', 'strictly-increasing', 'nondecreasing']
+AxisScaleName: TypeAlias = Literal['linear', 'log', 'symlog']
+TextInterpreterName: TypeAlias = Literal['tex', 'none']
+LengthUnitName: TypeAlias = Literal['px', 'pt', 'in', 'cm', 'mm']
+HistoryLineName: TypeAlias = Literal['line', 'stairs', 'stem']
+HistoryRendererName: TypeAlias = Literal['line', 'stairs', 'stem', 'semilogx', 'semilogy', 'loglog']
+LinePatternName: TypeAlias = Literal['solid', 'dashed', 'dotted']
 
 class PlotOptions(TypedDict, total=False):
-    """Describe checked native fields for PlotOptions."""
+    """Set the native figure size, text sizes in pixels, axis scales, markup, and item limit."""
     title: str
     x_label: str
     y_label: str
@@ -5518,6 +5524,18 @@ class PlotOptions(TypedDict, total=False):
     max_points: int
     color_label: str
     equal_aspect: bool | None
+    x_scale: AxisScaleName
+    y_scale: AxisScaleName
+    x_linear_threshold: float
+    y_linear_threshold: float
+    text_font_size: float
+    axes_font_size: float
+    label_font_size: float
+    title_font_size: float
+    legend_font_size: float
+    interpreter: TextInterpreterName
+    figure_size: tuple[float, float]
+    figure_size_units: LengthUnitName
 
 class ColorCategory(TypedDict):
     """Describe checked native fields for ColorCategory."""
@@ -5607,17 +5625,222 @@ class SceneDefinition(TypedDict):
     triangles: list[Triangle3d]
     labels: list[Label3d]
     legend: list[SceneLegendEntry]
+    axis_limits: list[list[float]] | None
+    title: str
+
+class TrussLineStyle(TypedDict, total=False):
+    """Style one truss layer; an omitted or None field keeps the shared style or the layer default."""
+    color: Color | None
+    linewidth: float | None
+    linestyle: LinePatternName | None
+
+class TrussTextStyle(TypedDict, total=False):
+    """Style the member numbers: font size in pixels, text color, and the white chip behind the text."""
+    fontsize: float | None
+    color: Color | None
+    bbox: bool
 
 class TrussPlotOptions(TypedDict, total=False):
     """Describe checked native fields for TrussPlotOptions."""
     deformation_scale: float
-    min_line_width: float | None
-    max_line_width: float
-    member_numbers: bool
+    minimum_linewidth: float | None
+    maximum_linewidth: float
+    show_bar_numbers: bool
     node_markers: bool
     response_label: str
     area_label: str
     response_limits: tuple[float, float] | None
+    camera: Camera3d | None
+    truss_options: TrussLineStyle
+    undeformed_options: TrussLineStyle
+    deformed_options: TrussLineStyle
+    bar_number_options: TrussTextStyle
+
+class PointResultPlotOptions(TypedDict, total=False):
+    """Set the panels, names, levels, renderer, and layout of the point-optimization result dashboard."""
+    design_variable_names: Sequence[str] | None
+    scalar_name: str
+    show_contour: bool
+    show_surface: bool
+    show_surface_scatter: bool
+    show_constraints: bool
+    contour_levels: int | Sequence[float]
+    use_design_space_as_axis_limits: bool
+    line_type: HistoryRendererName
+    subplot_structure: Literal['grid', 'horizontal', 'vertical']
+    gradient_arrow_scale: float
+    make_individual_design_variable_plots: bool
+    make_normalized_design_variable_plots: bool
+    pairwise_projections: bool
+    selected_pairs: Sequence[Sequence[int]] | None
+    maximum_history_ticks: int | None
+
+class PointResultLandscape(TypedDict, total=False):
+    """Hold the grid nodes, objective grid, and residual grids of a two-variable dashboard."""
+    x: Required[ArrayLike]
+    y: Required[ArrayLike]
+    objective: ArrayLike | None
+    inequality: Sequence[ArrayLike] | None
+    equality: Sequence[ArrayLike] | None
+
+class GradientArrow(TypedDict, total=False):
+    """Place a schematic gradient arrow at the design where the gradient was evaluated."""
+    origin: Required[Sequence[float]]
+    gradient: Required[Sequence[float]]
+    label: str
+
+ResultPanelKind: TypeAlias = Literal['design-history', 'objective-history', 'normalized', 'normalized-error', 'individual', 'individual-error', 'pairwise', 'contour', 'surface']
+
+class ResultPanel(TypedDict):
+    """Name one drawn dashboard panel and its zero-based design columns."""
+    kind: ResultPanelKind
+    columns: list[int]
+
+class PointResultFigure(TypedDict):
+    """Hold the composed result dashboard and its panels in drawing order."""
+    figure: SvgPlot
+    panels: list[ResultPanel]
+
+class ParetoArchivePlotOptions(TypedDict, total=False):
+    """Set the names, population rings, front renderer, and design axes of the Pareto archive view."""
+    design_variable_names: Sequence[str] | None
+    objective_value_names: Sequence[str] | None
+    show_population: bool
+    line_type: HistoryRendererName
+    use_design_space_as_axis_limits: bool
+
+class ScalarizedObjectivePlotOptions(TypedDict, total=False):
+    """Set the names, renderer, and objective ranges of the scalarized-objective views."""
+    objective_value_names: Sequence[str] | None
+    scalar_name: str
+    line_type: HistoryRendererName
+    fit_objective_axis_limits: bool
+
+class DesignVariableSummaryPlotOptions(TypedDict, total=False):
+    """Set the names, axis rule, renderer, and iteration ticks of the per-variable summaries."""
+    design_variable_names: Sequence[str] | None
+    use_design_space_as_axis_limits: bool
+    line_type: HistoryRendererName
+    maximum_history_ticks: int | None
+
+class PairContour(TypedDict):
+    """Give the contour background of one shown coordinate pair of the objective progress view."""
+    pair: Sequence[int]
+    contour: ContourData
+
+class GradientStep(TypedDict):
+    """Hold one retained gradient step: the iteration, both designs, the gradient, and the direction."""
+    iteration: int
+    starting_point: ArrayLike
+    point: ArrayLike
+    gradient: ArrayLike
+    search_direction: ArrayLike
+
+class LineSearchTrial(TypedDict):
+    """Hold one line-search trial: the step size, the observed objective or None, and the phase."""
+    step_size: float
+    objective_value: float | None
+    phase: str
+
+class ConstraintRecord(TypedDict):
+    """Hold the largest raw violation and the feasibility verdict of one path row."""
+    path_row: int
+    violation: float
+    feasible: bool
+
+class ConstraintSlice(TypedDict, total=False):
+    """Hold constraint residuals sampled on the background grid of a two-variable run."""
+    x: Required[ArrayLike]
+    y: Required[ArrayLike]
+    inequality: Sequence[ArrayLike] | None
+    equality: Sequence[ArrayLike] | None
+
+class PopulationFrame(TypedDict):
+    """Hold one retained generation: its number, the start population, and the produced population."""
+    iteration: int
+    current: ArrayLike
+    next: ArrayLike
+
+LandscapeObjective: TypeAlias = Callable[[FloatArray], ArrayLike]
+
+class FrameSequence(TypedDict):
+    """Describe a written frame sequence: folder, written frames and files, first frame, and counts."""
+    folder: str
+    frames: list[int]
+    files: list[str]
+    initial_position: int
+    plotted: int
+    skipped: int
+
+class GifSummary(TypedDict):
+    """Describe a written GIF file: path, frame count, raster size, delay, fonts, and counts."""
+    path: str
+    frame_count: int
+    width: int
+    height: int
+    delay_centiseconds: int
+    font_faces: int
+    plotted: int
+    skipped: int
+
+TolPaletteName: TypeAlias = Literal['bright', 'high-contrast', 'vibrant', 'muted', 'medium-contrast', 'pale', 'dark', 'light', 'sunset', 'nightfall', 'burd', 'prgn', 'ylorbr', 'iridescent', 'incandescent', 'discrete-rainbow', 'discrete-rainbow-23', 'smooth-rainbow']
+PaletteRequest: TypeAlias = int | str
+
+class AzimuthRotationOptions(TypedDict, total=False):
+    """Describe one full azimuth turn: start angles or a viewing direction, duration in seconds, and frame rate."""
+    initial_azimuth: float | None
+    elevation: float | None
+    camera_position: Sequence[float] | None
+    duration: float
+    frames_per_second: float
+
+class AzimuthRotationFrame(TypedDict):
+    """Describe one rendered frame of an azimuth turn: its zero-based index, its camera, and its SVG view."""
+    index: int
+    camera: Camera3d
+    plot: SvgPlot
+
+class RotationGifOptions(TypedDict, total=False):
+    """Describe the GIF options of an azimuth turn: loop count, frame delay in milliseconds, comment, raster scale, and quantization speed."""
+    loop: int
+    duration: float | None
+    comment: str | None
+    scale: float
+    quantization_speed: int
+
+class TrussDeformationOptions(TypedDict, total=False):
+    """Describe the drawing choices of one truss of the structure figure; truss_options merges over the default shared style."""
+    deformation_scale: float
+    minimum_linewidth: float | None
+    maximum_linewidth: float
+    truss_options: TrussLineStyle
+    undeformed_options: TrussLineStyle
+    deformed_options: TrussLineStyle
+    show_bar_numbers: bool
+    bar_number_options: TrussTextStyle
+    node_markers: bool
+
+class TrussStructureOptions(TypedDict, total=False):
+    """Describe the trusses, wall, loads, supports, axes, legend, and camera of the truss structure figure."""
+    initial_options: TrussDeformationOptions
+    optimized_options: TrussDeformationOptions
+    sample_options: TrussDeformationOptions
+    sample_colors: Sequence[Color]
+    show_wall: bool
+    wall_position: float
+    wall_margin_fraction: float | None
+    show_loads: bool
+    load_length: float | None
+    show_supports: bool
+    show_axes: bool
+    show_legend: bool
+    camera: Camera3d | None
+
+class ComponentPlotOptions(TypedDict, total=False):
+    """Describe the arrangement of the component figures: one overlay or tile panels with columns, titles, and a camera."""
+    overlay: bool
+    columns: int | None
+    titles: Sequence[str]
     camera: Camera3d | None
 XRayJsonValue: TypeAlias = None | bool | int | float | str | list['XRayJsonValue'] | dict[str, 'XRayJsonValue']
 XRayJobKind: TypeAlias = Literal['projections', 'optimization', 'relabel']

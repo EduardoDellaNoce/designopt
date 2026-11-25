@@ -556,6 +556,12 @@ class XRaySession(Generic[MetadataT]):
     def results_csv(self) -> bytes:
         ...
 
+    def results_workbook(self) -> bytes:
+        ...
+
+    def export_results_workbook(self, path: str | PathLike[str]) -> None:
+        ...
+
     def projection_svg(self, projection_index: int, *, width: int=720, height: int=540) -> SvgPlot:
         ...
 
@@ -796,12 +802,59 @@ Historical diagnostics remain exportable and carry historical status.
 Portable-JSON-only restoration cannot recreate those arrays and diagnostic export then raises `ValueError`.
 Diagnostic archives contain no executable model and do not support exact algorithm continuation.
 
-CSV, session, SVG, bundle, diagnostic, and workbook exports refuse existing destination paths.
+`results_workbook()` returns the XLSX bytes of the results workbook of the current projections.
+Sheet `Results` holds a header row and one row per projection row, panel by panel. The columns are `projection`
+(the zero-based panel index), `x_variable` and `y_variable`, one design column per variable, `measure_<q>` per quantity
+when the projections retain raw performance measures, `deficit_<q>` per quantity, `classification` (`Rejected`,
+`PhysicallyInfeasible`, `Valid`, or `Bad`), and the Booleans `is_good_performance`, `is_physically_feasible`,
+`is_valid`, and `model_rejected`. Rows continue on `Results 2`, `Results 3`, and so on after 1,048,575 data rows.
+The last sheet, `Columns`, describes each results column: `column`, `kind`, `source`, `index`, and `unit`.
+A nonfinite number is written as the text `inf`, `-inf`, or `nan`, because an XLSX number cell cannot hold it.
+Names and units follow the spreadsheet-safe rule of `results_csv`, so a name such as `=y` never runs as a formula.
+The call raises `RuntimeError` without current projections, and `ValueError` for more than 16,384 columns, a name with
+a control character, or a text cell above 32,767 characters (the XLSX limits). `export_results_workbook(path)` writes
+the same bytes to a new file. A rejected export creates no file, an existing destination raises `OSError`, and a failed
+write removes the incomplete file. The cell table and the archive stay in memory, about twice the table size.
+The results workbook is an export for reading in a spreadsheet program. It is not a configuration workbook:
+`read_xray_workbook` does not read it back.
+
+CSV, session, SVG, bundle, diagnostic, results-workbook, and workbook exports refuse existing destination paths.
 X-Ray has no encoded-output byte cap. Failed bundle cleanup remains active.
 Portable JSON readers use `input_limits`, defaulting to 200 MiB before deserialization.
 Diagnostic readers use independent `ArchiveLimits`; workbook readers retain `WorkbookLimits`.
 The workbook contains the shared five-sheet schema plus its native configuration extension.
 Workbook loading requires an explicit evaluator ID and version and never loads executable source code.
+`read_xray_workbook` reads XLSX and OpenDocument spreadsheet (ODS) files. A path whose suffix is `.ods` in any letter
+case is read as ODS; every other path is read as XLSX. `write_xray_workbook` writes XLSX only.
+**Breaking.** The Other Options name `batch_size` is now `maximum_evaluation_batch_size`, the shared option name.
+A workbook with a `batch_size` row fails as an unknown name. The configuration field `batch_size` keeps its name.
+
+### Configuration fields set by the workbook
+
+These `XRayConfig` fields reach Python through `configuration_json`, `XRayDomain.from_json`, and the session
+configuration methods. They need no binding function. Saved records without a field read back with its default.
+
+- `display`: the display options of the native window, one record per shared style option of the workbook:
+  `plot_options_valid`, `plot_options_bad`, and `plot_options_physically_infeasible` (marker keys `marker`, `s`,
+  `facecolors`, `edgecolors`, `linewidths`, `alpha`); `plot_options_intervals`, `plot_options_box`, and
+  `draggable_line_options` (line keys `color`, `linewidth`, `linestyle`, `alpha`); `axis_labels_options` (`fontsize`,
+  `color`); `legend_options` (`fontsize`); `draggable_lines_color`; `patch_relative_width`; `patch_alpha`; and
+  `patch_options` (`facecolor`, `edgecolor`, `linewidth`). Each key is `null` by default, which keeps the native style.
+  Sizes are in points (1/72 inch). The JSON record rejects unknown keys. The display options change no sample, label,
+  count, or result, so they are not numerical inputs and never make evidence stale.
+- `performance_deficit_options` and `physical_deficit_options`: the normalization and weights of the conversion of
+  raw measures to deficits, with the keys `normalization_factor` (one entry or one per quantity; `null` selects the
+  automatic scale; default `[null]`), `weight` (default `[1.0]`), `weight_lower_limit`, and `weight_upper_limit`
+  (default `null`: use `weight`). They are numerical inputs. Only the native measures evaluator, stored observations,
+  and the limit relabel apply them. A custom evaluator that returns deficits ignores them.
+- `marker_criterion`: the rule that picks the one requirement marker of a bad sample with several violations.
+  `null` computes exactly as `"worst"`, and the window then draws every bad sample in one common class, "Bad design".
+  The numerical configuration writes `null` as `"worst"`, so a switch between them keeps evidence current.
+  A workbook cannot set `null`: the writer leaves the row out, and the workbook reads back as `"worst"`.
+- `source_workbook`: the identity of the workbook file that the configuration was read from, as `path`, `size_bytes`,
+  `modified_utc` (`YYYY-MM-DDTHH:MM:SS.fffffffffZ`, or `null` outside the years 1970 to 9999), and `sha256`.
+  It is provenance, not a numerical input, so it never makes evidence stale. Only the workbook file readers set it;
+  a configuration built in code has `null`.
 All workflows remain headless.
 
 ## Owned tests and qualification boundary
@@ -869,8 +922,17 @@ Work plans report `source_mode` and `per_pair_counts`. Stored counts can differ 
 Model plans retain an empty `per_pair_counts` list. Stored plans report zero evaluator work.
 Deadlines remain cooperative. The retired constant `hard_deadline_enforced` field is absent.
 
-Both the domain and session expose `trim_stored_box(options=None, seed=0)`.
+Both the domain and session expose `trim_stored_box(options=None, seed=0, measure=None, ordering=None, trimmer=None)`.
 The operation reuses native box trimming on the existing rows and returns `XRayStoredBoxResult`.
+The three optional callables replace the built-in strategies with the call protocols of `optimize_box`:
+`measure(box, fraction)` returns a finite nonnegative box measure, `ordering(scores)` returns complete local
+permutations of the invalid trim rows, and `trimmer(samples, viable, orders, candidate, options)` returns a `TrimResult`.
+None keeps the built-in strategy, so a call without them gives the plain trim. The strategies run only when a trim row
+is invalid. A value that is not callable raises `TypeError` before any trim work. A custom measure without a custom
+trimmer needs one trimming worker, because it runs on the calling thread; otherwise the call raises `ValueError`.
+The first exception of a strategy is raised unchanged. Native checks of a trimmer reply raise `ValueError`:
+the passes must lie within the pass cap, the box must lie within the valid-row extent, and the measure must be finite
+and nonnegative.
 It does not mutate the session, call a model, or sample new designs.
 Its result describes observed rows only and proves no feasibility between those rows.
 Model `compute_optimization()` rejects stored mode and directs callers to this operation.

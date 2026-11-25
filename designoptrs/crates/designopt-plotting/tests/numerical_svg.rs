@@ -385,11 +385,11 @@ fn diverging_keys_keep_zero_grey_on_lopsided_ranges() {
     let nodes = array![[0., 0.], [1., 0.], [0.5, 1.]];
     let plot = truss_diagnostic_svg(
         &TrussData {
-            nodes: nodes.view(),
-            members: &[[0, 1], [1, 2], [2, 0]],
-            areas: None,
-            responses: Some(&[-5.0, 0.0, 0.5]),
-            displacement: None,
+            node_positions: nodes.view(),
+            connectivity: &[[0, 1], [1, 2], [2, 0]],
+            cross_section_areas: None,
+            element_response: Some(&[-5.0, 0.0, 0.5]),
+            node_displacements: None,
         },
         &TrussPlotOptions {
             response_limits: Some((-1e16, 1.0)),
@@ -540,11 +540,11 @@ fn short_diverging_key_keeps_zero_label() {
     let nodes = array![[0., 0.], [40., 0.], [20., 2.]];
     let plot = truss_diagnostic_svg(
         &TrussData {
-            nodes: nodes.view(),
-            members: &[[0, 1], [1, 2], [2, 0]],
-            areas: None,
-            responses: Some(&[-120.0, 94.9, 10.0]),
-            displacement: None,
+            node_positions: nodes.view(),
+            connectivity: &[[0, 1], [1, 2], [2, 0]],
+            cross_section_areas: None,
+            element_response: Some(&[-120.0, 94.9, 10.0]),
+            node_displacements: None,
         },
         &TrussPlotOptions::default(),
         &PlotOptions::default(),
@@ -637,11 +637,11 @@ fn diverging_key_gradient_matches_the_member_colors() {
     let nodes = array![[0., 0.], [1., 0.], [0.5, 1.]];
     let plot = truss_diagnostic_svg(
         &TrussData {
-            nodes: nodes.view(),
-            members: &[[0, 1], [1, 2], [2, 0]],
-            areas: None,
-            responses: Some(&[-0.1, 0.0, 1.0]),
-            displacement: None,
+            node_positions: nodes.view(),
+            connectivity: &[[0, 1], [1, 2], [2, 0]],
+            cross_section_areas: None,
+            element_response: Some(&[-0.1, 0.0, 1.0]),
+            node_displacements: None,
         },
         &TrussPlotOptions {
             response_limits: Some((-1.0, 3.0)),

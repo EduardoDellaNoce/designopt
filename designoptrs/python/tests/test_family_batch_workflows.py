@@ -16,7 +16,7 @@ from designoptrs import (
     AssignmentScheme, BatchCaseLimits, CaseLimitsWarning, CandidateRegion, DesignBox, DesignEvaluation, assignment_schemes,
     descriptive_statistics, find_common_design, group_intervals, iter_assignment_schemes,
     optimize_product_family, optimize_product_family_runs, paired_difference_statistics, read_box_batch_cases,
-    run_box_batch, write_batch_cases,
+    read_component_batch_cases, run_box_batch, write_batch_cases,
 )
 
 from designoptrs.contracts import (
@@ -324,6 +324,29 @@ class FamilyBatchBehavior(unittest.TestCase):
             cases = read_box_batch_cases(path, fixed_options={"number_samples": 3})
             self.assertEqual(cases[0]["options"]["number_samples"], 3)
             self.assertEqual(cases[1]["options"]["number_samples"], 7)
+
+    def test_batch_readers_take_an_explicit_delimiter(self) -> None:
+        """Protect the `delimiter` keyword of the box and component case readers.
+
+        A semicolon table saved as `.csv` reads only with `delimiter=";"`, and the cases equal those of the comma
+        table. A text of two characters and a delimiter with a workbook path raise ValueError instead of being ignored.
+        """
+        with tempfile.TemporaryDirectory(prefix="designopt-native-batch-") as directory:
+            comma = Path(directory) / "comma.csv"
+            semicolon = Path(directory) / "semicolon.csv"
+            comma.write_text("id,reference_id,number_samples\nbaseline,,5\ncandidate,baseline,7\n", encoding="utf-8")
+            semicolon.write_text("id;reference_id;number_samples\nbaseline;;5\ncandidate;baseline;7\n", encoding="utf-8")
+            expected = read_box_batch_cases(comma)
+            self.assertEqual(read_box_batch_cases(semicolon, delimiter=";"), expected)
+            self.assertEqual([case["options"]["number_samples"] for case in expected], [5, 7])
+            components = read_component_batch_cases(semicolon, delimiter=";")
+            self.assertEqual([case["id"] for case in components], ["baseline", "candidate"])
+            with self.assertRaises(ValueError):
+                read_box_batch_cases(semicolon)
+            with self.assertRaisesRegex(ValueError, "delimiter must be one ASCII character"):
+                read_box_batch_cases(semicolon, delimiter=";;")
+            with self.assertRaisesRegex(ValueError, "delimiter applies only to delimited text"):
+                read_component_batch_cases(Path(directory) / "cases.xlsx", delimiter=";")
 
 
 class FamilyExecutionBehavior(unittest.TestCase):

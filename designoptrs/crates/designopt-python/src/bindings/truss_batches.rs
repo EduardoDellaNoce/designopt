@@ -713,9 +713,31 @@ fn py_movable_node_study<'py>(py: Python<'py>, name: &str) -> PyResult<Bound<'py
     Ok(output)
 }
 
+/// Return one complete node geometry per design of a movable-node truss.
+///
+/// Inputs: `designs`, shape `(n_samples, n_movable)`, finite, where `n_movable` is the number of
+/// NaN entries of `definition.node_positions` (both counts can be zero), and the definition.
+/// Output: a new float64 array of shape `(n_samples, n_nodes, n_dimensions)`: the base geometry
+/// with its NaN entries replaced by each design in row-major order (node rows first, then the
+/// coordinate columns of a row), the fill rule of the movable-node evaluators. Fixed coordinates
+/// are copied unchanged. Errors (`ValueError`): another column count or a nonfinite design value.
+#[pyfunction(name = "movable_node_positions", signature = (designs, definition))]
+fn py_movable_node_positions<'py>(
+    py: Python<'py>,
+    designs: RealArray2,
+    definition: &PyApplicationDefinition,
+) -> PyResult<Bound<'py, numpy::PyArray3<f64>>> {
+    Ok(
+        designopt_truss::movable_node_positions(designs.as_array(), &definition.inner)
+            .map_err(truss_error)?
+            .into_pyarray(py),
+    )
+}
+
 /// Register checked application definitions and complete native tube/movable-node batch interfaces.
 pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyApplicationDefinition>()?;
+    module.add_function(wrap_pyfunction!(py_movable_node_positions, module)?)?;
     module.add_function(wrap_pyfunction!(py_two_bar, module)?)?;
     module.add_function(wrap_pyfunction!(py_bar_properties, module)?)?;
     module.add_function(wrap_pyfunction!(py_fixed_material, module)?)?;

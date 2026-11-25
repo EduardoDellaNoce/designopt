@@ -246,16 +246,16 @@ fn truss_response_diagram_retains_overlay_widths_and_member_counts() {
     let nodes = array![[0.0, 0.0], [2.0, 0.0], [2.0, 1.0]];
     let displacement = array![[0.0, 0.0], [0.0, 0.2], [0.0, 0.5]];
     let data = TrussData {
-        nodes: nodes.view(),
-        members: &[[0, 1], [1, 2]],
-        areas: Some(&[1.0, 2.0]),
-        responses: Some(&[5.0, f64::NAN]),
-        displacement: Some(displacement.view()),
+        node_positions: nodes.view(),
+        connectivity: &[[0, 1], [1, 2]],
+        cross_section_areas: Some(&[1.0, 2.0]),
+        element_response: Some(&[5.0, f64::NAN]),
+        node_displacements: Some(displacement.view()),
     };
     let plot = truss_diagnostic_svg(
         &data,
         &TrussPlotOptions {
-            member_numbers: true,
+            show_bar_numbers: true,
             response_label: "stress (Pa)".into(),
             ..TrussPlotOptions::default()
         },

@@ -9,31 +9,117 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
 use std::path::PathBuf;
 
-/// Parse native image appearance and work limits; omitted keys retain the native defaults.
+/// Parse native image appearance, text sizes, axis scales, and work limits; omitted keys retain
+/// the native defaults.
+///
+/// Axis scales: `x_scale` and `y_scale` take `"linear"`, `"log"`, or `"symlog"`. A `"symlog"` axis
+/// needs its finite positive threshold in `x_linear_threshold` or `y_linear_threshold` (the
+/// Matplotlib `linthresh`); a threshold with another scale is an error, so no key is silently
+/// ignored. The native `PlotOptions::validate` checks the threshold value itself.
+///
+/// Figure size: `figure_size` (`[width, height]`, two finite positive values) and
+/// `figure_size_units` (`"px"`, `"pt"`, `"in"`, `"cm"`, `"mm"`; native default `"px"`) set
+/// `width` and `height` through `PlotOptions::set_figure_size` at 96 pixels per inch, after the
+/// other keys. `figure_size` with `width` or `height` is an error, and so is `figure_size_units`
+/// without `figure_size`. Errors are `ValueError` for values and `TypeError` for kinds.
 pub(super) fn plot_options(options: Option<&Bound<'_, PyDict>>) -> PyResult<PlotOptions> {
     let mut result = PlotOptions::default();
-    if let Some(options) = options {
-        for (key, value) in options {
-            match key.extract::<String>()?.as_str() {
-                "title" => result.title = value.extract()?,
-                "x_label" => result.x_label = value.extract()?,
-                "y_label" => result.y_label = value.extract()?,
-                "width" => result.width = checked_extract(&value)?,
-                "height" => result.height = checked_extract(&value)?,
-                "x_limits" => result.x_limits = checked_extract(&value)?,
-                "y_limits" => result.y_limits = checked_extract(&value)?,
-                "max_points" => result.max_points = checked_extract(&value)?,
-                "color_label" => result.color_label = value.extract()?,
-                "equal_aspect" => result.equal_aspect = value.extract()?,
-                name => {
-                    return Err(PyValueError::new_err(format!(
-                        "unknown plot option: {name}"
-                    )));
-                }
+    let Some(options) = options else {
+        return Ok(result);
+    };
+    let mut scales: [Option<String>; 2] = [None, None];
+    let mut thresholds: [Option<f64>; 2] = [None, None];
+    let mut figure_size: Option<[f64; 2]> = None;
+    let mut figure_units: Option<LengthUnit> = None;
+    let mut pixel_size_given = false;
+    for (key, value) in options {
+        match key.extract::<String>()?.as_str() {
+            "title" => result.title = value.extract()?,
+            "x_label" => result.x_label = value.extract()?,
+            "y_label" => result.y_label = value.extract()?,
+            "width" => {
+                result.width = checked_extract(&value)?;
+                pixel_size_given = true;
+            }
+            "height" => {
+                result.height = checked_extract(&value)?;
+                pixel_size_given = true;
+            }
+            "x_limits" => result.x_limits = checked_extract(&value)?,
+            "y_limits" => result.y_limits = checked_extract(&value)?,
+            "max_points" => result.max_points = checked_extract(&value)?,
+            "color_label" => result.color_label = value.extract()?,
+            "equal_aspect" => result.equal_aspect = value.extract()?,
+            "x_scale" => scales[0] = Some(checked_extract(&value)?),
+            "y_scale" => scales[1] = Some(checked_extract(&value)?),
+            "x_linear_threshold" => thresholds[0] = Some(checked_extract(&value)?),
+            "y_linear_threshold" => thresholds[1] = Some(checked_extract(&value)?),
+            "text_font_size" => result.text_font_size = checked_extract(&value)?,
+            "axes_font_size" => result.axes_font_size = checked_extract(&value)?,
+            "label_font_size" => result.label_font_size = checked_extract(&value)?,
+            "title_font_size" => result.title_font_size = checked_extract(&value)?,
+            "legend_font_size" => result.legend_font_size = checked_extract(&value)?,
+            "interpreter" => {
+                let name: String = checked_extract(&value)?;
+                result.interpreter = TextInterpreter::from_name(&name)
+                    .ok_or_else(|| PyValueError::new_err("interpreter must be tex or none"))?;
+            }
+            "figure_size" => figure_size = Some(checked_extract(&value)?),
+            "figure_size_units" => {
+                let name: String = checked_extract(&value)?;
+                figure_units = Some(LengthUnit::from_name(&name).ok_or_else(|| {
+                    PyValueError::new_err("figure_size_units must be px, pt, in, cm, or mm")
+                })?);
+            }
+            name => {
+                return Err(PyValueError::new_err(format!(
+                    "unknown plot option: {name}"
+                )));
             }
         }
     }
+    let [x_scale, y_scale] = scales;
+    result.x_scale = axis_scale("x", x_scale.as_deref(), thresholds[0])?;
+    result.y_scale = axis_scale("y", y_scale.as_deref(), thresholds[1])?;
+    match (figure_size, figure_units) {
+        (Some(_), _) if pixel_size_given => {
+            return Err(PyValueError::new_err(
+                "figure_size cannot be combined with width or height",
+            ));
+        }
+        (Some(size), units) => result
+            .set_figure_size(size, units.unwrap_or_default())
+            .map_err(native_error)?,
+        (None, Some(_)) => {
+            return Err(PyValueError::new_err("figure_size_units needs figure_size"));
+        }
+        (None, None) => {}
+    }
     Ok(result)
+}
+
+/// Combine the scale name and the optional threshold of one axis (`axis` is "x" or "y").
+///
+/// Inputs: the `{axis}_scale` text (`None` is linear) and the `{axis}_linear_threshold` value.
+/// Output: `Linear`, `Log`, or `SymmetricLog` with the threshold. A `"symlog"` scale without a
+/// threshold, a threshold with another scale, and an unknown name raise `ValueError`.
+fn axis_scale(axis: &str, scale: Option<&str>, threshold: Option<f64>) -> PyResult<AxisScale> {
+    match (scale, threshold) {
+        (None | Some("linear"), None) => Ok(AxisScale::Linear),
+        (Some("log"), None) => Ok(AxisScale::Log),
+        (Some("symlog"), Some(linear_threshold)) => {
+            Ok(AxisScale::SymmetricLog { linear_threshold })
+        }
+        (Some("symlog"), None) => Err(PyValueError::new_err(format!(
+            "{axis}_scale symlog needs {axis}_linear_threshold"
+        ))),
+        (None | Some("linear" | "log"), Some(_)) => Err(PyValueError::new_err(format!(
+            "{axis}_linear_threshold needs {axis}_scale symlog"
+        ))),
+        (Some(_), _) => Err(PyValueError::new_err(format!(
+            "{axis}_scale must be linear, log, or symlog"
+        ))),
+    }
 }
 
 /// Parse native sampled-field allocation and generated-primitive limits with strict integer boundaries.
@@ -117,7 +203,8 @@ impl PySvgPlot {
     fn plotted(&self) -> usize {
         self.inner.plotted
     }
-    /// Return the number of omitted nonfinite items, without inferring convergence or feasibility.
+    /// Return the number of omitted items: a required value was nonfinite, or zero or negative on
+    /// a logarithmic axis. The count infers no convergence or feasibility.
     #[getter]
     fn skipped(&self) -> usize {
         self.inner.skipped
@@ -180,7 +267,10 @@ fn py_history(values: RealArray1, options: Option<&Bound<'_, PyDict>>) -> PyResu
     })
 }
 /// Draw aligned values against supplied increasing or nondecreasing physical coordinates without renumbering.
-#[pyfunction(name="history_xy_svg",signature=(coordinates,values,*,order="strictly-increasing",line="straight",options=None))]
+/// `line` takes the native `HistoryLine` names: "line" (straight segments), "stairs" (each value holds
+/// until the next record), or "stem" (a stem from zero to each value). With a logarithmic axis of
+/// `options`, a zero or negative value has no position: it is omitted and counted in `skipped`.
+#[pyfunction(name="history_xy_svg",signature=(coordinates,values,*,order="strictly-increasing",line="line",options=None))]
 fn py_history_xy(
     coordinates: RealArray1,
     values: RealArray1,
@@ -197,15 +287,8 @@ fn py_history_xy(
             ));
         }
     };
-    let line = match line {
-        "straight" => HistoryLine::Straight,
-        "step" => HistoryLine::Step,
-        _ => {
-            return Err(PyValueError::new_err(
-                "history line must be straight or step",
-            ));
-        }
-    };
+    let line = HistoryLine::from_name(line)
+        .ok_or_else(|| PyValueError::new_err("history line must be line, stairs, or stem"))?;
     Ok(PySvgPlot {
         inner: history_xy_svg(
             &coordinates.0.to_vec(),
@@ -710,7 +793,101 @@ pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(py_surrogate_residual, module)?)?;
     module.add_function(wrap_pyfunction!(py_surrogate_calibration, module)?)?;
     module.add_function(wrap_pyfunction!(py_box_history, module)?)?;
+    module.add_function(wrap_pyfunction!(py_component_boxes, module)?)?;
+    module.add_function(wrap_pyfunction!(py_component_regions, module)?)?;
     Ok(())
+}
+
+/// Parse the `style` mapping of the component figures into `ComponentPlotOptions`.
+///
+/// Keys: `overlay` (bool, default False: one panel per component), `columns` (panels per row of
+/// the tiles, or None for `ceil(sqrt(n))`), `titles` (one title per component, or empty), and
+/// `camera` (a camera mapping of three-coordinate panels, or None). Unknown keys raise
+/// `ValueError("unknown component plot option: {name}")`. The native figure checks the layout:
+/// `columns` or `titles` with an overlay, and a camera without a three-coordinate component, are
+/// input errors.
+fn component_plot_options(style: Option<&Bound<'_, PyDict>>) -> PyResult<ComponentPlotOptions> {
+    let mut result = ComponentPlotOptions::default();
+    for (key, value) in style.into_iter().flatten() {
+        match key.extract::<String>()?.as_str() {
+            "overlay" => result.overlay = checked_extract(&value)?,
+            "columns" => result.columns = checked_extract(&value)?,
+            "titles" => result.titles = checked_extract(&value)?,
+            "camera" => {
+                result.camera = if value.is_none() {
+                    None
+                } else {
+                    Some(super::plotting_scene::camera_options(Some(
+                        value.cast::<PyDict>()?,
+                    ))?)
+                }
+            }
+            name => {
+                return Err(PyValueError::new_err(format!(
+                    "unknown component plot option: {name}"
+                )));
+            }
+        }
+    }
+    Ok(result)
+}
+
+/// Draw the box of each component in that component's own coordinates.
+///
+/// Inputs: `lower` and `upper` (finite ordered bounds of the full design), `component_indices`
+/// (one to three distinct zero-based design-variable indices per component, for example
+/// `ComponentLayout.indices`), optional `variable_names` (one name per design variable), `style`
+/// (see `component_plot_options`), and `options` (each panel, or the overlay figure). A component
+/// solution space is a Cartesian product of component regions, so each component box can be
+/// drawn without a slice through the other components. Output: tiles sum the panel counts; an
+/// overlay counts boxes. `skipped` is 0. Errors (`ValueError`): the native input and layout
+/// errors, such as an index outside the bounds.
+#[pyfunction(name="component_boxes_svg",signature=(lower,upper,component_indices,*,variable_names=None,style=None,options=None))]
+fn py_component_boxes(
+    lower: RealArray1,
+    upper: RealArray1,
+    #[pyo3(from_py_with = checked_extract)] component_indices: Vec<Vec<usize>>,
+    variable_names: Option<Vec<String>>,
+    style: Option<&Bound<'_, PyDict>>,
+    options: Option<&Bound<'_, PyDict>>,
+) -> PyResult<PySvgPlot> {
+    Ok(PySvgPlot {
+        inner: component_boxes_svg(
+            &lower.0.to_vec(),
+            &upper.0.to_vec(),
+            &component_indices,
+            &variable_names.unwrap_or_default(),
+            &component_plot_options(style)?,
+            &plot_options(options)?,
+        )
+        .map_err(native_error)?,
+    })
+}
+
+/// Draw the candidate region of each component in that component's own coordinates.
+///
+/// Inputs: `slices` (one `CandidateSliceData` per component, from `candidate_slice` with one to
+/// three displayed coordinates; no model query happens here), optional `variable_names` (one list
+/// per slice, each empty or one name per design coordinate of that slice), `style` (see
+/// `component_plot_options`), and `options`. Output: tiles sum the panel counts; an overlay counts
+/// region triangles. Errors (`ValueError`): the native input and layout errors.
+#[pyfunction(name="component_regions_svg",signature=(slices,*,variable_names=None,style=None,options=None))]
+fn py_component_regions(
+    slices: Vec<PyRef<'_, PyCandidateSliceData>>,
+    variable_names: Option<Vec<Vec<String>>>,
+    style: Option<&Bound<'_, PyDict>>,
+    options: Option<&Bound<'_, PyDict>>,
+) -> PyResult<PySvgPlot> {
+    let slices: Vec<CandidateSliceData> = slices.iter().map(|slice| slice.inner.clone()).collect();
+    Ok(PySvgPlot {
+        inner: component_regions_svg(
+            &slices,
+            &variable_names.unwrap_or_default(),
+            &component_plot_options(style)?,
+            &plot_options(options)?,
+        )
+        .map_err(native_error)?,
+    })
 }
 
 /// Detached candidate geometry. Grid sampling is complete before this record is returned.

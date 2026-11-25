@@ -167,6 +167,16 @@
 
 ## Unreleased
 
+### Truss figure names and the wave-2 Python figures (breaking)
+
+- `designopt-plotting`: the `TrussData` and `TrussPlotOptions` fields take the DesignOptPy names (`node_positions`,
+  `connectivity`, `cross_section_areas`, `element_response`, `node_displacements`, `minimum_linewidth`,
+  `maximum_linewidth`, `show_bar_numbers`). Results do not change. See `crates/designopt-plotting/CHANGELOG.md`.
+  - `designopt-python` and the Python package follow the new names, rename the `history_xy_svg` line values to
+    `"line"` and `"stairs"`, and expose the new figure options, the point-optimization figures, the animation writers,
+    the hull, palette, azimuth-turn, truss-structure, and component figures, and the new X-Ray and batch-table options.
+    See `crates/designopt-python/CHANGELOG.md` and `python/CHANGELOG.md`.
+
 ### Shared option, evidence, and reason names with DesignOptPy (breaking; result signal)
 
 - `designopt-core`: `relative_step` is `use_relative_step_size` in the stencil and differentiation

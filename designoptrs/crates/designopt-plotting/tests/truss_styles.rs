@@ -26,11 +26,11 @@ fn fixture_displacement() -> Array2<f64> {
 /// no responses.
 fn fixture<'a>(nodes: &'a Array2<f64>, displacement: &'a Array2<f64>) -> TrussData<'a> {
     TrussData {
-        nodes: nodes.view(),
-        members: &[[0, 1], [1, 2]],
-        areas: Some(&[1.0, 2.0]),
-        responses: None,
-        displacement: Some(displacement.view()),
+        node_positions: nodes.view(),
+        connectivity: &[[0, 1], [1, 2]],
+        cross_section_areas: Some(&[1.0, 2.0]),
+        element_response: None,
+        node_displacements: Some(displacement.view()),
     }
 }
 
@@ -155,7 +155,7 @@ fn layer_styles_override_shared_and_default_styles() {
 fn bar_number_style_sets_size_color_and_chip() {
     let (nodes, displacement) = (fixture_nodes(), fixture_displacement());
     let mut style = TrussPlotOptions {
-        member_numbers: true,
+        show_bar_numbers: true,
         bar_number_options: TrussTextStyle {
             fontsize: Some(16.0),
             color: Some([0x22, 0x33, 0x44]),
@@ -224,7 +224,7 @@ fn invalid_truss_styles_are_input_errors() {
     }
     for size in [0.0, 64.5, f64::NAN] {
         let style = TrussPlotOptions {
-            member_numbers: true,
+            show_bar_numbers: true,
             bar_number_options: TrussTextStyle {
                 fontsize: Some(size),
                 ..TrussTextStyle::default()

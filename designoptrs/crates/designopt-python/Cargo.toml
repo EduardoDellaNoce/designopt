@@ -12,7 +12,7 @@ crate-type = ["cdylib", "rlib"]
 
 [features]
 default = []
-python = ["dep:pyo3", "dep:numpy", "dep:designopt-truss", "dep:designopt-surrogate", "dep:designopt-xray", "dep:designopt-regions", "dep:designopt-io", "dep:designopt-plotting", "dep:serde", "dep:serde_json"]
+python = ["dep:pyo3", "dep:numpy", "dep:designopt-truss", "dep:designopt-surrogate", "dep:designopt-xray", "dep:designopt-regions", "dep:designopt-io", "dep:designopt-plotting", "designopt-plotting/gif-export", "dep:serde", "dep:serde_json"]
 
 [dependencies]
 designopt-core.workspace = true

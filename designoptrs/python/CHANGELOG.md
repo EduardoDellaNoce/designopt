@@ -41,6 +41,86 @@
 
 ## Unreleased
 
+- **Breaking.** `history_xy_svg(line=...)` takes the DesignOptPy names `"line"` (default, was `"straight"`) and
+  `"stairs"` (was `"step"`), and the new `"stem"` (a stem from zero to each value). No alias; an old name raises
+  `ValueError("history line must be line, stairs, or stem")`. Results do not change for the renamed values.
+- **Breaking.** `truss_diagnostic_svg` keywords take the DesignOptPy names: `nodes` -> `node_positions`, `members` ->
+  `connectivity`, `areas` -> `cross_section_areas`, `responses` -> `element_response`, `displacement` ->
+  `node_displacements`. `TrussPlotOptions` keys: `min_line_width` -> `minimum_linewidth`, `max_line_width` ->
+  `maximum_linewidth`, `member_numbers` -> `show_bar_numbers`. No alias; an old key raises
+  `ValueError("unknown truss plot option: <name>")`.
+- `TrussPlotOptions` accepts `truss_options`, `undeformed_options`, and `deformed_options` (`TrussLineStyle`:
+  `color`, `linewidth`, `linestyle` `"solid"`/`"dashed"`/`"dotted"`; a layer field wins over `truss_options`, which wins
+  over the layer default) and `bar_number_options` (`TrussTextStyle`: `fontsize`, `color`, `bbox`). Unknown nested keys
+  raise `ValueError("unknown truss line option: <name>")` or `ValueError("unknown truss label option: <name>")`.
+- `PlotOptions` accepts `x_scale` and `y_scale` (`"linear"` default, `"log"`, `"symlog"`) with `x_linear_threshold` and
+  `y_linear_threshold`, required with `"symlog"` and an error otherwise. `history_svg`, `history_xy_svg`, and
+  `diagnostic_svg` honor the scales; every other figure raises `ValueError` for a scale that is not linear. On a
+  logarithmic axis a zero or negative value has no position: it is omitted and counted in `SvgPlot.skipped`.
+- `PlotOptions` accepts the text sizes `text_font_size`, `axes_font_size`, `label_font_size`, `title_font_size`, and
+  `legend_font_size` (pixels; defaults 12, 14, 16, 18, 14: no visible change) and `interpreter` (`"tex"` default, which
+  draws powers such as `m^3` as superscripts, or `"none"`; `"latex"` raises `ValueError("interpreter must be tex or
+  none")`, because an SVG writer has no TeX engine).
+- `PlotOptions` accepts `figure_size` (`[width, height]`) and `figure_size_units` (`"px"` default, `"pt"`, `"in"`, `"cm"`,
+  `"mm"`; 96 pixels per inch). `figure_size` with `width` or `height`, and `figure_size_units` without `figure_size`,
+  raise `ValueError`.
+- `Scene3d` accepts `axis_limits` (one `[low, high]` range per coordinate) and `title`; `definition` returns both.
+- Visible change: `diagnostic_svg` honors `equal_aspect=True`/`False` (before, it kept independent scales). A
+  `ColorCategory`, a `SceneLegendEntry`, or another legend entry with an empty label is no longer drawn.
+- Add the point-optimization result views `point_optimization_results_svg(iterations, designs, objective_values,
+  lower_bounds, upper_bounds, *, feasible=None, landscape=None, gradient=None, style=None, options=None)` (returns
+  `PointResultFigure` with `figure` and the drawn `panels`), `pareto_archive_svg`, `scalarized_objectives_svg`, and
+  `design_variable_summaries_svg` (one `SvgPlot` per variable). Their `style` keys are the native option fields;
+  `line_type` takes `"line"`, `"stairs"`, `"stem"`, `"semilogx"`, `"semilogy"`, and `"loglog"`. A names key of `None`
+  gives the default names, and an empty sequence raises the name-count `ValueError`.
+- Add the progress views `objective_progress_svg`, `gradient_progress_svg`, `line_search_progress_svg`,
+  `constraint_progress_svg`, and `population_progress_svg(frames, initial_population, lower, upper, *, ...)`, with
+  `frame=None` (static view) or `frame=k`, and the helpers `objective_progress_pairs`, `population_matrix_pairs`,
+  `POPULATION_MATRIX_VARIABLES`, `design_limits`, and `line_search_curve_step_sizes`.
+- Add `objective_landscape(fixed_design, first, second, x_limits, y_limits, lower, upper, objective, *,
+  resolution=100, max_evaluations=1000000, batch_size=None)` with a Python batch callable, the class `LandscapeGrid`
+  (`x`, `y`, `values`, `unavailable_points`, `quantile_levels`, `contours`), and `check_landscape_budget`. The cap is
+  checked before the first call; the first exception of the callable is raised unchanged.
+- Add `write_frame_sequence(parent, name, plots, *, ...)` (numbered SVG frames and `frames.json`, published as one set)
+  and `write_gif(path, plots, *, ...)`. The wheel now builds the native GIF writer (`designopt-plotting/gif-export`).
+- The stub `__all__` lists `box_history_svg`, `surrogate_residual_svg`, and `surrogate_calibration_svg`.
+- `read_box_batch_cases` and `read_component_batch_cases` accept `delimiter: str | None = None`. None keeps the suffix
+  rule (comma for `.csv`, tab for `.tsv`, detection from the header line for `.txt` and `.dat`); one ASCII character
+  replaces it for every delimited-text suffix. An invalid character raises `ValueError("delimiter must be one ASCII
+  character other than a double quote, a line break, or NUL")`, and a delimiter with a workbook path raises `ValueError`.
+  Results do not change without the keyword.
+- `Workbook.read`, `read_workbook_model_data`, `read_box_batch_cases`, `read_component_batch_cases`, and
+  `read_xray_workbook` read OpenDocument spreadsheets: a path with the suffix `.ods` in any letter case is read as ODS.
+  The readers also accept the delimited-text suffixes `.tsv`, `.txt`, and `.dat` for batch tables (see `SSO_INTERFACES.md`).
+- `XRaySession.results_workbook()` returns the XLSX bytes of the results workbook of the current projections (sheet
+  `Results` and the column description sheet `Columns`), and `export_results_workbook(path)` writes it to a new file.
+  Stale projections raise `RuntimeError`; an existing destination raises `OSError`.
+- `XRayDomain.trim_stored_box` and `XRaySession.trim_stored_box` accept `measure`, `ordering`, and `trimmer` (default
+  None, the built-in strategies) with the call protocols of `optimize_box`. A value that is not callable raises
+  `TypeError`; the first exception of a strategy is raised unchanged. Results do not change without them.
+- `XRAY_INTERFACES.md` documents the configuration fields `display`, `performance_deficit_options`,
+  `physical_deficit_options`, `marker_criterion: null`, and `source_workbook`, which reach Python through
+  `configuration_json` and `XRayDomain.from_json`.
+- **Breaking.** The X-Ray workbook Other Options name `batch_size` is now `maximum_evaluation_batch_size`, the shared
+  option name. `read_xray_workbook` rejects a `batch_size` row as an unknown name. No alias.
+- Add `convex_hull_svg(points, facet_indices, *, options=None)` (one or two coordinates) and
+  `convex_hull_scene(points, facet_indices)` (three coordinates, one translucent triangle per facet). Both draw supplied
+  facets and never compute or repair a hull; `plotted` is the facet count.
+- Add `color_palette_ibm(index=None)`, `color_palette_okabe_ito(index=None)`, and `color_palette_tol(index=None,
+  palette_type="bright")`. They return float arrays of shape `(n, 3)` in [0, 1] in request order. A Boolean request
+  raises `ValueError`. `palette_type` takes exact lowercase names (no case folding, unlike DesignOptPy).
+- Add `azimuth_rotation_frame_count(rotation=None)`, `azimuth_rotation_frame(scene, camera, frame, *, rotation=None,
+  options=None)` (returns `index`, `camera`, and `plot`; every frame of a turn has one size), and
+  `azimuth_rotation_gif(scene, camera, path, *, rotation=None, options=None, gif_options=None)` with the GIF keys `loop`,
+  `duration`, `comment`, `scale`, and `quantization_speed`.
+- Add `truss_structure_svg(node_positions, connectivity, *, node_forces=None, prescribed_displacements=None,
+  cross_section_areas=None, initial_design=None, initial_displacements=None, optimized_design=None,
+  optimized_displacements=None, sample_designs=None, sample_displacements=None, style=None, options=None)` with the
+  `TrussStructureOptions` and `TrussDeformationOptions` records, and `movable_node_positions(designs, definition)`.
+- Add `component_boxes_svg(lower, upper, component_indices, *, variable_names=None, style=None, options=None)` and
+  `component_regions_svg(slices, *, variable_names=None, style=None, options=None)` with the style keys `overlay`,
+  `columns`, `titles`, and `camera` (`ComponentPlotOptions`).
+
 - Result signal: `optimize_constrained` with `method="penalty"` or `"barrier"` keeps the native 100 outer iterations when
   `common.max_iterations` is omitted. Before, both methods stopped after 50 outer iterations, with or without a `common`
   record. A run that reached 50 outer iterations can now run up to 100 and report another point, status, and counts.

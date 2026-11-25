@@ -12,6 +12,10 @@ Archive reads inspect ZIP entries in memory and never extract files.
 
 `Workbook` retains literal cell values, sheet order, and ragged row positions.
 The writer never interprets text as a formula. Readers expose saved formula results.
+`Workbook.read` and `read_workbook_model_data` read XLSX and OpenDocument spreadsheet (ODS) files.
+A path whose suffix is `.ods` in any letter case is read as ODS; every other path is read as XLSX.
+An ODS file passes a bounded preflight of every sheet first. Its error results read as error cells, and its empty
+text reads as an empty cell. `Workbook.write` writes XLSX only.
 Dates and errors remain typed text. Empty cells differ from zero, false, empty text, and NaN.
 Workbook formatting, formulas, macros, and links are outside this value-table contract.
 

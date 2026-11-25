@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Truss figure field names
+
+- **Breaking.** `TrussData` fields take the DesignOptPy names: `nodes` -> `node_positions`, `members` -> `connectivity`,
+  `areas` -> `cross_section_areas`, `responses` -> `element_response`, and `displacement` -> `node_displacements`.
+  `TrussPlotOptions` fields: `min_line_width` -> `minimum_linewidth`, `max_line_width` -> `maximum_linewidth`, and
+  `member_numbers` -> `show_bar_numbers`. No alias. `TrussDeformationOptions` already used the new names. Results do not change.
+
 ### Evolution series legends and projection figure styles
 
 - Visible change: a series legend of `component_evolution_svg` and `component_evolution_scene`

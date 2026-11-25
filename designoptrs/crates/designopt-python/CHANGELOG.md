@@ -6,6 +6,53 @@
 
 ## Unreleased
 
+- **Breaking.** `history_xy_svg(line=...)` reads its value through `HistoryLine::from_name`: `"line"` (default, was
+  `"straight"`), `"stairs"` (was `"step"`), and `"stem"`. No alias; another name raises
+  `ValueError("history line must be line, stairs, or stem")`.
+- **Breaking.** `truss_diagnostic_svg` follows the renamed native `TrussData` and `TrussPlotOptions` fields: keywords
+  `node_positions`, `connectivity`, `cross_section_areas`, `element_response`, `node_displacements`, and style keys
+  `minimum_linewidth`, `maximum_linewidth`, `show_bar_numbers`. No alias.
+- The truss `style` reader accepts `truss_options`, `undeformed_options`, `deformed_options` (`TrussLineStyle`, with
+  `linestyle` through `LinePattern::from_name`) and `bar_number_options` (`TrussTextStyle`). Unknown nested keys raise
+  `unknown truss line option: <name>` or `unknown truss label option: <name>`. `Scene3d` lines read and write their
+  pattern through `LinePattern::from_name` and `as_str`, with the same message as before.
+- `plot_options` reads `x_scale`, `y_scale`, `x_linear_threshold`, `y_linear_threshold` (`AxisScale`; `"symlog"` needs
+  its threshold, and a threshold needs `"symlog"`), the five text sizes, `interpreter` (`TextInterpreter::from_name`;
+  `"latex"` raises `interpreter must be tex or none`), and `figure_size` with `figure_size_units`
+  (`PlotOptions::set_figure_size` with `LengthUnit::from_name`, after the other keys; it cannot be combined with `width`
+  or `height`). Results do not change for omitted keys.
+- `Scene3d` takes `axis_limits` and `title` and returns them in `definition`.
+- New `plotting_point_results.rs`: `point_optimization_results_svg`, `pareto_archive_svg`, `scalarized_objectives_svg`,
+  and `design_variable_summaries_svg` with `style` readers of the native option records. `line_type` goes through
+  `HistoryRenderer::from_name`. A `None` names value maps to the native empty list (default names); an explicit empty
+  sequence raises the name-count error, because the native record would read it as the default.
+- New `plotting_progress.rs`: `objective_progress_svg`, `gradient_progress_svg`, `line_search_progress_svg`,
+  `line_search_curve_step_sizes`, `constraint_progress_svg`, `population_progress_svg` (with `initial_population` as the
+  second argument), `objective_progress_pairs`, `population_matrix_pairs`, `design_limits`, and
+  `POPULATION_MATRIX_VARIABLES`. Contour backgrounds are `ContourData` objects.
+- New `plotting_landscape.rs`: `objective_landscape` with a Python batch callable (first exception kept by
+  `callback_failure` and raised unchanged; returned values are flattened, as DesignOptPy does), the frozen class
+  `LandscapeGrid`, and `check_landscape_budget`. `LandscapeGrid::data` has no binding (a borrowed view).
+- New `plotting_animation.rs`: `write_frame_sequence`, `write_gif`, `FRAME_MANIFEST_FILE`, and `FRAME_SEQUENCE_SCHEMA`.
+  The `python` feature enables `designopt-plotting/gif-export`, so the wheel builds `resvg` and `gif`.
+- `read_box_batch_cases` and `read_component_batch_cases` take `delimiter` (one ASCII character mapped to
+  `BatchTableOptions::delimiter`; another text raises the native `ValueError` message). The workbook readers document
+  `.ods` input (`read_workbook` and its callers).
+- `XRaySession` gains `results_workbook` and `export_results_workbook` over the native session methods.
+- `XRayDomain.trim_stored_box` and `XRaySession.trim_stored_box` take `measure`, `ordering`, and `trimmer` through the
+  new shared `xray::stored_trim` and `trim_stored_box_with`. The Python trimmer adapter `sso::PythonTrimmer` is now
+  shared with the box SSO binding. A value that is not callable raises `TypeError` before any trim work.
+- `plotting_scene.rs` binds `convex_hull_svg` and `convex_hull_scene` (facet rows copied into a native index matrix;
+  ragged rows raise `ValueError`), `azimuth_rotation_frame_count`, `azimuth_rotation_frame`, and `azimuth_rotation_gif`
+  (`AzimuthRotationOptions` keys; GIF keys `loop` -> `loop_count` and `duration` -> `frame_delay_milliseconds`), and
+  `truss_structure_svg` (`TrussStructureData` keywords; `TrussStructureOptions` and `TrussDeformationOptions` style keys,
+  with `truss_options` merged over the default shared style of each truss kind).
+- New `plotting_palettes.rs`: `color_palette_ibm`, `color_palette_okabe_ito`, and `color_palette_tol` over the native
+  `ColorChoice` requests and `TolPalette::from_name`. A Boolean is rejected before integer extraction.
+- `plotting.rs` binds `component_boxes_svg` and `component_regions_svg` with the `ComponentPlotOptions` style keys.
+- `truss_batches.rs` binds `movable_node_positions` (a float64 array of shape `(n_samples, n_nodes, n_dimensions)`).
+  The GIF summary dictionary is shared by `write_gif` and `azimuth_rotation_gif` (`plotting_animation::gif_summary`).
+- None of these changes alters an existing count, status, or default.
 - Result signal: `optimize_constrained` with `method="penalty"` or `"barrier"` starts the `common` controls from the native
   `PenaltyOptions::default().common`, so an omitted `max_iterations` keeps 100 outer iterations. Before, both methods started
   from the generic `ConstrainedOptions::default()` and stopped after 50 outer iterations, with or without a `common` record.

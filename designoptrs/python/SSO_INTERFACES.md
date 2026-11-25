@@ -1036,10 +1036,10 @@ def descriptive_statistics(values: Sequence[float | None]) -> DescriptiveStatist
 def paired_difference_statistics(pairs: Sequence[tuple[float | None, float | None]]) -> DescriptiveStatistics:
     ...
 
-def read_box_batch_cases(path: str | PathLike[str], *, fixed_options: BoxSsoOptions | None=None, sheet: str | None=None) -> list[BoxBatchCase]:
+def read_box_batch_cases(path: str | PathLike[str], *, fixed_options: BoxSsoOptions | None=None, sheet: str | None=None, delimiter: str | None=None) -> list[BoxBatchCase]:
     ...
 
-def read_component_batch_cases(path: str | PathLike[str], *, fixed_options: ComponentSsoOptions | None=None, sheet: str | None=None) -> list[ComponentBatchCase]:
+def read_component_batch_cases(path: str | PathLike[str], *, fixed_options: ComponentSsoOptions | None=None, sheet: str | None=None, delimiter: str | None=None) -> list[ComponentBatchCase]:
     ...
 
 def write_batch_cases(path: str | PathLike[str], cases: Sequence[LiteralBatchCase], *, sheet: str | None=None) -> None:
@@ -1558,7 +1558,15 @@ Component metrics retain `final_measure=None` when geometry measurement is unava
 The `membership-tolerance` tag identifies comparison unavailability caused by a positive explicit membership tolerance.
 Batch failures preserve original Python callback errors; other native failures identify the case.
 Sample variance uses `n-1`; one observation leaves variance and standard error unavailable.
-CSV/XLSX case tables use the bounded native literal grammar. Blank cells inherit fixed options.
+Case tables are delimited text (`.csv`, `.tsv`, `.txt`, `.dat`), Office Open XML workbooks (`.xlsx`, `.xlsm`, `.xltx`,
+`.xltm`; no macro runs), or OpenDocument spreadsheets (`.ods`). Another suffix, such as `.xls`, raises `ValueError`. `sheet` selects a workbook sheet by its exact name;
+None takes the first sheet. They use the bounded native literal grammar. Blank cells inherit fixed options.
+The readers choose the delimiter of delimited text by suffix: a comma for `.csv`, a tab for `.tsv`, and detection from
+the header line for `.txt` and `.dat`. `delimiter` (one ASCII character) replaces that rule for every delimited-text
+suffix, for example `delimiter=";"` for a semicolon table saved as `.csv`. A double quote, a line break, NUL, a longer
+text, or a non-ASCII character raises `ValueError("delimiter must be one ASCII character other than a double quote,
+a line break, or NUL")`. A delimiter with a workbook path also raises `ValueError`, because a workbook has no delimiter.
+`write_batch_cases` writes comma-separated CSV or XLSX and takes no delimiter.
 The headers `id` and `reference_id` are required. Other columns are the option names of DesignOptPy, compared exactly, as `crates/designopt-sso/batch.md` lists them.
 An unknown column is an error, even when its cells are blank. Several `save_*` columns can set one Rust retention field, which is then true when any of them is true.
 `Inf` means no limit on the documented caps, and `[]` sets an optional field to `None`. Case identifiers compare exactly.
