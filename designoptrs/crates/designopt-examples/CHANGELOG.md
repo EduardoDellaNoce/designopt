@@ -2,6 +2,31 @@
 
 ## Unreleased
 
+### Continuous-area case figures (breaking)
+
+- **Breaking:** replace `continuous_area_stiffness::case_comparison_plots` with `case_figures(run) -> Result<Vec<NamedPlot>>`,
+  without an alias. It returns the figures of one run, named relative to the run's case folder, in the order of the
+  DesignOptPy study: the bar region figures `ComponentSolutionSpace1` and `ComponentSolutionSpace2` (for a run with a
+  component method and at most three divisions); then, when every method retained at least one iteration, the
+  `sso_metric_views` of each method in `ResultsBox/`, `ResultsPlanarTrimming/`, and `ResultsCornerRemoval/`, and the
+  `sso_comparison_views` of the methods in `ResultsComparison/`, with the method labels and colors. A region figure has
+  one panel per component method, titled "Bar b, <method>", drawn by `component_regions_svg` over one shared envelope of
+  that bar's regions, with the grid steps 0.001, 0.01, and 0.05 for one, two, and three divisions. The former three
+  plots (normalized measure, purity, and growth rate per iteration) are gone; the metric and comparison views show these
+  histories and more.
+- `application_continuous_area_stiffness` writes these figures below `Divisions-<n>/Sample-<count>/Seed-<seed>` (before:
+  three plots in `ResultsComparison`). `--no-case-figures` still skips them. Each part of a figure name is joined on its
+  own, so the printed paths keep the separator of the platform. The run-logger threshold does not change.
+- Add `sso_figures::region_slice(region, envelope, step_size)`: classify a whole candidate region of one to three
+  coordinates on a grid over its plot envelope, or over a supplied envelope of the same dimension, for region figures.
+  A region classification error is an evaluation error. The private evolution helper that had this name is now
+  `evolution_region_slice`, without a behavior change.
+- Host differences to DesignOptPy, stated in the `case_figures` documentation: SVG files; the metric views keep their
+  view colors (the Rust views take no line color); the box is blue, as in the other figures of the study (DesignOptPy
+  black); the region figures draw one panel per method with the green fill of accepted designs instead of one axes
+  with the method colors, and the surfaces of three divisions have opacity 0.25 (DesignOptPy 0.1).
+- Result signal: none. The study results, counts, and printed lines do not change; only the saved figures change.
+
 ### Batch figures
 
 - Add the module `batch_figures`: `batch_box_metric_svgs` and `batch_component_metric_svgs` draw the per-run views
