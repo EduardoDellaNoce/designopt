@@ -506,6 +506,13 @@ a clique commonality heuristic, a repeated genetic algorithm family search, and 
 starts. The cost summary compares each family with the independent designs.
 A call without options runs the full study (`UavStudyOptions::default()`), a long run.
 `--fast-first-run` runs every step with small budgets; its regions are much smaller, so fewer products share a design.
+The flat evaluation allowances have the DesignOptPy names and these units: `family_maximum_evaluations` (`--family-evaluations`)
+evaluated designs of each assignment cost search; `commonality_maximum_evaluations` (`--commonality-evaluations`) candidate
+rows of each commonality search, known candidates included; `compensation_maximum_evaluations` (`--compensation-evaluations`)
+and `recovery_maximum_evaluations` (`--recovery-evaluations`) objective and constraint callback rows of each B-space search
+(native SQP, numerical derivative probes included) and of each full-design recovery; `individual_maximum_evaluations`
+(`--individual-evaluations`) objective and constraint callback rows of each independent-design search. The solvers differ
+from the SciPy and pattern-search solvers of DesignOptPy, so an equal allowance does not mean equal work or equal results.
 `--preview` (`UavStudyOptions::run_optimization` false) evaluates the stored design of each product with the model
 (`preview_stored_designs`), prints one line per product and `Preview only. Run without --preview to run steps 1 to 7.`,
 and runs no search and draws no figure:

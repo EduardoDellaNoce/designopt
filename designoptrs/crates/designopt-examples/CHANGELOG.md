@@ -60,6 +60,9 @@
   `<name> metaheuristic runs (N = <runs>, failed = <runs without a finite cost>)`, as DesignOptPy draws it. It replaces
   `component-<k>-<name>-metaheuristic-runs.svg`, a scatter of the finite run costs against the run number.
 - The figures of `application_uav_product_family` list no convergence or work-count figure yet.
+- Documentation: `UavStudyOptions::compensation_maximum_evaluations` and `compensation_study` state the unit of the
+  B-space allowance, objective and constraint callback rows of the native SQP including numerical derivative probes
+  (formerly "model rows"); the README names the unit of each flat allowance. Result signal: none.
 
 ### Batch figures
 

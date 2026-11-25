@@ -211,7 +211,8 @@ functions of the `uav_product_family` module, and the binary calls them in order
    The A-space holds the shared motor, frame, controller, and battery coordinates (early decisions); the B-space holds
    the propeller coordinates (late decisions). For each product, a seed search from Latin hypercube starts collects
    qualified full designs, and component SSO grows A-space regions in which a native SQP propeller search (allowance
-   `compensation_maximum_evaluations`, 3000 rows) evaluates each sample. The shared family is searched, the cheapest
+   `compensation_maximum_evaluations`, 3000 objective and constraint callback rows of the native SQP, including numerical
+   derivative probes) evaluates each sample. The shared family is searched, the cheapest
    shared design of each product is fixed, and a propeller seed search (or a full-design recovery that keeps the shared
    coordinates, allowance `recovery_maximum_evaluations`, 1000) gives the start of a propeller region. Each propeller
    search starts a new generator `ChaCha8Rng::seed_from_u64(random_seed)`, so every product sees the same random

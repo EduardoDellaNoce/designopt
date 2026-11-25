@@ -213,7 +213,9 @@ pub struct UavStudyOptions {
     /// Sampled starts of each seed search of step 4. None uses ten per searched coordinate:
     /// 130 for the full-design seeds and 30 for the propeller seeds of each product. Default None.
     pub compensation_seed_maximum_attempts: Option<usize>,
-    /// Allowance of each B-space (propeller) search of step 4, in model rows. Positive. Default 3000.
+    /// Allowance of each B-space (propeller) search of step 4, in objective and constraint callback rows of the
+    /// native SQP, including numerical derivative probes (`ConstrainedOptions::max_evaluations`). Positive. Default 3000.
+    /// An exhausted allowance stops that search, so a rejected A-space sample can be a search miss.
     pub compensation_maximum_evaluations: usize,
     /// Allowance of each full-design recovery of step 4, in callback rows. Positive. Default 1000.
     pub recovery_maximum_evaluations: usize,
@@ -1745,7 +1747,8 @@ impl CompensationStudy {
 ///
 /// Theory and limits: an accepted A-space label is verified by a found propeller design, but a
 /// rejected label can be a search miss. Each A-space sample costs one B-space search of up to
-/// `compensation_maximum_evaluations` model rows, so this step costs far more than step 2.
+/// `compensation_maximum_evaluations` objective and constraint callback rows of the native SQP, including numerical
+/// derivative probes, so this step costs far more than step 2.
 #[allow(
     clippy::too_many_arguments,
     reason = "The problem, catalogues, seeds, settings, stream, and progress are independent inputs."
