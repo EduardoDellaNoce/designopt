@@ -837,12 +837,22 @@ def swarm_order_two_terms(
     A particle moves by ``v[t+1] = w v[t] + c1 R1 (p - x[t]) + c2 R2 (g - x[t])`` and
     ``x[t+1] = x[t] + v[t+1]``, with independent uniform draws ``R1, R2`` in ``[0, 1]``. The
     stagnation assumption keeps the personal best ``p`` and the swarm best ``g`` fixed and
-    ignores velocity clipping and bounds. The offset ``y`` from the weighted attractor then
-    follows ``y[t+1] = (1 + w - phi[t]) y[t] - w y[t-1]`` with the random attraction
-    ``phi = c1 R1 + c2 R2``. Its mean ``E`` and variance ``V`` are the values above. The first
-    moment of ``y`` settles when ``0 < E < 2 (1 + w)`` and ``|w| < 1``; the second moment, the
-    spread of the particle, settles exactly when ``left > right`` for ``-1 < w < 1`` (Poli
-    2009). The order-2 test is the stronger one.
+    ignores velocity clipping and bounds. For a fixed center ``a``, the offset ``y = x - a``
+    then follows
+    ``y[t+1] = (1 + w - phi[t]) y[t] - w y[t-1] + c1 R1 (p - a) + c2 R2 (g - a)``
+    with the random attraction ``phi = c1 R1 + c2 R2``. Its mean ``E`` and variance ``V`` are
+    the values above. The last term is a random forcing. When ``p = g``, the center ``a = p``
+    removes it, and the recurrence is homogeneous. When ``p`` differs from ``g`` and both
+    coefficients are positive, no fixed center removes it. The weighted attractor
+    ``a = (c1 p + c2 g) / (c1 + c2)`` then gives the forcing a zero mean.
+
+    The forcing adds constant terms and first-moment terms to the recursions of the moments of
+    ``y``. It does not change their eigenvalues, so the same tests hold with and without it.
+    The first moment of ``y`` settles at one fixed point from every start exactly when
+    ``0 < E < 2 (1 + w)`` and ``|w| < 1``. The first and second moments together settle at one
+    fixed point from every start exactly when ``left > right`` for ``-1 < w < 1`` (Poli 2009).
+    The order-2 test is the stronger one. The settled spread of the particle is zero when a
+    center removes the forcing and positive otherwise.
 
     For ``c1 = c2 = c`` the test reduces to ``c < 12 (1 - w**2) / (7 - 5 w)``. A test of the sum
     ``c1 + c2 < 24 (1 - w**2) / (7 - 5 w)`` is not correct for ``c1 != c2``: ``w = 0.7298``,
