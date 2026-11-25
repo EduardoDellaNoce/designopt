@@ -110,7 +110,9 @@ Worked example for `2 <= y <= 5` with `s = 3`, computed with `measure_to_deficit
 
 Configure `MappingEvaluator` and `BoxSsoOptions`, then call `optimize_box`.
 Inspect the bounds and retained evidence in `BoxOptimizationResult`.
-The example searches for a box inside a circular region of good designs.
+Part 1 searches for a box inside a circular region of good designs.
+Part 2 searches for a box inside a ball of good designs in three variables.
+`run()` returns a `BoxLesson` record with both search results (`disk` and `sphere`), the analytic cube, the two comparison rows, and the evaluated sphere projections.
 
 SSO searches for a region of good designs.
 Starting from a good seed design, the algorithm grows the box and trims it using sampled evaluator labels.
@@ -118,8 +120,15 @@ Box bounds provide interpretable variable ranges for design and manufacturing de
 Finite samples guide the search.
 They cannot prove that every point in the returned box is good.
 
-Checks that the lesson provides:
+How growth and trimming work, in two variables: suppose the square `[-2, 2]^2` grows to `[-4, 4]^2` inside the disk of radius 5.
+Its corner `(4, 4)` has the squared distance 32 > 25, so samples near the corners are bad.
+Trimming moves box faces inward until the sampled bad designs are outside.
+The rectangle `[-3, 3] x [-4, 4]` is one good trim: its corners lie on the circle, and its area is 48.
+The exploration phase grows and trims; the consolidation phase samples again and only trims.
 
+Checks that Part 1 (the disk) provides:
+
+- The search starts at the origin inside `[-1.5, 1.5]^2`.
 - The analytic reference is the largest square inside the unit circle, with half-width `1/sqrt(2)` (about 0.7071) and area 2.
 - `sampled_purity(box)` checks the returned box with new samples from a separate generator.
 - The lesson prints the squared radius of the box corner farthest from the origin.
@@ -137,6 +146,39 @@ A note in the measure view gives the independent purity of the returned box.
 No box inside the circle has a larger area.
 A final measure above the reference therefore proves that the box holds bad designs that the finite samples did not find.
 A saved run keeps these views in the `metrics` subfolder of the run folder.
+
+Part 2 (the sphere): a design `[x1, x2, x3]` is good when its distance from the origin is at most 5.
+The search starts at `[3, 0, 0]` inside `[-6, 6]^3`, with 100 samples per iteration and 20 exploration and 20 consolidation iterations (`sphere_options()`).
+The lesson prints the stopping reason, the iteration and evaluation counts, and the returned box.
+
+- The analytic reference is the largest cube in the ball.
+  A centered cube with half-width `a` has its farthest corner at the distance `sqrt(3) * a`, so `a = 5/sqrt(3)` (about 2.8868), and the volume is `(10/sqrt(3))^3` (about 192.4501).
+- `sphere_box.png` shows the sphere (green, the limit of good designs), the returned box (blue), the largest cube (dashed), and the initial design in one 3-D view.
+  `run(keep_figures=True)` keeps it open, so you can rotate it at a Python prompt.
+- `sphere_projection.png` has three panels, one per coordinate pair (`x1, x2`), (`x1, x3`), and (`x2, x3`).
+  Each panel varies its pair over the design space and draws the third coordinate inside the returned box.
+  Good designs are green dots and bad designs are red crosses. A projection is a view; it does not change the box.
+- A saved run also saves the convergence views of the sphere search in `sphere_metrics`, with the cube volume as the reference measure.
+  These views are saved and closed at once and never shown, so the lesson keeps at most 13 figures open.
+
+After both parts, the lesson prints one reference comparison table:
+
+```text
+Size and sampled purity of the result (10000 uniform validation samples per region)
+  Region                           Volume  Reference    Ratio   Purity
+  Disk box (2 variables)            2.057          2    1.029   0.9968
+  Sphere box (3 variables)          215.3      192.5    1.119   0.9984
+```
+
+- The ratio divides the box volume by the reference volume.
+  The problem has no physical feasibility requirement, so a ratio above 1 proves that the box holds bad designs, even with a sampled purity close to 1.
+  A larger box is therefore not a better box.
+- Sampled purity is the fraction of good designs among new uniform validation designs.
+  Its standard error `sqrt(p(1 - p)/n)` is at most 0.005 for 10,000 designs. A purity of 1 does not prove that every design is good.
+- The disk row uses the draws of `sampled_purity` (seed 29). The sphere row uses `estimate_solution_space_purity` with its own seed, 31, and `validation_samples` designs.
+  When `validation_samples` is not 10,000, the lesson prints one table per part, because the header states one count.
+- Both searches start from full copies of one start generator, so they do not depend on each other, and a supplied generator does not advance.
+  The projection designs continue the sphere search generator after the search, so they never change the box.
 
 **Prerequisites:** Tutorial 01.
 

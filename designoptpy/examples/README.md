@@ -91,6 +91,7 @@ A script run and a plain function call print, save, and show the same output.
   Then they open the interactive X-Ray window.
 - The continuous-area and drone product-family studies also make many diagnostic figures, the case figures.
   A study saves each case figure and closes it at once. It shows only its summary figures.
+  Tutorial 02 treats the convergence views of its sphere search the same way: it saves them in `sphere_metrics` and closes them at once.
 - `point_optimization.py` and `starting_recipes.py` call two entry functions, so each script run creates two run folders.
 
 These scripts have figures or a window:
@@ -163,20 +164,19 @@ For example, configure a shorter box lesson explicitly:
 from designoptpy.sso import BoxSsoOptions
 from examples.tutorials.tutorial_02_box_solution_space import run
 
-result = run(
-    options=BoxSsoOptions(
-        number_samples=40,
-        maximum_iterations=4,
-        maximum_exploration_iterations=2,
-        maximum_consolidation_iterations=2,
-    ),
-    rng=7,
+short = BoxSsoOptions(
+    number_samples=40,
+    maximum_iterations=4,
+    maximum_exploration_iterations=2,
+    maximum_consolidation_iterations=2,
 )
-print(result.candidate_box)
+result = run(options=short, sphere_search_options=short, rng=7)
+print(result.disk.candidate_box, result.sphere.candidate_box)
 ```
 
-The call saves `figure.png` and the console log in a new `RESULTS/tutorial_02_box_solution_space/<timestamp>` folder.
-Then it shows the figure and returns when you close the window.
+The call saves the console log, `figure.png`, `sphere_box.png`, `sphere_projection.png`, the convergence views in `metrics` and `sphere_metrics`,
+and `Results.json` in a new `RESULTS/tutorial_02_box_solution_space/<timestamp>` folder.
+Then it shows the figures and returns when you close the windows.
 Smaller search limits reduce work and can change solution quality.
 The default problem constants stay fixed, so the analytical reference of each lesson remains valid.
 To inspect individual steps, use breakpoints and the debugger.

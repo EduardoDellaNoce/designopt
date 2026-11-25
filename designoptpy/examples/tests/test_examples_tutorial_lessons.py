@@ -21,6 +21,8 @@ import matplotlib.pyplot as plt
 import numpy as np
 from numpy.testing import assert_allclose, assert_array_equal
 
+from designoptpy.core.io import RUN_RESULTS_FILE, read_run_results
+from designoptpy.sso import BoxSsoOptions
 from examples.tutorials.starting_recipes import run_budget_limited_point, run_point, run_region
 from examples.tutorials.tutorial_01_system_mapping import run as mapping_lesson
 from examples.tutorials.tutorial_02_box_solution_space import run as box_lesson
@@ -72,13 +74,13 @@ def test_mapping_lesson_returns_analytic_distances_and_worked_deficits() -> None
     assert_array_equal(lesson.evaluator_labels, [True, False])
 
 
-def test_box_lesson_returns_a_mostly_feasible_box_and_saves_its_figure(tmp_path: Path) -> None:
-    """The box stays in its domain, has positive width, and is mostly inside the circle.
+def test_box_lesson_returns_disk_and_sphere_boxes_and_saves_their_figures(tmp_path: Path) -> None:
+    """Both boxes stay in their domains, and the sphere part saves its figures and results.
 
     Parameters
     ----------
     tmp_path : Path
-        Pytest temporary parent of the run folder that receives the figure.
+        Pytest temporary parent of the run folder that receives the figures and results.
 
     Returns
     -------
@@ -87,18 +89,51 @@ def test_box_lesson_returns_a_mostly_feasible_box_and_saves_its_figure(tmp_path:
 
     Notes
     -----
-    Independent uniform samples in the box estimate its purity. The search aims at boxes
-    whose sampled designs are acceptable, so a purity below 0.9 would mean a wrong box.
+    Independent uniform samples in the disk box estimate its purity. The search aims at boxes
+    whose sampled designs are acceptable, so a purity below 0.9 would mean a wrong box. The
+    sphere box must lie in ``[-6, 6] ** 3`` with positive widths. The largest cube in the
+    ball of radius 5 has the half-width ``5 / sqrt(3)`` and the volume
+    ``(10 / sqrt(3)) ** 3 = 192.45008972987532``. Each projection pair holds 300 designs, and
+    every design is good or bad, so the good and bad counts of a pair sum to 300.
 
-    Regression: the box tutorial returning a degenerate, out-of-domain, or low-purity region,
-    or no longer saving its figure into the run folder.
+    Regression: the sphere part, its figures, or its saved results disappearing, or a wrong
+    analytic cube.
     """
-    box = box_lesson(results_folder=tmp_path, show_figures=False).candidate_box
+    lesson = box_lesson(
+        sphere_search_options=BoxSsoOptions(
+            number_samples=40,
+            maximum_exploration_iterations=3,
+            maximum_consolidation_iterations=3,
+            save_candidate_box_before_trim=True,
+            save_candidate_box_after_trim=True,
+        ),
+        projection_samples=300,
+        validation_samples=1000,
+        results_folder=tmp_path,
+        show_figures=False,
+    )
+    box = lesson.disk.candidate_box
     assert np.all(box.lower >= -1.5) and np.all(box.upper <= 1.5)
     assert np.all(box.upper > box.lower)
     assert box_purity(box) >= 0.9
-    (figure_path,) = tmp_path.rglob("figure.png")
-    assert figure_path.read_bytes().startswith(PNG_SIGNATURE)
+    sphere_box = lesson.sphere.candidate_box
+    assert np.all(sphere_box.lower >= -6.0) and np.all(sphere_box.upper <= 6.0)
+    assert np.all(sphere_box.upper > sphere_box.lower)
+    assert_allclose(lesson.comparisons[1].reference_volume, 192.45008972987532, rtol=1e-15)
+    for name in ("figure.png", "sphere_box.png", "sphere_projection.png"):
+        (figure_path,) = tmp_path.rglob(name)
+        assert figure_path.read_bytes().startswith(PNG_SIGNATURE)
+    (results_path,) = tmp_path.rglob(RUN_RESULTS_FILE)
+    results = read_run_results(results_path)["results"]
+    assert isinstance(results, dict)
+    sphere = results["sphere"]
+    assert isinstance(sphere, dict)
+    projection = sphere["projection"]
+    assert isinstance(projection, dict)
+    assert projection["pairs"] == [[0, 1], [0, 2], [1, 2]]
+    assert_array_equal(
+        np.asarray(projection["good_counts"]) + np.asarray(projection["bad_counts"]), [300] * 3
+    )
 
 
 def test_surrogate_lesson_gaussian_process_follows_the_oscillation(tmp_path: Path) -> None:

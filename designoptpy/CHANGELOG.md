@@ -46,8 +46,9 @@ Each component distribution and the X-Ray application has its own changelog:
     `xray_session.run`, and `xray_stored_data.run`.
   - The windows open only after the run folder closes, because an open run folder holds a process-wide lock on the console streams.
     `Console Output.txt` is then complete before a window opens.
-  - Large sets of diagnostic figures, the case figures of the continuous-area and drone product-family studies,
-    are saved and closed at once. They are never shown or kept. Only the summary figures are shown or kept.
+  - Large sets of diagnostic figures, the case figures of the continuous-area and drone product-family studies and the
+    convergence views of the tutorial 02 sphere search, are saved and closed at once. They are never shown or kept.
+    Only the summary figures are shown or kept.
   - The functions draw and save their figures with pyplot interactive mode off (`with matplotlib.pyplot.ioff():`), and then restore the previous mode.
     After `matplotlib.pyplot.ion()`, for example in IPython with a window backend, no window therefore opens before the show step, and `show_figures=False` opens none.
     A call that fails while it draws or saves closes the summary figures that it created, also in `continuous_area_stiffness.run` and `draw_family_figures`.
@@ -183,6 +184,15 @@ Each component distribution and the X-Ray application has its own changelog:
   terms `(L - y)/s` and `(y - U)/s` beside the library deficit of `measure_to_deficit` for `y = 1, 3, 6` with `2 <= y <= 5`
   and the scale 3, then the labels and ranking scores of `deficit_to_label_score`, and one `MappingEvaluator` call for the
   distance limit 5 (`[3, 4, 0]` on the limit with deficit 0, `[6, 0, 0]` outside with deficit 0.2).
+- **Breaking:** tutorial 02 `run()` returns a `BoxLesson` record instead of a `BoxOptimizationResult`; the disk search is its
+  `disk` field. After the disk, the lesson searches a box inside the ball of radius 5 in three variables (`sphere_options()`:
+  100 samples, 20 exploration and 20 consolidation iterations, from `[3, 0, 0]` in `[-6, 6]^3`). It prints the largest cube in
+  the sphere (half-width `5/sqrt(3)`, volume 192.4501) and one reference comparison table with the volume, the reference, the
+  ratio, and the sampled purity of both boxes. It saves `sphere_box.png` (a 3-D view of the sphere, the box, the cube, and the
+  initial design), `sphere_projection.png` (three coordinate-pair projections), the sphere convergence views in
+  `sphere_metrics` (saved and closed at once), and `Results.json`, and it prints its elapsed time. New keywords:
+  `sphere_search_options`, `projection_samples`, and `validation_samples`. A supplied `rng` generator no longer advances:
+  each search receives a full copy of one start generator, so an integer seed gives the same disk box as before.
 - Result-signal changes that the examples inherit from their components (see the component changelogs):
   the continuous-area study validates each component region with draws inside the region, so its component validation counts and purities change;
   `point_optimization.run_constrained_workflows` can report a SciPy stall as `STALLED` and can return the search phase of its refinement workflow;
