@@ -215,23 +215,31 @@ How compensation works:
 
 **File:** [tutorial_06_point_optimization.py](tutorial_06_point_optimization.py)
 
-Define `OptimizationProblem` and `Bounds`, then call `steepest_descent`.
-Read the retained iterations in `OptimizationResult`.
-The example minimizes squared distance to a known target.
-
 Point optimization searches for one best design.
-Steepest descent follows the negative gradient and uses a line search to select accepted steps.
-Solvers use the same `OptimizationResult` interface across algorithm families.
-The retained trace, the saved iteration records, also supports progress plots in `designoptpy.point.plotting`.
+The lesson runs two bounded point optimizations with one solver from `[3, 1, 1]` in `[-6, 6]^3`.
+A design is good when its distance from the origin meets `2 <= d <= 5`.
 
-- The lesson shows two of these views and saves them in the run folder.
-  `dashboard.png` shows the design and objective histories with the objective contour and surface.
-  `line_search.png` shows the trial steps of the first line search.
-- `run(keep_figures=True)` leaves both figures open after the call, so you can rotate the surface at a Python prompt.
-- The lesson prints the analytic minimum `[1, -2]` and the gradient norm at the returned point.
-- [inspect_optimization_decisions.py](../simple_examples/inspect_optimization_decisions.py) adds the population-stage and Bayesian views.
+1. Distance minimization with `optimize_quantities_of_interest`: the objective is `d`, and the residuals `[d - 5, 2 - d]` must be at most zero.
+   The analytical answer is the inner radius 2.
+2. Performance-score minimization with `optimize_performance_score`: a `MappingEvaluator` turns `d` into the deficit of `2 <= d <= 5`,
+   and the default scores rank the designs. Inside the shell the score is `-min(d - 2, 5 - d) / 3`, so the analytical answer is
+   the balanced midpoint `d = 3.5` with the score -0.5. The score has a kink there, and the default `"sqp"` still reaches it.
 
-**Prerequisites:** Tutorial 01.
+Checks that the lesson provides:
+
+- One summary line per run: the status, the `success` and `feasible` flags, the objective, and the evaluation and iteration counts.
+- `check_distance` measures each candidate again: its distance, the bounds check, and the exact requirement check without a tolerance.
+  A candidate on the inner sphere that the solver left `1e-11` outside it fails the exact check, although it is right within the solver tolerance.
+- A table compares each distance with its analytical answer.
+- `candidates.png` shows the two limit spheres, the initial design, and both candidates in 3-D.
+
+Options: `solver` (any name of `list_solvers(problem_family="scalar")`, default `"sqp"`), `options` (the options record of the solver),
+`evaluation_budget`, `performance_weight` (default 100), `physical_feasibility_weight`, and `rng` (the seed of a random solver).
+The bound-only and unconstrained methods, such as `"trust-region"` or `"nelder-mead"`, ignore the distance inequalities;
+their distance run returns a design near the origin with the status `infeasible` or `stalled`. The module docstring names both groups.
+[steepest_descent.py](../simple_examples/steepest_descent.py) shows steepest descent with a line search and its progress views.
+
+**Prerequisites:** Tutorials 01 and 02.
 
 ### Tutorial 07: Batch analysis
 

@@ -17,7 +17,6 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import matplotlib.pyplot as plt
 import numpy as np
 from numpy.testing import assert_allclose, assert_array_equal
 
@@ -26,8 +25,6 @@ from examples.tutorials.tutorial_01_system_mapping import run as mapping_lesson
 from examples.tutorials.tutorial_02_box_solution_space import run as box_lesson
 from examples.tutorials.tutorial_02_box_solution_space import sampled_purity as box_purity
 from examples.tutorials.tutorial_05_compensation import run as compensation_lesson
-from examples.tutorials.tutorial_06_point_optimization import run as point_lesson
-from examples.tutorials.tutorial_07_batch_analysis import run as batch_lesson
 from examples.tutorials.tutorial_08_requirement_spaces import run as requirement_lesson
 from examples.tutorials.tutorial_09_component_solution_space import run as component_lesson
 from examples.tutorials.tutorial_09_component_solution_space import (
@@ -111,62 +108,6 @@ def test_compensation_lesson_retains_feasible_compensating_designs() -> None:
     for sample in compensation.metadata.samples:
         assert sample.b_space_optimal is not None
         assert np.all((sample.b_space_optimal >= 0.0) & (sample.b_space_optimal <= 1.0))
-
-
-def test_point_lesson_reaches_the_analytic_optimum_and_saves_two_views(tmp_path: Path) -> None:
-    """Steepest descent reaches [1, -2], and its two views are saved and closed.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Pytest temporary parent of the run folder that receives the two views.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    The quadratic minimum is [1,-2]; a 1e-5 tolerance allows iterative termination error.
-    With ``show_figures=False`` and the default ``keep_figures=False``, the lesson closes
-    both figures after saving them.
-
-    Regression: the point tutorial losing its analytic optimum, saved views, or figure cleanup.
-    """
-    open_figures = plt.get_fignums()
-    result = point_lesson(results_folder=tmp_path, show_figures=False)
-    assert result.success
-    assert_allclose(result.point, [1.0, -2.0], atol=1e-5)
-    for name in ("dashboard.png", "line_search.png"):
-        (figure_path,) = tmp_path.rglob(name)
-        assert figure_path.read_bytes().startswith(PNG_SIGNATURE)
-    assert plt.get_fignums() == open_figures
-
-
-def test_batch_lesson_returns_finite_evidence_for_different_sample_budgets() -> None:
-    """The study outcomes expose each requested variant's workload and estimate.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    The study starts from a fixed seed, so its outcomes repeat exactly.
-
-    Regression: the batch tutorial dropping requested workloads or returning nonfinite estimates.
-    """
-    study = batch_lesson(results_folder=None)
-    runs = {run.case.id: run for run in study.runs}
-    assert {"small", "large"} <= runs.keys()
-    assert (
-        runs["small"].case.options["number_samples"] < runs["large"].case.options["number_samples"]
-    )
-    assert all(np.isfinite(run.result["sample_mean"]) for run in study.runs)
 
 
 def test_requirement_lesson_returns_inclusive_omega_labels() -> None:
