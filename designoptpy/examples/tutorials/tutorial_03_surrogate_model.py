@@ -375,7 +375,8 @@ def _draw_training_data(
     Returns
     -------
     Figure
-        A pyplot figure with one 3-D axes. The caller saves, shows, and closes it.
+        A pyplot figure with one 3-D axes. The caller saves, shows, and closes it. The
+        figure is closed when drawing fails.
 
     Notes
     -----
@@ -388,46 +389,52 @@ def _draw_training_data(
     from designoptpy.core.plotting.style import BAD_COLOR, GOOD_COLOR, NEUTRAL_COLOR
 
     figure = plt.figure(figsize=(6.4, 6.0))
-    axes = cast("Axes3D", figure.add_subplot(projection="3d"))
-    _draw_limit_spheres(axes)
-    designs = final_stage.design_samples
-    distance = final_stage.measures[:, 0]
-    good = (distance >= LOWER_LIMIT) & (distance <= UPPER_LIMIT)
-    axes.scatter(
-        designs[good, 0],
-        designs[good, 1],
-        designs[good, 2],
-        s=14,
-        color=GOOD_COLOR,
-        depthshade=False,
-        label="good, in the final fit",
-    )
-    axes.scatter(
-        designs[~good, 0],
-        designs[~good, 1],
-        designs[~good, 2],
-        s=18,
-        color=BAD_COLOR,
-        marker="x",
-        depthshade=False,
-        label="bad, in the final fit",
-    )
-    if left_out is not None and left_out.shape[0]:
+    try:
+        axes = cast("Axes3D", figure.add_subplot(projection="3d"))
+        _draw_limit_spheres(axes)
+        designs = final_stage.design_samples
+        distance = final_stage.measures[:, 0]
+        good = (distance >= LOWER_LIMIT) & (distance <= UPPER_LIMIT)
         axes.scatter(
-            left_out[:, 0],
-            left_out[:, 1],
-            left_out[:, 2],
-            s=10,
-            facecolors="none",
-            edgecolors=NEUTRAL_COLOR,
+            designs[good, 0],
+            designs[good, 1],
+            designs[good, 2],
+            s=14,
+            color=GOOD_COLOR,
             depthshade=False,
-            label="not in the final fit",
+            label="good, in the final fit",
         )
-    axes.set_title(
-        f"Surrogate modeling: active learning, {evaluation_count} evaluated designs; training data"
-    )
-    # The legend sits below the axes at the right, so it hides no tick label.
-    figure.legend(loc="outside lower right", ncols=2, frameon=False)
+        axes.scatter(
+            designs[~good, 0],
+            designs[~good, 1],
+            designs[~good, 2],
+            s=18,
+            color=BAD_COLOR,
+            marker="x",
+            depthshade=False,
+            label="bad, in the final fit",
+        )
+        if left_out is not None and left_out.shape[0]:
+            axes.scatter(
+                left_out[:, 0],
+                left_out[:, 1],
+                left_out[:, 2],
+                s=10,
+                facecolors="none",
+                edgecolors=NEUTRAL_COLOR,
+                depthshade=False,
+                label="not in the final fit",
+            )
+        axes.set_title(
+            f"Surrogate modeling: active learning, {evaluation_count} evaluated designs; "
+            "training data"
+        )
+        # The legend sits below the axes at the right, so it hides no tick label.
+        figure.legend(loc="outside lower right", ncols=2, frameon=False)
+    except BaseException:
+        # A figure that fails to draw does not stay open.
+        plt.close(figure)
+        raise
     return figure
 
 
@@ -444,7 +451,7 @@ def _draw_incorrect_predictions(panels: list[tuple[LabelValidation, str]]) -> Fi
     -------
     Figure
         A pyplot figure with two rows and one column per record. The caller saves, shows,
-        and closes it.
+        and closes it. The figure is closed when drawing fails.
 
     Notes
     -----
@@ -460,76 +467,81 @@ def _draw_incorrect_predictions(panels: list[tuple[LabelValidation, str]]) -> Fi
 
     columns = len(panels)
     figure = plt.figure(figsize=(6.4 * columns, 9.6))
-    angles = np.linspace(0.0, 2.0 * np.pi, 361)
-    unit_circle = np.column_stack((np.cos(angles), np.sin(angles)))
-    # A NaN row between the two circles breaks the one line into two circles.
-    circles = np.vstack(
-        (LOWER_LIMIT * unit_circle, np.full((1, 2), np.nan), UPPER_LIMIT * unit_circle)
-    )
-    for index, (record, title) in enumerate(panels):
-        designs = record.designs
-        view = cast("Axes3D", figure.add_subplot(2, columns, index + 1, projection="3d"))
-        _draw_limit_spheres(view)
-        positive, negative = designs[record.false_positive], designs[record.false_negative]
-        view.scatter(
-            positive[:, 0],
-            positive[:, 1],
-            positive[:, 2],
-            s=4,
-            color=item_color(1),
-            depthshade=False,
-            label="false positive",
+    try:
+        angles = np.linspace(0.0, 2.0 * np.pi, 361)
+        unit_circle = np.column_stack((np.cos(angles), np.sin(angles)))
+        # A NaN row between the two circles breaks the one line into two circles.
+        circles = np.vstack(
+            (LOWER_LIMIT * unit_circle, np.full((1, 2), np.nan), UPPER_LIMIT * unit_circle)
         )
-        view.scatter(
-            negative[:, 0],
-            negative[:, 1],
-            negative[:, 2],
-            s=8,
-            color=item_color(3),
-            marker="^",
-            depthshade=False,
-            label="false negative",
-        )
-        view.set_title(f"{title}\nprediction error rate: {100.0 * record.error_rate:g}%")
-        # The upper left corner of the default 3-D view is free of designs and tick labels.
-        view.legend(loc="upper left", frameon=False)
+        for index, (record, title) in enumerate(panels):
+            designs = record.designs
+            view = cast("Axes3D", figure.add_subplot(2, columns, index + 1, projection="3d"))
+            _draw_limit_spheres(view)
+            positive, negative = designs[record.false_positive], designs[record.false_negative]
+            view.scatter(
+                positive[:, 0],
+                positive[:, 1],
+                positive[:, 2],
+                s=4,
+                color=item_color(1),
+                depthshade=False,
+                label="false positive",
+            )
+            view.scatter(
+                negative[:, 0],
+                negative[:, 1],
+                negative[:, 2],
+                s=8,
+                color=item_color(3),
+                marker="^",
+                depthshade=False,
+                label="false negative",
+            )
+            view.set_title(f"{title}\nprediction error rate: {100.0 * record.error_rate:g}%")
+            # The upper left corner of the default 3-D view is free of designs and tick labels.
+            view.legend(loc="upper left", frameon=False)
 
-        section = figure.add_subplot(2, columns, columns + index + 1)
-        in_slice = np.abs(designs[:, 2]) <= SLICE_HALF_WIDTH
-        section.plot(
-            circles[:, 0],
-            circles[:, 1],
-            color=NEUTRAL_COLOR,
-            linewidth=1.0,
-            label="r = 2 and r = 5",
-        )
-        positive = designs[record.false_positive & in_slice]
-        negative = designs[record.false_negative & in_slice]
-        section.scatter(
-            positive[:, 0],
-            positive[:, 1],
-            s=6,
-            color=item_color(1),
-            label=f"false positive ({positive.shape[0]})",
-        )
-        section.scatter(
-            negative[:, 0],
-            negative[:, 1],
-            s=10,
-            color=item_color(3),
-            marker="^",
-            label=f"false negative ({negative.shape[0]})",
-        )
-        section.set_xlim(-6.0, 6.0)
-        section.set_ylim(-6.0, 6.0)
-        section.set_aspect("equal")
-        section.set_xlabel("$x_1$")
-        section.set_ylabel("$x_2$")
-        section.set_title(
-            rf"slice $|x_3| \leq {SLICE_HALF_WIDTH:g}$: "
-            f"{np.count_nonzero(in_slice)} of {record.sample_count} validation designs"
-        )
-        section.legend(loc="upper center", bbox_to_anchor=(0.5, -0.12), ncols=3, frameon=False)
+            section = figure.add_subplot(2, columns, columns + index + 1)
+            in_slice = np.abs(designs[:, 2]) <= SLICE_HALF_WIDTH
+            section.plot(
+                circles[:, 0],
+                circles[:, 1],
+                color=NEUTRAL_COLOR,
+                linewidth=1.0,
+                label="r = 2 and r = 5",
+            )
+            positive = designs[record.false_positive & in_slice]
+            negative = designs[record.false_negative & in_slice]
+            section.scatter(
+                positive[:, 0],
+                positive[:, 1],
+                s=6,
+                color=item_color(1),
+                label=f"false positive ({positive.shape[0]})",
+            )
+            section.scatter(
+                negative[:, 0],
+                negative[:, 1],
+                s=10,
+                color=item_color(3),
+                marker="^",
+                label=f"false negative ({negative.shape[0]})",
+            )
+            section.set_xlim(-6.0, 6.0)
+            section.set_ylim(-6.0, 6.0)
+            section.set_aspect("equal")
+            section.set_xlabel("$x_1$")
+            section.set_ylabel("$x_2$")
+            section.set_title(
+                rf"slice $|x_3| \leq {SLICE_HALF_WIDTH:g}$: "
+                f"{np.count_nonzero(in_slice)} of {record.sample_count} validation designs"
+            )
+            section.legend(loc="upper center", bbox_to_anchor=(0.5, -0.12), ncols=3, frameon=False)
+    except BaseException:
+        # A figure that fails to draw does not stay open.
+        plt.close(figure)
+        raise
     return figure
 
 

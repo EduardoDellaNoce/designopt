@@ -157,16 +157,34 @@ Options: `surrogate_model` (`"quadratic"`, the default, or the slower `"feedforw
 
 **File:** [tutorial_04_multi_fidelity.py](tutorial_04_multi_fidelity.py)
 
-Combine approximate and exact evaluators with `MultiFidelityEvaluator`.
-Use `score_threshold_decision` to select which approximate results receive exact correction.
-The example corrects selected samples near a requirement boundary.
+Compare three box searches of the ball `d <= 5` in `[-6, 6]^3`: with the true model, with a surrogate, and with both together.
+A low-fidelity model is a cheaper approximation, here the surrogate. A high-fidelity model gives the more accurate response, here the true distance.
 
-A low-fidelity model is a cheaper approximation. A high-fidelity model gives the more accurate response.
-The decision callable, a function or object invoked like a function, determines which samples use the high-fidelity result.
-A threshold policy can reduce expensive evaluations while it corrects selected labels near the boundary.
-It leaves unselected approximate results unchanged, so its accuracy depends on the selection rule and the models.
+The steps:
 
-**Prerequisites:** Tutorials 01–02.
+1. Train a surrogate of the distance: active learning near `d = 5` (default) or one Latin hypercube sample.
+2. Calibrate its uncertainty threshold with `find_uncertainty_score`: the largest absolute predicted score of a checked design with a wrong label.
+   When calibration observes no error, the threshold is unavailable, and the conservative policy sends every query to high fidelity.
+3. Build three evaluators: `MappingEvaluator` (high fidelity), `FastForwardEvaluator` (low fidelity), and `MultiFidelityEvaluator`.
+   `score_threshold_decision` sends the rows whose absolute predicted score is at most the threshold to high fidelity.
+4. Run `optimize_box` from `[3, 0, 0]` with each evaluator, with the same options and the same random state (common random numbers).
+
+Checks that the lesson provides:
+
+- A cost table of true-model evaluations in separate categories: high fidelity (6000 by default), low fidelity (the 40 training designs),
+  and multi-fidelity (training, calibration, and the replaced predictions). Validation designs are never a cost.
+- The analytical reference is the largest cube in the ball, with half-width `5/sqrt(3)` (about 2.887) and volume about 192.45.
+  A box larger than this cube must contain bad designs.
+- A comparison table: the volume, the volume ratio, and the sampled purity of each box with its 95 percent Wilson interval.
+- `boxes.png` shows the three boxes, the sphere, and the cube in 3-D. `projections.png` shows their outlines in the three coordinate planes.
+
+Options: `surrogate_model` (`"polynomial"` or `"cascade-forward-network"`), `surrogate_degree`, `training_method`
+(`"active-learning"` or `"latin-hypercube"`), the search settings, the calibration settings, and `rng`.
+The default run trains with one million candidates per acquisition, so it is the longest lesson.
+`run(**FAST_FIRST_RUN)` or the script option `--fast-first-run` runs 5 iterations, 100,000 candidates, and 10,000 validation designs per box.
+Try `run(surrogate_degree=1)`: a linear surrogate cannot follow the curved boundary, and multi-fidelity evaluation then needs many more true-model rows.
+
+**Prerequisites:** Tutorials 01–03.
 
 ### Tutorial 05: Compensation
 

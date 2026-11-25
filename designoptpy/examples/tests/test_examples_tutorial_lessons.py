@@ -25,7 +25,6 @@ from examples.tutorials.starting_recipes import run_budget_limited_point, run_po
 from examples.tutorials.tutorial_01_system_mapping import run as mapping_lesson
 from examples.tutorials.tutorial_02_box_solution_space import run as box_lesson
 from examples.tutorials.tutorial_02_box_solution_space import sampled_purity as box_purity
-from examples.tutorials.tutorial_04_multi_fidelity import run as multi_fidelity
 from examples.tutorials.tutorial_05_compensation import run as compensation_lesson
 from examples.tutorials.tutorial_06_point_optimization import run as point_lesson
 from examples.tutorials.tutorial_07_batch_analysis import run as batch_lesson
@@ -88,28 +87,6 @@ def test_box_lesson_returns_a_mostly_feasible_box_and_saves_its_figure(tmp_path:
     assert box_purity(box) >= 0.9
     (figure_path,) = tmp_path.rglob("figure.png")
     assert figure_path.read_bytes().startswith(PNG_SIGNATURE)
-
-
-def test_multi_fidelity_corrects_the_boundary_classification() -> None:
-    """Radius 1.02 is falsely feasible at low fidelity and corrected to infeasible.
-
-    No inputs.
-
-    Returns
-    -------
-    None
-        No return value. Failed assertions report a regression.
-
-    Notes
-    -----
-    The squared-radius deficit at radius 1.02 is 1.02**2-1=0.0404. The origin gives -1. The
-    far radius-two point retains 0.9*4-1=2.6 because it is unambiguously infeasible.
-
-    Regression: low-fidelity boundary mistakes surviving the tutorial's high-fidelity correction.
-    """
-    result = multi_fidelity(results_folder=None)
-    np.testing.assert_allclose(result.performance_deficit[:, 0], [-1.0, 0.0404, 2.6], atol=1e-10)
-    assert result.metadata is not None
 
 
 def test_compensation_lesson_retains_feasible_compensating_designs() -> None:
