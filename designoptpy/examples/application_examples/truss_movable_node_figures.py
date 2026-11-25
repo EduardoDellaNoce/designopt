@@ -411,7 +411,9 @@ def plot_movable_node_truss(
        neutral grey outlines of 2 points.
     3. The planar-trimming component regions (purple) and the corner-removal component regions
        (cyan), one region per movable node in that node's coordinates. In two dimensions they
-       are filled with opacity 0.25; in three dimensions they are surfaces with opacity 0.2.
+       are filled with opacity 0.25; in three dimensions they are surfaces with opacity 0.2 and
+       no edge lines. A region surface is a mesh of many small triangles (a marching-tetrahedra
+       surface), and an edge on each triangle would make it look opaque and hide the truss.
     4. The legend (``show_legend``): the truss entries, then one entry per drawn region layer,
        ``"box solution space"``, ``"planar-trimming component solution spaces"``, and
        ``"corner-removal component solution spaces"``.
@@ -524,13 +526,13 @@ def plot_movable_node_truss(
     boxes: tuple[tuple[Artist, ...], ...] = ()
     if box is not None:
         boxes = plot_component_boxes(axes, box, layout, color=NEUTRAL_COLOR, line_width=2.0)
-    # Planar surfaces keep edges in their color; corner surfaces have none, as their facets
-    # are many small corner cuts.
+    # The 3-D surfaces have no edge lines. An edge on every small triangle of the surface
+    # would make it look opaque and hide the truss and the box behind it.
     region_alpha = 0.2 if three_d else 0.25
     layers: list[tuple[tuple[object, ...], str, str]] = []
-    for regions, color, edge_color, label in (
-        (planar_regions, _PLANAR_COLOR, _PLANAR_COLOR, _PLANAR_LABEL),
-        (corner_regions, _CORNER_COLOR, "none", _CORNER_LABEL),
+    for regions, color, label in (
+        (planar_regions, _PLANAR_COLOR, _PLANAR_LABEL),
+        (corner_regions, _CORNER_COLOR, _CORNER_LABEL),
     ):
         artists: tuple[object, ...] = ()
         if regions is not None and three_d:
@@ -539,7 +541,7 @@ def plot_movable_node_truss(
                 regions,
                 step_size=0.05,
                 facecolor=color,
-                edgecolor=edge_color,
+                edgecolor="none",
                 alpha=region_alpha,
             )
         elif regions is not None:

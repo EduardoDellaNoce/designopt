@@ -1526,7 +1526,9 @@ def _plot_case_figures(case: BarPropertyCase, folder: Path) -> None:
     A component solution space is a Cartesian product of the bar regions, so each region is
     drawn in its own variables without a slice through the other bars. The region drawings
     classify a grid (step 0.01 of each interval in two dimensions, 0.05 in three), so they are
-    sampled displays and certify nothing. A run without iterations has no history, so the
+    sampled displays and certify nothing. In three dimensions, the surface of a region is a
+    mesh of many small triangles (a marching-tetrahedra surface). The surfaces therefore have
+    no edge lines, so they stay translucent. A run without iterations has no history, so the
     metric and comparison figures are skipped when any method ran no iteration.
     """
 
@@ -1555,12 +1557,14 @@ def _plot_case_figures(case: BarPropertyCase, folder: Path) -> None:
         ]
         box_artists = plot_component_boxes(axes_list, box, layout, color=NEUTRAL_COLOR)
         if three_d:
+            # The surfaces have no edge lines. An edge on every small triangle of the surface
+            # would make it look opaque and hide the box behind it.
             planar_artists = plot_component_regions(
                 axes_list,
                 planar,
                 step_size=0.05,
                 facecolor=_METHOD_COLORS["planar"],
-                edgecolor=_METHOD_COLORS["planar"],
+                edgecolor="none",
                 alpha=0.25,
             )
             corner_artists = plot_component_regions(
