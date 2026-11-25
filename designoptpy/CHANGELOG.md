@@ -178,6 +178,11 @@ Each component distribution and the X-Ray application has its own changelog:
   with the cap, the racer and surveyor frame regions could not overlap those of the other products.
   The repaired seeds of these products change. `uav_problem` also holds the production volumes and the cost parameters of the family,
   and `quadrotor_uav` exposes its component table as `QUADROTOR_COMPONENTS` and the hull facets through `component_hull_facets`.
+- **Breaking:** tutorial 01 `run()` returns a `SystemMappingLesson` record instead of the distance array; the distances
+  are its `distances` field. The lesson now also turns measures into deficits, labels, and scores. It prints the two limit
+  terms `(L - y)/s` and `(y - U)/s` beside the library deficit of `measure_to_deficit` for `y = 1, 3, 6` with `2 <= y <= 5`
+  and the scale 3, then the labels and ranking scores of `deficit_to_label_score`, and one `MappingEvaluator` call for the
+  distance limit 5 (`[3, 4, 0]` on the limit with deficit 0, `[6, 0, 0]` outside with deficit 0.2).
 - Result-signal changes that the examples inherit from their components (see the component changelogs):
   the continuous-area study validates each component region with draws inside the region, so its component validation counts and purities change;
   `point_optimization.run_constrained_workflows` can report a SciPy stall as `STALLED` and can return the search phase of its refinement workflow;

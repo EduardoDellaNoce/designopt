@@ -68,6 +68,7 @@ Follow the prerequisites listed below, then choose lessons for the behavior you 
 
 Write a vectorized system function and wrap it with `CallableMapping`.
 The example returns one distance per design in a single mapping call.
+It then shows how an evaluator turns measures into deficits and labels.
 
 Design arrays have shape `(n_samples, n_dimensions)`.
 Each row contains one design, and each column contains one variable.
@@ -75,6 +76,31 @@ Vectorized evaluation processes the rows together through array operations.
 NumPy expands the shared target across all design rows during subtraction. This is broadcasting.
 The returned response axis has length one, called a singleton dimension.
 `CallableMapping` wraps a system function in the mapping interface of the library.
+
+The lesson then turns measures into deficits, labels, and scores.
+A requirement gives each measure `y` an admissible interval `[L, U]`.
+The deficit is the signed, normalized violation of the more restrictive limit: `d(y) = max((L - y)/s, (y - U)/s)` with a positive scale `s` and unit weights.
+Each term is the signed violation of one limit, and the maximum selects the more restrictive one.
+The deficit is negative inside the interval, zero on a limit, and positive outside.
+An absent lower limit is `-inf` and an absent upper limit is `+inf`, so its term never selects.
+The scale normalizes units; it does not move the limits.
+
+Worked example for `2 <= y <= 5` with `s = 3`, computed with `measure_to_deficit`:
+
+| `y` | `(L - y)/s` | `(y - U)/s` | Deficit | Requirement |
+| --- | --- | --- | --- | --- |
+| 1 | +1/3 | -4/3 | +1/3 | violated |
+| 3 | -1/3 | -2/3 | -1/3 | met |
+| 6 | -4/3 | +1/3 | +1/3 | violated |
+
+- `deficit_to_label_score` gives the labels `[False, True, False]`: a design is good only when every deficit is at most zero.
+- It also gives the ranking scores `[1/3, -1/3, 1/3]`. A score ranks designs; its magnitude is not a probability that a design is good.
+- SSO uses the labels to search regions of good designs.
+- Last, `MappingEvaluator` evaluates the distance from the origin with the upper limit 5.
+  Without a given scale it takes the limit magnitude 5, so the deficit is `(r - 5)/5`:
+  0 for `[3, 4, 0]` (on the limit, good) and 0.2 for `[6, 0, 0]` (bad).
+
+`run()` returns a `SystemMappingLesson` record with the distances, the worked deficits, labels, and scores, and the evaluator deficits and labels.
 
 **Prerequisites:** None.
 

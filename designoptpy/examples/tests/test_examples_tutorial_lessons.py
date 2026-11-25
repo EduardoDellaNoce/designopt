@@ -39,8 +39,8 @@ from examples.tutorials.tutorial_09_component_solution_space import (
 PNG_SIGNATURE = b"\x89PNG"
 
 
-def test_mapping_lesson_returns_analytic_distances() -> None:
-    """Verify hand-computed distances from the mapping lesson's teaching fixtures.
+def test_mapping_lesson_returns_analytic_distances_and_worked_deficits() -> None:
+    """Verify the distances, the worked deficits, and the evaluator call of the mapping lesson.
 
     No inputs.
 
@@ -51,15 +51,25 @@ def test_mapping_lesson_returns_analytic_distances() -> None:
 
     Notes
     -----
-    These fixtures are controlled designs with known expected distances. The result retains
-    one response column.
-
     Distances from [1,1,1] are sqrt(3) for the origin, zero at the target, and one for
-    [2,1,1].
+    [2,1,1]; the result retains one response column.
 
-    Regression: the mapping tutorial changing its analytic distances or response-column shape.
+    For ``2 <= y <= 5`` and scale 3, the deficit ``max((2 - y)/3, (y - 5)/3)`` is 1/3 for
+    ``y = 1``, -1/3 for ``y = 3``, and 1/3 for ``y = 6``. Only the middle row is good. One
+    requirement per row makes each score equal to its deficit. The distance evaluator divides
+    by the limit 5: ``[3, 4, 0]`` has distance 5 and deficit 0 (good, on the limit), and
+    ``[6, 0, 0]`` has distance 6 and deficit 0.2 (bad).
+
+    Regression: the lesson teaching a deficit formula or label rule that the library does
+    not implement, or the mapping changing its distances or response-column shape.
     """
-    assert_allclose(mapping_lesson(results_folder=None), [[np.sqrt(3.0)], [0.0], [1.0]], atol=1e-12)
+    lesson = mapping_lesson(results_folder=None)
+    assert_allclose(lesson.distances, [[np.sqrt(3.0)], [0.0], [1.0]], atol=1e-12)
+    assert_allclose(lesson.worked_deficits, [[1 / 3], [-1 / 3], [1 / 3]], atol=1e-12)
+    assert_array_equal(lesson.worked_labels, [False, True, False])
+    assert_allclose(lesson.worked_scores, [1 / 3, -1 / 3, 1 / 3], atol=1e-12)
+    assert_allclose(lesson.evaluator_deficits, [[0.0], [0.2]], atol=1e-12)
+    assert_array_equal(lesson.evaluator_labels, [True, False])
 
 
 def test_box_lesson_returns_a_mostly_feasible_box_and_saves_its_figure(tmp_path: Path) -> None:

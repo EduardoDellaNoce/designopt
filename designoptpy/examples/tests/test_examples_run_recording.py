@@ -60,7 +60,7 @@ def test_plain_lesson_call_records_its_run_below_the_current_folder(
     expected = mapping_lesson(results_folder=None)
     monkeypatch.chdir(tmp_path)
     actual = mapping_lesson()
-    np.testing.assert_array_equal(actual, expected)
+    np.testing.assert_array_equal(actual.distances, expected.distances)
     (run_folder,) = (tmp_path / "RESULTS" / "tutorial_01_system_mapping").iterdir()
     log = (run_folder / "Console Output.txt").read_text(encoding="utf-8")
     assert log.startswith("Run folder: ")
