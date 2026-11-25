@@ -1,7 +1,7 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Parse configuration values, read bounded workbooks, and archive run files.
+"""Parse configuration values, read bounded workbooks, archive run files, and save run results.
 
 Literal parsing treats input text as data and never executes it. Readers of untrusted input
 take one explicit ``designoptpy.core.InputLimits`` object. File operations own the creation and
@@ -21,6 +21,13 @@ from designoptpy.core.io.run_archive import (
     get_number_digits_integer,
     save_diary_files,
 )
+from designoptpy.core.io.run_results import (
+    RUN_RESULTS_FILE,
+    RUN_RESULTS_SCHEMA,
+    RunResultsValue,
+    read_run_results,
+    write_run_results,
+)
 from designoptpy.core.io.workbooks import (
     OpenDocumentCell,
     OpenDocumentWorkbook,
@@ -37,12 +44,15 @@ from designoptpy.core.io.workbooks import (
 )
 
 __all__: list[str] = [
+    "RUN_RESULTS_FILE",
+    "RUN_RESULTS_SCHEMA",
     "ConsoleLogging",
     "ConsoleLoggingError",
     "OpenDocumentCell",
     "OpenDocumentWorkbook",
     "OpenDocumentWorksheet",
     "RunArchive",
+    "RunResultsValue",
     "SpreadsheetValue",
     "WorkbookModelData",
     "WorksheetXMLInfo",
@@ -56,9 +66,11 @@ __all__: list[str] = [
     "parse_spreadsheet_value",
     "preflight_opendocument_worksheets",
     "preflight_workbook_worksheets",
+    "read_run_results",
     "read_workbook_model_data",
     "save_diary_files",
     "staged_output_files",
     "validate_archive_members",
     "validate_workbook_archive",
+    "write_run_results",
 ]

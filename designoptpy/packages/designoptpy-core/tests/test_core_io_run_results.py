@@ -1,0 +1,178 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+"""Check the structured results file of a run folder, ``Results.json``.
+
+The writer turns ``None`` and nonfinite floats into tagged objects, so the file is strict
+JSON. The reader turns the tags back and rejects files that a writer of the format does not
+produce.
+"""
+
+from __future__ import annotations
+
+import math
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from designoptpy.core import RequirementSpace
+from designoptpy.core.geometry import Box
+from designoptpy.core.io import (
+    RUN_RESULTS_FILE,
+    RUN_RESULTS_SCHEMA,
+    read_run_results,
+    write_run_results,
+)
+
+
+def test_run_results_file_round_trips_nonfinite_and_unavailable_values(tmp_path: Path) -> None:
+    """Tagged NaN, infinities, unavailable values, and enumeration values read back exactly.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary run folder that receives ``Results.json``.
+
+    Returns
+    -------
+    None
+        Failed assertions report a regression.
+
+    Notes
+    -----
+    Strict JSON has no NaN, infinity, or missing-value marker. The writer tags each of them,
+    so the reader must return NaN, both infinities, and ``None`` in their places. An
+    enumeration member writes its text value, ``"Omega2"``. The integer seed stays an
+    integer, and the envelope holds the six required keys.
+
+    Regression: NaN written as ``null``, unavailable written as zero, or enumeration objects
+    written as their representation.
+    """
+    path = write_run_results(
+        tmp_path,
+        run_name="round-trip",
+        elapsed_seconds=0.25,
+        settings={"seed": 4, "limit": None},
+        results={
+            "values": np.array([1.5, np.nan, np.inf, -np.inf]),
+            "flags": [True, False],
+            "nested": {"space": RequirementSpace.OMEGA_2},
+        },
+    )
+    assert path == tmp_path / RUN_RESULTS_FILE
+    document = read_run_results(path)
+    assert set(document) == {
+        "schema",
+        "run_name",
+        "implementation",
+        "elapsed_seconds",
+        "settings",
+        "results",
+    }
+    assert document["schema"] == RUN_RESULTS_SCHEMA
+    assert document["run_name"] == "round-trip"
+    assert document["implementation"] == "DesignOptPy"
+    assert document["elapsed_seconds"] == 0.25
+    assert document["settings"] == {"seed": 4, "limit": None}
+    results = document["results"]
+    assert isinstance(results, dict)
+    values = results["values"]
+    assert isinstance(values, list)
+    assert values[0] == 1.5
+    assert isinstance(values[1], float) and math.isnan(values[1])
+    assert values[2:] == [math.inf, -math.inf]
+    assert results["flags"] == [True, False]
+    assert results["nested"] == {"space": "Omega2"}
+
+
+@pytest.mark.parametrize(
+    ("results", "error", "message"),
+    [
+        (
+            {"sphere": {"box": Box(np.zeros(2), np.ones(2))}},
+            TypeError,
+            "results.sphere.box has unsupported type Box",
+        ),
+        ({"items": [1, object()]}, TypeError, r"results.items\[1\] has unsupported type object"),
+        ({"tag": {"state": "unavailable"}}, ValueError, "reserved key state"),
+    ],
+)
+def test_run_results_writer_rejects_values_without_a_json_form(
+    tmp_path: Path, results: dict[str, object], error: type[Exception], message: str
+) -> None:
+    """A value without a JSON form or a reserved key raises and leaves no file.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary run folder that must stay empty.
+    results : dict[str, object]
+        Results with one rejected value: a ``Box``, a plain ``object()``, or a mapping that
+        uses the reserved key ``state``.
+    error : type[Exception]
+        Expected exception type.
+    message : str
+        Regular expression of the expected message, with the key path of the value.
+
+    Returns
+    -------
+    None
+        Failed assertions report a regression.
+
+    Notes
+    -----
+    The writer builds the whole document before it opens a file, so a rejected value creates
+    neither ``Results.json`` nor a temporary file.
+
+    Regression: silent placeholders in a saved results file.
+    """
+    with pytest.raises(error, match=message):
+        write_run_results(
+            tmp_path, run_name="rejected", elapsed_seconds=0.0, settings={}, results=results
+        )
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize(
+    ("text", "message"),
+    [
+        ('{"values": [NaN]}', "non-JSON token NaN"),
+        (
+            '{"schema": "other/1", "run_name": "x", "implementation": "DesignOptPy", '
+            '"elapsed_seconds": 0.0, "settings": {}, "results": {}}',
+            "unsupported run results schema: other/1",
+        ),
+    ],
+)
+def test_run_results_reader_rejects_bare_nonfinite_tokens_and_other_schemas(
+    tmp_path: Path, text: str, message: str
+) -> None:
+    """The reader rejects the bare token ``NaN`` and a file of another schema.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary folder that holds the file to read.
+    text : str
+        File content: non-strict JSON with a bare ``NaN``, or a full envelope with the
+        schema ``"other/1"``.
+    message : str
+        Regular expression of the expected ``ValueError`` message.
+
+    Returns
+    -------
+    None
+        Failed assertions report a regression.
+
+    Notes
+    -----
+    Python's ``json`` module accepts ``NaN`` by default, but strict JSON (RFC 8259) has no
+    such token, and the format writes a tag instead.
+
+    Regression: accepting non-strict JSON or another format as run results.
+    """
+    path = tmp_path / RUN_RESULTS_FILE
+    path.write_text(text, encoding="utf-8")
+    with pytest.raises(ValueError, match=message):
+        read_run_results(path)
