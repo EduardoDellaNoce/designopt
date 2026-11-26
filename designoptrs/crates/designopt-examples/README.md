@@ -568,15 +568,20 @@ the nodes that they move: the box in neutral grey outlines, planar regions purpl
 3D have no edge lines, because an edge on every small triangle would hide the truss. The legend sits above the data area,
 as in every Rust figure, instead of beside the axes as in DesignOptPy, so the figures keep the default size times the
 catalogue `figure_size_multiplier`. A spatial truss also saves one camera turn of each truss figure
-(`write_movable_node_figure`): 150 SVG frames in `<figure>-rotation/` from the azimuth 10 degrees at the static
-elevation, which the figure index plays with a slider. The frames show the bounding-box axes of the scene renderer, which
-the static view hides. Built with the `gif-export` feature (see "Draw population stages and Bayesian progress" for the
-build command), a run also saves `<figure>.gif`. A turn of a figure with region surfaces is large, because every frame
-holds every surface triangle. In one measurement
-(`9-coordinate-spatial`, displacement study, box and planar regions, 10 iterations per phase, debug build), the figure
-`TrussResultDisplacement/InitialTrussBoxComponent` held about 33000 primitives: one frame took 4.3 MB, the 150 frames
-641 MB, and the turn took about 200 s to render. The turn of `InitialTruss`, without regions, took 0.9 MB. The default
-`36-coordinate-spatial` has four times as many movable nodes, so its region turns are larger (estimate: about 2.5 GB
+(`write_movable_node_figure`): SVG frames in `<figure>-rotation/` from the azimuth 10 degrees at the static elevation,
+which the figure index plays with a slider. A figure without region layers writes all 150 frames, 2.4 degrees apart, for
+a slider at 30 frames per second. A figure with region layers (the box, planar, or corner regions of a study) writes every
+fifth frame (`ROTATION_REGION_FRAME_STEP`), 30 of 150 frames 12 degrees apart, for a slider at 6 frames per second, so
+both turns play in 5 seconds. The console line names the count: `Frames: <folder> (150 frames)` or
+`(30 of 150 frames)`. The frames show the bounding-box axes of the scene renderer, which the static view hides. Built
+with the `gif-export` feature (see "Draw population stages and Bayesian progress" for the build command), a run also
+saves `<figure>.gif` with all 150 frames. A turn of a figure with region surfaces is large, because every frame holds
+every surface triangle; the frame step cuts its disk use five times. Measurement (`9-coordinate-spatial`, displacement
+study, box and planar regions, `--iterations 10 --no-case-figures --random-trusses 0`, debug build; here 1 MB is 2^20
+bytes): the figure `TrussResultDisplacement/InitialTrussBoxComponent` held about 33000 primitives, one frame took
+4.3 MB, and the 30 written frames took 128 MB (134505155 bytes) and about 12 s to render. All 150 frames took 641 MB and
+about 58 s on the same computer. The 150-frame turn of `InitialTruss`, without regions, took 0.9 MB. The default
+`36-coordinate-spatial` has four times as many movable nodes, so its region turns are larger (estimate: about 0.5 GB
 each). `--no-rotating-views` skips the turns.
 The optimization lesson runs at the run-logger threshold `Info`, and the solution-space study keeps `Warn` (see "Saved
 results and figures").

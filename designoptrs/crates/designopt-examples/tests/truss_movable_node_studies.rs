@@ -1,12 +1,14 @@
 //! Protect the movable-node truss studies: the requirement limits, the combined margin score, the
 //! view angles and the rotation schedule agree with DesignOptPy; the optimization lesson reports
 //! the model responses of its designs and starts the combined problem at the displacement design;
-//! the solution-space study runs the enabled studies and methods; a spatial figure has a scene.
+//! the solution-space study runs the enabled studies and methods; a spatial figure has a scene;
+//! the camera turn of a figure with region layers keeps every fifth frame.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use designopt_core::{
     DeficitConversionPolicy, DesignEvaluator, MappedDesignEvaluator, score_deficits,
@@ -16,10 +18,12 @@ use designopt_examples::truss_movable_nodes::{
     MovableNodeComponentMethod, MovableNodeFigureLayers, MovableNodeOptimizationOptions,
     MovableNodeSearchMethod, MovableNodeSearchResult, MovableNodeStudyKind,
     MovableNodeStudyOptions, ROTATION_DURATION, ROTATION_FRAMES_PER_SECOND,
-    ROTATION_INITIAL_AZIMUTH, draw_study_trusses, movable_node_layout, movable_node_mapping,
-    movable_node_requirement_limits, movable_node_truss_figure, movable_node_view_angles,
-    run_movable_node_optimization, run_movable_node_study,
+    ROTATION_INITIAL_AZIMUTH, ROTATION_REGION_FRAME_STEP, draw_study_trusses, movable_node_layout,
+    movable_node_mapping, movable_node_requirement_limits, movable_node_truss_figure,
+    movable_node_view_angles, run_movable_node_optimization, run_movable_node_study,
+    write_movable_node_figure,
 };
+use designopt_examples::{Capabilities, RunOptions};
 use designopt_plotting::{
     AzimuthRotationOptions, Camera3d, Line3d, LinePattern, PlotOptions, Scene3d,
     azimuth_rotation_frame,
@@ -480,4 +484,93 @@ fn spatial_figure_has_a_scene_and_a_camera() {
         (figure.options.width, figure.options.height),
         (2 * defaults.width, 2 * defaults.height)
     );
+}
+
+/// A unique folder below the system temporary folder, removed on drop, also when a test fails.
+struct ScratchFolder(PathBuf);
+
+impl ScratchFolder {
+    /// Return a new, not yet created path that no other test or process uses.
+    fn new(label: &str) -> Self {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        Self(std::env::temp_dir().join(format!(
+            "designopt-movable-node-{label}-{}-{nonce:x}",
+            std::process::id()
+        )))
+    }
+}
+
+impl Drop for ScratchFolder {
+    /// Remove every file that the test wrote.
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The camera turn of a spatial figure with a region layer keeps every fifth of the 150 frames.
+///
+/// Fixture: `9-coordinate-spatial` with the initial design and its displacement design space as
+/// the box layer, saved as `Figure` into a temporary run folder that shows nothing. The run keeps
+/// the log threshold of the test process. Expected: `Figure-rotation/` holds the 30 SVG frames
+/// `frame_0000.svg`, `frame_0005.svg`, ..., `frame_0145.svg`; `frames.json` lists them with the
+/// frame count 150 and the slider rate 6 frames per second, so the turn still plays in 5 seconds.
+///
+/// Regression: a figure with region layers that writes all 150 frames (each frame holds every
+/// region triangle, so the sequence can take gigabytes), or a slider that plays the coarse turn
+/// five times too fast.
+#[test]
+fn region_figure_rotation_keeps_every_fifth_frame() {
+    let study = movable_node_truss_study(MovableNodeTrussStudyName::NineCoordinateSpatial);
+    let initial = study.initial_design.to_vec();
+    let figure = movable_node_truss_figure(
+        &study,
+        &MovableNodeFigureLayers {
+            initial_design: Some(&initial),
+            box_solution_space: Some(&study.displacement_design_space),
+            ..MovableNodeFigureLayers::default()
+        },
+    )
+    .unwrap();
+    assert!(figure.has_region_layers);
+    let parent = ScratchFolder::new("rotation");
+    let capabilities = Capabilities {
+        diagnostics: false,
+        figures: true,
+    };
+    let mut options = RunOptions::new("movable_node_rotation", capabilities);
+    options.results_folder = Some(parent.0.clone());
+    options.show = false;
+    options.log_level = log::max_level();
+    let out = options.start().unwrap();
+    write_movable_node_figure(&out, "Figure", &figure, true).unwrap();
+    let sequence = out.folder().unwrap().join("Figure-rotation");
+    out.finish().unwrap();
+
+    let mut files: Vec<String> = std::fs::read_dir(&sequence)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.ends_with(".svg"))
+        .collect();
+    files.sort();
+    let expected: Vec<String> = (0..150)
+        .step_by(ROTATION_REGION_FRAME_STEP)
+        .map(|frame| format!("frame_{frame:04}.svg"))
+        .collect();
+    assert_eq!(expected.len(), 30);
+    assert_eq!(files, expected);
+    let manifest: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(sequence.join("frames.json")).unwrap())
+            .unwrap();
+    assert_eq!(manifest["frame_count"], 150);
+    assert_eq!(manifest["frames_per_second"].as_f64(), Some(6.0));
+    let listed: Vec<u64> = manifest["frames"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["frame"].as_u64().unwrap())
+        .collect();
+    assert_eq!(listed, (0..150).step_by(5).collect::<Vec<u64>>());
 }

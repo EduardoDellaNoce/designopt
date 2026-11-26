@@ -27,10 +27,12 @@
 //! and component regions at the nodes they move) and `TrussResult<Label>/InitialRandomTrussComponent<k>`
 //! (a truss sampled inside a region, with both deformations); and `Summary.csv` with one row per study and
 //! method. A spatial truss also saves one camera turn of each truss figure as a frame sequence
-//! `<figure>-rotation/` (150 frames), which the figure index plays with a slider; `--no-rotating-views`
-//! skips the turns. Built with `--features gif-export`, the run also saves `<figure>.gif`. At its end, the
-//! run opens the figure index. `--no-show` saves without opening the index, `--no-save` writes no file, and
-//! `--output DIRECTORY` replaces `RESULTS` as the parent of the run folder.
+//! `<figure>-rotation/`, which the figure index plays with a slider: 150 frames, or every fifth frame
+//! (30 of 150) for a figure with region layers, because each such frame holds every region triangle;
+//! `--no-rotating-views` skips the turns. Built with `--features gif-export`, the run also saves
+//! `<figure>.gif` with all 150 frames. At its end, the run opens the figure index. `--no-show` saves
+//! without opening the index, `--no-save` writes no file, and `--output DIRECTORY` replaces `RESULTS` as
+//! the parent of the run folder.
 //!
 //! The binary keeps the run-logger threshold `Warn`: the study prints its own ordered iteration lines
 //! (`--iteration-log off|info|all`, default `info`), so library INFO records would repeat them.

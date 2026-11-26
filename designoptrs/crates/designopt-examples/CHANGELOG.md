@@ -28,8 +28,13 @@
   prints its own iteration lines.
 - Add the truss figures `movable_node_truss_figure` (trusses, wall, loads, and the box, planar, and corner layers of a
   study at their nodes through `designopt_plotting::truss_structure_with_regions_svg`) and `write_movable_node_figure`,
-  which saves a spatial figure also as one camera turn: 150 SVG frames in `<figure>-rotation/` for the slider of the
-  figure index and, with the existing feature `gif-export`, `<figure>.gif`. `--no-rotating-views` skips the turns.
+  which saves a spatial figure also as one camera turn: SVG frames in `<figure>-rotation/` for the slider of the
+  figure index and, with the existing feature `gif-export`, `<figure>.gif` with all 150 frames. A figure without
+  region layers writes all 150 SVG frames. A figure with region layers (`MovableNodeTrussFigure::has_region_layers`)
+  writes every fifth frame (`ROTATION_REGION_FRAME_STEP`, 30 of 150 frames) for a slider at 6 frames per second, so a
+  turn still plays in 5 seconds; each such frame holds every region triangle, and the step cuts the disk use five
+  times. The binaries print `Frames: <folder> (150 frames)` or `(30 of 150 frames)`. `--no-rotating-views` skips
+  the turns.
 - **Breaking:** the binary `truss_movable_nodes` (a two-bar demo with three Nelder-Mead searches) is removed;
   `application_truss_movable_node_optimization` replaces it. No alias.
 - The qualification metadata `binary_arguments` runs both new binaries with `--fast-first-run`.
