@@ -497,7 +497,8 @@ def run(
     not drawn``. A valid growth rate never makes the run fail. The default run prints 10 of 20
     hull designs inside a hull of 6 vertices, 4 planar cuts, 5 corner cuts that remove the rows
     5, 6, 9, 11, 12, 17, 21, 22, 25, 27, 28, and 29, and 8 (listed) and 9 (shuffled) of 17 good
-    designs kept. A figure that fails to draw or save is closed before the error propagates.
+    designs kept. When a figure fails to draw or save, the call closes all of its figures
+    before the error propagates.
     """
     n_hull_designs = validate_integer(n_hull_designs, "n_hull_designs", minimum=4)
     n_defining_designs = validate_integer(n_defining_designs, "n_defining_designs", minimum=3)
@@ -614,12 +615,14 @@ def run(
             # show step. figure_style() gives the figures the font and sizes of the library views.
             with plt.ioff(), plt.rc_context(figure_style()):
                 try:
-                    for stem, figure in _draw_figures(
+                    drawn = _draw_figures(
                         geometry, n_defining_designs=n_defining_designs, grid_points=grid_points
-                    ):
-                        figures.append(figure)
-                        if archive is not None:
-                            assert archive.path is not None
+                    )
+                    # Record every figure before the first save, so a failed save closes all.
+                    figures.extend(figure for _, figure in drawn)
+                    if archive is not None:
+                        assert archive.path is not None
+                        for stem, figure in drawn:
                             figure.savefig(archive.path / f"{stem}.png", dpi=150)
                 except BaseException:
                     for created in figures:
