@@ -311,6 +311,9 @@ records appear live and in `Console Output.txt`. Native seeds do not reproduce t
   S001 to S006 that change one option of S001 each. The test `batch_tutorial_workbook.rs` reads it with the native
   batch reader.
 - The qualification behavior group runs tutorials 03, 04, and 07 with `--fast-first-run` (`binary_arguments`).
+- A saved run of tutorials 03, 04, 06, and 07 also writes `Results.json`. Tutorial 04 retains the history of its three
+  box searches, and tutorial 07 keeps the optimization result of each case, in a saved run, because the search records
+  of the file read them; the searches do not change.
 
 ### Crash and data-to-model lessons
 

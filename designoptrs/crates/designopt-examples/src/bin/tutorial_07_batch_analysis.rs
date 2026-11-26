@@ -13,9 +13,11 @@
 //!
 //! A plain run prints the SSO progress records of every case, the case-limit warnings, one line per case with the
 //! settings that it ran and its result, and the elapsed time. It saves its console lines, a copy of the case table
-//! in `Files/<table file name>`, and the figures below `batch_metrics`: the comparison and sensitivity figures of all
-//! cases and, by default, the metric figures of each case (`batch_metrics/<case>/...`). Then it opens the figure
-//! index `index.html`. `--no-case-figures` skips the case figures, `--no-show` keeps the viewer closed, `--no-save`
+//! in `Files/<table file name>`, the figures below `batch_metrics`: the comparison and sensitivity figures of all
+//! cases and, by default, the metric figures of each case (`batch_metrics/<case>/...`), and `Results.json` (the
+//! settings, and per case the executed settings and the search record). A saved run keeps the optimization result
+//! of each case for its search record; the retention changes no search result. Then it opens the figure index
+//! `index.html`. `--no-case-figures` skips the case figures, `--no-show` keeps the viewer closed, `--no-save`
 //! writes no file and draws no figure, and `--output DIRECTORY` replaces `RESULTS`. The deepest figure path below
 //! that folder, `tutorial_07_batch_analysis/<time>/batch_metrics/OptionSensitivity/<option>/<case>/Sensitivity.svg`,
 //! has about 120 characters. On Windows without long-path support a path above 260 characters fails to save, so keep
@@ -62,6 +64,8 @@ use designopt_core::{
 use designopt_examples::batch_figures::{
     BatchFigureOptions, batch_box_metric_svgs, batch_component_metric_svgs,
 };
+use designopt_examples::lesson_records::{box_search_record, component_search_record};
+use designopt_examples::run_results::{number, optional_count, unavailable};
 use designopt_examples::{Capabilities, RunOptions, RunOutput, say};
 use designopt_plotting::NamedPlot;
 use designopt_regions::GeometryWorkPolicy;
@@ -79,6 +83,7 @@ use designopt_sso::components::{
 use ndarray::{Array1, Array2, ArrayView2, array};
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
+use serde_json::{Value, json};
 
 /// Half-width of the design space `[-6, 6]^3`.
 const DESIGN_BOUND: f64 = 6.0;
@@ -92,6 +97,17 @@ enum SolutionSpaceType {
     Box,
     /// `component`: component SSO with the variable groups `[x1, x3]` and `x2`.
     Component,
+}
+
+impl SolutionSpaceType {
+    /// Return the command-line spelling of the search type, which equals the DesignOptPy value: `box` or
+    /// `component`.
+    fn name(self) -> &'static str {
+        match self {
+            Self::Box => "box",
+            Self::Component => "component",
+        }
+    }
 }
 
 /// The lesson settings after the command-line options.
@@ -131,7 +147,7 @@ fn positive(flag: &str, value: &str) -> Result<usize> {
 
 /// Read the options from the command line. `--fast-first-run` sets the caps 3 iterations and 50 samples wherever
 /// it appears; every other option then replaces one value. The common options go to [`RunOptions`]; the lesson
-/// retains no optional history, so it rejects `--diagnostics`. `--help` prints the options and returns `None`.
+/// prints no optional diagnostic record, so it rejects `--diagnostics`. `--help` prints the options and returns `None`.
 /// Return an input error for an unknown option, a missing value, or a value outside its domain. Reading creates no
 /// file.
 fn arguments() -> Result<Option<(Settings, RunOptions)>> {
@@ -402,6 +418,70 @@ impl CaseLine {
     }
 }
 
+/// Return the reference case ID of a case for the results file: the text, or the unavailable tag when the case has
+/// none (an empty ID counts as none, as in DesignOptPy).
+fn reference_record(reference_id: Option<&str>) -> Value {
+    reference_id
+        .filter(|id| !id.is_empty())
+        .map_or_else(unavailable, Value::from)
+}
+
+/// Return one box case as an object of the `results` part of `Results.json`.
+///
+/// Inputs: the executed case and its run. Output: the keys of DesignOptPy: `id`, `reference_id` (text or the
+/// unavailable tag), `number_samples` (the executed count, an integer), `maximum_exploration_iterations` and
+/// `maximum_consolidation_iterations` (the executed limits, integers or the unavailable tag), `growth_rate` (of the
+/// effective executed options), and `search` (`box_search_record` of the optimization result; the unavailable tag
+/// when the case table switched `retain_history` off, because a missing record is unavailable evidence, not an
+/// error). Errors: the input errors of `effective_options` and of the record builder.
+fn box_case_record(case: &BatchCase<BoxSsoOptions>, run: &BatchBoxRun) -> Result<Value> {
+    let executed = &run.executed_options;
+    let search = match &run.optimization_result {
+        Some(result) if executed.retain_history => box_search_record(result)?,
+        _ => unavailable(),
+    };
+    Ok(json!({
+        "id": case.id,
+        "reference_id": reference_record(case.reference_id.as_deref()),
+        "number_samples": executed.number_samples,
+        "maximum_exploration_iterations": optional_count(executed.maximum_exploration_iterations),
+        "maximum_consolidation_iterations": optional_count(executed.maximum_consolidation_iterations),
+        "growth_rate": number(executed.effective_options()?.growth_rate),
+        "search": search,
+    }))
+}
+
+/// Return one component case as an object of the `results` part of `Results.json`.
+///
+/// Inputs and output as [`box_case_record`]. `number_samples` is the executed common schedule, the Rust form of the
+/// DesignOptPy `number_samples`: the count of `sample_schedule` (an integer for `Fixed`, a list of integers for
+/// `Values`), or `number_samples` without a schedule. `search` is `component_search_record`, or the unavailable tag
+/// when the case table switched `retain_iterations` off.
+fn component_case_record(
+    case: &BatchCase<ComponentSsoOptions>,
+    run: &BatchComponentRun,
+) -> Result<Value> {
+    let executed = &run.executed_options;
+    let number_samples = match &executed.sample_schedule {
+        Some(ComponentCountSchedule::Fixed(count)) => Value::from(*count),
+        Some(ComponentCountSchedule::Values(counts)) => Value::from(counts.clone()),
+        None => Value::from(executed.number_samples),
+    };
+    let search = match &run.optimization_result {
+        Some(result) if executed.retain_iterations => component_search_record(result)?,
+        _ => unavailable(),
+    };
+    Ok(json!({
+        "id": case.id,
+        "reference_id": reference_record(case.reference_id.as_deref()),
+        "number_samples": number_samples,
+        "maximum_exploration_iterations": optional_count(executed.maximum_exploration_iterations),
+        "maximum_consolidation_iterations": optional_count(executed.maximum_consolidation_iterations),
+        "growth_rate": number(executed.effective_options()?.growth_rate),
+        "search": search,
+    }))
+}
+
 /// Print the case-limit warnings of a batch, with the category name `CaseLimitsWarning` that the DesignOptPy
 /// console and the DesignOptRs Python binding show. Without changed or equalized cases nothing prints.
 fn say_limit_warnings(out: &RunOutput, diagnostics: &BatchCaseLimitDiagnostics) {
@@ -471,6 +551,8 @@ fn main() -> Result<()> {
         .ok_or_else(|| {
             DesignOptError::InvalidInput(format!("--cases {:?} names no file", settings.cases))
         })?;
+    // `Results.json` names the case table by its file name, never by its path.
+    let case_table = table_name.to_string_lossy().into_owned();
     let table_folder = match settings.cases.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
         _ => PathBuf::from("."),
@@ -521,9 +603,11 @@ fn main() -> Result<()> {
     };
 
     // Step 3: run every case with the fixed option `adaptive_growth: false` over the case options, print the
-    // limit warnings and one line per case, and draw the figures. The runner keeps no complete optimization result
-    // (`false`); the per-case line and the figures read only the metrics and the executed options.
+    // limit warnings and one line per case, and draw the figures. The per-case line and the figures read only the
+    // metrics and the executed options. A saved run keeps the complete optimization result of each case for its
+    // search record in `Results.json`; a `--no-save` run keeps none. Retention changes no search result.
     let mut evaluations = Vec::new();
+    let mut case_records = Vec::new();
     match settings.solution_space_type {
         SolutionSpaceType::Box => {
             let prepared = prepare_box_batch_cases(
@@ -539,7 +623,7 @@ fn main() -> Result<()> {
                 &initial,
                 &domain,
                 &baseline,
-                false,
+                out.folder().is_some(),
                 Some(&limits),
             )?;
             say_limit_warnings(&out, &batch.limit_diagnostics);
@@ -551,6 +635,9 @@ fn main() -> Result<()> {
                     completed.case.id.clone(),
                     completed.result.metrics.evaluated_rows,
                 ));
+                if draw {
+                    case_records.push(box_case_record(&completed.case, &completed.result)?);
+                }
                 runs.push(completed.result);
             }
             if case_figures {
@@ -601,7 +688,7 @@ fn main() -> Result<()> {
                 &domain,
                 &layout,
                 &baseline,
-                false,
+                out.folder().is_some(),
                 Some(&limits),
             )?;
             say_limit_warnings(&out, &batch.limit_diagnostics);
@@ -613,6 +700,9 @@ fn main() -> Result<()> {
                     completed.case.id.clone(),
                     completed.result.metrics.evaluated_rows,
                 ));
+                if draw {
+                    case_records.push(component_case_record(&completed.case, &completed.result)?);
+                }
                 runs.push(completed.result);
             }
             // Component mode draws the raw measures: no box run divides them.
@@ -660,5 +750,21 @@ fn main() -> Result<()> {
         "Elapsed time: {:.1} s.",
         started.elapsed().as_secs_f64()
     );
+    // Step 4: the results file of a saved run. Each case holds the settings that it executed. Inside this block the
+    // run has a folder, so `case_figures` equals the flag.
+    if out.folder().is_some() {
+        out.write_results(
+            json!({
+                "seed": settings.seed,
+                "case_table": case_table,
+                "solution_space_type": settings.solution_space_type.name(),
+                "maximum_iterations": optional_count(settings.maximum_iterations),
+                "sample_count": optional_count(settings.sample_count),
+                "case_figures": case_figures,
+                "fixed_options": {"adaptive_growth": false},
+            }),
+            json!({ "cases": case_records }),
+        )?;
+    }
     out.finish()
 }

@@ -16,9 +16,11 @@
 //! true-model evaluations of each method, and compare each box with the analytical cube on new uniform
 //! validation designs. The lesson prints one line as each stage starts, the cost table, and the comparison table.
 //!
-//! A plain run saves its console lines, `boxes.svg` (the three boxes, the sphere, and the cube in 3-D), and
-//! `projections.svg` (their outlines in the three coordinate planes) in a new run folder below `RESULTS`, then
-//! opens the figure index `index.html`. `--no-show` keeps the viewer closed, `--no-save` writes no file, and
+//! A plain run saves its console lines, `boxes.svg` (the three boxes, the sphere, and the cube in 3-D),
+//! `projections.svg` (their outlines in the three coordinate planes), and `Results.json` (the settings, the costs,
+//! the calibration, the search records, and the comparison) in a new run folder below `RESULTS`, then opens the
+//! figure index `index.html`. A saved run retains the iteration history of the three searches for their records
+//! in `Results.json`; the retention changes no search result. `--no-show` keeps the viewer closed, `--no-save` writes no file, and
 //! `--output DIRECTORY` replaces `RESULTS`. The default run trains with one million candidates per acquisition
 //! request, so it is long; `--fast-first-run` starts from 5 iterations, 100000 candidates, and 10000 validation
 //! designs wherever it appears, and every explicit option then replaces one value.
@@ -65,6 +67,10 @@ use designopt_core::{
     DeficitConversionPolicy, DeficitScoringPolicy, DesignBox, DesignEvaluation, DesignOptError,
     Result, format_general, measure_to_deficit, sample_latin_hypercube,
 };
+use designopt_examples::lesson_records::{bounds_record, box_search_record};
+use designopt_examples::run_results::{
+    number, numbers, optional_count, optional_number, unavailable,
+};
 use designopt_examples::{Capabilities, RunOptions, RunOutput, say};
 use designopt_plotting::style::{NEUTRAL_COLOR, item_color};
 use designopt_plotting::{
@@ -89,6 +95,7 @@ use designopt_surrogate::{
 use ndarray::{Array1, Array2, ArrayView2, array};
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
+use serde_json::{Value, json};
 
 /// Half-width of the design space `[-6, 6]^3`.
 const DESIGN_BOUND: f64 = 6.0;
@@ -104,6 +111,17 @@ enum SurrogateModelName {
     CascadeForwardNetwork,
 }
 
+impl SurrogateModelName {
+    /// Return the command-line spelling of the surrogate class, which equals the DesignOptPy value:
+    /// `polynomial` or `cascade-forward-network`.
+    fn name(self) -> &'static str {
+        match self {
+            Self::Polynomial => "polynomial",
+            Self::CascadeForwardNetwork => "cascade-forward-network",
+        }
+    }
+}
+
 /// The selection of the training designs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum TrainingMethod {
@@ -111,6 +129,17 @@ enum TrainingMethod {
     ActiveLearning,
     /// `latin-hypercube`: one Latin hypercube sample, evaluated and fitted once.
     LatinHypercube,
+}
+
+impl TrainingMethod {
+    /// Return the command-line spelling of the training method, which equals the DesignOptPy value:
+    /// `active-learning` or `latin-hypercube`.
+    fn name(self) -> &'static str {
+        match self {
+            Self::ActiveLearning => "active-learning",
+            Self::LatinHypercube => "latin-hypercube",
+        }
+    }
 }
 
 /// The lesson settings after the command-line options.
@@ -599,7 +628,8 @@ where
         ..Default::default()
     };
 
-    // Step 4: three searches with the same options from the same generator state (common random numbers).
+    // Step 4: three searches with the same options from the same generator state (common random numbers). A saved
+    // run retains the iteration history for the search records of `Results.json`; retention changes no result.
     let search_options = BoxSsoOptions {
         number_samples: settings.number_samples,
         growth_rate: settings.growth_rate,
@@ -608,7 +638,7 @@ where
         maximum_consolidation_iterations: Some(settings.iterations),
         fixed_exploration_iterations: true,
         fixed_consolidation_iterations: true,
-        retain_history: out.diagnostics(),
+        retain_history: out.diagnostics() || out.folder().is_some(),
         ..Default::default()
     };
     let initial = DesignBox::new(array![3.0, 0.0, 0.0], array![3.0, 0.0, 0.0])?;
@@ -841,6 +871,70 @@ where
         "Elapsed time: {:.1} s.",
         started.elapsed().as_secs_f64()
     );
+    // Step 8: the results file of a saved run. The calibration status text differs between DesignOptRs and
+    // DesignOptPy, so the file holds the Boolean `errors_observed`. The training designs and the surrogate stay in
+    // memory.
+    if out.folder().is_some() {
+        let comparison_records: Vec<Value> = comparison
+            .iter()
+            .map(|row| {
+                json!({
+                    "name": row.name,
+                    "volume": number(row.volume),
+                    "reference_volume": number(row.reference_volume),
+                    "volume_ratio": number(row.volume_ratio),
+                    "purity": optional_number(row.purity),
+                    "purity_interval": row
+                        .purity_interval
+                        .map_or_else(unavailable, |(low, high)| numbers([low, high])),
+                    "validation_sample_count": settings.validation_sample_count,
+                })
+            })
+            .collect();
+        out.write_results(
+            json!({
+                "seed": settings.seed,
+                "surrogate_model": settings.surrogate_model.name(),
+                "surrogate_degree": optional_count(settings.surrogate_degree),
+                "training_method": settings.training_method.name(),
+                "training_sample_count": settings.training_sample_count,
+                "iterations": settings.iterations,
+                "candidate_count": settings.candidate_count,
+                "number_samples": settings.number_samples,
+                "growth_rate": number(settings.growth_rate),
+                "calibration_candidate_count": settings.calibration_candidate_count,
+                "calibration_maximum_evaluations": settings.calibration_maximum_evaluations,
+                "calibration_batch_size": settings.calibration_batch_size,
+                "calibration_region": settings
+                    .calibration_region
+                    .as_ref()
+                    .map_or_else(unavailable, bounds_record),
+                "validation_sample_count": settings.validation_sample_count,
+            }),
+            json!({
+                "training_evaluations": training_evaluations,
+                "calibration_evaluations": calibration_evaluations,
+                "high_fidelity_evaluations": high_fidelity_evaluations,
+                "replaced_evaluations": replaced_evaluations,
+                "multi_fidelity_evaluations": multi_fidelity_evaluations,
+                "calibration": {
+                    "errors_observed":
+                        calibration.status == UncertaintyValidationStatus::ObservedErrors,
+                    "score_threshold": optional_number(calibration.threshold),
+                    "tested_rows": calibration.tested_rows,
+                    "error_count": calibration.error_count,
+                    "sampling_box": bounds_record(&calibration.sampling_box),
+                },
+                "analytical_box": bounds_record(&analytical_box),
+                "searches": {
+                    "high_fidelity": box_search_record(&high_fidelity)?,
+                    "low_fidelity": box_search_record(&low_fidelity)?,
+                    "multi_fidelity": box_search_record(&multi_fidelity)?,
+                },
+                "comparison": comparison_records,
+            }),
+        )?;
+    }
     Ok(())
 }
 
