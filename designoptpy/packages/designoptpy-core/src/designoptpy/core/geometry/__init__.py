@@ -21,6 +21,7 @@ from designoptpy.core.geometry.box import (
 )
 from designoptpy.core.geometry.convex_hull import (
     ConvexPolytope,
+    FacePointPreference,
     HullConsistencyError,
     compute_affine_rank,
     compute_convex_hull,
@@ -42,6 +43,7 @@ __all__: list[str] = [
     "Box",
     "ConvexPolytope",
     "Ellipsoid",
+    "FacePointPreference",
     "HullConsistencyError",
     "bounding_boxes",
     "box_measure",

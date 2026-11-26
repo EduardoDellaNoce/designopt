@@ -679,6 +679,100 @@ def test_facet_offsets_keep_every_hull_point_inside() -> None:
     assert_allclose(score, [-0.25, 0.25], atol=1e-12)
 
 
+_REFERENCE_CHOICE_FIXTURES = [
+    pytest.param(
+        [[0.1, 0.2], [0.7, 0.3], [0.4, 0.9], [0.35, 0.45], [0.3, 0.6]],
+        [[0.4, 0.45], [0.05, 0.2]],
+        0.195,
+        id="triangle-with-interior-points",
+    ),
+    pytest.param(
+        [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [0.1, 0.1, 0.1]],
+        [[0.2, 0.2, 0.2], [0.6, 0.6, 0.6]],
+        1.0 / 6.0,
+        id="tetrahedron-with-an-interior-point",
+    ),
+]
+
+
+@pytest.mark.parametrize(("points", "queries", "measure"), _REFERENCE_CHOICE_FIXTURES)
+def test_inward_hull_vertex_reference_points_keep_normals_and_cover_the_points(
+    points: list[list[float]], queries: list[list[float]], measure: float
+) -> None:
+    """Check that vertex reference points change only the facet points of the inward hull.
+
+    Parameters
+    ----------
+    points : list of list of float
+        Hull generators: a triangle with two interior points, or a tetrahedron with one.
+    queries : list of list of float
+        One query inside and one query outside the hull.
+    measure : float
+        Hull area (``0.195``) or volume (``1/6``).
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    Both choices name a point on the same facet plane. The normals come from the facet edges,
+    so they are bitwise equal, and the indices and the measure come from the same hull. A
+    vertex reference is the first indexed vertex of its facet. The offsets place each plane at
+    the outermost input point, so they stay at the rounding level and keep every input point
+    inside with zero tolerance. Some offsets are negative zero, so the test compares
+    ``>= 0.0``.
+
+    Regression: the keyword is ignored, the normals are reoriented, or the offsets refer to
+    another point than the reference point.
+    """
+    samples = np.asarray(points)
+    center_points, center_normals, center_indices, center_measure, _ = (
+        find_convex_hull_facet_normal_inside(samples)
+    )
+    vertex_points, vertex_normals, vertex_indices, vertex_measure, offsets = (
+        find_convex_hull_facet_normal_inside(samples, face_point_preference="vertex")
+    )
+    assert_array_equal(vertex_points, samples[vertex_indices[:, 0]])
+    assert_array_equal(vertex_normals, center_normals)
+    assert_array_equal(vertex_indices, center_indices)
+    assert vertex_measure == center_measure
+    assert_allclose(vertex_measure, measure, rtol=1e-12)
+    assert np.all(offsets >= 0.0)
+    assert np.all(offsets < 1e-12)
+    inside, _ = is_in_convex_hull_with_facet_normal(
+        vertex_points, vertex_normals, samples, tolerance=0.0, facet_offset=offsets
+    )
+    assert np.all(inside)
+    for references, normals in ((center_points, center_normals), (vertex_points, vertex_normals)):
+        labels, _ = is_in_convex_hull_with_facet_normal(references, normals, queries)
+        assert_array_equal(labels, [True, False])
+
+
+def test_inward_hull_rejects_an_unknown_reference_choice_before_hull_work() -> None:
+    """Check that an unknown reference-point choice raises before the hull is built.
+
+    No input arguments.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    The three points lie on one line, so the hull construction would raise because their
+    affine rank is 1. The reported error names ``face_point_preference`` instead, so the
+    choice is checked first.
+
+    Regression: an invalid choice reaches the hull construction.
+    """
+    collinear = [[0.0, 0.0], [1.0, 1.0], [2.0, 2.0]]
+    with pytest.raises(ValueError, match="face_point_preference"):
+        find_convex_hull_facet_normal_inside(collinear, face_point_preference="edge")  # type: ignore[arg-type]
+
+
 def test_variant_score_policy_ranks_facet_deficits_without_changing_labels() -> None:
     """Check variant score policy ranks facet deficits without changing labels.
 

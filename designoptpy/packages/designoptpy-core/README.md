@@ -409,6 +409,8 @@ Facet offsets and scores:
   Pass them as `facet_offset` to `is_in_convex_hull_with_facet_normal`.
   Every input point then classifies inside for any nonnegative tolerance.
   These offsets are at the rounding level for a valid hull.
+- `find_convex_hull_facet_normal_inside(points, face_point_preference="center")` takes each facet center as its reference point; `"vertex"` takes the first indexed vertex of the facet.
+  Normals, facet indices, and the measure do not depend on the choice; offsets and the inferred tolerance use the reference point, so labels can differ only within the rounding allowance of a facet plane.
 - With `compute_variant_score=True`, `is_in_convex_hull_with_facet_normal` scores the deficit matrix with `variant_score_policy`.
   This is a `DeficitScoringPolicy` with weights and named or custom scorers. `None` selects `DeficitScoringPolicy()`.
   The labels do not change. The score then combines every facet instead of the closest one.
