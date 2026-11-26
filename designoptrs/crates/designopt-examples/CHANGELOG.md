@@ -12,8 +12,10 @@
   `corner_proposals_3d.svg`, one panel per proposal, with the cut boundary and inside direction or the removed corner;
   `--no-cut-geometry` leaves the cut geometry out. Self-checks: 5, 4, and 8 proposals; each removal mask equals the
   membership of its cut; with slack 1 every corner anchor lies on the target, which stays retained. The test
-  `trimming_lesson_proposals.rs` of `designopt-regions` compares the proposals of the fixed rows with the DesignOptPy
-  values (`G018-trimming-proposals.json`). Result signal: none; no library function changes.
+  `trimming_lesson_proposals.rs` of `designopt-regions` compares the proposals of the fixed rows, with the unit domain
+  as the sample bounds, with the DesignOptPy values (`G018-trimming-proposals.json`). The planar and slack-1 corner
+  anchors of the lesson equal the DesignOptPy anchors; the padding rows cap some slack-0.5 corner anchors, so those can
+  differ. Result signal: none; no library function changes.
 - Add the binary `growth_and_measure_alternatives`. It runs box SSO four times from one generator state (seed 1) on the
   ellipse `x1^2 + 4 x2^2 <= 1`: `GrowthAdaptation::Volume`, `VolumeConservative`, and `Linear`, and the measure
   `box_measure_minimum_length` through `BoxSsoCallbacks::measure`. It prints the progress of each run, a table of the

@@ -1,5 +1,6 @@
-//! Protects the planar and corner trimming proposals that the `trimming_proposals` lesson of `designopt-examples`
-//! teaches: their count, order, geometry, and removal masks equal those of DesignOptPy.
+//! Protects the planar and corner trimming proposals of the fixed rows of the `trimming_proposals` lesson of
+//! `designopt-examples`, with the unit domain as the sample bounds: their count, order, geometry, and removal masks
+//! equal those of DesignOptPy.
 
 use designopt_regions::*;
 use ndarray::{Array1, Array2};

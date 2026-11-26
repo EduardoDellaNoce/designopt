@@ -10,8 +10,10 @@
 //! Fixture. The design domain is the unit box `[0, 1]^d` with `d = 2` or `d = 3`. Five fixed rows come first.
 //! Row 0 is the target. Rows 1 to 4 are preferred keep evidence: rows that the cut should keep if it can. One
 //! hundred padding rows follow, a Latin hypercube sample of the unit box from a `ChaCha8Rng` with seed 4. Padding
-//! rows have no label. They reveal the geometry of each cut, but they never limit it, because every lesson sets
-//! `consider_only_keep_in_slack: true`: only preferred keep rows limit how far a cut moves.
+//! rows have no label. They reveal the geometry of each cut. Every lesson sets `consider_only_keep_in_slack: true`,
+//! so a padding row is never keep evidence that stops a cut. A planar cut (its normal, normalization, and anchor)
+//! therefore depends on the fixed rows only. A corner cut can still depend on the padding rows, because the sample
+//! bounds, which include them, cap its shift (see the slack rule).
 //!
 //! The two cut rules:
 //!
@@ -27,10 +29,11 @@
 //! nearest eligible keep row. With slack 0.5 the anchor moves halfway: a horizontal unit normal, a target at
 //! `x = 0.3`, and a nearest keep row at `x = 0.5` give the anchor `x = 0.4`. For a corner cut, the gap on each face is
 //! the distance to the nearest allowed keep evidence whose limiting face is that coordinate, capped by the sample
-//! bounds. The sample bounds include the padding rows, so the padding can cap a corner shift. Slack 1 leaves the
-//! anchor at the target. A corner anchor on the target leaves the target on the corner boundary, so the strict
-//! comparisons retain it. Preferred keep evidence guides where a cut sits, but it does not guarantee survival: a
-//! planar proposal can remove several preferred keep rows.
+//! bounds. The sample bounds include the padding rows, so the padding can cap a corner shift: with slack below 1, a
+//! capped anchor coordinate depends on the padding draw. Slack 1 leaves the anchor at the target. A corner anchor on
+//! the target leaves the target on the corner boundary, so the strict comparisons retain it. Preferred keep evidence
+//! guides where a cut sits, but it does not guarantee survival: a planar proposal can remove several preferred keep
+//! rows.
 //!
 //! The three lessons (`kind`):
 //!
@@ -808,9 +811,12 @@ fn arguments() -> Result<Option<(RunOptions, bool)>> {
 /// Reference results: the planar lesson has 5 proposals, the corner lessons 4 and 8. With slack 1, every corner
 /// anchor of the two-coordinate lesson lies on the target, so no corner proposal removes the target. The DesignOptPy
 /// lesson prints, for example, `plane 1: inward normal [0.474, -0.880], anchor [0.338, 0.565]; removes 41 rows: ...`.
-/// The fixed rows give the same normals and anchors in both languages (the `designopt-regions` test
-/// `trimming_lesson_proposals.rs` compares them with DesignOptPy values); the padding rows, and therefore the removal
-/// counts, differ, because the `ChaCha8Rng` and NumPy streams differ.
+/// The planar normals and anchors, and the corner anchors of the slack-1 lesson, depend on the fixed rows only, so
+/// both languages print the same values. The `designopt-regions` test `trimming_lesson_proposals.rs` compares the
+/// proposals of the fixed rows, with the unit domain as the sample bounds, with DesignOptPy values. The padding rows
+/// differ, because the `ChaCha8Rng` and NumPy streams differ. So the removal counts can differ, and so can a corner
+/// anchor coordinate of the slack-0.5 lesson that the sample bounds cap: this binary prints corner 2 of the
+/// three-coordinate lesson at `[0.390, 0.680, 0.256]`, and the DesignOptPy lesson prints `[0.390, 0.680, 0.259]`.
 ///
 /// Limits: a proposal classifies points only. It evaluates no requirement and does not certify that the target or a
 /// keep row survives. Errors: an input error for an unknown option; a `Numerical` error when a self-check of
