@@ -16,6 +16,8 @@ writes into the repository tree.
 
 from __future__ import annotations
 
+import shutil
+from collections.abc import Callable
 from itertools import combinations
 from pathlib import Path
 
@@ -24,6 +26,8 @@ import pytest
 
 import examples.application_examples.xray_session as example
 from designoptpy.sso.xray import parse_xray_workbook
+from examples.application_examples import xray_stored_data
+from examples.simple_examples.data_to_model_to_solution_space import XRAY_FILE
 
 
 def test_headless_run_parses_workbook_and_evaluates_all_projections() -> None:
@@ -317,3 +321,69 @@ def test_monitor_option_replaces_the_workbook_monitor() -> None:
     assert workbook_domain.monitor == 2
     result = example.run(rng=1, monitor=1, results_folder=None, show_figures=False)
     assert result.domain.monitor == 1
+
+
+def test_workbook_and_samples_per_plot_options_replace_the_packaged_values(
+    tmp_path: Path,
+) -> None:
+    """A given workbook and projection sample count reach the domain and every projection.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary folder that holds the workbook copy.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    The packaged workbook asks for 1000 samples per projection; the override asks for 40.
+    The copy has the packaged content, so this test cannot see a run that reads the packaged
+    file instead; the rejection test below covers that regression.
+
+    Regression: an override that does not reach the domain, or a ``workbook_file`` path that
+    the run cannot read.
+    """
+    copy = Path(shutil.copy2(example.WORKBOOK, tmp_path / "copy.xlsx"))
+    result = example.run(
+        workbook_file=copy, number_samples_per_plot=40, results_folder=None, show_figures=False
+    )
+    assert result.domain.number_samples_per_plot == 40
+    assert result.session.projections
+    for projection in result.session.projections:
+        assert len(projection.samples) == 40
+
+
+@pytest.mark.parametrize("script_run", [example.run, xray_stored_data.run], ids=["model", "stored"])
+def test_workbook_without_the_crash_declarations_is_rejected_before_the_run_folder(
+    tmp_path: Path, script_run: Callable[..., object]
+) -> None:
+    """Both crash X-Ray scripts reject a workbook of another model before the run folder.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary folder passed as the parent of the run folder.
+    script_run : callable
+        The ``run`` function of ``xray_session.py`` or ``xray_stored_data.py``.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    The noisy linear X-Ray workbook of the data-to-model lesson declares three variables, no
+    parameter, and two quantities, so it cannot describe the five-variable crash model. A run
+    that read the packaged crash workbook instead would not raise.
+
+    Regression: a wrong workbook that creates a run folder and fails late, or a run that
+    ignores ``workbook_file``.
+    """
+    with pytest.raises(ValueError, match="five crash design variables"):
+        script_run(workbook_file=XRAY_FILE, results_folder=tmp_path, show_figures=False)
+    assert list(tmp_path.iterdir()) == []

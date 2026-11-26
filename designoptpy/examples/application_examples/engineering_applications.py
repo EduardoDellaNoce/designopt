@@ -9,7 +9,10 @@ Running the module solves a bead's fastest-descent curve and prints
 its parameters and formula-based and numerical travel times.
 car_crash_good_geometry returns the analytic region of good designs of the
 two-variable crash and its largest box, a reference for computed solution spaces.
-The adjacent xray_session.py example also uses the crash functions.
+good_area_fraction returns the exact share of a force box that holds good designs.
+The adjacent crash_box_solution_space.py lesson uses both functions for a box study.
+The adjacent crash_score_landscape.py, crash_point_optimization.py, and xray_session.py
+examples also use the crash functions.
 Importing the module performs no simulation and creates no figures.
 
 Supported numeric domain: ordinary engineering magnitudes in double precision.
@@ -41,6 +44,7 @@ from scipy.interpolate import PchipInterpolator
 from scipy.optimize import brentq
 
 from designoptpy.core.arrays import ImmutableArrayRecord, as_float_array, as_samples, as_vector
+from designoptpy.core.geometry import Box
 from designoptpy.core.io import RunArchive
 
 type FloatArray = NDArray[np.float64]
@@ -1111,6 +1115,110 @@ def car_crash_good_geometry(
             split_force, lower_force_1 = alternative, 0.0
     box = np.array([[lower_force_1, split_force], [split_force, maximum_force]])
     return CrashGoodGeometry(np.array(polygon), box)
+
+
+def good_area_fraction(geometry: CrashGoodGeometry, box: Box) -> float | None:
+    """Return the exact share of a two-force box that holds good designs.
+
+    The share is ``area(box ∩ good polygon) / area(box)``. It is the purity of the box: the
+    probability that a uniform design of the box is good. A good design meets every
+    performance requirement. The share has no sampling error, unlike a share of random draws.
+
+    Parameters
+    ----------
+    geometry : CrashGoodGeometry
+        Analytic region of good designs from :func:`car_crash_good_geometry`, in newtons.
+    box : Box
+        Box with two coordinates, ``F1`` and ``F2``, in newtons.
+
+    Returns
+    -------
+    float or None
+        The share in ``[0, 1]``. ``None`` means unavailable: a box with a zero-width side has
+        no area, so the share is undefined.
+
+    Raises
+    ------
+    ValueError
+        If ``box`` does not have two coordinates. Also if the share is not finite, for example
+        when the box area overflows the double-precision range.
+
+    Notes
+    -----
+    The steps are:
+
+    1. Drop the repeated last vertex of the closed polygon.
+    2. Clip the open vertex list with the four half-planes ``F1 >= lower[0]``,
+       ``F1 <= upper[0]``, ``F2 >= lower[1]``, and ``F2 <= upper[1]``, in this order. A vertex
+       on the bound counts as inside. An edge that crosses the bound adds the crossing point,
+       with the bound coordinate set exactly. An empty list gives the share ``0.0`` at once.
+       This method is Sutherland-Hodgman clipping.
+    3. Compute the area of the clipped polygon with the shoelace formula, on coordinates
+       relative to the lower box corner, and divide it by the box area. Clamp the share to
+       ``[0, 1]`` against rounding.
+
+    Theory: the good region is an intersection of half-planes, so its polygon is convex.
+    Clipping a convex polygon by a half-plane gives the convex intersection. The clipped list
+    is therefore the exact intersection polygon, and the share is exact up to rounding.
+    Coordinates relative to the box corner are small beside the forces, so the cross products
+    of the shoelace formula lose fewer digits to cancellation. The share is available only
+    because this model has a known polygon of good designs. For a general model, estimate the
+    purity from new samples, for example with
+    :func:`designoptpy.sso.estimate_solution_space_purity`.
+    """
+
+    if box.dimension != 2:
+        raise ValueError("the good share of a crash box requires two force coordinates")
+    lower = [float(value) for value in box.lower]
+    upper = [float(value) for value in box.upper]
+    box_area = (upper[0] - lower[0]) * (upper[1] - lower[1])
+    if box_area == 0.0:
+        return None
+    # Step 1: the stored polygon is closed; its last vertex repeats the first.
+    vertices = [(float(row[0]), float(row[1])) for row in geometry.polygon[:-1]]
+    # Step 2: each half-plane keeps one side of `coordinate = bound`; a lower bound keeps
+    # the larger values.
+    for coordinate, bound, keep_larger in (
+        (0, lower[0], True),
+        (0, upper[0], False),
+        (1, lower[1], True),
+        (1, upper[1], False),
+    ):
+        # A vertex on the bound line counts as inside.
+        inside = [
+            vertex[coordinate] >= bound if keep_larger else vertex[coordinate] <= bound
+            for vertex in vertices
+        ]
+        other = 1 - coordinate
+        clipped: list[tuple[float, float]] = []
+        for index, current in enumerate(vertices):
+            following_index = (index + 1) % len(vertices)
+            following = vertices[following_index]
+            if inside[index]:
+                clipped.append(current)
+            if inside[index] != inside[following_index]:
+                # The edge crosses the bound line, so its two coordinate values differ.
+                fraction = (bound - current[coordinate]) / (
+                    following[coordinate] - current[coordinate]
+                )
+                crossing = [0.0, 0.0]
+                crossing[coordinate] = bound
+                crossing[other] = current[other] + fraction * (following[other] - current[other])
+                clipped.append((crossing[0], crossing[1]))
+        vertices = clipped
+        if not vertices:
+            return 0.0
+    # Step 3: shoelace formula, with coordinates relative to the lower box corner.
+    twice_area = 0.0
+    for index, current in enumerate(vertices):
+        following = vertices[(index + 1) % len(vertices)]
+        x0, y0 = current[0] - lower[0], current[1] - lower[1]
+        x1, y1 = following[0] - lower[0], following[1] - lower[1]
+        twice_area += x0 * y1 - x1 * y0
+    share = (abs(twice_area) / 2.0) / box_area
+    if not np.isfinite(share):
+        raise ValueError("the good share of the crash box is outside the finite arithmetic range")
+    return min(max(share, 0.0), 1.0)
 
 
 def _car_crash_outputs(

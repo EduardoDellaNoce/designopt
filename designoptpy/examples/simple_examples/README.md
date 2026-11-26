@@ -3,7 +3,7 @@
 [All examples](../README.md) · [Tutorials](../tutorials/README.md) ·
 [Physical applications](../application_examples/README.md)
 
-These examples use mathematical coordinates, functions, or synthetic data.
+These examples use mathematical coordinates, functions, synthetic data, or packaged example data.
 They explain methods without requiring a physical-system model.
 Synthetic data are generated observations.
 Analytical functions provide formula-based reference results.
@@ -29,7 +29,7 @@ The benchmark studies use more advanced methods than the small examples.
 | [product_family_commonality_frontier.py](product_family_commonality_frontier.py) | How does the level-wise commonality validation grow patterns and skip supersets of a failed pattern? | Seven checked cases of the cardinality expansion and the frontier tables of two interval families, solved with a midpoint rule. |
 | [surrogate_mapping_equivalence.py](surrogate_mapping_equivalence.py) | Does a fitted surrogate used as a mapping return exactly the model's own predictions? | A zero difference between mapping response and direct prediction, the fitted coefficients beside the analytic ones, the residuals, and a parity figure of each output. |
 | [surrogate_regression.py](surrogate_regression.py) | How do a polynomial and a Gaussian process fit the same oscillating one-variable response? | Validation root-mean-square errors (RMSE) of both models at withheld midpoints, a constant-prediction reference, the fitted Gaussian-process settings, and one figure with both predictions and their errors. Read tutorial 01 first. |
-| [data_to_model_to_solution_space.py](data_to_model_to_solution_space.py) | Can we learn from noisy measurements and use the learned model to find acceptable designs? | Cross-validation metrics, box bounds, and validation against the noise-free synthetic system, with a 95 percent Wilson interval; the returned result also retains the good seed design. Read tutorials 02–03 first. |
+| [data_to_model_to_solution_space.py](data_to_model_to_solution_space.py) | Can we learn a model from workbook data and use it to find acceptable designs? | Reads the packaged data and X-Ray workbooks, fits and cross-validates an affine model, and writes a model record and a problem record. Then it grows a box from an optimized seed and checks the box against the reference relation of the data, or (`use_xray=True`) opens the X-Ray window on the fitted model. Saves and shows the data, cross-validation, model-section, and projection figures. See [Data to model to solution space](#data-to-model-to-solution-space). Read tutorials 02–03 first. |
 
 From `designoptpy`, after [environment setup](../../README.md#installation-and-availability):
 
@@ -43,7 +43,8 @@ uv run python examples/simple_examples/surrogate_mapping_equivalence.py
 ```
 
 These scripts need no external datasets.
-One lesson reads bundled input files: [surrogate_workbook_layouts.py](surrogate_workbook_layouts.py) reads the two small workbooks in [data/model_data_workbooks](data/model_data_workbooks/README.md).
+Two lessons read bundled input files: [surrogate_workbook_layouts.py](surrogate_workbook_layouts.py) reads the two small workbooks in [data/model_data_workbooks](data/model_data_workbooks/README.md),
+and [data_to_model_to_solution_space.py](data_to_model_to_solution_space.py) reads the two workbooks packaged in [data/noisy_linear_data](data/noisy_linear_data/README.md).
 
 The product-family lessons and the mapping lesson construct their data, so each result has an exact reference or an invariant.
 Each lesson checks its results and raises `RuntimeError` with the name of the check when one fails.
@@ -171,6 +172,52 @@ print(result.model.coefficients, result.slope_sums)
 The lessons with random data take an `rng` keyword with a fixed default seed, so a repeated run prints the same values.
 Another seed gives other values; the references do not depend on the seed.
 
+## Data to model to solution space
+
+`data_to_model_to_solution_space.run()` learns a model from workbook data and uses it as the system of a solution space study.
+
+- Data: `data_file` (default: the packaged `NoisyLinearData.xlsx`, 100 rows of `x1, x2, x3 -> y1, y2`) with the measures in the
+  zero-based `quantity_columns=(3, 4)`. Problem: `xray_file` (default: the packaged `XRayInputNoisyLinearData.xlsx`), which must declare
+  the data columns in data order. Both accept `.xlsx` and `.ods` workbooks, and both are copied into the run folder.
+- The fit uses only the complete rows, the rows that are finite in every column (`WorkbookModelData.complete_rows`).
+  An affine model (`include_intercept=True`) is cross-validated with `cross_validation_folds=5` random folds and refitted on all complete rows.
+  The run prints the held-out R-squared and root-mean-square error (RMSE) of each measure.
+- The fitted model becomes the system through a `SurrogateMapping`.
+  The run writes `model_record.json` and `problem_record.json` (below) and checks that the model record reproduces the model predictions.
+- Box branch (default): `optimize_performance_score` searches a seed from the design-space midpoint
+  (`seed_max_evaluations` caps its model rows), and box Solution Space Optimization (SSO) grows a box from the seed
+  with `iterations_per_phase=20` iterations of `samples_per_iteration=100` designs in each phase.
+  For the packaged data, `validation_samples=5000` new uniform designs check the box against the reference relation
+  `y1 = 100 + x1 + 2 x2 + 3 x3`, `y2 = 200 + 4 x1 + 5 x2 + 6 x3`, which the data follow within noise of at most 5 and 10.
+  For other data, the check is skipped: no system is known, and a check against an unrelated relation would be a false signal.
+- X-Ray branch (`use_xray=True`): the X-Ray window opens on the fitted model with the projections, limits, and box of the X-Ray workbook.
+  A saved run also writes an `XRay-<timestamp>` export folder.
+- Figures: `data_scatter.png`, `cross_validation_predictions.png` (one panel per measure and fold; the library places at most
+  three fold panels in a row, so with five folds each measure takes two rows), `model_sections.png`,
+  and in the box branch `solution_box_projections.png` (the workbook pairs around the box, in the workbook violation colors).
+- The default run (seed 4) prints the held-out R-squared `[0.9248, 0.9373]`, the seed `[10, 21.73, 38.03]`,
+  the box `x1 in [11.14, 16.22]`, `x2 in [22.36, 24.58]`, `x3 in [34.3, 35.66]`, and the reference purity 0.9948.
+
+The two records hold numbers and text only, so a later session can rebuild the model predictions without the model class.
+
+- `model_record.json` (`"record": "linear-model"`, `"version": 1`) holds the intercept flag, the column names,
+  the coefficients (intercept row first, then one row per design variable; one column per measure), the training arrays,
+  and the retained and excluded data rows. `LinearModelRecord.from_json(...).predict(x)` gives `[1, x] @ coefficients`.
+- `problem_record.json` (`"record": "xray-problem"`, `"version": 1`) holds the design variables, the quantities of interest,
+  the parameters, the plot pairs, the design space, and the performance limits. `XRayProblemRecord.from_json` reads it back.
+- A finite number is a JSON number. An infinite or NaN number is `{"state": "nonfinite", "value": "positive_infinity"}`
+  (or `"negative_infinity"`, `"nan"`). The readers check every key and name the key of a malformed value.
+
+```python
+from examples.simple_examples.data_to_model_to_solution_space import run
+
+result = run(results_folder=None, show_figures=False)  # No files or windows.
+print(result.model_record.predict([[15.0, 25.0, 35.0]]))
+capped = run(seed_max_evaluations=30, results_folder=None, show_figures=False)
+```
+
+The solution spaces describe the model, not the physical system, and the model can be inaccurate outside its data.
+
 ## What a run saves and shows
 
 Each script prints its results and saves them in a new `RESULTS/<workflow>/<timestamp>` folder below the current folder.
@@ -178,7 +225,7 @@ The folder holds `Console Output.txt`, a copy of the console output.
 `point_optimization.py` runs two workflows, so it saves two folders.
 `coefficient_extraction.py` also saves the recovered coefficients as `coefficients.json`.
 `product_family_clique_policies.py` also saves its records in `clique-policy-evidence.csv`, one row per family and policy.
-`inspect_optimization_decisions.py`, `steepest_descent.py`, `surrogate_regression.py`, `visualize_benchmark_functions.py`, `benchmarking_surrogate.py`,
+`inspect_optimization_decisions.py`, `data_to_model_to_solution_space.py`, `steepest_descent.py`, `surrogate_regression.py`, `visualize_benchmark_functions.py`, `benchmarking_surrogate.py`,
 `benchmarking_solution_compensation_spaces.py`,
 `trimming_proposals.py`, `growth_and_measure_alternatives.py`, `candidate_region_growth_and_update.py`, `product_sampling_comparison.py`,
 `product_family_component_sharing.py`, `product_family_shared_intervals.py`, `product_family_box_optimization.py`,

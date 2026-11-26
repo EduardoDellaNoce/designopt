@@ -318,6 +318,44 @@ Each component distribution and the X-Ray application has its own changelog:
   `checkpoint_stride`. Progress lines are printed directly, because the four methods have different stages.
   Limit: the acquisition searches have an iteration limit (`acquisition_max_iterations`) but no function-evaluation limit,
   because SciPy SLSQP, the optimizer of the top-down searches, has none.
+- Add `application_examples.crash_box_solution_space.run`: a box solution space of the two-variable car crash with an analytic reference.
+  Box Solution Space Optimization (SSO) grows the box from the bad start `[405000, 405000] N`, with 20 exploration and 20 consolidation
+  iterations of 100 designs and the fixed growth rate 0.2. The run prints the largest good box of `car_crash_good_geometry`, the start
+  and its label, the box with its area ratio to the largest good box and its exact good share, the termination reason, the evaluated
+  designs, an independent sampled purity with its 95 percent Wilson interval, and the elapsed time. It saves `solution_box.png` and the
+  convergence views of `plot_box_metrics` in `metrics`, whose measure view draws the largest good box as a reference.
+  The new `engineering_applications.good_area_fraction(geometry, box)` returns the exact share of a force box that holds good designs
+  (Sutherland-Hodgman clipping of the convex good polygon), or `None` for a box without area.
+- Add `application_examples.crash_score_landscape.run`: requirement scores of 100,000 Latin hypercube designs of the two-variable car crash.
+  The evaluator divides each margin by the factors `[5.3e5, 313.92, 1.7e6]`, `deficit_to_label_score` labels and scores the designs,
+  and the run prints the good share and the best sampled design (the smallest score). It saves the three-dimensional figure
+  `performance_score.png`. The module docstring derives the analytic optimum `(405600, 553760) N` of the score.
+- Add `application_examples.crash_point_optimization.run`: quantity and score point optimization of the two-variable car crash
+  from the bad start `[555000, 355000] N`, with an independent check of each candidate (`check_candidate`: inside the design space,
+  good within `constraint_tolerance`, physically feasible, valid, converged, useful completion). Both searches use SLSQP with
+  `BASE_SOLVER_OPTIONS` (`ftol=1e-12`, step `eps=1.0` N), because the SciPy defaults stop too early on forces of about 5e5 N.
+  `max_iterations` adds an iteration limit to these options; with another solver or explicit `solver_options` it raises `ValueError`.
+  The run saves `crash_candidates.png`, score contours over a `landscape_resolution` grid with both candidates.
+- **Breaking:** `simple_examples.data_to_model_to_solution_space` learns from the packaged workbooks
+  `simple_examples/data/noisy_linear_data/NoisyLinearData.xlsx` (100 rows of `x1, x2, x3 -> y1, y2`) and
+  `XRayInputNoisyLinearData.xlsx` (design space, limits `260 <= y1 <= 275` and `550 <= y2 <= 600`, projection pairs)
+  instead of 80 synthetic rows with the fixed limits `[0.70, 1.30]`. `run` takes `data_file`, `quantity_columns`, `xray_file`,
+  `include_intercept`, `cross_validation_folds` (a fold count or one label per data row), `use_xray`, `iterations_per_phase`,
+  `samples_per_iteration`, and `seed_max_evaluations`, plus `show_figures` and `keep_figures`.
+  The keywords `sso_iterations`, `sso_samples`, `number_training_samples`, and `noise_standard_deviation` and the functions
+  `training_data` and `noise_free_system` are removed; `reference_relation` is the affine relation behind the packaged data.
+  The default search runs 20 exploration and 20 consolidation iterations of 100 designs (formerly 8 iterations of 200 designs),
+  without the former `logging_level="off"`, so the SSO records appear under `logging.basicConfig(level=logging.INFO)`.
+  The fit uses the complete data rows only. The run writes `model_record.json` (`LinearModelRecord`) and `problem_record.json`
+  (`XRayProblemRecord`), numbers-and-text records that read back with `from_json`, and saves the figures `data_scatter.png`,
+  `cross_validation_predictions.png`, `model_sections.png`, and `solution_box_projections.png`. The box is checked against the
+  reference relation only for the packaged data; `use_xray=True` opens the X-Ray window on the fitted model instead of computing a box.
+  The result record `DataToSolutionSpaceResult` gains the data, the records, the domain, and the X-Ray session, controller, and export folder.
+- `application_examples.xray_session.run` accepts `workbook_file` (an `.xlsx` or `.ods` X-Ray workbook; default the packaged
+  `XRayInputCarCrash.xlsx`, which it copies into the run folder) and `number_samples_per_plot` (`None` keeps the workbook value),
+  as `xray_stored_data.run` already accepts `workbook_file`. Both X-Ray examples now check before the run folder that the workbook
+  declares five design variables, one impact-speed parameter, and three quantities of interest, and raise `ValueError` otherwise.
+  Before, a workbook of another model failed only inside the run folder, in `car_crash_5d`.
 - **Result-signal change:** `uav_seed_search.uav_problem` requires a racer speed of at least 60 m/s (formerly 75 m/s)
   and a surveyor hover time of at least 50 min (formerly 90 min). The former values suited a model without the rotor-speed cap;
   with the cap, the racer and surveyor frame regions could not overlap those of the other products.

@@ -105,8 +105,8 @@ These scripts have figures or a window:
 | Folder | Scripts with figures or a window |
 | --- | --- |
 | [tutorials](tutorials/README.md) | `tutorial_02_box_solution_space.py`, `tutorial_03_surrogate_model.py`, `tutorial_04_multi_fidelity.py`, `tutorial_05_compensation.py`, `tutorial_06_point_optimization.py`, `tutorial_07_batch_analysis.py`, `tutorial_08_requirement_spaces.py`, `tutorial_09_component_solution_space.py`, and `starting_recipes.py` |
-| [simple_examples](simple_examples/README.md) | `inspect_optimization_decisions.py`, `steepest_descent.py`, `surrogate_regression.py`, `visualize_benchmark_functions.py`, `benchmarking_surrogate.py`, `benchmarking_solution_compensation_spaces.py`, `trimming_proposals.py`, `growth_and_measure_alternatives.py`, `candidate_region_growth_and_update.py`, `product_sampling_comparison.py`, `product_family_component_sharing.py`, `product_family_shared_intervals.py`, `product_family_box_optimization.py`, `surrogate_mapping_equivalence.py`, `surrogate_cross_validation_plots.py`, `surrogate_svm_classifier_views.py`, `two_ellipses_box_requirement_space.py`, and `two_ellipses_component_requirement_space.py`; the point-optimization lessons `point_gradient_search.py`, `point_constrained_search.py`, `point_population_search.py`, `programming_solver_demos.py`, `pareto_search_demo.py`, `point_progress_views.py`, and `population_progress_views.py`; and the numerical tool demos `convex_hull_membership.py`, `ellipse_classification.py`, `bounding_box_samples.py`, `sampling_methods.py`, `runge_kutta_oscillator.py`, `signal_filtering.py`, `color_gallery.py`, and `performance_score_contour.py` |
-| [application_examples](application_examples/README.md) | `continuous_area_stiffness.py`, `bead_slide_solution_spaces.py`, `truss_analysis_cases.py`, `uav_product_family.py`, `xray_session.py`, and `xray_stored_data.py` |
+| [simple_examples](simple_examples/README.md) | `inspect_optimization_decisions.py`, `data_to_model_to_solution_space.py`, `steepest_descent.py`, `surrogate_regression.py`, `visualize_benchmark_functions.py`, `benchmarking_surrogate.py`, `benchmarking_solution_compensation_spaces.py`, `trimming_proposals.py`, `growth_and_measure_alternatives.py`, `candidate_region_growth_and_update.py`, `product_sampling_comparison.py`, `product_family_component_sharing.py`, `product_family_shared_intervals.py`, `product_family_box_optimization.py`, `surrogate_mapping_equivalence.py`, `surrogate_cross_validation_plots.py`, `surrogate_svm_classifier_views.py`, `two_ellipses_box_requirement_space.py`, and `two_ellipses_component_requirement_space.py`; the point-optimization lessons `point_gradient_search.py`, `point_constrained_search.py`, `point_population_search.py`, `programming_solver_demos.py`, `pareto_search_demo.py`, `point_progress_views.py`, and `population_progress_views.py`; and the numerical tool demos `convex_hull_membership.py`, `ellipse_classification.py`, `bounding_box_samples.py`, `sampling_methods.py`, `runge_kutta_oscillator.py`, `signal_filtering.py`, `color_gallery.py`, and `performance_score_contour.py` |
+| [application_examples](application_examples/README.md) | `continuous_area_stiffness.py`, `bead_slide_solution_spaces.py`, `crash_box_solution_space.py`, `crash_score_landscape.py`, `crash_point_optimization.py`, `truss_analysis_cases.py`, `uav_product_family.py`, `xray_session.py`, and `xray_stored_data.py` |
 
 The other scripts draw no figure.
 
@@ -226,7 +226,6 @@ The [tutorial guide](tutorials/README.md#relative-run-times) compares the tutori
 | `simple_examples/product_family_box_optimization.py` | about 0.9 | none | short |
 | `simple_examples/product_family_commonality_frontier.py` | about 0.9 | none | short |
 | `simple_examples/product_family_component_sharing.py` | about 1.1 | none | short |
-| `simple_examples/data_to_model_to_solution_space.py` | about 1.1 | none | short |
 | `simple_examples/growth_and_measure_alternatives.py` | about 1.2 | none | short |
 | `simple_examples/product_sampling_comparison.py` | about 1.2 | none | short |
 | `simple_examples/surrogate_regression.py` | about 1.2 | none | short |
@@ -246,6 +245,7 @@ The [tutorial guide](tutorials/README.md#relative-run-times) compares the tutori
 | `simple_examples/two_ellipses_box_requirement_space.py` | about 2.5 | none | short |
 | `simple_examples/trimming_proposals.py` | about 2.7 | none | short |
 | `simple_examples/point_progress_views.py` | about 2.7 | none | short |
+| `simple_examples/data_to_model_to_solution_space.py` | about 3.5 | none | short |
 | `simple_examples/programming_solver_demos.py` | about 3.6 | none | short |
 | `simple_examples/candidate_region_growth_and_update.py` | about 3.8 | none | short |
 | `simple_examples/two_ellipses_component_requirement_space.py` | about 4 | none | short |
@@ -257,8 +257,11 @@ The [tutorial guide](tutorials/README.md#relative-run-times) compares the tutori
 | `application_examples/quadrotor_uav.py` | about 0.3 | none | short |
 | `application_examples/truss_analysis.py` | about 0.6 | none | short |
 | `application_examples/engineering_applications.py` | about 0.7 | none | short |
+| `application_examples/crash_point_optimization.py` | about 0.9 | none | short |
+| `application_examples/crash_score_landscape.py` | about 1.1 | none | short |
 | `application_examples/truss_analysis_cases.py` | about 2.1 | none | short |
 | `application_examples/xray_session.py` | about 3 | none | short |
+| `application_examples/crash_box_solution_space.py` | about 3.5 | none | short |
 | `application_examples/uav_seed_search.py` | about 3.5 | none | short |
 | `application_examples/xray_stored_data.py` | about 4 | none | short |
 | `application_examples/bead_slide_solution_spaces.py` | about 200 (one run) | about 45 | long |
@@ -297,6 +300,9 @@ The two ellipse lessons and the bead-slide study were timed later, in one sessio
 while much other work ran on the computer. The default bead-slide study was timed once.
 Its three searches took about seven tenths of that run, and the export of its figures most of the rest.
 Most of its fast first run is the export of the summary, comparison, and case figures in PNG and PDF; the three searches take about one eighth of it.
+
+The three crash studies and the data-to-model lesson were measured later, together with a new reference run, on a computer under heavy load;
+their values are rougher than the others.
 
 The default continuous-area study is too long for one timed run, so its value is an estimate.
 The four runs with 500 samples (division counts 1 to 4) and the run with 4 divisions and 100 samples were timed one by one.
@@ -360,4 +366,6 @@ A run that shows figures or the X-Ray window lasts until you close the windows.
 - The two model-data workbooks of `surrogate_workbook_layouts.py` reside in `simple_examples/data/model_data_workbooks`.
   Read their [format and license](simple_examples/data/model_data_workbooks/README.md).
   Keep that directory when copying the lesson. Runtime distributions exclude these inputs too.
+- The two noisy linear workbooks of `data_to_model_to_solution_space.py` reside under `simple_examples/data/noisy_linear_data`.
+  Read their [format and source](simple_examples/data/noisy_linear_data/README.md).
 - Importing the library or an example creates no result folders. Only a run of an example creates one.
