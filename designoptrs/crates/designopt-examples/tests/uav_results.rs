@@ -1,5 +1,6 @@
 //! Protect the saved figure data of the UAV product-family study: the JSON form shared with DesignOptPy, the figures
-//! that it draws, and the checks that reject a malformed file before a redraw creates its run folder.
+//! that it draws, and the checks that reject a malformed file before a redraw creates its run folder. Also protect the
+//! settings record of the study files.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -10,7 +11,8 @@ use designopt_core::DesignOptError;
 use designopt_examples::uav_figures::{
     FigureCount, FigureSelection, UavFigureOptions, write_family_figures,
 };
-use designopt_examples::uav_results::UavFigureData;
+use designopt_examples::uav_product_family::UavStudyOptions;
+use designopt_examples::uav_results::{UavFigureData, settings_value};
 use serde_json::Value;
 
 /// Read one reference vector of this crate as JSON.
@@ -191,4 +193,28 @@ fn cost_figures_do_not_need_the_saved_designs() {
     let saved = cost_figures(&vector_figure_data());
     assert_eq!(saved.len(), 5);
     assert_eq!(cost_figures(&without_designs), saved);
+}
+
+/// The settings record keeps the effective seed-repair controls, with the nested solver and line-search records.
+///
+/// Fixture: `UavStudyOptions::default()`, and a copy with `seed_repair.solver.use_bfgs = false` and
+/// `seed_repair.line_search.sufficient_decrease_fraction = 0.25`. Expected: the default settings hold
+/// `seed_repair.solver.use_bfgs = true`, `seed_repair.solver.common.max_iterations = 60` (the study default), and
+/// `seed_repair.line_search.sufficient_decrease_fraction = 1e-4`; the changed settings hold `false` and `0.25`.
+///
+/// Regression: a settings record that keeps only the repair controls of the binary options, so two runs with other
+/// repair solver controls save the same settings.
+#[test]
+fn settings_record_the_nested_seed_repair_controls() {
+    let defaults = UavStudyOptions::default();
+    let mut changed = defaults.clone();
+    changed.seed_repair.solver.use_bfgs = false;
+    changed.seed_repair.line_search.sufficient_decrease_fraction = 0.25;
+    let saved = settings_value(&defaults, false)["seed_repair"].clone();
+    assert_eq!(saved["solver"]["use_bfgs"], true);
+    assert_eq!(saved["solver"]["common"]["max_iterations"], 60);
+    assert_eq!(saved["line_search"]["sufficient_decrease_fraction"], 1e-4);
+    let saved = settings_value(&changed, false)["seed_repair"].clone();
+    assert_eq!(saved["solver"]["use_bfgs"], false);
+    assert_eq!(saved["line_search"]["sufficient_decrease_fraction"], 0.25);
 }

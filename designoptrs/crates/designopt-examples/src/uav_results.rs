@@ -28,6 +28,10 @@ use std::path::Path;
 use designopt_applications::QuadrotorComponent;
 use designopt_core::{DesignBox, DesignOptError, Result};
 use designopt_plotting::{GrowthTarget, SsoPhase, SsoRunHistory, SsoRunKind, StageTimeSeries};
+use designopt_point::CoordinateControl;
+use designopt_point::constrained::{ConstrainedOptions, SequentialOptions, StationarityOptions};
+use designopt_point::line_search::{BacktrackingOptions, GoldenSectionOptions, LineSearchOptions};
+use designopt_point::programming::{ActiveSetOptions, SimplexOptions};
 use designopt_sso::family::{CommonalityValidationResult, FamilyOptimizationResult};
 use ndarray::{Array1, Array2, Axis, Slice};
 use serde_json::{Map, Value, json};
@@ -44,7 +48,7 @@ use crate::uav_product_family::{
     CostSummary, EvaluationSeries, ProductSolutionSpaces, StoredDesignPreview, UavStudyOptions,
     component_columns,
 };
-use crate::uav_seed_search::UavProblem;
+use crate::uav_seed_search::{SeedRepairOptions, UavProblem};
 
 /// Largest number of products in the figure data: one per color of [`PRODUCT_COLORS`], because the figures give
 /// each product, and each group of an assignment, its own color. The study itself always has five products.
@@ -1251,10 +1255,11 @@ pub fn read_uav_figure_data(path: &Path) -> Result<UavFigureData> {
 /// Return the effective study settings as the `settings` value of the study files.
 ///
 /// Inputs: the study options and whether the run reads a caller catalogue folder. Output: one entry per option field
-/// under its Rust name; `seed_repair` and `figures` are nested objects (the seed-repair controls that the binary
-/// exposes, and every figure option); a `None` value is the unavailable tag; `shape_definition` is its option name and
-/// `workers` its thread count. A catalogue folder is never written as a path: the key `catalogue` holds `"bundled"` or
-/// `"custom"`. Readers do not interpret the settings; their field names are those of this implementation.
+/// under its Rust name; `seed_repair` and `figures` are nested objects with every field of their records (see
+/// [`seed_repair_value`] for the nested solver records of the seed repair); a `None` value is the unavailable tag;
+/// `shape_definition` is its option name and `workers` its thread count. A catalogue folder is never written as a path:
+/// the key `catalogue` holds `"bundled"` or `"custom"`. Readers do not interpret the settings; their field names are
+/// those of this implementation.
 pub fn settings_value(options: &UavStudyOptions, custom_catalogue: bool) -> Value {
     let figures = &options.figures;
     json!({
@@ -1272,11 +1277,7 @@ pub fn settings_value(options: &UavStudyOptions, custom_catalogue: bool) -> Valu
         "maximum_padding": options.maximum_padding,
         "check_redundancy_cadence": options.check_redundancy_cadence,
         "shape_definition": options.shape_definition.as_str(),
-        "seed_repair": {
-            "max_iterations": options.seed_repair.solver.common.max_iterations,
-            "reuse_repeated_designs": options.seed_repair.reuse_repeated_designs,
-            "constraint_tolerance": number(options.seed_repair.constraint_tolerance),
-        },
+        "seed_repair": seed_repair_value(&options.seed_repair),
         "family_maximum_evaluations": optional_count(options.family_maximum_evaluations),
         "commonality_maximum_evaluations": options.commonality_maximum_evaluations,
         "individual_maximum_evaluations": optional_count(options.individual_maximum_evaluations),
@@ -1299,6 +1300,250 @@ pub fn settings_value(options: &UavStudyOptions, custom_catalogue: bool) -> Valu
             "cost_parameters_in_title": figures.cost_parameters_in_title,
         },
         "catalogue": if custom_catalogue { "custom" } else { "bundled" },
+    })
+}
+
+/// Return the `seed_repair` value of [`settings_value`]: every field of the seed-repair options under its Rust name.
+///
+/// Output: `solver` holds every field of the native sequential quadratic programming (SQP) controls, with the nested
+/// records `common`, `common.stationarity`, `common.stationarity.simplex_options`, `simplex_options`, and
+/// `quadratic_program_options` as objects; `line_search` holds every field of the Armijo backtracking controls. The
+/// encoding follows [`settings_value`]: floats through [`number`], a `None` value as the unavailable tag, and vectors as
+/// lists. A choice without a record is its Rust variant name (`difference_scheme`, `curvature_policy`, `pivot_rule`,
+/// `tangent_basis`); `typical_x` is its number or its list. `line_search_options` is an object whose one key names the
+/// variant (`GoldenSection` or `Armijo`) and holds its controls. `common.inner_solver` is the unavailable tag or the
+/// `Debug` text of the choice. The repair reads neither of these two fields: SQP uses no inner optimizer, and the
+/// `line_search` record selects the steps. The record keeps them, so it holds every effective control.
+///
+/// Each encoder destructures its record without a rest pattern, so a new option field is a compile error here until
+/// the record holds it.
+fn seed_repair_value(repair: &SeedRepairOptions) -> Value {
+    let SeedRepairOptions {
+        solver,
+        line_search,
+        reuse_repeated_designs,
+        constraint_tolerance,
+    } = repair;
+    json!({
+        "solver": sequential_value(solver),
+        "line_search": backtracking_value(line_search),
+        "reuse_repeated_designs": reuse_repeated_designs,
+        "constraint_tolerance": number(*constraint_tolerance),
+    })
+}
+
+/// Return an optional float vector as a list of [`number`] values, or the unavailable tag for `None`.
+fn optional_numbers(values: Option<&Array1<f64>>) -> Value {
+    values.map_or_else(unavailable, |values| numbers(values.iter().copied()))
+}
+
+/// Return every field of the SQP controls of the seed repair (see [`seed_repair_value`]).
+fn sequential_value(options: &SequentialOptions) -> Value {
+    let SequentialOptions {
+        common,
+        move_limit,
+        relative_move_limit,
+        move_limit_update,
+        minimum_move_limit,
+        initial_penalty_weight,
+        optimality_tolerance,
+        simplex_options,
+        use_bfgs,
+        hessian_step,
+        hessian_relative_points,
+        curvature_policy,
+        minimum_subproblem_curvature,
+        normalize_direction,
+        initial_inequality_multipliers,
+        initial_equality_multipliers,
+        quadratic_program_options,
+        line_search_options,
+    } = options;
+    let line_search_options = match line_search_options {
+        LineSearchOptions::GoldenSection(golden) => {
+            json!({ "GoldenSection": golden_section_value(golden) })
+        }
+        LineSearchOptions::Armijo(armijo) => json!({ "Armijo": backtracking_value(armijo) }),
+    };
+    json!({
+        "common": constrained_value(common),
+        "move_limit": number(*move_limit),
+        "relative_move_limit": relative_move_limit,
+        "move_limit_update": number(*move_limit_update),
+        "minimum_move_limit": number(*minimum_move_limit),
+        "initial_penalty_weight": number(*initial_penalty_weight),
+        "optimality_tolerance": number(*optimality_tolerance),
+        "simplex_options": simplex_value(simplex_options),
+        "use_bfgs": use_bfgs,
+        "hessian_step": number(*hessian_step),
+        "hessian_relative_points": optional_numbers(hessian_relative_points.as_ref()),
+        "curvature_policy": format!("{curvature_policy:?}"),
+        "minimum_subproblem_curvature": number(*minimum_subproblem_curvature),
+        "normalize_direction": normalize_direction,
+        "initial_inequality_multipliers": optional_numbers(initial_inequality_multipliers.as_ref()),
+        "initial_equality_multipliers": optional_numbers(initial_equality_multipliers.as_ref()),
+        "quadratic_program_options": active_set_value(quadratic_program_options),
+        "line_search_options": line_search_options,
+    })
+}
+
+/// Return every field of the shared constrained-solver controls of the seed repair (see [`seed_repair_value`]).
+fn constrained_value(options: &ConstrainedOptions) -> Value {
+    let ConstrainedOptions {
+        objective_tolerance,
+        objective_relative_tolerance,
+        stationarity,
+        max_iterations,
+        max_evaluations,
+        gradient_step,
+        jacobian_step,
+        difference_scheme,
+        gradient_relative_points,
+        jacobian_relative_points,
+        typical_x,
+        use_relative_step_size,
+        evaluation_batch_size,
+        retain_derivative_records,
+        stationarity_tolerance,
+        complementarity_tolerance,
+        inner_solver,
+        retain_history,
+        history_stride,
+        history_limit,
+        retain_derivatives,
+        retain_inner_results,
+    } = options;
+    let StationarityOptions {
+        verify,
+        tolerance,
+        active_set_tolerance,
+        radius,
+        simplex_options,
+    } = stationarity;
+    let typical_x = match typical_x {
+        CoordinateControl::Scalar(value) => number(*value),
+        CoordinateControl::PerCoordinate(values) => numbers(values.iter().copied()),
+    };
+    let inner_solver = inner_solver
+        .as_ref()
+        .map_or_else(unavailable, |solver| Value::from(format!("{solver:?}")));
+    json!({
+        "objective_tolerance": number(*objective_tolerance),
+        "objective_relative_tolerance": number(*objective_relative_tolerance),
+        "stationarity": {
+            "verify": verify,
+            "tolerance": optional_number(*tolerance),
+            "active_set_tolerance": optional_number(*active_set_tolerance),
+            "radius": number(*radius),
+            "simplex_options": simplex_value(simplex_options),
+        },
+        "max_iterations": max_iterations,
+        "max_evaluations": optional_count(*max_evaluations),
+        "gradient_step": number(*gradient_step),
+        "jacobian_step": number(*jacobian_step),
+        "difference_scheme": format!("{difference_scheme:?}"),
+        "gradient_relative_points": optional_numbers(gradient_relative_points.as_ref()),
+        "jacobian_relative_points": optional_numbers(jacobian_relative_points.as_ref()),
+        "typical_x": typical_x,
+        "use_relative_step_size": use_relative_step_size,
+        "evaluation_batch_size": optional_count(*evaluation_batch_size),
+        "retain_derivative_records": retain_derivative_records,
+        "stationarity_tolerance": number(*stationarity_tolerance),
+        "complementarity_tolerance": number(*complementarity_tolerance),
+        "inner_solver": inner_solver,
+        "retain_history": retain_history,
+        "history_stride": history_stride,
+        "history_limit": optional_count(*history_limit),
+        "retain_derivatives": retain_derivatives,
+        "retain_inner_results": retain_inner_results,
+    })
+}
+
+/// Return every field of native simplex controls (see [`seed_repair_value`]).
+fn simplex_value(options: &SimplexOptions) -> Value {
+    let SimplexOptions {
+        max_iterations,
+        pivot_rule,
+        feasibility_tolerance,
+        optimality_tolerance,
+        retain_history,
+        retain_tableau,
+        history_limit,
+    } = options;
+    json!({
+        "max_iterations": max_iterations,
+        "pivot_rule": format!("{pivot_rule:?}"),
+        "feasibility_tolerance": number(*feasibility_tolerance),
+        "optimality_tolerance": number(*optimality_tolerance),
+        "retain_history": retain_history,
+        "retain_tableau": retain_tableau,
+        "history_limit": optional_count(*history_limit),
+    })
+}
+
+/// Return every field of native active-set quadratic-programming controls (see [`seed_repair_value`]).
+fn active_set_value(options: &ActiveSetOptions) -> Value {
+    let ActiveSetOptions {
+        max_iterations,
+        feasibility_max_iterations,
+        feasibility_tolerance,
+        optimality_tolerance,
+        lagrange_tolerance,
+        rank_tolerance,
+        tangent_basis,
+        retain_history,
+    } = options;
+    json!({
+        "max_iterations": max_iterations,
+        "feasibility_max_iterations": feasibility_max_iterations,
+        "feasibility_tolerance": number(*feasibility_tolerance),
+        "optimality_tolerance": number(*optimality_tolerance),
+        "lagrange_tolerance": number(*lagrange_tolerance),
+        "rank_tolerance": number(*rank_tolerance),
+        "tangent_basis": format!("{tangent_basis:?}"),
+        "retain_history": retain_history,
+    })
+}
+
+/// Return every field of Armijo backtracking controls (see [`seed_repair_value`]).
+fn backtracking_value(options: &BacktrackingOptions) -> Value {
+    let BacktrackingOptions {
+        sufficient_decrease_fraction,
+        step_contraction_factor,
+        max_iterations,
+        initial_step,
+        line_slope_estimate,
+        retain_history,
+    } = options;
+    json!({
+        "sufficient_decrease_fraction": number(*sufficient_decrease_fraction),
+        "step_contraction_factor": number(*step_contraction_factor),
+        "max_iterations": max_iterations,
+        "initial_step": number(*initial_step),
+        "line_slope_estimate": line_slope_estimate,
+        "retain_history": retain_history,
+    })
+}
+
+/// Return every field of golden-section line-search controls (see [`seed_repair_value`]).
+fn golden_section_value(options: &GoldenSectionOptions) -> Value {
+    let GoldenSectionOptions {
+        max_iterations,
+        sectioning_relative_tolerance,
+        initial_step,
+        initial_step_relative_factor,
+        bracketing_update_factor,
+        reuse_bracket_middle,
+        retain_history,
+    } = options;
+    json!({
+        "max_iterations": max_iterations,
+        "sectioning_relative_tolerance": number(*sectioning_relative_tolerance),
+        "initial_step": number(*initial_step),
+        "initial_step_relative_factor": number(*initial_step_relative_factor),
+        "bracketing_update_factor": number(*bracketing_update_factor),
+        "reuse_bracket_middle": reuse_bracket_middle,
+        "retain_history": retain_history,
     })
 }
 

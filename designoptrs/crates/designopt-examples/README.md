@@ -899,11 +899,12 @@ folder.`):
   later failed product leaves the finished products on disk. The checkpoints follow the progress blocks in product
   order, also with `--threads N`.
 - `Results.json` after the cost summary, before the figures, and, when the run draws figures, again after them with the
-  figure time (an atomic replace). It holds the settings (the option fields; the catalogue as `"bundled"` or
-  `"custom"`, never as a path), the stored-design responses, the seeds, the seconds of each step, the cost summary (with
-  the keys of DesignOptPy; the Rust study also lists the `metaheuristic` search), and `figure_data`: every value that a
-  figure draws (`UavFigureData`: the polytopes of every region and catalogue hull, the box spaces, the assignments with
-  their costs, designs, and group bounds, the independent costs, the GA runs, and the run histories of every search).
+  figure time (an atomic replace). It holds the settings (the option fields, with nested records such as the solver
+  controls of the seed repair as nested objects; the catalogue as `"bundled"` or `"custom"`, never as a path), the
+  stored-design responses, the seeds, the seconds of each step, the cost summary (with the keys of DesignOptPy; the
+  Rust study also lists the `metaheuristic` search), and `figure_data`: every value that a figure draws
+  (`UavFigureData`: the polytopes of every region and catalogue hull, the box spaces, the assignments with their costs,
+  designs, and group bounds, the independent costs, the GA runs, and the run histories of every search).
   A run with `--no-figures` writes it once and can be drawn later.
 
 `--redraw RESULTS_FILE` draws the figures of a saved `Results.json` into a new run folder and runs no step:

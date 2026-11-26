@@ -11,7 +11,8 @@
   figure relies on (1 to `MAXIMUM_PRODUCTS` = 5 products, one per product color; the component names and columns; one space
   per product; the widths of bounds, starts, and vertices; the faces of 2D and 3D polytopes; the group labels, group
   bounds, and design lengths; the metaheuristic series; the kinds and the row counts of the run histories) and names the
-  key path of the first malformed value. Add `read_uav_figure_data`, `settings_value`, `preview_results`,
+  key path of the first malformed value. Add `read_uav_figure_data`, `settings_value` (every option field; the nested
+  records, also the solver and line-search controls of the seed repair, as nested objects), `preview_results`,
   `complete_results`, `checkpoint_results`, and `checkpoint_file_name`.
 - **Breaking:** `uav_figures::write_family_figures` takes `&UavFigureData` instead of `&UavFigureInputs`;
   `UavFigureData::from_study(&UavFigureInputs)` builds it. `uav_figures::DrawableHull` moves to `uav_results::Polytope`
