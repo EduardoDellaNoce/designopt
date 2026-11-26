@@ -148,12 +148,13 @@ The two UAV binaries need a catalogue folder, so the qualification only builds t
 
 | Binary | Debug build | Release build |
 | --- | --- | --- |
-| tutorial_01_system_mapping, tutorial_04_multi_fidelity, tutorial_05_compensation, tutorial_06_point_optimization, tutorial_07_batch_analysis, tutorial_08_requirement_spaces, starting_recipes, inspect_optimization_decisions, population_search, global_compensation, application_beam_point, application_product_family, application_truss | about 0.1 to 0.2 | about 0.7 to 0.9 |
+| tutorial_01_system_mapping, tutorial_04_multi_fidelity, tutorial_05_compensation, tutorial_06_point_optimization, tutorial_07_batch_analysis, tutorial_08_requirement_spaces, starting_recipes, population_search, global_compensation, application_beam_point, application_product_family, application_truss | about 0.1 to 0.2 | about 0.7 to 0.9 |
 | application_xray, learning_response_boundary, application_bead_descent, tutorial_09_component_solution_space | about 0.2 to 0.5 | about 0.8 to 1 |
 | truss_movable_nodes, application_crash, data_to_model_to_solution_space | about 0.5 to 0.8 | about 0.8 to 1 |
 | application_crash_workbook | about 0.9 | about 1.7 |
 | tutorial_02_box_solution_space (reference) | 1 | 1 |
 | tutorial_03_surrogate_model | about 1.7 | about 1.1 |
+| inspect_optimization_decisions (Bayesian section: 600 acquisition searches in six iterations) | about 3 | about 2 |
 | application_xray_stored_data | about 5 | about 5 |
 | bayesian_point_optimization | about 26 | about 8 |
 | application_continuous_area_stiffness `--fast-first-run` | about 33 | about 7 |
@@ -227,7 +228,7 @@ These short lessons cover the same topics as the DesignOptPy examples.
 | Binary and source | What the lesson teaches | Reference and limits |
 | --- | --- | --- |
 | [data_to_model_to_solution_space](src/bin/data_to_model_to_solution_space.rs) | Fit a cross-validated linear surrogate to noisy data, grow a box with the surrogate, and check the box on the noise-free system. | Purity is a Monte Carlo estimate with a Wilson interval, not a proof. |
-| [inspect_optimization_decisions](src/bin/inspect_optimization_decisions.rs) | Read retained records of limited-memory BFGS, Nelder-Mead, and box search. | The quadratic minimum `[0.25, -0.5]` is known. |
+| [inspect_optimization_decisions](src/bin/inspect_optimization_decisions.rs) | Read retained records of limited-memory BFGS, Nelder-Mead, box search, and Bayesian optimization; draw the Bayesian frames. | The quadratic minimum `[0.25, -0.5]` and the Forrester global minimum near `x = 0.7572` are known. |
 | [population_search](src/bin/population_search.rs) | Compare a genetic algorithm, differential evolution, and particle swarm on the Himmelblau function. Options set the swarm inertia, cognitive and social weights, and velocity bound. Each value must be a finite nonnegative number, and the binary checks this before any search runs. The file explains the order-2 stability condition of the swarm and gives an unstable setting as an exercise. | A work limit is not convergence. The best design is evidence, not a global proof. |
 | [truss_movable_nodes](src/bin/truss_movable_nodes.rs) | Optimize the position of a free truss node for displacement, mass, and a combined score. | In this topology all three searches end on the lower coordinate bound. |
 | [application_xray_stored_data](src/bin/application_xray_stored_data.rs) | Evaluate the crash model once, bind the rows to X-Ray, and explore and trim them without a model. | Default 50000 rows, as in the Python example. Rows are tested designs only. |
@@ -552,6 +553,9 @@ iteration history, then call
   `designopt_plotting::bayesian_history_svg` draws the best objective after each retained iteration (on a logarithmic
   axis for a wide positive history) and the largest acquisition value of each iteration. Retention gaps break both
   lines.
+
+The lesson `inspect_optimization_decisions` draws these frames for a Forrester run and saves them as
+`bayesian_frame_<index>.svg`, with the zero-based frame index of the DesignOptPy lesson instead of the file stem.
 
 ## Read numerical result signals
 
