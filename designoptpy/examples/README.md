@@ -95,6 +95,8 @@ A script run and a plain function call print, save, and show the same output.
 - The continuous-area and drone product-family studies and tutorial 07 also make many diagnostic figures, the case figures.
   A study saves each case figure and closes it at once. It shows only its summary figures.
   Tutorials 02 and 08 treat the convergence views of their searches the same way: they save them (in `sphere_metrics` and `metrics/<rule>`) and close them at once.
+  The surrogate study (`benchmarking_surrogate.py`) does the same with its snapshot figures, one per method and retained model:
+  it shows only its comparison and results figures.
 - `point_optimization.py` and `starting_recipes.py` call two entry functions, so each script run creates two run folders.
 
 These scripts have figures or a window:
@@ -102,7 +104,7 @@ These scripts have figures or a window:
 | Folder | Scripts with figures or a window |
 | --- | --- |
 | [tutorials](tutorials/README.md) | `tutorial_02_box_solution_space.py`, `tutorial_03_surrogate_model.py`, `tutorial_04_multi_fidelity.py`, `tutorial_05_compensation.py`, `tutorial_06_point_optimization.py`, `tutorial_07_batch_analysis.py`, `tutorial_08_requirement_spaces.py`, `tutorial_09_component_solution_space.py`, and `starting_recipes.py` |
-| [simple_examples](simple_examples/README.md) | `inspect_optimization_decisions.py`, `steepest_descent.py`, `surrogate_regression.py`, `visualize_benchmark_functions.py`, `trimming_proposals.py`, `growth_and_measure_alternatives.py`, `candidate_region_growth_and_update.py`, `product_sampling_comparison.py`, `product_family_component_sharing.py`, `product_family_shared_intervals.py`, `product_family_box_optimization.py`, `surrogate_mapping_equivalence.py`, `surrogate_cross_validation_plots.py`, and `surrogate_svm_classifier_views.py`; the point-optimization lessons `point_gradient_search.py`, `point_constrained_search.py`, `point_population_search.py`, `programming_solver_demos.py`, `pareto_search_demo.py`, `point_progress_views.py`, and `population_progress_views.py`; and the numerical tool demos `convex_hull_membership.py`, `ellipse_classification.py`, `bounding_box_samples.py`, `sampling_methods.py`, `runge_kutta_oscillator.py`, `signal_filtering.py`, `color_gallery.py`, and `performance_score_contour.py` |
+| [simple_examples](simple_examples/README.md) | `inspect_optimization_decisions.py`, `steepest_descent.py`, `surrogate_regression.py`, `visualize_benchmark_functions.py`, `benchmarking_surrogate.py`, `trimming_proposals.py`, `growth_and_measure_alternatives.py`, `candidate_region_growth_and_update.py`, `product_sampling_comparison.py`, `product_family_component_sharing.py`, `product_family_shared_intervals.py`, `product_family_box_optimization.py`, `surrogate_mapping_equivalence.py`, `surrogate_cross_validation_plots.py`, and `surrogate_svm_classifier_views.py`; the point-optimization lessons `point_gradient_search.py`, `point_constrained_search.py`, `point_population_search.py`, `programming_solver_demos.py`, `pareto_search_demo.py`, `point_progress_views.py`, and `population_progress_views.py`; and the numerical tool demos `convex_hull_membership.py`, `ellipse_classification.py`, `bounding_box_samples.py`, `sampling_methods.py`, `runge_kutta_oscillator.py`, `signal_filtering.py`, `color_gallery.py`, and `performance_score_contour.py` |
 | [application_examples](application_examples/README.md) | `continuous_area_stiffness.py`, `truss_analysis_cases.py`, `uav_product_family.py`, `xray_session.py`, and `xray_stored_data.py` |
 
 The other scripts draw no figure.
@@ -155,8 +157,10 @@ Some example studies are long; the [run-time table](#relative-run-times) compare
   Its module docstring shows the call.
 - `uv run python <script> --fast-first-run` runs these small settings directly.
   Add `--no-save` and `--no-show` for a short run with no file and no window.
-- From Python, pass them as keywords, for example `run(**FAST_FIRST_RUN)`.
-  Then you can still change any other keyword.
+- From Python, pass them in the form that the study defines.
+  Keyword settings: `run(**FAST_FIRST_RUN)`; then you can still change any other keyword.
+  An options record: `run_surrogate_sweep(FAST_FIRST_RUN)` or `uav_product_family.run(FAST_FIRST_RUN)`;
+  change other settings with `dataclasses.replace(FAST_FIRST_RUN, ...)`.
 - Smaller settings reduce work and can change solution quality.
 
 Tutorials 04, 05, 08, 09, and 10 define `FAST_FIRST_RUN` too and accept `--fast-first-run`; the other lessons are short.
@@ -231,7 +235,6 @@ The [tutorial guide](tutorials/README.md#relative-run-times) compares the tutori
 | `simple_examples/surrogate_mapping_equivalence.py` | about 1.4 | none | short |
 | `simple_examples/color_gallery.py` | about 1.6 | none | short |
 | `simple_examples/product_family_clique_policies.py` | about 1.6 | none | short |
-| `simple_examples/visualize_benchmark_functions.py` | about 1.8 | none | short |
 | `simple_examples/pareto_search_demo.py` | about 1.9 | none | short |
 | `simple_examples/point_constrained_search.py` | about 1.9 | none | short |
 | `simple_examples/surrogate_cross_validation_plots.py` | about 2.2 | none | short |
@@ -243,9 +246,10 @@ The [tutorial guide](tutorials/README.md#relative-run-times) compares the tutori
 | `simple_examples/programming_solver_demos.py` | about 3.6 | none | short |
 | `simple_examples/candidate_region_growth_and_update.py` | about 3.8 | none | short |
 | `simple_examples/population_progress_views.py` | about 4.6 | none | short |
+| `simple_examples/visualize_benchmark_functions.py` | about 6 | about 3 | short |
 | `simple_examples/sampling_methods.py` | about 7 | none | short |
 | `simple_examples/benchmarking_solution_compensation_spaces.py` | about 140 | about 2.5 | long |
-| `simple_examples/benchmarking_surrogate.py` | about 150 | about 1.9 | long |
+| `simple_examples/benchmarking_surrogate.py` | about 500 (one run, upper estimate) | about 3.6 | long |
 | `application_examples/quadrotor_uav.py` | about 0.3 | none | short |
 | `application_examples/truss_analysis.py` | about 0.6 | none | short |
 | `application_examples/engineering_applications.py` | about 0.7 | none | short |
@@ -259,7 +263,10 @@ The [tutorial guide](tutorials/README.md#relative-run-times) compares the tutori
 The rows of `surrogate_regression.py` and `steepest_descent.py` were measured on 2026-11-25: the shortest of two runs each,
 between three runs of the reference on the same computer under heavy load.
 
-The default runs of the four long studies were not measured again.
+On 2026-11-25, the rows of `visualize_benchmark_functions.py` and `benchmarking_surrogate.py` were measured again while other work loaded the computer heavily.
+Each of their runs ran directly after a run of `solution_space_sphere.py`, and each ratio divides the shortest time of the script by the shortest time of these reference runs.
+The default surrogate study ran once (1,363 s). Its ratio divides by the shortest reference run of that session (2.7 s), so it is an upper estimate.
+The default runs of the other long studies were not measured again.
 Their values come from earlier measurements, which also opened no window.
 The seven `surrogate_` lessons were timed later, with the same method and a new `solution_space_sphere.py` reference run.
 
