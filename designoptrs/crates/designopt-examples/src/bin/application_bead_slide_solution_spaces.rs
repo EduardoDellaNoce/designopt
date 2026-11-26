@@ -11,11 +11,12 @@
 //! A plain run saves into a new run folder `RESULTS/application_bead_slide_solution_spaces/YYYY-MM-DD_HH-MM-SS`
 //! below the current folder: `Console Output.txt`, the summary figures `minimum_time_curve.svg`,
 //! `box_solution_space_curve.svg`, and `component_solution_space_<j>.svg` (one per component), the
-//! comparison views in `ResultsComparison`, and the metric views of each search (the case figures) in
-//! `ResultsBox`, `ResultsPlanarTrimming`, and `ResultsCornerRemoval`. At its end, the run opens the
-//! figure index. `--no-case-figures` skips the case figures, `--seed S` replaces the seed 4 of the
-//! searches, `--no-show` saves without opening the index, `--no-save` writes no file, and
-//! `--output DIRECTORY` replaces `RESULTS` as the parent of the run folder. `--help` lists the options.
+//! comparison views in `ResultsComparison`, the metric views of each search (the case figures) in
+//! `ResultsBox`, `ResultsPlanarTrimming`, and `ResultsCornerRemoval`, and `Results.json` (the settings
+//! and the numerical outcomes). At its end, the run opens the figure index. `--no-case-figures` skips
+//! the case figures, `--seed S` replaces the seed 4 of the searches, `--no-show` saves without opening
+//! the index, `--no-save` writes no file, and `--output DIRECTORY` replaces `RESULTS` as the parent of
+//! the run folder. `--help` lists the options.
 //! The other settings keep their study values; change them in `BeadSlideStudyOptions` in code.
 //!
 //! The searches use `ChaCha8Rng::seed_from_u64(seed)`. Native seeds do not reproduce the NumPy random
@@ -31,6 +32,10 @@ use designopt_core::{DesignOptError, Result, format_general};
 use designopt_examples::bead_slide_solution_spaces::{
     BeadSlideStudy, BeadSlideStudyOptions, METHOD_LABELS, run_bead_slide_study_with_progress,
 };
+use designopt_examples::lesson_records::{bounds_record, box_reason_text, component_reason_text};
+use designopt_examples::run_results::{
+    number, numbers, optional_count, optional_number, unavailable,
+};
 use designopt_examples::sso_figures::{
     box_run_history, component_run_history, region_outline_2d, region_slice,
 };
@@ -44,6 +49,7 @@ use designopt_plotting::{
 };
 use designopt_regions::Region;
 use designopt_sso::components::ComponentOptimizationResult;
+use serde_json::json;
 
 /// The colors of the box, planar trimming, and corner removal: item colors, never the green or red of
 /// good and bad designs.
@@ -92,7 +98,7 @@ fn arguments() -> Result<Option<Arguments>> {
                      --seed S            Seed of the generator of every search (default {})\n\
                      --no-case-figures   Skip the metric views of each search (ResultsBox, ResultsPlanarTrimming, ResultsCornerRemoval)\n\
                      --no-show           Save the run folder, but do not open the figure index\n\
-                     --no-save           Write no file (no run folder or figures)\n\
+                     --no-save           Write no file (no run folder, figures, or Results.json)\n\
                      --output DIRECTORY  Create the run folder below DIRECTORY instead of RESULTS",
                     defaults.seed
                 );
@@ -560,5 +566,85 @@ fn main() -> Result<()> {
         "Elapsed time: {:.1} s.",
         started.elapsed().as_secs_f64()
     );
+    // The results file is the last result file. A `--no-save` run builds and checks it and writes nothing.
+    // `settings` holds the study settings after the defaults under the DesignOptPy keys; an unset travel-time
+    // limit or minimum-time budget is the unavailable tag. `results` holds numbers, text, and Booleans only; the
+    // study record keeps the mapping, the solver results, and the regions. A box `final_measure` that is not
+    // finite and an unavailable component measure are the unavailable tag. The cycloid evidence counts are
+    // bisection steps, where DesignOptPy counts Brent steps, so their values differ; keys and kinds agree.
+    let evidence = &study.cycloid_evidence;
+    let measures = |values: &Option<Vec<f64>>| {
+        values
+            .as_ref()
+            .map_or_else(unavailable, |values| numbers(values.iter().copied()))
+    };
+    let component_search = |result: &ComponentOptimizationResult| {
+        json!({
+            "termination_reason": component_reason_text(result.termination_reason),
+            "final_measure": optional_number(result.final_measure),
+        })
+    };
+    out.write_results(
+        json!({
+            "horizontal_distance": number(options.horizontal_distance),
+            "vertical_distance": number(options.vertical_distance),
+            "number_heights": options.number_heights,
+            "interpolation_points": options.interpolation_points,
+            "travel_time_limit": optional_number(options.travel_time_limit),
+            "minimum_time_evaluation_budget": optional_count(options.minimum_time_evaluation_budget),
+            "iterations_per_phase": options.iterations_per_phase,
+            "number_samples": options.number_samples,
+            "growth_rate": number(options.growth_rate),
+            "component_group_size": options.component_group_size,
+            "minimum_padding": options.minimum_padding,
+            "maximum_padding": options.maximum_padding,
+            "reference_endpoint_tolerance": number(options.reference_endpoint_tolerance),
+            "case_figures": arguments.case_figures,
+            "seed": options.seed,
+        }),
+        json!({
+            "node_positions": numbers(study.node_positions.iter().copied()),
+            "design_space": bounds_record(&study.design_space),
+            "component_indices": study.component_indices,
+            "straight_line_design": numbers(study.straight_line_design.iter().copied()),
+            "straight_line_time": number(study.straight_line_time),
+            "travel_time_limit": number(study.travel_time_limit),
+            "minimum_time_design": numbers(study.minimum_time_design.iter().copied()),
+            "minimum_time": number(study.minimum_time),
+            "minimum_time_status": study.minimum_time_result.optimization.status.as_str(),
+            "minimum_time_evaluations": study.minimum_time_result.number_of_evaluations,
+            "cycloid_time": number(study.cycloid_time),
+            "cycloid_evidence": {
+                "termination": evidence.termination.as_str(),
+                "iterations": evidence.iterations,
+                "function_evaluations": evidence.function_evaluations,
+                "angle": number(evidence.angle),
+                "angle_residual": number(evidence.angle_residual),
+                "radius": optional_number(evidence.radius),
+                "endpoint_residual": evidence.endpoint_residual.map_or_else(unavailable, numbers),
+                "failed_checks": evidence
+                    .failed_checks
+                    .iter()
+                    .map(|check| check.as_str())
+                    .collect::<Vec<_>>(),
+                "max_function_evaluations": optional_count(evidence.max_function_evaluations),
+                "endpoint_tolerance": number(evidence.endpoint_tolerance),
+            },
+            "box": bounds_record(&study.box_result.candidate_box),
+            "box_search": {
+                "termination_reason": box_reason_text(study.box_result.termination_reason),
+                "final_measure": optional_number(
+                    Some(study.box_result.final_measure).filter(|measure| measure.is_finite())
+                ),
+            },
+            "planar_search": component_search(&study.planar_result),
+            "corner_search": component_search(&study.corner_result),
+            "box_measures": numbers(study.box_measures.iter().copied()),
+            "planar_measures": measures(&study.planar_measures),
+            "corner_measures": measures(&study.corner_measures),
+            "planar_measure_ratio": optional_number(study.planar_measure_ratio),
+            "corner_measure_ratio": optional_number(study.corner_measure_ratio),
+        }),
+    )?;
     out.finish()
 }

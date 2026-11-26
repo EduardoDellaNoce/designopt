@@ -602,6 +602,8 @@ records appear live and in `Console Output.txt`. Native seeds do not reproduce t
   `region_slice` for one and three coordinates. A step whose grid exceeds the node limit, however small, is an input
   error. Tests: `box_region_outline_is_its_rectangle`, `tiny_outline_step_is_an_input_error`, and
   `box_region_interval_is_its_bounds`.
+- A saved run of `application_bead_slide_solution_spaces`, `two_ellipses_box_requirement_space`, and
+  `two_ellipses_component_requirement_space` also writes `Results.json` with the settings and the numerical outcomes.
 
 ### Two-ellipse requirement spaces
 

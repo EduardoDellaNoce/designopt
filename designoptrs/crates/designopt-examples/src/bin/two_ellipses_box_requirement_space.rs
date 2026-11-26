@@ -9,8 +9,9 @@
 //!
 //! A plain run saves into a new run folder `RESULTS/two_ellipses_box_requirement_space/YYYY-MM-DD_HH-MM-SS`
 //! below the current folder: `Console Output.txt`, `ellipses_and_box.svg` (both ellipses, the box, and the
-//! initial design, with one screen scale on both axes), and the SSO metric views of the search, one
-//! figure per metric over the iterations. At its end, the run opens the figure index.
+//! initial design, with one screen scale on both axes), the SSO metric views of the search, one figure
+//! per metric over the iterations, and `Results.json` (the checked inputs, the box, its area, and its
+//! termination reason). At its end, the run opens the figure index.
 //!
 //! Options: `--requirement-space NAME` (`Omega0`, `Omega1`, `Omega2`, or `Omega3`; default `Omega2`),
 //! `--iterations N` (fixed iterations of each phase, default 20), `--samples N` (samples per iteration,
@@ -56,6 +57,8 @@ use designopt_core::{
 use designopt_examples::ellipses::{
     EllipseDefinition, TwoEllipses, two_ellipses_requirement_space,
 };
+use designopt_examples::lesson_records::{bounds_record, box_reason_text};
+use designopt_examples::run_results::{number, numbers};
 use designopt_examples::sso_figures::box_run_history;
 use designopt_examples::{Capabilities, RunOptions, say};
 use designopt_plotting::style::{BLUE, NEUTRAL_COLOR};
@@ -67,6 +70,7 @@ use designopt_sso::{BoxSsoOptions, LeannessPolicy, RequirementSpace, optimize_bo
 use ndarray::{ArrayView2, array};
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
+use serde_json::{Value, json};
 
 /// The design space of the lesson: `x1` in `[-2, 14]` and `x2` in `[-2, 12]`.
 const DESIGN_SPACE: ([f64; 2], [f64; 2]) = ([-2.0, -2.0], [14.0, 12.0]);
@@ -85,6 +89,18 @@ struct Settings {
     growth_rate: f64,
     /// Seed of the search generator.
     seed: u64,
+}
+
+/// Return one ellipse as the five values of `EllipseDefinition::from_row` for `Results.json`: center `x_1`,
+/// center `x_2`, the two semi-axes, and the counterclockwise rotation in radians, the DesignOptPy row.
+fn ellipse_row(ellipse: &EllipseDefinition) -> Value {
+    numbers([
+        ellipse.center[0],
+        ellipse.center[1],
+        ellipse.semi_axes[0],
+        ellipse.semi_axes[1],
+        ellipse.rotation,
+    ])
 }
 
 /// Return the words of a rule: the designs that the search accepts, then the designs that it counts as
@@ -387,5 +403,25 @@ fn main() -> Result<()> {
         "Elapsed time: {:.1} s.",
         started.elapsed().as_secs_f64()
     );
+    // The results file is the last result file: the checked inputs and the box. A `--no-save` run builds and
+    // checks it and writes nothing.
+    out.write_results(
+        json!({
+            "performance_ellipse": ellipse_row(&ellipses.performance_ellipse),
+            "physical_feasibility_ellipse": ellipse_row(&ellipses.physical_feasibility_ellipse),
+            "design_space": bounds_record(&design_space),
+            "initial_design": numbers(INITIAL_DESIGN),
+            "requirement_space": rule.as_str(),
+            "iterations_per_phase": settings.iterations_per_phase,
+            "number_samples": settings.number_samples,
+            "growth_rate": number(settings.growth_rate),
+            "seed": settings.seed,
+        }),
+        json!({
+            "box": bounds_record(candidate),
+            "box_area": number(area),
+            "termination_reason": box_reason_text(result.termination_reason),
+        }),
+    )?;
     out.finish()
 }
