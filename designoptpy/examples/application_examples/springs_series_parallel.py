@@ -169,9 +169,9 @@ def series_parallel_stiffness(
         Finite positive spring stiffnesses, one design per row, in any consistent stiffness
         unit. An empty ``(0, n_springs)`` batch is allowed.
     branches : sequence of sequences of int
-        Zero-based spring columns of each branch. The branches partition the columns: each
-        column appears in exactly one branch, and every branch is nonempty. Booleans are not
-        indices.
+        Zero-based spring columns of each branch; NumPy integer arrays are accepted too. The
+        branches partition the columns: each column appears in exactly one branch, and every
+        branch is nonempty. Booleans are not indices.
 
     Returns
     -------
@@ -216,7 +216,8 @@ def _branch_columns(branches: object, column_count: int) -> list[list[int]]:
     Parameters
     ----------
     branches : object
-        Candidate sequence of nonempty sequences of zero-based integer column indices.
+        Candidate sequence (or array) of nonempty sequences (or arrays) of zero-based integer
+        column indices.
     column_count : int
         Number of spring columns.
 
@@ -232,11 +233,20 @@ def _branch_columns(branches: object, column_count: int) -> list[list[int]]:
         are not integers), or if the indices do not use every column exactly once.
     """
     message = "branches must partition the spring columns: each index once, none missing"
-    if isinstance(branches, (str, bytes)) or not isinstance(branches, Sequence) or not branches:
+    containers = (Sequence, np.ndarray)
+    if (
+        isinstance(branches, (str, bytes))
+        or not isinstance(branches, containers)
+        or not len(branches)
+    ):
         raise ValueError(message)
     groups: list[list[int]] = []
     for branch in branches:
-        if isinstance(branch, (str, bytes)) or not isinstance(branch, Sequence) or not branch:
+        if (
+            isinstance(branch, (str, bytes))
+            or not isinstance(branch, containers)
+            or not len(branch)
+        ):
             raise ValueError(message)
         if any(
             isinstance(index, (bool, np.bool_)) or not isinstance(index, (int, np.integer))

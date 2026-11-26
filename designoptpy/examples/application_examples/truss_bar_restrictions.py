@@ -288,6 +288,30 @@ def _problem(problem: BarRestrictionProblem | None) -> BarRestrictionProblem:
     return problem
 
 
+def _reference_responses(problem: BarRestrictionProblem) -> tuple[float, float]:
+    """Return the axial displacement and the mass of the reference section.
+
+    Parameters
+    ----------
+    problem : BarRestrictionProblem
+        Bar, material, load, and reference section.
+
+    Returns
+    -------
+    tuple[float, float]
+        Displacement ``F*L/(E*A_ref)`` in metres and mass ``rho*A_ref*L`` in kilograms, with
+        the reference area ``A_ref = pi * t_ref * (2*R_ref - t_ref)`` in square metres. The
+        factored area avoids the cancellation of two nearly equal squared radii.
+    """
+    area = (
+        math.pi
+        * problem.reference_thickness
+        * (2.0 * problem.reference_radius - problem.reference_thickness)
+    )
+    displacement = problem.compressive_force * problem.length / (problem.young_modulus * area)
+    return displacement, problem.density * area * problem.length
+
+
 def _thickness_for_area(radius: FloatArray, area: float) -> FloatArray:
     """Return the wall thickness that gives a tube of outer radius ``radius`` the area ``area``.
 
@@ -414,13 +438,7 @@ def thickness_boundaries(
     modulus = problem.young_modulus
 
     # 1. Reference section, displacement, and mass.
-    reference_area = (
-        np.pi
-        * problem.reference_thickness
-        * (2.0 * problem.reference_radius - problem.reference_thickness)
-    )
-    reference_displacement = force * length / (modulus * reference_area)
-    reference_mass = problem.density * reference_area * length
+    reference_displacement, reference_mass = _reference_responses(problem)
 
     # 2. Equality areas of stiffness, mass, and yield.
     stiffness_area = (
@@ -514,13 +532,7 @@ def requirement_flags(
     force = problem.compressive_force
     length = problem.length
     modulus = problem.young_modulus
-    reference_area = (
-        np.pi
-        * problem.reference_thickness
-        * (2.0 * problem.reference_radius - problem.reference_thickness)
-    )
-    reference_displacement = force * length / (modulus * reference_area)
-    reference_mass = problem.density * reference_area * length
+    reference_displacement, reference_mass = _reference_responses(problem)
     shell_constant = modulus / math.sqrt(3.0 * (1.0 - problem.poisson_ratio**2))
 
     radius_valid, thickness_valid = outer[valid], thickness[valid]
