@@ -17,6 +17,7 @@ from typing import cast
 import numpy as np
 import pytest
 
+from designoptpy.core.io import read_run_results
 from designoptpy.sso import CandidateRegion, ConvexHullRegion
 from designoptpy.surrogate import classify_designs
 from examples.simple_examples.hollow_sphere_component_solution_spaces import (
@@ -46,10 +47,12 @@ def test_hollow_sphere_component_study_starts_in_a_thick_shell_and_saves_its_rec
     With radii 4 and 5, the point ``[3, 0, 0]`` lies inside the inner ball, so the rule
     starts at the middle radius, ``[4.5, 0, 0]``. Each default method returns two regions: the
     xy plane (two coordinates) and the z axis (one coordinate). The run folder holds the
-    console log with the box line and the 3D summary figure.
+    console log with the box line, the 3D summary figure, and ``Results.json`` with the
+    returned box.
 
     Regression: Prevent a thick shell from leaving the initial design bad, a method from
-    dropping a component, or a lost figure or record.
+    dropping a component, or a lost figure, record, or ``Results.json``, or a results file
+    whose box differs from the returned box.
     """
     study = component_study(
         inner_radius=4.0,
@@ -70,6 +73,10 @@ def test_hollow_sphere_component_study_starts_in_a_thick_shell_and_saves_its_rec
         encoding="utf-8"
     )
     assert (run_folder / "solution_spaces_3d.png").is_file()
+    results = read_run_results(run_folder / "Results.json")["results"]
+    assert isinstance(results, dict)
+    box = study.box_result.candidate_box
+    assert results["box"] == {"lower": box.lower.tolist(), "upper": box.upper.tolist()}
 
 
 def test_hollow_sphere_component_study_rejects_a_shell_without_thickness(tmp_path: Path) -> None:
@@ -152,10 +159,11 @@ def test_hollow_sphere_projection_evaluates_each_pair_with_and_without_figures(
     -----
     A run with a run folder draws and saves the figure. A run without a run folder, a window,
     or a kept figure evaluates without graphics. Both use the seed 4, so both draw the same 4
-    designs per pair, 12 in all.
+    designs per pair, 12 in all. The saved ``Results.json`` counts each sampled design of a
+    pair once: good, outside the outer radius, or inside the inner radius.
 
     Regression: Prevent a lost pair evaluation, a graphics-free path that draws other designs,
-    or a lost figure or record.
+    a lost figure, record, or ``Results.json``, or pair counts that do not add up to the samples.
     """
     saved = projection_study(number_samples=4, results_folder=tmp_path, show_figures=False)
     plain = projection_study(number_samples=4, results_folder=None, show_figures=False)
@@ -166,6 +174,19 @@ def test_hollow_sphere_projection_evaluates_each_pair_with_and_without_figures(
     assert (run_folder / "SelectiveDesignSpaceProjection.png").is_file()
     console = (run_folder / "Console Output.txt").read_text(encoding="utf-8")
     assert "Projection evaluated: 12 designs." in console
+    results = read_run_results(run_folder / "Results.json")["results"]
+    assert isinstance(results, dict)
+    pairs = results["pairs"]
+    assert isinstance(pairs, list) and len(pairs) == 3
+    for pair in pairs:
+        assert isinstance(pair, dict)
+        good, outside, inside = (
+            pair["good"],
+            pair["outside_outer_radius"],
+            pair["inside_inner_radius"],
+        )
+        assert isinstance(good, int) and isinstance(outside, int) and isinstance(inside, int)
+        assert good + outside + inside == pair["samples"] == 4
 
 
 def test_hollow_sphere_surrogate_records_follow_the_shell_and_the_predictions() -> None:

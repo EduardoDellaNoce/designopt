@@ -7,8 +7,9 @@ The study prepares valid designs per benchmark, then lets the policies Old, Mode
 search the B-space of the same A-space designs. An independent witness search checks each
 A-space design. These tests protect the limited solves, the preparation, the counts and
 costs, the stream identities, the executor independence, the progress reports, the input
-checks, the witness search, the policy run summary, the figure, the figure cleanup of a
-failed call, and the kept figures without the Matplotlib warning about many open figures.
+checks, the witness search, the policy run summary, the figure, the results file and its
+checkpoint, the figure cleanup of a failed call, and the kept figures without the Matplotlib
+warning about many open figures.
 
 Several tests replace the benchmark registry of the study module with a two-variable affine
 fixture. Its response ``x_1`` lies in ``[0, 1]`` on the whole design space, and its limits are
@@ -31,6 +32,7 @@ import pytest
 
 from designoptpy.core import DesignEvaluation, coerce_evaluation
 from designoptpy.core.arrays import FloatArray
+from designoptpy.core.io import read_run_results
 from designoptpy.point.benchmarks import BENCHMARK_REGISTRY, BenchmarkDefinition
 from designoptpy.sso import (
     CompensationEvaluationMetadata,
@@ -948,10 +950,10 @@ def test_compensation_figure_shows_each_policy_cost_per_run(
         plt.close(figure)
 
 
-def test_compensation_run_folder_holds_the_figures(
+def test_compensation_run_folder_holds_figures_and_a_complete_results_file(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """A recorded study saves the figure of each benchmark as PNG and PDF and its console log.
+    """A recorded study saves its figures, its console log, and a complete ``Results.json``.
 
     Parameters
     ----------
@@ -969,9 +971,12 @@ def test_compensation_run_folder_holds_the_figures(
     -----
     With a run folder, the study draws the figure of each benchmark and saves it as
     ``<key>-ModelEvaluations.png`` and ``.pdf``. The console log ends with the elapsed time,
-    so it is complete. Without ``keep_figures``, the call returns no figure.
+    so it is complete. Without ``keep_figures``, the call returns no figure. The last file is
+    the complete ``Results.json``: every design of the affine fixture is valid, so Old finds a
+    valid design for both A-space designs of each run.
 
-    Regression: a missing figure format, a missing figure, or an incomplete console log.
+    Regression: a missing figure format, a missing figure, an incomplete console log, a results
+    file without runs, or an incomplete final results file.
     """
     _affine_fixture(monkeypatch)
     study = run_compensation_sweep(
@@ -988,11 +993,102 @@ def test_compensation_run_folder_holds_the_figures(
         "AffineFixture-ModelEvaluations.png",
         "AffineFixture-ModelEvaluations.pdf",
         "Console Output.txt",
+        "Results.json",
     } <= names
     console = (study.run_folder / "Console Output.txt").read_text(encoding="utf-8")
     assert "Affine fixture (AffineFixture)" in console
     assert re.search(r"Elapsed time: \d+\.\d s\.\s*$", console)
     assert study.figures == ()
+    results = read_run_results(study.run_folder / "Results.json")["results"]
+    assert isinstance(results, dict)
+    assert results["complete"] is True
+    benchmarks = results["benchmarks"]
+    assert isinstance(benchmarks, list) and len(benchmarks) == 1
+    benchmark = benchmarks[0]
+    assert isinstance(benchmark, dict)
+    assert benchmark["completed_runs"] == 2
+    runs = benchmark["runs"]
+    assert isinstance(runs, list) and len(runs) == 2
+    totals = benchmark["policy_totals"]
+    assert isinstance(totals, dict)
+    old_totals = totals["Old"]
+    assert isinstance(old_totals, dict)
+    assert old_totals["valid_count"] == [2, 2]
+
+
+def test_compensation_results_file_keeps_finished_runs_after_a_failure(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A study that fails during a run keeps every finished run in ``Results.json``.
+
+    Parameters
+    ----------
+    monkeypatch : pytest.MonkeyPatch
+        Patch fixture that restores the study registry.
+    tmp_path : Path
+        Results folder of the call.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    The progress callback raises before the Old search of run 2, so run 1 is the only finished
+    run. The checkpoint after run 1 stays the last results file: it is not complete, it holds
+    one run, and the counts of the unfinished run 2 are unavailable (``None``), not zero.
+
+    Regression: a failure that loses finished runs, or an unfinished run written as zero.
+    """
+
+    def fail(key: str, stage: str, count: int) -> None:
+        """Raise ``RuntimeError`` at the Old stage of run 2.
+
+        Parameters
+        ----------
+        key : str
+            Benchmark key.
+        stage : str
+            Stage name.
+        count : int
+            Number of preparation starts, or the one-based run number.
+
+        Returns
+        -------
+        None
+            The failing event raises ``RuntimeError``.
+        """
+        if (key, stage, count) == ("AffineFixture", "Old", 2):
+            raise RuntimeError("controlled progress stop")
+
+    _affine_fixture(monkeypatch)
+    with pytest.raises(RuntimeError, match="controlled progress stop"):
+        run_compensation_sweep(
+            benchmark_keys=("AffineFixture",),
+            n_runs=2,
+            n_points_per_run=2,
+            n_witness_samples=0,
+            progress=fail,
+            results_folder=tmp_path,
+            show_figures=False,
+        )
+    (results_file,) = tmp_path.glob("*/*/Results.json")
+    results = read_run_results(results_file)["results"]
+    assert isinstance(results, dict)
+    assert results["complete"] is False
+    benchmarks = results["benchmarks"]
+    assert isinstance(benchmarks, list) and len(benchmarks) == 1
+    benchmark = benchmarks[0]
+    assert isinstance(benchmark, dict)
+    assert benchmark["completed_runs"] == 1
+    runs = benchmark["runs"]
+    assert isinstance(runs, list) and len(runs) == 1
+    totals = benchmark["policy_totals"]
+    assert isinstance(totals, dict)
+    mode_b_totals = totals["ModeB"]
+    assert isinstance(mode_b_totals, dict)
+    assert mode_b_totals["valid_count"] == [2, None]
 
 
 def test_compensation_study_closes_its_figures_when_the_show_fails(

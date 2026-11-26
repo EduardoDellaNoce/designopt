@@ -198,6 +198,9 @@ Each component distribution and the X-Ray application has its own changelog:
   A failed call, also a failed show, closes the figures that it created. The study keeps its figures open on purpose, so it draws
   them without the Matplotlib warning about more than 20 open figures (`figure.max_open_warning`).
   The script accepts `--no-show`. Before, the study drew no figure.
+  With a run folder, the study also writes `Results.json` with the settings and every finished run (counts, costs, stream
+  identities, and witness searches); it replaces the file after each finished run, so a failed study keeps its finished runs
+  with unfinished counts as unavailable, and writes the complete file last.
 - **Result-signal change:** the default compensation study changes. It runs the 23 benchmarks of the study list
   `DEFAULT_BENCHMARK_KEYS` (formerly every catalogue benchmark with an A-space and a B-space variable, 57 keys) and 100 A-space
   designs per run (formerly 50). Each benchmark, run, and purpose draws from its own random stream
@@ -401,6 +404,9 @@ Each component distribution and the X-Ray application has its own changelog:
     prints the error fraction with its standard error and the false positives and false negatives of each method. It draws a
     training, an error, and a predicted-boundary figure per method. `FAST_FIRST_RUN` runs 4 top-down iterations and 2,000
     validation designs. Limit: the default study is long.
+  - A saved run of each study also writes `Results.json` with the settings after the defaults and the numerical outcomes: the box
+    and the measures of each component method, the counts of each projection pair, or the training count, stop reason, and
+    validation errors of each surrogate method.
 - **Result-signal change:** `uav_seed_search.uav_problem` requires a racer speed of at least 60 m/s (formerly 75 m/s)
   and a surveyor hover time of at least 50 min (formerly 90 min). The former values suited a model without the rotor-speed cap;
   with the cap, the racer and surveyor frame regions could not overlap those of the other products.
@@ -591,7 +597,8 @@ Each component distribution and the X-Ray application has its own changelog:
   It prints the measure of each component, the products, and their ratios to the box product, and returns a `BeadSlideStudy` record.
   It draws the summary figures `minimum_time_curve`, `box_solution_space_curve`, and `component_solution_space_<j>` and the comparison views,
   and, with a run folder, saves the metric views of each search as case figures; all in PNG and PDF. It follows the output contract of the
-  other studies (`results_folder`, `show_figures`, `keep_figures`, figures shown after the run folder closes). The default study runs
+  other studies (`results_folder`, `show_figures`, `keep_figures`, figures shown after the run folder closes). A saved run also writes
+  `Results.json` with the settings after the defaults, the times, the cycloid solve evidence, the box, and the measures. The default study runs
   200 iterations per phase with 100 samples; `FAST_FIRST_RUN` and `--fast-first-run` run 20 iterations with 50 samples.
   Limit: the regions come from finite samples and certify nothing, and the termination reason describes only the last batch.
 - Add two two-ellipse lessons to `simple_examples`. A design is good inside the performance ellipse and physically feasible inside the
@@ -603,7 +610,8 @@ Each component distribution and the X-Ray application has its own changelog:
   default rule `"Omega1"`; it prints the components, the box of the component sampling boxes, the component and product measures, and
   the termination reason. Both lessons accept the ellipses, the bounds, the initial design, the budget, the growth rate, and the seed
   as keywords, draw the ellipses with the regions on one scale for both axes and the metric views, save them as PNG, and show them
-  after the run folder closes. Limit: the regions come from finite samples and certify nothing.
+  after the run folder closes. A saved run of either lesson also writes `Results.json` with the settings, the box or the box of the
+  component sampling boxes, the measures, and the termination reason. Limit: the regions come from finite samples and certify nothing.
 - `engineering_applications.solve_brachistochrone` accepts `max_function_evaluations` (default `None`, no allowance) and `callback`
   (default `None`). The allowance caps the residual evaluations of the angle solve, bracket ends included; a solve that needs one more
   evaluation stops with the termination `"evaluation-limit"`. The callback receives a `CycloidSolveStep` (evaluation count, angle,

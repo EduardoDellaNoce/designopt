@@ -17,6 +17,7 @@ from typing import Final
 
 import pytest
 
+from designoptpy.core.io import read_run_results
 from examples.application_examples.bead_slide_solution_spaces import BeadSlideSettings, run
 
 # Four heights form two components of the group size three: heights 1 to 3 and height 4.
@@ -67,7 +68,7 @@ def test_bead_study_orders_the_travel_times_and_pairs_the_random_states() -> Non
 # Saving the figures in PNG and PDF takes several seconds, so the test runs in the slow lane.
 @pytest.mark.slow
 def test_bead_study_saves_its_summary_figures_and_console_record(tmp_path: Path) -> None:
-    """A recorded study saves its console record, summary figures, and comparison views only.
+    """A recorded study saves its console record, figures, comparison views, and results file.
 
     Parameters
     ----------
@@ -84,9 +85,11 @@ def test_bead_study_saves_its_summary_figures_and_console_record(tmp_path: Path)
     The run folder is ``<results_folder>/bead_slide_solution_spaces/<timestamp>``. The four
     heights form two components, so the study saves two component figures beside the two
     curve figures. Every search ran one iteration per phase, so the comparison views exist.
-    ``case_figures=False`` saves no metric view of a single search.
+    ``case_figures=False`` saves no metric view of a single search. ``Results.json`` holds the
+    zero-based component indices and the minimum time of the returned record.
 
-    Regression: lost run record or figures, or case figures without the request.
+    Regression: lost run record or figures, case figures without the request, or a missing
+    ``Results.json`` or one that differs from the returned record.
     """
     study = run(**_SMALL, case_figures=False, results_folder=tmp_path, show_figures=False)
     assert study.run_folder is not None
@@ -104,6 +107,12 @@ def test_bead_study_saves_its_summary_figures_and_console_record(tmp_path: Path)
     assert any((study.run_folder / "ResultsComparison").glob("*.png"))
     assert not (study.run_folder / "ResultsBox").exists()
     assert study.settings["case_figures"] is False
+    document = read_run_results(study.run_folder / "Results.json")
+    assert document["run_name"] == "bead_slide_solution_spaces"
+    results = document["results"]
+    assert isinstance(results, dict)
+    assert results["component_indices"] == [[0, 1, 2], [3]]
+    assert results["minimum_time"] == study.minimum_time
 
 
 @pytest.mark.parametrize(

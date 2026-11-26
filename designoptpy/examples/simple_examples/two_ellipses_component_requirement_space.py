@@ -14,9 +14,11 @@ A run prints the requirement-space rule, the components, the box of the componen
 boxes, the measure of each component region, the product measure with the termination reason,
 and the elapsed time. It draws one figure, ``ellipses_and_components``: both ellipses, the box
 of the sampling boxes, each two-variable component region, and the initial design. It also
-draws the SSO metric views of the search. By default the run records the console output and the
-figures as PNG files in a new ``RESULTS/two_ellipses_component_requirement_space/<timestamp>``
-folder below the current folder, and shows the figures after the run folder closes.
+draws the SSO metric views of the search. By default the run records the console output, the
+figures as PNG files, and ``Results.json``, the settings with the box of the sampling boxes, the
+measures, and the termination reason, in a new
+``RESULTS/two_ellipses_component_requirement_space/<timestamp>`` folder below the current
+folder, and shows the figures after the run folder closes.
 ``results_folder=None`` writes no file, ``show_figures=False`` opens no window, and
 ``keep_figures=True`` keeps the figures open after the call. Direct execution runs the default
 lesson; ``--no-save`` and ``--no-show`` turn off the run folder and the windows. Importing the
@@ -73,7 +75,7 @@ from numpy.typing import ArrayLike
 from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord
 from designoptpy.core.evaluation import RequirementSpace
 from designoptpy.core.geometry import Box
-from designoptpy.core.io import RunArchive
+from designoptpy.core.io import RunArchive, write_run_results
 from designoptpy.core.validation import validate_integer
 from designoptpy.sso import (
     CandidateRegion,
@@ -214,8 +216,10 @@ def run(
         ``numpy.random.default_rng``. A supplied generator advances.
     results_folder : str, pathlib.Path, or None, default="RESULTS"
         Parent of a new timestamped ``two_ellipses_component_requirement_space`` run folder.
-        The run folder holds ``Console Output.txt``, ``ellipses_and_components.png``, and the
-        metric views as PNG files named after their views. ``None`` writes no file.
+        The run folder holds ``Console Output.txt``, ``ellipses_and_components.png``, the
+        metric views as PNG files named after their views, and ``Results.json``, the settings
+        with the box of the sampling boxes, the measures, and the termination reason. ``None``
+        writes no file.
     show_figures : bool, default=True
         Show the figures after the run folder closes. Without ``keep_figures``, the call waits
         until the user closes the windows and then closes the figures.
@@ -443,6 +447,39 @@ def run(
                     raise
         elapsed = time.perf_counter() - started
         print(f"Elapsed time: {elapsed:.1f} s.", flush=True)
+        if run_folder is not None:
+            # The results file is the last file of the run: the checked inputs, the box of the
+            # sampling boxes, and the measures.
+            write_run_results(
+                run_folder,
+                run_name="two_ellipses_component_requirement_space",
+                elapsed_seconds=elapsed,
+                settings={
+                    "performance_ellipse": ellipses[0].tolist(),
+                    "physical_feasibility_ellipse": ellipses[1].tolist(),
+                    "design_space": {
+                        "lower": design_space.lower.tolist(),
+                        "upper": design_space.upper.tolist(),
+                    },
+                    "initial_design": initial.tolist(),
+                    "requirement_space": rule.value,
+                    "component_indices": [list(group) for group in groups],
+                    "iterations_per_phase": iterations,
+                    "number_samples": samples,
+                    "growth_rate": rate,
+                    "seed": (
+                        int(rng)
+                        if isinstance(rng, (int, np.integer)) and not isinstance(rng, bool)
+                        else None
+                    ),
+                },
+                results={
+                    "sampling_box": {"lower": lower.tolist(), "upper": upper.tolist()},
+                    "component_measures": None if measures is None else measures.tolist(),
+                    "product_measure": result.final_measure,
+                    "termination_reason": result.termination_reason.value,
+                },
+            )
 
     # Show the figures after the run folder closes; while it is open, it captures the console.
     if figures:

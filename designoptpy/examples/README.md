@@ -93,7 +93,7 @@ A script run and a plain function call print, save, and show the same output.
   `truss_bar_property_solution_spaces.py`, `truss_movable_node_optimization.py`, `truss_movable_node_solution_spaces.py`,
   and `continuous_area_stiffness.py`) also write `Results.json`, their settings and numerical results in one strict JSON file
   (see [Run results files](../packages/designoptpy-core/README.md#run-results-files)).
-  The compensation study replaces `Results.json` after each finished run, so the file holds every run that has finished.
+  The compensation study replaces its `Results.json` after each finished run, so a failed study keeps its finished runs.
   The run folder never holds copies of source files.
 - An example with figures saves them in the run folder as Portable Network Graphics (PNG) files.
   The continuous-area, bead-slide solution-space, and drone product-family studies also save each figure as a PDF file.

@@ -20,10 +20,11 @@ surface, and the elapsed time. It records a new
 ``RESULTS/hollow_sphere_component_solution_spaces/<timestamp>`` folder below the current folder
 with ``Console Output.txt``, the summary figures ``spheres.png``, ``component_1_xy.png``,
 ``component_2_z.png``, and ``solution_spaces_3d.png``, the box-versus-component comparison
-views in ``comparison/``, and, with case figures, the metric views of each search in
-``metrics/box/`` and ``metrics/<method>/``. Then it shows the summary figures and the
-comparison views. ``results_folder=None``, or the script option ``--no-save``, writes no file;
-``--no-show`` opens no window.
+views in ``comparison/``, with case figures the metric views of each search in
+``metrics/box/`` and ``metrics/<method>/``, and ``Results.json``: the settings after the
+defaults, the box, and the measures and the product surface data of each component method.
+Then it shows the summary figures and the comparison views. ``results_folder=None``, or the
+script option ``--no-save``, writes no file; ``--no-show`` opens no window.
 
 The default study runs 20 exploration and 20 consolidation iterations of 100 samples for each
 search. ``FAST_FIRST_RUN`` (script option ``--fast-first-run``) runs 5 + 5 iterations of 50
@@ -58,7 +59,7 @@ from numpy.typing import ArrayLike
 
 from designoptpy.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord, as_float_array
 from designoptpy.core.geometry import Box
-from designoptpy.core.io import RunArchive
+from designoptpy.core.io import RunArchive, write_run_results
 from designoptpy.core.sampling import copy_generator
 from designoptpy.core.validation import validate_integer
 from designoptpy.sso import (
@@ -372,8 +373,9 @@ def run(
     results_folder : str, pathlib.Path, or None, default="RESULTS"
         Parent of a new ``<results_folder>/hollow_sphere_component_solution_spaces/<timestamp>``
         run folder. A relative path starts at the current folder. The run folder holds
-        ``Console Output.txt``, the four summary PNG files, ``comparison/``, and, with case
-        figures, ``metrics/``. None writes no file.
+        ``Console Output.txt``, the four summary PNG files, ``comparison/``, with case figures
+        ``metrics/``, and ``Results.json``, the settings and the measures of every search.
+        None writes no file.
     show_figures : bool, default=True
         Show the summary figures and the comparison views after the run folder closes.
         Without ``keep_figures``, the call waits until the user closes the windows, and then
@@ -635,6 +637,54 @@ def run(
 
         elapsed_seconds = time.perf_counter() - started
         print(f"Elapsed time: {elapsed_seconds:.1f} s.", flush=True)
+        if archive is not None and archive.path is not None:
+            # The results file is the last file of the run: the settings after the defaults,
+            # the box, and the outcome of each component method.
+            write_run_results(
+                archive.path,
+                run_name="hollow_sphere_component_solution_spaces",
+                elapsed_seconds=elapsed_seconds,
+                settings={
+                    "inner_radius": inner_radius,
+                    "outer_radius": outer_radius,
+                    "design_space": {
+                        "lower": design_space.lower.tolist(),
+                        "upper": design_space.upper.tolist(),
+                    },
+                    "initial_design": start_design.tolist(),
+                    "maximum_iterations": maximum_iterations,
+                    "number_samples": number_samples,
+                    "growth_rate": float(growth_rate),
+                    "target_accepted_fraction": float(target_accepted_fraction),
+                    "component_methods": list(methods),
+                    "case_figures": draw_case_figures,
+                    "seed": (
+                        int(rng)
+                        if isinstance(rng, (int, np.integer)) and not isinstance(rng, bool)
+                        else None
+                    ),
+                },
+                results={
+                    "box": {"lower": box.lower.tolist(), "upper": box.upper.tolist()},
+                    "box_measure": box_result.final_measure,
+                    "box_termination_reason": box_result.termination_reason.value,
+                    "components": {
+                        method: {
+                            "termination_reason": result.termination_reason.value,
+                            "component_measures": (
+                                None
+                                if result.final_component_measure is None
+                                else result.final_component_measure.tolist()
+                            ),
+                            "product_measure": result.final_measure,
+                            "projection_defined": list(product_meshes[method].projection_defined),
+                            "product_dimension": product_meshes[method].product_dimension,
+                            "faces": int(product_meshes[method].faces.shape[0]),
+                        }
+                        for method, result in component_results.items()
+                    },
+                },
+            )
     if figures:
         import matplotlib.pyplot as plt
 
