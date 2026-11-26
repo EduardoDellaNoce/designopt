@@ -526,6 +526,7 @@ Actual objective and residual evaluations and the final stationarity check decid
 ### Population methods
 
 The population methods use the canonical update rules.
+The example [point_population_search.py](../../examples/simple_examples/point_population_search.py) compares the genetic algorithm, differential evolution, and particle swarm on the Himmelblau function, with the order-2 stability test of the swarm, and [pareto_search_demo.py](../../examples/simple_examples/pareto_search_demo.py) checks a Pareto archive against a known constrained front and its exact hypervolume.
 
 Constraint selection:
 
@@ -733,6 +734,7 @@ Acquisition and uncertainty:
 
 The [decision-history example](../../examples/simple_examples/inspect_optimization_decisions.py) runs seven of these methods on known problems.
 It prints selected decisions for comparison.
+The [point-optimization lessons](../../examples/simple_examples/README.md#point-optimization-lessons) compare four gradient methods, five constrained methods, and three population methods on problems with known minima, and check every returned design independently.
 
 ### Imports and module layout
 
@@ -1055,6 +1057,7 @@ Pareto workflow:
 The standard `ProgramCoefficients` objective instead uses `0.5 * x.T @ Q @ x`.
 `QuadraticProgram.from_coefficients(coefficients, bounds)` converts between the two conventions; `LinearProgram.from_coefficients` handles affine records.
 An affine function is a weighted sum of variables plus a constant.
+The example [programming_solver_demos.py](../../examples/simple_examples/programming_solver_demos.py) solves a linear program, a quadratic program by both callback and coefficient routes, and SLP, SQP, and MMA problems with hand-derived solutions.
 
 | Solver | Entry point | Bounds | Retained evidence |
 | --- | --- | --- | --- |
@@ -2077,6 +2080,7 @@ Each retained phase result keeps its original identifiers. Capped histories ther
 | Populations | `plot_population`, `animate_population`, or `plot_population_progress` | `PopulationIteration` records |
 
 The plot functions return `PlotResult` or `AnimationController` objects instead of changing global figure state.
+The examples [point_progress_views.py](../../examples/simple_examples/point_progress_views.py) and [population_progress_views.py](../../examples/simple_examples/population_progress_views.py) replay point and population searches in these progress views, with sliders over the retained iterations.
 
 Figure style:
 

@@ -180,6 +180,32 @@ Each component distribution and the X-Ray application has its own changelog:
   The example supports headless use, the interactive window, exports, and a full-observation run archive.
   The car-crash workbook `XRayInputCarCrash.xlsx` colors its requirements red, purple, and yellow (Paul Tol's
   palette). Before, the sky blue of one requirement resembled the blue current box of the X-Ray window.
+- Add three point-optimization comparison lessons to `simple_examples`, each with a checked comparison table and the figures
+  `search_paths.png` (every path on the objective contours, with the constraint boundaries and the analytical minima) and
+  `objective_error.png` (`|f - f*|` of the best design over the iterations, on a logarithmic axis):
+  `point_gradient_search.run` (steepest descent, conjugate gradient, quasi-Newton, and modified Newton on the bounded Rosenbrock valley),
+  `point_constrained_search.run` (SLP, SQP, penalty, augmented Lagrangian, and barrier on the valley cut by `x1 <= 0.5`,
+  with the final multiplier beside its analytical value 1), and `point_population_search.run` (genetic algorithm, differential
+  evolution, and particle swarm on the Himmelblau function, with the general order-2 stability test of the swarm).
+  The shared module `point_lessons.py` holds the independent check: `summarize_point_result` evaluates the original functions again
+  at the returned design and reports the largest constraint or bound excess, a verdict at one shared tolerance, the distance to the
+  nearest analytical minimum, and the objective error. A nonfinite design or objective gives the reason `invalid_numerical_result`,
+  with `None` for the unavailable values. `swarm_order_two_terms` computes both sides of the order-2 test; the sum test
+  `c1 + c2 < 24 (1 - w^2) / (7 - 5 w)` holds only for equal coefficients.
+- Add `simple_examples.programming_solver_demos.run`: a linear program, a quadratic program by the callback and the coefficient
+  route, and SLP, SQP, and method-of-moving-asymptotes problems, each with a hand-derived reference and the independent check.
+  The run adds four experiments (one simplex pivot, a larger SLP move limit, the finite-difference SQP Hessian, and closer initial
+  asymptotes), prints the linear-program multipliers and dual bound and the recovered quadratic-program coefficients, and saves the
+  five result dashboards. Each demo function (`linear_programming_demo` and the others) prints its lines and returns its check.
+- Add `simple_examples.pareto_search_demo.run`: the Pareto search on two squared distances with `x1 >= 0.25`, whose front
+  `sqrt(f1) + sqrt(f2) = 1` and hypervolume `1251/1536` up to `[1, 1]` are known. `check_front` measures the distance of the archive
+  from that front; the run adds a reachable (0.8) and an unreachable (0.82) hypervolume target and saves `pareto_archive.png` and
+  `front_check.png`.
+- Add `simple_examples.point_progress_views.run` and `simple_examples.population_progress_views.run`: they replay point searches
+  (gradient, line-search, constraint, and scalarized-objective views) and population searches (the three stage views, the
+  generic population view, and the objective progress in two and three variables) of the progress plots. Shown or kept views get a
+  slider over the retained iterations (`animate=True`); a saved view shows the last frame. The population searches run a fixed
+  number of iterations, because their convergence test never passes.
 - Add `application_examples.uav_product_family.run`: the quadrotor product-family study in seven steps.
   It qualifies the seeds, grows box and component solution spaces, searches the box and component families with a
   linear-program commonality test that includes the catalogue hull facets, optionally develops solution-compensation spaces,

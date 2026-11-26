@@ -99,7 +99,7 @@ These scripts have figures or a window:
 | Folder | Scripts with figures or a window |
 | --- | --- |
 | [tutorials](tutorials/README.md) | `tutorial_02_box_solution_space.py`, `tutorial_03_surrogate_model.py`, `tutorial_06_point_optimization.py`, `tutorial_09_component_solution_space.py`, and `starting_recipes.py` |
-| [simple_examples](simple_examples/README.md) | `inspect_optimization_decisions.py`, `visualize_benchmark_functions.py`, `trimming_proposals.py`, `growth_and_measure_alternatives.py`, `candidate_region_growth_and_update.py`, `product_sampling_comparison.py`, and the numerical tool demos `convex_hull_membership.py`, `ellipse_classification.py`, `bounding_box_samples.py`, `sampling_methods.py`, `runge_kutta_oscillator.py`, `signal_filtering.py`, `color_gallery.py`, and `performance_score_contour.py` |
+| [simple_examples](simple_examples/README.md) | `inspect_optimization_decisions.py`, `visualize_benchmark_functions.py`, `trimming_proposals.py`, `growth_and_measure_alternatives.py`, `candidate_region_growth_and_update.py`, and `product_sampling_comparison.py`; the point-optimization lessons `point_gradient_search.py`, `point_constrained_search.py`, `point_population_search.py`, `programming_solver_demos.py`, `pareto_search_demo.py`, `point_progress_views.py`, and `population_progress_views.py`; and the numerical tool demos `convex_hull_membership.py`, `ellipse_classification.py`, `bounding_box_samples.py`, `sampling_methods.py`, `runge_kutta_oscillator.py`, `signal_filtering.py`, `color_gallery.py`, and `performance_score_contour.py` |
 | [application_examples](application_examples/README.md) | `continuous_area_stiffness.py`, `truss_analysis_cases.py`, `uav_product_family.py`, `xray_session.py`, and `xray_stored_data.py` |
 
 The other scripts draw no figure.
@@ -211,12 +211,19 @@ The tutorials are all short; the [tutorial guide](tutorials/README.md#relative-r
 | `simple_examples/growth_and_measure_alternatives.py` | about 1.2 | none | short |
 | `simple_examples/product_sampling_comparison.py` | about 1.2 | none | short |
 | `simple_examples/coefficient_extraction.py` | about 1.3 | none | short |
+| `simple_examples/point_gradient_search.py` | about 1.3 | none | short |
+| `simple_examples/point_population_search.py` | about 1.3 | none | short |
 | `simple_examples/ellipse_classification.py` | about 1.4 | none | short |
 | `simple_examples/color_gallery.py` | about 1.6 | none | short |
 | `simple_examples/visualize_benchmark_functions.py` | about 1.8 | none | short |
+| `simple_examples/pareto_search_demo.py` | about 1.9 | none | short |
+| `simple_examples/point_constrained_search.py` | about 1.9 | none | short |
 | `simple_examples/inspect_optimization_decisions.py` | about 2.3 | none | short |
 | `simple_examples/trimming_proposals.py` | about 2.7 | none | short |
+| `simple_examples/point_progress_views.py` | about 2.7 | none | short |
+| `simple_examples/programming_solver_demos.py` | about 3.6 | none | short |
 | `simple_examples/candidate_region_growth_and_update.py` | about 3.8 | none | short |
+| `simple_examples/population_progress_views.py` | about 4.6 | none | short |
 | `simple_examples/sampling_methods.py` | about 7 | none | short |
 | `simple_examples/benchmarking_solution_compensation_spaces.py` | about 140 | about 2.5 | long |
 | `simple_examples/benchmarking_surrogate.py` | about 150 | about 1.9 | long |
@@ -238,6 +245,9 @@ The rows of the ten tool lessons, the [numerical tool demos](simple_examples/REA
 Each of their values is the shortest of eight or nine runs, against the shortest of nine reference runs, with the Agg Matplotlib backend.
 In the same session, `geometric_models.py` and `truss_analysis.py` measured about 0.17 and 0.65, close to their rows,
 so the two measurements compare.
+
+The rows of the seven point-optimization lessons were measured later, while other heavy work ran on the computer.
+Each is the shortest of at least eight runs, divided by the shortest reference run of the same sessions.
 
 The default continuous-area study is too long for one timed run, so its value is an estimate.
 The four runs with 500 samples (division counts 1 to 4) and the run with 4 divisions and 100 samples were timed one by one.

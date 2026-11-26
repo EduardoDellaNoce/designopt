@@ -75,6 +75,37 @@ Read tutorials 02 and 09 first.
 The lesson functions return frozen records without drawing, for example `fit_and_grow(candidate_method="convex-hull")`.
 Each module docstring names the keywords to change and what to look for.
 
+## Point-optimization lessons
+
+These lessons compare point-optimization methods on problems whose minima are known from a short derivation.
+Read [tutorial 06](../tutorials/README.md#tutorial-06-point-optimization) first: it runs one gradient method on a bowl.
+
+| Lesson | Question it answers | What running it produces | Read first |
+| --- | --- | --- | --- |
+| [point_gradient_search.py](point_gradient_search.py) | How do steepest descent, conjugate gradient, quasi-Newton, and modified Newton differ in a narrow curved valley? | A checked table of four runs on the bounded Rosenbrock valley, the Hessian condition number at the minimum `[1, 1]`, and the search-path and objective-error figures. | Tutorial 06 |
+| [point_constrained_search.py](point_constrained_search.py) | How do sequential linear programming (SLP), sequential quadratic programming (SQP), penalty, augmented-Lagrangian, and barrier searches approach a constrained minimum? | A checked table of five runs on the Rosenbrock valley with `x1 <= 0.5`, the final multiplier beside its analytical value 1, and the two figures. | `point_gradient_search.py` |
+| [point_population_search.py](point_population_search.py) | How do the genetic algorithm, differential evolution, and particle swarm explore a function with four minima? | A checked table of three seeded runs on the Himmelblau function, the objective rows of each search, the order-2 stability test of the swarm, and the two figures. | `point_gradient_search.py` |
+| [programming_solver_demos.py](programming_solver_demos.py) | How do the linear, quadratic, SLP, SQP, and moving-asymptotes solvers reach hand-derived solutions? | Ten checked runs (five problems and four experiments), the linear-program multipliers and dual bound, the recovered quadratic-program coefficients, and five result dashboards. | Tutorial 06 |
+| [pareto_search_demo.py](pareto_search_demo.py) | How close does a Pareto archive come to a known constrained front? | The archive status, its distance from the front `sqrt(f1) + sqrt(f2) = 1`, its hypervolume against the exact `1251/1536`, two hypervolume-target experiments, the archive view, and a front-check figure. | `point_population_search.py` |
+| [point_progress_views.py](point_progress_views.py) | How do the progress views replay a gradient search, its line search, and a constrained search? | Four views: gradient progress, line-search progress, constraint progress, and scalarized objectives. | `point_gradient_search.py` |
+| [population_progress_views.py](population_progress_views.py) | How does each population method build its next population? | Six views: the stages of the three population methods, the generic population view, and the objective progress in two and three variables. | `point_population_search.py` |
+
+[point_lessons.py](point_lessons.py) is the shared check and figure module of the comparison lessons and the programming demos.
+The lessons import it; it does not run on its own.
+
+- `summarize_point_result` evaluates the original objective and constraints once more at a returned design, outside the solver counts.
+  It reports the largest constraint or bound excess, a feasibility verdict at one shared tolerance, the distance to the nearest analytical minimum, and the objective error.
+- A nonfinite design or objective gives the termination reason `invalid_numerical_result`, with `None` for the unavailable values.
+- A useful completion needs a feasible design and the solver's own success verdict.
+  A `max_iterations` status does not prove that a design is poor, and `converged` does not prove a global minimum.
+- `plot_point_lesson` draws the search path of every run on the objective contours, with the constraint boundaries and the analytical minima,
+  and the objective error `|f - f*|` of the best design on a logarithmic axis, which cannot show an exact zero.
+
+"Feasible" in these lessons refers to the constraints and bounds of the optimization problem only.
+The programming and Pareto demos run their experiments inside `run()`, so every run prints the comparison.
+The module docstrings of the comparison lessons list experiments to try, for example `point_population_search.run(seed=7)`.
+The progress views show a slider when they are shown or kept; a saved view shows the last frame.
+
 ## What a run saves and shows
 
 Each script prints its results and saves them in a new `RESULTS/<workflow>/<timestamp>` folder below the current folder.
@@ -82,8 +113,8 @@ The folder holds `Console Output.txt`, a copy of the console output.
 `point_optimization.py` runs two workflows, so it saves two folders.
 `coefficient_extraction.py` also saves the recovered coefficients as `coefficients.json`.
 `inspect_optimization_decisions.py`, `visualize_benchmark_functions.py`, `trimming_proposals.py`, `growth_and_measure_alternatives.py`,
-`candidate_region_growth_and_update.py`, `product_sampling_comparison.py`, and every [numerical tool demo](#numerical-tool-demos)
-except `coefficient_extraction.py` also draw figures.
+`candidate_region_growth_and_update.py`, `product_sampling_comparison.py`, the seven [point-optimization lessons](#point-optimization-lessons),
+and every [numerical tool demo](#numerical-tool-demos) except `coefficient_extraction.py` also draw figures.
 They save each figure as a Portable Network Graphics (PNG) file in the run folder.
 At the end, they show the figures and wait until you close the windows.
 The other examples draw no figure.
