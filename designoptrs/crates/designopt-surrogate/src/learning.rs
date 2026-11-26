@@ -541,6 +541,8 @@ impl CandidateStrategy for BayesianUncertaintyStrategy {
                 combined.terminations.extend(search.terminations);
                 combined.predictor_rows += search.predictor_rows;
                 combined.optimizer_iterations += search.optimizer_iterations;
+                // Output-major order: the records follow the order of the merged design rows.
+                combined.trials.extend(search.trials);
                 if let (Some(a), Some(b)) =
                     (&mut combined.objective_history, search.objective_history)
                 {

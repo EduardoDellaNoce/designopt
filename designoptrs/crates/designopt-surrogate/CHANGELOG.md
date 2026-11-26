@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+### Proposal rounds of the classifier trainers and per-start evidence of the Bayesian uncertainty trainer (P60)
+
+- Add `ClassifierActiveLearningResult::proposal_rounds`: the loop rounds that requested proposals, counted once per
+  round that passed the evaluation-budget check, also the final round without a novel candidate, and also without a
+  retained history. The retry pool belongs to its round, so `candidate_pools` keeps its meaning. `train_svm_active`
+  and `train_classifier_active` report it. DesignOptPy `SvmActiveLearningResult.proposal_rounds` and
+  `ActiveLearningResult::proposal_rounds` have the same meaning. **Breaking:** a struct literal of the result needs the
+  field (the crate builds the result itself). Result signal: none; no other count changes.
+- Add `AcquisitionOptimizationResult::trials: Vec<SamplingOptimizationTrial>`: one record per start, in start order,
+  with the final row, the negative final score, `converged` (`None` for an unrefined start), the snake-case termination
+  token (`"step_tolerance"`, `"iteration_limit"`, `"fixed_domain"`, `"not_refined"`), the rows of the start (one row of
+  the start-scoring call plus its poll rows), and its iterations. The records sum to `predictor_rows` and
+  `optimizer_iterations`; the combined fields do not change. `BayesianUncertaintyStrategy::select` appends the records
+  of every output, so a round record of `train_bayesian_uncertainty` keeps `outputs * starts_per_output` records in
+  output-major order. Reported, not changed: `terminations` serializes in kebab case while the records use snake-case
+  tokens, and the workflow route reports `Some(0)` rows for an unrefined start where this route reports `Some(1)`.
+  DesignOptPy `AcquisitionOptimizationResult.trials` holds the same evidence. Result signal: none.
+
 ### Progress records
 
 - `cross_validate` and `cross_validate_parallel` write `Info` progress records through the `log` crate facade
