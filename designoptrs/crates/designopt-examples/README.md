@@ -157,8 +157,8 @@ The two UAV binaries need a catalogue folder, so the qualification only builds t
 | inspect_optimization_decisions (Bayesian section: 600 acquisition searches in six iterations) | about 3 | about 2 |
 | application_xray_stored_data | about 5 | about 5 |
 | bayesian_point_optimization | about 26 | about 8 |
-| application_continuous_area_stiffness `--fast-first-run` | about 33 | about 7 |
-| application_continuous_area_stiffness (default study, estimated) | about 40000 | about 9000 |
+| application_continuous_area_stiffness `--fast-first-run` (not timed again, see below) | about 33 | about 7 |
+| application_continuous_area_stiffness (default study, estimated; not timed again) | about 40000 | about 9000 |
 | application_uav_seed_search (catalogue folder) | not timed | about 1.4 |
 | application_uav_product_family `--fast-first-run` (catalogue folder) | not timed | about 130 |
 
@@ -167,6 +167,11 @@ An earlier series timed, in the release build, the four cases with 500 samples (
 4 divisions and 100 samples once each with the default budgets. The growth of the time with the sample count at 4 divisions
 gave the other cases. The sum over the 20 cases gave a default study about 1200 times as long as the fast first run.
 The row multiplies the fast-first-run values of both builds by that factor.
+Both continuous-area rows were measured when the study saved three case figures for each combination of division count,
+sample count, and seed. It now saves about 40 for each combination (the region figures, the metric views of each method,
+and the comparison views). The rows were not timed again: the only later check ran on a computer under full processor
+load. In that check (debug build, `--fast-first-run --no-show`, three executions each), one execution took 20 to 38 s with
+the case figures and 22 to 38 s with `--no-case-figures`, so the difference stayed within the spread between executions.
 Run the default study with `--release`, or pass `--fast-first-run`.
 
 ## Follow the tutorials
@@ -458,9 +463,17 @@ After each run, the binary prints the run time and one line per method: the norm
 and the validation purity with its 95 percent Wilson interval.
 A saved run writes into its run folder one measure figure per division count (base-10 logarithm of the normalized measure
 against the sample count), the tendency figure (largest component measure divided by the largest box measure), one area
-figure per division count, the comparison figures of each run (measure, purity, and growth rate per iteration, in
-`Divisions-<n>/Sample-<count>/Seed-<seed>/ResultsComparison`; `--no-case-figures` skips them), and `Summary.csv` with one
-row per method and run. Each saved SVG file prints one `SVG:` line. The figure index lists the figures of the subfolders too.
+figure per division count, the case figures of each run in `Divisions-<n>/Sample-<count>/Seed-<seed>`
+(`--no-case-figures` skips them), and `Summary.csv` with one row per method and run.
+`continuous_area_stiffness::case_figures` returns the case figures of a run in the folder names of DesignOptPy:
+`ComponentSolutionSpace1.svg` and `ComponentSolutionSpace2.svg`, one per bar (at most three divisions and at least one
+component method), with one panel per component method over shared axes; the metric views of each method in `ResultsBox`,
+`ResultsPlanarTrimming`, and `ResultsCornerRemoval`; and the comparison views of the methods in `ResultsComparison`.
+The metric and comparison views need retained iterations, so a run in which a method ran no iteration writes only the
+region figures. The Rust views differ from the DesignOptPy figures in three ways: the metric views keep their view colors,
+the box is blue (DesignOptPy black), and the region figures draw one panel per method with the green fill of accepted
+designs instead of one axes with the method colors.
+Each saved SVG file prints one `SVG:` line. The figure index lists the figures of the subfolders too.
 `--no-save` writes none of these files.
 The searches use selected policies, not calibrated optima: adaptive growth with a target accepted fraction of 0.8, one
 trimming pass in ascending score order, no leanness, the advanced shape construction in both phases, measure estimates

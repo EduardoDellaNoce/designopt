@@ -7,7 +7,9 @@
 //! The study runs every combination of a division count (area values per bar), a sample count,
 //! and a seed. Each run searches a box and two component solution spaces, then checks each
 //! returned region with independent designs drawn inside it. The plot functions turn the runs
-//! into SVG figures; they write no file. The methods of all runs are independent work items, so
+//! into SVG figures; they write no file. [`case_figures`] gives the figures of one run: the
+//! component region of each bar, the metric views of each method, and the comparison views of
+//! the methods. The methods of all runs are independent work items, so
 //! `ContinuousAreaStudyOptions::workers` can run them on several threads with the same results.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
@@ -22,11 +24,14 @@ use designopt_core::{
 };
 use designopt_plotting::style::{BLUE, CYAN, NEUTRAL_COLOR, PHASE_COLOR, PURPLE};
 use designopt_plotting::{
-    CoordinateOrder, PlotOptions, Series2d, SeriesStyle, SvgPlot, diagnostic_svg,
+    ComponentPlotOptions, CoordinateOrder, NamedPlot, PlotOptions, Series2d, SeriesStyle,
+    SsoComparisonOptions, SsoComparisonRun, SsoMetricOptions, SvgPlot, component_regions_svg,
+    diagnostic_svg, sso_comparison_views, sso_metric_views,
 };
 use designopt_regions::{
-    CornerRegionOptions, CornerTrimmingOptions, GeometryWorkPolicy, PlanarRegionOptions,
-    PlanarTrimmingOptions, Region, RegionError, RegionSamplingOptions, sample_region,
+    CandidateRegion, CornerRegionOptions, CornerTrimmingOptions, GeometryWorkPolicy,
+    PlanarRegionOptions, PlanarTrimmingOptions, Region, RegionError, RegionSamplingOptions,
+    sample_region,
 };
 use designopt_sso::components::{
     ComponentIterationRecord, ComponentLayout, ComponentOptimizationResult, ComponentRegionKind,
@@ -45,6 +50,7 @@ use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 
 use crate::progress_blocks::{ProgressEvent, for_each_with_progress};
+use crate::sso_figures::{box_run_history, component_run_history, region_slice};
 
 /// The validation generator of a run starts from `(seed + 104729) mod 2^32`, apart from the search draws.
 const VALIDATION_SEED_OFFSET: u64 = 104_729;
@@ -211,6 +217,16 @@ impl ContinuousAreaMethod {
         self == Self::Box
     }
 
+    /// Return the case subfolder of the method's metric views: `ResultsBox`,
+    /// `ResultsPlanarTrimming`, or `ResultsCornerRemoval`, the DesignOptPy folder names.
+    fn results_folder(self) -> &'static str {
+        match self {
+            Self::Box => "ResultsBox",
+            Self::Planar => "ResultsPlanarTrimming",
+            Self::Corner => "ResultsCornerRemoval",
+        }
+    }
+
     /// Read a short name. Return an input error for any other text.
     pub fn from_name(name: &str) -> Result<Self> {
         Self::ALL
@@ -278,7 +294,8 @@ pub struct ContinuousAreaStudyOptions {
     pub random_truss_count: usize,
     /// Iteration records sent to the progress callback. Default `All`.
     pub iteration_log: IterationLogLevel,
-    /// Retain search histories and numerical evidence. The case figures need them. Default true.
+    /// Retain search histories and numerical evidence. The metric and comparison views of
+    /// [`case_figures`] need them; without them a run gives only its region figures. Default true.
     pub keep_diagnostics: bool,
     /// Threads of the study. Default one worker: the serial loop, which reports each progress event as it occurs.
     ///
@@ -1312,96 +1329,178 @@ pub fn area_distribution_plot(
     Ok(Some(plot))
 }
 
-/// Return the comparison figures of one run: the base-10 logarithm of the normalized measure, the sampled
-/// purity, and the growth rate of each method against the iteration count of both phases.
-/// The histories need `keep_diagnostics`; a run without history returns no figure.
-pub fn case_comparison_plots(run: &ContinuousAreaRun) -> Result<Vec<(&'static str, SvgPlot)>> {
-    let mut measure = Vec::new();
-    let mut purity = Vec::new();
-    let mut growth = Vec::new();
-    let volume = run
+/// Return the case figures of one run, named relative to the run's case folder.
+///
+/// Behavior: the figures come in the order of the DesignOptPy continuous-area study.
+///
+/// 1. For a run with at least one component method and at most three divisions, one region figure
+///    per bar: `ComponentSolutionSpace1` and `ComponentSolutionSpace2`. The figure of bar `b` has
+///    one panel per component method, in run order, titled `"Bar {b}, {method label}"`. Each panel
+///    shows the candidate region of bar `b` in its own area variables, labeled `A(b)k (m^2)` for
+///    division `k`: an interval row for one division, a filled region for two, and a surface in a
+///    3D view for three. [`region_slice`] classifies every region on one grid over a shared
+///    envelope: the smallest box that holds the plot envelopes of the bar's regions of all
+///    component methods, so all panels share their axes. The grid step is 0.001 of the envelope
+///    width for one division, 0.01 for two, and 0.05 for three. `component_regions_svg` draws the
+///    panels in one row.
+/// 2. When every method of the run has at least one retained iteration, the metric views of each
+///    method, in run order: `sso_metric_views` of [`box_run_history`] or
+///    [`component_run_history`], named `ResultsBox/<view>`, `ResultsPlanarTrimming/<view>`, or
+///    `ResultsCornerRemoval/<view>`, such as `ResultsBox/TotalMeasure`.
+/// 3. Then the comparison views of all methods of the run: `sso_comparison_views`, named
+///    `ResultsComparison/<view>`, such as `ResultsComparison/Measure`. Each run carries its method
+///    label ("Box", "Planar trimming", "Corner removal") and color. Markers and dash patterns are
+///    the defaults of the box and component families (box: square marker, dashed line;
+///    components: circle and triangle-up markers, solid and dotted lines).
+///
+/// Input: a run of [`run_continuous_area_study`]. Output: the named figures. A name can hold `/`
+/// for a subfolder; the caller saves each figure below the case folder, for example with
+/// `out.write_svg`. The functions write no file. Retained iterations need
+/// `ContinuousAreaStudyOptions::keep_diagnostics` (default true). Without them, or when a method
+/// ran no iteration, the run gives only the region figures, as DesignOptPy does. A run with more
+/// than three divisions or without a component method gives no region figure.
+///
+/// Errors: the errors of the history adapters, of `sso_metric_views` and `sso_comparison_views`,
+/// of [`region_slice`], and of `component_regions_svg`.
+///
+/// Host differences to DesignOptPy: the figures are SVG documents, not PNG and PDF files. The
+/// metric views keep their view colors, because the Rust views take no line color (DesignOptPy
+/// passes `line_options` with the method color). The box is blue, its color in the other figures
+/// of this study, where DesignOptPy draws it black. DesignOptPy overlays the regions of the methods
+/// on one axes in method colors; Rust draws one panel per method with the green fill of
+/// `candidate_slice_svg`, because one Rust slice figure has one region color (green means "holds
+/// accepted designs"). The shared envelope keeps the panels comparable. The surfaces of three
+/// divisions have the opacity 0.25 of `component_regions_svg` (DesignOptPy 0.1).
+///
+/// Theory: a component solution space is the Cartesian product of its component regions, so the
+/// region of one bar can be shown in its own area variables without a cut through the other bar.
+/// A region figure shows the classifier labels at the grid nodes; it does not certify the designs
+/// between nodes.
+pub fn case_figures(run: &ContinuousAreaRun) -> Result<Vec<NamedPlot>> {
+    let mut figures = Vec::new();
+
+    // Plot the component regions of each bar.
+    let components: Vec<(ContinuousAreaMethod, &ComponentOptimizationResult)> = run
         .methods
-        .first()
-        .map_or(f64::NAN, |search| match &search.result {
-            ContinuousAreaSearchResult::Box(result) => result.design_space.volume(),
-            ContinuousAreaSearchResult::Components(result) => result.design_space.volume(),
-        });
-    for search in &run.methods {
-        // Each row holds the measure after trimming, the purity, and the growth rate of one iteration.
-        let rows: Vec<(Option<f64>, f64, Option<f64>)> = match &search.result {
-            ContinuousAreaSearchResult::Box(result) => result
-                .iterations
-                .iter()
-                .map(|record| {
-                    (
-                        Some(record.measure_after),
-                        record.purity,
-                        record.growth_rate,
-                    )
-                })
-                .collect(),
-            ContinuousAreaSearchResult::Components(result) => result
-                .iterations
-                .iter()
-                .map(|record| {
-                    let product = record
-                        .measures_after
-                        .iter()
-                        .map(|estimate| estimate.value)
-                        .product();
-                    (product, record.purity, record.growth_rate)
-                })
-                .collect(),
-        };
-        if rows.is_empty() {
-            return Ok(Vec::new());
+        .iter()
+        .filter_map(|search| match &search.result {
+            ContinuousAreaSearchResult::Components(result) => Some((search.method, result)),
+            ContinuousAreaSearchResult::Box(_) => None,
+        })
+        .collect();
+    if !components.is_empty() && run.divisions <= 3 {
+        for bar in 0..2 {
+            figures.push(NamedPlot {
+                name: format!("ComponentSolutionSpace{}", bar + 1),
+                plot: bar_region_figure(run.divisions, bar, &components)?,
+            });
         }
-        let series = |values: Vec<f64>| Series2d {
-            label: search.method.label().into(),
-            points: values
-                .into_iter()
-                .enumerate()
-                .map(|(index, value)| [(index + 1) as f64, value])
-                .collect(),
-            color: search.method.color(),
-            style: SeriesStyle::Line(CoordinateOrder::StrictlyIncreasing),
-            dashed: search.method.dashed(),
-        };
-        measure.push(series(
-            rows.iter()
-                .map(|row| log10_or_nan(row.0.unwrap_or(f64::NAN) / volume))
-                .collect(),
-        ));
-        purity.push(series(rows.iter().map(|row| row.1).collect()));
-        growth.push(series(
-            rows.iter().map(|row| row.2.unwrap_or(f64::NAN)).collect(),
-        ));
     }
-    let title = format!(
-        "{} divisions, {} samples, seed {}",
-        run.divisions, run.samples, run.seed
-    );
-    let plot = |series: &[Series2d], y_label: &str| {
-        diagnostic_svg(
-            series,
-            &[],
-            &[],
-            &PlotOptions {
-                title: title.clone(),
-                x_label: "Iteration (exploration, then consolidation)".into(),
-                y_label: y_label.into(),
-                ..Default::default()
-            },
-        )
+
+    // Plot the metric views of each method, then compare the methods of the run. A run without
+    // retained iterations has no history to draw.
+    let retained = |search: &ContinuousAreaSearch| match &search.result {
+        ContinuousAreaSearchResult::Box(result) => !result.iterations.is_empty(),
+        ContinuousAreaSearchResult::Components(result) => !result.iterations.is_empty(),
     };
-    Ok(vec![
-        (
-            "NormalizedMeasure",
-            plot(&measure, "log10 of normalized measure V/V_ds")?,
-        ),
-        ("Purity", plot(&purity, "Sampled purity")?),
-        ("GrowthRate", plot(&growth, "Growth rate")?),
-    ])
+    if !run.methods.iter().all(retained) {
+        return Ok(figures);
+    }
+    let mut box_runs = Vec::new();
+    let mut component_runs = Vec::new();
+    for search in &run.methods {
+        let history = match &search.result {
+            ContinuousAreaSearchResult::Box(result) => box_run_history(result)?,
+            ContinuousAreaSearchResult::Components(result) => component_run_history(result)?,
+        };
+        let folder = search.method.results_folder();
+        for view in sso_metric_views(&history, &SsoMetricOptions::default())? {
+            figures.push(NamedPlot {
+                name: format!("{folder}/{}", view.name),
+                plot: view.plot,
+            });
+        }
+        let comparison_run = SsoComparisonRun {
+            history,
+            label: Some(search.method.label().into()),
+            color: Some(search.method.color()),
+            marker: None,
+            line_dash: None,
+        };
+        match search.result {
+            ContinuousAreaSearchResult::Box(_) => box_runs.push(comparison_run),
+            ContinuousAreaSearchResult::Components(_) => component_runs.push(comparison_run),
+        }
+    }
+    for view in sso_comparison_views(&box_runs, &component_runs, &SsoComparisonOptions::default())?
+    {
+        figures.push(NamedPlot {
+            name: format!("ResultsComparison/{}", view.name),
+            plot: view.plot,
+        });
+    }
+    Ok(figures)
+}
+
+/// Draw the region figure of one bar: one panel per component method over one shared envelope.
+///
+/// Inputs: `divisions`, one to three area values per bar; `bar`, the zero-based bar; `components`,
+/// the nonempty component methods of the run with their results, in run order.
+/// Output: the panels of [`case_figures`], step 1, composed in one row.
+/// Errors: a result without a region for `bar`, and the errors of [`region_slice`] and
+/// `component_regions_svg`.
+fn bar_region_figure(
+    divisions: usize,
+    bar: usize,
+    components: &[(ContinuousAreaMethod, &ComponentOptimizationResult)],
+) -> Result<SvgPlot> {
+    let regions: Vec<&Region> = components
+        .iter()
+        .map(|(_, result)| {
+            result.candidate_regions.get(bar).ok_or_else(|| {
+                DesignOptError::InvalidInput(
+                    "a component result must hold one region for each bar".into(),
+                )
+            })
+        })
+        .collect::<Result<_>>()?;
+    // The smallest box that holds the plot envelope of every region, so all panels share their axes.
+    let first = regions[0].plot_envelope();
+    let mut lower = first.lower().to_owned();
+    let mut upper = first.upper().to_owned();
+    for region in &regions[1..] {
+        let envelope = region.plot_envelope();
+        lower.zip_mut_with(envelope.lower(), |low, &value| *low = low.min(value));
+        upper.zip_mut_with(envelope.upper(), |high, &value| *high = high.max(value));
+    }
+    let envelope = DesignBox::new(lower, upper)?;
+    // The grid steps of DesignOptPy: finer grids for fewer displayed coordinates.
+    let step_size = match divisions {
+        1 => 0.001,
+        2 => 0.01,
+        _ => 0.05,
+    };
+    let slices = regions
+        .iter()
+        .map(|region| region_slice(region, Some(&envelope), step_size))
+        .collect::<Result<Vec<_>>>()?;
+    let names: Vec<String> = (1..=divisions)
+        .map(|division| format!("A({}){division} (m^2)", bar + 1))
+        .collect();
+    let style = ComponentPlotOptions {
+        titles: components
+            .iter()
+            .map(|(method, _)| format!("Bar {}, {}", bar + 1, method.label()))
+            .collect(),
+        columns: Some(slices.len()),
+        ..ComponentPlotOptions::default()
+    };
+    component_regions_svg(
+        &slices,
+        &vec![names; slices.len()],
+        &style,
+        &PlotOptions::default(),
+    )
 }
 
 /// Return the base-10 logarithm of a positive finite value, and NaN otherwise, so plots skip it.

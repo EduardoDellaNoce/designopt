@@ -141,7 +141,12 @@ events keep their order and text; with more threads, the lines of one method arr
 have ended, and the printed seconds include the wait for a processor.
 `run_summary_lines` gives one line per method of a run: the normalized measure, the termination reason, and the valid
 draws with the purity and its 95 percent Wilson interval. `normalized_measure_plots`, `area_distribution_plot`, and
-`case_comparison_plots` return the SVG figures; `summary_table` returns the comma-separated table of all runs.
+`case_figures` return the SVG figures; `summary_table` returns the comma-separated table of all runs.
+`case_figures` gives the figures of one run, named relative to its case folder: the component region of each bar
+(`ComponentSolutionSpace1` and `ComponentSolutionSpace2`, for at most three divisions, one panel per component method
+over shared axes), the SSO metric views of each method (`ResultsBox/<view>`, `ResultsPlanarTrimming/<view>`,
+`ResultsCornerRemoval/<view>`), and the comparison views of the methods (`ResultsComparison/<view>`). The metric and
+comparison views need the retained iterations of `keep_diagnostics`.
 
 With fixed iteration counts, every search runs all its iterations, so a termination reason describes only the
 last consolidation batch. `ConsolidationComplete` means that every design of that batch was good (the default

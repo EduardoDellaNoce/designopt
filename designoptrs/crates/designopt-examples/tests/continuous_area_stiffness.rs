@@ -1,6 +1,6 @@
 //! Protect physical compliance, numerical range errors, the batch structure, the independent
-//! validation counts, the complete component results, and the equal results of the parallel
-//! continuous-area study.
+//! validation counts, the complete component results, the case figures, and the equal results of
+//! the parallel continuous-area study.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -10,8 +10,8 @@ use designopt_core::parallel::WorkerCount;
 use designopt_examples::continuous_area_stiffness::{
     ContinuousAreaConfig, ContinuousAreaMethod, ContinuousAreaProgress, ContinuousAreaSearchResult,
     ContinuousAreaStudy, ContinuousAreaStudyOptions, IterationLogLevel, area_distribution_plot,
-    normalized_measure_plots, run_continuous_area_study, run_continuous_area_study_with_progress,
-    run_summary_lines, two_bar_continuous_area_stiffness,
+    case_figures, normalized_measure_plots, run_continuous_area_study,
+    run_continuous_area_study_with_progress, run_summary_lines, two_bar_continuous_area_stiffness,
 };
 use ndarray::{Array2, array};
 
@@ -157,6 +157,80 @@ fn area_study_figures_and_settings_follow_their_contracts() {
         run_continuous_area_study(&repeated),
         Err(DesignOptError::InvalidInput(_))
     ));
+}
+
+/// The case figures of a run hold the bar region figures (at most three divisions), the metric views
+/// of each method, and the comparison views, under the case-folder names of DesignOptPy. Each region
+/// figure has one panel per component method with its title and at least one drawn interval. Without
+/// retained iterations, a run gives only its region figures. Every figure is a complete SVG document.
+/// Fixture: one and four divisions, 16 samples, two iterations per phase, all three methods.
+/// Regression: a lost view set, wrong or missing names, a region figure for four divisions, a region
+/// figure without a method panel, or metric views drawn from a run without retained iterations.
+#[test]
+fn case_figures_hold_the_metric_comparison_and_region_views() {
+    let options = ContinuousAreaStudyOptions {
+        divisions: vec![1, 4],
+        sample_counts: vec![16],
+        iterations_per_phase: 2,
+        ..small_study(0)
+    };
+    let study = run_continuous_area_study(&options).unwrap();
+    let names = |figures: &[designopt_plotting::NamedPlot]| -> Vec<String> {
+        figures.iter().map(|figure| figure.name.clone()).collect()
+    };
+    let is_document = |figure: &designopt_plotting::NamedPlot| {
+        figure.plot.svg.starts_with("<svg ") && figure.plot.svg.ends_with("</svg>")
+    };
+
+    let one = case_figures(&study.runs[0]).unwrap();
+    let one_names = names(&one);
+    for expected in [
+        "ComponentSolutionSpace1",
+        "ComponentSolutionSpace2",
+        "ResultsBox/TotalMeasure",
+        "ResultsPlanarTrimming/ComponentMeasures",
+        "ResultsCornerRemoval/ComponentMeasures",
+        "ResultsComparison/Measure",
+    ] {
+        assert!(
+            one_names.iter().any(|name| name == expected),
+            "missing {expected} in {one_names:?}"
+        );
+    }
+    assert!(one.iter().all(is_document));
+    for (bar, figure) in one.iter().take(2).enumerate() {
+        assert_eq!(figure.name, format!("ComponentSolutionSpace{}", bar + 1));
+        // One interval per panel at least: the figure sums the panel counts.
+        assert!(figure.plot.plotted >= 1);
+        for method in ["Planar trimming", "Corner removal"] {
+            let title = format!("Bar {}, {method}", bar + 1);
+            assert!(figure.plot.svg.contains(&title), "missing panel {title}");
+        }
+    }
+
+    let four = case_figures(&study.runs[1]).unwrap();
+    let four_names = names(&four);
+    assert_eq!(study.runs[1].divisions, 4);
+    assert!(
+        four_names
+            .iter()
+            .all(|name| !name.starts_with("ComponentSolutionSpace"))
+    );
+    assert!(four_names.contains(&"ResultsBox/TotalMeasure".to_string()));
+    assert!(four.iter().all(is_document));
+
+    let without_history = run_continuous_area_study(&ContinuousAreaStudyOptions {
+        divisions: vec![1],
+        keep_diagnostics: false,
+        ..options
+    })
+    .unwrap();
+    let regions_only = case_figures(&without_history.runs[0]).unwrap();
+    assert_eq!(
+        names(&regions_only),
+        ["ComponentSolutionSpace1", "ComponentSolutionSpace2"]
+    );
+    assert!(regions_only.iter().all(is_document));
 }
 
 /// A component method keeps the complete library result of its search: the initial regions, the

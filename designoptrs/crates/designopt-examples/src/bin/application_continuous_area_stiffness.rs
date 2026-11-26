@@ -10,8 +10,10 @@
 //! Options replace single settings; `--help` lists them. Lists are comma-separated, such as `--divisions 1,4`.
 //!
 //! A plain run saves into a new run folder `RESULTS/application_continuous_area_stiffness/YYYY-MM-DD_HH-MM-SS`
-//! below the current folder: `Console Output.txt`, the summary figures (SVG), the comparison figures of
-//! each run (unless `--no-case-figures`), and `Summary.csv`. At its end, the run opens the figure index.
+//! below the current folder: `Console Output.txt`, the summary figures (SVG), the case figures of each
+//! run (unless `--no-case-figures`), and `Summary.csv`. The case figures of a run are the component
+//! region of each bar, the metric views of each method, and the comparison views of the methods, in
+//! `Divisions-<n>/Sample-<count>/Seed-<seed>`. At its end, the run opens the figure index.
 //! `--no-show` saves without opening the index, `--no-save` writes no file, and `--output DIRECTORY`
 //! replaces `RESULTS` as the parent of the run folder.
 //!
@@ -31,7 +33,7 @@ use designopt_core::parallel::WorkerCount;
 use designopt_core::{DesignOptError, Result};
 use designopt_examples::continuous_area_stiffness::{
     ContinuousAreaMethod, ContinuousAreaProgress, ContinuousAreaRun, ContinuousAreaStudyOptions,
-    IterationLogLevel, area_distribution_plot, case_comparison_plots, normalized_measure_plots,
+    IterationLogLevel, area_distribution_plot, case_figures, normalized_measure_plots,
     run_continuous_area_study_with_progress, run_summary_lines, summary_table,
 };
 use designopt_examples::{Capabilities, RunOptions, RunOutput, say};
@@ -40,7 +42,7 @@ use designopt_examples::{Capabilities, RunOptions, RunOutput, say};
 struct Arguments {
     options: ContinuousAreaStudyOptions,
     run: RunOptions,
-    /// Save the comparison figures of each run. Default true; a run without a folder saves no figure.
+    /// Save the case figures of each run. Default true; a run without a folder saves no figure.
     case_figures: bool,
 }
 
@@ -107,8 +109,8 @@ fn arguments() -> Result<Option<Arguments>> {
                      --no-show                  Save the run folder, but do not open the figure index\n\
                      --no-save                  Write no file (no run folder, figures, or Summary.csv)\n\
                      --output DIRECTORY         Create the run folder below DIRECTORY instead of RESULTS\n\
-                     --no-case-figures          Skip the comparison figures of each run\n\
-                     --case-figures             Save the comparison figures of each run (default)",
+                     --no-case-figures          Skip the case figures of each run\n\
+                     --case-figures             Save the case figures of each run: bar regions, metric and comparison views (default)",
                     defaults.seeds,
                     defaults.divisions,
                     defaults.sample_counts,
@@ -184,9 +186,11 @@ fn arguments() -> Result<Option<Arguments>> {
     }))
 }
 
-/// Write the comparison figures of one run into `Divisions-<n>/Sample-<count>/Seed-<seed>/ResultsComparison`
-/// of the run folder of `out`. The division and sample numbers have leading zeros to the width of the
-/// largest value, so folders sort.
+/// Write the case figures of one run (see `case_figures`) into `Divisions-<n>/Sample-<count>/Seed-<seed>`
+/// of the run folder of `out`: `ComponentSolutionSpace1.svg` and `ComponentSolutionSpace2.svg` (at most
+/// three divisions), and the views in the subfolders `ResultsBox`, `ResultsPlanarTrimming`,
+/// `ResultsCornerRemoval`, and `ResultsComparison`. The division and sample numbers have leading zeros
+/// to the width of the largest value, so folders sort.
 fn write_case_figures(
     out: &RunOutput,
     run: &ContinuousAreaRun,
@@ -205,11 +209,16 @@ fn write_case_figures(
     // The relative path uses the separator of the platform, so the printed paths are uniform.
     let case_folder = PathBuf::from(format!("Divisions-{:0division_width$}", run.divisions))
         .join(format!("Sample-{:0sample_width$}", run.samples))
-        .join(format!("Seed-{}", run.seed))
-        .join("ResultsComparison");
-    for (name, plot) in case_comparison_plots(run)? {
-        let file_name = case_folder.join(format!("{name}.svg"));
-        out.write_svg(&file_name.to_string_lossy(), &plot)?;
+        .join(format!("Seed-{}", run.seed));
+    for figure in case_figures(run)? {
+        // A figure name such as `ResultsBox/TotalMeasure` holds `/` for a subfolder. Each part is
+        // joined on its own, so the path keeps the separator of the platform.
+        let mut parts: Vec<&str> = figure.name.split('/').collect();
+        let stem = parts.pop().unwrap_or_default();
+        let mut file_name = case_folder.clone();
+        file_name.extend(parts);
+        file_name.push(format!("{stem}.svg"));
+        out.write_svg(&file_name.to_string_lossy(), &figure.plot)?;
     }
     Ok(())
 }
@@ -268,7 +277,8 @@ fn main() -> Result<()> {
                 for line in run_summary_lines(run) {
                     say!(out, "{line}");
                 }
-                // Every run adds its own comparison figures, so a large study writes many files.
+                // Every run adds its own case figures (two region figures, about ten views per
+                // method, and the comparison views), so a large study writes many files.
                 // `--no-case-figures` skips them; the summary figures below are always saved.
                 if case_figures {
                     write_case_figures(&out, run, options)?;
