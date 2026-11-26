@@ -44,10 +44,11 @@ TUTORIAL_SCRIPTS = sorted(
     path for path in (EXAMPLES_ROOT / "tutorials").glob("*.py") if not path.name.startswith("_")
 )
 
-# Discover walkthroughs in both problem categories for the dedicated slow-test group.
+# Discover walkthroughs in the two problem categories and the research studies for the dedicated
+# slow-test group.
 EXAMPLE_SCRIPTS = sorted(
     path
-    for category in ("application_examples", "simple_examples")
+    for category in ("application_examples", "research_studies", "simple_examples")
     for path in (EXAMPLES_ROOT / category).rglob("*.py")
     if not path.name.startswith("_")
 )
