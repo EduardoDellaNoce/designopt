@@ -83,7 +83,7 @@ A script run and a plain function call print, save, and show the same output.
 - The run folder holds `Console Output.txt`, a copy of the console output while the run folder is open.
   It also holds the saved figures and copied input data, such as the X-Ray workbook or the case table of tutorial 07.
   `coefficient_extraction.py` also saves its recovered coefficients there as `coefficients.json`.
-  Tutorials 02, 05, 08, 09, and 10 also write `Results.json`, their settings and numerical results in one strict JSON file
+  Tutorials 02, 05, 08, 09, and 10 and `bayesian_feasibility_search.py` also write `Results.json`, their settings and numerical results in one strict JSON file
   (see [Run results files](../packages/designoptpy-core/README.md#run-results-files)).
   The run folder never holds copies of source files.
 - An example with figures saves them in the run folder as Portable Network Graphics (PNG) files.
@@ -109,7 +109,7 @@ These scripts have figures or a window:
 | Folder | Scripts with figures or a window |
 | --- | --- |
 | [tutorials](tutorials/README.md) | `tutorial_02_box_solution_space.py`, `tutorial_03_surrogate_model.py`, `tutorial_04_multi_fidelity.py`, `tutorial_05_compensation.py`, `tutorial_06_point_optimization.py`, `tutorial_07_batch_analysis.py`, `tutorial_08_requirement_spaces.py`, `tutorial_09_component_solution_space.py`, and `starting_recipes.py` |
-| [simple_examples](simple_examples/README.md) | `inspect_optimization_decisions.py`, `data_to_model_to_solution_space.py`, `steepest_descent.py`, `surrogate_regression.py`, `visualize_benchmark_functions.py`, `benchmarking_surrogate.py`, `benchmarking_solution_compensation_spaces.py`, `trimming_proposals.py`, `growth_and_measure_alternatives.py`, `candidate_region_growth_and_update.py`, `product_sampling_comparison.py`, `product_family_component_sharing.py`, `product_family_shared_intervals.py`, `product_family_box_optimization.py`, `surrogate_mapping_equivalence.py`, `surrogate_cross_validation_plots.py`, `surrogate_svm_classifier_views.py`, `hollow_sphere_component_solution_spaces.py`, `hollow_sphere_projection.py`, `hollow_sphere_surrogate_comparison.py`, `two_ellipses_box_requirement_space.py`, and `two_ellipses_component_requirement_space.py`; the point-optimization lessons `point_gradient_search.py`, `point_constrained_search.py`, `point_population_search.py`, `programming_solver_demos.py`, `pareto_search_demo.py`, `point_progress_views.py`, and `population_progress_views.py`; and the numerical tool demos `convex_hull_membership.py`, `ellipse_classification.py`, `bounding_box_samples.py`, `sampling_methods.py`, `runge_kutta_oscillator.py`, `signal_filtering.py`, `color_gallery.py`, and `performance_score_contour.py` |
+| [simple_examples](simple_examples/README.md) | `inspect_optimization_decisions.py`, `data_to_model_to_solution_space.py`, `steepest_descent.py`, `surrogate_regression.py`, `visualize_benchmark_functions.py`, `benchmarking_surrogate.py`, `benchmarking_solution_compensation_spaces.py`, `trimming_proposals.py`, `growth_and_measure_alternatives.py`, `candidate_region_growth_and_update.py`, `product_sampling_comparison.py`, `product_family_component_sharing.py`, `product_family_shared_intervals.py`, `product_family_box_optimization.py`, `surrogate_mapping_equivalence.py`, `surrogate_cross_validation_plots.py`, `surrogate_svm_classifier_views.py`, `hollow_sphere_component_solution_spaces.py`, `hollow_sphere_projection.py`, `hollow_sphere_surrogate_comparison.py`, `two_ellipses_box_requirement_space.py`, and `two_ellipses_component_requirement_space.py`; the point-optimization lessons `point_gradient_search.py`, `point_constrained_search.py`, `point_population_search.py`, `programming_solver_demos.py`, `pareto_search_demo.py`, `point_progress_views.py`, `population_progress_views.py`, and `bayesian_feasibility_search.py`; and the numerical tool demos `convex_hull_membership.py`, `ellipse_classification.py`, `bounding_box_samples.py`, `sampling_methods.py`, `runge_kutta_oscillator.py`, `signal_filtering.py`, `color_gallery.py`, and `performance_score_contour.py` |
 | [application_examples](application_examples/README.md) | `continuous_area_stiffness.py`, `bead_slide_solution_spaces.py`, `crash_box_solution_space.py`, `crash_score_landscape.py`, `crash_point_optimization.py`, `truss_analysis_cases.py`, `truss_bar_property_solution_spaces.py`, `truss_movable_node_optimization.py`, `truss_movable_node_solution_spaces.py`, `uav_product_family.py`, `xray_session.py`, and `xray_stored_data.py` |
 
 The other scripts draw no figure.
@@ -256,6 +256,7 @@ The [tutorial guide](tutorials/README.md#relative-run-times) compares the tutori
 | `simple_examples/programming_solver_demos.py` | about 3.6 | none | short |
 | `simple_examples/candidate_region_growth_and_update.py` | about 3.8 | none | short |
 | `simple_examples/two_ellipses_component_requirement_space.py` | about 4 | none | short |
+| `simple_examples/bayesian_feasibility_search.py` | about 4.4 | none | short |
 | `simple_examples/population_progress_views.py` | about 4.6 | none | short |
 | `simple_examples/visualize_benchmark_functions.py` | about 6 | about 3 | short |
 | `simple_examples/sampling_methods.py` | about 7 | none | short |
@@ -279,6 +280,10 @@ The [tutorial guide](tutorials/README.md#relative-run-times) compares the tutori
 | `application_examples/continuous_area_stiffness.py` | about 1700 (estimate) | about 12 | very long |
 | `application_examples/uav_product_family.py` | about 3000 | about 19 | very long |
 | `application_examples/truss_bar_property_solution_spaces.py` | more than 15000 (estimate) | about 80 | very long |
+
+The row of `bayesian_feasibility_search.py` was measured on 2026-11-26 while parallel work loaded the computer: five runs of the
+lesson, each directly after a run of `solution_space_sphere.py`; the ratio divides the shortest lesson run (11.5 s) by the shortest
+reference run (2.6 s).
 
 The rows of `surrogate_regression.py` and `steepest_descent.py` were measured on 2026-11-25: the shortest of two runs each,
 between three runs of the reference on the same computer under heavy load.

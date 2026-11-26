@@ -19,6 +19,12 @@ Each component distribution and the X-Ray application has its own changelog:
   mathematical examples and benchmark studies, and physical applications.
   The applications cover trusses, bars with varying area, a bead slide, car crashes, an X-Ray session, and quadrotor drones.
   The examples have no changelog of their own.
+- Examples: new lesson `examples/simple_examples/bayesian_feasibility_search.py` minimizes `(x - 0.5)^2` on `[0, 1]` outside the
+  forbidden interval `(0.3, 0.7)` with `BayesianOptions(modeled_feasibility=True)`. Both supplied initial designs are infeasible, so
+  the first iteration seeks feasibility (kind `"feasibility"`) and the later ones weight expected improvement by the probability of
+  feasibility (`"feasibility_weighted"`). It prints the counters, the best feasible observation beside the analytic optimum, and one
+  line per iteration, saves `bayesian_observations.png`, and writes `Results.json`. `--trial-batch-size N` sets the acquisition
+  starts per iteration (default 100).
 - Examples: ten new lessons teach the numerical tools with fixed inputs and printed reference values. Nine are in
   `examples/simple_examples/` (section "Numerical tool demos" of its README), and one is in `examples/application_examples/`.
   `convex_hull_membership.py` compares facet-normal and linear-programming hull membership, also for a segment without a hull.
