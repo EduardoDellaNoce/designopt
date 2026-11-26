@@ -112,7 +112,7 @@ fn main() -> Result<()> {
         NOISE_WIDTHS[column] * (rng.random::<f64>() - 0.5)
     });
     let slopes = true_coefficients.slice_axis(Axis(0), (1..4).into());
-    let measures = designs.dot(&slopes) + &true_coefficients.row(0) + &noise;
+    let measures = designs.dot(&slopes) + true_coefficients.row(0) + &noise;
     say!(
         out,
         "Data: {NUMBER_SAMPLES} Latin hypercube designs in [10, 20] x [20, 30] x [30, 40]; \

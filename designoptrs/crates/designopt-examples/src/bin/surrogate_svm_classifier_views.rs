@@ -33,6 +33,9 @@
 //! - `svm_classifier_3d.svg`: one view of the 3-D case with the accepted region (opacity 0.2), the queried envelope,
 //!   the training designs, and the support vectors, seen from azimuth -55 degrees and elevation 24 degrees.
 //!
+//! The two figure grids classify 40401 and 68921 designs. In the debug build of `cargo run` they take most of the run
+//! time of a saved run, about 15 times the time of `tutorial_02_box_solution_space`. `--no-save` draws no figure.
+//!
 //! Options: `--samples N` (an integer of at least 20, default 150), `--seed S` (an unsigned integer, default 7), `--help`,
 //! and the common `--no-show`, `--no-save`, and `--output DIRECTORY`. Seed 7 of a `ChaCha8Rng` is the seed of the
 //! DesignOptPy lesson. Native seeds do not reproduce NumPy samples, so the counts and accuracies differ from the
