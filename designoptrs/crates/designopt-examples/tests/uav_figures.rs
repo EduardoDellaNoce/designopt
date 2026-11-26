@@ -21,7 +21,7 @@ use designopt_examples::uav_product_family::{
     solution_spaces, study_stream,
 };
 use designopt_examples::uav_seed_search::{UavProblem, uav_problem};
-use designopt_plotting::NamedPlot;
+use designopt_plotting::{FigureFormat, NamedPlot};
 use designopt_sso::family::FamilyOptimizationResult;
 use ndarray::{Array1, Array2, Axis};
 
@@ -571,7 +571,10 @@ fn figure_size_below_the_panel_limits_is_rejected() {
 /// 640 x 440. Expected: the motor cost figure is 1280 x 880 pixels and its title is drawn at 36 pixels (twice 18);
 /// the motor solution-space figure (3D tiles of twice 420 x 460 in two columns and three rows) is 1680 x 2812
 /// pixels, 2760 for the tiles and a title band of `36 + 16`, and its grid title is drawn at 36 pixels.
-/// Regression: a size that does not reach a figure, swapped width and height, or text that does not scale.
+/// `UavFigureOptions::largest_figure_sizes` gives these two sizes, and no drawn solution-space, cost, or
+/// run-distribution figure is larger than the size of its kind.
+/// Regression: a size that does not reach a figure, swapped width and height, text that does not scale, or a
+/// figure-size check whose sizes drift from the drawn figures.
 #[test]
 fn figure_size_scales_the_figures_and_their_text() {
     let study = Study::run();
@@ -595,5 +598,65 @@ fn figure_size_scales_the_figures_and_their_text() {
     assert_eq!(
         text_size(spaces, "Component 1: motor solution spaces"),
         36.0
+    );
+    let largest = options
+        .largest_figure_sizes(study.problem.variant_names.len())
+        .unwrap();
+    assert_eq!(largest[1].1, root_size(spaces));
+    assert_eq!(largest[2].1, root_size(cost));
+    for (folder, component) in component_folders().iter().zip(QuadrotorComponent::all()) {
+        let spaces_kind = if component.dimension() == 3 { 1 } else { 0 };
+        for (name, kind) in [
+            ("solution-spaces", spaces_kind),
+            ("cost-vs-number-of-designs", 2),
+            ("metaheuristic-run-distributions", 4),
+        ] {
+            let drawn = root_size(&figure(&figures, &format!("{folder}/{name}")).plot.svg);
+            let [width, height] = largest[kind].1;
+            assert!(drawn[0] <= width && drawn[1] <= height, "{folder}/{name}");
+        }
+    }
+}
+
+/// With PNG copies, a figure size whose largest figure exceeds the PNG raster limits is rejected before the study
+/// runs, and the message names the largest size of the same proportions; SVG-only settings keep the size.
+///
+/// Fixture: `UavFigureOptions` with `figure_size: Some([1920, 1320])` (three times the default) and the five
+/// products of the quadrotor study. There, the 2D solution-space figure is 3780 x 2230 pixels, and its PNG copy at
+/// 1.5 raster pixels per SVG pixel (5670 x 3345) holds more than 16,777,216 pixels.
+/// Expected: `[Svg]` validates; `[Svg, Png]` gives `InvalidInput` that names the 2D solution-space figure and
+/// `1609x1106`; `[1609, 1106]` and the default size validate with PNG, and the next size of these proportions,
+/// `[1610, 1107]`, does not (its 3D solution-space figure needs a PNG copy of 3171 x 5300 pixels).
+/// Regression: a run with PNG copies that fails at its first solution-space figure after the whole study, or a
+/// message that names a size that is not the largest one that fits.
+#[test]
+fn png_figure_size_above_the_raster_limits_is_rejected() {
+    let sized = |size: Option<[u32; 2]>| UavFigureOptions {
+        figure_size: size,
+        ..Default::default()
+    };
+    let svg = [FigureFormat::Svg];
+    let png = [FigureFormat::Svg, FigureFormat::Png];
+    let products = uav_problem().unwrap().variant_names.len();
+    sized(Some([1920, 1320]))
+        .validate_formats(&svg, products)
+        .unwrap();
+    let Err(DesignOptError::InvalidInput(message)) =
+        sized(Some([1920, 1320])).validate_formats(&png, products)
+    else {
+        panic!("figure_size 1920x1320 with PNG copies must be an input error");
+    };
+    assert!(
+        message.contains("two-coordinate component is 3780x2230 pixels")
+            && message.contains("is 1609x1106"),
+        "{message}"
+    );
+    for size in [None, Some([1609, 1106])] {
+        sized(size).validate_formats(&png, products).unwrap();
+    }
+    assert!(
+        sized(Some([1610, 1107]))
+            .validate_formats(&png, products)
+            .is_err()
     );
 }

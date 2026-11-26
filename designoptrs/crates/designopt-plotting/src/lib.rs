@@ -98,7 +98,7 @@ pub use evolution::{
     RegionStyle, component_evolution_legend_height, component_evolution_scene,
     component_evolution_svg,
 };
-pub use export::FigureFormat;
+pub use export::{FigureFormat, png_raster_size};
 // The PNG writer needs the renderer of the `figure-export` feature.
 #[cfg(feature = "figure-export")]
 pub use export::FigureExporter;
@@ -121,7 +121,7 @@ pub use learning_progress::{
 pub use overlay::{OverlayGeometry, OverlayLayer, OverlayOptions, overlay_svg};
 pub use panels::{
     ComponentPlotOptions, box_history_svg, component_boxes_svg, component_regions_svg,
-    scatter_matrix_svg, svg_grid, svg_grid_with_title,
+    scatter_matrix_svg, svg_grid, svg_grid_size, svg_grid_with_title,
 };
 pub use point_results::{
     ContourLevels, DesignHistoryData, DesignVariableSummaryPlotOptions, GradientArrow,

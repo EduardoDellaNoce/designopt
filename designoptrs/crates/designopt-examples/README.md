@@ -560,6 +560,13 @@ each figure (DesignOptPy saves PNG and PDF copies; no DesignOptRs build writes P
 ```powershell
 cargo run --release --manifest-path designoptrs/Cargo.toml -p designopt-examples --features figure-export --bin application_uav_product_family -- --figure-formats svg,png
 ```
+A PNG copy holds at most 16384 pixels per side and 16,777,216 pixels in total, at 1.5 raster pixels per SVG pixel.
+The composed figures are larger than the cost figure: at 640x440, the 3D solution-space figure is 840 x 1414 pixels.
+So with `png` in `--figure-formats`, the run computes the largest size of each figure from the grid layout of the
+figures (`UavFigureOptions::largest_figure_sizes`) before it starts, and a figure size whose figures a PNG copy
+cannot hold is an input error that names the largest size of the same proportions, for example `1609x1106` for
+`--figure-size 1920x1320`. An SVG-only run accepts every size from 406x280 up to the panel limit.
+
 The `uav_figures` module draws the figures (`write_family_figures`), with the paths and styles that DesignOptPy uses:
 
 | Figure | Path in the run folder |

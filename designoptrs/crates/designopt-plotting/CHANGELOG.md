@@ -17,6 +17,13 @@
   0.45), and a second rendering stack would load a second font database and could lay out the text of the PNG and
   the PDF of one figure differently. `FigureFormat::Pdf` stays a known name that no build writes. DesignOptPy writes
   PDF copies.
+- Add `png_raster_size(size, scale)`, compiled in every build: the raster size `[ceil(width * scale),
+  ceil(height * scale)]` of a PNG copy, or the `InvalidInput` error of `write_png` for a scale outside `(0, 8]` or a
+  copy beyond the raster limits (each side at most 16384, the area at most 16,777,216 pixels). `write_png` checks
+  each figure with it. Add `svg_grid_size(panel, panels, columns, title_font_size)`, the size of the figure that
+  `svg_grid_with_title` composes, with its errors; `svg_grid_with_title` takes its size from it. Together they let a
+  program reject a figure size before a long computation draws the figure. Result signal: none; every figure, size,
+  and message stays the same.
 - The test `figure_export` runs only with the feature (`required-features`), as the GIF tests do:
   `cargo test -p designopt-plotting --features figure-export`. Result signal: none; the default build does not change.
 

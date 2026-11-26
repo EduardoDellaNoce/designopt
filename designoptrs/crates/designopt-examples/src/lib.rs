@@ -62,9 +62,8 @@ pub const CONSOLE_OUTPUT_FILE: &str = "Console Output.txt";
 pub const ARCHIVE_FOLDER: &str = "Files";
 
 /// Raster pixels per SVG pixel of the PNG copies: 150 pixels per inch at the 100 SVG pixels per inch of the
-/// figure sizes, the PNG resolution of DesignOptPy.
-#[cfg(feature = "figure-export")]
-const PNG_SCALE: f64 = 1.5;
+/// figure sizes, the PNG resolution of DesignOptPy. The UAV figure-size check (`uav_figures`) uses it in every build.
+pub(crate) const PNG_SCALE: f64 = 1.5;
 
 /// The optional command-line options that a lesson uses.
 ///

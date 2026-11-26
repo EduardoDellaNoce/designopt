@@ -189,6 +189,17 @@
   `create_figures` holds; with a run folder and `--no-figures`, its start notice ends with `The console record goes to
   the run folder. The run draws no figure (--no-figures).` Result signal: none; a run without the new options draws
   the same figures.
+- Add `UavFigureOptions::largest_figure_sizes(products)`, the largest composed size of each figure kind (solution-space
+  grids of two and three coordinates, cost, assignment, run-distribution grid, and work-count figure), computed
+  without drawing with `designopt_plotting::svg_grid_size`, the size rule of the figure grids, and
+  `UavFigureOptions::validate_formats(formats, products)`. With `Png` in `formats`, `validate_formats` rejects a
+  `figure_size` whose largest figure needs a PNG copy beyond the raster limits (`designopt_plotting::png_raster_size`
+  at 1.5 raster pixels per SVG pixel), with `figure_size {W}x{H} is too large for PNG copies: the {figure} is
+  {w}x{h} pixels, and {raster error}; the largest figure_size of these proportions for PNG copies is {W'}x{H'} (an
+  SVG-only run accepts {W}x{H})`. `application_uav_product_family` calls it before the run folder is created.
+  Formerly `--figure-size 1920x1320 --figure-formats svg,png` passed the checks, ran the whole study, and failed at
+  the first solution-space figure; now it fails at once and names `1609x1106`. Without PNG, the size range does not
+  change. Result signal: none for accepted settings.
 - **Result signal:** the family and independent costs of `application_uav_product_family` and `uav_product_family`
   follow the corrected frame price of `designopt-applications` (`2.7722*size^2 + 18.855`, formerly `+ 18.553`). With the
   study volumes, the frame cost of an assignment rises by 57,428 (one shared design) to 58,240 (five designs), and that

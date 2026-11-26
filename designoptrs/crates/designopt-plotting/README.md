@@ -260,8 +260,10 @@ figure-export`. It adds `resvg`, the renderer of the `gif-export` feature, and n
 neither. `FigureExporter::new()` loads the system fonts once. `write_png(&plot, path, scale)` rasterizes the SVG on
 white at `scale` raster pixels per SVG pixel (finite in `(0, 8]`; 1.5 gives 150 pixels per 100 SVG pixels, the PNG
 resolution of DesignOptPy) into a PNG of `ceil(width * scale)` by `ceil(height * scale)` pixels, each side at most
-16384 pixels and the area at most 16,777,216 pixels. The file is written to a temporary sibling and published by
-rename, so a failed export keeps the old file. Text uses the system fonts: a machine without the font stack of the
+16384 pixels and the area at most 16,777,216 pixels. `png_raster_size(size, scale)` returns that raster size, or the
+error of `write_png` for a copy beyond the limits, in every build; `write_png` checks each figure with it, so a
+caller can check a figure size before it draws, for example with the size of `svg_grid_size`. The file is written
+to a temporary sibling and published by rename, so a failed export keeps the old file. Text uses the system fonts: a machine without the font stack of the
 figures renders a substitute font, and a machine without any font renders no text, which `font_faces() == 0` reports.
 Raster pixels differ from the Matplotlib pixels of DesignOptPy; the file kind, the pixel size, and the content compare.
 
@@ -316,6 +318,7 @@ FigureExporter::new().write_png(&plot, "history.png", 1.5)?;
 | `scatter_matrix_svg` | Pairwise sample-column projections in a bounded panel grid; optional good/bad classes and a projected box in every pair panel; the full matrix shows a histogram of each variable on its diagonal. |
 | `svg_grid` | A grid of generated numerical SVG panels with independent clipping and summed counts. |
 | `svg_grid_with_title` | The grid of `svg_grid` with a figure title centered above it, at a given title size (18 pixels for panels with the default text sizes); an empty title gives `svg_grid`. |
+| `svg_grid_size` | The size of the figure that `svg_grid_with_title` composes from a panel size, a panel count, a column count, and an optional title size, without drawing it; `svg_grid_with_title` takes its size from here, so a caller can check a figure size before a long computation. |
 | `overlay_svg` | Layers of 2D geometry (`OverlayLayer`): closed polygons with a fill opacity and an optional solid, dashed, or dotted outline, polylines, and `MarkerShape` markers, in input order on shared linear axes, with one legend entry per labeled layer (see "Geometry overlays and histograms"). |
 | `histogram_counts` | Bin edges and counts of the finite values with the `numpy.histogram` rules: automatic or given equal-width bins, or unit bins centered on integers (`HistogramBins`). |
 | `histogram_svg` | The bars of `histogram_counts` with optional labeled vertical marker lines (`HistogramMarker`), or the note `No finite results` without a finite value. |

@@ -4,11 +4,13 @@
 //! `png`, and `pdf`, and [`FigureFormat::is_available`] states which of them this build can write. Scalable Vector
 //! Graphics (SVG), the native format of every figure of this crate, is always available. With the feature
 //! `figure-export`, `FigureExporter::write_png` rasterizes a [`crate::SvgPlot`] on white and publishes a Portable Network
-//! Graphics (PNG) file. No build writes a Portable Document Format (PDF) file: the vector converter `svg2pdf` converts
-//! the parse tree of the `usvg` crate, and no released `svg2pdf` reads the `usvg` 0.50 tree of the `resvg` 0.50
-//! renderer that this crate uses (the newest `svg2pdf`, 0.13, reads `usvg` 0.45). A second `usvg` and `resvg` stack
-//! would load a second font database and could lay out the text of a PNG and a PDF of one figure differently, so the
-//! crate keeps one stack, and `pdf` stays a known name that [`FigureFormat::is_available`] reports as unavailable.
+//! Graphics (PNG) file. [`png_raster_size`] gives the raster size of a PNG copy, or the error of a copy beyond the
+//! raster limits, in every build, so a caller can check a figure size before it draws. No build writes a Portable
+//! Document Format (PDF) file: the vector converter `svg2pdf` converts the parse tree of the `usvg` crate, and no
+//! released `svg2pdf` reads the `usvg` 0.50 tree of the `resvg` 0.50 renderer that this crate uses (the newest
+//! `svg2pdf`, 0.13, reads `usvg` 0.45). A second `usvg` and `resvg` stack would load a second font database and could
+//! lay out the text of a PNG and a PDF of one figure differently, so the crate keeps one stack, and `pdf` stays a
+//! known name that [`FigureFormat::is_available`] reports as unavailable.
 //!
 //! Theory: rasterization samples the vector figure on a pixel grid. `resvg` parses the SVG text into a `usvg` tree,
 //! lays out its text with the system fonts, and paints the tree with antialiasing into a `tiny-skia` pixmap at
@@ -68,6 +70,41 @@ impl FigureFormat {
     }
 }
 
+/// Largest raster side of a PNG copy, in pixels (the limit of the GIF frames).
+const MAX_SIDE: u64 = 16_384;
+/// Largest raster area of a PNG copy, in pixels: 64 MiB of RGBA (the limit of the GIF frames).
+const MAX_PIXELS: u64 = 16_777_216;
+
+/// Return the raster size of a PNG copy of an SVG figure, or the error of `FigureExporter::write_png` for a copy
+/// beyond the raster limits.
+///
+/// Use it to check a figure size before a long computation draws the figure. `FigureExporter::write_png` checks
+/// each figure here, so the two cannot disagree. The function is compiled in every build, because it needs no
+/// renderer.
+///
+/// Inputs: `size`, the SVG `[width, height]` in pixels; `scale`, raster pixels per SVG pixel, finite in `(0, 8]`.
+/// Output: `[ceil(width * scale), ceil(height * scale)]`, each side 1 to 16384 pixels and the area at most
+/// 16,777,216 pixels (64 MiB of 8-bit RGBA).
+/// Errors (`InvalidInput`): `png scale must be finite in (0, 8]`; `a PNG copy of {w}x{h} pixels exceeds the raster
+/// limits: each side at most 16384 and the area at most 16777216 pixels` for a zero side or a copy beyond the limits.
+pub fn png_raster_size(size: [u32; 2], scale: f64) -> crate::Result<[u32; 2]> {
+    if !(scale.is_finite() && scale > 0.0 && scale <= 8.0) {
+        return Err(crate::invalid("png scale must be finite in (0, 8]"));
+    }
+    let raster = size.map(|side| (f64::from(side) * scale).ceil() as u64);
+    if raster.contains(&0)
+        || raster.iter().any(|side| *side > MAX_SIDE)
+        || raster[0] * raster[1] > MAX_PIXELS
+    {
+        return Err(crate::invalid(&format!(
+            "a PNG copy of {}x{} pixels exceeds the raster limits: each side at most 16384 and the area at most 16777216 pixels",
+            raster[0], raster[1]
+        )));
+    }
+    // Both sides are at most 16384, so they fit u32.
+    Ok(raster.map(|side| side as u32))
+}
+
 #[cfg(feature = "figure-export")]
 pub use raster::FigureExporter;
 
@@ -78,11 +115,6 @@ mod raster {
     use resvg::{tiny_skia, usvg};
     use std::io::Write as _;
     use std::path::Path;
-
-    /// Largest raster side of a PNG copy, in pixels (the limit of the GIF frames).
-    const MAX_SIDE: u64 = 16_384;
-    /// Largest raster area of a PNG copy, in pixels: 64 MiB of RGBA (the limit of the GIF frames).
-    const MAX_PIXELS: u64 = 16_777_216;
 
     /// Writer of PNG copies of SVG figures, with the system fonts loaded once.
     ///
@@ -135,7 +167,8 @@ mod raster {
         /// file is written to a temporary sibling and published by rename, as [`SvgPlot::write`] does, so a failed
         /// export keeps an existing file at `path`.
         /// Errors: `InvalidInput("png scale must be finite in (0, 8]")`; `InvalidInput` for a plot that is not a
-        /// generated SVG document, or that needs a raster side above 16384 pixels or more than 16,777,216 pixels;
+        /// generated SVG document, or that needs a raster side above 16384 pixels or more than 16,777,216 pixels
+        /// (the check of [`crate::png_raster_size`]);
         /// `Io`, naming the path, when the SVG cannot be parsed or the PNG cannot be encoded, staged, or published.
         pub fn write_png(&self, plot: &SvgPlot, path: impl AsRef<Path>, scale: f64) -> Result<()> {
             let path = path.as_ref();
@@ -152,23 +185,13 @@ mod raster {
                 crate::panels::dimension(root, "width")?,
                 crate::panels::dimension(root, "height")?,
             ];
-            let raster = size.map(|side| (f64::from(side) * scale).ceil() as u64);
-            if raster.contains(&0)
-                || raster.iter().any(|side| *side > MAX_SIDE)
-                || raster[0] * raster[1] > MAX_PIXELS
-            {
-                return Err(invalid(&format!(
-                    "a PNG copy of {}x{} pixels exceeds the raster limits: each side at most 16384 and the area at most 16777216 pixels",
-                    raster[0], raster[1]
-                )));
-            }
+            let raster = super::png_raster_size(size, scale)?;
             let io = |action: &str, error: &dyn std::fmt::Display| {
                 DesignOptError::Io(format!("{action} {}: {error}", path.display()))
             };
             let tree = usvg::Tree::from_str(&plot.svg, &self.parser)
                 .map_err(|error| io("parse the SVG of PNG file", &error))?;
-            // Both sides are at most 16384, so they fit u32.
-            let mut pixmap = tiny_skia::Pixmap::new(raster[0] as u32, raster[1] as u32)
+            let mut pixmap = tiny_skia::Pixmap::new(raster[0], raster[1])
                 .ok_or_else(|| io("allocate PNG file", &"no pixmap of this size"))?;
             // An opaque white background makes the premultiplied pixels equal plain RGBA values.
             pixmap.fill(tiny_skia::Color::WHITE);

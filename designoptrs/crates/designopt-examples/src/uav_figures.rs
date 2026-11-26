@@ -55,6 +55,9 @@
 //! toggles. By default, 2D tiles are 420 x 360 pixels in three columns, 3D tiles 420 x 460 pixels
 //! in two columns, the cost figure 640 x 440, an assignment figure 640 x 500, and a run-distribution
 //! panel 400 x 400 pixels. `figure_size` scales every size and every text size in proportion.
+//! [`UavFigureOptions::largest_figure_sizes`] computes the composed size of each figure kind without drawing it,
+//! with the grid size rule of the plotting crate, so [`UavFigureOptions::validate_formats`] can reject a size that a
+//! PNG copy cannot hold before the study runs.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -65,11 +68,11 @@ use designopt_applications::{CatalogueHull, QuadrotorCatalogues, QuadrotorCompon
 use designopt_core::{DesignBox, DesignOptError, Result, format_general};
 use designopt_plotting::style::{BLUE, CYAN, MarkerShape, NEUTRAL_COLOR, PURPLE, YELLOW};
 use designopt_plotting::{
-    BoxSceneStyle, Camera3d, CoordinateOrder, HistogramBins, HistogramMarker, Line3d, LinePattern,
-    NamedPlot, OverlayGeometry, OverlayLayer, OverlayOptions, PlotOptions, Point3d, ReferenceLine,
-    Scene3d, SceneLegendEntry, SceneSymbol, Series2d, SeriesStyle, SsoMetricOptions, SvgPlot,
-    Triangle3d, box_scene, diagnostic_svg, histogram_svg, overlay_svg, scene3d_svg,
-    sso_metric_views, svg_grid_with_title,
+    BoxSceneStyle, Camera3d, CoordinateOrder, FigureFormat, HistogramBins, HistogramMarker, Line3d,
+    LinePattern, NamedPlot, OverlayGeometry, OverlayLayer, OverlayOptions, PlotOptions, Point3d,
+    ReferenceLine, Scene3d, SceneLegendEntry, SceneSymbol, Series2d, SeriesStyle, SsoMetricOptions,
+    SvgPlot, Triangle3d, box_scene, diagnostic_svg, histogram_svg, overlay_svg, png_raster_size,
+    scene3d_svg, sso_metric_views, svg_grid_size, svg_grid_with_title,
 };
 use designopt_regions::{CandidateRegion, Region};
 use designopt_sso::family::{
@@ -692,6 +695,12 @@ pub struct UavFigureOptions {
     /// figure can still draw. The panel minimum 240 x 200 of `PlotOptions::validate` alone would allow 384 x 244, where
     /// the 2D tiles fail. At 406 x 280, every panel is at least 254 x 229 pixels. DesignOptPy accepts any positive size and gives it in inches;
     /// 1 inch is 100 pixels here.
+    ///
+    /// PNG copies (`RunOptions::figure_formats` with `Png`) have a smaller range: [`UavFigureOptions::validate_formats`]
+    /// rejects a size whose largest composed figure needs a PNG copy beyond the raster limits (each side at most
+    /// 16384 and the area at most 16,777,216 pixels at 1.5 raster pixels per SVG pixel), and names the largest size of
+    /// the same proportions that fits. At the default proportions, that is 1609 x 1106 pixels for the five products
+    /// of the quadrotor study, where the 3D solution-space figure sets the limit.
     pub figure_size: Option<[u32; 2]>,
     /// Draw the dashed `Median` line in the final-cost and the runtime panels of the run-distribution figure.
     /// Default true.
@@ -746,6 +755,148 @@ impl UavFigureOptions {
             )));
         }
         Ok(())
+    }
+
+    /// Reject a figure size whose figures the requested file formats cannot hold, before the study runs.
+    ///
+    /// A PNG copy has raster limits (each side at most 16384 pixels and the area at most 16,777,216 pixels, at
+    /// 1.5 raster pixels per SVG pixel), and a composed figure is larger than its panels: a solution-space figure
+    /// holds `products + 1` tiles and a title band. Without this check, a run with PNG copies and a large
+    /// `figure_size` would fail at its first solution-space figure, after the whole study.
+    ///
+    /// Inputs: these settings; `formats`, the saved formats of each figure (`RunOptions::figure_formats`); and
+    /// `products`, the number of products of the study (5 for the quadrotor study).
+    /// Output: `Ok(())` when [`UavFigureOptions::validate`] accepts the settings and, with [`FigureFormat::Png`] in
+    /// `formats`, the PNG copy of the largest size of every figure kind ([`UavFigureOptions::largest_figure_sizes`])
+    /// fits the raster limits (`designopt_plotting::png_raster_size`). Without PNG, the size range of
+    /// [`UavFigureOptions::validate`] applies unchanged.
+    /// Errors (`InvalidInput`): the errors of [`UavFigureOptions::validate`] and of
+    /// [`UavFigureOptions::largest_figure_sizes`]; with PNG, `figure_size {W}x{H} is too large for PNG copies: the
+    /// {figure} is {w}x{h} pixels, and {raster error}; the largest figure_size of these proportions for PNG copies is
+    /// {W'}x{H'} (an SVG-only run accepts {W}x{H})`. `{W}x{H}` is the requested size (640x440 without `figure_size`),
+    /// `{figure}` the first figure kind that does not fit, and `{raster error}` the message of `png_raster_size`.
+    /// `{W'}x{H'}` is the largest size of at least 406 x 280 pixels whose height is `round(W' H / W)` and whose
+    /// figures all fit. When no such size exists, `no figure_size of these proportions allows PNG copies` replaces
+    /// the clause of the largest size. For the quadrotor study, `1920x1320` makes the 2D solution-space figure
+    /// 3780 x 2230 pixels and the 3D one 2520 x 4210 pixels; their PNG copies of 5670 x 3345 and 3780 x 6315 pixels
+    /// hold more than 16,777,216 pixels, and the largest size of these proportions for PNG copies is 1609x1106.
+    pub fn validate_formats(&self, formats: &[FigureFormat], products: usize) -> Result<()> {
+        self.validate()?;
+        if !formats.contains(&FigureFormat::Png) {
+            return Ok(());
+        }
+        let Some((figure, [figure_width, figure_height], raster_error)) =
+            self.png_overflow(products)?
+        else {
+            return Ok(());
+        };
+        let [width, height] = self.figure_size.unwrap_or(COST_FIGURE);
+        let largest = match self.largest_png_figure_size(products)? {
+            Some([largest_width, largest_height]) => format!(
+                "the largest figure_size of these proportions for PNG copies is {largest_width}x{largest_height}"
+            ),
+            None => "no figure_size of these proportions allows PNG copies".to_string(),
+        };
+        Err(DesignOptError::InvalidInput(format!(
+            "figure_size {width}x{height} is too large for PNG copies: the {figure} is {figure_width}x{figure_height} \
+             pixels, and {raster_error}; {largest} (an SVG-only run accepts {width}x{height})"
+        )))
+    }
+
+    /// Return the largest size in pixels of each figure kind of a study whose size follows
+    /// [`UavFigureOptions::figure_size`], without drawing any figure.
+    ///
+    /// Input: these settings and `products`, the number of products of the study (5 for the quadrotor study).
+    /// Output: one `(figure, [width, height])` pair per kind, in this order: the solution-space figure of a
+    /// two-coordinate component and of a three-coordinate component (`products + 1` tiles in the grid of
+    /// `solution_space_grid`, below a title band), the cost figure, the assignment figure, the run-distribution
+    /// figure (two or three panels in one row, after `metaheuristic_runtime`, below a title band), and the
+    /// compensation work-count figure. Each size uses the scaled sizes and text sizes of the figures
+    /// (`plot_options`), and each grid size comes from `designopt_plotting::svg_grid_size`, the size rule of
+    /// `svg_grid_with_title`. A drawn figure has this size, or is shorter when its panels fit their content. The SSO
+    /// convergence views keep their own sizes and are not listed.
+    /// Errors (`InvalidInput`): the errors of `svg_grid_size`, for example for one product, whose 2D solution-space
+    /// grid would have more columns than tiles.
+    pub fn largest_figure_sizes(&self, products: usize) -> Result<Vec<(&'static str, [u32; 2])>> {
+        let grid = |panel: [u32; 2], panels: usize, columns: usize| {
+            svg_grid_size(
+                self.scaled_size(panel),
+                panels,
+                columns,
+                Some(self.plot_options(panel).title_font_size),
+            )
+        };
+        let (tile_2d, columns_2d) = solution_space_grid(false);
+        let (tile_3d, columns_3d) = solution_space_grid(true);
+        // The run-distribution figure draws the cost and assignment-count panels, and the runtime panel when asked.
+        let run_panels = 2 + usize::from(self.metaheuristic_runtime);
+        Ok(vec![
+            (
+                "solution-space figure of a two-coordinate component",
+                grid(tile_2d, products + 1, columns_2d)?,
+            ),
+            (
+                "solution-space figure of a three-coordinate component",
+                grid(tile_3d, products + 1, columns_3d)?,
+            ),
+            ("cost figure", self.scaled_size(COST_FIGURE)),
+            ("assignment figure", self.scaled_size(ASSIGNMENT_FIGURE)),
+            (
+                "run-distribution figure",
+                grid(RUN_PANEL, run_panels, run_panels)?,
+            ),
+            ("work-count figure", self.scaled_size(WORK_COUNT_FIGURE)),
+        ])
+    }
+
+    /// Return the first figure kind of [`UavFigureOptions::largest_figure_sizes`] whose PNG copy at
+    /// `crate::PNG_SCALE` exceeds the raster limits: its name, its size in pixels, and the message of
+    /// `png_raster_size`; `None` when every kind fits.
+    ///
+    /// Errors: those of [`UavFigureOptions::largest_figure_sizes`].
+    fn png_overflow(&self, products: usize) -> Result<Option<(&'static str, [u32; 2], String)>> {
+        Ok(self
+            .largest_figure_sizes(products)?
+            .into_iter()
+            .find_map(|(figure, size)| {
+                png_raster_size(size, crate::PNG_SCALE)
+                    .err()
+                    .map(|error| match error {
+                        DesignOptError::InvalidInput(message) => (figure, size, message),
+                        other => (figure, size, other.to_string()),
+                    })
+            }))
+    }
+
+    /// Return the largest figure size with the proportions of `figure_size` (640 x 440 without it) whose figures
+    /// all fit a PNG copy, or `None` when no such size exists.
+    ///
+    /// The scan grows the width `W'` from 406 to the requested width `W`, with the height `round(W' H / W)`, and
+    /// skips heights below 280 (the smallest size of [`UavFigureOptions::validate`]). Every figure size grows with
+    /// `W'`, so the first size that does not fit ends the scan, and the size before it is the largest that fits.
+    /// The scan takes at most `W - 405` steps (`validate` keeps `W` below about 12500 pixels), and each step
+    /// computes six figure sizes.
+    ///
+    /// Errors: those of [`UavFigureOptions::largest_figure_sizes`].
+    fn largest_png_figure_size(&self, products: usize) -> Result<Option<[u32; 2]>> {
+        let [width, height] = self.figure_size.unwrap_or(COST_FIGURE);
+        let mut largest = None;
+        for candidate_width in SMALLEST_FIGURE_SIZE[0]..=width {
+            let candidate_height =
+                (f64::from(candidate_width) * f64::from(height) / f64::from(width)).round() as u32;
+            if candidate_height < SMALLEST_FIGURE_SIZE[1] {
+                continue;
+            }
+            let candidate = Self {
+                figure_size: Some([candidate_width, candidate_height]),
+                ..self.clone()
+            };
+            if candidate.png_overflow(products)?.is_some() {
+                break;
+            }
+            largest = Some([candidate_width, candidate_height]);
+        }
+        Ok(largest)
     }
 
     /// Return the size of a figure or panel whose default size is `size`, under the rule of
@@ -1061,6 +1212,7 @@ fn solution_space_figure(
     let names = &inputs.problem.variant_names;
     let products = names.len();
     let three = columns.len() == 3;
+    let (tile_size, grid_columns) = solution_space_grid(three);
     let catalogue = drawables.catalogue[index].as_ref();
     let mut tiles = Vec::with_capacity(products + 1);
     for tile in 0..=products {
@@ -1161,7 +1313,7 @@ fn solution_space_figure(
             tiles.push(scene3d_svg(
                 &scene,
                 &camera,
-                &options.plot_options(TILE_3D),
+                &options.plot_options(tile_size),
             )?);
         } else {
             let mut layers = Vec::new();
@@ -1270,22 +1422,33 @@ fn solution_space_figure(
                     title,
                     x_label: labels[0].into(),
                     y_label: labels[1].into(),
-                    ..options.plot_options(TILE_2D)
+                    ..options.plot_options(tile_size)
                 },
             )?);
         }
     }
-    let tile = if three { TILE_3D } else { TILE_2D };
     svg_grid_with_title(
         &tiles,
-        if three { 2 } else { 3 },
+        grid_columns,
         &format!(
             "Component {}: {} solution spaces",
             index + 1,
             component_name(component)
         ),
-        options.plot_options(tile).title_font_size,
+        options.plot_options(tile_size).title_font_size,
     )
+}
+
+/// Return the grid of the solution-space figure of a component: the default tile size in pixels and the column
+/// count. Two coordinates give 2D tiles of 420 x 360 pixels in three columns; three coordinates give 3D tiles of
+/// 420 x 460 pixels in two columns. The figure and the size check of [`UavFigureOptions::largest_figure_sizes`] both
+/// take the grid from here.
+const fn solution_space_grid(three_coordinates: bool) -> ([u32; 2], usize) {
+    if three_coordinates {
+        (TILE_3D, 2)
+    } else {
+        (TILE_2D, 3)
+    }
 }
 
 /// Return the family result of each kind that ran, for one component: box, component, and with step 4 compensation.

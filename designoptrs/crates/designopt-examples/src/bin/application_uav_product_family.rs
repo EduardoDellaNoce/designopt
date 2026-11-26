@@ -36,12 +36,15 @@
 //! `--output DIRECTORY` replaces `RESULTS` as the parent of the run folder.
 //! `--no-figures` saves only the console record, and `--no-case-figures` saves only the summary figures (no
 //! assignment, convergence, or work-count figures). `--figure-size WIDTHxHEIGHT` sets the size of the cost figure
-//! in pixels; every other figure and the text keep their proportion to it. `--no-metaheuristic-median`, `--no-metaheuristic-runtime`, and
-//! `--no-cost-parameters-in-title` leave out the median lines, the runtime panel, and the cost parameters of the
-//! cost-figure titles. Built with the Cargo feature `figure-export`, `--figure-formats svg,png` also saves a PNG copy
-//! of each figure: `cargo run --release -p designopt-examples --features figure-export --bin
-//! application_uav_product_family -- --figure-formats svg,png`. No build writes PDF files: `pdf` is an input error
-//! that names the missing PDF backend.
+//! in pixels; every other figure and the text keep their proportion to it. `--no-metaheuristic-median`,
+//! `--no-metaheuristic-runtime`, and `--no-cost-parameters-in-title` leave out the median lines, the runtime panel,
+//! and the cost parameters of the cost-figure titles. Built with the Cargo feature `figure-export`,
+//! `--figure-formats svg,png` also saves a PNG copy of each figure: `cargo run --release -p designopt-examples
+//! --features figure-export --bin application_uav_product_family -- --figure-formats svg,png`. With PNG copies, a
+//! figure size whose largest figure exceeds the PNG raster limits is an input error before the run starts; the
+//! message names the largest size of the same proportions for PNG (1609x1106 at the default proportions).
+//! SVG-only runs keep the full size range. No build writes PDF files: `pdf` is an input error that names the
+//! missing PDF backend.
 //!
 //! `--threads N` runs the products of steps 2 and 7 and the GA runs of step 6 on up to N threads.
 //! Each product and each GA run draws from its own random stream, so the results are the same with
@@ -436,6 +439,7 @@ fn print_metaheuristic(
 
 /// Run the seven steps for the five products and print the evidence of each step as it occurs.
 /// The options and the catalogues are read before the run folder is created, so invalid input creates no folder.
+/// This includes a figure size whose largest figure a PNG copy of `--figure-formats svg,png` cannot hold.
 /// `--preview` stops after the stored-design lines. A saved run writes the figures of each component at its end,
 /// unless `--no-figures` is given.
 fn main() -> Result<(), Error> {
@@ -449,6 +453,10 @@ fn main() -> Result<(), Error> {
     let problem = uav_problem()?;
     let products = problem.variant_names.len();
     let mut run = arguments.run;
+    // The figures are drawn after the whole study, so a size that a PNG copy cannot hold must fail here.
+    options
+        .figures
+        .validate_formats(&run.figure_formats, products)?;
     // The study prints its own ordered iteration lines, so INFO records would repeat them. Records from worker
     // threads would also break the item order of the progress blocks, so more workers show no record.
     if !options.workers.is_serial() {
