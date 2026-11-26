@@ -52,3 +52,19 @@ a component solution space keep, and how does that fraction fall with the dimens
   (the same volumes divided by the box volume), and `Results.json`.
 - Main keyword: `maximum_dimension` (default 36, at most 981, where the box fraction is still a normal float).
 - Run time: short.
+
+## growth_rate_update_factors.py
+
+[growth_rate_update_factors.py](growth_rate_update_factors.py) answers: by which factor does each adaptive growth policy
+change the growth rate, as a function of the observed purity?
+
+- Model: the library policies `growth_rate_adaptation_linear` (`p / t`), `growth_rate_adaptation_volume`
+  (`((1 - t) p / ((1 - p) t))^(1/e)`), and `growth_rate_adaptation_volume_conservative` (`((1 - t) / (1 - p))^(1/e)`),
+  evaluated over the purity `p` in `[0, 1)` for the target `t = 0.7` and the growth exponents `e = 1, 3, 9`.
+  The figures do not show the clips of the purity, the factor, and the rate that the optimizer applies.
+- Prints: the factors of every policy and exponent at the purities 0.1, 0.5, `t`, and 0.9.
+- Saves: `growth_factor_volume_versus_linear.png`, `growth_factor_all_policies.png`, and `Results.json`.
+- Main keywords: `target_purity`, `growth_exponents`, and `number_points`.
+- Run time: short.
+- See also [growth_and_measure_alternatives.py](../simple_examples/growth_and_measure_alternatives.py): the policies inside complete
+  box searches, where the clips apply.
