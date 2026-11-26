@@ -909,7 +909,9 @@ Value encoding:
   The file never holds a placeholder for an object without a JSON form. Write the numbers of such an object instead, for example the box bounds.
 
 The writer builds the whole document before it writes, so a rejected value creates no file.
-It then writes a temporary file beside `Results.json` and replaces `Results.json` with it, through `staged_output_files`.
+It then writes a temporary file beside the results file and replaces the results file with it, through `staged_output_files`.
+`file_name` (default `RUN_RESULTS_FILE`, `Results.json`) names another results file of the same run folder, for example a checkpoint `checkpoint-product-1.json`.
+It must be a plain `.json` file name with a nonempty stem and without `/` or `\`; otherwise `ValueError` is raised before any file exists.
 A second write therefore replaces the file atomically, and a failed write keeps the previous file.
 The file records no absolute path and no source text.
 
