@@ -402,8 +402,9 @@ class BayesianOptions(ImmutableArrayRecord):
         The initial fit is always allowed. An iteration starts only when its fits fit the
         budget: one objective fit when the model is stale and one fit per constraint model.
         A denied refit after a batch keeps the record without a new model; the run then stops
-        with MAX_MODEL_FITS and returns no surrogate, because no model describes all
-        observations.
+        after that record and returns no surrogate, because no model describes all
+        observations. That stop gives MAX_MODEL_FITS, or STOPPED when ``stop_callback``
+        requests a stop at that record (the stop request has priority).
     max_acquisition_rows : int | None
         Positive maximum number of acquisition rows of the run, or None (default) for no limit.
         One row is one design at which the solver evaluates its search score. An iteration
@@ -591,8 +592,12 @@ class BayesianIteration(IterationRecord):
         Objective surrogate refitted after this iteration's evaluations, kept so
         the per-iteration progress view can be reconstructed from the trace. Without new
         evaluations it is the unchanged current model, equal to ``previous_surrogate``. None
-        when ``retain_surrogates`` is False, or when the model-fit budget denied the refit
-        (status MAX_MODEL_FITS); the models of the earlier records stay then.
+        when ``retain_surrogates`` is False, or after a denied refit: the model-fit budget had
+        no fit left for the refit after this iteration's evaluations. The acquisition loop then
+        stops after this record with MAX_MODEL_FITS, or with STOPPED when ``stop_callback``
+        requests a stop at this record (the stop request has priority). A fresh final
+        observation can still change the final status, so the status does not identify a
+        denied refit. The models of the earlier records stay.
     previous_surrogate, previous_best_value : object | None, float | None
         Pre-evaluation model and incumbent (best candidate so far) used for this acquisition.
         Missing evidence is unavailable and acquisition plotting requires it.
@@ -605,9 +610,9 @@ class BayesianIteration(IterationRecord):
         Number of newest observations used by the objective refit after this iteration's
         evaluations, at most ``max_training_samples``. None means that no refit followed this
         iteration: either no later acquisition needed it and ``retain_surrogates`` is False, or
-        the model-fit budget denied it (status MAX_MODEL_FITS, also with ``retain_surrogates``
-        True). An iteration without new evaluations reports the count of the unchanged current
-        model when ``retain_surrogates`` is True.
+        the model-fit budget denied it (a denied refit, also with ``retain_surrogates`` True,
+        with any final status; see ``surrogate``). An iteration without new evaluations reports
+        the count of the unchanged current model when ``retain_surrogates`` is True.
     acquisition_optimizer_outputs : tuple[AcquisitionOptimizerOutput, ...]
         Evidence of the acquisition search from each trial start: one output per row of
         ``trial_points``, in start order. Empty when ``retain_trial_points`` is False, as the

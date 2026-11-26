@@ -1579,10 +1579,14 @@ class BayesianOptimizationResult(OptimizationResult):
         Objective surrogate fitted to the accumulated observations (the newest
         ``max_training_samples`` of them), excluding a fresh final observation. The solver
         stores a ``GaussianProcess``; plots need only its ``predict`` method. None means that
-        the run kept no model (``retain_surrogates=False``), fitted none, or stopped with
-        MAX_MODEL_FITS: the model-fit budget denied the refit after the last batch, so no model
-        describes all observations. The earlier retained models stay available then, in
-        ``initial_surrogate`` and in the ``surrogate`` of the earlier history records.
+        the run kept no model (``retain_surrogates=False``), fitted none, or ended after a
+        denied refit: the model-fit budget had no fit left for the refit after the last batch,
+        so no model describes all observations. The acquisition loop then stops with
+        MAX_MODEL_FITS, or with STOPPED when ``stop_callback`` requests a stop at that last
+        record (the stop request has priority). A fresh final observation can still change the
+        final status (``reevaluate_final_candidate``), so the status does not identify a denied
+        refit. The earlier retained models stay available, in ``initial_surrogate`` and in the
+        ``surrogate`` of the earlier history records.
     initial_surrogate : object | None
         Objective surrogate fitted to the initial design of experiments, before
         the first acquisition iteration, or None when the run kept no model.
@@ -1591,8 +1595,9 @@ class BayesianOptimizationResult(OptimizationResult):
         independent of history thinning. None means this evidence is unavailable.
     training_sample_count : int | None
         Number of newest observations used by the last objective model fit, or None when the
-        run fitted no model. After a denied refit (MAX_MODEL_FITS), the last fit is the one
-        before the last batch, so the count belongs to a model that ``surrogate`` does not hold.
+        run fitted no model. After a denied refit (see ``surrogate``, with any final status), the
+        last fit is the one before the last batch, so the count belongs to a model that
+        ``surrogate`` does not hold.
     final_reevaluated : bool | None
         None when no fresh final observation was requested (``reevaluate_final_candidate`` is
         False). True when the returned observation is the fresh final observation, the last
