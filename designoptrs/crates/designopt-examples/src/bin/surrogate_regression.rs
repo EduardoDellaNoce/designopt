@@ -1,7 +1,10 @@
 //! Fit two native response models and validate them at points excluded from training.
-//! From `designoptrs`: `cargo run -p designopt-examples --bin tutorial_03_surrogate_model -- --diagnostics`.
+//! From `designoptrs`: `cargo run -p designopt-examples --bin surrogate_regression -- --diagnostics`.
 //! A plain run saves its console lines and `surrogate_validation.svg` in a new run folder below `RESULTS`,
 //! then opens the figure index. Add `--no-show` to keep the viewer closed, or `--no-save` to write no file.
+//!
+//! Read tutorials 01 and 02 first. Tutorial 03 continues with surrogate models: it trains a surrogate of a
+//! three-variable distance by two-stage active learning and checks its labels.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0

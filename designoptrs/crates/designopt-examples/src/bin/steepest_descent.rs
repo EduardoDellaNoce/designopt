@@ -1,9 +1,12 @@
 //! Minimize a convex quadratic with steepest descent and a line search, and inspect a budget-limited search.
 //! Steepest descent moves along the negative gradient. A line search then selects how far to move.
-//! From `designoptrs`: `cargo run -p designopt-examples --bin tutorial_06_point_optimization -- --diagnostics`.
+//! From `designoptrs`: `cargo run -p designopt-examples --bin steepest_descent -- --diagnostics`.
 //! A plain run saves its console lines, `point_history.svg`, and the result dashboard `dashboard.svg`
 //! in a new run folder below `RESULTS`, then opens the figure index. Add `--no-show` to keep the
 //! viewer closed, or `--no-save` to write no file.
+//!
+//! Read tutorial 01 first. Tutorial 06 continues with point optimization: it compares the minimization
+//! of a distance with the minimization of a performance score.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
