@@ -6,6 +6,9 @@
 //! lies inside or on that ellipse. So a design is good when its first measure is at most one, physically
 //! feasible when its second measure is at most one, and valid when both hold. [`TwoEllipses::default`]
 //! gives the ellipses `[11, 5, 7, 2, 1.8]` and `[5, 6, 7, 2, 0.2]` of the DesignOptPy model.
+//! [`EllipseDefinition::outline`] gives the boundary points of an ellipse for a figure, and
+//! [`parse_component_groups`] reads the component groups of the component lesson, such as `0,1` or `0+1`.
+//! The lessons `two_ellipses_box_requirement_space` and `two_ellipses_component_requirement_space` use them.
 //!
 //! Theory: an ellipse has a center `v`, two semi-axes `a` and `b`, and a counterclockwise rotation `theta`.
 //! A semi-axis is the distance from the center to the boundary along one principal direction.
@@ -82,6 +85,43 @@ impl EllipseDefinition {
         } else {
             Err(DesignOptError::InvalidInput(ELLIPSE_DOMAIN.into()))
         }
+    }
+
+    /// Return `points` points of the boundary of the ellipse, a closed curve for a figure.
+    ///
+    /// Behavior: point `k` lies at the parameter `t_k = 2*pi*k/(points - 1)`, `k = 0..points-1`:
+    /// `x = center + R(rotation) * [a*cos(t_k), b*sin(t_k)]`, with `R` the counterclockwise rotation and
+    /// `a`, `b` the semi-axes. The last point repeats the first point exactly, so `points = 361` gives
+    /// one point per degree of the parameter.
+    ///
+    /// Input: `points`, at least four (three distinct points and the closing point). Output: the
+    /// `[x_1, x_2]` points in design units. Errors: `InvalidInput` (`"ellipse outline needs at least
+    /// four points"`), and the error of [`EllipseDefinition::validate`].
+    ///
+    /// Theory: the parametric form maps the unit circle to the ellipse with the same affine map that
+    /// [`two_ellipses_requirement_space`] inverts, so every point has the measure one up to rounding.
+    /// The parameter is not the polar angle, so the points are denser near the ends of the major axis.
+    pub fn outline(&self, points: usize) -> Result<Vec<[f64; 2]>> {
+        self.validate()?;
+        if points < 4 {
+            return Err(DesignOptError::InvalidInput(
+                "ellipse outline needs at least four points".into(),
+            ));
+        }
+        let (sine, cosine) = self.rotation.sin_cos();
+        let mut outline: Vec<[f64; 2]> = (0..points - 1)
+            .map(|k| {
+                let parameter = std::f64::consts::TAU * k as f64 / (points - 1) as f64;
+                let u = self.semi_axes[0] * parameter.cos();
+                let v = self.semi_axes[1] * parameter.sin();
+                [
+                    self.center[0] + cosine * u - sine * v,
+                    self.center[1] + sine * u + cosine * v,
+                ]
+            })
+            .collect();
+        outline.push(outline[0]);
+        Ok(outline)
     }
 }
 
@@ -163,6 +203,54 @@ pub fn two_ellipses_requirement_space(
     let performance = ellipse_measure(designs, &ellipses.performance_ellipse)?;
     let physical_feasibility = ellipse_measure(designs, &ellipses.physical_feasibility_ellipse)?;
     MappingResponse::new(performance, physical_feasibility)
+}
+
+/// Read component groups of design variables from the command-line spelling of the component lessons.
+///
+/// Behavior: commas separate the groups, and `+` joins the zero-based variables of one group, in the
+/// coordinate order of that component. `"0,1"` gives one component per variable, `[[0], [1]]`;
+/// `"0+1"` gives one component of both variables, `[[0, 1]]`; `"1+0"` gives the same component with the
+/// coordinate order `(x_2, x_1)`, `[[1, 0]]`. Spaces around a number are allowed. DesignOptPy takes the
+/// same groups as `component_indices`, for example `((0,), (1,))` or `((0, 1),)`.
+///
+/// Inputs: `text`, the group specification; `dimension`, the number of design variables, at least one.
+///
+/// Output: the groups in the given order. They are disjoint and together hold every variable
+/// `0..dimension` once.
+///
+/// Errors (`InvalidInput`): an empty text or group, a variable that is not a nonnegative integer, a
+/// variable of `dimension` or more, a repeated variable, or a missing variable. The message names the
+/// rule and gives an example.
+pub fn parse_component_groups(text: &str, dimension: usize) -> Result<Vec<Vec<usize>>> {
+    let invalid = || {
+        DesignOptError::InvalidInput(format!(
+            "component groups {text:?} must be disjoint groups of the variables 0 to {} that together hold each \
+             variable once; separate groups by ',' and join the variables of one group by '+', for example 0,1 or 0+1",
+            dimension.saturating_sub(1)
+        ))
+    };
+    if dimension == 0 || text.trim().is_empty() {
+        return Err(invalid());
+    }
+    let mut seen = vec![false; dimension];
+    let mut groups = Vec::new();
+    for group_text in text.split(',') {
+        let mut group = Vec::new();
+        for item in group_text.split('+') {
+            let variable: usize = item.trim().parse().map_err(|_| invalid())?;
+            if variable >= dimension || seen[variable] {
+                return Err(invalid());
+            }
+            seen[variable] = true;
+            group.push(variable);
+        }
+        groups.push(group);
+    }
+    if seen.iter().all(|&found| found) {
+        Ok(groups)
+    } else {
+        Err(invalid())
+    }
 }
 
 /// Return the normalized measure of one checked ellipse for checked design rows, as one `(n, 1)` column.

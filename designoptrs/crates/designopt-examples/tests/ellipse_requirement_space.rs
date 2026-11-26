@@ -1,5 +1,6 @@
 //! Behavior tests of the two-ellipse requirement-space model: its measures and defaults agree with DesignOptPy,
-//! each ellipse center has measure zero, and degenerate ellipses or wrong design shapes are input errors.
+//! each ellipse center has measure zero, degenerate ellipses or wrong design shapes are input errors, the
+//! outline points lie on the ellipse, and the component groups of the lesson options parse as specified.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -8,7 +9,7 @@ use std::path::Path;
 
 use designopt_core::DesignOptError;
 use designopt_examples::ellipses::{
-    EllipseDefinition, TwoEllipses, two_ellipses_requirement_space,
+    EllipseDefinition, TwoEllipses, parse_component_groups, two_ellipses_requirement_space,
 };
 use ndarray::{Array2, array};
 
@@ -123,4 +124,54 @@ fn each_ellipse_center_has_measure_zero_and_invalid_ellipses_are_rejected() {
         two_ellipses_requirement_space(array![[10.0, 6.0, 1.0]].view(), &ellipses),
         Err(DesignOptError::InvalidInput(_))
     ));
+}
+
+/// Every outline point of an ellipse lies on its boundary, and the outline is closed.
+///
+/// Fixture: the default performance ellipse `[11, 5, 7, 2, 1.8]` with 361 points. Tolerance: each
+/// measure within `1e-12` of one; the last point equals the first point.
+///
+/// Regression: an outline in another rotation sense or axis order than the measure, which would draw the
+/// ellipse in the wrong place.
+#[test]
+fn ellipse_outline_points_lie_on_the_boundary() {
+    let ellipses = TwoEllipses::default();
+    let outline = ellipses.performance_ellipse.outline(361).unwrap();
+    assert_eq!(outline.len(), 361);
+    assert_eq!(outline[0], outline[360]);
+    let designs =
+        Array2::from_shape_vec((361, 2), outline.iter().flatten().copied().collect()).unwrap();
+    let response = two_ellipses_requirement_space(designs.view(), &ellipses).unwrap();
+    for measure in response.performance_measure() {
+        assert!((measure - 1.0).abs() <= 1e-12, "{measure}");
+    }
+    assert!(matches!(
+        ellipses.performance_ellipse.outline(3),
+        Err(DesignOptError::InvalidInput(_))
+    ));
+}
+
+/// The comma and plus spellings of the component lesson give the specified groups.
+///
+/// Fixture: `"0,1"`, `"0+1"`, `"1+0"`, and the invalid texts `"0"`, `"0,0"`, `"0+2"`, and `""`, for two
+/// design variables.
+///
+/// Regression: a wrong component layout from the command line.
+#[test]
+fn component_groups_parse_plus_and_comma_spellings() {
+    assert_eq!(
+        parse_component_groups("0,1", 2).unwrap(),
+        vec![vec![0], vec![1]]
+    );
+    assert_eq!(parse_component_groups("0+1", 2).unwrap(), vec![vec![0, 1]]);
+    assert_eq!(parse_component_groups("1+0", 2).unwrap(), vec![vec![1, 0]]);
+    for text in ["0", "0,0", "0+2", ""] {
+        assert!(
+            matches!(
+                parse_component_groups(text, 2),
+                Err(DesignOptError::InvalidInput(_))
+            ),
+            "{text:?}"
+        );
+    }
 }
