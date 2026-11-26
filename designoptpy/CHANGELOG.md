@@ -19,6 +19,22 @@ Each component distribution and the X-Ray application has its own changelog:
   mathematical examples and benchmark studies, and physical applications.
   The applications cover trusses, bars with varying area, a bead slide, car crashes, an X-Ray session, and quadrotor drones.
   The examples have no changelog of their own.
+- Examples: the new folder `examples/research_studies/` holds seven research and teaching studies of the SSO mechanics.
+  `compensation_evaluation_order.py` draws the visit order of the A-space designs of a solution-compensation evaluator and the
+  warm-start link of the next design. `component_ball_volume_fraction.py` computes, in log space, the fraction of a ball that a
+  product of equal component balls keeps, for every dimension and component count. `growth_rate_update_factors.py` draws the
+  factors of the linear, volume, and conservative volume growth policies over the purity. `candidate_space_geometry.py` draws
+  hull growth vectors, corner anchor growth, the score contours of hull, planar, and corner regions, and the effect of the
+  trimming order; it reads 30 fixed designs from `research_studies/data/candidate_space_geometry` and defines `FAST_FIRST_RUN`.
+  `partial_commonality_score.py` draws the cumulative score of one, two, and three circular product variants.
+  `trimming_method_schematics.py` draws planar trimming, preferential-direction cuts, corner removal, and the bounded-hole
+  concept in one to three dimensions. `trimming_slack.py` compares planar and corner cut boundaries at several trimming slacks.
+  Each script saves PNG figures and `Results.json`, the settings and the printed values, in its run folder.
+  The folder is in the mypy files, the import-linter contract, and the standalone script tests.
+- **Breaking:** `geometric_models.run` returns a fourth array, the values of the new `geometric_models.dimension_scaled_sphere`
+  at three designs, and prints them. Before, it returned three arrays. `dimension_scaled_sphere` returns `|x| - sqrt(n) / 2`,
+  the signed radial distance to a sphere whose largest box is the unit-width cube `[-0.5, 0.5]^n` in every dimension `n`,
+  an analytical reference for box searches.
 - Examples: ten new lessons teach the numerical tools with fixed inputs and printed reference values. Nine are in
   `examples/simple_examples/` (section "Numerical tool demos" of its README), and one is in `examples/application_examples/`.
   `convex_hull_membership.py` compares facet-normal and linear-programming hull membership, also for a segment without a hull.

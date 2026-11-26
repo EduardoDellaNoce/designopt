@@ -492,7 +492,7 @@ def run(
     -----
     Corner growth pairs cut ``i`` of ``corner.cuts`` with cut ``i`` of ``grown_corner.cuts``
     when both lists have the same length and the same direction at every position. Otherwise
-    growth dropped a cut (with the fixed data, from the rate 0.5 on), and the run prints
+    growth dropped a cut (with the fixed data, for example at the rate 0.5), and the run prints
     ``corner growth changed the cut list (<n> of <m> cuts remain); anchor displacements are
     not drawn``. A valid growth rate never makes the run fail. The default run prints 10 of 20
     hull designs inside a hull of 6 vertices, 4 planar cuts, 5 corner cuts that remove the rows

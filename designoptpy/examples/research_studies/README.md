@@ -82,10 +82,10 @@ candidate regions look like when they grow, how do their scores rank designs, an
   good designs that the cuts remove; the anchor displacements of corner growth; and the good designs that each trimming order keeps.
 - Saves: `hull_membership.png`, `hull_growth.png`, `hull_score.png`, `planar_score.png`, `corner_removal.png`, `corner_growth.png`,
   `corner_score.png`, `trimming_order.png`, and `Results.json`.
-- Main keywords: `hull_growth_rate`, `corner_growth_rate` (from 0.5 on, growth drops corner cuts, and the run says so),
+- Main keywords: `hull_growth_rate`, `corner_growth_rate` (at 0.5, growth drops two of the five corner cuts, and the run says so),
   `trimming_slack`, `grid_points` (score grids of 1000 by 1000 points), and `rng`.
   `FAST_FIRST_RUN` uses 201 by 201 points: `--fast-first-run`.
-- Run time: medium; the fast first run is short.
+- Run time: short, the longest of the folder; the fast first run takes about half as long.
 - See also [candidate_region_growth_and_update.py](../simple_examples/candidate_region_growth_and_update.py): planar and hull regions
   that fit, grow, and update inside a search loop.
 

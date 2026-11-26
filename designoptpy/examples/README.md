@@ -13,9 +13,11 @@ A sphere example teaches the same design-and-requirement workflow with a mathema
 | [tutorials](tutorials/README.md) | Learn concepts and the application programming interface (API) in sequence. | [01: predict outputs from design choices](tutorials/tutorial_01_system_mapping.py), then [02: find acceptable regions](tutorials/tutorial_02_box_solution_space.py). |
 | [simple_examples](simple_examples/README.md) | Apply a method to a mathematical problem that requires no engineering background. | [Find a box inside a sphere](simple_examples/solution_space_sphere.py). |
 | [application_examples](application_examples/README.md) | Connect design variables and requirements to a physical system. | [Analyze a loaded truss](application_examples/truss_analysis.py), then examine car crashes or drones. |
+| [research_studies](research_studies/README.md) | Draw and study the mechanics of the method itself, for research and teaching. | [Compare the trimming slacks](research_studies/trimming_slack.py) after tutorial 09. |
 
 Tutorials follow learning objectives.
-The other folders group examples by the problem they describe.
+The `simple_examples` and `application_examples` folders group examples by the problem they describe.
+The `research_studies` folder groups illustrations and studies of the method itself.
 
 - Trusses and drones are physical applications.
 - Spheres, analytical functions, synthetic data, and abstract component-sharing intervals are mathematical examples.
@@ -83,7 +85,8 @@ A script run and a plain function call print, save, and show the same output.
 - The run folder holds `Console Output.txt`, a copy of the console output while the run folder is open.
   It also holds the saved figures and copied input data, such as the X-Ray workbook or the case table of tutorial 07.
   `coefficient_extraction.py` also saves its recovered coefficients there as `coefficients.json`.
-  Tutorials 02, 05, 08, 09, and 10 also write `Results.json`, their settings and numerical results in one strict JSON file
+  Tutorials 02, 05, 08, 09, and 10 and the seven research studies in `research_studies` also write `Results.json`,
+  their settings and numerical results in one strict JSON file
   (see [Run results files](../packages/designoptpy-core/README.md#run-results-files)).
   The run folder never holds copies of source files.
 - An example with figures saves them in the run folder as Portable Network Graphics (PNG) files.
@@ -111,6 +114,7 @@ These scripts have figures or a window:
 | [tutorials](tutorials/README.md) | `tutorial_02_box_solution_space.py`, `tutorial_03_surrogate_model.py`, `tutorial_04_multi_fidelity.py`, `tutorial_05_compensation.py`, `tutorial_06_point_optimization.py`, `tutorial_07_batch_analysis.py`, `tutorial_08_requirement_spaces.py`, `tutorial_09_component_solution_space.py`, and `starting_recipes.py` |
 | [simple_examples](simple_examples/README.md) | `inspect_optimization_decisions.py`, `data_to_model_to_solution_space.py`, `steepest_descent.py`, `surrogate_regression.py`, `visualize_benchmark_functions.py`, `benchmarking_surrogate.py`, `benchmarking_solution_compensation_spaces.py`, `trimming_proposals.py`, `growth_and_measure_alternatives.py`, `candidate_region_growth_and_update.py`, `product_sampling_comparison.py`, `product_family_component_sharing.py`, `product_family_shared_intervals.py`, `product_family_box_optimization.py`, `surrogate_mapping_equivalence.py`, `surrogate_cross_validation_plots.py`, `surrogate_svm_classifier_views.py`, `hollow_sphere_component_solution_spaces.py`, `hollow_sphere_projection.py`, `hollow_sphere_surrogate_comparison.py`, `two_ellipses_box_requirement_space.py`, and `two_ellipses_component_requirement_space.py`; the point-optimization lessons `point_gradient_search.py`, `point_constrained_search.py`, `point_population_search.py`, `programming_solver_demos.py`, `pareto_search_demo.py`, `point_progress_views.py`, and `population_progress_views.py`; and the numerical tool demos `convex_hull_membership.py`, `ellipse_classification.py`, `bounding_box_samples.py`, `sampling_methods.py`, `runge_kutta_oscillator.py`, `signal_filtering.py`, `color_gallery.py`, and `performance_score_contour.py` |
 | [application_examples](application_examples/README.md) | `continuous_area_stiffness.py`, `bead_slide_solution_spaces.py`, `crash_box_solution_space.py`, `crash_score_landscape.py`, `crash_point_optimization.py`, `truss_analysis_cases.py`, `truss_bar_property_solution_spaces.py`, `truss_movable_node_optimization.py`, `truss_movable_node_solution_spaces.py`, `uav_product_family.py`, `xray_session.py`, and `xray_stored_data.py` |
+| [research_studies](research_studies/README.md) | `compensation_evaluation_order.py`, `component_ball_volume_fraction.py`, `growth_rate_update_factors.py`, `candidate_space_geometry.py`, `partial_commonality_score.py`, `trimming_method_schematics.py`, and `trimming_slack.py` |
 
 The other scripts draw no figure.
 
@@ -163,6 +167,7 @@ Some example studies are long; the [run-time table](#relative-run-times) compare
   The application studies with `FAST_FIRST_RUN` are `continuous_area_stiffness.py`, `bead_slide_solution_spaces.py`,
   `truss_bar_property_solution_spaces.py`, `truss_movable_node_optimization.py`, `truss_movable_node_solution_spaces.py`,
   and `uav_product_family.py`.
+  The research study with `FAST_FIRST_RUN` is `research_studies/candidate_space_geometry.py`.
 - `uv run python <script> --fast-first-run` runs these small settings directly.
   Add `--no-save` and `--no-show` for a short run with no file and no window.
 - From Python, pass them in the form that the study defines.
@@ -279,6 +284,13 @@ The [tutorial guide](tutorials/README.md#relative-run-times) compares the tutori
 | `application_examples/continuous_area_stiffness.py` | about 1700 (estimate) | about 12 | very long |
 | `application_examples/uav_product_family.py` | about 3000 | about 19 | very long |
 | `application_examples/truss_bar_property_solution_spaces.py` | more than 15000 (estimate) | about 80 | very long |
+| `research_studies/component_ball_volume_fraction.py` | about 0.8 | none | short |
+| `research_studies/growth_rate_update_factors.py` | about 0.9 | none | short |
+| `research_studies/compensation_evaluation_order.py` | about 1.2 | none | short |
+| `research_studies/partial_commonality_score.py` | about 1.4 | none | short |
+| `research_studies/trimming_slack.py` | about 1.5 | none | short |
+| `research_studies/trimming_method_schematics.py` | about 2.1 | none | short |
+| `research_studies/candidate_space_geometry.py` | about 5 | about 2.7 | short |
 
 The rows of `surrogate_regression.py` and `steepest_descent.py` were measured on 2026-11-25: the shortest of two runs each,
 between three runs of the reference on the same computer under heavy load.
@@ -342,6 +354,12 @@ The default drone product-family row was measured with an earlier version of the
 Drawing and saving the figures add to that time.
 Its component searches (step 2) took about four fifths of that run and the metaheuristic study about one eighth.
 
+The seven `research_studies` rows were measured on 2026-11-26 in one session with a new `solution_space_sphere.py` reference run,
+while parallel runs of other work loaded the computer heavily.
+Each script ran five times, also with `--fast-first-run`, interleaved with five reference runs.
+Each value divides the shortest time of the script by the shortest reference run (3.3 s; the reference runs took 3.3 s to 12.3 s).
+The load changed from run to run, so read these values as rough ratios.
+
 A run that shows figures or the X-Ray window lasts until you close the windows.
 
 ## If the first run fails
@@ -378,7 +396,8 @@ A run that shows figures or the X-Ray window lasts until you close the windows.
 
 ## Source layout and verification
 
-- Scripts reside in the two problem folders. Include the folder in commands and imports.
+- Scripts reside in the three script folders `simple_examples`, `application_examples`, and `research_studies`.
+  Include the folder in commands and imports.
   The ellipse and distance models are in [simple_examples/geometric_models.py](simple_examples/geometric_models.py).
 - The [tests](tests/) folder verifies behavior.
   The `examples` Nox session, a separate check group, runs the scripts without a display in temporary working directories.
@@ -397,4 +416,6 @@ A run that shows figures or the X-Ray window lasts until you close the windows.
   Keep that directory when copying the lesson. Runtime distributions exclude these inputs too.
 - The two noisy linear workbooks of `data_to_model_to_solution_space.py` reside under `simple_examples/data/noisy_linear_data`.
   Read their [format and source](simple_examples/data/noisy_linear_data/README.md).
+- Research inputs reside under `research_studies/data`, one subfolder per topic (see its [index](research_studies/data/README.md)).
+  Runtime distributions exclude these inputs too.
 - Importing the library or an example creates no result folders. Only a run of an example creates one.

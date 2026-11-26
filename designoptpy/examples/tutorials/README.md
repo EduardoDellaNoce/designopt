@@ -452,6 +452,9 @@ The two geometries:
 - The second factory removes axis-aligned corners beyond an anchor in every coordinate.
   The `x2` component has one variable, so it trims interval ends; in one dimension both geometries do the same.
 
+For pictures of the cut kinds in one to three dimensions, run [trimming_method_schematics.py](../research_studies/trimming_method_schematics.py);
+for the effect of the trimming slack on a planar and a corner cut, run [trimming_slack.py](../research_studies/trimming_slack.py).
+
 Checks that the lesson provides:
 
 - The analytic reference is the best product of a disk in `[x1, x3]` and an interval in `x2` inside the ball.
