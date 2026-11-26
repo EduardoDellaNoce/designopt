@@ -31,6 +31,11 @@ from examples.research_studies.trimming_method_schematics import (
     draw_planar_cut_diagram,
     split_box_by_plane,
 )
+from examples.research_studies.trimming_slack import (
+    ACCEPTED_DESIGNS,
+    REJECTED_DESIGN,
+)
+from examples.research_studies.trimming_slack import run as run_trimming_slack
 
 
 def test_next_design_links_to_the_nearest_eligible_evaluated_design() -> None:
@@ -258,3 +263,58 @@ def test_planar_cut_diagram_draws_every_layer_on_the_caller_axes(dimension: int)
     else:
         assert artists.domain_box
         assert all(artist.axes is axes for artist in artists.domain_box)
+
+
+def test_slack_moves_each_boundary_from_the_rejected_design_to_the_nearest_accepted_design() -> (
+    None
+):
+    """Slack 1 keeps each boundary at the rejected design; slack 0 moves it to an accepted one.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    The default slacks are 1, 0.5, and 0. The anchor moves by ``(1 - s)`` times the gap, so the
+    slack-1 anchor is the rejected design, the slack-0 boundary touches the nearest accepted
+    design, and the slack-0.5 anchor lies halfway. The plane value ``x . direction - threshold``
+    of the touching design is zero up to rounding (``-2.2e-16``), so the test allows ``1e-12``.
+    The inclusive plane and the open corner keep a design on the boundary, so only slacks
+    below 1 remove the rejected design. Without padding, the run draws no random design.
+
+    Regression: the figure shows boundaries that do not follow the slack rule, or a slack that
+    cuts into accepted designs.
+    """
+    geometry = run_trimming_slack(n_padding=0, results_folder=None, show_figures=False)
+    rejected = np.array(REJECTED_DESIGN)
+    accepted = np.array(ACCEPTED_DESIGNS)
+    planar_one, planar_half, planar_zero = geometry.planar_cuts
+    np.testing.assert_allclose(planar_one.anchor, rejected, atol=1e-12)
+    margins = accepted @ planar_zero.direction - planar_zero.threshold
+    np.testing.assert_allclose(margins.min(), 0.0, atol=1e-12)
+    assert np.all(margins >= -1e-12)
+    np.testing.assert_allclose(
+        planar_half.anchor, (planar_one.anchor + planar_zero.anchor) / 2.0, atol=1e-12
+    )
+    np.testing.assert_array_equal(geometry.planar_removes_rejected, [False, True, True])
+    corner_one, _, corner_zero = geometry.corner_cuts
+    np.testing.assert_allclose(corner_one.anchor, rejected, atol=1e-12)
+    above = accepted > corner_zero.anchor + 1e-12
+    below = accepted < corner_zero.anchor - 1e-12
+    strictly_inside = np.all(np.where(corner_zero.corner_direction, above, below), axis=1)
+    assert not np.any(strictly_inside)
+    closed = np.all(
+        np.where(
+            corner_zero.corner_direction,
+            accepted >= corner_zero.anchor - 1e-12,
+            accepted <= corner_zero.anchor + 1e-12,
+        ),
+        axis=1,
+    )
+    on_face = np.any(np.abs(accepted - corner_zero.anchor) <= 1e-12, axis=1)
+    assert np.any(closed & on_face)
+    np.testing.assert_array_equal(geometry.corner_removes_rejected, [False, True, True])

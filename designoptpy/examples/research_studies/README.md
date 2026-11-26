@@ -122,3 +122,20 @@ in one, two, and three dimensions?
 - Run time: short.
 - See also [trimming_proposals.py](../simple_examples/trimming_proposals.py): the trimming proposals of one target among padding
   designs at one slack.
+
+## trimming_slack.py
+
+[trimming_slack.py](trimming_slack.py) answers: how far does the trimming slack move a planar or a corner cut boundary
+from the rejected design toward the accepted designs?
+
+- Model: one rejected design and five accepted designs in the unit square; `planar_trimming_candidates` (normal toward the centroid
+  of the accepted designs) and `corner_removal_candidates` (the corner away from the accepted designs) make one cut per slack.
+  The anchor moves by `(1 - s)` times the allowed gap: slack 1 leaves the boundary at the rejected design, which the inclusive plane
+  and the open corner keep, and slack 0 moves it until it touches the nearest accepted design.
+  100 Latin hypercube padding designs count the removed area of each boundary.
+- Prints: for each slack and cut kind, the anchor, whether the cut removes the rejected design, and the removed padding designs.
+- Saves: `planar_slack.png`, `corner_slack.png`, and `Results.json`.
+- Main keywords: `slack_values` (default 1, 0.5, 0), `n_padding`, and `rng`.
+- Run time: short.
+- See also [trimming_proposals.py](../simple_examples/trimming_proposals.py): the trimming proposals of one target among padding
+  designs at one slack.
