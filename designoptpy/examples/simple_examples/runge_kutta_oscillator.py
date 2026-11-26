@@ -146,7 +146,9 @@ def run(
     ValueError
         If a scalar is not positive and finite, ``methods`` is empty or names an unknown
         method, or the grid holds fewer than two or more than 1,000,000 times. These checks
-        run before the run folder is created.
+        run before the run folder is created. The integration also raises it when an
+        acceleration or a state is not finite: for ``spring_stiffness / mass`` above about
+        ``1.8e308``, or for a method that diverges until a state overflows.
 
     Notes
     -----
@@ -157,6 +159,16 @@ def run(
     and ``spring_stiffness`` only through ``omega``, which a common factor on both constants
     leaves unchanged up to rounding. A figure that fails to draw or save is closed before
     the error propagates.
+
+    Supported magnitudes: ``omega = sqrt(spring_stiffness) / sqrt(mass)`` avoids the
+    quotient ``spring_stiffness / mass``, which can underflow or overflow although ``omega``
+    is representable. The derivative evaluates the acceleration ``-omega^2 * x`` in float64,
+    so ``spring_stiffness / mass`` must stay below about ``1.8e308``. Below about
+    ``2.2e-308``, the acceleration loses precision and can become zero. This is harmless
+    while ``omega * end_time`` is tiny, because the motion then stays below the float64
+    resolution: ``mass=1e200`` with ``spring_stiffness=1e-200`` gives constant trajectories
+    and energy ratios of exactly 1. An energy ratio above about ``1.8e308`` is infinity, for
+    example after 1024 Forward Euler steps with ``omega * time_step = 1``.
     """
     time_step = _positive_finite(time_step, "time_step")
     end_time = _positive_finite(end_time, "end_time")
@@ -183,7 +195,10 @@ def run(
     ) as archive:
         if archive is not None:
             print(f"Run folder: {archive.path}", flush=True)
-        omega = math.sqrt(spring_stiffness / mass)
+        # sqrt(k) / sqrt(m) equals sqrt(k / m), but its intermediate values stay in the
+        # float64 range. The quotient k / m can underflow to zero or overflow to infinity
+        # (k = 1e-200, m = 1e200) although omega itself is representable (1e-200).
+        omega = math.sqrt(spring_stiffness) / math.sqrt(mass)
         print(
             f"Oscillator: mass {mass:g}, spring stiffness {spring_stiffness:g}, "
             f"omega {omega:g}; {times.size} times from 0 to {times[-1]:g}",
@@ -206,7 +221,9 @@ def run(
                 Velocity and acceleration.
             """
             del time
-            return np.array([state[1], -(omega**2) * state[0]])
+            # omega * omega gives infinity when omega^2 overflows, and the integrator then
+            # raises ValueError. omega**2 on a Python float raises OverflowError instead.
+            return np.array([state[1], -(omega * omega) * state[0]])
 
         exact_states = np.column_stack((np.cos(omega * times), -omega * np.sin(omega * times)))
         # The scaled energy of the initial state [1, 0] is exactly 1.
@@ -361,7 +378,8 @@ def _scaled_energy(state: FloatArray, omega: float) -> float:
     -------
     float
         Nonnegative scaled energy. The initial state ``[1, 0]`` gives exactly 1, so the value
-        of a later state is also its energy ratio ``E / E(0)``.
+        of a later state is also its energy ratio ``E / E(0)``. A value above about
+        ``1.8e308`` is infinity.
 
     Notes
     -----

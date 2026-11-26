@@ -357,6 +357,39 @@ def test_runge_kutta_demo_energy_ratio_ignores_a_common_scale_of_the_constants(
     assert comparison.energy_ratios[0] == 4.0
 
 
+def test_runge_kutta_demo_handles_a_stiffness_to_mass_quotient_outside_the_float64_range() -> None:
+    """Unequal constant scales give energy ratios of 1, or ValueError when omega^2 overflows.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    With ``mass=1e200`` and ``spring_stiffness=1e-200``, the quotient ``k / m = 1e-400``
+    underflows to zero, but ``omega = 1e-200`` is representable. The motion over the default
+    grid is below the float64 resolution, so both methods keep the state ``[1, 0]`` and the
+    energy ratio is exactly 1. With the constants swapped, ``omega = 1e200`` and the
+    acceleration ``omega^2 = 1e400`` overflows, so the integrator raises ``ValueError``.
+
+    Regression: NaN energy ratios from a zero ``omega``, or an ``OverflowError`` instead of the
+    integrator's ``ValueError`` when ``omega^2`` overflows.
+    """
+    comparison = oscillator_lesson(
+        mass=1e200, spring_stiffness=1e-200, results_folder=None, show_figures=False
+    )
+    assert_array_equal(comparison.energy_ratios, [1.0, 1.0])
+    for trajectory in comparison.states:
+        assert_array_equal(trajectory[-1], [1.0, 0.0])
+    with pytest.raises(ValueError, match="finite"):
+        oscillator_lesson(
+            mass=1e-200, spring_stiffness=1e200, results_folder=None, show_figures=False
+        )
+
+
 def test_signal_filtering_demo_chunked_filter_equals_the_complete_run() -> None:
     """The chunked filter equals the complete run, and both time-constant policies act.
 
