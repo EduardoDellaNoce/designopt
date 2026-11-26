@@ -27,9 +27,10 @@
 //! box|component` (`box`), `--maximum-iterations N` (a cap of each phase iteration limit; default none),
 //! `--sample-count N` (a cap of the largest phase sample count that scales the sample settings of all cases by
 //! one factor; default none), and `--case-figures` (default) or `--no-case-figures`. With both caps, each case
-//! may evaluate at most `2 * sample-count * maximum-iterations` designs. `--fast-first-run` starts from the caps
-//! 3 iterations and 50 samples wherever it appears; every explicit option then replaces one value. Component mode
-//! costs more than box mode, so start it with small caps.
+//! may evaluate at most `2 * sample-count * maximum-iterations` designs; a product above the largest `usize` count
+//! is an input error before the run starts. `--fast-first-run` starts from the caps 3 iterations and 50 samples
+//! wherever it appears; every explicit option then replaces one value. Component mode costs more than box mode, so
+//! start it with small caps.
 //!
 //! Theory: a case states only the options that it changes; the fixed options and the defaults fill the rest. Every
 //! case starts from the same generator state (common random numbers), so the differences come from the options,
@@ -453,7 +454,8 @@ fn families(plot_families: Vec<BatchPlotFamily>) -> BatchFigureOptions {
 ///
 /// Reference: no analytical answer, a sensitivity study. Uncapped, S001 (40 iterations in total) runs up to 20 + 20
 /// iterations and S006 (20) up to 10 + 10. The run fails with an error when a case evaluates more designs than the
-/// cap `2 * sample-count * maximum-iterations` with both caps, or when a case fails.
+/// cap `2 * sample-count * maximum-iterations` with both caps, or when a case fails. Before the run starts, it
+/// fails with an input error when that cap exceeds the largest `usize` count.
 fn main() -> Result<()> {
     let Some((settings, mut run)) = arguments()? else {
         return Ok(());
@@ -475,6 +477,24 @@ fn main() -> Result<()> {
     };
     run.archive_files = vec![table_name];
     run.archive_search_folders = vec![table_folder];
+    // The evaluation cap of step 2 is a row count (`usize`). Check its product first, so a cap above the largest
+    // count is an input error that creates no run folder.
+    let evaluation_cap = settings
+        .sample_count
+        .zip(settings.maximum_iterations)
+        .map(|(samples, iterations)| {
+            samples
+                .checked_mul(iterations)
+                .and_then(|rows| rows.checked_mul(2))
+                .ok_or_else(|| {
+                    DesignOptError::InvalidInput(format!(
+                        "--sample-count {samples} and --maximum-iterations {iterations} give the evaluation cap \
+                         2 * {samples} * {iterations}, which exceeds the largest count {}",
+                        usize::MAX
+                    ))
+                })
+        })
+        .transpose()?;
     // The DesignOptPy lesson displays INFO records, so the SSO iteration records of every case appear live here too.
     run.log_level = log::LevelFilter::Info;
     let out = run.start()?;
@@ -492,11 +512,8 @@ fn main() -> Result<()> {
     // Every case starts from a clone of this generator (common random numbers).
     let baseline = ChaCha8Rng::seed_from_u64(settings.seed);
 
-    // Step 2: the caps. With both caps, the evaluation cap covers both phases.
-    let evaluation_cap = settings
-        .sample_count
-        .zip(settings.maximum_iterations)
-        .map(|(samples, iterations)| 2 * samples * iterations);
+    // Step 2: the caps. With both caps, the evaluation cap `2 * sample-count * maximum-iterations` (checked before
+    // the run started) covers both phases.
     let limits = BatchCaseLimits {
         sample_count: settings.sample_count,
         maximum_iterations: settings.maximum_iterations,

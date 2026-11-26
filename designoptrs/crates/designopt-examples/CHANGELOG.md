@@ -43,8 +43,9 @@ records appear live and in `Console Output.txt`. Native seeds do not reproduce t
   with its executed settings, final measure, last sample purity, evaluations, and termination reason, and saves the
   comparison, sensitivity, and (unless `--no-case-figures`) case figures below `batch_metrics`. A saved run copies the
   case table to `Files/<table file name>`. `--fast-first-run` starts from the caps 3 iterations and 50 samples. The
-  binary fails when a case evaluates more designs than the evaluation cap of both caps. Before, it compared the
-  sample means of 50 and 200 uniform draws.
+  binary fails when a case evaluates more designs than the evaluation cap of both caps; an evaluation cap
+  `2 * sample-count * maximum-iterations` above the largest `usize` count is an input error before the run starts,
+  so it creates no run folder. Before, it compared the sample means of 50 and 200 uniform draws.
 - Move the replaced lessons: the polynomial and Gaussian-process regression of the former tutorial 03 is now the binary
   `surrogate_regression`, and the steepest-descent lesson of the former tutorial 06 is now the binary
   `steepest_descent`. Their content, figures, and printed lines stay the same, and they keep the log threshold `Warn`.
