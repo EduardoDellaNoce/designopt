@@ -16,6 +16,10 @@ sources of the same repository:
   designoptpy.surrogate with a linear model, a deterministic sampler, and two
   evaluation budgets (the checked ranks, the error band, the score strata, and
   the batches). The test uncertainty_score_search.rs reads it.
+- G207-boundary-band-selection.json: select_boundary_band of
+  designoptpy.surrogate (cases A to F: an inclusive band, a widened selection,
+  a tie, fewer rows than the minimum, several requirement columns, and zero
+  rows). The test boundary_band.rs reads it and states its tolerance.
 - G323-start-replacement.json: the start replacement rule of the
   optimal-acquisition samplers of designoptpy.surrogate (the replacement masks
   and the trial pools). The tests in optimal_sampling.rs read it.

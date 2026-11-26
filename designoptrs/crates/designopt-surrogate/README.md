@@ -552,6 +552,44 @@ Large weights near a limit make the rows near the limit dominate the fit, a loca
 Weights cannot repair a model that is too simple near the limits, and a narrow weight profile can make the fit rank deficient.
 The basic `train_top_down` has no fitter slot and fits without weights. `LEARNING_WORKFLOWS.md` has an example.
 
+`select_boundary_band(deficits, &BoundaryBandOptions { band, minimum_count })` selects the training designs near a
+requirement limit for a boundary-band refit (default band 0.1 and at least 20 designs). It is the native form of the
+DesignOptPy `select_boundary_band` and returns a `BoundaryBandSelection` with the same fields: `band`, `minimum_count`,
+`absolute_deficit`, `is_selected`, `design_count`, `largest_deficit`, and `is_widened`.
+The absolute deficit of a row is the absolute value of its largest deficit. For the limits `L <= y <= U` it is
+`min(|y - L|, |y - U|) / (U - L)` inside the limits: the normalized distance from the nearest limit.
+The band is inclusive. When fewer than `minimum_count` designs lie in the band, the selection widens to the
+`min(minimum_count, n)` designs with the smallest absolute deficits, in a stable order, and `is_widened` reports it.
+`largest_deficit` exceeds `band` only when the selection is widened, but a widened selection does not always exceed it.
+With at least `minimum_count` designs, a widened selection holds a design outside the band.
+With fewer designs, every design is selected, and `largest_deficit` exceeds `band` only when a design lies outside the band.
+Zero designs give an empty selection with `largest_deficit: None`. NaN or a signed infinite deficit is an input error,
+because a rejected design has no distance from a limit.
+
+```rust
+use designopt_surrogate::*;
+use ndarray::array;
+
+// One design inside the band, fewer than the 20 designs of the minimum: every design is selected.
+let selection = select_boundary_band(array![[-0.01]].view(), &BoundaryBandOptions::default())?;
+assert!(selection.is_widened);
+assert_eq!(selection.largest_deficit, Some(0.01));
+# Ok::<(), DesignOptError>(())
+```
+
+A two-stage refit uses the selection between two top-down stages of `train_learning_workflow`.
+Stage 1 starts from `LearningWorkflowInitialization::Sample`. Convert its measures with
+`designopt_core::measure_to_deficit` (both limits set), select with `select_boundary_band`, and fit a fresh model of the
+same class to the selected rows of `design_samples` and `measures`. Stage 2 resumes from that model with
+`LearningWorkflowInitialization::Model`, so each append update fits the selected designs and the new designs together.
+The refit is a weighted least-squares fit with weight one inside the band and zero outside it, a local fit near the limits.
+A model that cannot follow the response everywhere, such as a quadratic of a distance, then places its predicted
+boundaries closer to the limits, because the far designs no longer pull the fit.
+The minimum count keeps the refit well determined: a quadratic in three variables has 10 coefficients.
+Limits: a wide band admits far designs again, and the refit cannot repair a model class that is too simple near the limits.
+`TrainingWeightFitter` (above) is the one-call alternative that weights the rows near a limit at every fit.
+The lesson `tutorial_03_surrogate_model` of `designopt-examples` teaches the two stages on a hollow sphere.
+
 ## Classification and scope
 
 `ClassificationPredicate` retains the selected response group and normalized limit arrays.

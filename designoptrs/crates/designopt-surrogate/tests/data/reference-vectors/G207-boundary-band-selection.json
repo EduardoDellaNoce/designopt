@@ -1,0 +1,221 @@
+{
+  "description": "designoptpy.surrogate.select_boundary_band(deficits, band=band, minimum_count=minimum_count). The absolute deficit of row i is |max_j deficits[i, j]|. A row is selected when its absolute deficit is at most band (inclusive). When fewer than minimum_count rows lie in the band, the selection is widened to the first min(minimum_count, n) rows of a stable ascending sort of the absolute deficits, and is_widened is true. design_count counts the selected rows, and largest_deficit is the largest selected absolute deficit, or unavailable without a selected row. Build each deficit matrix from deficits with the shape deficits_shape (row-major), because case F has zero rows and one column. Compare masks, counts, and flags exactly, and absolute_deficit and largest_deficit with relative tolerance 1e-15.",
+  "cases": [
+    {
+      "name": "A-inclusive-band",
+      "deficits": [
+        [
+          -0.05
+        ],
+        [
+          0.2
+        ],
+        [
+          -0.08
+        ],
+        [
+          0.1
+        ],
+        [
+          -0.4
+        ]
+      ],
+      "deficits_shape": [
+        5,
+        1
+      ],
+      "band": 0.1,
+      "minimum_count": 2,
+      "absolute_deficit": [
+        0.05,
+        0.2,
+        0.08,
+        0.1,
+        0.4
+      ],
+      "is_selected": [
+        true,
+        false,
+        true,
+        true,
+        false
+      ],
+      "design_count": 3,
+      "largest_deficit": 0.1,
+      "is_widened": false
+    },
+    {
+      "name": "B-widened",
+      "deficits": [
+        [
+          0.5
+        ],
+        [
+          -0.3
+        ],
+        [
+          0.3
+        ],
+        [
+          0.05
+        ],
+        [
+          -0.9
+        ]
+      ],
+      "deficits_shape": [
+        5,
+        1
+      ],
+      "band": 0.1,
+      "minimum_count": 3,
+      "absolute_deficit": [
+        0.5,
+        0.3,
+        0.3,
+        0.05,
+        0.9
+      ],
+      "is_selected": [
+        false,
+        true,
+        true,
+        true,
+        false
+      ],
+      "design_count": 3,
+      "largest_deficit": 0.3,
+      "is_widened": true
+    },
+    {
+      "name": "C-tie-keeps-row-order",
+      "deficits": [
+        [
+          0.5
+        ],
+        [
+          -0.3
+        ],
+        [
+          0.3
+        ],
+        [
+          0.05
+        ],
+        [
+          -0.9
+        ]
+      ],
+      "deficits_shape": [
+        5,
+        1
+      ],
+      "band": 0.1,
+      "minimum_count": 2,
+      "absolute_deficit": [
+        0.5,
+        0.3,
+        0.3,
+        0.05,
+        0.9
+      ],
+      "is_selected": [
+        false,
+        true,
+        false,
+        true,
+        false
+      ],
+      "design_count": 2,
+      "largest_deficit": 0.3,
+      "is_widened": true
+    },
+    {
+      "name": "D-fewer-rows-than-minimum",
+      "deficits": [
+        [
+          0.4
+        ],
+        [
+          -0.2
+        ]
+      ],
+      "deficits_shape": [
+        2,
+        1
+      ],
+      "band": 0.1,
+      "minimum_count": 20,
+      "absolute_deficit": [
+        0.4,
+        0.2
+      ],
+      "is_selected": [
+        true,
+        true
+      ],
+      "design_count": 2,
+      "largest_deficit": 0.4,
+      "is_widened": true
+    },
+    {
+      "name": "E-largest-deficit-of-each-row",
+      "deficits": [
+        [
+          -0.5,
+          0.05
+        ],
+        [
+          -0.02,
+          -0.6
+        ],
+        [
+          0.3,
+          -0.1
+        ],
+        [
+          -0.3,
+          -0.4
+        ]
+      ],
+      "deficits_shape": [
+        4,
+        2
+      ],
+      "band": 0.1,
+      "minimum_count": 1,
+      "absolute_deficit": [
+        0.05,
+        0.02,
+        0.3,
+        0.3
+      ],
+      "is_selected": [
+        true,
+        true,
+        false,
+        false
+      ],
+      "design_count": 2,
+      "largest_deficit": 0.05,
+      "is_widened": false
+    },
+    {
+      "name": "F-zero-rows",
+      "deficits": [],
+      "deficits_shape": [
+        0,
+        1
+      ],
+      "band": 0.1,
+      "minimum_count": 20,
+      "absolute_deficit": [],
+      "is_selected": [],
+      "design_count": 0,
+      "largest_deficit": {
+        "state": "unavailable"
+      },
+      "is_widened": true
+    }
+  ]
+}

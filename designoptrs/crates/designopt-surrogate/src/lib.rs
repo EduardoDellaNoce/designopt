@@ -13,6 +13,8 @@
 
 mod acquisition;
 mod bayesian_workflow;
+// Boundary-band selection of the training designs near a requirement limit for a local refit (P36).
+mod boundary_band;
 mod classification;
 mod classifier_learning;
 mod classifier_workflow;
@@ -47,6 +49,7 @@ mod validation;
 
 pub use acquisition::*;
 pub use bayesian_workflow::*;
+pub use boundary_band::*;
 pub use classification::*;
 pub use classifier_learning::*;
 pub use classifier_workflow::*;
