@@ -1,13 +1,29 @@
-# Research studies: illustrations and scaling studies of the method
+# Research studies: illustrations and studies of the method
 
 [All examples](../README.md) · [Tutorials](../tutorials/README.md) ·
 [Simple examples](../simple_examples/README.md) · [Physical applications](../application_examples/README.md)
 
-These scripts study the method itself, not a design problem.
-Each script draws figures of one Solution Space Optimization (SSO) mechanic: the visit order of a solution-compensation evaluator,
-the growth-rate update, the geometry of candidate regions and their scores, the trimming methods, and the trimming slack.
-One script is a scaling study: how much of a round solution space a product of component regions can keep.
-They serve research and teaching. Read tutorials 02, 05, and 09 first.
+These scripts serve research and teaching. They study the method itself, or they answer one research question with a complete study.
+
+- Six scripts draw figures of one Solution Space Optimization (SSO) mechanic each: the visit order of a solution-compensation
+  evaluator, the growth-rate update, the geometry of candidate regions and their scores, the trimming methods, and the trimming slack.
+- Two scripts are scaling studies: how much of a round solution space a product of component regions can keep,
+  and how fast the number of assignment schemes of a product family grows.
+- One study works with data: the compensation policies on the cinematic quadrotor.
+
+Read tutorials 02, 05, and 09 first.
+
+| Script | Question | Run time |
+| --- | --- | --- |
+| [compensation_evaluation_order.py](compensation_evaluation_order.py) | In which order does a solution-compensation evaluator visit the A-space designs of a batch, and which evaluated design gives the next design its warm start? | short |
+| [component_ball_volume_fraction.py](component_ball_volume_fraction.py) | How much of a round complete solution space can a component solution space keep, and how does that fraction fall with the dimension and the number of components? | short |
+| [growth_rate_update_factors.py](growth_rate_update_factors.py) | By which factor does each adaptive growth policy change the growth rate, as a function of the observed purity? | short |
+| [candidate_space_geometry.py](candidate_space_geometry.py) | What do the convex-hull, planar-trimming, and corner-removal candidate regions look like when they grow, how do their scores rank designs, and does the trimming order change the region? | short |
+| [partial_commonality_score.py](partial_commonality_score.py) | How does the cumulative score rank component designs that one, two, or three product variants share? | short |
+| [trimming_method_schematics.py](trimming_method_schematics.py) | What does each trimming method remove from the domain in one, two, and three dimensions? | short |
+| [trimming_slack.py](trimming_slack.py) | How far does the trimming slack move a planar or a corner cut boundary from the rejected design toward the accepted designs? | short |
+| [product_family_scaling.py](product_family_scaling.py) | How fast does the number of assignment schemes of a product family grow, with and without a feasibility restriction? | short |
+| [uav_compensation_benchmark.py](uav_compensation_benchmark.py) | Which start-reuse policy of the compensation search finds valid quadrotor designs with the fewest model evaluations? | long |
 
 Each script is standalone. From `designoptpy`, after [environment setup](../../README.md#installation-and-availability), run for example:
 
@@ -18,9 +34,11 @@ uv run python examples/research_studies/compensation_evaluation_order.py
 Each script follows the [run-folder conventions](../README.md#what-a-run-saves-and-shows) of the other examples.
 A run prints its numbers, saves `Console Output.txt`, its Portable Network Graphics (PNG) figures, and `Results.json`
 (the settings and the printed values) in a new `RESULTS/<script stem>/<timestamp>` folder, and then shows the figures.
+The section of each script lists its saved files.
 These scripts are figure-heavy: each one draws all its figures, shows them together, and closes all of them when you close the windows.
 `--no-save` writes no file, and `--no-show` opens no window.
 From Python, call `run()` with `results_folder=None` and `show_figures=False` and inspect the returned record.
+`keep_figures=True` keeps the figures open after `run()` returns.
 
 The input data of the studies reside below [data](data/README.md), one subfolder per topic.
 
@@ -139,3 +157,49 @@ from the rejected design toward the accepted designs?
 - Run time: short.
 - See also [trimming_proposals.py](../simple_examples/trimming_proposals.py): the trimming proposals of one target among padding
   designs at one slack.
+
+## Product-family assignment scaling
+
+`product_family_scaling.py` counts the assignment schemes of a product family with 1 to `maximum_variants` product variants.
+An assignment scheme puts each variant into one sharing group; the variants of one group share one component value.
+A scheme is a set partition, so the variants have `B(n)` schemes, the Bell number.
+A commonality pattern is one group of variants that may share a value.
+The study labels every nonempty pattern valid or invalid at random (`random_valid_commonality_patterns`) and counts the restricted schemes, whose groups are all valid patterns.
+
+- Model: one random validity model. Smaller patterns are labeled first, and a pattern that contains a failed pattern fails without a draw,
+  because a group that cannot share a value cannot be part of a larger sharing group.
+  The accepted fraction is therefore below `validity_probability`.
+- Steps: for each `n`, the Bell number, the bytes of a dense matrix of all schemes (`8 * n * B(n)`), and the `2**n - 1` patterns;
+  then, unless a limit skips `n`, the labels and the restricted count of each run.
+- Prints: one table row per `n` with the counts and the status (`enumerated` or the limit that skipped it).
+- Saves: `Console Output.txt`, `assignment_scaling.png` (both counts on a logarithmic axis), and `Results.json`,
+  replaced after each enumerated `n`.
+- Main keywords: `maximum_variants` (6), `n_runs` (1), `validity_probability` (0.5), `maximum_assignments` (5000), `maximum_patterns` (10000),
+  and `rng` (7).
+- Limit: the validity model is random, not a physical feasibility check.
+
+## Compensation policies on the cinematic quadrotor
+
+`uav_compensation_benchmark.py` applies the three start-reuse policies of the compensation study
+([simple_examples/benchmarking_solution_compensation_spaces.py](../simple_examples/benchmarking_solution_compensation_spaces.py))
+to one physical problem: the 13-variable cinematic quadrotor of `application_examples/uav_seed_search.py`.
+The A-space holds the motor, frame, electronic speed controller (ESC), and battery variables (columns 0 to 9), which stay fixed.
+The B-space holds the propeller variables (columns 10 to 12), which the search changes.
+A valid design is good and physically feasible.
+
+- Shared stages: the initialization minimizes the performance score from the stored start over the whole design space;
+  the center check evaluates the center of the sampling box; the preparation solves from Latin hypercube starts in the sampling box
+  and keeps the valid results. The stage ledger counts their model rows apart from the policy rows.
+- Policy start: the center of the sampling box when it is valid, else the optimized initialization design, projected onto the sampling box,
+  which bounds every search. With the bundled data the center is not valid, so the default run starts from the projected optimized design.
+- Policies: Old (no reuse, prepared B-space starts, stops at the first valid iterate), ModeA (reuses the nearest stored valid design),
+  and ModeB (reuses every stored design, at most three refinements). All three use the default score.
+- Runs: Latin hypercube A-space designs, an independent witness search of each one, and the three policies on the same designs.
+  A witness proves that a valid design exists; a failed search proves nothing.
+- Prints: the witness budget, the stage ledger, one line per run, and the summary table of the compensation study.
+- Saves: `Console Output.txt`, `Cinematic-ModelEvaluations.png` and `.pdf`, and `Results.json` with the problem (and its catalogue facets),
+  the solver budgets, the shared work, and every run; the file is replaced after each finished run.
+- Main keywords: `n_runs` (1), `n_points_per_run` (5), `n_witness_samples` (1000), `seed` (13), the solver limits of each stage
+  (1000 iterations and 3000 evaluations), `n_preparation_starts` (130), `policy_maximum_optimizations` (`(None, None, 3)`), and
+  `feasibility_data_folder` (a folder with the five `<component>_facets.csv` catalogue files).
+- Fast first run: `run(**FAST_FIRST_RUN)` or the script option `--fast-first-run` runs one A-space design with small solver limits.

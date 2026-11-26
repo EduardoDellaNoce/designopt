@@ -469,6 +469,7 @@ The study compares three start-reuse policies of the compensation search on the 
 The A-space holds the fixed early-decision variables, and the B-space holds the late-decision (compensation) variables that a search changes.
 The benchmarks have no physical feasibility requirements, so a valid design is a good design here.
 A valid design found for a fixed A-space design is a witness: it proves that the B-space can compensate that A-space design.
+The research study [`../research_studies/uav_compensation_benchmark.py`](../research_studies/uav_compensation_benchmark.py) applies the same three policies to the cinematic quadrotor, a physical problem with physical feasibility requirements.
 
 - Preparation: once per benchmark, the study solves from Latin hypercube starts in the whole design space (10 per design variable)
   until it holds one valid design per design variable, the prepared designs. Every policy of every run receives them.
