@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+### Truthful labels of the Bayesian progress views under modeled feasibility (P60; breaking for struct literals)
+
+- Add `BayesianScoreKind` (`Acquisition`, the default, `FeasibilityWeighted`, `Feasibility`; `as_str` and `from_name` with
+  the names of `designopt_point::bayesian::BayesianAcquisitionKind`) and the fields
+  `BayesianAcquisitionPanel::acquisition_kind` and `BayesianHistoryRecord::acquisition_kind`. `Acquisition` keeps every
+  text and mark. A frame of another kind names its score with the DesignOptPy texts (`EI × PF`, `acquisition: expected
+  improvement (EI) × probability of feasibility (PF)`, `probability of` / `feasibility`, `acquisition: probability of
+  feasibility (PF); no feasible observation yet`, the second line `of the previous models; dotted line: selected design`,
+  and the zero-note name); the initial frame keeps its texts. Add `BayesianHistory::acquisition_series`; the history
+  view draws one series per present kind with circles, diamonds, or squares, joins no two kinds, and names the
+  `largest` / `search score`, the scores of the present kinds, and one legend entry per kind. **Breaking:** struct
+  literals of the two records need the field. Result signal: none for runs without modeled feasibility.
+
 ### Contour overlay figure
 
 - Add `contour_overlay_svg(layers, series, &PlotOptions)` with `ContourLayer { label, contour, color, pattern, line_width }`:

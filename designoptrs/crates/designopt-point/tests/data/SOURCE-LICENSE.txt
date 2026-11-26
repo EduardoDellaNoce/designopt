@@ -90,6 +90,14 @@ DesignOptPy implementation of the same behavior (package designoptpy-point):
   values, and their decomposition records of Nelder-Mead with retained
   evaluations (nelder_mead in methods/nelder_mead.py) for three row caps. The
   tests in nelder_mead_behavior.rs read it.
+- G346-feasibility-weighted-loop.json: two iterations of bayesian_optimization
+  with modeled_feasibility (methods/bayesian_optimization.py), a
+  nearest-neighbor model, and a start-returning acquisition optimizer: the
+  acquisition kinds, the probabilities and scores at the candidates, the
+  evaluated designs, and the work counts. The test
+  modeled_feasibility_seeks_feasibility_then_weights_the_acquisition in
+  bayesian_modeled_feasibility.rs reads it (relative 1e-12; kinds, points,
+  counts, and the status exact).
 
 The tests of this crate compare the native results with these values within the
 tolerance that each test states, so the native and the Python behavior stay in

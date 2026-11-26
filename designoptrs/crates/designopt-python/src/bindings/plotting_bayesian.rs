@@ -71,6 +71,8 @@ fn acquisition_panel(record: &Bound<'_, PyDict>) -> PyResult<BayesianAcquisition
             })
             .transpose()?,
         zero_test,
+        // Compile-only: the key `acquisition_kind` is parsed by a later binding package.
+        acquisition_kind: designopt_plotting::BayesianScoreKind::Acquisition,
     })
 }
 
@@ -144,6 +146,8 @@ fn bayesian_history(history: &Bound<'_, PyDict>) -> PyResult<BayesianHistory> {
             iteration: checked_extract(&required(record, "iteration")?)?,
             objective_value: checked_extract(&required(record, "objective_value")?)?,
             predicted_improvement: vector(record, "predicted_improvement")?,
+            // Compile-only: the key `acquisition_kind` is parsed by a later binding package.
+            acquisition_kind: designopt_plotting::BayesianScoreKind::Acquisition,
         });
     }
     Ok(BayesianHistory {

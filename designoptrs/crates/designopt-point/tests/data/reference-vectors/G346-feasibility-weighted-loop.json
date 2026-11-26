@@ -1,0 +1,118 @@
+{
+  "description": "Modeled feasibility of bayesian_optimization (BayesianOptions.modeled_feasibility): minimize (x - 0.5)^2 on [0, 1] subject to 0.04 - (x - 0.5)^2 <= 0 with tolerance 0. The model of every response is the nearest-neighbor rule: the prediction at x is the training value of the nearest training design (the first on a tie), and the latent and response deviation is the distance to it. The acquisition optimizer returns its start without calling the score, so the candidates are the trial starts; each scored candidate is one acquisition row. PF(x) is the product over the inequality columns of Phi((t - mu) / sigma) (the indicator mu <= t for sigma = 0). Without a feasible observation the score is PF (kind feasibility); with one it is expected_improvement(x, model, best feasible objective, exploration) * PF (kind feasibility_weighted), where expected improvement uses the additive exploration I = best - mu - exploration and the exploration halves after the first iteration. The search evaluates the candidate of the largest score. With retain_surrogates=True the run counts 5 model fits (the initial objective fit, one constraint fit per iteration, one objective refit per batch) and 6 acquisition rows. Compare scores, probabilities, and objectives with relative tolerance 1e-12; kinds, points, counts, and the status exactly.",
+  "encoding": "Matrices are nested row lists. Strict JSON; no value is unavailable or nonfinite.",
+  "cases": [
+    {
+      "name": "two infeasible initial designs, then a feasible incumbent",
+      "lower": [
+        0.0
+      ],
+      "upper": [
+        1.0
+      ],
+      "objective": "(x - 0.5)^2",
+      "inequality": "0.04 - (x - 0.5)^2",
+      "initial_design": [
+        [
+          0.45
+        ],
+        [
+          0.55
+        ]
+      ],
+      "options": {
+        "modeled_feasibility": true,
+        "initial_evaluations": 2,
+        "trial_batch_size": 3,
+        "evaluate_from_batch": 1,
+        "constraint_tolerance": 0.0,
+        "max_iterations": 2,
+        "initial_exploration": 0.2,
+        "retain_surrogates": true
+      },
+      "model": "nearest-neighbor",
+      "acquisition_optimizer": "return the start",
+      "expected": {
+        "iterations": [
+          {
+            "iteration": 1,
+            "trial_points": [
+              [
+                0.1
+              ],
+              [
+                0.3
+              ],
+              [
+                0.95
+              ]
+            ],
+            "acquisition_kind": "feasibility",
+            "exploration": 0.2,
+            "previous_best_value": 0.0024999999999999988,
+            "predicted_feasibility": [
+              0.45733782387407645,
+              0.4012936743170763,
+              0.4626538754446733
+            ],
+            "predicted_improvement": [
+              0.45733782387407645,
+              0.4012936743170763,
+              0.4626538754446733
+            ],
+            "evaluated_points": [
+              [
+                0.95
+              ]
+            ],
+            "evaluated_objectives": [
+              0.20249999999999996
+            ]
+          },
+          {
+            "iteration": 2,
+            "trial_points": [
+              [
+                0.2
+              ],
+              [
+                0.7
+              ],
+              [
+                0.85
+              ]
+            ],
+            "acquisition_kind": "feasibility_weighted",
+            "exploration": 0.1,
+            "previous_best_value": 0.20249999999999996,
+            "predicted_feasibility": [
+              0.4403823076297575,
+              0.4012936743170762,
+              0.9479187205847804
+            ],
+            "predicted_improvement": [
+              0.06940852745858493,
+              0.049225871202121844,
+              0.007897629428439848
+            ],
+            "evaluated_points": [
+              [
+                0.2
+              ]
+            ],
+            "evaluated_objectives": [
+              0.09
+            ]
+          }
+        ],
+        "model_fits": 5,
+        "acquisition_rows": 6,
+        "status": "max_iterations",
+        "point": [
+          0.2
+        ],
+        "objective_value": 0.09
+      }
+    }
+  ]
+}

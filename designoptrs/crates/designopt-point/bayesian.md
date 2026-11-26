@@ -78,10 +78,11 @@ the tolerances were omitted).
 | Budget | `max_evaluations`, `evaluation_ledger` | unlimited, a ledger of this run |
 | Stop and qualification | `objective_threshold`, `constraint_tolerance`, `reevaluate_final_candidate` | `-inf`, the source tolerances, false |
 | Acquisition | `AcquisitionFunction` (`ExpectedImprovement`, `ProbabilityOfImprovement`, `Custom`), `initial_exploration`, `acquisition_max_iterations` | expected improvement, 0.2, 100 |
-| Constraints in the search | `use_surrogate_constraints` | false (direct queries) |
+| Constraints in the search | `use_surrogate_constraints`, `modeled_feasibility` | false (direct queries), false |
+| Work budgets of the surrogate | `max_model_fits`, `max_acquisition_rows` | unlimited, unlimited |
 | Repeats | `allow_repeated_evaluations` | false |
 | Model family | `kernel`, `basis`, `rational_quadratic_alpha` | squared exponential, constant, `None` |
-| Model fit | `kernel_length_scale`, `signal_variance`, `noise`, `fit_hyperparameters`, `noise_standard_deviation_lower_bound`, `hyperparameter_max_iterations`, `max_training_samples` | data-based starts, true, `max(1e-3, 0.01 std(y))`, 100, all rows |
+| Model fit | `kernel_length_scale`, `signal_variance`, `noise`, `fit_hyperparameters`, `noise_standard_deviation_lower_bound`, `hyperparameter_max_iterations`, `max_training_samples`, `warm_start_hyperparameters` | data-based starts, true, `max(1e-3, 0.01 std(y))`, 100, all rows, false |
 | Retention | `retain_surrogates`, `retain_trial_points`, `history_stride`, `history_limit` | true, true, 1, `None` |
 
 `BayesianOptions::validate` rejects an invalid control with `InvalidInput` before any callback or random draw.
@@ -135,6 +136,66 @@ callback in the DesignOpt signs (`c <= 0`, `h = 0`), and the run tolerances.
 
 In both modes every evaluated candidate gets actual constraint values, and actual residuals decide feasibility.
 Predicted means do not establish a feasibility probability.
+
+## Modeled feasibility
+
+`modeled_feasibility` (default false) is a third mode. Behavior: at the start of each iteration the solver fits one
+model per inequality column, with the policy of the objective model (window, family, warm start), and bundles the
+models and the run tolerances in one `FeasibilityModel`. The acquisition search then has no constraint and makes no
+constraint query. The search score of a design is `acquisition * PF` when a feasible observation exists
+(`BayesianAcquisitionKind::FeasibilityWeighted`) and `PF` alone otherwise (`Feasibility`), where
+`PF(x) = product over the inequality columns j of Phi((t_j - mu_j(x)) / sigma_j(x))` with the latent mean and
+deviation of column `j` and its tolerance `t_j`; a zero deviation gives the indicator `mu_j <= t_j`. The improvement
+reference of the acquisition is the best feasible objective. Each record keeps its kind (`acquisition_kind`), the
+probability at its candidates (`predicted_feasibility`, also without retained trial points), and its feasibility
+model (`previous_feasibility_model`, with `retain_surrogates`). The solver computes `PF` only through
+`FeasibilityModel::probability`, so a record can redraw the exact score that the search optimized.
+
+Theory: the product of the expected improvement and the probability is the expected feasible improvement
+(Schonlau, Welch, and Jones 1998; Gardner et al. 2014 call it constrained expected improvement). It rewards designs
+that are likely feasible and likely better, and it needs no feasible region in the search and no constraint query.
+The product assumes conditionally independent columns; correlated constraints make it too small or too large. The
+probability guides the search; it does not certify feasibility, and actual residuals still decide the incumbent.
+
+Inputs: the problem needs inequality constraints only. Without a constraint source or without inequality rows the
+solver returns `InvalidInput("modeled_feasibility requires inequality constraints")`, and with equality rows
+`InvalidInput("modeled_feasibility supports inequality constraints only")`, before any callback. With omitted
+tolerances the widths are known after the initial evaluation, so the same check runs again there, before any fit.
+`modeled_feasibility` excludes `use_surrogate_constraints`. DesignOptPy also rejects its analytic acquisition
+gradient here; the native solver has no such option.
+
+## Work budgets and warm starts
+
+Two work budgets of the surrogate are independent of the evaluation budget. One model fit is one call of the
+built-in fit or of `model_trainer` for one response column (the objective or one constraint column); the result
+counts them in `model_fits`. One acquisition row is one design at which the solver evaluates its search score (a
+call of the negative acquisition given to the acquisition optimizer, or the scoring of one candidate; the
+probability of feasibility at the same design belongs to the same row); the result counts them in
+`acquisition_rows`.
+
+- `max_model_fits`: the initial fit is always allowed. An iteration starts only when its fits (one objective fit for
+  a stale model and one per constraint model) fit the budget, else the run stops with `MaxModelFits` before it. A
+  denied refit after a batch keeps the record with `surrogate: None` and `training_sample_count: None`; the loop
+  stops after that record with `MaxModelFits`, or with `Stopped` when the stop callback asks (the stop check runs
+  first). The result then holds no `surrogate`, because no model describes all observations; the earlier records keep
+  their models. A fresh final observation can still change the status.
+- `max_acquisition_rows`: an iteration does not start without a remaining row. A request beyond the remaining rows
+  is denied before evaluation; the negative acquisition returns an error to the optimizer, and the solver checks its
+  own denial flag after each optimizer call. The iteration keeps no record and does not count, and the run ends with
+  `MaxAcquisitionRows`. Tradeoff: the default search does not know its request count in advance, so the budget stops
+  a search instead of shortening it, and the work of the last iteration is lost.
+
+Neither status is a success or a useful completion. The messages are "The model-fit budget denied a model fit." and
+"The acquisition-row budget denied an acquisition request.".
+
+`warm_start_hyperparameters` (default false) starts each built-in refit of a response at the fitted `length_scale`,
+`signal_variance`, `noise`, and, for the rational-quadratic kernel, `rational_quadratic_alpha` of the previous fit of
+the same response; the configured start values apply to the first fit of each response only. It needs
+`fit_hyperparameters` and the built-in fit (a `model_trainer` owns its fitting policy, so the combination is an input
+error). Theory and tradeoff: the previous values belong to the standardized coordinates of the previous data, and
+the refit standardizes with the current rows, so the start is near, not at, the previous optimum. The likelihood
+search usually needs fewer evaluations, but it can stay near the previous optimum, so models, selected designs, and
+work counts can change.
 
 ## Gaussian process
 

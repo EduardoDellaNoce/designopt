@@ -136,6 +136,9 @@ fn stage_result(iterations: &[usize], model: Rc<dyn SurrogateModel>) -> Bayesian
                 evaluation_offset: offset,
                 acquisition_uncertainty_kind: Some(UncertaintyKind::Latent),
                 training_sample_count: Some(offset + 1),
+                acquisition_kind: designopt_point::bayesian::BayesianAcquisitionKind::Acquisition,
+                predicted_feasibility: None,
+                previous_feasibility_model: None,
             }
         })
         .collect();
@@ -172,6 +175,8 @@ fn stage_result(iterations: &[usize], model: Rc<dyn SurrogateModel>) -> Bayesian
         training_sample_count: Some(count),
         final_reevaluated: None,
         initial_rng_state: None,
+        model_fits: 0,
+        acquisition_rows: 0,
     }
 }
 

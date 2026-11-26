@@ -2,6 +2,37 @@
 
 ## Unreleased
 
+### Bayesian study features: modeled feasibility, work budgets, and warm-started fits (P60; breaking for struct literals and exhaustive matches)
+
+- Add `BayesianOptions::modeled_feasibility` (default false, no change): one model per inequality column at the start
+  of each iteration, and the search score `acquisition * PF` with a feasible observation or `PF` alone without one,
+  where `PF` is the probability of feasibility of the new record `FeasibilityModel` (`inequality_models`, `tolerances`,
+  `new`, `probability`). The search makes no constraint query. It needs inequality constraints only
+  (`"modeled_feasibility requires inequality constraints"`, `"modeled_feasibility supports inequality constraints
+  only"`, checked before any callback and again after the initial evaluation for omitted tolerances) and excludes
+  `use_surrogate_constraints`. Theory: the expected feasible improvement; the columns are assumed independent.
+- Add `BayesianOptions::max_model_fits` and `BayesianOptions::max_acquisition_rows` (default `None`, no change) and the
+  statuses `OptimizationStatus::MaxModelFits` (`"max_model_fits"`) and `OptimizationStatus::MaxAcquisitionRows`
+  (`"max_acquisition_rows"`), with the messages "The model-fit budget denied a model fit." and "The acquisition-row
+  budget denied an acquisition request.". Neither status is a success or a useful completion. A denied refit keeps the
+  record without a model, and the result then holds no `surrogate`. Tradeoff: the row budget stops a search instead of
+  shortening it. `Some(0)` is `InvalidInput`. **Breaking:** an exhaustive `match` on `OptimizationStatus` needs the
+  two new arms.
+- Add `BayesianOptions::warm_start_hyperparameters` (default false, no change): each built-in refit starts at the
+  fitted values of the previous fit of the same response. It requires `fit_hyperparameters` and no `model_trainer`.
+  Tradeoff: fewer likelihood evaluations, but models, selected designs, and work counts can change.
+- Add `BayesianAcquisitionKind` (`Acquisition`, `FeasibilityWeighted`, `Feasibility`; `as_str`, `from_name`) and the
+  fields `BayesianIteration::acquisition_kind`, `predicted_feasibility`, and `previous_feasibility_model`, and
+  `BayesianOptimizationResult::model_fits` and `acquisition_rows`. **Breaking:** struct literals of the two records
+  need the new fields.
+- `BayesianOptimizationResult::surrogate` is now `None` after a denied refit, because no model describes all
+  observations; without `max_model_fits` nothing changes. Result signal: none with the defaults.
+- DesignOptPy `bayesian_optimization` has the same options, statuses, record fields, and messages. The test
+  `tests/bayesian_modeled_feasibility.rs` reads the reference vector `G346-feasibility-weighted-loop.json`.
+- Add `tests/bayesian_observation_ledger.rs`: the training window, the lazy zero-iteration run, the stop priority of
+  an empty iteration, the fresh final verdict, and the empty initial design. These library tests replace the tests of
+  the retired examples study of `designopt-examples`.
+
 ### Trajectories for result figures
 
 - Add the module `trajectory` with `PointTrajectory` (iteration numbers, designs, recorded scalars as `Option<f64>`, retained gradients with their origins, and feasibility verdicts), `RetainedGradient`, and the trait `RetainedTrajectory`. `trajectory()` returns the initial design at iteration 0 followed by every retained record, with the record iteration numbers unchanged, so sparse history keeps its gaps. It is implemented for `GradientOptimizationResult`, `OptimizationResult`, `TrustRegionResult`, `LeastSquaresResult`, `NelderMeadResult`, `PatternSearchResult`, and `ConstrainedPatternSearchResult`. It copies values and makes no model call. The figures of `designopt-plotting` read these arrays. Result signal: none.

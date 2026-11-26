@@ -217,8 +217,8 @@ See [the qualification guide](../../qualification.md) for the metadata keys.
 
 A run time depends on the computer and its load.
 The table gives each binary as a rough multiple of `tutorial_02_box_solution_space` in the same build.
-Each value is the median of five runs on one computer, measured on 2026-11-26 (three runs for `bayesian_point_optimization`,
-the continuous-area study, and the default `tutorial_09_component_solution_space` in the debug build, and for the UAV
+Each value is the median of five runs on one computer, measured on 2026-11-26 (three runs for
+the continuous-area study and the default `tutorial_09_component_solution_space` in the debug build, and for the UAV
 product-family study with `--fast-first-run`), so it is an estimate. The computer ran other jobs at the same time, so the
 debug values spread: the five reference runs took 1.9 to 4.8 s.
 The reference took about 3.0 s in the debug build and 0.11 s in the release build.
@@ -248,7 +248,7 @@ The debug multiple of the product-family study with `--fast-first-run` is not ti
 | tutorial_02_box_solution_space (reference) | 1 | 1 |
 | tutorial_10_independent_replicates | about 1.6 | about 2.9 |
 | tutorial_05_compensation | about 1.7 | about 1.1 |
-| bayesian_point_optimization | about 2.9 | about 4.5 |
+| bayesian_point_optimization (rewritten on the library solver; one debug run with `--no-save` took about 13 s) | not timed | not timed |
 | application_continuous_area_stiffness `--fast-first-run` | about 3.5 | about 4.8 |
 | tutorial_08_requirement_spaces | about 4.4 | about 3.7 |
 | tutorial_09_component_solution_space | about 120 | about 57 |
@@ -268,10 +268,11 @@ start with its `--fast-first-run`, or run it with `--release`.
 
 The lessons of the next table were timed in earlier series, before `tutorial_02_box_solution_space` gained its sphere part.
 Their values are multiples of that shorter reference run, so they do not compare directly with the table above.
-Six binaries were timed in both series: `application_crash_workbook`, `application_xray_stored_data`,
-`application_uav_seed_search`, `inspect_optimization_decisions`, `bayesian_point_optimization`, and the continuous-area
-fast first run. Their earlier multiples were about 9 to 10 times the values above in the debug build and about 1.5 to 3
-times in the release build.
+Five binaries were timed in both series: `application_crash_workbook`, `application_xray_stored_data`,
+`application_uav_seed_search`, `inspect_optimization_decisions`, and the continuous-area fast first run. Their earlier
+multiples were about 9 to 10 times the values above in the debug build and about 1.5 to 3 times in the release build.
+`bayesian_point_optimization` now runs the library solver with modeled feasibility, so its earlier timings no longer
+apply, and it is not timed in this series.
 The ten numerical tool demos were timed in the debug build only; their release multiples are not timed.
 The rows of the rewritten tutorials 03, 04, 06, and 07 were timed on 2026-11-26 against a new timing of the earlier
 reference, on a computer shared with other work: five runs for tutorial 06, three runs for the other rows, and one run
@@ -499,40 +500,31 @@ and return an error when one fails. The SVM lesson has no analytic reference; it
 
 ## Integrate expensive models and global adjustments
 
-[bayesian_point_optimization](src/bin/bayesian_point_optimization.rs) packages Gaussian-process fitting and bounded acquisition searches.
-The physical callback returns its objective followed by declared inequality residuals.
-Every residual uses the inclusive convention `residual <= tolerance`.
-Before an actual feasible observation exists, the acquisition seeks modeled feasibility.
-After one exists, expected improvement measures possible objective improvement over that observed feasible incumbent.
-The acquisition multiplies expected improvement by modeled inequality satisfaction.
-The example consistently uses latent predictive deviations for both terms.
-Its joint probability assumes conditionally independent response outputs and does not certify feasibility.
-
-Physical response rows, surrogate fit calls, and acquisition predictor rows have separate hard budgets.
-The acquisition preflight reduces its iteration allowance before it can exceed its query-row budget.
-An acquisition maximizer remains a proposal.
-`selected_observation` identifies the actual observation supplying the returned point and scalar.
-`best_feasible` separately retains the historical best feasible index.
-An optional fresh final observation replaces the selected observation and can withdraw threshold success or feasibility.
-It does not refit retained models. Denied final work preserves history with unavailable qualification.
-A zero or exhausted fit budget preserves earlier physical evidence.
-The result aggregates covariance likelihood evaluations and fitting fallbacks across per-output GP diagnostic records.
-These totals remain separate from fit calls. Each output adds fitted work plus available primary-attempt work.
-Optional diagnostics retain `GaussianProcessFitDiagnostics.outputs`, including each output's termination, failure, and recovery evidence.
-The dimensionless example forbids `(0.3,0.7)` while minimizing `(x-0.5)^2`.
-Its exact feasible minimum is 0.04, at either interval boundary.
-Defaults use ten initial rows, 30 rounds, 100 acquisition starts, one selected response, and exploration 0.2.
-Each start predicts about 37 rows per round (at least 19, because a poll row that the box clamps onto the incumbent is not predicted), so the default run predicts about 111,000 rows.
-The binary option `--acquisition-starts N` sets another start count. Fewer starts predict fewer rows,
-but they can miss the best acquisition peak and change the random stream, the selected designs, and the counts.
-The default GP fixes squared-exponential covariance and constant trend.
-`designopt_point::bayesian` provides the general option surface: sampler, acquisition choice and optimizer, exploration schedule, equality and direct constraints, and kernel and basis families.
-This example studies expected feasible improvement with modeled feasibility.
-`warm_start_hyperparameters` (default false) starts each refit's hyperparameter search at the previous fitted values of each output.
-It usually needs fewer likelihood evaluations, but the search can stay near the previous optimum, so models and selections can change.
-Training windows limit fitting inputs only. All observations still define novelty and historical selection.
-Empty acquisition rounds count and can invoke progress. Model and trial-point retention remain explicit options.
-Read [the workflow contract](src/bayesian.rs) before adapting its finite response and inequality-only interface; the library solver `designopt_point::bayesian` also accepts equality constraints.
+[bayesian_point_optimization](src/bin/bayesian_point_optimization.rs) runs the library solver `designopt_point::bayesian`
+with `BayesianOptions::modeled_feasibility`. It is the port of the DesignOptPy lesson
+`examples/simple_examples/bayesian_feasibility_search.py`.
+The dimensionless problem forbids `(0.3, 0.7)` while minimizing `(x - 0.5)^2` on `[0, 1]`, with the inequality
+`0.04 - (x - 0.5)^2 <= 0` and the tolerance 0. Its exact feasible minimum is 0.04, at either interval boundary.
+The two supplied initial designs `0.45` and `0.55` are infeasible, and `initial_evaluations = 2` adds no other row.
+Each iteration fits one Gaussian process to the objective and one to the constraint residual. The acquisition search has
+no constraint and makes no constraint query. Before an evaluated feasible observation exists, the search score is the
+probability of feasibility `PF` (kind `feasibility`); after one exists, it is the expected improvement over that observed
+feasible incumbent times `PF` (kind `feasibility_weighted`), the expected feasible improvement. Both terms use latent
+predictive deviations. The probability assumes conditionally independent models and does not certify feasibility: only
+evaluated feasible rows can become the incumbent, and an acquisition maximum remains a proposal.
+The run prints the status, the objective and constraint rows, the model fits, the acquisition rows, the iterations, the
+analytic optimum, and the best feasible observation with its residual; `--diagnostics` adds one line per iteration with
+the score kind, the largest `PF` among the candidates, and the converged acquisition searches. A saved run writes
+`bayesian_observations.svg` (feasible observations as green circles, infeasible ones as red crosses, the analytic optima
+as dark plus signs) and `Results.json` with the settings and the keys `status`, `n_iterations`, `model_fits`,
+`acquisition_rows`, `best_feasible`, `observations`, and `acquisition_kinds`, the keys of the DesignOptPy lesson.
+The defaults are 30 iterations, 100 acquisition starts per iteration, one selected design, and exploration 0.2.
+The binary option `--trial-batch-size N` sets another start count (it replaces the former `--acquisition-starts N`).
+Fewer starts need fewer acquisition rows, but they can miss the best score peak and change the random stream, the
+selected designs, and the counts.
+`designopt_point::bayesian` provides the general option surface: sampler, acquisition choice and optimizer, exploration
+schedule, equality and direct constraints, surrogate constraints, kernel and basis families, the work budgets
+`max_model_fits` and `max_acquisition_rows`, and `warm_start_hyperparameters`. See its `bayesian.md`.
 
 [global_compensation](src/bin/global_compensation.rs) supplies an explicit native differential-evolution adapter to the existing compensation evaluator.
 It can follow the population stage with native local coordinate polishing.
@@ -1070,7 +1062,7 @@ From the repository root, with the environment above:
 
 ```powershell
 cargo test --manifest-path designoptrs/Cargo.toml -p designopt-examples --test physical_model_behavior
-cargo test --manifest-path designoptrs/Cargo.toml -p designopt-examples --test bayesian_observed_incumbent --test global_compensation_evidence --test crash_workbook_model --test bead_travel_physics
+cargo test --manifest-path designoptrs/Cargo.toml -p designopt-examples --test global_compensation_evidence --test crash_workbook_model --test bead_travel_physics
 cargo test --manifest-path designoptrs/Cargo.toml -p designopt-examples --test beam_point_evidence
 cargo test --manifest-path designoptrs/Cargo.toml -p designopt-examples --test run_output_options
 cargo check --manifest-path designoptrs/Cargo.toml -p designopt-examples --all-targets

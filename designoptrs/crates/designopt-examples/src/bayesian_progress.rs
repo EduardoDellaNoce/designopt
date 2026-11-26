@@ -70,6 +70,12 @@
 //! retained scalars only; a gap in the retained iteration numbers breaks its lines, so it does not
 //! claim values between retained records. The ports follow DesignOptPy `plot_bayesian_progress_1d`
 //! and `plot_bayesian_history`.
+//!
+//! Under modeled feasibility (`BayesianOptions::modeled_feasibility`) the stored score of an iteration
+//! is the acquisition weighted by the modeled probability of feasibility, or the probability alone
+//! before a feasible observation exists. The frames then draw that score with the feasibility model of
+//! the record (`previous_feasibility_model`), and both views name it by the `acquisition_kind` of the
+//! record (`designopt_plotting::BayesianScoreKind`).
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -79,13 +85,14 @@ use std::rc::Rc;
 use designopt_core::{DesignBox, DesignOptError, Result};
 use designopt_plotting::{
     AcquisitionZeroTest, BayesianAcquisitionPanel, BayesianCurve, BayesianFigureOptions,
-    BayesianFrame, BayesianHistory, BayesianHistoryRecord, PlotOptions, SvgPlot,
+    BayesianFrame, BayesianHistory, BayesianHistoryRecord, BayesianScoreKind, PlotOptions, SvgPlot,
     bayesian_frame_svg,
 };
 use designopt_point::Objective;
 use designopt_point::bayesian::{
-    AcquisitionFunction, BayesianOptimizationResult, SurrogateModel, UncertaintyKind,
-    expected_improvement, probability_of_improvement,
+    AcquisitionFunction, BayesianAcquisitionKind, BayesianIteration, BayesianOptimizationResult,
+    FeasibilityModel, SurrogateModel, UncertaintyKind, expected_improvement,
+    probability_of_improvement,
 };
 use ndarray::{Array2, ArrayView2};
 
@@ -270,8 +277,16 @@ pub struct BayesianProgressFigure {
 ///   acquisition that does not return one finite nonnegative value per grid point
 ///   ("acquisition_function must return one finite nonnegative value per grid point").
 ///
-/// The modeled-feasibility label rule of a later package is not part of these frames: they name
-/// the plain acquisition.
+/// Score of a record (the DesignOptPy label rule): a record of kind `FeasibilityWeighted` draws
+/// `acquisition(grid, previous_surrogate, previous_best_value, exploration) *
+/// previous_feasibility_model.probability(grid)`, and a record of kind `Feasibility` draws
+/// `previous_feasibility_model.probability(grid)` with the zero-test scale 1 (`scale`); the score check
+/// (one finite nonnegative value per grid point) applies to the product. The panel carries the kind,
+/// so `bayesian_frame_svg` names the score. A record of these kinds without `previous_feasibility_model`
+/// is the `InvalidInput` "the result does not retain a feasibility model for this frame; rerun the
+/// optimization with BayesianOptions::retain_surrogates set and retained iteration history", checked
+/// with the retained models, before any call. Theory: the search optimized this product with these
+/// models, so the curve shows the search score, not the plain acquisition of the objective model.
 pub fn bayesian_progress_1d(
     result: &BayesianOptimizationResult,
     bounds: &DesignBox,
@@ -329,6 +344,9 @@ pub fn bayesian_progress_1d(
     for record in &selected {
         retained_model(&record.surrogate)?;
         retained_model(&record.previous_surrogate)?;
+        if record.acquisition_kind != BayesianAcquisitionKind::Acquisition {
+            retained_feasibility_model(record)?;
+        }
         if record.evaluated_points.ncols() != 1
             || record.evaluated_objectives.len() != record.evaluated_points.nrows()
         {
@@ -372,40 +390,45 @@ pub fn bayesian_progress_1d(
         ObjectiveCurve::Supplied(_) => Some(SUPPLIED_CURVE_LABEL),
     };
     let stand_in_panel = acquisition_panel(acquisition_function, 1.0);
-    let dry_run = |iteration: Option<usize>, new_design: bool| -> Result<()> {
-        let (title, mean_label, earlier_label) = frame_texts(iteration, initial_count);
-        let stand_in = BayesianFrame {
-            title,
-            design: vec![lower, upper],
-            mean: vec![0.0; 2],
-            standard_deviation: vec![0.0; 2],
-            mean_label: mean_label.into(),
-            objective_curve: curve_label.map(|label| BayesianCurve {
-                label: label.into(),
-                points: Vec::new(),
-            }),
-            earlier_designs: Vec::new(),
-            earlier_label: earlier_label.into(),
-            new_designs: if new_design {
-                vec![[lower, 0.0]]
-            } else {
-                Vec::new()
-            },
-            acquisition: BayesianAcquisitionPanel {
-                values: iteration.map(|_| vec![0.0; 2]),
-                ..stand_in_panel.clone()
-            },
+    let dry_run =
+        |iteration: Option<usize>, new_design: bool, kind: BayesianScoreKind| -> Result<()> {
+            let (title, mean_label, earlier_label) = frame_texts(iteration, initial_count);
+            let stand_in = BayesianFrame {
+                title,
+                design: vec![lower, upper],
+                mean: vec![0.0; 2],
+                standard_deviation: vec![0.0; 2],
+                mean_label: mean_label.into(),
+                objective_curve: curve_label.map(|label| BayesianCurve {
+                    label: label.into(),
+                    points: Vec::new(),
+                }),
+                earlier_designs: Vec::new(),
+                earlier_label: earlier_label.into(),
+                new_designs: if new_design {
+                    vec![[lower, 0.0]]
+                } else {
+                    Vec::new()
+                },
+                acquisition: BayesianAcquisitionPanel {
+                    values: iteration.map(|_| vec![0.0; 2]),
+                    acquisition_kind: kind,
+                    ..stand_in_panel.clone()
+                },
+            };
+            bayesian_frame_svg(&stand_in, &options.figure, plot).map(drop)
         };
-        bayesian_frame_svg(&stand_in, &options.figure, plot).map(drop)
-    };
-    dry_run(None, false)?;
-    // An iteration frame lists `new design` in its legend only when its record evaluated a design.
-    for new_design in [true, false] {
-        if let Some(record) = selected
-            .iter()
-            .find(|record| (record.evaluated_points.nrows() > 0) == new_design)
-        {
-            dry_run(Some(record.iteration), new_design)?;
+    dry_run(None, false, BayesianScoreKind::Acquisition)?;
+    // An iteration frame lists `new design` in its legend only when its record evaluated a design,
+    // and its score kind sets the panel texts.
+    for kind in BayesianScoreKind::ALL {
+        for new_design in [true, false] {
+            if let Some(record) = selected.iter().find(|record| {
+                (record.evaluated_points.nrows() > 0) == new_design
+                    && score_kind(record.acquisition_kind) == kind
+            }) {
+                dry_run(Some(record.iteration), new_design, kind)?;
+            }
         }
     }
     // Evenly spaced points of a very narrow interval can round to one value, and the step of a
@@ -498,13 +521,47 @@ pub fn bayesian_progress_1d(
     figures.push(drawn("InitialData".into(), frame, options, plot)?);
     for record in selected {
         let previous_model = retained_model(&record.previous_surrogate)?;
-        let values = acquisition_scores(
-            acquisition_function,
-            grid.view(),
-            previous_model,
-            record.previous_best_value,
-            record.exploration,
-        )?;
+        let kind = score_kind(record.acquisition_kind);
+        let values = match kind {
+            BayesianScoreKind::Acquisition => acquisition_scores(
+                acquisition_function,
+                grid.view(),
+                previous_model,
+                record.previous_best_value,
+                record.exploration,
+            )?,
+            BayesianScoreKind::FeasibilityWeighted => {
+                let scores = acquisition_scores(
+                    acquisition_function,
+                    grid.view(),
+                    previous_model,
+                    record.previous_best_value,
+                    record.exploration,
+                )?;
+                let probability = retained_feasibility_model(record)?.probability(grid.view())?;
+                checked_scores(
+                    scores
+                        .iter()
+                        .zip(&probability)
+                        .map(|(score, pf)| score * pf)
+                        .collect(),
+                )?
+            }
+            BayesianScoreKind::Feasibility => checked_scores(
+                retained_feasibility_model(record)?
+                    .probability(grid.view())?
+                    .to_vec(),
+            )?,
+        };
+        // Probability alone lies in [0, 1], so its zero test uses the scale 1; the weighted score
+        // keeps the test of the acquisition, because `EI * PF <= EI`.
+        let zero_test = match kind {
+            BayesianScoreKind::Feasibility => Some(AcquisitionZeroTest {
+                scale: 1.0,
+                scale_label: "scale".into(),
+            }),
+            _ => panel.zero_test.clone(),
+        };
         let (mean, standard_deviation) =
             prediction(retained_model(&record.surrogate)?, grid.view())?;
         let (title, mean_label, earlier_label) = frame_texts(Some(record.iteration), initial_count);
@@ -526,6 +583,8 @@ pub fn bayesian_progress_1d(
                 .collect(),
             acquisition: BayesianAcquisitionPanel {
                 values: Some(values),
+                zero_test,
+                acquisition_kind: kind,
                 ..panel.clone()
             },
         };
@@ -538,9 +597,9 @@ pub fn bayesian_progress_1d(
 /// Return the scalar history of a Bayesian run for `designopt_plotting::bayesian_history_svg`.
 ///
 /// Input: a result of `designopt_point::bayesian` of any dimension. Only
-/// `initial_objective_value`, `n_iterations`, and the `iteration`, `objective_value`, and
-/// `predicted_improvement` of each retained record are read; no model is needed and nothing is
-/// called. Output: the history with the records in result order. `None` stays `None` (the view
+/// `initial_objective_value`, `n_iterations`, and the `iteration`, `objective_value`,
+/// `predicted_improvement`, and `acquisition_kind` of each retained record are read; no model is
+/// needed and nothing is called. Output: the history with the records in result order. `None` stays `None` (the view
 /// draws no initial point), and nonfinite values stay nonfinite (the view breaks its lines there),
 /// as in DesignOptPy. An empty `history` gives a history without records, which the view shows
 /// with its note. The function cannot fail.
@@ -554,6 +613,7 @@ pub fn bayesian_history(result: &BayesianOptimizationResult) -> BayesianHistory 
                 iteration: record.iteration,
                 objective_value: record.objective_value,
                 predicted_improvement: record.predicted_improvement.to_vec(),
+                acquisition_kind: score_kind(record.acquisition_kind),
             })
             .collect(),
         n_iterations: result.n_iterations,
@@ -601,6 +661,35 @@ fn retained_model(model: &Option<Rc<dyn SurrogateModel>>) -> Result<&dyn Surroga
             "the result does not retain a surrogate for this frame; rerun the optimization with BayesianOptions::retain_surrogates set and retained iteration history".into(),
         )
     })
+}
+
+/// Return the plotting score kind of a record kind; the two enums map one to one.
+fn score_kind(kind: BayesianAcquisitionKind) -> BayesianScoreKind {
+    match kind {
+        BayesianAcquisitionKind::Acquisition => BayesianScoreKind::Acquisition,
+        BayesianAcquisitionKind::FeasibilityWeighted => BayesianScoreKind::FeasibilityWeighted,
+        BayesianAcquisitionKind::Feasibility => BayesianScoreKind::Feasibility,
+    }
+}
+
+/// Return the retained feasibility model of a modeled-feasibility record, or the input error that
+/// names the retention option.
+fn retained_feasibility_model(record: &BayesianIteration) -> Result<&FeasibilityModel> {
+    record.previous_feasibility_model.as_ref().ok_or_else(|| {
+        DesignOptError::InvalidInput(
+            "the result does not retain a feasibility model for this frame; rerun the optimization with BayesianOptions::retain_surrogates set and retained iteration history".into(),
+        )
+    })
+}
+
+/// Return the scores of a frame after the score check: one finite nonnegative value per grid point.
+fn checked_scores(scores: Vec<f64>) -> Result<Vec<f64>> {
+    if scores.iter().any(|v| !(v.is_finite() && *v >= 0.0)) {
+        return Err(DesignOptError::Evaluation(
+            "acquisition_function must return one finite nonnegative value per grid point".into(),
+        ));
+    }
+    Ok(scores)
 }
 
 /// Return the mean and the response standard deviation of `model` on the grid.
@@ -686,6 +775,7 @@ fn acquisition_panel(
             scale,
             scale_label: label.into(),
         }),
+        acquisition_kind: BayesianScoreKind::Acquisition,
     }
 }
 

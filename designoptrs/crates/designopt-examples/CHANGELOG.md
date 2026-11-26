@@ -2,6 +2,41 @@
 
 ## Unreleased
 
+### Bayesian feasibility lesson on the library solver (P60; breaking)
+
+- **Breaking:** `bayesian_point_optimization` is now the port of the DesignOptPy lesson
+  `examples/simple_examples/bayesian_feasibility_search.py` on the library solver `designopt_point::bayesian` with
+  `BayesianOptions::modeled_feasibility`, the constraint tolerance 0, and `initial_evaluations = 2`, so only the two
+  supplied infeasible designs start the run and the first iterations seek feasibility. The option `--trial-batch-size N`
+  (default 100, the library default) replaces `--acquisition-starts N`, which is now an unknown argument. The lesson
+  prints the status, the evaluation counts, `model_fits`, `acquisition_rows`, the iterations, the analytic optimum, and
+  the best feasible observation with the texts of the Python lesson; `--diagnostics` adds one line per iteration with
+  the score kind, the largest probability of feasibility, and the converged acquisition searches. A saved run draws
+  `bayesian_observations.svg` with `overlay_svg` (feasible observations as green circles, infeasible ones as red
+  crosses, the analytic optima as dark plus signs) and writes `Results.json` with the keys of the Python lesson
+  (`status`, `n_iterations`, `model_fits`, `acquisition_rows`, `best_feasible`, `observations`, `acquisition_kinds`).
+  Result signal: the printed results, the figure, and the work counts change.
+- **Breaking:** retire the examples study `designopt_examples::bayesian` (`bayesian_point`, `bayesian_point_with_callbacks`,
+  `BayesianPointOptions`, `BayesianPointResult`, and their records) and its tests `bayesian_observed_incumbent.rs`,
+  `bayesian_point_target_alignment.rs`, `bayesian_warm_start.rs`, and `bayesian_empty_initial_design.rs`. The library
+  solver now holds its capabilities: modeled feasibility, the model-fit and acquisition-row budgets
+  (`max_model_fits`, `max_acquisition_rows`), and warm-started fits. Library tests of `designopt-point`
+  (`bayesian_modeled_feasibility.rs`, `bayesian_observation_ledger.rs`, and the existing Bayesian tests) protect the
+  behaviors of the retired tests. Dropped with the module, because DesignOptPy has no counterpart: response uncertainty
+  for the built-in acquisitions, the joint multi-output fit with its likelihood and fallback counters, and the count
+  `acquisition_searches`.
+- `bayesian_progress::bayesian_progress_1d` draws the score of a modeled-feasibility record: the acquisition times
+  `previous_feasibility_model.probability(grid)` for kind `feasibility_weighted`, and the probability alone (zero-test
+  scale 1) for kind `feasibility`, and passes the kind to the panel, so the frame names the score. A record of these kinds
+  without its feasibility model is the input error "the result does not retain a feasibility model for this frame; rerun
+  the optimization with BayesianOptions::retain_surrogates set and retained iteration history". `bayesian_history`
+  copies the kind of each record. Result signal: none for runs without modeled feasibility.
+- Compile-only updates for other P60 changes: `convex_hull_membership` passes `FacePointPreference::Center` to
+  `find_convex_hull_facet_normal_inside`; `product_family_demos::rejection_reason_name` names the three new rejection
+  reasons `nonfinite-linear-residual`, `linear-inequality`, and `linear-equality`; the `PreparedFamilyAssignment` literals
+  of `product_family_box_optimization`, `product_family_component_sharing`, and the UAV study take the new linear-row
+  fields from `Default`. Result signal: none.
+
 ### Tool demos
 
 - Add ten lessons, the ports of the DesignOptPy tool demos, each with an analytic or structural self-check that
