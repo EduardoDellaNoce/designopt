@@ -4,9 +4,10 @@
 //! Labeled numerical diagnostics with explicit coordinates and counted missing data.
 
 use crate::frame::{Handle, LegendEntry, Shape, marker_svg, scatter_marker};
+use crate::overlay::scaled_dash;
 use crate::style::{NEUTRAL_COLOR, is_light_color};
 use crate::{
-    Axis, AxisScale, Canvas, Decor, PlotOptions, Result, SvgPlot, escape, invalid,
+    Axis, AxisScale, Canvas, Decor, LinePattern, PlotOptions, Result, SvgPlot, escape, invalid,
     invalid_xml_character,
 };
 use std::fmt::Write;
@@ -137,8 +138,27 @@ pub fn diagnostic_svg(
     )
 }
 
+/// Plain lines drawn beneath the series of [`diagnostic_layout`], such as the contour layers of
+/// [`crate::contour_overlay_svg`]. Their points set the automatic axis ranges, and they are not
+/// counted in `plotted` or `skipped`.
+pub(crate) struct LayerLines {
+    /// Legend text; empty text gives no legend entry.
+    pub(crate) label: String,
+    /// Line color; a light color is drawn at 80 % of its lightness, as every line of the crate.
+    pub(crate) color: [u8; 3],
+    /// Stroke width in pixels, finite and positive.
+    pub(crate) line_width: f64,
+    /// Line pattern; dashes and dots scale with the stroke width.
+    pub(crate) pattern: LinePattern,
+    /// Finite polylines in data coordinates, each drawn as one connected line.
+    pub(crate) polylines: Vec<Vec<[f64; 2]>>,
+}
+
 /// Layout choices of other plot functions that draw through [`diagnostic_layout`].
 pub(crate) struct DiagnosticExtras {
+    /// Lines drawn first in the data area, beneath the bands, reference lines, and series.
+    /// Their legend entries come before the entries of the series.
+    pub(crate) layers: Vec<LayerLines>,
     /// One screen scale on both axes, for geometry in one physical unit.
     pub(crate) equal_aspect: bool,
     /// Line width that replaces the density rule, for example for contour segments, which are
@@ -172,6 +192,7 @@ pub(crate) struct DiagnosticExtras {
 impl Default for DiagnosticExtras {
     fn default() -> Self {
         Self {
+            layers: Vec::new(),
             equal_aspect: false,
             line_width: None,
             labels: Vec::new(),
@@ -285,7 +306,8 @@ pub(crate) fn diagnostic_layout(
                     .missing_cells
                     .iter()
                     .flat_map(|cell| [cell[0][0], cell[1][0]]),
-            ),
+            )
+            .chain(layer_points(&extras.layers).map(|p| p[0])),
         options.x_limits,
         x_scale,
     );
@@ -312,7 +334,8 @@ pub(crate) fn diagnostic_layout(
                     .missing_cells
                     .iter()
                     .flat_map(|cell| [cell[0][1], cell[1][1]]),
-            ),
+            )
+            .chain(layer_points(&extras.layers).map(|p| p[1])),
         options.y_limits,
         y_scale,
     );
@@ -348,6 +371,19 @@ pub(crate) fn diagnostic_layout(
         }
     };
     let mut legend = Vec::new();
+    // Layer keys are at least one pixel wide, so a thin background line stays visible in the
+    // legend; their dashes scale with the key width.
+    for layer in extras.layers.iter().filter(|layer| !layer.label.is_empty()) {
+        let width = layer.line_width.max(1.0);
+        legend.push(legend_entry(
+            &layer.label,
+            Handle::PatternLine {
+                color: layer.color,
+                width,
+                dash: scaled_dash(layer.pattern, width),
+            },
+        ));
+    }
     for (index, s) in series.iter().enumerate() {
         if s.label.is_empty() {
             continue;
@@ -479,6 +515,38 @@ pub(crate) fn diagnostic_layout(
             "<path d=\"{cells}\" fill=\"url(#missing)\" fill-opacity=\"0.6\" stroke=\"none\"/>"
         )
         .unwrap();
+    }
+    // Layers lie beneath everything else, one path per layer, labeled by an SVG title.
+    for layer in &extras.layers {
+        let mut path = String::new();
+        for line in &layer.polylines {
+            for (index, p) in line.iter().enumerate() {
+                let (px, py) = canvas.point(p[0], p[1]);
+                write!(
+                    path,
+                    "{}{px:.3},{py:.3}",
+                    if index == 0 { 'M' } else { 'L' }
+                )
+                .unwrap();
+            }
+        }
+        if path.is_empty() {
+            continue;
+        }
+        write!(
+            canvas.svg,
+            "<path d=\"{path}\" fill=\"none\" stroke=\"{}\" stroke-width=\"{}\"{} stroke-linejoin=\"round\">",
+            rgb(crate::frame::line_color(layer.color)),
+            layer.line_width,
+            scaled_dash(layer.pattern, layer.line_width)
+                .map(|dash| format!(" stroke-dasharray=\"{dash}\""))
+                .unwrap_or_default()
+        )
+        .unwrap();
+        if !layer.label.is_empty() {
+            write!(canvas.svg, "<title>{}</title>", escape(&layer.label)).unwrap();
+        }
+        canvas.svg.push_str("</path>");
     }
     // Reference lines lie behind the data, as dotted lines with a direct label.
     for r in references {
@@ -725,6 +793,13 @@ pub(crate) fn diagnostic_layout(
         canvas.svg.push_str("<g>");
     }
     Ok(canvas.finish_scaled(plotted, count - plotted - nonpositive, nonpositive))
+}
+
+/// Return every point of every polyline of `layers`, in drawing order.
+fn layer_points(layers: &[LayerLines]) -> impl Iterator<Item = [f64; 2]> + '_ {
+    layers
+        .iter()
+        .flat_map(|layer| layer.polylines.iter().flatten().copied())
 }
 
 /// Draw text with a white halo at screen coordinates, in a darker shade of `color`.

@@ -300,6 +300,7 @@ pub fn contour_svg(data: &ContourData, options: &PlotOptions) -> Result<SvgPlot>
         expanded.color_label = String::new();
     }
     let extras = DiagnosticExtras {
+        layers: Vec::new(),
         note: if options.color_label.is_empty() {
             String::new()
         } else {

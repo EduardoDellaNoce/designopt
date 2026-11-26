@@ -23,6 +23,8 @@ mod bayesian_progress;
 pub mod batch;
 mod candidate;
 mod chart;
+// Contour lines of sampled fields beneath labeled series (P32 G243).
+mod contour_overlay;
 mod diagnostic;
 mod engineering;
 // Region-state evolution figures of component SSO runs (G017).
@@ -82,6 +84,7 @@ pub use chart::{
     history_svg, history_xy_svg, intervals_svg, scatter_svg, scatter_svg_colored,
     scatter_svg_colored_with_boxes,
 };
+pub use contour_overlay::{ContourLayer, contour_overlay_svg};
 pub use designopt_core::{DesignOptError, Result};
 pub use diagnostic::{
     Band2d, CoordinateOrder, ReferenceLine, Series2d, SeriesStyle, diagnostic_svg,
@@ -209,9 +212,10 @@ pub struct PlotOptions {
     /// One screen scale on both axes, so that one data unit has the same length horizontally and
     /// vertically. `None` keeps the rule of each plot function: geometry views (truss, ellipse,
     /// two-coordinate convex hull, surrogate parity, 3D scenes) always use one scale, and spatial
-    /// views (scatter, boxes, heatmaps, contours, candidate slices, geometry overlays) use one scale when both axis
-    /// labels end with the same unit in parentheses, such as "(mm)". `Some(true)` or `Some(false)`
-    /// sets it for the spatial views, for the surrogate parity plot, and for [`diagnostic_svg`];
+    /// views (scatter, boxes, heatmaps, contours, contour overlays, candidate slices, geometry
+    /// overlays) use one scale when both axis labels end with the same unit in parentheses, such as
+    /// "(mm)". `Some(true)` or `Some(false)` sets it for the spatial views, for the surrogate parity
+    /// plot, and for [`diagnostic_svg`];
     /// with `None`, `diagnostic_svg` keeps independent scales. Truss, ellipse,
     /// two-coordinate convex hull, and 3D views keep one scale. The contour and pairwise panels of
     /// [`point_optimization_results_svg`] use one scale when their two design spans differ by at
