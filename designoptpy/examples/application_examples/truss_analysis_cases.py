@@ -1,0 +1,510 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+"""Analyze five planar and spatial trusses and draw their deformation, strain, and stress.
+
+Problem: solve the linear equilibrium of five pin-jointed trusses (two planar, three
+spatial) and report their displacements, support reactions, axial forces, strains, and
+stresses. The first case is small enough to check by hand.
+
+Assumptions: coordinates are in millimeters (mm) and forces in newtons (N). Every bar of
+every case has the cross-section area ``A = 100 mm^2`` and Young's modulus
+``E = 210000 N/mm^2`` (MPa). Displacements are then in mm, stresses in MPa, and strains are
+dimensionless. A support fixes a node coordinate at zero. The later cases use their
+coordinates as written with the same ``A`` and ``E``: they are illustrative calculations,
+not qualified designs. In the twelve-bar spatial case, the sixth bar (between the third and
+the fifth node) comes from an unverified model sketch; the lesson keeps it. The six-bar
+spatial case, a tetrahedron with mixed supports, is adapted from a course example (Purdue
+University CE297, Chapter 6, https://engineering.purdue.edu/~aprakas/CE297/CE297-Ch6.pdf).
+
+A call of :func:`run`, and also direct execution, prints for each case the displacements,
+reactions, axial forces (tension positive), geometric strain, constitutive strain, stress,
+and the equilibrium residual. After the first case, it prints the hand-statics check beside
+the computed values. It records this console output in a new
+``RESULTS/truss_analysis_cases/<timestamp>`` folder below the current folder and saves one
+figure per case, named after the case, for example ``two-bar-planar.png``. Each figure has
+three panels: the undeformed and the magnified deformed truss with its supports and loads,
+the bars colored by geometric strain, and the bars colored by stress. Then it shows the five
+figures and waits until their windows close. ``results_folder=None``, or the script option
+``--no-save``, writes no file. ``show_figures=False``, or ``--no-show``, shows no window.
+``keep_figures=True`` keeps the figures open after the call for interactive inspection.
+
+Theory: the direct stiffness method assembles one axial stiffness ``E A / L`` per bar into
+the equilibrium equations ``K u = f`` of the free node coordinates. The solved displacements
+``u`` give the bar extensions, the axial forces, and the support reactions. The geometric
+strain ``(|deformed| - |original|) / |original|`` uses the exact deformed bar lengths. The
+constitutive strain ``stress / E`` is the linear small-displacement strain. Both are close
+for small motion. A bar without axial force can still show a small geometric strain when its
+ends move across the bar, as the zero-force bars of the twelve-bar case show. The deformation
+figures magnify the displacements by ``deformation_scale`` for inspection; the scale changes
+no result.
+"""
+
+from __future__ import annotations
+
+import argparse
+import math
+from contextlib import nullcontext
+from dataclasses import dataclass
+from pathlib import Path
+from typing import TYPE_CHECKING, Final
+
+import numpy as np
+
+from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord
+from designoptpy.core.io import RunArchive
+from designoptpy.truss import TrussModel, TrussResult, analyze_truss, truss_strain
+
+if TYPE_CHECKING:
+    from matplotlib.axes import Axes
+    from matplotlib.figure import Figure
+
+CROSS_SECTION_AREA: Final = 100.0
+"""Cross-section area of every bar, mm^2."""
+
+YOUNGS_MODULUS: Final = 210_000.0
+"""Young's modulus of every bar, N/mm^2 (MPa)."""
+
+_T: Final = True
+_F: Final = False
+
+# Name, title, node positions (mm), fixed coordinates (True fixes), node forces (N), and bars
+# (zero-based node pairs) of each case, in table order.
+_CASE_DATA: Final = (
+    (
+        "two-bar-planar",
+        "Two-bar planar truss",
+        [[0.0, 0.0], [0.0, 1000.0 * math.sqrt(3.0)], [1000.0, 0.0]],
+        [[_T, _T], [_T, _T], [_F, _F]],
+        [[0.0, 0.0], [0.0, 0.0], [0.0, -1000.0]],
+        [[0, 2], [1, 2]],
+    ),
+    (
+        "six-bar-planar",
+        "Six-bar planar truss",
+        [[0.0, 0.0], [0.0, 1.0], [1.0, 0.0], [1.0, 1.0], [2.0, 0.5]],
+        [[_T, _T], [_T, _T], [_F, _F], [_F, _F], [_F, _F]],
+        [[0.0, 0.0], [0.0, 0.0], [0.0, 0.0], [0.0, 0.0], [0.0, -1000.0]],
+        [[0, 2], [1, 3], [1, 2], [2, 3], [2, 4], [3, 4]],
+    ),
+    (
+        "three-bar-spatial",
+        "Three-bar spatial truss",
+        [[0.0, 0.0, 0.0], [0.0, 0.5, 1.0], [0.0, 1.0, 0.0], [0.5, 0.5, 0.5]],
+        [[_T, _T, _T], [_T, _T, _T], [_T, _T, _T], [_F, _F, _F]],
+        [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, -1000.0]],
+        [[0, 3], [1, 3], [2, 3]],
+    ),
+    (
+        "twelve-bar-spatial",
+        "Twelve-bar spatial truss",
+        [
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [0.0, 1.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 0.0, 1.0],
+            [1.0, 1.0, 0.0],
+            [2.0, 0.5, 0.5],
+        ],
+        [[_T, _T, _T]] * 3 + [[_F, _F, _F]] * 4,
+        [[0.0, 0.0, 0.0]] * 6 + [[0.0, 0.0, -1000.0]],
+        # The sixth bar, [2, 4], comes from an unverified model sketch.
+        [
+            [0, 3],
+            [1, 4],
+            [2, 5],
+            [0, 4],
+            [2, 3],
+            [2, 4],
+            [3, 4],
+            [4, 5],
+            [3, 5],
+            [3, 6],
+            [4, 6],
+            [5, 6],
+        ],
+    ),
+    (
+        "six-bar-spatial",
+        "Six-bar spatial truss",
+        [[0.0, 4.8, 0.0], [-0.8, 0.0, 2.1], [2.0, 0.0, 0.0], [-0.8, 0.0, -2.1]],
+        [[_F, _F, _F], [_T, _T, _T], [_F, _T, _F], [_T, _T, _F]],
+        [[0.0, -2184.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]],
+        [[0, 1], [0, 2], [0, 3], [1, 2], [1, 3], [2, 3]],
+    ),
+)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True, eq=False)
+class TrussCase(ImmutableArrayRecord):
+    """Model and response of one truss case.
+
+    Attributes
+    ----------
+    name : str
+        Case name: ``"two-bar-planar"``, ``"six-bar-planar"``, ``"three-bar-spatial"``,
+        ``"twelve-bar-spatial"``, or ``"six-bar-spatial"``.
+    title : str
+        Printed and figure title, for example ``"Two-bar planar truss"``.
+    model : TrussModel
+        Geometry (mm), bar properties (mm^2, MPa), loads (N), and supports.
+    result : TrussResult
+        Displacements (mm), reactions (N), axial forces (N, tension positive), constitutive
+        strain ``stress / E``, and stress (MPa).
+    geometric_strain : numpy.ndarray of shape (n_bars,)
+        Engineering strain of each bar from the exact deformed length.
+    """
+
+    name: str
+    title: str
+    model: TrussModel
+    result: TrussResult
+    geometric_strain: FloatArray
+
+
+def truss_cases() -> tuple[tuple[str, str, TrussModel], ...]:
+    """Return the name, the title, and the model of each of the five truss cases.
+
+    No inputs.
+
+    Returns
+    -------
+    tuple of (str, str, TrussModel)
+        The cases in the order two-bar planar, six-bar planar, three-bar spatial, twelve-bar
+        spatial, and six-bar spatial. Each model has the area 100 mm^2 and Young's modulus
+        210000 MPa on every bar and a Boolean support mask (True fixes a coordinate at zero).
+    """
+    return tuple(
+        (
+            name,
+            title,
+            TrussModel(
+                node_positions=np.array(positions, dtype=np.float64),
+                connectivity=np.array(bars, dtype=np.int64),
+                cross_section_areas=np.full(len(bars), CROSS_SECTION_AREA),
+                young_moduli=np.full(len(bars), YOUNGS_MODULUS),
+                node_forces=np.array(forces, dtype=np.float64),
+                prescribed_displacements=np.array(fixed, dtype=np.bool_),
+            ),
+        )
+        for name, title, positions, fixed, forces, bars in _CASE_DATA
+    )
+
+
+def run(
+    *,
+    deformation_scale: float = 1000.0,
+    results_folder: str | Path | None = "RESULTS",
+    show_figures: bool = True,
+    keep_figures: bool = False,
+) -> tuple[TrussCase, ...]:
+    """Solve the five trusses, print their responses, and draw one three-panel figure each.
+
+    Parameters
+    ----------
+    deformation_scale : float, default=1000.0
+        Display magnification of the displacements in the deformation panels; a finite
+        nonzero number. It changes no computed result.
+    results_folder : str, pathlib.Path, or None, default="RESULTS"
+        Parent of a new ``<results_folder>/truss_analysis_cases/<timestamp>`` run folder.
+        A relative path starts at the current folder. The run folder receives
+        ``Console Output.txt``, a copy of the console output of the call, and one figure per
+        case, ``<case name>.png``. None writes no file.
+    show_figures : bool, default=True
+        Show the five figures after the run folder closes. Without ``keep_figures``, the call
+        waits until the user closes the windows, and then it closes the figures.
+    keep_figures : bool, default=False
+        Keep the figures open as pyplot figures after the call. With ``show_figures``, the
+        windows open without waiting. Without ``show_figures``, nothing is displayed until
+        the caller calls ``pyplot.show()``. With ``results_folder=None`` and both options
+        False, the call draws no figure.
+
+    Returns
+    -------
+    tuple of TrussCase
+        One record per case, in the order of :func:`truss_cases`.
+
+    Raises
+    ------
+    TypeError
+        If ``deformation_scale`` is not a real number (a Boolean is rejected), or
+        ``show_figures`` or ``keep_figures`` is not a Boolean.
+    ValueError
+        If ``deformation_scale`` is zero or not finite. These checks run before the run
+        folder is created.
+
+    Notes
+    -----
+    Hand statics of the first case: the horizontal bar is 1000 mm long, and the inclined bar
+    is 2000 mm long with the direction ``[-1/2, sqrt(3)/2]`` toward its support. Vertical
+    equilibrium of the free node gives ``sqrt(3) T2 / 2 = 1000 N``, so
+    ``T2 = 2000 / sqrt(3) N``; horizontal equilibrium gives ``T1 = -T2 / 2 = -1000 / sqrt(3) N``.
+    The extension ``T L / (E A)`` of each bar then gives the free-node displacement
+    ``[-1 / (21 sqrt(3)), -1/7] mm`` and the stresses ``[-10 / sqrt(3), 20 / sqrt(3)] MPa``.
+    A figure that fails to draw or save is closed before the error propagates.
+    """
+    if isinstance(deformation_scale, (bool, np.bool_)) or not isinstance(
+        deformation_scale, (int, float, np.integer, np.floating)
+    ):
+        raise TypeError(
+            "deformation_scale must be a finite nonzero number; "
+            f"received {type(deformation_scale).__name__}"
+        )
+    deformation_scale = float(deformation_scale)
+    if not math.isfinite(deformation_scale) or deformation_scale == 0.0:
+        raise ValueError(
+            f"deformation_scale must be a finite nonzero number; received {deformation_scale!r}"
+        )
+    for name, switch in (("show_figures", show_figures), ("keep_figures", keep_figures)):
+        if not isinstance(switch, bool):
+            raise TypeError(f"{name} must be a Boolean; received {type(switch).__name__}")
+    cases: list[TrussCase] = []
+    figures: list[Figure] = []
+    with (
+        nullcontext()
+        if results_folder is None
+        else RunArchive("truss_analysis_cases", results_folder=Path(results_folder))
+    ) as archive:
+        if archive is not None:
+            print(f"Run folder: {archive.path}", flush=True)
+        print(
+            f"Units: mm, N, MPa; every bar has A = {CROSS_SECTION_AREA:g} mm^2 and "
+            f"E = {YOUNGS_MODULUS:g} MPa. Tension is positive.",
+            flush=True,
+        )
+        for name, title, model in truss_cases():
+            result = analyze_truss(model)
+            geometric_strain = truss_strain(
+                model.node_positions, result.displacements, model.connectivity
+            )
+            case = TrussCase(
+                name=name,
+                title=title,
+                model=model,
+                result=result,
+                geometric_strain=geometric_strain,
+            )
+            cases.append(case)
+            _print_case(case)
+            if name == "two-bar-planar":
+                _print_hand_check(case)
+            if name == "twelve-bar-spatial":
+                print(
+                    "The sixth bar (nodes 2 and 4, zero-based) comes from an unverified model "
+                    "sketch. Bars without axial force still show a small geometric strain, "
+                    "because their ends move across the bar; their constitutive strain is zero.",
+                    flush=True,
+                )
+        print(
+            f"The deformation panels magnify the displacements {deformation_scale:g} times. "
+            "The scale changes no computed result.",
+            flush=True,
+        )
+        # The figures are drawn only when they are saved, shown, or kept.
+        if archive is not None or show_figures or keep_figures:
+            # Matplotlib loads only when a figure is drawn.
+            import matplotlib.pyplot as plt
+
+            from designoptpy.core.plotting.style import figure_style
+
+            # plt.ioff() keeps an interactive session from showing a figure before the show
+            # step. figure_style() gives the figures the font and sizes of the library views.
+            with plt.ioff(), plt.rc_context(figure_style()):
+                try:
+                    for case in cases:
+                        spatial = case.model.node_positions.shape[1] == 3
+                        # Three-dimensional panels need more width for the z label and the
+                        # colorbar beside it.
+                        figure = plt.figure(figsize=(15.0, 5.0) if spatial else (12.0, 4.4))
+                        figures.append(figure)
+                        panels = figure.subplots(
+                            1, 3, subplot_kw={"projection": "3d"} if spatial else None
+                        )
+                        _draw_case(list(panels), case, deformation_scale)
+                        figure.suptitle(case.title)
+                        if archive is not None:
+                            assert archive.path is not None
+                            figure.savefig(archive.path / f"{case.name}.png", dpi=150)
+                except BaseException:
+                    for created in figures:
+                        plt.close(created)
+                    raise
+    if figures:
+        if show_figures:
+            # A blocking show returns when the user closes the windows.
+            plt.show(block=not keep_figures)
+        if not keep_figures:
+            for figure in figures:
+                plt.close(figure)
+    return tuple(cases)
+
+
+def _print_case(case: TrussCase) -> None:
+    """Print the response of one case and its equilibrium residual.
+
+    Parameters
+    ----------
+    case : TrussCase
+        Solved case.
+
+    Returns
+    -------
+    None
+        The function prints a separator, the title, one row per node for the displacements
+        and reactions, one row each for the bar responses, and the largest absolute
+        coordinate of ``sum(reactions) + sum(loads)``.
+    """
+    result, model = case.result, case.model
+    print("=" * 72, flush=True)
+    print(f"{case.title} ({case.name})", flush=True)
+    with np.printoptions(precision=6, suppress=False, linewidth=96):
+        print(f"Displacements (mm), one row per node:\n{result.displacements}", flush=True)
+        print(f"Reactions (N), one row per node:\n{result.reactions}", flush=True)
+        print(f"Axial forces (N, tension positive): {result.axial_force}", flush=True)
+        print(f"Geometric strain (-):               {case.geometric_strain}", flush=True)
+        print(f"Constitutive strain stress / E (-): {result.strain}", flush=True)
+        print(f"Stress (MPa):                       {result.stress}", flush=True)
+    residual = result.reactions.sum(axis=0) + model.node_forces.sum(axis=0)
+    print(
+        f"Equilibrium: largest |sum(reactions) + sum(loads)| = {np.max(np.abs(residual)):.3g} N",
+        flush=True,
+    )
+
+
+def _print_hand_check(case: TrussCase) -> None:
+    """Print the hand statics of the two-bar case beside the computed values.
+
+    Parameters
+    ----------
+    case : TrussCase
+        Solved two-bar planar case.
+
+    Returns
+    -------
+    None
+        The function prints the hand-derived axial forces, free-node displacement, and
+        stresses next to the computed ones.
+    """
+    root3 = math.sqrt(3.0)
+    hand_forces = np.array([-1000.0 / root3, 2000.0 / root3])
+    hand_displacement = np.array([-1.0 / (21.0 * root3), -1.0 / 7.0])
+    hand_stress = np.array([-10.0 / root3, 20.0 / root3])
+    print(
+        "Hand statics: sqrt(3) T2 / 2 = 1000 N gives T2 = 2000/sqrt(3) N; T1 = -T2/2.",
+        flush=True,
+    )
+    with np.printoptions(precision=9, suppress=False):
+        print(
+            f"  axial forces (N):       hand {hand_forces}, computed {case.result.axial_force}",
+            flush=True,
+        )
+        print(
+            f"  free-node displacement: hand {hand_displacement}, computed "
+            f"{case.result.displacements[2]} (mm)",
+            flush=True,
+        )
+        print(
+            f"  stresses (MPa):         hand {hand_stress}, computed {case.result.stress}",
+            flush=True,
+        )
+
+
+def _draw_case(panels: list[Axes], case: TrussCase, deformation_scale: float) -> None:
+    """Draw the deformation, geometric-strain, and stress panels of one case.
+
+    Parameters
+    ----------
+    panels : list of matplotlib.axes.Axes
+        Three empty destination axes, two- or three-dimensional to match the case.
+    case : TrussCase
+        Solved case.
+    deformation_scale : float
+        Display magnification of the displacements in the first panel.
+
+    Returns
+    -------
+    None
+        The function draws into the three axes.
+
+    Notes
+    -----
+    The first panel draws the undeformed truss as a light dashed reference and the magnified
+    deformed truss as the solid result, with the supports and loads. The two response panels
+    draw the undeformed truss colored by the response; a signed response uses the signed
+    color scale, and compression bars are dashed.
+    """
+    from mpl_toolkits.mplot3d.axes3d import Axes3D
+
+    from designoptpy.truss.plotting import (
+        plot_truss_deformation,
+        plot_truss_element_response,
+        plot_truss_supports_and_loads,
+    )
+
+    model = case.model
+    positions, connectivity = model.node_positions, model.connectivity
+    deformation, strain, stress = panels
+    undeformed, deformed = plot_truss_deformation(
+        deformation,
+        positions,
+        connectivity,
+        node_displacements=case.result.displacements,
+        deformation_scale=deformation_scale,
+    )
+    # The library sets no legend labels on the two collections.
+    undeformed.set_label("undeformed")
+    if deformed is not None:
+        deformed.set_label(f"deformed (x{deformation_scale:g})")
+    plot_truss_supports_and_loads(
+        deformation,
+        positions,
+        model.prescribed_displacements,
+        model.node_forces,
+        connectivity=connectivity,
+    )
+    deformation.legend(fontsize="small")
+    deformation.set_title("Deformation")
+    # On three-dimensional axes, a wider gap keeps the colorbar clear of the z label.
+    gap = {"pad": 0.16} if positions.shape[1] == 3 else {}
+    plot_truss_element_response(
+        strain,
+        positions,
+        connectivity,
+        case.geometric_strain,
+        colorbar_options={"label": "geometric strain (-)", **gap},
+    )
+    strain.set_title("Geometric strain")
+    plot_truss_element_response(
+        stress,
+        positions,
+        connectivity,
+        case.result.stress,
+        colorbar_options={"label": "stress (MPa)", **gap},
+    )
+    stress.set_title("Stress")
+    for axes in panels:
+        axes.set_aspect("equal")
+        axes.set_xlabel("x (mm)")
+        axes.set_ylabel("y (mm)")
+        if isinstance(axes, Axes3D):
+            axes.set_zlabel("z (mm)")
+            # A slightly smaller box leaves room for the tick labels inside the panel.
+            limits = (axes.get_xlim(), axes.get_ylim(), axes.get_zlim())
+            axes.set_box_aspect([upper - lower for lower, upper in limits], zoom=0.85)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(
+        description=(
+            "Analyze five planar and spatial trusses, record the run below RESULTS in the "
+            "current folder, and show the figures."
+        )
+    )
+    parser.add_argument("--no-save", action="store_true", help="write no file")
+    parser.add_argument("--no-show", action="store_true", help="show no figure window")
+    arguments = parser.parse_args()
+    run(
+        results_folder=None if arguments.no_save else "RESULTS",
+        show_figures=not arguments.no_show,
+    )

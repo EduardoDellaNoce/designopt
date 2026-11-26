@@ -924,6 +924,16 @@ def region_limit_line_search(
 
     Steps are measured in units of each direction vector, so the point at step ``s`` is
     ``initial + s * direction``. A zero direction has a box-boundary step of zero.
+
+    The criterion receives only points inside the inclusive design space. A step never
+    exceeds the box-boundary step, so the exact ray point lies in the box, but rounding of
+    ``initial + s * direction`` can place a face point a few units in the last place outside
+    it. The search clips each finite ray point to the box bounds before every criterion call:
+    in the sequential first search, the batched first search, and the bisection. The clip
+    changes only such rounded points. Without it, a criterion that maps rows to other
+    coordinates can reject a face point; the hit-and-run sampler, for example, then raised a
+    domain error for every region that reaches a box face. The Rust hit-and-run chain uses
+    the same rule (free coordinates are clipped to ``[0, 1]``).
     """
 
     initial = as_samples(initial_points)
@@ -986,6 +996,9 @@ def region_limit_line_search(
     else:
         increments = None
         first_probe = maximum.copy()
+    # Every ray point is clipped to these inclusive bounds before the criterion call.
+    box_lower = design_space.lower
+    box_upper = design_space.upper
     batched = None
     if batch_first_search and mode != "none":
         batched = _batched_first_search(
@@ -994,13 +1007,15 @@ def region_limit_line_search(
             direction,
             initial_state,
             _probe_ladder(first_probe, maximum, increments, max_iterations),
+            box_lower,
+            box_upper,
         )
     if batched is not None:
         lower, upper, has_boundary = batched
     else:
         lower = np.zeros(initial.shape[0], dtype=np.float64)
         upper = first_probe
-        current = _ray_state(region_criterion, initial, upper, direction)
+        current = _ray_state(region_criterion, initial, upper, direction, box_lower, box_upper)
         has_boundary = current != initial_state
         active = (~has_boundary) & (upper < maximum)
         for _ in range(max_iterations):
@@ -1015,7 +1030,12 @@ def region_limit_line_search(
                 upper[active] = maximum[active]
             active_indices = np.flatnonzero(active)
             current[active] = _ray_state(
-                region_criterion, initial[active], upper[active], direction[active]
+                region_criterion,
+                initial[active],
+                upper[active],
+                direction[active],
+                box_lower,
+                box_upper,
             )
             has_boundary[active_indices] = current[active_indices] != initial_state[active_indices]
             active = (~has_boundary) & (upper < maximum)
@@ -1036,7 +1056,7 @@ def region_limit_line_search(
             # A midpoint equal to an endpoint cannot change any bracket.
             if np.all((middle == low) | (middle == high)):
                 break
-            state = _ray_state(region_criterion, origin, middle, ray)
+            state = _ray_state(region_criterion, origin, middle, ray, box_lower, box_upper)
             same = state == state_zero
             low[same] = middle[same]
             high[~same] = middle[~same]
@@ -1098,6 +1118,8 @@ def _batched_first_search(
     directions: FloatArray,
     initial_state: BoolArray,
     ladder: FloatArray,
+    box_lower: FloatArray,
+    box_upper: FloatArray,
 ) -> tuple[FloatArray, FloatArray, BoolArray] | None:
     """Evaluate a complete probe ladder in one criterion call and bracket the first change.
 
@@ -1111,6 +1133,8 @@ def _batched_first_search(
         Criterion state at each origin.
     ladder : numpy.ndarray of shape (n_rays, n_probes)
         Probe steps from :func:`_probe_ladder`; NaN marks no probe.
+    box_lower, box_upper : numpy.ndarray of shape (n_dimensions,)
+        Inclusive bounds of the design space.
 
     Returns
     -------
@@ -1122,7 +1146,8 @@ def _batched_first_search(
 
     Notes
     -----
-    The ray points use the expression of :func:`_ray_state`, so each point has the bits of
+    The ray points use the expression of :func:`_ray_state`, including the clip to the
+    inclusive box bounds after the finiteness check. Each point therefore has the bits of
     the point that the sequential search evaluates at the same step.
     """
     rays, columns = np.nonzero(~np.isnan(ladder))
@@ -1132,6 +1157,7 @@ def _batched_first_search(
         np.add(points, origins[rays], out=points)
     if not np.all(np.isfinite(points)):
         return None
+    np.clip(points, box_lower, box_upper, out=points)
     changed = np.zeros(ladder.shape, dtype=np.bool_)
     changed[rays, columns] = _criterion_state(criterion, points) != initial_state[rays]
     has_boundary = np.any(changed, axis=1)
@@ -1261,6 +1287,8 @@ def _ray_state(
     origins: FloatArray,
     steps: FloatArray,
     directions: FloatArray,
+    box_lower: FloatArray,
+    box_upper: FloatArray,
 ) -> BoolArray:
     """Evaluate the region predicate at the ray points ``origin + step * direction``.
 
@@ -1272,6 +1300,8 @@ def _ray_state(
         Ray origins and directions with one ray per row.
     steps : numpy.ndarray
         One step per ray, at most the box-boundary step of that ray.
+    box_lower, box_upper : numpy.ndarray
+        Inclusive bounds of the design space, one entry per coordinate.
 
     Returns
     -------
@@ -1288,7 +1318,15 @@ def _ray_state(
     -----
     The exact ray point lies inside the finite box, because the step never exceeds the box
     limit. Rounding of ``step * direction`` at a face near the float64 limit can still
-    overflow. The check keeps an infinite coordinate from reaching the predicate.
+    overflow. The finiteness check keeps an infinite coordinate from reaching the predicate.
+    Rounding can also place a face point a few units in the last place outside the box. The
+    function therefore clips each finite point to the inclusive box bounds before the
+    predicate call. The clip changes only such rounded points, so the predicate always
+    receives in-box rows. A predicate that maps the rows to other coordinates, such as
+    :meth:`Box.interpolate` of the hit-and-run sampler, then does not reject a face point.
+    The Rust hit-and-run chain applies the same rule: free coordinates are clipped to
+    ``[0, 1]``. The clip runs after the finiteness check, so an overflowed coordinate still
+    raises instead of becoming a face value.
     The points are formed in one buffer: the product, then the sum in place. Products and
     sums commute exactly, so the points equal ``origins + steps * directions``.
     """
@@ -1299,4 +1337,5 @@ def _ray_state(
         raise ValueError(
             "a ray point is not finite, outside the float64 range; rescale the coordinates"
         )
+    np.clip(points, box_lower, box_upper, out=points)
     return _criterion_state(criterion, points)

@@ -105,6 +105,8 @@ Edge cases of the built-in scorers:
 - Custom good and bad scorers can replace the defaults.
   Labels always come from the deficits, not from the sign of a score.
 
+[performance_score_contour.py](../../examples/simple_examples/performance_score_contour.py) maps a grid of two measures to deficits, labels, and scores and draws the score contours.
+
 ### Infinite values and model rejection
 
 - Requirement scoring treats negative-infinity deficits as inactive requirements.
@@ -329,6 +331,8 @@ Two NumPy terms apply to these functions:
 - Per-coordinate bounds apply across sample rows through NumPy broadcasting, which expands compatible shapes during arithmetic.
   An axis with one entry is a singleton dimension. NumPy can expand it to match a longer compatible axis.
 
+[bounding_box_samples.py](../../examples/simple_examples/bounding_box_samples.py) fits strict and relaxed bounding boxes (`bounding_boxes`) to labeled samples and marks their boundary and shape-definition samples.
+
 ### Ellipsoids
 
 Ellipsoid membership uses local principal-axis coordinates divided by the corresponding semi-axis lengths.
@@ -336,11 +340,13 @@ Principal axes are perpendicular directions aligned with the ellipsoid.
 Each semi-axis length runs from the center to the boundary.
 The method does not require the explicit quadratic-form matrix.
 The section "Supported numeric domain" states the radius and `quadratic_form` signals outside the domain.
+[ellipse_classification.py](../../examples/simple_examples/ellipse_classification.py) classifies Latin-hypercube samples against a rotated ellipse and a rotated ellipsoid with `normalized_radius_squared`.
 
 ### Convex hulls
 
 A convex-hull facet is a boundary face.
 Facet construction requires points that span every coordinate direction.
+[convex_hull_membership.py](../../examples/simple_examples/convex_hull_membership.py) compares the facet-normal and the linear-programming membership tests, also for a segment that spans no area.
 
 The affine rank of a point set is the dimension of the smallest affine subspace (a point, a line, a plane, and so on) that contains every point.
 `compute_affine_rank(points)` returns it as an integer in `[0, d]` for `d` coordinates, or `None` when it is unavailable.
@@ -505,6 +511,10 @@ Distance rankings:
   If a ladder point is not finite, the search falls back to the sequential first search.
 - A distance to a box face, a box-boundary step, or a ray point that is not finite raises `ValueError`.
   An example is a direction of 1e-320.
+- The criterion receives only in-box points. Rounding can place a face point a few units in the last place outside the box,
+  so the search clips each finite ray point to the inclusive box bounds before every criterion call.
+  The clip changes only such rounded points. The hit-and-run sampler maps the points to physical coordinates, which rejects any
+  point outside the box, so without the clip a region that reaches a box face stopped the chain.
 - A nearest-boundary interpretation requires one membership transition along the ray.
   Multiple transitions or narrow intervals can fall between probes.
   No sampled change does not prove that no transition exists.
@@ -638,6 +648,7 @@ A Generator is used directly, an integer seed creates a new seeded generator, an
 Each generator retains state that determines later draws. Reusing its initial state reproduces its draws.
 
 `designoptpy.core.sampling` provides random, full-factorial, Latin-hypercube, and hit-and-run samplers.
+[sampling_methods.py](../../examples/simple_examples/sampling_methods.py), [runge_kutta_oscillator.py](../../examples/simple_examples/runge_kutta_oscillator.py), and [signal_filtering.py](../../examples/simple_examples/signal_filtering.py) are short lessons for the samplers, the Runge-Kutta integrator, and the signal filters of this section.
 
 ### Latin-hypercube sampling
 
@@ -886,6 +897,7 @@ Higher-order interpolation can exceed the channel range; the result clips each c
 `colormap_cmocean(invert=True)` uses its dedicated inverted palette data from the optional cmocean package.
 Paul Tol's nightfall and iridescent intermediate colors follow his
 [Figure 14 and Figure 20 definitions](https://sronpersonalpages.nl/~pault/).
+[color_gallery.py](../../examples/simple_examples/color_gallery.py) draws every palette and colormap of this section and the role colors and colormaps of the figure style.
 
 ## Supported numeric domain
 

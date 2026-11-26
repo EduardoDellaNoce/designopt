@@ -19,6 +19,19 @@ Each component distribution and the X-Ray application has its own changelog:
   mathematical examples and benchmark studies, and physical applications.
   The applications cover trusses, bars with varying area, a bead slide, car crashes, an X-Ray session, and quadrotor drones.
   The examples have no changelog of their own.
+- Examples: ten new lessons teach the numerical tools with fixed inputs and printed reference values. Nine are in
+  `examples/simple_examples/` (section "Numerical tool demos" of its README), and one is in `examples/application_examples/`.
+  `convex_hull_membership.py` compares facet-normal and linear-programming hull membership, also for a segment without a hull.
+  `ellipse_classification.py` classifies Latin-hypercube samples against a rotated ellipse and ellipsoid and compares the inside
+  fractions with the exact area and volume ratios. `bounding_box_samples.py` fits strict and relaxed bounding boxes and marks
+  boundary and shape-definition samples. `sampling_methods.py` compares random, Latin-hypercube, hit-and-run, and full factorial
+  samples on three regions. `runge_kutta_oscillator.py` compares Runge-Kutta methods with the analytic oscillator and shows the
+  energy growth of Forward Euler. `signal_filtering.py` compares Spencer smoothing, low-pass and derivative filters, a chunked
+  filter run, and the two time-constant policies. `coefficient_extraction.py` recovers two known polynomials, checks the symbolic
+  Hessian `H = 2 Q`, and saves `coefficients.json`. `color_gallery.py` draws every palette and colormap.
+  `performance_score_contour.py` maps a grid of two measures to deficits, good/bad labels, and scores.
+  `truss_analysis_cases.py` solves five planar and spatial trusses with a hand-statics check and draws their deformation, strain,
+  and stress. Every lesson except `coefficient_extraction.py` saves and shows figures and accepts `--no-show`.
 - Learning workflows accept `results_folder` for a new timestamped console log and their figures.
   They keep their existing typed return values and copy no source files into run folders.
   Box and component tutorials expose their typed search settings and random generators.

@@ -177,6 +177,10 @@ This distribution is the shared foundation of the DesignOptPy family. Import it 
   Other MCC values change by at most a few units in the last place; for example, `fp, fn, tp, tn = 2, 1, 3, 4` gives
   `0.40824829046386296` instead of `0.4082482904638629`. The MCC is still NaN when a marginal sum is zero. `classification_metrics`
   keeps the plain formula, because its integer label counts cannot underflow.
+- `region_limit_line_search` clips each ray point to the box before it calls the region criterion. Before, rounding could place a face
+  point outside the box, and `point_hit_and_run_sample` then raised `ValueError` for every region that reaches a box face.
+  Result-signal change: such calls now return samples; other callers of `region_limit_line_search` (SSO and surrogate sampling) can see
+  criterion inputs that differ from before by rounding only.
 - `WorkbookModelData` has five read-only row diagnostics: `invalid_design_rows`, `invalid_measure_rows`, `complete_rows`,
   `invalid_design_rows_by_column`, and `invalid_measure_rows_by_column`. Each holds ascending zero-based data-row indices
   (`int64`) that skip the header row. A row is invalid when a value is NaN or infinite, and complete when every design and

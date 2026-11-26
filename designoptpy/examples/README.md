@@ -82,7 +82,8 @@ A script run and a plain function call print, save, and show the same output.
 - The run first prints the path of a new run folder, `RESULTS/<workflow>/<timestamp>`, below the current folder.
 - The run folder holds `Console Output.txt`, a copy of the console output while the run folder is open.
   It also holds the saved figures and copied input data, such as the X-Ray workbook.
-  It never holds copies of source files.
+  `coefficient_extraction.py` also saves its recovered coefficients there as `coefficients.json`.
+  The run folder never holds copies of source files.
 - An example with figures saves them in the run folder as Portable Network Graphics (PNG) files.
   The continuous-area study also saves each figure as a PDF file.
   After the run folder closes, the example shows the figures in windows.
@@ -98,8 +99,8 @@ These scripts have figures or a window:
 | Folder | Scripts with figures or a window |
 | --- | --- |
 | [tutorials](tutorials/README.md) | `tutorial_02_box_solution_space.py`, `tutorial_03_surrogate_model.py`, `tutorial_06_point_optimization.py`, `tutorial_09_component_solution_space.py`, and `starting_recipes.py` |
-| [simple_examples](simple_examples/README.md) | `inspect_optimization_decisions.py` and `visualize_benchmark_functions.py` |
-| [application_examples](application_examples/README.md) | `continuous_area_stiffness.py`, `uav_product_family.py`, `xray_session.py`, and `xray_stored_data.py` |
+| [simple_examples](simple_examples/README.md) | `inspect_optimization_decisions.py`, `visualize_benchmark_functions.py`, and the numerical tool demos `convex_hull_membership.py`, `ellipse_classification.py`, `bounding_box_samples.py`, `sampling_methods.py`, `runge_kutta_oscillator.py`, `signal_filtering.py`, `color_gallery.py`, and `performance_score_contour.py` |
+| [application_examples](application_examples/README.md) | `continuous_area_stiffness.py`, `truss_analysis_cases.py`, `uav_product_family.py`, `xray_session.py`, and `xray_stored_data.py` |
 
 The other scripts draw no figure.
 
@@ -201,14 +202,24 @@ The tutorials are all short; the [tutorial guide](tutorials/README.md#relative-r
 | `simple_examples/geometric_models.py` | about 0.2 | none | short |
 | `simple_examples/point_optimization.py` | about 0.7 | none | short |
 | `simple_examples/product_family_design.py` | about 0.7 | none | short |
+| `simple_examples/runge_kutta_oscillator.py` | about 0.7 | none | short |
+| `simple_examples/performance_score_contour.py` | about 0.8 | none | short |
+| `simple_examples/bounding_box_samples.py` | about 0.9 | none | short |
+| `simple_examples/convex_hull_membership.py` | about 0.9 | none | short |
+| `simple_examples/signal_filtering.py` | about 0.9 | none | short |
 | `simple_examples/data_to_model_to_solution_space.py` | about 1.1 | none | short |
+| `simple_examples/coefficient_extraction.py` | about 1.3 | none | short |
+| `simple_examples/ellipse_classification.py` | about 1.4 | none | short |
+| `simple_examples/color_gallery.py` | about 1.6 | none | short |
 | `simple_examples/visualize_benchmark_functions.py` | about 1.8 | none | short |
 | `simple_examples/inspect_optimization_decisions.py` | about 2.3 | none | short |
+| `simple_examples/sampling_methods.py` | about 7 | none | short |
 | `simple_examples/benchmarking_solution_compensation_spaces.py` | about 140 | about 2.5 | long |
 | `simple_examples/benchmarking_surrogate.py` | about 150 | about 1.9 | long |
 | `application_examples/quadrotor_uav.py` | about 0.3 | none | short |
 | `application_examples/truss_analysis.py` | about 0.6 | none | short |
 | `application_examples/engineering_applications.py` | about 0.7 | none | short |
+| `application_examples/truss_analysis_cases.py` | about 2.1 | none | short |
 | `application_examples/xray_session.py` | about 3 | none | short |
 | `application_examples/uav_seed_search.py` | about 3.5 | none | short |
 | `application_examples/xray_stored_data.py` | about 4 | none | short |
@@ -217,6 +228,12 @@ The tutorials are all short; the [tutorial guide](tutorials/README.md#relative-r
 
 The default runs of the four long studies were not measured again.
 Their values come from earlier measurements, which also opened no window.
+
+The rows of the ten tool lessons, the [numerical tool demos](simple_examples/README.md#numerical-tool-demos) and
+`truss_analysis_cases.py`, were measured later, on 2026-11-25, while other heavy work ran on the computer.
+Each of their values is the shortest of eight or nine runs, against the shortest of nine reference runs, with the Agg Matplotlib backend.
+In the same session, `geometric_models.py` and `truss_analysis.py` measured about 0.17 and 0.65, close to their rows,
+so the two measurements compare.
 
 The default continuous-area study is too long for one timed run, so its value is an estimate.
 The four runs with 500 samples (division counts 1 to 4) and the run with 4 divisions and 100 samples were timed one by one.
