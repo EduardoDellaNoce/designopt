@@ -529,6 +529,11 @@ Exploration routes seek high uncertainty or designs far from known observations 
 `train_bayesian_uncertainty` starts `batch_size` local searches for each output.
 The `UncertaintyOptimizer`, by default `scipy_uncertainty_optimizer`, maximizes that output's predictive standard deviation.
 `BayesianMeasureSelection` records the starts, optimized designs, scores, selected design, and optimizer result.
+The optimizer result keeps the evidence of every start in `optimizer_result.trials`: one single-design `AcquisitionOptimizationResult` per start, in start order,
+with the endpoint, the objective, and that start's own `converged`, `termination_reason`, `predictor_rows`, `optimizer_iterations`, and `status_codes`.
+`scipy_uncertainty_optimizer` fills it; its trial rows sum to `predictor_rows`, and the concatenated trial codes equal `status_codes`.
+Every round record keeps it for every measure, also the final round without a novel design, because it shows why nothing was proposed.
+`trials` is `None` for an optimizer that returned coordinates only (then `optimizer_result` is `None` too) or no per-start records.
 
 The SVM route labels designs with the selected inclusive limits, as `classify_designs` does.
 The SVM route needs explicit limits:

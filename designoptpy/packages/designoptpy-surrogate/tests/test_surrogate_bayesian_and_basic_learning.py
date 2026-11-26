@@ -27,6 +27,7 @@ from designoptpy.surrogate import (
     LinearSurrogate,
     Prediction,
     SnapshotMode,
+    scipy_uncertainty_optimizer,
     train_active,
     train_bayesian_uncertainty,
 )
@@ -657,3 +658,127 @@ def test_bayesian_trainer_counts_requested_rounds_also_without_a_trace(
     for result in (two_rounds, empty_round, no_round):
         expected_records = result.proposal_rounds if retain_trace else 0
         assert len(result.iterations) == expected_records
+
+
+def test_uncertainty_optimizer_reports_each_start() -> None:
+    """The SciPy uncertainty optimizer keeps one evidence record per start, in start order.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The acquisition ``1 - (x - 0.7)^2`` has its maximum at ``0.7``. Two starts, ``0.1`` and
+    ``0.9``, run two independent bounded solves. Each record holds the endpoint and the
+    objective of its start, so its row equals the batch row. The combined counts are sums over
+    the starts, and the combined flag is the conjunction of the start flags, so the trial
+    evidence must add up to the combined evidence.
+
+    Regression: per-start evidence lost or misaligned.
+    """
+    result = scipy_uncertainty_optimizer(
+        lambda x: 1.0 - (x[:, 0] - 0.7) ** 2,
+        UNIT_BOX,
+        np.array([[0.1], [0.9]]),
+        np.random.default_rng(0),
+    )
+    assert result.trials is not None
+    assert len(result.trials) == 2
+    assert result.objective is not None
+    for row, trial in enumerate(result.trials):
+        np.testing.assert_array_equal(trial.designs, result.designs[row : row + 1])
+        assert trial.objective is not None
+        assert trial.objective[0] == result.objective[row]
+        assert trial.trials is None
+    assert sum(trial.predictor_rows or 0 for trial in result.trials) == result.predictor_rows
+    assert (
+        sum(trial.optimizer_iterations or 0 for trial in result.trials)
+        == result.optimizer_iterations
+    )
+    assert tuple(code for trial in result.trials for code in trial.status_codes) == (
+        result.status_codes
+    )
+    assert result.converged is all(trial.converged for trial in result.trials)
+
+
+def test_bayesian_trainer_keeps_per_start_evidence_of_every_measure_and_round() -> None:
+    """Every round record keeps the per-start optimizer evidence of every measure.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    A two-output mapping with ``batch_size=3`` runs three starts per measure and round, so
+    every selection of both rounds keeps three trial records. A coordinate-only optimizer
+    returns a plain matrix, so it reports no evidence and the selection keeps ``None``.
+
+    Regression: the per-start records are dropped by the trainer, or a coordinate-only
+    optimizer is reported as if it had evidence.
+    """
+
+    def mapping(designs: FloatArray) -> MappingResult:
+        """Return the outputs ``x`` and ``1 - x``.
+
+        Parameters
+        ----------
+        designs : FloatArray
+            Design coordinates with one row per sample.
+
+        Returns
+        -------
+        MappingResult
+            Two performance columns and no physical feasibility measure.
+        """
+        return MappingResult(np.column_stack((designs[:, 0], 1.0 - designs[:, 0])), None, {})
+
+    def deviation(samples: FloatArray, columns: int) -> FloatArray:
+        """Return the smooth deviations ``1 + x (1 - x)`` of both outputs.
+
+        Parameters
+        ----------
+        samples : FloatArray
+            Finite sample coordinates, with one row per design.
+        columns : int
+            Requested number of response columns.
+
+        Returns
+        -------
+        FloatArray
+            One deviation column per requested output.
+        """
+        values = 1.0 + samples[:, 0] * (1.0 - samples[:, 0])
+        return np.repeat(values[:, None], columns, axis=1)
+
+    settings: dict[str, object] = {
+        "iterations": 2,
+        "number_initial_evaluations": 2,
+        "model_factory": lambda: CoordinateSurrogate(deviation),
+        "allow_repeated_evaluations": True,
+        "batch_size": 3,
+        "initial_sampling_function": endpoint_sampler,
+        "sampling_function": endpoint_sampler,
+        "rng": 7,
+    }
+    result = train_bayesian_uncertainty(mapping, UNIT_BOX, **settings)
+    assert len(result.iterations) == 2
+    for record in result.iterations:
+        assert len(record.selections) == 2
+        for selection in record.selections:
+            assert selection.optimizer_result is not None
+            assert selection.optimizer_result.trials is not None
+            assert len(selection.optimizer_result.trials) == 3
+    plain = train_bayesian_uncertainty(mapping, UNIT_BOX, optimizer=keep_starts, **settings)
+    assert all(
+        selection.optimizer_result is None
+        for record in plain.iterations
+        for selection in record.selections
+    )
