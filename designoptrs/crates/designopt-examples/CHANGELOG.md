@@ -19,6 +19,18 @@
   document with the DesignOptPy file (`G218-run-results-encoding.json`, exact value equality except
   `implementation`). `serde_json` (with `float_roundtrip`) moves from the development dependencies to the
   dependencies. Result signal: none; no existing lesson output changes.
+- Add the module `lesson_records`, the shared helpers of the tutorial lessons with the names and keys of the
+  DesignOptPy `_lesson_records.py`. `ReferenceComparison` and `reference_comparison` hold one row of a reference
+  comparison (volume, analytic reference, ratio, sampled purity, requested validation count, optional useful
+  fraction); a missing volume, reference, or label set gives `None`, never zero, and a negative or nonfinite volume,
+  a nonpositive reference, more labels than the count, or a `useful` slice of another length is an input error.
+  `say_reference_comparisons(out, rows)` prints the table with the DesignOptPy text (`format_general(value, 4)` for
+  volume and reference); it returns an input error for empty rows or mixed validation counts. When a row has a
+  reference, it prints two ratio lines: a ratio above 1 proves bad designs only for an exact volume, because a Monte
+  Carlo volume estimate can exceed the reference by sampling error alone. `bounds_record`, `box_search_record`,
+  `component_search_record`, `comparison_record`, and `statistics_record` build the records of `Results.json`; the
+  two search records take their history from `postprocess_box` and `postprocess_components` and return an input error
+  without retained history, and every missing or nonfinite measure is unavailable. Result signal: none.
 
 - `inspect_optimization_decisions` adds Bayesian optimization on the Forrester function `(6x - 2)^2 sin(12x - 4)`
   and saves its progress frames, as the DesignOptPy lesson does. The new section calls

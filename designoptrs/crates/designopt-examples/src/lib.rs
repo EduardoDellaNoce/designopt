@@ -43,6 +43,8 @@ pub mod crash_xray;
 // Two-ellipse requirement-space model of the performance and physical feasibility ellipses (P39).
 pub mod ellipses;
 pub mod global_compensation;
+// Shared reference comparison table and results-file records of the tutorial lessons (P35).
+pub mod lesson_records;
 // Stage views of retained differential-evolution, genetic-algorithm, and particle-swarm runs.
 pub mod population_stages;
 pub mod progress_blocks;
