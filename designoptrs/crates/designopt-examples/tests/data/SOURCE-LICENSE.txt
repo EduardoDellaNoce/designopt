@@ -59,6 +59,12 @@ sources of the same repository:
   designoptpy.sso.family. The test circle_bounds_match_reference_vectors in
   tests/product_family_demos.rs reads it (bounds absolute 1e-12; availability
   and masks exact).
+- G069-commonality-frontier.json: interval_commonality_frontier and
+  midpoint_optimizer of the DesignOptPy lesson
+  examples/simple_examples/product_family_commonality_frontier.py, with
+  validate_component_commonality of designoptpy.sso.family. The test
+  commonality_frontier_matches_reference_vectors in tests/product_family_demos.rs
+  reads it (witnesses and bounds absolute 1e-12; everything else exact).
 
 The native tests read these files, so DesignOptRs keeps the DesignOptPy
 behavior without a Python runtime.

@@ -685,13 +685,31 @@ pub fn all_commonality_patterns_with_order(
 }
 
 /// Add one selected member to each Boolean row, then remove duplicate rows.
-/// Input rows have one common width. Output is in descending lexicographic Boolean order, as in DesignOptPy.
-/// A budget stop then tests the same patterns in both implementations.
+///
+/// Input rows have one common width and one common cardinality (number of `true` entries): the rows of one level
+/// of a commonality frontier. Zero rows give zero rows. Output: every row that turns one `false` entry of an input row
+/// into `true`, once each, in descending lexicographic Boolean order (first entry most significant), as in
+/// DesignOptPy. A budget stop then tests the same patterns in both implementations. A row with only `true` entries
+/// adds nothing.
+///
+/// Errors (`InvalidInput`), checked in this order: `"binary vectors must have one common width"` and
+/// `"binary vectors must have one common cardinality"`. Rows of different cardinality would mix two levels, so the
+/// output would not be one level. DesignOptPy rejects them too.
 pub fn increase_binary_cardinality(patterns: &[Vec<bool>]) -> Result<Vec<Vec<bool>>> {
     let width = patterns.first().map_or(0, Vec::len);
     if patterns.iter().any(|pattern| pattern.len() != width) {
         return Err(DesignOptError::InvalidInput(
             "binary vectors must have one common width".into(),
+        ));
+    }
+    let selected = |pattern: &Vec<bool>| pattern.iter().filter(|value| **value).count();
+    let cardinality = patterns.first().map_or(0, selected);
+    if patterns
+        .iter()
+        .any(|pattern| selected(pattern) != cardinality)
+    {
+        return Err(DesignOptError::InvalidInput(
+            "binary vectors must have one common cardinality".into(),
         ));
     }
     let mut output = BTreeSet::new();

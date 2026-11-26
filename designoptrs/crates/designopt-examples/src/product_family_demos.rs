@@ -27,12 +27,14 @@ use designopt_regions::{
     RegionResult, analytical_region,
 };
 use designopt_sso::family::{
-    AssignmentScheme, BinaryVectorIter, CheckSource, CliqueSelectionMethod, CommonDesignOptions,
-    FamilyStopReason, GroupingExecution, GroupingOptions, GroupingResult, RejectionReason,
-    SubproblemStopReason, clique_compatible_groups,
+    AssignmentScheme, BinaryVectorIter, CheckSource, CliqueSelectionMethod, CommonDesignExecution,
+    CommonDesignOptions, CommonalityValidationResult, ContinuousOptimizerOutput,
+    ContinuousOptimizerRequest, FamilyContinuousOptimizer, FamilyStopReason, FamilyTrial,
+    GroupingExecution, GroupingOptions, GroupingResult, RejectionReason, SubproblemStopReason,
+    clique_compatible_groups, validate_component_commonality,
 };
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis, Slice, array};
-use rand::SeedableRng;
+use rand::{RngCore, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 
 /// Return a region construction error as an input error, because the inputs of this module define the regions.
@@ -775,4 +777,115 @@ pub fn analytic_minimum_cost(
     assignment: &AssignmentScheme,
 ) -> Result<f64> {
     box_family_cost(lower, assignment)
+}
+
+// Interval products of the lesson product_family_commonality_frontier.
+
+/// Explicit pattern checks of the frontier validation. Three products have seven nonempty subsets, so the budget
+/// permits every pattern. DesignOptPy `FRONTIER_CHECK_BUDGET`.
+pub const FRONTIER_CHECK_BUDGET: usize = 7;
+
+/// Solver replacement for exact intervals: the proposal is the midpoint of the search bounds.
+///
+/// Behavior: [`FamilyContinuousOptimizer::optimize`] returns `0.5 * (lower + upper)` of `request.bounds`, the common
+/// bounds of the searched subset, with `reported_iterations = Some(0)` and a short `detail`. The rule evaluates
+/// nothing, so it calls no model, draws no random number, and reads none of the iteration or evaluation limits of
+/// `request.options`, none of `request.initial_designs`, and not `request.feasibility_tolerance`: it defines its
+/// proposal by the bounds alone. The family workflow then verifies the start of the search and the proposal
+/// independently. The native score search starts at the midpoint of the search bounds, so the proposal equals the
+/// start, and the verified start is kept on this exact tie (`CheckSource::Incumbent`); each witness therefore has the
+/// reason `ScoreSearchStart`. DesignOptPy `midpoint_optimizer` gives the same witnesses with the same source.
+///
+/// Theory: for one-dimensional intervals, the common bounds of a subset are exactly its intersection. The midpoint of
+/// a nonempty intersection lies inside every member interval, so the rule always finds a witness when one exists.
+/// This exact case replaces a numerical solver, which would need iterations and tolerances to reach the same point.
+/// [`FamilyContinuousOptimizer::is_repeatable`] returns `true`: the output depends on the bounds only.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct MidpointOptimizer;
+
+impl FamilyContinuousOptimizer for MidpointOptimizer {
+    /// Return the midpoint of the search bounds as the one proposal, without a model request.
+    fn optimize(
+        &mut self,
+        request: ContinuousOptimizerRequest<'_>,
+        _rng: &mut dyn RngCore,
+        _evaluate: &mut dyn FnMut(ArrayView1<'_, f64>) -> Result<Option<FamilyTrial>>,
+    ) -> Result<ContinuousOptimizerOutput> {
+        let bounds = request.bounds;
+        Ok(ContinuousOptimizerOutput {
+            proposal: Some((bounds.lower() + bounds.upper()) * 0.5),
+            reported_iterations: Some(0),
+            detail: Some("midpoint of the search bounds".into()),
+        })
+    }
+
+    /// Return true: the rule draws nothing and keeps no state, so the same request gives the same proposal.
+    fn is_repeatable(&self) -> bool {
+        true
+    }
+}
+
+/// Return one product region per closed interval: inside exactly in the interval.
+///
+/// Each region is an analytical region without a score function whose declared bounds are the interval, and whose
+/// membership box is that interval (`consider_sampling_box = true`), so the box decides membership exactly.
+///
+/// Input: finite ordered intervals `[lower, upper]` of positive width, one per product. Output: one region per
+/// interval. Errors (`InvalidInput`): an interval that is not finite, ordered, and of positive width.
+pub fn interval_regions(bounds: &[[f64; 2]]) -> Result<Vec<DynamicRegion>> {
+    bounds
+        .iter()
+        .map(|[lower, upper]| {
+            analytical_region(
+                RegionDescriptor::new("product-family-interval", 1, Default::default())
+                    .map_err(region_error)?,
+                DesignBox::new(array![*lower], array![*upper])?,
+                None,
+                true,
+                None,
+            )
+            .map_err(region_error)
+        })
+        .collect()
+}
+
+/// Validate every commonality pattern of interval products with the midpoint rule.
+///
+/// The function runs `validate_component_commonality` on [`interval_regions`] with [`FRONTIER_CHECK_BUDGET`]
+/// explicit checks. The common-design search skips retained samples (`check_existing_samples = false`) and uses
+/// [`MidpointOptimizer`] as its solver; the family workflow verifies each proposal. A subset with an empty
+/// intersection is certified infeasible, and every superset of it is pruned without a search. The search draws no
+/// random number; the fixed generator only satisfies the signature.
+///
+/// Input: the intervals of [`interval_regions`]. Output: the validation result with the witnessed patterns, their
+/// witnesses and common bounds, the certified-infeasible and unresolved patterns, and the stop status, in level order.
+/// Errors: the input errors of [`interval_regions`] and of the validation.
+pub fn interval_commonality_frontier(bounds: &[[f64; 2]]) -> Result<CommonalityValidationResult> {
+    let regions = interval_regions(bounds)?;
+    let refs: Vec<&dyn CandidateRegion> = regions
+        .iter()
+        .map(|region| region as &dyn CandidateRegion)
+        .collect();
+    let mut optimizer = MidpointOptimizer;
+    validate_component_commonality(
+        &refs,
+        None,
+        &CommonDesignOptions {
+            check_existing_samples: false,
+            ..Default::default()
+        },
+        &GroupingOptions {
+            evaluation_budget: Some(FRONTIER_CHECK_BUDGET),
+            ..Default::default()
+        },
+        &mut ChaCha8Rng::seed_from_u64(0),
+        &mut GroupingExecution {
+            common: CommonDesignExecution {
+                optimizer: Some(&mut optimizer),
+                ..Default::default()
+            },
+            finder: None,
+        },
+        None,
+    )
 }

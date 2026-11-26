@@ -4,15 +4,16 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use designopt_core::DesignBox;
+use designopt_core::{DesignBox, DesignOptError};
 use designopt_regions::{
     AnalyticalScoreProvider, CandidateRegion, DynamicRegion, RegionDescriptor, RegionResult,
     analytical_region,
 };
 use designopt_sso::family::{
-    CliqueSelectionMethod, CommonDesignOptions, GroupingExecution, GroupingOptions,
-    box_commonality, clique_compatible_groups, group_boxes, group_intervals,
-    vectors_for_assignment_schemes,
+    AssignmentOrder, AssignmentScheme, BinaryVectorIter, CliqueSelectionMethod,
+    CommonDesignOptions, GroupingExecution, GroupingOptions, box_commonality,
+    clique_compatible_groups, group_boxes, group_intervals, increase_binary_cardinality,
+    restricted_assignment_schemes, vectors_for_assignment_schemes,
 };
 use ndarray::{Array1, Array2, ArrayView2, array};
 use rand::SeedableRng;
@@ -427,5 +428,96 @@ fn box_family_patterns_match_reference_vectors() {
                 }
             }
         }
+    }
+}
+
+/// The cardinality expansion of the commonality frontier and the Boolean vectors of one cardinality equal the
+/// DesignOptPy results, and rows of different cardinality are an input error.
+///
+/// Fixture: `G069-cardinality-expansion.json`: six accepted cases (an example, a single row, the full level of width
+/// 5 and cardinality 2, duplicates, a full-cardinality row, and no row) with their output rows in descending Boolean
+/// order; the mixed case `100, 110`, which expects `InvalidInput("binary vectors must have one common cardinality")`;
+/// and the rows of `BinaryVectorIter::new(n, k)` for `(4, 2)`, `(4, 0)`, and `(3, 4)`, the DesignOptPy
+/// `all_binary_vectors`. Everything compares exactly.
+///
+/// Regression: duplicate rows or the row order change, or mixed cardinalities are accepted.
+#[test]
+fn cardinality_expansion_matches_reference_vectors() {
+    let vector = reference_vector("G069-cardinality-expansion.json");
+    let inputs = vector["inputs"]["expansions"].as_array().unwrap();
+    let expected = vector["expected"]["expansions"].as_array().unwrap();
+    assert_eq!(inputs.len(), expected.len());
+    for (input, wanted) in inputs.iter().zip(expected) {
+        let name = input["name"].as_str().unwrap();
+        let result = increase_binary_cardinality(&bool_rows(&input["rows"]));
+        if wanted["error"].as_bool().unwrap() {
+            assert!(
+                matches!(&result, Err(DesignOptError::InvalidInput(message))
+                    if message == "binary vectors must have one common cardinality"),
+                "{name}: {result:?}"
+            );
+        } else {
+            assert_eq!(result.unwrap(), bool_rows(&wanted["rows"]), "{name}");
+        }
+    }
+    let inputs = vector["inputs"]["binary_vectors"].as_array().unwrap();
+    let expected = vector["expected"]["binary_vectors"].as_array().unwrap();
+    for (input, wanted) in inputs.iter().zip(expected) {
+        let n = usize::try_from(input["n_elements"].as_u64().unwrap()).unwrap();
+        let k = usize::try_from(input["n_ones"].as_u64().unwrap()).unwrap();
+        let rows: Vec<Vec<bool>> = BinaryVectorIter::new(n, k).collect();
+        assert_eq!(rows, bool_rows(&wanted["rows"]), "n={n}, k={k}");
+    }
+}
+
+/// The restricted assignment enumeration returns exactly the DesignOptPy assignments of a fixed four-product case
+/// and of two independent component types in one call.
+///
+/// Fixture: `G069-restricted-assignments.json`. The four-product case allows `1100, 0011, 1010, 0101, 1000, 0100,
+/// 0001` and gives `(0, 0, 1, 1)`, `(0, 1, 0, 1)`, `(0, 1, 0, 2)`, `(0, 1, 2, 2)` in by-groups order, the list of the
+/// exhaustive filter of all 15 partitions. The two-component call gives no assignment for the first type (its two
+/// allowed groups overlap in product 2) and `(0, 0)`, `(0, 1)` for the second. Everything compares exactly.
+///
+/// Regression: the pruned enumeration drops or adds an allowed assignment, or changes the by-groups order.
+#[test]
+fn restricted_assignments_match_reference_vectors() {
+    let vector = reference_vector("G069-restricted-assignments.json");
+    let groups = |schemes: &[AssignmentScheme]| -> Vec<Vec<usize>> {
+        schemes
+            .iter()
+            .map(|scheme| scheme.groups().to_vec())
+            .collect()
+    };
+    let expected_rows = |value: &Value| -> Vec<Vec<usize>> {
+        value.as_array().unwrap().iter().map(labels).collect()
+    };
+    let single = &vector["inputs"]["single"];
+    let result = restricted_assignment_schemes(
+        &[usize::try_from(single["n_variants"].as_u64().unwrap()).unwrap()],
+        &[bool_rows(&single["allowed"])],
+        AssignmentOrder::ByGroups,
+        None,
+    )
+    .unwrap();
+    assert!(result.complete);
+    assert_eq!(
+        groups(&result.schemes_by_component[0]),
+        expected_rows(&vector["expected"]["single"])
+    );
+    let components = vector["inputs"]["components"].as_array().unwrap();
+    let widths: Vec<usize> = components
+        .iter()
+        .map(|component| usize::try_from(component["n_variants"].as_u64().unwrap()).unwrap())
+        .collect();
+    let allowed: Vec<Vec<Vec<bool>>> = components
+        .iter()
+        .map(|component| bool_rows(&component["allowed"]))
+        .collect();
+    let result =
+        restricted_assignment_schemes(&widths, &allowed, AssignmentOrder::ByGroups, None).unwrap();
+    let expected = vector["expected"]["components"].as_array().unwrap();
+    assert_eq!(result.schemes_by_component.len(), expected.len());
+    for (schemes, wanted) in result.schemes_by_component.iter().zip(expected) {
+        assert_eq!(groups(schemes), expected_rows(wanted));
     }
 }

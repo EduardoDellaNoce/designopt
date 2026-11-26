@@ -350,6 +350,10 @@ Cancellation and native work limits retain explicit partial coverage.
 
 `validate_component_commonality` grows a frontier in increasing cardinality.
 Witnessed and unresolved rows can generate larger rows. Certified failures prune supersets.
+The growth step is `increase_binary_cardinality`: it turns each `false` entry of each row into `true` and keeps every
+new row once, in descending Boolean order. Its rows must have one width and one cardinality (one frontier level);
+mixed cardinalities are an input error, as in DesignOptPy. The lesson `product_family_commonality_frontier` of
+`designopt-examples` shows the step and the superset pruning on exact intervals.
 Proof pruning precedes the row budget.
 Results record failed and unresolved rows, completion, counts, and the first pending `next_pattern`.
 Empty input is a valid complete result.

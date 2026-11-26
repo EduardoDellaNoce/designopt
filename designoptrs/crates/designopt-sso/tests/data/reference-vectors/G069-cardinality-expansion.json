@@ -1,0 +1,417 @@
+{
+  "description": "Binary cardinality expansion and binary vectors (P34 G069). increase_binary_cardinality turns each zero of each input row into a one and keeps every resulting row once, in descending binary order (first column most significant). All input rows must have one cardinality (number of true entries); the mixed case is an input error (error: true; DesignOptPy raises ValueError, DesignOptRs returns InvalidInput). A full-cardinality or empty input gives zero rows of the input width. all_binary_vectors(n, k) lists every row of length n with k true entries, in lexicographic order of the chosen indices; k > n gives zero rows. Compare exactly. Generated with DesignOptPy.",
+  "inputs": {
+    "expansions": [
+      {
+        "name": "example",
+        "width": 4,
+        "rows": [
+          [
+            true,
+            false,
+            false,
+            true
+          ],
+          [
+            false,
+            false,
+            true,
+            true
+          ],
+          [
+            false,
+            true,
+            false,
+            true
+          ]
+        ]
+      },
+      {
+        "name": "single",
+        "width": 4,
+        "rows": [
+          [
+            true,
+            false,
+            true,
+            false
+          ]
+        ]
+      },
+      {
+        "name": "full level",
+        "width": 5,
+        "rows": [
+          [
+            true,
+            true,
+            false,
+            false,
+            false
+          ],
+          [
+            true,
+            false,
+            true,
+            false,
+            false
+          ],
+          [
+            true,
+            false,
+            false,
+            true,
+            false
+          ],
+          [
+            true,
+            false,
+            false,
+            false,
+            true
+          ],
+          [
+            false,
+            true,
+            true,
+            false,
+            false
+          ],
+          [
+            false,
+            true,
+            false,
+            true,
+            false
+          ],
+          [
+            false,
+            true,
+            false,
+            false,
+            true
+          ],
+          [
+            false,
+            false,
+            true,
+            true,
+            false
+          ],
+          [
+            false,
+            false,
+            true,
+            false,
+            true
+          ],
+          [
+            false,
+            false,
+            false,
+            true,
+            true
+          ]
+        ]
+      },
+      {
+        "name": "duplicates",
+        "width": 4,
+        "rows": [
+          [
+            true,
+            false,
+            false,
+            true
+          ],
+          [
+            true,
+            false,
+            false,
+            true
+          ],
+          [
+            false,
+            false,
+            true,
+            true
+          ]
+        ]
+      },
+      {
+        "name": "full cardinality",
+        "width": 4,
+        "rows": [
+          [
+            true,
+            true,
+            true,
+            true
+          ]
+        ]
+      },
+      {
+        "name": "empty",
+        "width": 4,
+        "rows": []
+      },
+      {
+        "name": "mixed",
+        "width": 3,
+        "rows": [
+          [
+            true,
+            false,
+            false
+          ],
+          [
+            true,
+            true,
+            false
+          ]
+        ]
+      }
+    ],
+    "binary_vectors": [
+      {
+        "n_elements": 4,
+        "n_ones": 2
+      },
+      {
+        "n_elements": 4,
+        "n_ones": 0
+      },
+      {
+        "n_elements": 3,
+        "n_ones": 4
+      }
+    ]
+  },
+  "expected": {
+    "expansions": [
+      {
+        "name": "example",
+        "error": false,
+        "width": 4,
+        "rows": [
+          [
+            true,
+            true,
+            false,
+            true
+          ],
+          [
+            true,
+            false,
+            true,
+            true
+          ],
+          [
+            false,
+            true,
+            true,
+            true
+          ]
+        ]
+      },
+      {
+        "name": "single",
+        "error": false,
+        "width": 4,
+        "rows": [
+          [
+            true,
+            true,
+            true,
+            false
+          ],
+          [
+            true,
+            false,
+            true,
+            true
+          ]
+        ]
+      },
+      {
+        "name": "full level",
+        "error": false,
+        "width": 5,
+        "rows": [
+          [
+            true,
+            true,
+            true,
+            false,
+            false
+          ],
+          [
+            true,
+            true,
+            false,
+            true,
+            false
+          ],
+          [
+            true,
+            true,
+            false,
+            false,
+            true
+          ],
+          [
+            true,
+            false,
+            true,
+            true,
+            false
+          ],
+          [
+            true,
+            false,
+            true,
+            false,
+            true
+          ],
+          [
+            true,
+            false,
+            false,
+            true,
+            true
+          ],
+          [
+            false,
+            true,
+            true,
+            true,
+            false
+          ],
+          [
+            false,
+            true,
+            true,
+            false,
+            true
+          ],
+          [
+            false,
+            true,
+            false,
+            true,
+            true
+          ],
+          [
+            false,
+            false,
+            true,
+            true,
+            true
+          ]
+        ]
+      },
+      {
+        "name": "duplicates",
+        "error": false,
+        "width": 4,
+        "rows": [
+          [
+            true,
+            true,
+            false,
+            true
+          ],
+          [
+            true,
+            false,
+            true,
+            true
+          ],
+          [
+            false,
+            true,
+            true,
+            true
+          ]
+        ]
+      },
+      {
+        "name": "full cardinality",
+        "error": false,
+        "width": 4,
+        "rows": []
+      },
+      {
+        "name": "empty",
+        "error": false,
+        "width": 4,
+        "rows": []
+      },
+      {
+        "name": "mixed",
+        "error": true
+      }
+    ],
+    "binary_vectors": [
+      {
+        "n_elements": 4,
+        "n_ones": 2,
+        "rows": [
+          [
+            true,
+            true,
+            false,
+            false
+          ],
+          [
+            true,
+            false,
+            true,
+            false
+          ],
+          [
+            true,
+            false,
+            false,
+            true
+          ],
+          [
+            false,
+            true,
+            true,
+            false
+          ],
+          [
+            false,
+            true,
+            false,
+            true
+          ],
+          [
+            false,
+            false,
+            true,
+            true
+          ]
+        ]
+      },
+      {
+        "n_elements": 4,
+        "n_ones": 0,
+        "rows": [
+          [
+            false,
+            false,
+            false,
+            false
+          ]
+        ]
+      },
+      {
+        "n_elements": 3,
+        "n_ones": 4,
+        "rows": []
+      }
+    ]
+  }
+}

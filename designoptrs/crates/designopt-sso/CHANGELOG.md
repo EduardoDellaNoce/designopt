@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-### Product-family lessons: search-miss counter and clique method names (P34)
+### Product-family lessons: search-miss counter, clique method names, and the cardinality rule (P34; result signal)
 
 - Add `FamilyDiagnostics::search_misses` (`#[serde(default)]`, after `common_design_searches`): the common-design
   searches of a call that ended as a search miss, neither a verified witness nor a proof of infeasibility. It is counted
@@ -16,6 +16,11 @@
 - Add `CliqueSelectionMethod::as_str` and `CliqueSelectionMethod::from_name` with the four DesignOptPy names `auto`,
   `repeat-search`, `depth-level`, and `pure-backtracking` (exact names, no aliases or case folding). They equal the
   serde names. The clique-policy lesson of `designopt-examples` writes them into its shared CSV file.
+- `increase_binary_cardinality` rejects rows of different cardinality (number of `true` entries) with
+  `InvalidInput("binary vectors must have one common cardinality")`, after the width check. Rows of two levels would mix
+  two frontier levels in the output. DesignOptPy already rejects them. Result signal: an input with mixed cardinalities
+  that returned rows now returns `InvalidInput`. No caller changes: `validate_component_commonality` grows the rows of
+  one level only.
 
 ### Common-design, linear-program evidence, and sampler names agree with DesignOptPy (breaking; result signal)
 

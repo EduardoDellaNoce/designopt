@@ -11,7 +11,8 @@ use designopt_core::{DesignBox, DesignOptError};
 use designopt_examples::product_family_demos::{
     CIRCLE_CENTERS, CIRCLE_RADII, CliquePolicyCase, CliquePolicyRecord, circle_regions,
     clique_policy_cases, clique_policy_csv, clique_policy_grouping, compare_clique_policies,
-    exact_minimum_groups, site_coordinates, site_regions, stop_reason_name,
+    exact_minimum_groups, interval_commonality_frontier, site_coordinates, site_regions,
+    stop_reason_name,
 };
 use designopt_regions::CandidateRegion;
 use designopt_sso::family::{
@@ -391,4 +392,81 @@ fn circle_bounds_match_reference_vectors() {
         commonality.failed_patterns,
         bool_rows(&vector["expected"]["certified_patterns_for_3"])
     );
+}
+
+/// The interval frontier with the midpoint rule gives the DesignOptPy witnessed, failed, and unresolved patterns,
+/// witnesses, bounds, counts, and completion for the mixed and the disjoint interval families.
+///
+/// Fixture: `G069-commonality-frontier.json`: the mixed family `[0, 4]`, `[1, 3]`, `[3.5, 5]` (pair `011` certified,
+/// triple pruned) and the disjoint family `[0, 1]`, `[2, 3]`, `[4, 5]` (every pair certified, no triple), each
+/// validated by `interval_commonality_frontier` with 7 explicit checks. Patterns compare as sets with their witness and
+/// bounds attached, because the level order of the two implementations may differ. Tolerance: witnesses and bounds
+/// absolute `1e-12`; patterns, counts, completion, and the stop reason exactly.
+///
+/// Regression: the midpoint rule, the verified witness, the superset pruning, or the level stop diverges.
+#[test]
+fn commonality_frontier_matches_reference_vectors() {
+    let vector = reference_vector("G069-commonality-frontier.json");
+    for name in ["mixed", "disjoint"] {
+        let intervals: Vec<[f64; 2]> = vector["inputs"][name]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| {
+                let values = floats(row);
+                [values[0], values[1]]
+            })
+            .collect();
+        let result = interval_commonality_frontier(&intervals).unwrap();
+        let expected = &vector["expected"][name];
+        let patterns = bool_rows(&expected["patterns"]);
+        let witnesses = floats(&expected["witnesses"]);
+        let lower = floats(&expected["lower_bounds"]);
+        let upper = floats(&expected["upper_bounds"]);
+        assert_eq!(result.patterns.len(), patterns.len(), "{name}");
+        for (row, pattern) in result.patterns.iter().enumerate() {
+            let index = patterns
+                .iter()
+                .position(|wanted| wanted == pattern)
+                .unwrap_or_else(|| panic!("{name}: unexpected pattern {pattern:?}"));
+            assert_close(&[result.designs[row][0]], &[witnesses[index]], name);
+            assert_close(&[result.lower_bounds[row][0]], &[lower[index]], name);
+            assert_close(&[result.upper_bounds[row][0]], &[upper[index]], name);
+        }
+        let as_set = |rows: &[Vec<bool>]| {
+            rows.iter()
+                .cloned()
+                .collect::<std::collections::BTreeSet<_>>()
+        };
+        assert_eq!(
+            as_set(&result.failed_patterns),
+            as_set(&bool_rows(&expected["failed_patterns"])),
+            "{name}"
+        );
+        assert_eq!(
+            as_set(&result.unresolved_patterns),
+            as_set(&bool_rows(&expected["unresolved_patterns"])),
+            "{name}"
+        );
+        assert_eq!(
+            result.number_evaluations,
+            count(&expected["number_evaluations"]),
+            "{name}"
+        );
+        assert_eq!(
+            result.number_pruned,
+            count(&expected["number_pruned"]),
+            "{name}"
+        );
+        assert_eq!(
+            result.complete,
+            expected["complete"].as_bool().unwrap(),
+            "{name}"
+        );
+        assert_eq!(
+            stop_reason_name(result.stop_reason),
+            expected["stop_reason"],
+            "{name}"
+        );
+    }
 }
