@@ -44,6 +44,19 @@
   per-iteration lines of the disk search print only with `--diagnostics`. Add `lesson_records::box_reason_text` and
   `component_reason_text`, which return the hyphenated text of a termination reason, as DesignOptPy prints it.
   Result signal: the disk validation now uses 10000 designs, so its printed purity changes; the disk box does not.
+- **Breaking (lesson):** `tutorial_05_compensation` now teaches the sphere comparison of DesignOptPy tutorial 05
+  instead of the one-variable band `(a+b-1)^2 <= 0.01`. The compensation evaluator (A-space `[x1, x2]`, B-space
+  `x3`, full-design bounds `[-6, 6]^3`, initial design `[3, 0, 0]`) evaluates `[0, 0]`, `[3, 3]`, and `[4.5, 4.5]`
+  and prints the selected `x3`, the deficit, and whether a witness was found; the binary returns an error unless
+  `[0, 0]` has a witness with the deficit -1 (within 1e-12). A full-design box search and a compensation box search
+  (100 samples, 20 + 20 fixed iterations, seed 7) follow, and `say_reference_comparisons` compares them with the
+  largest cube (192.45) and the largest A-space square (exact area 50), validated with 10000 designs (seed 912;
+  the A-space box with the exact witness `x3 = 0`). A saved run draws `a_space_boxes.svg` with `overlay_svg` at the
+  size of the DesignOptPy figure (720 x 700 pixels, so the two-column legend fits) and writes `Results.json`. The
+  constants `MAXIMUM_OPTIMIZATIONS`, `MAXIMUM_CLOSEST`, and `WITNESS_MAXIMUM_ITERATIONS` (all `None`) set the
+  witness limits. New options `--fast-first-run` (5 iterations per phase) and `--help`; the lesson now declares
+  figures, so it accepts `--no-show`. Its log threshold is `Info`, as its DesignOptPy script. `binary_arguments`
+  passes `--fast-first-run` to the qualification run.
 
 - `inspect_optimization_decisions` adds Bayesian optimization on the Forrester function `(6x - 2)^2 sin(12x - 4)`
   and saves its progress frames, as the DesignOptPy lesson does. The new section calls
