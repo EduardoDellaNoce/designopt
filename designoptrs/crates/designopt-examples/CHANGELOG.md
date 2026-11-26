@@ -114,6 +114,11 @@
   `<name> metaheuristic runs (N = <runs>, failed = <runs without a finite cost>)`, as DesignOptPy draws it. It replaces
   `component-<k>-<name>-metaheuristic-runs.svg`, a scatter of the finite run costs against the run number.
 - The figures of `application_uav_product_family` list no convergence or work-count figure yet.
+- **Result signal:** the family and independent costs of `application_uav_product_family` and `uav_product_family`
+  follow the corrected frame price of `designopt-applications` (`2.7722*size^2 + 18.855`, formerly `+ 18.553`). With the
+  study volumes, the frame cost of an assignment rises by 57,428 (one shared design) to 58,240 (five designs), and that
+  of the independent designs by 58,240. For a fixed assignment the rise does not depend on the design, so the cheapest
+  designs stay the same up to rounding and solver paths. Performance, physical feasibility, seeds, and regions do not change.
 - Documentation: `UavStudyOptions::compensation_maximum_evaluations` and `compensation_study` state the unit of the
   B-space allowance, objective and constraint callback rows of the native SQP including numerical derivative probes
   (formerly "model rows"); the README names the unit of each flat allowance. Result signal: none.

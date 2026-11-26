@@ -182,7 +182,7 @@ Costs keep the monetary units of the cost fits. No currency is invented.
 | Function | Single-component cost formula |
 | --- | --- |
 | `motor_cost` | `159220*kv^-1.3409 + 578.5293*kv^-0.4142` |
-| `frame_cost` | `2.7722*size_inches^2 + 18.553` |
+| `frame_cost` | `2.7722*size_inches^2 + 18.855` |
 | `esc_cost` | `54.4346*exp(0.0177*current_amperes)` |
 | `battery_cost` | `0.0255*capacity_mAh + 16.5971` |
 | `propeller_cost` | `4.6038*exp(0.1687*diameter_inches)/4` |

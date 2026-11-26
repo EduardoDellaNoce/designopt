@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Frame price constant (result signal)
+
+- **Result signal:** `frame_cost` prices a frame with `2.7722*size^2 + 18.855` (formerly `+ 18.553`, the refit constant
+  with two digits exchanged; least squares on the 45 supplier frame rows gives `2.77223905*size^2 + 18.85525296`, and the
+  constant keeps the five significant digits of the slope). Every frame costs 0.302 more: a 5-inch frame costs 88.16
+  (formerly 87.858). The frame cost column of `drone_individual_design_model` rises by `0.302*N^(1+e)` for `N` aircraft
+  and the economies-of-scale exponent `e`. Performance, physical feasibility, and catalogue scores do not change. The
+  rustdoc now states that the fit has a squared size term and a constant term, and no linear term. DesignOptPy
+  `quadrotor_uav.frame_cost` uses the same constant.
+
 ### Bundled quadrotor catalogue
 
 - Add `bundled_quadrotor_catalogues()` and the bundled catalogue `data/quadrotor_catalogues`: the five component facet

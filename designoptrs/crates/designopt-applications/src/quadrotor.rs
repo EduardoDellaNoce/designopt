@@ -329,9 +329,10 @@ pub fn motor_cost(designs: ArrayView2<'_, f64>) -> Result<Array1<f64>> {
 }
 
 /// Estimate one frame's source-unit cost from positive finite `[size inch, mass g]` rows.
-/// The fit is `2.7722*size^2 + 18.553`; mass is required but does not enter the fit.
+/// The fit is `2.7722*size^2 + 18.855`, least squares on the supplier frame rows, with no linear term;
+/// mass is required but does not enter the fit.
 pub fn frame_cost(designs: ArrayView2<'_, f64>) -> Result<Array1<f64>> {
-    component_cost(designs, 2, "frame", |value| 2.7722 * value.powi(2) + 18.553)
+    component_cost(designs, 2, "frame", |value| 2.7722 * value.powi(2) + 18.855)
 }
 
 /// Estimate one electronic speed controller's source-unit cost from `[current A, mass g]` rows.
