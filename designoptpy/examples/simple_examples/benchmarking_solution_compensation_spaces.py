@@ -30,9 +30,12 @@ prints one summary table (:func:`print_compensation_summary`) and draws one figu
 
 By default, a call records the study in a new
 ``RESULTS/benchmarking_solution_compensation_spaces_run_compensation_sweep/<timestamp>`` folder
-below the current folder: ``Console Output.txt``, a copy of the console output, and the figure of
-each benchmark as ``<key>-ModelEvaluations.png`` and ``<key>-ModelEvaluations.pdf``. After the
-run folder closes, the call shows the figures and waits until the user closes their windows.
+below the current folder: ``Console Output.txt``, a copy of the console output, the figure of
+each benchmark as ``<key>-ModelEvaluations.png`` and ``<key>-ModelEvaluations.pdf``, and
+``Results.json``, the settings and every finished run with its counts and costs. The call
+replaces ``Results.json`` after each finished run, so a later failure keeps the finished runs,
+and writes the complete file last. After the run folder closes, the call shows the figures and
+waits until the user closes their windows.
 ``results_folder=None`` writes no file, ``show_figures=False`` opens no window (each saved
 figure then closes at once), and ``keep_figures=True`` keeps the figures open after the call.
 The call returns a :class:`CompensationStudy` record with every count, cost, stream identity,
@@ -128,7 +131,7 @@ import time
 from collections.abc import Callable, Sequence
 from concurrent.futures import Executor, Future
 from contextlib import nullcontext, suppress
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Final, Literal, Protocol, TypedDict
 
@@ -138,7 +141,7 @@ from numpy.typing import ArrayLike
 from designoptpy.core import DesignEvaluation, DesignEvaluator, coerce_evaluation
 from designoptpy.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord, IntArray
 from designoptpy.core.geometry import Box
-from designoptpy.core.io import RunArchive
+from designoptpy.core.io import RunArchive, RunResultsValue, write_run_results
 from designoptpy.core.sampling import latin_hypercube_sample, random_sample
 from designoptpy.core.validation import validate_integer
 from designoptpy.point.benchmarks import BENCHMARK_REGISTRY, BenchmarkDefinition
@@ -1653,6 +1656,215 @@ def _benchmark_result(
     )
 
 
+def _study_document(
+    settings: CompensationSweepSettings,
+    selected: Sequence[str],
+    skipped: Sequence[str],
+    finished: Sequence[CompensationBenchmarkResult],
+    in_progress: CompensationBenchmarkResult | None,
+    *,
+    complete: bool,
+) -> tuple[dict[str, RunResultsValue], dict[str, RunResultsValue]]:
+    """Return the ``settings`` and ``results`` mappings of the study document ``Results.json``.
+
+    The function copies values from the records and computes no new result. The mappings hold
+    only lists, numbers, Booleans, text, and ``None``, so
+    :func:`~designoptpy.core.io.write_run_results` accepts them.
+
+    Parameters
+    ----------
+    settings : CompensationSweepSettings
+        Every study keyword after the defaults, as :class:`CompensationStudy` stores it.
+    selected : sequence of str
+        Keys of the benchmarks that run, in run order.
+    skipped : sequence of str
+        Selected keys without an A-space or without a B-space variable, in selection order.
+    finished : sequence of CompensationBenchmarkResult
+        Records of the benchmarks whose summary is printed, in run order.
+    in_progress : CompensationBenchmarkResult or None
+        Record of the benchmark that is running, with its finished runs so far, or ``None``.
+        A record without a finished run is left out of the document.
+    complete : bool
+        True for the final document of a finished study, False for a checkpoint.
+
+    Returns
+    -------
+    settings : dict[str, RunResultsValue]
+        The study keywords. ``benchmark_keys`` is a list, or ``None`` for every registry key.
+        ``n_preparation_starts`` and ``n_prepared_designs`` are ``None`` for their default rule.
+        A refinement cap or a stored-design count of ``None`` (unlimited) is ``math.inf``.
+        ``witness_batch_size``, the solver name, and the ``stopping_rules`` (tolerance and
+        objective limit) of the preparation and of each policy complete the record.
+    results : dict[str, RunResultsValue]
+        ``complete``, ``policy_names``, ``benchmark_keys`` (the selected keys),
+        ``skipped_benchmark_keys``, and ``benchmarks``: one entry per benchmark with at least
+        one finished run, in run order. An entry holds the benchmark data, the preparation, the
+        per-run ``policy_totals``, and every finished run with its stream, its A-space designs,
+        its witness search, and the outcome of each policy.
+
+    Notes
+    -----
+    Each ``policy_totals`` list has ``n_runs`` entries. An unfinished run is ``None``, which the
+    writer marks as unavailable, so an interrupted study never reads as zero valid designs. A
+    stream is the plain form of :class:`~benchmark_streams.RngStreamIdentity`: ``benchmark_key``,
+    ``run``, ``purpose``, and ``seed``. The document holds no solver output, evaluator object,
+    figure, path, or function; the returned records keep them.
+    """
+    n_runs = settings["n_runs"]
+    benchmark_keys = settings["benchmark_keys"]
+    maximum_optimizations = settings["maximum_optimizations"]
+    mode_b_maximum_optimizations = settings["mode_b_maximum_optimizations"]
+    mode_b_maximum_closest_evaluated = settings["mode_b_maximum_closest_evaluated"]
+    solver = settings["solver"]
+    document_settings: dict[str, RunResultsValue] = {
+        "benchmark_keys": None if benchmark_keys is None else list(benchmark_keys),
+        "n_runs": n_runs,
+        "n_points_per_run": settings["n_points_per_run"],
+        "seed": settings["seed"],
+        "max_iterations": settings["max_iterations"],
+        "max_evaluations": settings["max_evaluations"],
+        "n_witness_samples": settings["n_witness_samples"],
+        "n_preparation_starts": settings["n_preparation_starts"],
+        "n_prepared_designs": settings["n_prepared_designs"],
+        # None means unlimited here, so the file writes it as infinity, not as unavailable.
+        "maximum_optimizations": (
+            math.inf if maximum_optimizations is None else maximum_optimizations
+        ),
+        "mode_b_maximum_optimizations": (
+            math.inf if mode_b_maximum_optimizations is None else mode_b_maximum_optimizations
+        ),
+        "mode_b_maximum_closest_evaluated": (
+            math.inf
+            if mode_b_maximum_closest_evaluated is None
+            else mode_b_maximum_closest_evaluated
+        ),
+        "witness_batch_size": WITNESS_BATCH_SIZE,
+        "solver": str(getattr(solver, "__qualname__", type(solver).__qualname__)),
+        "stopping_rules": {
+            "preparation": {"tolerance": DEFAULT_TOLERANCE, "objective_limit": -math.inf},
+            "Old": {"tolerance": DEFAULT_TOLERANCE, "objective_limit": OLD_OBJECTIVE_LIMIT},
+            "ModeA": {"tolerance": REUSE_TOLERANCE, "objective_limit": -math.inf},
+            "ModeB": {"tolerance": REUSE_TOLERANCE, "objective_limit": -math.inf},
+        },
+    }
+
+    records = [*finished, *(() if in_progress is None else (in_progress,))]
+    benchmarks: list[RunResultsValue] = []
+    for record in records:
+        if not record.runs:
+            continue
+        preparation = record.preparation
+        # An unfinished run has no count; None keeps it apart from a count of zero.
+        padding: list[RunResultsValue] = [None] * (n_runs - len(record.runs))
+        policy_totals: dict[str, RunResultsValue] = {}
+        for policy in POLICY_NAMES:
+            totals = record.policy_totals(policy)
+            policy_totals[policy] = {
+                "valid_count": [*totals.valid_count.tolist(), *padding],
+                "valid_evaluations": [*totals.valid_evaluations.tolist(), *padding],
+                "failed_search_count": [*totals.failed_search_count.tolist(), *padding],
+                "failed_search_evaluations": [
+                    *totals.failed_search_evaluations.tolist(),
+                    *padding,
+                ],
+                "false_negative_count": [*totals.false_negative_count.tolist(), *padding],
+            }
+        runs: list[RunResultsValue] = []
+        for run in record.runs:
+            witnesses = run.witness_search.witnesses
+            runs.append(
+                {
+                    "run": run.run,
+                    "elapsed_seconds": run.elapsed_seconds,
+                    "stream": asdict(run.stream),
+                    "a_space_samples": run.a_space_samples.tolist(),
+                    "witness_search": {
+                        "witness_found": run.witness_search.witness_found.tolist(),
+                        "number_of_evaluations": (
+                            run.witness_search.number_of_evaluations.tolist()
+                        ),
+                        "witness_designs": [
+                            None if witness is None else witness.design.tolist()
+                            for witness in witnesses
+                        ],
+                        "witness_performance_deficits": [
+                            None if witness is None else witness.performance_deficit.tolist()
+                            for witness in witnesses
+                        ],
+                        "witness_physical_feasibility_deficits": [
+                            None
+                            if witness is None
+                            else witness.physical_feasibility_deficit.tolist()
+                            for witness in witnesses
+                        ],
+                    },
+                    "policies": {
+                        item.policy: {
+                            "valid": item.valid.tolist(),
+                            "number_of_evaluations": item.number_of_evaluations.tolist(),
+                            "false_negative_samples": item.false_negative_samples.tolist(),
+                            "termination": list(item.evaluation_metadata.termination),
+                            "attempted_refinements": (
+                                item.evaluation_metadata.attempted_refinements.tolist()
+                            ),
+                            "performance_deficit": item.performance_deficit.tolist(),
+                            "physical_feasibility_deficit": (
+                                item.physical_feasibility_deficit.tolist()
+                            ),
+                        }
+                        for item in run.policies
+                    },
+                }
+            )
+        benchmarks.append(
+            {
+                "benchmark_key": record.benchmark_key,
+                "display_name": record.display_name,
+                "a_space_mask": record.a_space_mask.tolist(),
+                "design_space": {
+                    "lower": record.design_space_lower.tolist(),
+                    "upper": record.design_space_upper.tolist(),
+                },
+                "performance_limits": {
+                    "lower": record.performance_lower.tolist(),
+                    "upper": record.performance_upper.tolist(),
+                },
+                "n_runs": n_runs,
+                "completed_runs": len(record.runs),
+                "elapsed_seconds": record.elapsed_seconds,
+                "preparation": {
+                    "stream": asdict(preparation.stream),
+                    "n_starts": int(preparation.starts.shape[0]),
+                    "target": "all" if preparation.target is None else preparation.target,
+                    "n_solved": preparation.n_solved,
+                    "number_of_evaluations": preparation.number_of_evaluations,
+                    "elapsed_seconds": preparation.elapsed_seconds,
+                    "starts": preparation.starts.tolist(),
+                    "prepared_designs": preparation.prepared_designs.tolist(),
+                    "solves": [
+                        None
+                        if solve is None
+                        else {
+                            "stop_reason": solve.stop_reason,
+                            "number_of_evaluations": solve.number_of_evaluations,
+                        }
+                        for solve in preparation.solves
+                    ],
+                },
+                "policy_totals": policy_totals,
+                "runs": runs,
+            }
+        )
+    document_results: dict[str, RunResultsValue] = {
+        "complete": complete,
+        "policy_names": list(POLICY_NAMES),
+        "benchmark_keys": list(selected),
+        "skipped_benchmark_keys": list(skipped),
+        "benchmarks": benchmarks,
+    }
+    return document_settings, document_results
+
+
 def run_compensation_sweep(
     *,
     benchmark_keys: Sequence[str] | None = DEFAULT_BENCHMARK_KEYS,
@@ -1740,8 +1952,10 @@ def run_compensation_sweep(
         Parent of a new run folder ``<results_folder>/<run name>/<timestamp>``, where the run
         name is ``benchmarking_solution_compensation_spaces_run_compensation_sweep``. A
         relative path starts at the current folder. The run folder receives
-        ``Console Output.txt`` and the figure of each benchmark as
-        ``<key>-ModelEvaluations.png`` and ``.pdf``. ``None`` writes no file.
+        ``Console Output.txt``, the figure of each benchmark as
+        ``<key>-ModelEvaluations.png`` and ``.pdf``, and ``Results.json``, the settings and
+        every finished run, replaced after each finished run and complete at the end.
+        ``None`` writes no file.
     show_figures : bool, default=True
         Show the figures after the run folder closes and wait until the user closes their
         windows (without ``keep_figures``). The default study shows 23 figures, one per
@@ -1773,6 +1987,13 @@ def run_compensation_sweep(
     -----
     Every input check, also the key lookup, runs before the run folder exists and before any
     model work, so an invalid request writes no file.
+
+    With a run folder, the call replaces ``Results.json`` after each finished run (the
+    checkpoint) with ``results.complete`` false; an unfinished run has ``None`` (unavailable) in
+    the ``policy_totals`` lists. After the ``Elapsed time`` line, it writes the complete file
+    with ``results.complete`` true. Tradeoff: each checkpoint rewrites the whole document, so the
+    write work grows with the square of the finished runs. It buys one file that is always
+    complete up to the last finished run.
 
     A failed call returns no figure. When the work, a save, or the show step fails, the call
     closes every figure that it created and re-raises the exception.
@@ -1951,6 +2172,43 @@ def run_compensation_sweep(
                         figures.pop()
                         plt.close(figure)
 
+            def write_checkpoint(
+                key: str, preparation: PreparationResult, runs: Sequence[CompensationRunResult]
+            ) -> None:
+                """Replace ``Results.json`` with the study so far, after one finished run.
+
+                Parameters
+                ----------
+                key : str
+                    Key of the benchmark that is running.
+                preparation : PreparationResult
+                    Preparation of that benchmark.
+                runs : sequence of CompensationRunResult
+                    Its finished runs, in run order.
+
+                Returns
+                -------
+                None
+                    Without a run folder, the function writes nothing.
+                """
+                if run_folder is None:
+                    return
+                document_settings, document_results = _study_document(
+                    settings,
+                    selected,
+                    skipped,
+                    benchmarks,
+                    _benchmark_result(key, preparation, runs),
+                    complete=False,
+                )
+                write_run_results(
+                    run_folder,
+                    run_name=_RUN_NAME,
+                    elapsed_seconds=time.perf_counter() - started,
+                    settings=document_settings,
+                    results=document_results,
+                )
+
             n_starts = {
                 key: _preparation_start_count(
                     study_settings, BENCHMARK_REGISTRY[key].design_space_lower_bound.size
@@ -1978,6 +2236,7 @@ def run_compensation_sweep(
                                 stage_started,
                             )
                         )
+                        write_checkpoint(key, preparation, runs)
                     finish_benchmark(key, preparation, runs)
             else:
                 # Submit every preparation first. When a preparation arrives, in benchmark
@@ -2016,6 +2275,7 @@ def run_compensation_sweep(
                             if progress is not None:
                                 for stage in ("witness-search", *POLICY_NAMES):
                                     progress(key, stage, run)
+                            write_checkpoint(key, preparation, runs)
                         finish_benchmark(key, preparation, runs)
                 except BaseException:
                     # Stop the tasks that did not start; the executor belongs to the caller.
@@ -2024,6 +2284,18 @@ def run_compensation_sweep(
                     raise
             elapsed = time.perf_counter() - started
             print(f"Elapsed time: {elapsed:.1f} s.", flush=True)
+            if run_folder is not None:
+                # The complete document replaces the last checkpoint as the last file.
+                document_settings, document_results = _study_document(
+                    settings, selected, skipped, benchmarks, None, complete=True
+                )
+                write_run_results(
+                    run_folder,
+                    run_name=_RUN_NAME,
+                    elapsed_seconds=elapsed,
+                    settings=document_settings,
+                    results=document_results,
+                )
         # Show the figures after the run folder closes. While it is open, the run folder
         # captures the console output of the whole process.
         if show_figures and figures:

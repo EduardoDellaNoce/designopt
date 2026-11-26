@@ -293,7 +293,7 @@ The windows open only after the run folder closes, because the run folder copies
 | Example | Purpose | Output when run directly |
 | --- | --- | --- |
 | [visualize_benchmark_functions.py](visualize_benchmark_functions.py) | Inspect analytical test functions before comparing algorithms. | A statistics table of 28 benchmarks from bounded summaries (batched evaluation, at most 20,000 retained rows each), the saved summaries, and a view of each benchmark: a curve, a surface and a good and bad projection, or a 3-D view of three or more variables. `output_index` selects the displayed output. Import its plotting functions to create other views. |
-| [benchmarking_solution_compensation_spaces.py](benchmarking_solution_compensation_spaces.py) | Compare three start-reuse policies (Old, ModeA, ModeB) of the compensation search. | Per benchmark: valid and failed-search counts with their model evaluations, witnessed false negatives, and a figure. Read tutorial 05 first. |
+| [benchmarking_solution_compensation_spaces.py](benchmarking_solution_compensation_spaces.py) | Compare three start-reuse policies (Old, ModeA, ModeB) of the compensation search. | Per benchmark: valid and failed-search counts with their model evaluations, witnessed false negatives, a figure, and `Results.json`. Read tutorial 05 first. |
 | [benchmarking_surrogate.py](benchmarking_surrogate.py) | Compare four ways to choose training designs at an equal budget of new reference evaluations: random sampling and Bayesian, top-down, and support vector machine (SVM) active learning. | Holdout error rates and false-positive and false-negative rates of every retained model on 100,000 holdout designs, record files, and comparison, results, and snapshot figures. Read tutorial 03 first. `surrogate_regression.py` holds the Gaussian-process regression lesson of the former tutorial 03. |
 
 The library registry `designoptpy.point.benchmarks.BENCHMARK_REGISTRY` defines objectives, bounds, output limits, and variable partitions.
@@ -310,7 +310,8 @@ The [run-time table](../README.md#relative-run-times) compares them with the oth
   `visualize_benchmark_functions.run(**FAST_FIRST_RUN)` runs the reduced visualization.
 - `run_surrogate_sweep` prints its summary table at the end and saves the console output in a new `RESULTS/<study>/<timestamp>` folder.
   `run_compensation_sweep` prints the summary of each benchmark after its runs. Its run folder also holds one figure per benchmark,
-  `<key>-ModelEvaluations.png` and `<key>-ModelEvaluations.pdf`.
+  `<key>-ModelEvaluations.png` and `<key>-ModelEvaluations.pdf`, and `Results.json` with the settings and every finished run.
+  The study replaces `Results.json` after each finished run, so a failed study keeps its finished runs.
   `results_folder=None` writes no file.
 - Direct execution of the compensation study also reports current work through a progress callback.
   Without a callback, a compensation call prints only the run folder and the summary,

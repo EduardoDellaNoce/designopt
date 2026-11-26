@@ -198,6 +198,9 @@ Each component distribution and the X-Ray application has its own changelog:
   A failed call, also a failed show, closes the figures that it created. The study keeps its figures open on purpose, so it draws
   them without the Matplotlib warning about more than 20 open figures (`figure.max_open_warning`).
   The script accepts `--no-show`. Before, the study drew no figure.
+  With a run folder, the study also writes `Results.json` with the settings and every finished run (counts, costs, stream
+  identities, and witness searches); it replaces the file after each finished run, so a failed study keeps its finished runs
+  with unfinished counts as unavailable, and writes the complete file last.
 - **Result-signal change:** the default compensation study changes. It runs the 23 benchmarks of the study list
   `DEFAULT_BENCHMARK_KEYS` (formerly every catalogue benchmark with an A-space and a B-space variable, 57 keys) and 100 A-space
   designs per run (formerly 50). Each benchmark, run, and purpose draws from its own random stream
