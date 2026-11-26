@@ -590,7 +590,9 @@ class BayesianIteration(IterationRecord):
     surrogate : object | None
         Objective surrogate refitted after this iteration's evaluations, kept so
         the per-iteration progress view can be reconstructed from the trace. Without new
-        evaluations it is the unchanged current model, equal to ``previous_surrogate``.
+        evaluations it is the unchanged current model, equal to ``previous_surrogate``. None
+        when ``retain_surrogates`` is False, or when the model-fit budget denied the refit
+        (status MAX_MODEL_FITS); the models of the earlier records stay then.
     previous_surrogate, previous_best_value : object | None, float | None
         Pre-evaluation model and incumbent (best candidate so far) used for this acquisition.
         Missing evidence is unavailable and acquisition plotting requires it.
@@ -602,9 +604,10 @@ class BayesianIteration(IterationRecord):
     training_sample_count : int | None
         Number of newest observations used by the objective refit after this iteration's
         evaluations, at most ``max_training_samples``. None means that no refit followed this
-        iteration, because no later acquisition needed it and ``retain_surrogates`` is False.
-        An iteration without new evaluations reports the count of the unchanged current model
-        when ``retain_surrogates`` is True.
+        iteration: either no later acquisition needed it and ``retain_surrogates`` is False, or
+        the model-fit budget denied it (status MAX_MODEL_FITS, also with ``retain_surrogates``
+        True). An iteration without new evaluations reports the count of the unchanged current
+        model when ``retain_surrogates`` is True.
     acquisition_optimizer_outputs : tuple[AcquisitionOptimizerOutput, ...]
         Evidence of the acquisition search from each trial start: one output per row of
         ``trial_points``, in start order. Empty when ``retain_trial_points`` is False, as the
