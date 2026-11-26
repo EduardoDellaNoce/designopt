@@ -4,9 +4,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use super::common::{
-    PoolClassifications, SearchReuse, VariantScoring, check_variant_weights, classify_common_rows,
-    find_common_design_reusing, member_weights, unavailable_common, validate_variant_scoring,
+    PoolClassifications, SearchReuse, VariantScoring, caller_rows, check_variant_weights,
+    classify_common_rows, find_common_design_reusing, member_weights, unavailable_common,
+    validate_variant_scoring,
 };
+use super::verification::linear_check;
 use super::*;
 
 /// Conclusive common-design evidence for one explicitly identified subset.
@@ -328,6 +330,19 @@ impl<R: Rng> SubsetSearch<'_, '_, '_, '_, R> {
                     "common_design finder witness violates membership".into(),
                 ));
             }
+            if linear_check(
+                design.view(),
+                common.linear_inequalities.as_ref(),
+                common.linear_equalities.as_ref(),
+                common.feasibility_tolerance,
+            )
+            .0
+            .is_some()
+            {
+                return Err(DesignOptError::Evaluation(
+                    "common_design finder witness violates the linear rows".into(),
+                ));
+            }
             if let Some(physical) = self.execution.common.constraint.as_mut() {
                 let residual = physical(design.view())?;
                 add_count(&mut self.diagnostics.constraint_evaluations, 1)?;
@@ -425,10 +440,11 @@ impl<R: Rng> SubsetSearch<'_, '_, '_, '_, R> {
         let Some(bounds) = common_bounds(&selected)? else {
             return Ok(());
         };
-        let evidence = polyhedral_intersection(
+        let evidence = polyhedral_intersection_with_equalities(
             &selected,
             &bounds,
-            self.common.physical_linear_inequalities.as_ref(),
+            caller_rows(self.common)?.as_deref(),
+            self.common.linear_equalities.as_ref(),
             self.common.feasibility_tolerance,
         )?;
         add_count(&mut self.diagnostics.linear_program_tests, 1)?;

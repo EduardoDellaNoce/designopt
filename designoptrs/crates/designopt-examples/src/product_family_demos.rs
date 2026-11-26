@@ -460,6 +460,9 @@ pub fn rejection_reason_name(reason: RejectionReason) -> &'static str {
     match reason {
         RejectionReason::InvalidDesign => "invalid-design",
         RejectionReason::Bounds => "bounds",
+        RejectionReason::NonfiniteLinearResidual => "nonfinite-linear-residual",
+        RejectionReason::LinearInequality => "linear-inequality",
+        RejectionReason::LinearEquality => "linear-equality",
         RejectionReason::Membership => "membership",
         RejectionReason::InvalidNonlinearResidual => "invalid-nonlinear-residual",
         RejectionReason::NonlinearInequality => "nonlinear-inequality",

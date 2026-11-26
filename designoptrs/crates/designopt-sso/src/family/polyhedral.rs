@@ -20,10 +20,13 @@ use designopt_regions::MembershipHalfSpace;
 
 /// Caller inequality rows `matrix * x <= rhs` in physical design coordinates.
 ///
-/// In the common-design search they are an outer linear description of the physical feasibility
-/// constraint, for example catalogue hull facets: every physically feasible design satisfies them
-/// within the feasibility tolerance. Only the linear program uses them; the constraint callback stays
-/// authoritative for every witness.
+/// The common-design search uses this record in two roles. As `CommonDesignOptions::physical_linear_inequalities`
+/// it is an outer linear description of the physical feasibility constraint, for example catalogue hull
+/// facets: every physically feasible design satisfies the rows within the feasibility tolerance. Only the
+/// linear program uses them; the constraint callback stays authoritative for every witness. As
+/// `CommonDesignOptions::linear_inequalities` (and `PreparedFamilyAssignment::linear_inequalities` of a family
+/// cost search) the rows are hard requirements of every returned design: every step checks them, the solver
+/// receives them, and the linear program holds them before the physical rows.
 #[derive(Debug, Clone, Serialize)]
 pub struct LinearInequalities {
     /// Finite coefficients, one row per inequality and one column per design coordinate.
@@ -34,8 +37,10 @@ pub struct LinearInequalities {
 
 /// Caller equality rows `matrix * x = rhs` in physical design coordinates.
 ///
-/// Every physically feasible design satisfies each row within the feasibility tolerance:
-/// `|matrix_row · x - rhs| <= feasibility_tolerance`. Only the linear program uses them.
+/// Every accepted design satisfies each row within the feasibility tolerance:
+/// `|matrix_row · x - rhs| <= feasibility_tolerance`. As `CommonDesignOptions::linear_equalities` (and
+/// `PreparedFamilyAssignment::linear_equalities`) they are hard requirements that every check applies; the
+/// linear program holds them as its caller equality rows.
 #[derive(Debug, Clone, Serialize)]
 pub struct LinearEqualities {
     /// Finite coefficients, one row per equality and one column per design coordinate.

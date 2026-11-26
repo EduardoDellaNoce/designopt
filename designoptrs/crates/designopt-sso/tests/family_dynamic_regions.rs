@@ -130,6 +130,7 @@ fn repeated_family_calls_verify_current_dynamic_membership() -> Result<()> {
         PreparedFamilyAssignment {
             bounds: Some(query.proposal.clone()),
             initial_design: Some(array![0.5]),
+            ..Default::default()
         },
     );
     let options = FamilyOptimizationOptions {

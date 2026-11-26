@@ -37,6 +37,16 @@ sources of the same repository:
   designoptpy.sso.family.
 - G325-undecided-linear-program-witness.json: find_common_design of
   designoptpy.sso.family with an undecided linear-program test.
+- G342-common-design-linear-rows.json: find_common_design of
+  designoptpy.sso.family with the linear_inequalities and linear_equalities of
+  CommonDesignOptions. The test common_design_linear_rows_match_reference_vectors
+  in tests/common_design_linear_rows.rs reads it (outcome, reason, and counts
+  exact; design absolute 1e-9).
+- G349-family-linear-rows.json: optimize_box_product_family_exhaustive of
+  designoptpy.sso.family with linear_inequalities_by_component. The test
+  prepared_linear_rows_match_the_reference_vector in tests/family_linear_rows.rs
+  reads it (cost and design absolute 1e-6, residual absolute 1e-12, reasons and
+  source exact).
 - G326-canonicalize-gapped-labels.json: canonicalize_assignment_with_arrays of
   designoptpy.sso.family with gapped labels.
 - G042-box-metric-series.json and G042-component-metric-series-normalization.json:

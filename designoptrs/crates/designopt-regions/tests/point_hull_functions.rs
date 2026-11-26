@@ -175,7 +175,12 @@ fn point_hull_functions_match_designoptpy_reference_vectors() {
     {
         let name = case["name"].as_str().unwrap();
         let points = matrix(&case["points"]);
-        let inward = find_convex_hull_facet_normal_inside(points.view(), &policy).unwrap();
+        let inward = find_convex_hull_facet_normal_inside(
+            points.view(),
+            FacePointPreference::Center,
+            &policy,
+        )
+        .unwrap();
         assert!(
             close(inward.measure, number(&case["measure"]), 0.0, 1e-12),
             "{name}"
@@ -311,7 +316,9 @@ fn four_dimensional_cube_hull_has_no_zero_volume_facet() {
         FacePointPreference::Center,
     )
     .unwrap();
-    let inward = find_convex_hull_facet_normal_inside(corners.view(), &policy).unwrap();
+    let inward =
+        find_convex_hull_facet_normal_inside(corners.view(), FacePointPreference::Center, &policy)
+            .unwrap();
     let options = FacetMembershipOptions {
         tolerance: Some(0.0),
         facet_offset: Some(inward.facet_offsets.clone()),
@@ -325,6 +332,92 @@ fn four_dimensional_cube_hull_has_no_zero_volume_facet() {
     )
     .unwrap();
     assert!(result.is_inside.iter().all(|inside| *inside));
+}
+
+/// The vertex reference choice of the inward hull keeps the normals, facets, and measure of the center choice,
+/// and its offsets still keep every input point inside.
+///
+/// Fixtures: the five-point triangle `[[0.1, 0.2], [0.7, 0.3], [0.4, 0.9], [0.35, 0.45], [0.3, 0.6]]` and the
+/// tetrahedron with an interior point `[[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1], [0.1, 0.1, 0.1]]`. For
+/// [`FacePointPreference::Vertex`]: every facet point equals the input row of the first facet index (exact); the
+/// inward normals equal those of [`FacePointPreference::Center`] bitwise; facet indices and measures are equal;
+/// every offset lies in `[0, 1e-12)` (compared as `>= 0.0`, because an offset can be negative zero); every input
+/// point is inside with tolerance `0` and the offsets; and the queries `[[0.4, 0.45], [0.05, 0.2]]` (triangle) and
+/// `[[0.2, 0.2, 0.2], [0.6, 0.6, 0.6]]` (tetrahedron) give the labels `[true, false]` with both choices.
+/// Facet order and the first vertex of a facet are those of this implementation; the test compares within it.
+///
+/// Regression: the argument is ignored, the normals are reoriented, or the offsets refer to another point than
+/// the reference point.
+#[test]
+fn inward_hull_vertex_reference_points_keep_normals_and_cover_the_points() {
+    let policy = GeometryWorkPolicy::default();
+    let fixtures = [
+        (
+            array![[0.1, 0.2], [0.7, 0.3], [0.4, 0.9], [0.35, 0.45], [0.3, 0.6]],
+            array![[0.4, 0.45], [0.05, 0.2]],
+        ),
+        (
+            array![
+                [0.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [0.0, 0.0, 1.0],
+                [0.1, 0.1, 0.1]
+            ],
+            array![[0.2, 0.2, 0.2], [0.6, 0.6, 0.6]],
+        ),
+    ];
+    for (points, queries) in fixtures {
+        let center = find_convex_hull_facet_normal_inside(
+            points.view(),
+            FacePointPreference::Center,
+            &policy,
+        )
+        .unwrap();
+        let vertex = find_convex_hull_facet_normal_inside(
+            points.view(),
+            FacePointPreference::Vertex,
+            &policy,
+        )
+        .unwrap();
+        for facet in 0..vertex.facet_indices.nrows() {
+            let first = vertex.facet_indices[[facet, 0]];
+            assert_eq!(vertex.facet_points.row(facet), points.row(first));
+        }
+        assert_eq!(vertex.inward_normals, center.inward_normals);
+        assert_eq!(vertex.facet_indices, center.facet_indices);
+        assert_eq!(vertex.measure.to_bits(), center.measure.to_bits());
+        assert!(
+            vertex
+                .facet_offsets
+                .iter()
+                .all(|offset| *offset >= 0.0 && *offset < 1e-12),
+            "{:?}",
+            vertex.facet_offsets
+        );
+        let own_points = is_in_convex_hull_with_facet_normal(
+            vertex.facet_points.view(),
+            vertex.inward_normals.view(),
+            points.view(),
+            &FacetMembershipOptions {
+                tolerance: Some(0.0),
+                facet_offset: Some(vertex.facet_offsets.clone()),
+                ..FacetMembershipOptions::default()
+            },
+        )
+        .unwrap();
+        assert!(own_points.is_inside.iter().all(|inside| *inside));
+        for inward in [&center, &vertex] {
+            let labels = is_in_convex_hull_with_facet_normal(
+                inward.facet_points.view(),
+                inward.inward_normals.view(),
+                queries.view(),
+                &FacetMembershipOptions::default(),
+            )
+            .unwrap();
+            assert_eq!(labels.is_inside.to_vec(), vec![true, false]);
+        }
+    }
 }
 
 /// Facet membership rejects facets that define no half-space, invalid or ignored options, and callbacks that

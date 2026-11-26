@@ -1628,6 +1628,7 @@ pub fn component_family_design(
                     PreparedFamilyAssignment {
                         bounds: Some(DesignBox::new(pack(&lower)?, pack(&upper)?)?),
                         initial_design: Some(pack(&witnesses)?),
+                        ..Default::default()
                     },
                 );
             }

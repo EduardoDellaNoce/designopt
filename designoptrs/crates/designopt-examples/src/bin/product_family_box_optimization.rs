@@ -279,6 +279,7 @@ fn main() -> Result<()> {
                 PreparedFamilyAssignment {
                     bounds: Some(DesignBox::new(values[0].clone(), values[1].clone())?),
                     initial_design: None,
+                    ..Default::default()
                 },
             );
             lowers.insert(assignment.clone(), values[0].clone());

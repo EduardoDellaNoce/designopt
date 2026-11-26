@@ -4,8 +4,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use super::common::{
-    VariantScoring, check_variant_weights, classify_common_rows, member_weights,
-    validate_variant_scoring,
+    VariantScoring, check_variant_weights, classify_common_rows, linear_rows_are_valid,
+    member_weights, validate_variant_scoring,
 };
 use super::grouping::{SearchMemo, SubsetSearch};
 use super::verification::{VerificationModel, solve_subproblem, validate_residuals};
@@ -357,7 +357,12 @@ impl FamilyOptimizationOptions {
     /// Reject conflicting supplied common-design tolerances before any model or solver work.
     ///
     /// The group searches inherit the tolerance, `use_variant_score`, and the variant score of the family,
-    /// so `common_design` must keep their defaults. The variant-score errors (`InvalidInput`) are
+    /// so `common_design` must keep their defaults. `common_design` must hold no hard linear rows
+    /// (`linear_inequalities`, `linear_equalities`): `InvalidInput("set linear rows per assignment in
+    /// PreparedFamilyAssignment; the common-design search of a family takes none")`, for both geometries.
+    /// Reason: rows in the group witness search alone would make a certified-infeasible group refer to
+    /// requirements that the cost check does not apply to the returned family design, so one family has one
+    /// set of linear requirements, the rows of each assignment. The variant-score errors (`InvalidInput`) are
     /// `"set variant_score_policy and variant_score_weights on the family; its common-design search inherits
     /// them"`, `"variant_score_weights must be positive finite values with scalar or region width"`, and
     /// `"variant scoring requires use_variant_score"`. The calls check the geometry, the weight width, and
@@ -366,6 +371,13 @@ impl FamilyOptimizationOptions {
         self.continuous.validate()?;
         self.common_design.validate()?;
         validate_feasibility_tolerance(self.feasibility_tolerance)?;
+        if self.common_design.linear_inequalities.is_some()
+            || self.common_design.linear_equalities.is_some()
+        {
+            return Err(DesignOptError::InvalidInput(
+                "set linear rows per assignment in PreparedFamilyAssignment; the common-design search of a family takes none".into(),
+            ));
+        }
         if self.common_design.feasibility_tolerance != DEFAULT_FEASIBILITY_TOLERANCE
             && self.common_design.feasibility_tolerance != self.feasibility_tolerance
         {
@@ -482,11 +494,33 @@ pub struct FamilyOptimizationCandidate {
     pub diagnostics: FamilyDiagnostics,
 }
 
-/// Optional prepared bounds and start for one canonical assignment.
+/// Optional prepared bounds, start, and hard linear rows for one canonical assignment.
+///
+/// Every field acts on the packed design of the assignment: one block of component coordinates per group, in
+/// group-label order, so its width is the component width times the number of groups. The map
+/// `FamilyExecution::prepared_assignments` is keyed by canonical assignment, so one entry serves the exhaustive
+/// and genetic searches, the repeated runs, and the parallel box route.
 #[derive(Debug, Clone, Default)]
 pub struct PreparedFamilyAssignment {
+    /// Optional bounds of the packed design. They must restrict the natural bounds of the assignment.
     pub bounds: Option<DesignBox>,
+    /// Optional finite start of the packed design.
     pub initial_design: Option<Array1<f64>>,
+    /// Optional hard linear inequality rows `A x <= b` of the packed design, one column per packed coordinate.
+    /// Default None: no row.
+    ///
+    /// The solver of the assignment receives them as residual columns, and the checks of the start and the
+    /// proposal apply them after the exact bounds and before membership, with the family
+    /// `feasibility_tolerance`: a residual passes at most the tolerance, and a nonfinite residual rejects the
+    /// point. A failing point records `RejectionReason::NonfiniteLinearResidual` or `LinearInequality` and the
+    /// residuals in `SubproblemCheck::linear_inequality`. Rows that exclude every checked point give a search
+    /// miss (`design` None, cost `+inf`), never a certificate. DesignOptPy takes the same rows as the mapping
+    /// `linear_inequalities` keyed by assignment (`linear_inequalities_by_component` in the box search).
+    pub linear_inequalities: Option<LinearInequalities>,
+    /// Optional hard linear equality rows `E x = e` of the packed design: `|e_row x - e| <= feasibility_tolerance`.
+    /// Default None. Otherwise as `linear_inequalities` (`RejectionReason::LinearEquality`,
+    /// `SubproblemCheck::linear_equality`).
+    pub linear_equalities: Option<LinearEqualities>,
 }
 
 /// Owned solver controls and borrowed bounds/start vectors supplied to a custom algorithm.
@@ -915,6 +949,9 @@ fn solve_assignment<R: Rng>(
         }
     };
     let initial = prepared.initial_design.unwrap_or(generated);
+    // The hard linear rows of this assignment, checked against the packed width before any solve.
+    let linear_inequalities = prepared.linear_inequalities;
+    let linear_equalities = prepared.linear_equalities;
     let diagnostics = RefCell::new(candidate.diagnostics);
     // The groups and their regions are fixed for this assignment, so they are built once.
     let memberships = assignment.memberships();
@@ -1042,6 +1079,8 @@ fn solve_assignment<R: Rng>(
         VerificationModel {
             bounds: &bounds,
             tolerance: options.feasibility_tolerance,
+            linear_inequalities: linear_inequalities.as_ref(),
+            linear_equalities: linear_equalities.as_ref(),
             objective: &mut objective,
             residuals: &mut residuals,
             membership: &mut membership,
@@ -1259,8 +1298,14 @@ fn empty_family_result(
     result
 }
 
-/// Check explicit assignments and prepared bounds and starts against `variants` products and
+/// Check explicit assignments and prepared bounds, starts, and linear rows against `variants` products and
 /// components of `width` coordinates. Explicit assignments require exhaustive traversal.
+///
+/// Prepared linear rows need finite coefficients and right-hand sides, one right-hand side per row, and one
+/// column per packed coordinate (`width` times the number of groups); otherwise
+/// `InvalidInput("prepared assignment linear rows need finite coefficients, one right-hand side per row, and
+/// one column per packed design coordinate")`. An empty family (`variants` zero) skips the column check, as
+/// DesignOptPy does. Every check runs before any solve or callback.
 fn validate_assignment_inputs(
     assignments: Option<&[AssignmentScheme]>,
     options: &FamilyOptimizationOptions,
@@ -1295,6 +1340,25 @@ fn validate_assignment_inputs(
         {
             return Err(DesignOptError::InvalidInput(
                 "prepared assignment bounds and starts must have matching finite widths".into(),
+            ));
+        }
+        let inequalities = prepared
+            .linear_inequalities
+            .as_ref()
+            .map(|rows| (&rows.matrix, &rows.rhs));
+        let equalities = prepared
+            .linear_equalities
+            .as_ref()
+            .map(|rows| (&rows.matrix, &rows.rhs));
+        if inequalities
+            .into_iter()
+            .chain(equalities)
+            .any(|(matrix, rhs)| {
+                !linear_rows_are_valid(matrix, rhs) || (variants > 0 && matrix.ncols() != expected)
+            })
+        {
+            return Err(DesignOptError::InvalidInput(
+                "prepared assignment linear rows need finite coefficients, one right-hand side per row, and one column per packed design coordinate".into(),
             ));
         }
     }
@@ -1335,6 +1399,20 @@ pub fn optimize_product_family<R: Rng>(
 /// A `Genetic` or `Custom` search on component geometry with zero regions returns the empty-family result
 /// (`FamilyFinalStatus::EmptyFamily`, no candidate, no work) after the checks that need no region. No model
 /// callback and no metaheuristic runs. The exhaustive search and box geometry need at least one product.
+///
+/// Each solved assignment runs one solve-and-verify step on its packed design. The solver starts from the
+/// prepared or generated start and receives the raw inequality residuals as finite values, followed by the
+/// hard linear rows of `PreparedFamilyAssignment` as residual columns. The checks then verify the start
+/// (incumbent) and the proposal (candidate) with the raw values, in this order: a finite design of the bound
+/// width, the exact bounds, the linear rows of the assignment, region membership (component geometry), the
+/// nonlinear residuals, and a finite recomputed cost. The proposal replaces the start only for a strictly
+/// lower cost. No accepted point gives a search miss with cost `+inf`: inconclusive evidence, not a proof.
+/// The prepared inputs, the linear rows included, are checked before any solve or callback.
+///
+/// Theory: the linear rows are requirements of every family design of the assignment. Checking them at
+/// verification with the one allowance of the search keeps one feasibility claim: every returned design
+/// meets its rows within `feasibility_tolerance`. The rows never certify infeasibility, so they can turn an
+/// assignment into a search miss, never into a certified-infeasible one.
 #[allow(
     clippy::too_many_arguments,
     reason = "Geometry, traversal, numerical controls, generator, callbacks, and execution state are distinct inputs."

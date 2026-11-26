@@ -2,6 +2,39 @@
 
 ## Unreleased
 
+### Hard linear rows of the common-design search and the family cost searches (P60)
+
+- Add `CommonDesignOptions::linear_inequalities: Option<LinearInequalities>` and
+  `CommonDesignOptions::linear_equalities: Option<LinearEqualities>` (default `None`, no change): hard linear rows
+  `A x <= b` and `E x = e` of every witness, within `feasibility_tolerance`; a nonfinite residual rejects the design.
+  They qualify the known designs and retained rows (`FamilyDiagnostics::pooled_member_rows` counts the rows that also
+  pass them), reach the score-search solver as residual columns after the raw ones (a nonfinite linear column reaches it
+  as `+1`), decide the checks of the start and the proposal after the bounds and before membership, and enter the
+  linear-program test (inequality rows before `physical_linear_inequalities`, equality rows as its caller equality rows),
+  whose point must pass them too. A finder witness that fails them is the error
+  `"common_design finder witness violates the linear rows"`. `validate` rejects nonfinite rows or another right-hand
+  side count than rows (`"linear rows need finite coefficients and one right-hand side per row"`); the search rejects
+  another column count than the region width (`"linear rows need one column per design coordinate"`) before the common
+  bounds. DesignOptPy has the same fields.
+- Add `RejectionReason::NonfiniteLinearResidual`, `LinearInequality`, and `LinearEquality` (serialized
+  `"nonfinite-linear-residual"`, `"linear-inequality"`, `"linear-equality"`), checked after `Bounds` and before
+  `Membership`, and `SubproblemCheck::linear_inequality` and `SubproblemCheck::linear_equality` (`Option<Vec<f64>>`), the
+  linear residuals without placeholders of a check that reached the linear step. **Breaking:** an exhaustive `match` on
+  `RejectionReason` needs the three new arms, and a `SubproblemCheck` literal needs the two fields. The raw `inequality`
+  and `equality` fields hold no linear column. The `FamilyTrial` channels of a solver observation hold the linear
+  columns after the raw ones.
+- Add `PreparedFamilyAssignment::linear_inequalities` and `PreparedFamilyAssignment::linear_equalities` (default `None`,
+  no change): hard linear rows of the packed design of one canonical assignment, one column per packed coordinate. Every
+  family cost search (exhaustive, genetic, custom, repeated runs, and the parallel box route) passes them to the solver
+  and the checks with the family `feasibility_tolerance`. Rows that exclude every checked point give a search miss,
+  never a certificate. Prepared rows with a nonfinite entry, another right-hand side count, or another column count than
+  the packed width are `InvalidInput` before any solve (an empty family skips the column check).
+  `FamilyOptimizationOptions::validate` rejects `common_design.linear_inequalities` and `linear_equalities` for both
+  geometries, so one family has one set of linear requirements. **Breaking:** a `PreparedFamilyAssignment` literal needs
+  the two fields or `..Default::default()`. DesignOptPy takes the same rows as mappings keyed by assignment.
+- The tests read the DesignOptPy reference vectors `G342-common-design-linear-rows.json` and
+  `G349-family-linear-rows.json`. Result signal: none with the defaults; every result is unchanged without linear rows.
+
 ### Product-family lessons: search-miss counter, clique method names, and the cardinality rule (P34; result signal)
 
 - Add `FamilyDiagnostics::search_misses` (`#[serde(default)]`, after `common_design_searches`): the common-design

@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Reference-point choice of the inward hull (breaking)
+
+- **Breaking:** `find_convex_hull_facet_normal_inside(points, face_point_preference, policy)` takes a
+  `FacePointPreference` before the work policy. `FacePointPreference::Center` keeps the former result bit for bit.
+  `FacePointPreference::Vertex` puts the first indexed vertex of each facet, the row `points[facet_indices[f, 0]]`,
+  into `InwardHullFacets::facet_points`, and the orientation and the offsets use that point. Normals, facet indices,
+  and the measure do not depend on the choice. The offsets and the automatic membership tolerance use the
+  reference point, so labels can differ only for queries within the rounding allowance of a facet plane.
+  DesignOptPy has the same choice as the keyword `face_point_preference`. Result signal: none with `Center`.
+
 ### Rejection sampler option names and batch rule agree with DesignOptPy (breaking; result signal)
 
 - **Breaking:** `RegionSamplingOptions::maximum_proposals` is now `maximum_evaluations`, and

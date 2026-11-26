@@ -315,8 +315,10 @@ DesignOptPy has functions with the same names and contracts. Indices are zero-ba
   `FacetReferences { reference_points, normals }` for caller-supplied facets.
   `FacePointPreference::Center` (`"center"`, default) takes `sum(v / d)` over the facet vertices.
   `FacePointPreference::Vertex` (`"vertex"`) takes the first indexed vertex. Normal signs are arbitrary.
-- `find_convex_hull_facet_normal_inside(points, policy)` returns `InwardHullFacets` with facet centers,
-  inward unit normals, facet indices, the measure, and the facet offsets.
+- `find_convex_hull_facet_normal_inside(points, face_point_preference, policy)` returns `InwardHullFacets` with
+  facet reference points, inward unit normals, facet indices, the measure, and the facet offsets.
+  `FacePointPreference::Center` puts the facet centers into `facet_points`; `FacePointPreference::Vertex` puts the
+  first indexed vertex of each facet there, the row `points[facet_indices[f, 0]]`.
 - `is_in_convex_hull_with_facet_normal(facet_points, inward_normals, query_points, &FacetMembershipOptions)`
   returns a `RegionClassification`. The `_with_callbacks` variant also takes custom good and bad deficit scorers.
 - `is_in_convex_hull_linear_programming(hull_points, query_points, &LinearProgrammingMembershipOptions, policy)`
@@ -342,7 +344,7 @@ The normal is the right singular vector of the smallest singular value.
 A zero or nonfinite edge, or a lower rank, returns `Degenerate`. A nonfinite reference point or normal returns
 `ArithmeticUnavailable`. The error names the first failing facet; reference points are checked first.
 
-`find_convex_hull_facet_normal_inside` reverses each normal `n` of facet center `p` with `(p - c) . n > 0`,
+`find_convex_hull_facet_normal_inside` reverses each normal `n` of facet reference point `p` with `(p - c) . n > 0`,
 where `c = sum(x / n_points)` is the point mean. Every normal then points into the hull.
 The offset of a facet is `max(0, max over all input points x of -((x - p) . n))`.
 It moves the plane outward to the outermost input point, so every input point classifies inside for any
