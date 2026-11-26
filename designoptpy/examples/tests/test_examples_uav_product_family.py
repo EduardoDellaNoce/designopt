@@ -13,7 +13,8 @@ totals. Each test passes its own small budgets and writes only into temporary fo
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Sequence
+import re
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import cast
@@ -1420,3 +1421,135 @@ def test_figure_data_round_trips_through_the_results_file(tmp_path: Path) -> Non
         options=UavFigureOptions(formats=("png",)),
     )
     assert len(_figure_files(tmp_path / "figures")) == 10
+
+
+def _without_product_spaces(component: ComponentFigureData) -> ComponentFigureData:
+    """Return the component with no product space: ``spaces`` is empty.
+
+    Parameters
+    ----------
+    component : ComponentFigureData
+        Component of the synthetic figure data.
+
+    Returns
+    -------
+    ComponentFigureData
+        Copy of ``component`` with the change; every key and value kind stays.
+    """
+    return replace(component, spaces=())
+
+
+def _with_short_box_bound(component: ComponentFigureData) -> ComponentFigureData:
+    """Return the component whose first box space has a lower bound of one entry.
+
+    Parameters
+    ----------
+    component : ComponentFigureData
+        Component of the synthetic figure data.
+
+    Returns
+    -------
+    ComponentFigureData
+        Copy of ``component`` with the change; every key and value kind stays.
+    """
+    first = replace(component.spaces[0], box_lower=np.zeros(1))
+    return replace(component, spaces=(first, *component.spaces[1:]))
+
+
+def _with_missing_group_bounds(component: ComponentFigureData) -> ComponentFigureData:
+    """Return the component whose three-group assignment has the bounds of two groups only.
+
+    Parameters
+    ----------
+    component : ComponentFigureData
+        Component of the synthetic figure data.
+
+    Returns
+    -------
+    ComponentFigureData
+        Copy of ``component`` with the change; every key and value kind stays.
+    """
+    family = component.families[1]
+    assignment = family.assignments[0]
+    shorter = replace(assignment, group_bounds=assignment.group_bounds[:2])
+    return replace(
+        component, families=(component.families[0], replace(family, assignments=(shorter,)))
+    )
+
+
+def _with_faceless_hull(component: ComponentFigureData) -> ComponentFigureData:
+    """Return the component whose 2-D catalogue hull has vertices but no face.
+
+    Parameters
+    ----------
+    component : ComponentFigureData
+        Component of the synthetic figure data.
+
+    Returns
+    -------
+    ComponentFigureData
+        Copy of ``component`` with the change; every key and value kind stays.
+    """
+    return replace(component, catalogue_hull=Polytope(np.zeros((4, 2)), ()))
+
+
+@pytest.mark.parametrize(
+    ("change", "key_path"),
+    [
+        (_without_product_spaces, "figure_data.components[1].spaces"),
+        (_with_short_box_bound, "figure_data.components[1].spaces[0].box.lower"),
+        (
+            _with_missing_group_bounds,
+            "figure_data.components[1].families[1].assignments[0].group_bounds",
+        ),
+        (_with_faceless_hull, "figure_data.components[1].catalogue_hull.faces"),
+    ],
+)
+def test_redraw_rejects_inconsistent_figure_data_before_it_creates_a_folder(
+    tmp_path: Path,
+    change: Callable[[ComponentFigureData], ComponentFigureData],
+    key_path: str,
+) -> None:
+    """A results file whose lengths or widths disagree raises with the key path and draws nothing.
+
+    Parameters
+    ----------
+    tmp_path : pathlib.Path
+        Folder of the results file and parent of the redraw folder.
+    change : callable
+        Change of the two-coordinate component ``frame`` (index 1) of the synthetic figure data.
+    key_path : str
+        Key path that the error must name.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    Each change keeps every key and every value kind, so only the dependent lengths and widths
+    reveal it: one product space per product, the component width for bounds, one entry per
+    group label for the group bounds, and one face for a 2-D polytope.
+
+    Regression: such a file decodes, and the redraw creates its run folder before it fails with
+    an ``IndexError`` or draws figures that do not match the products.
+    """
+    data = synthetic_figure_data()
+    components = list(data.components)
+    components[1] = change(components[1])
+    write_run_results(
+        tmp_path,
+        run_name="uav_product_family",
+        elapsed_seconds=0.0,
+        settings={},
+        results={
+            "status": "complete",
+            "figure_data": figure_data_mapping(replace(data, components=tuple(components))),
+        },
+    )
+    with pytest.raises(ValueError, match=f"malformed at {re.escape(key_path)}$"):
+        redraw_figures(
+            tmp_path / "Results.json", results_folder=tmp_path / "redraw", show_figures=False
+        )
+    assert not (tmp_path / "redraw").exists()

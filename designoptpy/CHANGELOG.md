@@ -26,7 +26,9 @@ Each component distribution and the X-Ray application has its own changelog:
   `application_examples/uav_product_family_results.py` with every value that a figure draws (regions as polytopes, assignments,
   metaheuristic summaries, run histories). `draw_family_figures` takes a result or `UavFigureData` and draws only from the figure
   data; the figures do not change. New `redraw_figures(results_file, ...)` and the script option `--redraw RESULTS_FILE` draw a
-  saved run again without any search. `grow_solution_spaces` takes `on_product`, called after each finished product.
+  saved run again without any search. The redraw reads and checks the whole figure data first, also every length and width
+  that a figure relies on (for example one product space per product), so a malformed file raises `ValueError` with its key path
+  and creates no folder. `grow_solution_spaces` takes `on_product`, called after each finished product.
   `EvaluationSeries` moved to the results module. Before, the study wrote only the console log and the figures, and a figure
   could be drawn only from a live result.
 - Examples: new lesson `examples/simple_examples/bayesian_feasibility_search.py` minimizes `(x - 0.5)^2` on `[0, 1]` outside the

@@ -1052,10 +1052,14 @@ class _Reader:
             raise _Reader(None, f"{self.path}.{name}").error()
         return _Reader(self.value[name], f"{self.path}.{name}")
 
-    def items(self) -> list[_Reader]:
+    def items(self, length: int | None = None) -> list[_Reader]:
         """Return the readers of the entries of a list value.
 
-        No call-time inputs.
+        Parameters
+        ----------
+        length : int or None, default=None
+            Required number of entries, such as one entry per product; ``None`` accepts any
+            number.
 
         Returns
         -------
@@ -1065,9 +1069,9 @@ class _Reader:
         Raises
         ------
         ValueError
-            If the value is not a list.
+            If the value is not a list, or if it has another number of entries than ``length``.
         """
-        if not isinstance(self.value, list):
+        if not isinstance(self.value, list) or (length is not None and len(self.value) != length):
             raise self.error()
         return [_Reader(item, f"{self.path}[{index}]") for index, item in enumerate(self.value)]
 
@@ -1209,6 +1213,29 @@ class _Reader:
         """
         return self._numbers(ndim, "iuf").astype(np.float64)
 
+    def vector(self, length: int) -> FloatArray:
+        """Return a float64 vector with a required number of entries.
+
+        Parameters
+        ----------
+        length : int
+            Required number of entries, such as the component width.
+
+        Returns
+        -------
+        FloatArray
+            The numbers, also decoded nonfinite tags, of shape ``(length,)``.
+
+        Raises
+        ------
+        ValueError
+            If the value is not a numeric vector of ``length`` entries.
+        """
+        values = self.floats(1)
+        if values.size != length:
+            raise self.error()
+        return values
+
     def integers(self, ndim: int) -> IntArray:
         """Return an int64 array of the given axis count.
 
@@ -1230,61 +1257,83 @@ class _Reader:
         return self._numbers(ndim, "iu").astype(np.int64)
 
 
-def _read_polytope(reader: _Reader) -> Polytope | None:
-    """Read a polytope, or ``None`` for an unavailable value.
+def _read_polytope(reader: _Reader, width: int) -> Polytope | None:
+    """Read a polytope in component coordinates, or ``None`` for an unavailable value.
 
     Parameters
     ----------
     reader : _Reader
         Reader of the value.
+    width : int
+        Component width, 2 or 3: the number of coordinates of each vertex.
 
     Returns
     -------
     Polytope or None
         The polytope.
+
+    Raises
+    ------
+    ValueError
+        If a vertex has another number of coordinates than ``width``, a face index names no
+        vertex, a 2-D polytope has another number of faces than one, or a 3-D polytope has no
+        face. The drawing reads the one 2-D face as the outline.
     """
     if reader.optional() is None:
         return None
     vertices = reader.key("vertices").floats(2)
-    faces = tuple(
-        tuple(int(index) for index in face.integers(1)) for face in reader.key("faces").items()
-    )
+    if vertices.shape[1] != width:
+        raise reader.key("vertices").error()
+    face_readers = reader.key("faces").items(1 if width == 2 else None)
+    if not face_readers:
+        raise reader.key("faces").error()
+    faces = tuple(tuple(int(index) for index in face.integers(1)) for face in face_readers)
     if any(index < 0 or index >= vertices.shape[0] for face in faces for index in face):
         raise reader.key("faces").error()
     return Polytope(vertices, faces)
 
 
-def _read_run(reader: _Reader) -> SearchRunMetrics | None:
+def _read_run(reader: _Reader, kind: RunKind) -> SearchRunMetrics | None:
     """Read the run history of one search, or ``None`` for an unavailable value.
 
     Parameters
     ----------
     reader : _Reader
         Reader of the value.
+    kind : {"box", "component"}
+        Kind that the search must have: the box search of a product is ``"box"``, its
+        component search and its A-space search are ``"component"``.
 
     Returns
     -------
     SearchRunMetrics or None
         The run history; fields outside :data:`METRIC_FIELDS` keep their defaults.
+
+    Raises
+    ------
+    ValueError
+        If the kind differs from ``kind``, or if a recorded series has another number of
+        rows than ``phase``, which holds one entry per iteration. An unrecorded (empty) series
+        is accepted.
     """
     if reader.optional() is None:
         return None
-    kind_text = reader.key("kind").text()
-    if kind_text not in ("box", "component"):
+    if reader.key("kind").text() != kind:
         raise reader.key("kind").error()
-    kind = cast(RunKind, kind_text)
     target = reader.key("target_accepted_fraction").optional()
     metrics = reader.key("metrics")
     record_type = BoxRunMetrics if kind == "box" else ComponentRunMetrics
-    values: dict[str, object] = {}
+    phase = metrics.key("phase")
+    try:
+        phases = tuple(OptimizationPhase(item.text()) for item in phase.items())
+    except ValueError:
+        raise phase.error() from None
+    values: dict[str, object] = {"phase": phases}
     for name in METRIC_FIELDS[kind]:
-        entry = metrics.key(name)
         if name == "phase":
-            try:
-                values[name] = tuple(OptimizationPhase(item.text()) for item in entry.items())
-            except ValueError:
-                raise entry.error() from None
-        elif name == "final_measure":
+            continue
+        entry = metrics.key(name)
+        if name == "final_measure":
             values[name] = None if entry.optional() is None else entry.number()
         elif name == "is_using_requirement_spaces":
             values[name] = entry.boolean()
@@ -1296,11 +1345,15 @@ def _read_run(reader: _Reader) -> SearchRunMetrics | None:
             else:
                 values[name] = np.empty(0, dtype=np.int64 if name in _COUNT_FIELDS else float)
         else:
-            values[name] = (
+            series: NDArray[np.generic] = (
                 entry.integers(1)
                 if name in _COUNT_FIELDS
                 else entry.floats(2 if name in _MATRIX_FIELDS else 1)
             )
+            # The metric views draw each recorded series against the iterations of phase.
+            if series.size and series.shape[0] != len(phases):
+                raise entry.error()
+            values[name] = series
     return SearchRunMetrics(
         kind,
         None if target is None else target.number(),
@@ -1324,23 +1377,52 @@ def figure_data_from_mapping(mapping: Mapping[str, object]) -> UavFigureData:
     Raises
     ------
     ValueError
-        ``the figure data of the results file is malformed at <key path>`` for a missing key or
-        a value of the wrong kind or shape.
+        ``the figure data of the results file is malformed at <key path>`` for a missing key, a
+        value of the wrong kind or shape, or a length or width that disagrees with the products
+        or the component (see the Notes).
+
+    Notes
+    -----
+    The decoder checks every length and width that a figure relies on, so a malformed file
+    raises here, before a redraw creates its run folder. With ``n`` products and the width
+    ``w`` of a component (the number of its design columns):
+
+    - ``products`` holds at least one name. ``columns`` are the design columns of the named
+      component in the quadrotor model, so ``w`` is 2 or 3 and matches the axis labels.
+    - ``spaces`` holds ``n`` entries. Each box bound and each group bound or start has ``w``
+      entries, and each polytope vertex has ``w`` coordinates. A 2-D polytope has one face (its
+      outline), and a 3-D polytope at least one.
+    - ``groups`` holds ``n`` labels from ``0`` to ``n - 1``. ``group_bounds`` holds one entry
+      per group label, ``max(groups) + 1``, and ``design`` holds ``(max(groups) + 1) * w``
+      numbers.
+    - The three metaheuristic series have one entry per run.
+    - ``search_metrics`` holds ``n`` entries. The box search has the kind ``"box"``, the
+      component and the A-space search the kind ``"component"``, and every recorded series has
+      one row per entry of ``phase``.
     """
     root = _Reader(mapping, "figure_data")
+    products = tuple(item.text() for item in root.key("products").items())
+    if not products:
+        raise root.key("products").error()
+    count = len(products)
     components: list[ComponentFigureData] = []
     for component in root.key("components").items():
-        name = component.key("name").text()
-        if name not in QUADROTOR_COMPONENTS:
+        name_text = component.key("name").text()
+        if name_text not in QUADROTOR_COMPONENTS:
             raise component.key("name").error()
+        name = cast(ComponentName, name_text)
+        columns = tuple(int(column) for column in component.key("columns").integers(1))
+        if columns != QUADROTOR_COMPONENTS[name].indices:
+            raise component.key("columns").error()
+        width = len(columns)
         spaces = tuple(
             ProductSpaceGeometry(
-                space.key("box").key("lower").floats(1),
-                space.key("box").key("upper").floats(1),
-                _read_polytope(space.key("component")),
-                _read_polytope(space.key("compensation")),
+                space.key("box").key("lower").vector(width),
+                space.key("box").key("upper").vector(width),
+                _read_polytope(space.key("component"), width),
+                _read_polytope(space.key("compensation"), width),
             )
-            for space in component.key("spaces").items()
+            for space in component.key("spaces").items(count)
         )
         families: list[FamilyGeometry] = []
         for family in component.key("families").items():
@@ -1349,26 +1431,30 @@ def figure_data_from_mapping(mapping: Mapping[str, object]) -> UavFigureData:
                 raise family.key("kind").error()
             assignments: list[AssignmentGeometry] = []
             for assignment in family.key("assignments").items():
+                labels = tuple(int(label) for label in assignment.key("groups").integers(1))
+                if len(labels) != count or any(label < 0 or label >= count for label in labels):
+                    raise assignment.key("groups").error()
+                groups = max(labels) + 1
                 design = assignment.key("design").optional()
                 group_bounds: list[GroupBounds | None] = []
-                for bounds in assignment.key("group_bounds").items():
+                for bounds in assignment.key("group_bounds").items(groups):
                     if bounds.optional() is None:
                         group_bounds.append(None)
                         continue
                     start = bounds.key("start").optional()
                     group_bounds.append(
                         GroupBounds(
-                            bounds.key("lower").floats(1),
-                            bounds.key("upper").floats(1),
-                            None if start is None else start.floats(1),
+                            bounds.key("lower").vector(width),
+                            bounds.key("upper").vector(width),
+                            None if start is None else start.vector(width),
                         )
                     )
                 assignments.append(
                     AssignmentGeometry(
-                        tuple(int(label) for label in assignment.key("groups").integers(1)),
+                        labels,
                         assignment.key("cost").number(),
                         assignment.key("searched").boolean(),
-                        None if design is None else design.floats(1),
+                        None if design is None else design.vector(groups * width),
                         tuple(group_bounds),
                     )
                 )
@@ -1377,35 +1463,38 @@ def figure_data_from_mapping(mapping: Mapping[str, object]) -> UavFigureData:
         metaheuristic = None
         if study is not None:
             median = study.key("runtime_median").optional()
+            costs = study.key("costs").floats(1)
+            finite_cost_assignments = study.key("finite_cost_assignments").integers(1)
+            if finite_cost_assignments.size != costs.size:
+                raise study.key("finite_cost_assignments").error()
             metaheuristic = MetaheuristicSummary(
                 study.key("name").text(),
-                study.key("costs").floats(1),
-                study.key("finite_cost_assignments").integers(1),
-                study.key("runtimes").floats(1),
+                costs,
+                finite_cost_assignments,
+                study.key("runtimes").vector(costs.size),
                 study.key("best_cost").number(),
                 None if median is None else median.number(),
                 study.key("finite_runs").integer(),
             )
         components.append(
             ComponentFigureData(
-                cast(ComponentName, name),
-                tuple(int(column) for column in component.key("columns").integers(1)),
+                name,
+                columns,
                 component.key("complexity_cost").number(),
-                _read_polytope(component.key("catalogue_hull")),
+                _read_polytope(component.key("catalogue_hull"), width),
                 spaces,
                 tuple(families),
                 component.key("independent_total_cost").number(),
                 metaheuristic,
             )
         )
-    products = tuple(item.text() for item in root.key("products").items())
     search_metrics: tuple[ProductSearchMetrics, ...] | None = None
     metrics_reader = root.key("search_metrics").optional()
     if metrics_reader is not None:
         records: list[ProductSearchMetrics] = []
-        for product in metrics_reader.items():
-            box = _read_run(product.key("box"))
-            component_run = _read_run(product.key("component"))
+        for product in metrics_reader.items(count):
+            box = _read_run(product.key("box"), "box")
+            component_run = _read_run(product.key("component"), "component")
             if box is None or component_run is None:
                 raise product.error()
             series_reader = product.key("compensation_evaluations").optional()
@@ -1420,7 +1509,10 @@ def figure_data_from_mapping(mapping: Mapping[str, object]) -> UavFigureData:
                 )
             records.append(
                 ProductSearchMetrics(
-                    box, component_run, _read_run(product.key("compensation")), series
+                    box,
+                    component_run,
+                    _read_run(product.key("compensation"), "component"),
+                    series,
                 )
             )
         search_metrics = tuple(records)
@@ -1655,7 +1747,9 @@ def read_uav_figure_data(
     ------
     ValueError
         If the file is not a valid results file, holds no figure data (a preview or an
-        unfinished run), or holds malformed figure data (the message names the key path).
+        unfinished run), or holds malformed figure data: a missing key, a value of the wrong
+        kind or shape, or a length or width that disagrees with the products or the component
+        (:func:`figure_data_from_mapping`). The message names the key path.
     """
     document = read_run_results(path, input_limits=input_limits)
     results = document["results"]
