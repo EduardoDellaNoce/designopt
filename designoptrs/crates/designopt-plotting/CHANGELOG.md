@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+### Contour overlay figure
+
+- Add `contour_overlay_svg(layers, series, &PlotOptions)` with `ContourLayer { label, contour, color, pattern, line_width }`:
+  contour segments of sampled fields drawn as labeled polylines beneath labeled `Series2d` curves and scatters, which
+  follow the `diagnostic_svg` rules, on shared linear axes. The legend lists the labeled layers, then the series.
+  The layer lines and their legend keys keep the exact layer color; a light color is not darkened, as DesignOptPy draws
+  its contour lines.
+  `plotted` and `skipped` count the series records only, because a contour segment is derived geometry, not a record;
+  the segment endpoints, omitted cells, and series records together must fit `max_points`. It rejects a line width
+  outside `(0, 32]`, nonfinite segments, more than 64 layers and series, and a scale that is not linear. One screen
+  scale follows `PlotOptions::equal_aspect` or the shared-unit rule of the spatial views. The point-optimization
+  lessons of `designopt-examples` draw their search paths with it. No binding exposes it yet.
+  `diagnostic_svg` and `contour_svg` draw as before. Result signal: none.
+- `style::FIELD_LINE_COLOR` (`#A3AEBA`, the grey of the dashboard contour lines and the DesignOptPy
+  `FIELD_LINE_COLOR`) is now public, so a lesson can key its objective contours with it.
+
 ### Truss figure field names
 
 - **Breaking.** `TrussData` fields take the DesignOptPy names: `nodes` -> `node_positions`, `members` -> `connectivity`,

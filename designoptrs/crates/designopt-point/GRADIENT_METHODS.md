@@ -3,6 +3,8 @@
 The gradient methods minimize finite scalar objectives at finite designs inside `PointBounds`.
 Each endpoint can be finite or outward infinite. A fixed coordinate has equal finite endpoints.
 The line search selects a finite nonnegative multiplier. Numerical derivatives fit the supplied bounds.
+The lesson `point_gradient_search` of `designopt-examples` compares the four methods in the Rosenbrock valley, and
+`point_progress_views` replays a steepest-descent run in the gradient and line-search progress views.
 
 ## Native interfaces
 

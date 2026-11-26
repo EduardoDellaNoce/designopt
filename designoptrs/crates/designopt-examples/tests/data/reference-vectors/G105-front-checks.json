@@ -1,0 +1,108 @@
+{
+  "description": "check_front(pareto_designs, pareto_objectives) of examples/simple_examples/pareto_search_demo.py (DesignOptPy, G105): front_design_deviation = max |x2| over the archive, front_residual = max |sqrt(f1) + sqrt(f2) - 1| over the archive, and archive_hypervolume = pareto_hypervolume(objectives, reference point [1, 1]); all three unavailable for an empty archive. The objectives are the squared distances f1 = x1^2 + x2^2 and f2 = (x1 - 1)^2 + x2^2. Constants: EXACT_FRONT_HYPERVOLUME = 1251/1536 and HYPERVOLUME_REFERENCE_POINT = [1, 1]. Compare with relative tolerance 1e-12; unavailable values exactly. Generated with Python 3.13.5 and NumPy 2.5.2.",
+  "constants": {
+    "EXACT_FRONT_HYPERVOLUME": 0.814453125,
+    "HYPERVOLUME_REFERENCE_POINT": [
+      1.0,
+      1.0
+    ]
+  },
+  "cases": [
+    {
+      "name": "one design off the front",
+      "pareto_designs": [
+        [
+          0.25,
+          0.0
+        ],
+        [
+          0.5,
+          0.1
+        ],
+        [
+          1.0,
+          0.0
+        ]
+      ],
+      "pareto_objectives": [
+        [
+          0.0625,
+          0.5625
+        ],
+        [
+          0.26,
+          0.26
+        ],
+        [
+          1.0,
+          0.0
+        ]
+      ],
+      "expected": {
+        "front_design_deviation": 0.1,
+        "front_residual": 0.01980390271855703,
+        "archive_hypervolume": 0.63400625
+      }
+    },
+    {
+      "name": "four designs on the front",
+      "pareto_designs": [
+        [
+          0.25,
+          0.0
+        ],
+        [
+          0.5,
+          0.0
+        ],
+        [
+          0.75,
+          0.0
+        ],
+        [
+          1.0,
+          0.0
+        ]
+      ],
+      "pareto_objectives": [
+        [
+          0.0625,
+          0.5625
+        ],
+        [
+          0.25,
+          0.25
+        ],
+        [
+          0.5625,
+          0.0625
+        ],
+        [
+          1.0,
+          0.0
+        ]
+      ],
+      "expected": {
+        "front_design_deviation": 0.0,
+        "front_residual": 0.0,
+        "archive_hypervolume": 0.7265625
+      }
+    },
+    {
+      "name": "empty archive",
+      "pareto_designs": [],
+      "pareto_objectives": [],
+      "expected": {
+        "front_design_deviation": {
+          "state": "unavailable"
+        },
+        "front_residual": {
+          "state": "unavailable"
+        },
+        "archive_hypervolume": {
+          "state": "unavailable"
+        }
+      }
+    }
+  ]
+}

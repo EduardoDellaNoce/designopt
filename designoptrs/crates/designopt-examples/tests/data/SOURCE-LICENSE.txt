@@ -69,6 +69,22 @@ sources of the same repository:
   designoptpy.core.evaluation. The test
   score_grid_labels_and_scores_match_the_reference_vector in
   tests/tool_demo_reference_vectors.rs reads it (labels exact; absolute 1e-12).
+- G105-front-checks.json: check_front of the DesignOptPy Pareto lesson
+  (examples/simple_examples/pareto_search_demo.py) for three archives, with
+  the constants EXACT_FRONT_HYPERVOLUME and HYPERVOLUME_REFERENCE_POINT. The
+  test front_checks_match_reference_vectors in tests/pareto_search_demo.rs
+  reads it (relative 1e-12; unavailable values exact).
+- G242-swarm-order-two-terms.json: swarm_order_two_terms of the DesignOptPy
+  point-lesson module (examples/simple_examples/point_lessons.py) for eight
+  cases, among them an unavailable case and two input errors. The test
+  swarm_order_two_terms_match_reference_vectors in tests/point_lessons.rs
+  reads it (relative 1e-12; the stability flag, unavailable values, and
+  errors exact).
+- G243-point-lesson-checks.json: summarize_point_result of the same module for
+  the seven cases a to g of the independent lesson check. The test
+  point_run_summaries_match_reference_vectors in tests/point_lessons.rs reads
+  it (relative 1e-12, absolute 1e-15 near zero; strings, Booleans, and
+  unavailable values exact).
 
 The native tests read these files, so DesignOptRs keeps the DesignOptPy
 behavior without a Python runtime.

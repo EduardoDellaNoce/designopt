@@ -274,6 +274,7 @@ one GIF file.
 | `truss_svg` | Node rows, zero-based member endpoints, two projection axes, optional member scalars, and optional displacements. Signed scalars use a diverging key named by `PlotOptions::color_label` (default "member value"); the undeformed shape is dashed. |
 | `diagnostic_svg` | Labeled explicit-coordinate curves/scatter, shaded bounds, and horizontal/vertical reference lines, on linear, logarithmic, or symmetric logarithmic axes. |
 | `contour_svg` | Extracted two-dimensional scalar-level segments with per-level legend labels and one inline label per connected curve. Signed levels use the diverging map; negative levels are dashed. |
+| `contour_overlay_svg` | Contour layers (`ContourLayer`: the segments of one `ContourData` with a label, a color, a `LinePattern`, and a line width) beneath labeled `Series2d` curves and scatters with the `diagnostic_svg` rules, on shared linear axes. The legend lists the labeled layers, then the series. Only the series records are counted. See "Sampled boundaries and spatial scenes". |
 | `scene3d_svg` | Inspectable points, lines, triangles, and labels under an orthographic camera, with tick values on the edges of the data bounding box. |
 | `azimuth_rotation_frame` | Frame k of one full azimuth turn of a 3D scene; every frame has one scale and size. |
 | `azimuth_rotation_gif` | One full azimuth turn of a 3D scene as a looping GIF file, written one frame at a time (feature `gif-export`). |
@@ -772,6 +773,14 @@ The extracted geometry describes a piecewise-linear sampled interpolant.
 It does not bound the original model error or certify feasibility between evaluated samples.
 Use finer caller-supplied sampling when the model needs greater boundary resolution.
 `contour_svg` reports emitted segments and missing source cells.
+`contour_overlay_svg(layers, series, options)` draws contour layers beneath labeled series, for example the
+objective contours and the constraint boundaries of a lesson under the search paths of its runs. Each `ContourLayer`
+draws the segments of one `ContourData` as polylines in one color, `LinePattern`, and line width (finite in `(0, 32]`).
+The layer lines and their legend keys keep the exact layer color: unlike the series lines, a light color such as
+`style::FIELD_LINE_COLOR` is not darkened, so a light background layer recedes behind the data. The series follow the
+`diagnostic_svg` rules. Layer segments are geometry, not records: `plotted` and `skipped` count the series records only, while the
+segment endpoints, omitted cells, and series records together must fit `max_points`. One screen scale follows
+`PlotOptions::equal_aspect`, or the shared-unit rule of the spatial views. An empty layer slice draws the series alone.
 `isosurface_scene` creates colored triangles while leaving missing-cell evidence in the source data.
 It accepts at most one million triangles and 64 levels.
 
@@ -1537,6 +1546,9 @@ The population stage views and the Bayesian progress frames draw retained record
 views and as animation frames of one size, one per retained record. The Bayesian history view draws
 the retained scalars of a run and breaks its lines at retention gaps.
 The point-result views draw supplied trajectories; `designopt_point::trajectory` converts solver results.
+The lessons `point_progress_views` and `population_progress_views` of `designopt-examples` convert their solver
+results with the module `progress_views` and write each progress view as a static SVG view and a frame sequence for the
+slider of the figure index.
 The learning-progress figures reconstruct the observed designs of a round without a model snapshot from the supplied
 rounds (the initial designs and the designs of earlier rounds), but never a model state: such a round shows no
 predicted boundary.

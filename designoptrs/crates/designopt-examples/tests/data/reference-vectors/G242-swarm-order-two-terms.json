@@ -1,0 +1,79 @@
+{
+  "description": "swarm_order_two_terms(inertia, cognitive, social) of examples/simple_examples/point_lessons.py (DesignOptPy, G242): the two sides of the order-2 stability test of a particle swarm. With w = inertia, E = (c1 + c2) / 2, and V = (c1^2 + c2^2) / 12: left = (1 + w) * (1 - w^2), evaluated as (1 - w) * (1 + w)^2, and right = (1 + w) * V + (1 - w) * (1 + w - E)^2, evaluated in this order; the swarm is stable when left > right. The form of left makes c1 = c2 = 0 (the equality case left = right) give two equal floats, so that the case w = 0.001, c1 = c2 = 0 is not stable. Unavailable (None) when |w| >= 1. A nonfinite input, a negative cognitive or social coefficient, or a coefficient above 1e150 (the supported magnitude, which keeps the squares finite) is an error (Python ValueError, Rust InvalidInput). Compare left and right with relative tolerance 1e-12; unavailable values, stability flags, and errors exactly. Generated with Python 3.13.5.",
+  "cases": [
+    {
+      "inertia": 0.7298,
+      "cognitive": 1.49618,
+      "social": 1.49618,
+      "expected": {
+        "left": 0.808494612408,
+        "right": 0.6601223468378,
+        "stable": true
+      }
+    },
+    {
+      "inertia": 0.95,
+      "cognitive": 0.9,
+      "social": 1.9,
+      "expected": {
+        "left": 0.19012500000000015,
+        "right": 0.7333750000000001,
+        "stable": false
+      }
+    },
+    {
+      "inertia": 0.7298,
+      "cognitive": 0.0,
+      "social": 3.3,
+      "expected": {
+        "left": 0.808494612408,
+        "right": 1.5715141444079999,
+        "stable": false
+      }
+    },
+    {
+      "inertia": 1.0,
+      "cognitive": 1.0,
+      "social": 1.0,
+      "expected": {
+        "state": "unavailable"
+      }
+    },
+    {
+      "inertia": -0.5,
+      "cognitive": 1.0,
+      "social": 1.0,
+      "expected": {
+        "left": 0.375,
+        "right": 0.4583333333333333,
+        "stable": false
+      }
+    },
+    {
+      "inertia": 0.001,
+      "cognitive": 0.0,
+      "social": 0.0,
+      "expected": {
+        "left": 1.0009989989999997,
+        "right": 1.0009989989999997,
+        "stable": false
+      }
+    },
+    {
+      "inertia": 0.7298,
+      "cognitive": -1.0,
+      "social": 1.0,
+      "expected": {
+        "error": "invalid_input"
+      }
+    },
+    {
+      "inertia": 0.5,
+      "cognitive": 1e+200,
+      "social": 1e+200,
+      "expected": {
+        "error": "invalid_input"
+      }
+    }
+  ]
+}

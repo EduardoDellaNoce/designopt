@@ -1,0 +1,314 @@
+{
+  "description": "summarize_point_result of examples/simple_examples/point_lessons.py (DesignOptPy, G243): the independent check of one returned design. Fixtures: objective sum_of_squares is x1^2 + x2^2; constraint x1_at_most_half is the inequality x1 - 0.5 <= 0, and none means no constraint; the box is [lower, upper]. Rules: a nonfinite design runs no callback (recomputed_objective NaN, termination_reason invalid_numerical_result, the other measures unavailable); otherwise excess = max(0, largest residual excess, max(lower - x), max(x - upper)); a numerically valid result (finite run objective_value and finite recomputed objective) keeps the run status and reports feasible = excess <= feasibility_tolerance, an invalid one reports invalid_numerical_result with unavailable violation and verdict; reference_distance is the smallest Euclidean distance to a reference row; objective_error = |recomputed - reference_objective| when the recomputed objective is finite; useful_completion = feasible is true and solver_success. Compare numbers with relative tolerance 1e-12 (absolute 1e-15 near zero); strings, Booleans, and unavailable values exactly. The Rust reader decodes the NaN tag of run.objective_value (case f) and of expected.recomputed_objective (case g) as None. Generated with Python 3.13.5 and NumPy 2.5.2.",
+  "cases": [
+    {
+      "name": "a",
+      "objective": "sum_of_squares",
+      "constraint": "none",
+      "lower": [
+        -3.0,
+        -3.0
+      ],
+      "upper": [
+        3.0,
+        3.0
+      ],
+      "reference_points": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          2.0,
+          0.0
+        ]
+      ],
+      "reference_objective": 0.0,
+      "feasibility_tolerance": 1e-06,
+      "run": {
+        "point": [
+          1.9,
+          0.1
+        ],
+        "objective_value": 3.62,
+        "status": "max_iterations",
+        "n_iterations": 3,
+        "solver_success": false
+      },
+      "expected": {
+        "recomputed_objective": 3.6199999999999997,
+        "termination_reason": "max_iterations",
+        "constraint_violation": 0.0,
+        "feasible": true,
+        "useful_completion": false,
+        "reference_distance": 0.14142135623730956,
+        "objective_error": 3.6199999999999997
+      }
+    },
+    {
+      "name": "b",
+      "objective": "sum_of_squares",
+      "constraint": "none",
+      "lower": [
+        -3.0,
+        -3.0
+      ],
+      "upper": [
+        3.0,
+        3.0
+      ],
+      "reference_points": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          2.0,
+          0.0
+        ]
+      ],
+      "reference_objective": 0.0,
+      "feasibility_tolerance": 1e-06,
+      "run": {
+        "point": [
+          1.9,
+          0.1
+        ],
+        "objective_value": 3.62,
+        "status": "converged",
+        "n_iterations": 3,
+        "solver_success": true
+      },
+      "expected": {
+        "recomputed_objective": 3.6199999999999997,
+        "termination_reason": "converged",
+        "constraint_violation": 0.0,
+        "feasible": true,
+        "useful_completion": true,
+        "reference_distance": 0.14142135623730956,
+        "objective_error": 3.6199999999999997
+      }
+    },
+    {
+      "name": "c",
+      "objective": "sum_of_squares",
+      "constraint": "x1_at_most_half",
+      "lower": [
+        -3.0,
+        -3.0
+      ],
+      "upper": [
+        3.0,
+        3.0
+      ],
+      "reference_points": [
+        [
+          0.0,
+          0.0
+        ]
+      ],
+      "reference_objective": 0.0,
+      "feasibility_tolerance": 1e-06,
+      "run": {
+        "point": [
+          0.500002,
+          0.0
+        ],
+        "objective_value": 0.25,
+        "status": "converged",
+        "n_iterations": 3,
+        "solver_success": true
+      },
+      "expected": {
+        "recomputed_objective": 0.25000200000399997,
+        "termination_reason": "converged",
+        "constraint_violation": 1.999999999946489e-06,
+        "feasible": false,
+        "useful_completion": false,
+        "reference_distance": 0.500002,
+        "objective_error": 0.25000200000399997
+      }
+    },
+    {
+      "name": "d",
+      "objective": "sum_of_squares",
+      "constraint": "x1_at_most_half",
+      "lower": [
+        -3.0,
+        -3.0
+      ],
+      "upper": [
+        3.0,
+        3.0
+      ],
+      "reference_points": [
+        [
+          0.0,
+          0.0
+        ]
+      ],
+      "reference_objective": 0.0,
+      "feasibility_tolerance": 1e-05,
+      "run": {
+        "point": [
+          0.500002,
+          0.0
+        ],
+        "objective_value": 0.25,
+        "status": "converged",
+        "n_iterations": 3,
+        "solver_success": true
+      },
+      "expected": {
+        "recomputed_objective": 0.25000200000399997,
+        "termination_reason": "converged",
+        "constraint_violation": 1.999999999946489e-06,
+        "feasible": true,
+        "useful_completion": true,
+        "reference_distance": 0.500002,
+        "objective_error": 0.25000200000399997
+      }
+    },
+    {
+      "name": "e",
+      "objective": "sum_of_squares",
+      "constraint": "x1_at_most_half",
+      "lower": [
+        -3.0,
+        -3.0
+      ],
+      "upper": [
+        3.0,
+        3.0
+      ],
+      "reference_points": [
+        [
+          0.0,
+          0.0
+        ]
+      ],
+      "reference_objective": 0.0,
+      "feasibility_tolerance": 1e-06,
+      "run": {
+        "point": [
+          -3.001,
+          0.0
+        ],
+        "objective_value": 9.0,
+        "status": "converged",
+        "n_iterations": 3,
+        "solver_success": true
+      },
+      "expected": {
+        "recomputed_objective": 9.006001,
+        "termination_reason": "converged",
+        "constraint_violation": 0.0009999999999998899,
+        "feasible": false,
+        "useful_completion": false,
+        "reference_distance": 3.001,
+        "objective_error": 9.006001
+      }
+    },
+    {
+      "name": "f",
+      "objective": "sum_of_squares",
+      "constraint": "x1_at_most_half",
+      "lower": [
+        -3.0,
+        -3.0
+      ],
+      "upper": [
+        3.0,
+        3.0
+      ],
+      "reference_points": [
+        [
+          0.0,
+          0.0
+        ]
+      ],
+      "reference_objective": 0.0,
+      "feasibility_tolerance": 1e-06,
+      "run": {
+        "point": [
+          0.5,
+          0.0
+        ],
+        "objective_value": {
+          "state": "nonfinite",
+          "value": "nan"
+        },
+        "status": "converged",
+        "n_iterations": 3,
+        "solver_success": true
+      },
+      "expected": {
+        "recomputed_objective": 0.25,
+        "termination_reason": "invalid_numerical_result",
+        "constraint_violation": {
+          "state": "unavailable"
+        },
+        "feasible": {
+          "state": "unavailable"
+        },
+        "useful_completion": false,
+        "reference_distance": 0.5,
+        "objective_error": 0.25
+      }
+    },
+    {
+      "name": "g",
+      "objective": "sum_of_squares",
+      "constraint": "x1_at_most_half",
+      "lower": [
+        -3.0,
+        -3.0
+      ],
+      "upper": [
+        3.0,
+        3.0
+      ],
+      "reference_points": [
+        [
+          0.0,
+          0.0
+        ]
+      ],
+      "reference_objective": 0.0,
+      "feasibility_tolerance": 1e-06,
+      "run": {
+        "point": [
+          {
+            "state": "nonfinite",
+            "value": "nan"
+          },
+          0.0
+        ],
+        "objective_value": 0.25,
+        "status": "stalled",
+        "n_iterations": 3,
+        "solver_success": false
+      },
+      "expected": {
+        "recomputed_objective": {
+          "state": "nonfinite",
+          "value": "nan"
+        },
+        "termination_reason": "invalid_numerical_result",
+        "constraint_violation": {
+          "state": "unavailable"
+        },
+        "feasible": {
+          "state": "unavailable"
+        },
+        "useful_completion": false,
+        "reference_distance": {
+          "state": "unavailable"
+        },
+        "objective_error": {
+          "state": "unavailable"
+        }
+      }
+    }
+  ]
+}

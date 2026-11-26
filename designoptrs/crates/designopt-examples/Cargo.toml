@@ -41,5 +41,9 @@ rand_chacha = "0.9"
 # kebab-case names of SSO termination reasons. Exact float parsing lets the tests read their reference vectors bit for bit.
 serde_json = { workspace = true, features = ["float_roundtrip"] }
 
+[dev-dependencies]
+# The lesson-figure tests parse the SVG documents, as the plotting tests do.
+quick-xml = "0.39"
+
 [lints]
 workspace = true

@@ -555,6 +555,7 @@ dependencies = [
  "designopt-xray",
  "log",
  "ndarray",
+ "quick-xml 0.39.4",
  "rand",
  "rand_chacha",
  "serde_json",

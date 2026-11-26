@@ -41,9 +41,17 @@ pub mod crash_xray;
 // Two-ellipse requirement-space model of the performance and physical feasibility ellipses (P39).
 pub mod ellipses;
 pub mod global_compensation;
+// Pareto search lesson with a known constrained front and its exact hypervolume (P32).
+pub mod pareto_search_demo;
+// Independent check, comparison table, and comparison figures of the point-optimization lessons (P32).
+pub mod point_lessons;
 // Stage views of retained differential-evolution, genetic-algorithm, and particle-swarm runs.
 pub mod population_stages;
 pub mod progress_blocks;
+// Conversion of retained point and population results to the progress views of designopt-plotting (P32).
+pub mod progress_views;
+// Five worked programming demos (LP, QP, SLP, SQP, MMA) with hand-derived references (P32).
+pub mod programming_solver_demos;
 mod run_log;
 // Conversion of SSO results to plot inputs and the component-evolution figures (P20).
 pub mod sso_figures;
