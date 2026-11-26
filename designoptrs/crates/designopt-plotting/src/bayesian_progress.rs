@@ -25,6 +25,11 @@
 //! own scale it would look like structure. A value at most `1e-12` times the scale of the zero
 //! test (the objective range) is therefore shown as numerically zero, with a note, instead of as
 //! a curve.
+//!
+//! Under modeled feasibility the stored score of an iteration is not the plain acquisition: it is
+//! the acquisition weighted by the modeled probability of feasibility (PF), or PF alone before a
+//! feasible observation exists. [`BayesianScoreKind`] names the score of a panel and of a history
+//! record, and both views then name the plotted score by its kind (the DesignOptPy label rule).
 
 use crate::frame::{
     Canvas, Decor, Handle, LegendEntry, Shape, marker_svg, marker_with_edge, require_linear_scales,
@@ -50,6 +55,86 @@ const NEW_LABEL: &str = "new design";
 /// Lines reserved for the acquisition panel title in every frame: the two lines of an iteration
 /// frame. The initial frame uses one of them.
 const TITLE_LINES: usize = 2;
+
+/// Multiplication sign of the score texts (U+00D7).
+const TIMES: &str = "\u{d7}";
+/// Second title line of a frame whose score uses the feasibility models.
+const MODELED_SECOND_LINE: &str = "of the previous models; dotted line: selected design";
+
+/// Name the score that a frame panel or a history record holds.
+///
+/// The values are those of `designopt_point::bayesian::BayesianAcquisitionKind`; the plotting crate
+/// depends on `designopt-core` only, so it keeps its own enum, and the converter of
+/// `designopt-examples` maps one to the other one to one.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum BayesianScoreKind {
+    /// The plain acquisition (`"acquisition"`). Every P23 text applies. This is the default.
+    #[default]
+    Acquisition,
+    /// The acquisition times the probability of feasibility (`"feasibility_weighted"`).
+    FeasibilityWeighted,
+    /// The probability of feasibility alone, before a feasible observation exists (`"feasibility"`).
+    Feasibility,
+}
+
+impl BayesianScoreKind {
+    /// Every kind in the order of the history view: acquisition, feasibility weighted, feasibility.
+    pub const ALL: [Self; 3] = [
+        Self::Acquisition,
+        Self::FeasibilityWeighted,
+        Self::Feasibility,
+    ];
+
+    /// Return the exact interface name: `acquisition`, `feasibility_weighted`, or `feasibility`.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Acquisition => "acquisition",
+            Self::FeasibilityWeighted => "feasibility_weighted",
+            Self::Feasibility => "feasibility",
+        }
+    }
+
+    /// Parse an exact interface name, or return `None` for another name. No case folding applies.
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.as_str() == name)
+    }
+
+    /// Return the history marker of this kind: circle, diamond, or square.
+    fn history_shape(self) -> Shape {
+        match self {
+            Self::Acquisition => Shape::Circle,
+            Self::FeasibilityWeighted => Shape::Diamond,
+            Self::Feasibility => Shape::Square,
+        }
+    }
+
+    /// Return the plural marker name of this kind in the history panel title.
+    fn mark_name(self) -> &'static str {
+        match self {
+            Self::Acquisition => "circles",
+            Self::FeasibilityWeighted => "diamonds",
+            Self::Feasibility => "squares",
+        }
+    }
+
+    /// Return the score name of this kind in the history panel title.
+    fn score_name(self) -> String {
+        match self {
+            Self::Acquisition => "acquisition".into(),
+            Self::FeasibilityWeighted => format!("acquisition {TIMES} PF"),
+            Self::Feasibility => "PF alone".into(),
+        }
+    }
+
+    /// Return the history legend label of this kind.
+    fn legend_label(self) -> String {
+        match self {
+            Self::Acquisition => "largest acquisition value".into(),
+            Self::FeasibilityWeighted => format!("largest acquisition {TIMES} PF"),
+            Self::Feasibility => "largest PF (no feasible observation yet)".into(),
+        }
+    }
+}
 
 /// Legend switch of the Bayesian progress frames. Size, title, and item budget come from
 /// `PlotOptions`.
@@ -99,11 +184,76 @@ pub struct BayesianAcquisitionPanel {
     /// `None` for the initial frame, which has no acquisition; otherwise one finite, nonnegative
     /// value per design grid point.
     pub values: Option<Vec<f64>>,
-    /// The numerically-zero test, or `None` for no test.
+    /// The numerically-zero test, or `None` for no test. For `FeasibilityWeighted` it is the test of
+    /// the acquisition (the objective scale still applies, because `EI * PF <= EI`); for `Feasibility`
+    /// the converter sets the scale 1 with the scale label `scale`.
     pub zero_test: Option<AcquisitionZeroTest>,
+    /// Score of the panel values. `Acquisition` keeps every P23 text. The other kinds name the
+    /// score with the feasibility texts (see [`bayesian_frame_svg`]); `name` and `abbreviation` stay
+    /// the acquisition of the run. The initial frame (no values) keeps the P23 texts.
+    pub acquisition_kind: BayesianScoreKind,
 }
 
 impl BayesianAcquisitionPanel {
+    /// Return the vertical label lines, the two title lines, and the score name of the zero note.
+    ///
+    /// `Acquisition`: the name with its last space as a line break; `acquisition: <name> (<A>) of the
+    /// previous model` (or `acquisition: supplied function of the previous model`) and `dotted line:
+    /// selected design`; the name. `FeasibilityWeighted` with the abbreviation `A` (or `acquisition`
+    /// without one): `A × PF`; `acquisition: <name> (<A>) × probability of feasibility (PF)` (or
+    /// `acquisition: supplied function × probability of feasibility (PF)`) and `of the previous
+    /// models; dotted line: selected design`; `A × PF`. `Feasibility`: `probability of` /
+    /// `feasibility`; `acquisition: probability of feasibility (PF); no feasible observation yet`
+    /// and the same second line; `probability of feasibility`.
+    fn score_texts(&self) -> (Vec<String>, [String; 2], String) {
+        let selected = "dotted line: selected design".to_string();
+        match self.acquisition_kind {
+            BayesianScoreKind::Acquisition => {
+                // "expected improvement" reads "expected" above "improvement".
+                let label = match self.name.rfind(' ') {
+                    Some(space) => vec![
+                        self.name[..space].to_string(),
+                        self.name[space + 1..].to_string(),
+                    ],
+                    None => vec![self.name.clone()],
+                };
+                let first = match &self.abbreviation {
+                    Some(abbreviation) => format!(
+                        "acquisition: {} ({abbreviation}) of the previous model",
+                        self.name
+                    ),
+                    None => "acquisition: supplied function of the previous model".into(),
+                };
+                (label, [first, selected], self.name.clone())
+            }
+            BayesianScoreKind::FeasibilityWeighted => {
+                let short = self.abbreviation.as_deref().unwrap_or("acquisition");
+                let source = match &self.abbreviation {
+                    Some(abbreviation) => format!("{} ({abbreviation})", self.name),
+                    None => "supplied function".into(),
+                };
+                let score = format!("{short} {TIMES} PF");
+                (
+                    vec![score.clone()],
+                    [
+                        format!("acquisition: {source} {TIMES} probability of feasibility (PF)"),
+                        MODELED_SECOND_LINE.into(),
+                    ],
+                    score,
+                )
+            }
+            BayesianScoreKind::Feasibility => (
+                vec!["probability of".into(), "feasibility".into()],
+                [
+                    "acquisition: probability of feasibility (PF); no feasible observation yet"
+                        .into(),
+                    MODELED_SECOND_LINE.into(),
+                ],
+                "probability of feasibility".into(),
+            ),
+        }
+    }
+
     /// Return whether the panel shows the numerically-zero note instead of the curve: values and
     /// a zero test are present, and the largest value is at most `1e-12` times the test scale.
     pub fn is_numerically_zero(&self) -> bool {
@@ -216,7 +366,14 @@ fn polyline(path: &mut String, canvas: &Canvas, points: impl Iterator<Item = [f6
 /// the initial frame, otherwise `acquisition: <name> (<abbreviation>) of the previous model` (or
 /// `acquisition: supplied function of the previous model`) and `dotted line: selected design`.
 /// The initial frame notes `<name> is not evaluated during initialization` without vertical tick
-/// labels. A numerically zero acquisition notes `<name> numerically zero on the whole grid` /
+/// labels. A frame whose panel holds another `acquisition_kind` than `Acquisition` names its score
+/// instead (the DesignOptPy label rule): `FeasibilityWeighted` gives the vertical label `A × PF`
+/// (`A` the abbreviation, or `acquisition`), the title `acquisition: <name> (<A>) × probability of
+/// feasibility (PF)` (or `acquisition: supplied function × probability of feasibility (PF)`) and
+/// `of the previous models; dotted line: selected design`, and the zero-note name `A × PF`;
+/// `Feasibility` gives `probability of` / `feasibility`, `acquisition: probability of feasibility
+/// (PF); no feasible observation yet` with the same second line, and `probability of feasibility`.
+/// The initial frame keeps the P23 texts. A numerically zero acquisition notes `<name> numerically zero on the whole grid` /
 /// `(largest <v>, <scale_label> <s>);` / `the search still returns its candidate with the largest
 /// value` on the axis range `[0, 1]` without vertical tick labels (numbers with three significant
 /// digits). Otherwise a purple filled curve on `[0, upper_limit()]`. `plotted` counts the finite
@@ -586,6 +743,16 @@ pub fn bayesian_frame_svg(
         )
         .unwrap();
     }
+    // The initial frame has no record, so it keeps the P23 texts of the acquisition.
+    let (score_label, score_title, score_name) = if acquisition.values.is_some() {
+        acquisition.score_texts()
+    } else {
+        BayesianAcquisitionPanel {
+            acquisition_kind: BayesianScoreKind::Acquisition,
+            ..acquisition.clone()
+        }
+        .score_texts()
+    };
     let note: Vec<String> = match &acquisition.values {
         None => vec![format!(
             "{} is not evaluated during initialization",
@@ -597,7 +764,7 @@ pub fn bayesian_frame_svg(
                 .as_ref()
                 .expect("a numerically zero panel has a zero test");
             vec![
-                format!("{} numerically zero on the whole grid", acquisition.name),
+                format!("{score_name} numerically zero on the whole grid"),
                 format!(
                     "(largest {}, {} {});",
                     crate::field::number_text(values.iter().copied().fold(0.0, f64::max)),
@@ -612,30 +779,13 @@ pub fn bayesian_frame_svg(
     if !note.is_empty() {
         centered_note(&mut lower, &note, note_size(plot.text()));
     }
-    // "expected improvement" reads "expected" above "improvement".
-    let acquisition_label = match acquisition.name.rfind(' ') {
-        Some(space) => vec![
-            acquisition.name[..space].to_string(),
-            acquisition.name[space + 1..].to_string(),
-        ],
-        None => vec![acquisition.name.clone()],
-    };
-    let lower = Panel::new(lower, acquisition_label);
+    let lower = Panel::new(lower, score_label);
 
     // Compose: prediction panel, acquisition title lines, acquisition panel, count note.
     let title_lines: Vec<String> = if acquisition.values.is_none() {
         vec!["acquisition".into()]
     } else {
-        vec![
-            match &acquisition.abbreviation {
-                Some(abbreviation) => format!(
-                    "acquisition: {} ({abbreviation}) of the previous model",
-                    acquisition.name
-                ),
-                None => "acquisition: supplied function of the previous model".into(),
-            },
-            "dotted line: selected design".into(),
-        ]
+        score_title.to_vec()
     };
     // Every frame reserves the two lines of an iteration title, so the initial frame and the
     // iteration frames of one run have one size and the acquisition panel keeps its place. A
@@ -826,6 +976,8 @@ pub struct BayesianHistoryRecord {
     /// Acquisition score of each candidate of the iteration, computed with the model before the
     /// iteration; empty when the iteration scored no candidate.
     pub predicted_improvement: Vec<f64>,
+    /// Score that `predicted_improvement` holds; `Acquisition` without modeled feasibility.
+    pub acquisition_kind: BayesianScoreKind,
 }
 
 /// The scalar history of a Bayesian run: the initial incumbent, the retained records in
@@ -873,6 +1025,29 @@ impl BayesianHistory {
                     })
                     .unwrap_or(f64::NAN);
                 [record.iteration as f64, largest]
+            })
+            .collect()
+    }
+
+    /// Return the acquisition points of each score kind present, in the kind order of
+    /// [`BayesianScoreKind::ALL`]: `(kind, [iteration, largest score] of each record of that kind)`,
+    /// with the largest score of [`BayesianHistory::acquisition_points`]. Kinds without a record are
+    /// left out, so a run without modeled feasibility gives one `Acquisition` series (none without
+    /// records). The history view draws each series separately, so no line joins the scores of two
+    /// kinds, which have different meanings and scales.
+    pub fn acquisition_series(&self) -> Vec<(BayesianScoreKind, Vec<[f64; 2]>)> {
+        let points = self.acquisition_points();
+        BayesianScoreKind::ALL
+            .into_iter()
+            .filter_map(|kind| {
+                let series: Vec<[f64; 2]> = self
+                    .records
+                    .iter()
+                    .zip(&points)
+                    .filter(|(record, _)| record.acquisition_kind == kind)
+                    .map(|(_, point)| *point)
+                    .collect();
+                (!series.is_empty()).then_some((kind, series))
             })
             .collect()
     }
@@ -947,6 +1122,19 @@ const HISTORY_MARKER_RADIUS: f64 = 3.0;
 /// value` above the upper panel. `plotted` counts the drawn points of both panels, `skipped` the
 /// points with a nonfinite value, such as a missing initial value or a record without candidates.
 ///
+/// When a record has another `acquisition_kind` than `Acquisition` (modeled feasibility), the lower
+/// panel draws one series of [`BayesianHistory::acquisition_series`] per kind present, in purple, with
+/// circles (`Acquisition`), diamonds (`FeasibilityWeighted`), or squares (`Feasibility`); the gap rule
+/// applies inside each series, and no line joins two kinds. The y label is `largest` / `search score`.
+/// The panel title is `largest search score among the candidates of each iteration`, with a second
+/// line: `score: S; PF: probability of feasibility` for one kind, or the present kinds as
+/// `<marks>: S` joined by `; ` and then `; PF: probability of feasibility`, where `S` is
+/// `acquisition`, `acquisition × PF`, or `PF alone`. The legend lists `best objective` and one entry
+/// per present kind (`largest acquisition value`, `largest acquisition × PF`, `largest PF (no feasible
+/// observation yet)`). Theory: the stored score of a modeled-feasibility iteration is the
+/// acquisition weighted by the modeled probability of feasibility, or the probability alone before a
+/// feasible observation exists, so it is not the plain acquisition.
+///
 /// Theory: the best objective is the incumbent of the run after each iteration, the best
 /// observation with feasible designs first, so the step line holds it until the next retained
 /// record. The largest acquisition value is the largest score of the round's candidates under
@@ -968,6 +1156,11 @@ pub fn bayesian_history_svg(
     require_linear_scales(plot)?;
     let objective_points = history.objective_points();
     let acquisition_points = history.acquisition_points();
+    let series = history.acquisition_series();
+    // Without a modeled-feasibility record, every P23 text and mark stays.
+    let modeled = series
+        .iter()
+        .any(|(kind, _)| *kind != BayesianScoreKind::Acquisition);
     let items = objective_points.len() + acquisition_points.len();
     if items > plot.max_points {
         return Err(invalid(&format!(
@@ -979,17 +1172,28 @@ pub fn bayesian_history_svg(
     let left = (0.18 * plot.width as f64).max(90.0);
     let mut legend = Vec::new();
     if options.include_legend {
-        for (text, color) in [
-            ("best objective", item_color(0)),
-            ("largest acquisition value", item_color(3)),
-        ] {
+        let mut entries = vec![("best objective".to_string(), item_color(0), Shape::Circle)];
+        if modeled {
+            entries.extend(
+                series
+                    .iter()
+                    .map(|(kind, _)| (kind.legend_label(), item_color(3), kind.history_shape())),
+            );
+        } else {
+            entries.push((
+                "largest acquisition value".into(),
+                item_color(3),
+                Shape::Circle,
+            ));
+        }
+        for (text, color, shape) in entries {
             legend.push(LegendEntry {
-                text: text.into(),
+                text: escape(&text),
                 handle: Handle::Line {
                     color,
                     width: HISTORY_LINE_WIDTH,
                     dash: None,
-                    marker: Some(Shape::Circle),
+                    marker: Some(shape),
                 },
             });
         }
@@ -1051,6 +1255,7 @@ pub fn bayesian_history_svg(
         item_color(0),
         true,
         "best-objective",
+        Shape::Circle,
     );
     let upper = Panel::new(upper, vec!["best objective".into()]);
 
@@ -1085,15 +1290,33 @@ pub fn bayesian_history_svg(
             ..Decor::default()
         },
     )?;
-    let (shown, omitted) = history_line(
-        &mut lower,
-        &acquisition_points,
-        item_color(3),
-        false,
-        "largest-acquisition",
-    );
-    plotted += shown;
-    skipped += omitted;
+    if modeled {
+        // One series per score kind, so no line joins the scores of two kinds.
+        for (kind, points) in &series {
+            let class = format!("largest-{}", kind.as_str().replace('_', "-"));
+            let (shown, omitted) = history_line(
+                &mut lower,
+                points,
+                item_color(3),
+                false,
+                &class,
+                kind.history_shape(),
+            );
+            plotted += shown;
+            skipped += omitted;
+        }
+    } else {
+        let (shown, omitted) = history_line(
+            &mut lower,
+            &acquisition_points,
+            item_color(3),
+            false,
+            "largest-acquisition",
+            Shape::Circle,
+        );
+        plotted += shown;
+        skipped += omitted;
+    }
     if history.records.is_empty() {
         centered_note(
             &mut lower,
@@ -1101,16 +1324,37 @@ pub fn bayesian_history_svg(
             note_size(plot.text()),
         );
     }
-    let lower = Panel::new(lower, vec!["largest".into(), "acquisition".into()]);
-    let panel_title =
-        ["largest acquisition value among the candidates of each iteration".to_string()];
+    let (score_label, panel_title) = if modeled {
+        let scores_line = if series.len() == 1 {
+            format!("score: {}", series[0].0.score_name())
+        } else {
+            series
+                .iter()
+                .map(|(kind, _)| format!("{}: {}", kind.mark_name(), kind.score_name()))
+                .collect::<Vec<_>>()
+                .join("; ")
+        };
+        (
+            "search score",
+            vec![
+                "largest search score among the candidates of each iteration".to_string(),
+                format!("{scores_line}; PF: probability of feasibility"),
+            ],
+        )
+    } else {
+        (
+            "acquisition",
+            vec!["largest acquisition value among the candidates of each iteration".to_string()],
+        )
+    };
+    let lower = Panel::new(lower, vec!["largest".into(), score_label.into()]);
     let svg = stacked_figure(
         &upper_options.title,
         plot.width,
         plot.text(),
         left,
         upper,
-        (&panel_title[..], 1),
+        (&panel_title[..], panel_title.len()),
         lower,
         &crate::frame::count_note("points", plotted, skipped),
     )?;
@@ -1126,7 +1370,7 @@ pub fn bayesian_history_svg(
 ///
 /// Each segment of [`BayesianHistory::segments`] with at least two points becomes one path:
 /// straight segments, or, with `step`, a horizontal segment to the next iteration and a vertical
-/// jump there (Matplotlib `steps-post`). Every point with a position gets a circle marker in the
+/// jump there (Matplotlib `steps-post`). Every point with a position gets a `shape` marker in the
 /// group `class`; the path has the class `<class>-line`. A point without a position (a nonfinite
 /// value) is omitted and counted.
 fn history_line(
@@ -1135,6 +1379,7 @@ fn history_line(
     color: [u8; 3],
     step: bool,
     class: &str,
+    shape: Shape,
 ) -> (usize, usize) {
     let mut path = String::new();
     for segment in BayesianHistory::segments(points)
@@ -1163,7 +1408,7 @@ fn history_line(
         if let Some((x, y)) = canvas.try_point(point[0], point[1]) {
             marker_svg(
                 &mut canvas.svg,
-                Shape::Circle,
+                shape,
                 x,
                 y,
                 HISTORY_MARKER_RADIUS,

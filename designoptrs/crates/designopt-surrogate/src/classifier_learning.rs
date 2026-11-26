@@ -140,6 +140,14 @@ pub struct ClassifierActiveLearningResult<M> {
     pub evaluated_rows: usize,
     pub model_fits: usize,
     pub completed_rounds: usize,
+    /// Loop rounds that requested proposals: every round that passed the evaluation-budget check and drew its
+    /// first candidate pool. It counts also the final round without a novel candidate (whose retry pool belongs
+    /// to that round) and does not depend on `retain_history`; with a retained history it equals the history
+    /// length. A round that the budget check prevents is not counted. `completed_rounds` counts the rounds that
+    /// evaluated designs and refitted, so `proposal_rounds - completed_rounds` is 0 or 1. The name and meaning are
+    /// those of `ActiveLearningResult::proposal_rounds` and of DesignOptPy `SvmActiveLearningResult.proposal_rounds`.
+    pub proposal_rounds: usize,
+    /// Candidate pools drawn, retry pools included.
     pub candidate_pools: usize,
     pub predictor_rows: usize,
     pub stop_reason: LearningStopReason,
@@ -219,6 +227,7 @@ where
         evaluated_rows: 0,
         model_fits: 0,
         completed_rounds: 0,
+        proposal_rounds: 0,
         candidate_pools: 0,
         predictor_rows: 0,
         stop_reason: LearningStopReason::IterationsCompleted,
@@ -307,6 +316,8 @@ where
             break;
         }
         log::info!("Starting iteration {}...", iteration);
+        // This round passed the budget check, so it requests proposals; its retry pool belongs to it.
+        result.proposal_rounds += 1;
         let proposal_started = Instant::now();
         let allowance = options
             .run
@@ -578,6 +589,7 @@ where
         evaluated_rows: result.evaluated_rows,
         model_fits: result.model_fits,
         completed_rounds: result.completed_rounds,
+        proposal_rounds: result.proposal_rounds,
         candidate_pools: result.candidate_pools,
         predictor_rows: result.predictor_rows,
         stop_reason: result.stop_reason,

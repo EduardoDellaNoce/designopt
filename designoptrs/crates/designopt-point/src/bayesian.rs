@@ -5,6 +5,11 @@
 //! sample trial starts, optimize an acquisition from each start, evaluate the best new candidates,
 //! and refit. It returns the best feasible observation. Every objective and constraint row counts
 //! against one budget. Native seeds do not reproduce NumPy samples.
+//!
+//! Optional study features: modeled feasibility (the search score is the acquisition times the
+//! probability of feasibility of `FeasibilityModel`, or that probability alone before a feasible
+//! observation exists), a model-fit budget and an acquisition-row budget with their own statuses,
+//! and warm-started hyperparameter fits.
 
 #![doc = include_str!("../bayesian.md")]
 
@@ -15,7 +20,7 @@ mod acquisition;
 mod gaussian_process;
 
 pub use acquisition::{
-    AcquisitionOptimizerOutput, AcquisitionProblem, expected_improvement,
+    AcquisitionOptimizerOutput, AcquisitionProblem, FeasibilityModel, expected_improvement,
     probability_of_improvement,
 };
 pub use gaussian_process::{
@@ -24,7 +29,7 @@ pub use gaussian_process::{
 };
 
 use std::cell::Cell;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::rc::Rc;
 use std::time::Instant;
@@ -66,6 +71,44 @@ impl SamplingPhase {
     }
 }
 
+/// Name the score that the acquisition search of one iteration optimized.
+///
+/// The values are the DesignOptPy values of `BayesianIteration.acquisition_kind`. A run without
+/// modeled feasibility records `Acquisition` in every iteration.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum BayesianAcquisitionKind {
+    /// The plain acquisition of the objective model (`"acquisition"`). This is the default.
+    #[default]
+    Acquisition,
+    /// The acquisition times the probability of feasibility, with a feasible observation
+    /// (`"feasibility_weighted"`): the expected feasible improvement for expected improvement.
+    FeasibilityWeighted,
+    /// The probability of feasibility alone, before a feasible observation exists (`"feasibility"`).
+    Feasibility,
+}
+
+impl BayesianAcquisitionKind {
+    /// Return the exact interface name: `acquisition`, `feasibility_weighted`, or `feasibility`.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Acquisition => "acquisition",
+            Self::FeasibilityWeighted => "feasibility_weighted",
+            Self::Feasibility => "feasibility",
+        }
+    }
+
+    /// Parse an exact interface name, or return `None` for another name. No case folding applies.
+    pub fn from_name(name: &str) -> Option<Self> {
+        [
+            Self::Acquisition,
+            Self::FeasibilityWeighted,
+            Self::Feasibility,
+        ]
+        .into_iter()
+        .find(|kind| kind.as_str() == name)
+    }
+}
+
 /// Return `count` finite design rows inside the box for the given phase.
 ///
 /// The sampler receives the box, the row count (never zero), the caller's generator, and the
@@ -93,7 +136,8 @@ pub type ExplorationUpdate<'a> = dyn FnMut(f64, f64, usize) -> Result<f64> + 'a;
 /// Fit a model to the training window: design rows, one response per row, and the run options.
 ///
 /// The window holds the newest `max_training_samples` observations (all by default). The solver
-/// calls the trainer for the objective and, in surrogate mode, for each constraint column.
+/// calls the trainer for the objective and, in surrogate mode and with modeled feasibility, for
+/// each fitted constraint column. Each call is one model fit of `max_model_fits`.
 pub type ModelTrainer<'a> = dyn FnMut(
         ArrayView2<'_, f64>,
         ArrayView1<'_, f64>,
@@ -225,6 +269,53 @@ pub struct BayesianOptions {
     /// ledger for this run. With a shared ledger, `max_evaluations` and the result `counts` refer
     /// to the total rows of that ledger.
     pub evaluation_ledger: Option<EvaluationLedger>,
+    /// Default false. True fits one model per inequality column at the start of each iteration,
+    /// with the objective-model policy (window, family, warm start), and searches the acquisition
+    /// without constraints and without constraint queries. The search score is
+    /// `acquisition * PF` with a feasible observation and `PF` alone without one, where `PF` is the
+    /// probability of feasibility of `FeasibilityModel`. The column tolerances are the run
+    /// tolerances: `constraint_tolerance` when set, else those of the problem's constraints. It
+    /// needs a problem with inequality constraints only and excludes `use_surrogate_constraints`.
+    /// The probability guides the search; actual residuals still decide the incumbent.
+    ///
+    /// Theory: the product of the expected improvement and the probability is the expected
+    /// feasible improvement (Schonlau, Welch, and Jones 1998; Gardner et al. 2014 call it
+    /// constrained expected improvement). It rewards designs that are likely feasible and likely
+    /// better, and it needs no feasible region in the search and no constraint query. Limit: the
+    /// columns are assumed conditionally independent.
+    pub modeled_feasibility: bool,
+    /// Positive maximum number of model fits of the run, or `None` (default) for no limit. One fit
+    /// is one call of the built-in fit or of `model_trainer` for one response column (the objective
+    /// or one constraint column). The initial fit is always allowed. An iteration starts only when
+    /// its fits fit the budget: one objective fit when the model is stale and one fit per
+    /// constraint model; otherwise the run stops before it with `MaxModelFits`. A denied refit is
+    /// the condition that the budget has no fit left for the refit after the last batch. The record
+    /// of that iteration then keeps `surrogate: None` and `training_sample_count: None`, the result
+    /// keeps `surrogate: None` (no model describes all observations), and the earlier records keep
+    /// their models. The loop stops after that record with `MaxModelFits`, or with `Stopped` when
+    /// the stop callback requests a stop at that record (the stop check runs first). A fresh final
+    /// observation can still change the status, so the status does not identify a denied refit.
+    pub max_model_fits: Option<usize>,
+    /// Positive maximum number of acquisition rows of the run, or `None` (default) for no limit. One
+    /// row is one design at which the solver evaluates its search score: a call of the negative
+    /// acquisition given to the acquisition optimizer, or the scoring of one candidate; with modeled
+    /// feasibility the probability at the same design belongs to the same row. An iteration does not
+    /// start without a remaining row. A request beyond the remaining rows is denied before
+    /// evaluation: the iteration keeps no record, does not count, and the run stops with
+    /// `MaxAcquisitionRows`; its fits stay counted. Tradeoff: the default search does not know its
+    /// request count in advance, so the budget stops a search instead of shortening it, and the
+    /// work of the last iteration is lost.
+    pub max_acquisition_rows: Option<usize>,
+    /// Default false. True starts each built-in refit of a response (the objective or one
+    /// constraint column) at the fitted `length_scale`, `signal_variance`, `noise`, and, for the
+    /// rational-quadratic kernel, `rational_quadratic_alpha` of the previous fit of the same
+    /// response. The configured start values apply to the first fit of each response only. It
+    /// requires `fit_hyperparameters` and the built-in fit (no `model_trainer`). Theory and
+    /// tradeoff: the previous values belong to the standardized coordinates of the previous data,
+    /// and the refit standardizes with the current rows, so the start is near, not at, the previous
+    /// optimum. The likelihood search usually needs fewer evaluations, but it can stay near the
+    /// previous optimum, so models, selected designs, and work counts can change.
+    pub warm_start_hyperparameters: bool,
 }
 
 impl Default for BayesianOptions {
@@ -258,6 +349,10 @@ impl Default for BayesianOptions {
             history_limit: None,
             max_evaluations: None,
             evaluation_ledger: None,
+            modeled_feasibility: false,
+            max_model_fits: None,
+            max_acquisition_rows: None,
+            warm_start_hyperparameters: false,
         }
     }
 }
@@ -271,8 +366,13 @@ impl BayesianOptions {
     /// `max_training_samples == Some(0)`; a negative or nonfinite `initial_exploration`,
     /// `constraint_tolerance`, `noise`, or `noise_standard_deviation_lower_bound`; a nonpositive
     /// or nonfinite `kernel_length_scale`, `signal_variance`, or `rational_quadratic_alpha`;
-    /// `rational_quadratic_alpha` with another kernel; a NaN `objective_threshold`.
-    /// `history_limit == Some(0)` is valid and keeps no record.
+    /// `rational_quadratic_alpha` with another kernel; a NaN `objective_threshold`;
+    /// `max_model_fits` or `max_acquisition_rows` equal to `Some(0)`;
+    /// `warm_start_hyperparameters` without `fit_hyperparameters`; `modeled_feasibility` together
+    /// with `use_surrogate_constraints`. `history_limit == Some(0)` is valid and keeps no record.
+    /// DesignOptPy also rejects `modeled_feasibility` with its analytic acquisition gradient; the
+    /// native solver has no such option, so that check has no counterpart here. The problem
+    /// checks of modeled feasibility and of warm starts run in the solver.
     pub fn validate(&self) -> Result<()> {
         for (name, value) in [
             ("initial_evaluations", self.initial_evaluations),
@@ -332,6 +432,20 @@ impl BayesianOptions {
         if self.objective_threshold.is_nan() {
             return input_error("objective_threshold must not be NaN");
         }
+        for (name, value) in [
+            ("max_model_fits", self.max_model_fits),
+            ("max_acquisition_rows", self.max_acquisition_rows),
+        ] {
+            if value == Some(0) {
+                return input_error(&format!("{name} must be positive when supplied"));
+            }
+        }
+        if self.warm_start_hyperparameters && !self.fit_hyperparameters {
+            return input_error("warm_start_hyperparameters requires fit_hyperparameters");
+        }
+        if self.modeled_feasibility && self.use_surrogate_constraints {
+            return input_error("modeled_feasibility and use_surrogate_constraints are exclusive");
+        }
         Ok(())
     }
 
@@ -383,7 +497,12 @@ pub struct BayesianIteration {
     pub evaluated_points: Array2<f64>,
     /// Objective of each evaluated row.
     pub evaluated_objectives: Array1<f64>,
-    /// Model after this iteration's evaluations, or `None` when `retain_surrogates` is false.
+    /// Model after this iteration's evaluations, or `None` when `retain_surrogates` is false or after a
+    /// denied refit: the model-fit budget had no fit left for the refit after this iteration's
+    /// evaluations (`BayesianOptions::max_model_fits`). The loop then stops after this record with
+    /// `MaxModelFits`, or with `Stopped` when the stop callback requests a stop at this record (the
+    /// stop check runs first). A fresh final observation can still change the final status, so the
+    /// status does not identify a denied refit. The models of the earlier records stay.
     pub surrogate: Option<Rc<dyn SurrogateModel>>,
     /// Model used for the scores, or `None` when `retain_surrogates` is false.
     pub previous_surrogate: Option<Rc<dyn SurrogateModel>>,
@@ -393,9 +512,24 @@ pub struct BayesianIteration {
     pub evaluation_offset: usize,
     /// `Some(Latent)` for the built-in acquisitions, `None` for a custom acquisition.
     pub acquisition_uncertainty_kind: Option<UncertaintyKind>,
-    /// Observations used by the refit after this iteration, or `None` when no refit followed
-    /// (no later acquisition needed it and `retain_surrogates` is false).
+    /// Observations used by the refit after this iteration, or `None` when no refit followed:
+    /// either no later acquisition needed it and `retain_surrogates` is false, or the model-fit budget
+    /// denied it (a denied refit, also with `retain_surrogates` true, with any final status; see
+    /// `surrogate`).
     pub training_sample_count: Option<usize>,
+    /// Score that the acquisition search optimized and `predicted_improvement` holds: `Acquisition`
+    /// without modeled feasibility, `FeasibilityWeighted` (the acquisition times the probability of
+    /// feasibility) with a feasible observation, and `Feasibility` (the probability alone) without one.
+    pub acquisition_kind: BayesianAcquisitionKind,
+    /// Probability of feasibility at each candidate, shape `(n_candidates,)`, values in `[0, 1]`: the
+    /// values that the search score used. Kept also when `retain_trial_points` is false, as
+    /// `predicted_improvement`. `None` without modeled feasibility.
+    pub predicted_feasibility: Option<Array1<f64>>,
+    /// Feasibility model of this acquisition: the inequality models fitted at the start of the
+    /// iteration and their tolerances. It redraws the exact score that the search optimized. Kept
+    /// when `retain_surrogates` is true and modeled feasibility is on, else `None` (the retention rule
+    /// of `previous_surrogate`). Tradeoff: each retained record keeps one model per inequality column.
+    pub previous_feasibility_model: Option<FeasibilityModel>,
 }
 
 impl fmt::Debug for BayesianIteration {
@@ -423,6 +557,12 @@ impl fmt::Debug for BayesianIteration {
                 &self.acquisition_uncertainty_kind,
             )
             .field("training_sample_count", &self.training_sample_count)
+            .field("acquisition_kind", &self.acquisition_kind)
+            .field("predicted_feasibility", &self.predicted_feasibility)
+            .field(
+                "previous_feasibility_model",
+                &self.previous_feasibility_model,
+            )
             .finish_non_exhaustive()
     }
 }
@@ -486,7 +626,13 @@ pub struct BayesianOptimizationResult {
     /// Zero-based row of the returned observation, or `None` when no observation exists.
     pub selected_observation_index: Option<usize>,
     /// Objective model of the observations (excluding a fresh final observation), or `None` when
-    /// `retain_surrogates` is false or no model was fitted.
+    /// `retain_surrogates` is false, no model was fitted, or the run ended after a denied refit: the
+    /// model-fit budget had no fit left for the refit after the last batch, so no model describes all
+    /// observations. The loop then stops with `MaxModelFits`, or with `Stopped` when the stop callback
+    /// requests a stop at that last record (the stop check runs first). A fresh final observation can
+    /// still change the final status, so the status does not identify a denied refit. The earlier
+    /// retained models stay available, in `initial_surrogate` and in the `surrogate` of the earlier
+    /// records.
     pub surrogate: Option<Rc<dyn SurrogateModel>>,
     /// Objective model of the initial observations, or `None` when no model was kept.
     pub initial_surrogate: Option<Rc<dyn SurrogateModel>>,
@@ -496,7 +642,9 @@ pub struct BayesianOptimizationResult {
     pub objective_threshold: f64,
     /// Uniform tolerance override of the run, or `None` for the problem's tolerances.
     pub constraint_tolerance: Option<f64>,
-    /// Observations used by the last objective fit, or `None` when the run fitted no model.
+    /// Observations used by the last objective fit, or `None` when the run fitted no model. After a
+    /// denied refit (see `surrogate`, with any final status), the last fit is the one before the last
+    /// batch, so the count belongs to a model that `surrogate` does not hold.
     pub training_sample_count: Option<usize>,
     /// `None` without a requested fresh final observation; `Some(true)` when the returned
     /// observation is the fresh one; `Some(false)` when the budget denied it.
@@ -506,6 +654,13 @@ pub struct BayesianOptimizationResult {
     /// deterministic callbacks, repeats the run. `None` for another generator type. Native seeds
     /// do not reproduce NumPy samples.
     pub initial_rng_state: Option<ChaCha8Rng>,
+    /// Model fits of the run: one call of the built-in fit or of `model_trainer` for one response
+    /// column (the objective or one constraint column).
+    pub model_fits: usize,
+    /// Granted acquisition rows of the run: the designs at which the solver evaluated its search
+    /// score (the negative acquisition given to the acquisition optimizer and the scoring of the
+    /// candidates). With modeled feasibility, the probability at the same design belongs to the same row.
+    pub acquisition_rows: usize,
 }
 
 impl BayesianOptimizationResult {
@@ -549,6 +704,8 @@ impl fmt::Debug for BayesianOptimizationResult {
             .field("constraint_tolerance", &self.constraint_tolerance)
             .field("training_sample_count", &self.training_sample_count)
             .field("final_reevaluated", &self.final_reevaluated)
+            .field("model_fits", &self.model_fits)
+            .field("acquisition_rows", &self.acquisition_rows)
             .finish_non_exhaustive()
     }
 }
@@ -590,14 +747,24 @@ pub fn bayesian_optimization(
 ///    lexicographically and remove exact duplicates. Evaluate the batch: the objective rows, then
 ///    the constraint rows. The incumbent is the lowest objective among the feasible rows, else
 ///    among all rows; ties keep the first row.
-/// 2. Each iteration: stop at a feasible incumbent at or below `objective_threshold`; refit a
-///    stale model on the newest `max_training_samples` rows; update the exploration offset
-///    (iteration 2 onward, halving by default); sample `trial_batch_size` starts (phase `Trial`);
-///    fit the surrogate constraint models (surrogate mode); run one acquisition search per start;
-///    clip each design to the box and score it; sort by score (descending, stable) and take the
-///    first `evaluate_from_batch` candidates that differ exactly from every observation and from
-///    each other; evaluate them; refit when models are kept; update the incumbent; record; call
-///    the stop callback. No new candidate stops the run with `NoFeasibleStep` after a record.
+/// 2. Each iteration: stop at a feasible incumbent at or below `objective_threshold`; stop with
+///    `MaxAcquisitionRows` when no acquisition row remains; stop with `MaxModelFits` when the fits of
+///    the iteration (one objective fit for a stale model, one per constraint model) exceed the
+///    remaining fits; refit a stale model on the newest `max_training_samples` rows; update the
+///    exploration offset (iteration 2 onward, halving by default); sample `trial_batch_size` starts
+///    (phase `Trial`); fit the surrogate constraint models (surrogate mode) or the inequality models
+///    of `FeasibilityModel` (modeled feasibility); run one acquisition search per start; clip each
+///    design to the box and score it; sort by score (descending, stable) and take the first
+///    `evaluate_from_batch` candidates that differ exactly from every observation and from each
+///    other; evaluate them; refit when models are kept and a fit remains; update the incumbent;
+///    record; call the stop callback. No new candidate stops the run with `NoFeasibleStep` after a
+///    record; a denied refit stops it with `MaxModelFits` after the record.
+///
+///    The search score of a design is the acquisition. With modeled feasibility it is the
+///    acquisition times the probability of feasibility `PF` of `FeasibilityModel` when a feasible
+///    observation exists, and `PF` alone otherwise; the search then has no constraint and makes no
+///    constraint query, and the record names the score in `acquisition_kind`. Every evaluation of the
+///    search score (in the acquisition search and for each candidate) is one acquisition row.
 /// 3. Optionally evaluate the selected design once more (`reevaluate_final_candidate`) and return
 ///    that fresh observation. A fresh infeasible observation withdraws a threshold success with
 ///    `FinalFeasibilityFailed`; a fresh objective above the threshold with
@@ -616,11 +783,25 @@ pub fn bayesian_optimization(
 /// iteration and does not count it. Invoked objective rows of a batch whose constraint rows were
 /// denied stay counted.
 ///
+/// Two work budgets of the surrogate are independent of the evaluation budget:
+/// `max_model_fits` counts every model fit (`model_fits`) and `max_acquisition_rows` every granted
+/// acquisition row (`acquisition_rows`). A denied acquisition row is an `Err` from the negative
+/// acquisition seen by the acquisition optimizer; the solver checks its own denial flag after each
+/// optimizer call, so a custom optimizer that ignores the error cannot continue the iteration. The
+/// iteration then keeps no record and does not count, and the run ends with `MaxAcquisitionRows`.
+/// `MaxModelFits` and `MaxAcquisitionRows` are neither successes nor useful completions.
+///
 /// # Errors
 ///
 /// `InvalidInput` before any callback or draw for invalid options, integer variables,
 /// `NonfiniteModelPolicy::Reject` constraints, a negative or nonfinite constraint tolerance, or
-/// an invalid initial design. `Evaluation` for a nonfinite objective or residual, or a callback
+/// an invalid initial design. With `modeled_feasibility`: `"modeled_feasibility requires inequality
+/// constraints"` without a constraint source or with a source without inequality rows, and
+/// `"modeled_feasibility supports inequality constraints only"` with equality rows. Omitted
+/// tolerances size the rows only at the first evaluation, so these two checks run again after the
+/// initial evaluation and before the first fit. `"warm_start_hyperparameters applies to the
+/// built-in model fit; a model_trainer owns its fitting policy"` for a warm start with a
+/// `model_trainer`. `Evaluation` for a nonfinite objective or residual, or a callback
 /// output that breaks its contract (sampler rows, scores, optimizer design, exploration offset,
 /// prediction length). Callback errors propagate.
 pub fn bayesian_optimization_with_callbacks(
@@ -635,6 +816,7 @@ pub fn bayesian_optimization_with_callbacks(
     let bounds: &DesignBox = problem.bounds;
     let dimension = bounds.dimension();
     let supplied = validate_problem(problem, initial_design, options)?;
+    validate_study_inputs(problem, options, callbacks)?;
     let initial_rng_state = (&*rng as &dyn std::any::Any)
         .downcast_ref::<ChaCha8Rng>()
         .cloned();
@@ -675,6 +857,14 @@ pub fn bayesian_optimization_with_callbacks(
     };
     // The first residual records sized omitted tolerances, so the run tolerances are known now.
     let run_tolerances = run_tolerances(problem, options);
+    let (inequality_columns, equality_columns) =
+        run_tolerances.as_ref().map_or((0, 0), |tolerances| {
+            (tolerances.inequality.len(), tolerances.equality.len())
+        });
+    if options.modeled_feasibility {
+        // The second stage of the source check: every column width is known now, before any fit.
+        check_modeled_widths(inequality_columns, equality_columns)?;
+    }
     let mut feasible_rows = constraints
         .iter()
         .map(|residuals| observation_feasible(residuals, run_tolerances.as_ref()))
@@ -684,7 +874,13 @@ pub fn bayesian_optimization_with_callbacks(
     let initial_point = points.row(best_index).to_owned();
     let initial_objective_value = best_value;
 
-    // Step 2: fit only when an acquisition needs the model or the options keep it.
+    // Work counters of the surrogate: each fit of one response column is one model fit, and each
+    // design at which the search score is evaluated is one acquisition row.
+    let mut fits = ModelFits::new(options.warm_start_hyperparameters);
+    let rows = AcquisitionRows::new(options.max_acquisition_rows);
+
+    // Step 2: fit only when an acquisition needs the model or the options keep it. The initial fit
+    // is always allowed: the model-fit budget is at least one.
     let mut model: Option<Rc<dyn SurrogateModel>> = None;
     let mut model_is_current = false;
     let mut training_sample_count = None;
@@ -694,6 +890,8 @@ pub fn bayesian_optimization_with_callbacks(
             objectives.view(),
             options,
             &mut callbacks.model_trainer,
+            &mut fits,
+            Response::Objective,
         )?;
         model = Some(fitted);
         model_is_current = true;
@@ -720,6 +918,30 @@ pub fn bayesian_optimization_with_callbacks(
             status = OptimizationStatus::ObjectiveThreshold;
             break;
         }
+        if options
+            .max_acquisition_rows
+            .is_some_and(|limit| rows.granted() >= limit)
+        {
+            status = OptimizationStatus::MaxAcquisitionRows;
+            break;
+        }
+        // The iteration needs one objective fit for a stale model and one fit per constraint
+        // model. It starts only when all of them fit the budget.
+        let constraint_fits = if options.modeled_feasibility {
+            inequality_columns
+        } else if options.use_surrogate_constraints && residual_columns {
+            inequality_columns + equality_columns
+        } else {
+            0
+        };
+        let needed_fits = usize::from(model.is_none() || !model_is_current) + constraint_fits;
+        if options
+            .max_model_fits
+            .is_some_and(|limit| fits.count.saturating_add(needed_fits) > limit)
+        {
+            status = OptimizationStatus::MaxModelFits;
+            break;
+        }
         // A stale model is refit before use. This iteration either ends the run or evaluates a
         // batch, which makes every model stale again, so the flag needs no update here.
         let current_model = match (&model, model_is_current) {
@@ -730,6 +952,8 @@ pub fn bayesian_optimization_with_callbacks(
                     objectives.view(),
                     options,
                     &mut callbacks.model_trainer,
+                    &mut fits,
+                    Response::Objective,
                 )?;
                 model = Some(fitted.clone());
                 training_sample_count = Some(count);
@@ -754,18 +978,47 @@ pub fn bayesian_optimization_with_callbacks(
             SamplingPhase::Trial,
             &mut callbacks.sampling_function,
         )?;
-        let constraint_models = if options.use_surrogate_constraints && residual_columns {
+        // Surrogate constraints fit every residual column; modeled feasibility fits the inequality
+        // columns only.
+        let constraint_models = if (options.use_surrogate_constraints
+            || options.modeled_feasibility)
+            && residual_columns
+        {
             Some(constraint_models(
                 &points,
                 &constraints,
                 options,
                 &mut callbacks.model_trainer,
+                &mut fits,
+                options.use_surrogate_constraints,
             )?)
         } else {
             None
         };
+        // Modeled feasibility bundles the inequality models and the run tolerances of this
+        // iteration, so the search, the record, and the frames use one formula for `PF`.
+        let feasibility_model = match (&constraint_models, &run_tolerances) {
+            (Some((inequality, _)), Some(tolerances)) if options.modeled_feasibility => Some(
+                FeasibilityModel::new(inequality.clone(), tolerances.inequality.clone())?,
+            ),
+            _ => None,
+        };
+        let acquisition_kind = match (&feasibility_model, feasible_exists) {
+            (None, _) => BayesianAcquisitionKind::Acquisition,
+            (Some(_), true) => BayesianAcquisitionKind::FeasibilityWeighted,
+            (Some(_), false) => BayesianAcquisitionKind::Feasibility,
+        };
+        let score = SearchScore {
+            model: &*current_model,
+            current_best: best_value,
+            exploration,
+            feasibility: feasibility_model.as_ref(),
+            feasible_exists,
+            rows: &rows,
+        };
         let mut candidate_points = Array2::zeros((options.trial_batch_size, dimension));
         let mut improvements = Array1::zeros(options.trial_batch_size);
+        let mut feasibility_values = Array1::from_elem(options.trial_batch_size, f64::NAN);
         let mut optimizer_outputs = Vec::with_capacity(options.trial_batch_size);
         // A failed reservation of a direct query sets this flag; the sticky ledger flag alone
         // could come from enclosing work on a shared ledger.
@@ -773,15 +1026,10 @@ pub fn bayesian_optimization_with_callbacks(
         for (index, start) in trial_points.rows().into_iter().enumerate() {
             let returned = {
                 let acquisition = &mut callbacks.acquisition_function;
-                let scoring_model: &dyn SurrogateModel = &*current_model;
+                let score = &score;
+                // Each call is one acquisition row; a denied row returns an error.
                 let mut negative_acquisition = |point: ArrayView1<'_, f64>| -> Result<f64> {
-                    Ok(-single_score(
-                        acquisition,
-                        point,
-                        scoring_model,
-                        best_value,
-                        exploration,
-                    )?)
+                    Ok(-score.evaluate(acquisition, point)?.0)
                 };
                 let mut direct = problem.constraints.as_deref_mut().map(|source| {
                     let run = &run;
@@ -797,15 +1045,20 @@ pub fn bayesian_optimization_with_callbacks(
                         source.evaluate(point)
                     }
                 });
-                let mut surrogate = constraint_models.as_ref().map(|(inequality, equality)| {
-                    move |point: ArrayView1<'_, f64>| -> Result<ConstraintResiduals> {
-                        ConstraintResiduals::new(
-                            predicted_means(inequality, point)?,
-                            predicted_means(equality, point)?,
-                        )
-                    }
-                });
-                let search_constraints: Option<&mut ResidualQuery<'_>> = if !residual_columns {
+                let mut surrogate = constraint_models
+                    .as_ref()
+                    .filter(|_| options.use_surrogate_constraints)
+                    .map(|(inequality, equality)| {
+                        move |point: ArrayView1<'_, f64>| -> Result<ConstraintResiduals> {
+                            ConstraintResiduals::new(
+                                predicted_means(inequality, point)?,
+                                predicted_means(equality, point)?,
+                            )
+                        }
+                    });
+                // Modeled feasibility replaces every constraint of the acquisition search.
+                let constrained_search = residual_columns && !options.modeled_feasibility;
+                let search_constraints: Option<&mut ResidualQuery<'_>> = if !constrained_search {
                     None
                 } else if let Some(surrogate) = surrogate.as_mut() {
                     Some(surrogate)
@@ -819,7 +1072,7 @@ pub fn bayesian_optimization_with_callbacks(
                     start,
                     bounds,
                     constraints: search_constraints,
-                    constraint_tolerances: if residual_columns {
+                    constraint_tolerances: if constrained_search {
                         run_tolerances.as_ref()
                     } else {
                         None
@@ -833,8 +1086,10 @@ pub fn bayesian_optimization_with_callbacks(
                     Some(optimizer) => optimizer(&mut acquisition_problem),
                 }
             };
-            // A denied query ends the run, whether the optimizer returned Ok or Err.
-            if query_denied.get() {
+            // A denied query or acquisition row ends the run, whether the optimizer returned Ok or
+            // Err: the solver flags decide, so a custom optimizer that ignores the error cannot
+            // continue the iteration.
+            if query_denied.get() || rows.denied() {
                 break;
             }
             let output = returned?;
@@ -853,13 +1108,11 @@ pub fn bayesian_optimization_with_callbacks(
                     .zip(bounds.lower().iter().zip(bounds.upper()))
                     .map(|(&value, (&lower, &upper))| value.clamp(lower, upper)),
             );
-            improvements[index] = single_score(
-                &mut callbacks.acquisition_function,
-                candidate.view(),
-                &*current_model,
-                best_value,
-                exploration,
-            )?;
+            let scored = score.evaluate(&mut callbacks.acquisition_function, candidate.view());
+            if rows.denied() {
+                break;
+            }
+            (improvements[index], feasibility_values[index]) = scored?;
             candidate_points.row_mut(index).assign(&candidate);
             optimizer_outputs.push(output);
         }
@@ -870,6 +1123,13 @@ pub fn bayesian_optimization_with_callbacks(
                 .into();
             break;
         }
+        if rows.denied() {
+            // The denied iteration keeps no record and does not count; its fits stay counted.
+            status = OptimizationStatus::MaxAcquisitionRows;
+            break;
+        }
+        let predicted_feasibility = feasibility_model.is_some().then_some(feasibility_values);
+        let retained_feasibility_model = feasibility_model.filter(|_| options.retain_surrogates);
         if improvements
             .iter()
             .any(|value| !(value.is_finite() && *value >= 0.0))
@@ -915,6 +1175,9 @@ pub fn bayesian_optimization_with_callbacks(
                 evaluation_offset: points.nrows(),
                 acquisition_uncertainty_kind: uncertainty_kind,
                 training_sample_count: training_sample_count.filter(|_| options.retain_surrogates),
+                acquisition_kind,
+                predicted_feasibility,
+                previous_feasibility_model: retained_feasibility_model,
             };
             // A stop request of the completed iteration takes priority.
             let stop = request_stop(&mut callbacks.stop_callback, &record);
@@ -947,15 +1210,22 @@ pub fn bayesian_optimization_with_callbacks(
             .expect("objective vectors are one-dimensional");
         constraints.extend(new_constraints);
         // The model no longer covers the newest observations. Refit now only for kept models;
-        // otherwise the next acquisition, if any, refits at its start.
+        // otherwise the next acquisition, if any, refits at its start. A refit beyond the model-fit
+        // budget is skipped (a denied refit); the run stops after this record.
         model_is_current = false;
         let mut record_training_count = None;
-        if options.retain_surrogates {
+        let refit_denied = options.retain_surrogates
+            && options
+                .max_model_fits
+                .is_some_and(|limit| fits.count >= limit);
+        if options.retain_surrogates && !refit_denied {
             let (fitted, count) = train_model(
                 points.view(),
                 objectives.view(),
                 options,
                 &mut callbacks.model_trainer,
+                &mut fits,
+                Response::Objective,
             )?;
             model = Some(fitted);
             model_is_current = true;
@@ -975,18 +1245,28 @@ pub fn bayesian_optimization_with_callbacks(
             acquisition_optimizer_outputs: retained_outputs(optimizer_outputs),
             evaluated_points: selected,
             evaluated_objectives: new_objectives,
-            surrogate: model.clone().filter(|_| options.retain_surrogates),
+            // A denied refit leaves no model that describes all observations.
+            surrogate: model
+                .clone()
+                .filter(|_| options.retain_surrogates && !refit_denied),
             previous_surrogate: options.retain_surrogates.then_some(current_model),
             previous_best_value,
             evaluation_offset,
             acquisition_uncertainty_kind: uncertainty_kind,
             training_sample_count: record_training_count,
+            acquisition_kind,
+            predicted_feasibility,
+            previous_feasibility_model: retained_feasibility_model,
         };
         completed = iteration;
         let stop = request_stop(&mut callbacks.stop_callback, &record);
         retain_record(&mut history, record, options);
         if stop {
             status = OptimizationStatus::Stopped;
+            break;
+        }
+        if refit_denied {
+            status = OptimizationStatus::MaxModelFits;
             break;
         }
     }
@@ -996,8 +1276,9 @@ pub fn bayesian_optimization_with_callbacks(
     {
         status = OptimizationStatus::ObjectiveThreshold;
     }
-    // The returned model describes all observations: every batch was refit when models are kept.
-    let final_model = model.filter(|_| options.retain_surrogates);
+    // The returned model must describe all observations. With kept models, every batch was refit
+    // unless the model-fit budget denied the refit; without them, no model is returned.
+    let final_model = model.filter(|_| options.retain_surrogates && model_is_current);
 
     // Step 4: optionally replace the selected observation by a fresh complete observation. For a
     // noisy or stateful objective, only a fresh observation shows that the design still meets the
@@ -1094,6 +1375,8 @@ pub fn bayesian_optimization_with_callbacks(
         training_sample_count,
         final_reevaluated,
         initial_rng_state,
+        model_fits: fits.count,
+        acquisition_rows: rows.granted(),
     })
 }
 
@@ -1158,6 +1441,195 @@ fn validate_problem(
         return input_error("initial designs must be finite and lie inside the bounds");
     }
     Ok(supplied)
+}
+
+/// Check the problem-dependent inputs of modeled feasibility and of warm starts before any callback.
+///
+/// Modeled feasibility needs a constraint source with inequality rows and without equality rows.
+/// A source with omitted tolerances shows its widths only at the first evaluation; the solver then
+/// checks them after the initial evaluation (`check_modeled_widths`). A warm start applies to the
+/// built-in fit, so it excludes a `model_trainer`. Errors: the `InvalidInput` texts of
+/// `bayesian_optimization_with_callbacks`.
+fn validate_study_inputs(
+    problem: &PopulationProblem<'_, '_>,
+    options: &BayesianOptions,
+    callbacks: &BayesianCallbacks<'_>,
+) -> Result<()> {
+    if options.modeled_feasibility {
+        match problem.constraints.as_ref() {
+            None => return input_error("modeled_feasibility requires inequality constraints"),
+            Some(source) if source.rows_known() => check_modeled_widths(
+                source.tolerances.inequality.len(),
+                source.tolerances.equality.len(),
+            )?,
+            Some(_) => {}
+        }
+    }
+    if options.warm_start_hyperparameters && callbacks.model_trainer.is_some() {
+        return input_error(
+            "warm_start_hyperparameters applies to the built-in model fit; a model_trainer owns its fitting policy",
+        );
+    }
+    Ok(())
+}
+
+/// Require at least one inequality column and no equality column for modeled feasibility.
+fn check_modeled_widths(inequality: usize, equality: usize) -> Result<()> {
+    if equality > 0 {
+        input_error("modeled_feasibility supports inequality constraints only")
+    } else if inequality == 0 {
+        input_error("modeled_feasibility requires inequality constraints")
+    } else {
+        Ok(())
+    }
+}
+
+/// Count the granted acquisition rows of a run and record a denied request.
+///
+/// One row is one design at which the solver evaluates its search score. A request beyond the
+/// optional limit is denied before evaluation: it sets the sticky `denied` flag and returns an
+/// error, and the solver checks the flag after each optimizer call.
+struct AcquisitionRows {
+    /// `BayesianOptions::max_acquisition_rows`.
+    limit: Option<usize>,
+    /// Rows granted so far.
+    granted: Cell<usize>,
+    /// True after a denied request.
+    denied: Cell<bool>,
+}
+
+impl AcquisitionRows {
+    /// Start the counter of a run with the optional limit.
+    fn new(limit: Option<usize>) -> Self {
+        Self {
+            limit,
+            granted: Cell::new(0),
+            denied: Cell::new(false),
+        }
+    }
+
+    /// Grant `count` rows, or deny them with `Evaluation` when they exceed the remaining rows.
+    fn request(&self, count: usize) -> Result<()> {
+        let total = self.granted.get().saturating_add(count);
+        if self.limit.is_some_and(|limit| total > limit) {
+            self.denied.set(true);
+            return evaluation_error("the acquisition-row budget denied an acquisition request");
+        }
+        self.granted.set(total);
+        Ok(())
+    }
+
+    /// Return the rows granted so far.
+    fn granted(&self) -> usize {
+        self.granted.get()
+    }
+
+    /// Return whether a request was denied.
+    fn denied(&self) -> bool {
+        self.denied.get()
+    }
+}
+
+/// Hold the settings of the search score of one iteration.
+struct SearchScore<'s> {
+    /// Objective model fitted before this acquisition.
+    model: &'s dyn SurrogateModel,
+    /// Incumbent objective: the lowest feasible observed objective, or the lowest observed
+    /// objective when no observation is feasible.
+    current_best: f64,
+    /// Exploration offset of this iteration.
+    exploration: f64,
+    /// Inequality models of this iteration, or `None` without modeled feasibility.
+    feasibility: Option<&'s FeasibilityModel>,
+    /// Whether a feasible observation exists.
+    feasible_exists: bool,
+    /// Acquisition-row counter of the run.
+    rows: &'s AcquisitionRows,
+}
+
+impl SearchScore<'_> {
+    /// Return the search score of one design and its probability of feasibility.
+    ///
+    /// The method first requests one acquisition row, so a denied request evaluates nothing.
+    /// Without a feasibility model, the score is the acquisition and the probability is NaN. With
+    /// one, the score is the acquisition times the probability of feasibility when a feasible
+    /// observation exists, and the probability alone otherwise. The probability at the same
+    /// design belongs to the same row. Errors: the row denial, the acquisition error, or a
+    /// feasibility-model error.
+    fn evaluate(
+        &self,
+        acquisition: &mut AcquisitionFunction<'_>,
+        point: ArrayView1<'_, f64>,
+    ) -> Result<(f64, f64)> {
+        self.rows.request(1)?;
+        let Some(feasibility) = self.feasibility else {
+            let value = single_score(
+                acquisition,
+                point,
+                self.model,
+                self.current_best,
+                self.exploration,
+            )?;
+            return Ok((value, f64::NAN));
+        };
+        let probability = feasibility.probability(point.insert_axis(Axis(0)))?[0];
+        if !self.feasible_exists {
+            return Ok((probability, probability));
+        }
+        let value = single_score(
+            acquisition,
+            point,
+            self.model,
+            self.current_best,
+            self.exploration,
+        )?;
+        Ok((value * probability, probability))
+    }
+}
+
+/// Name the response of one model fit: the objective, or one inequality or equality column.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+enum Response {
+    /// The objective.
+    Objective,
+    /// Inequality column `j`.
+    Inequality(usize),
+    /// Equality column `j`.
+    Equality(usize),
+}
+
+/// Fitted covariance values of one built-in fit: the start of the next fit of the same response.
+#[derive(Clone, Copy, Debug)]
+struct WarmStart {
+    /// Fitted length scale in standardized design units.
+    length_scale: f64,
+    /// Fitted signal variance in standardized response units.
+    signal_variance: f64,
+    /// Fitted noise variance in standardized response units.
+    noise: f64,
+    /// Fitted rational-quadratic shape, or `None` for another kernel.
+    rational_quadratic_alpha: Option<f64>,
+}
+
+/// Count the model fits of a run and keep the warm starts of the built-in fit.
+struct ModelFits {
+    /// Fits so far: one per call of the built-in fit or of the trainer for one response column.
+    count: usize,
+    /// Keep the fitted values of each response (`BayesianOptions::warm_start_hyperparameters`).
+    warm_start: bool,
+    /// Fitted values of the last built-in fit of each response.
+    previous: HashMap<Response, WarmStart>,
+}
+
+impl ModelFits {
+    /// Start the counter of a run; `warm_start` keeps the fitted values of each response.
+    fn new(warm_start: bool) -> Self {
+        Self {
+            count: 0,
+            warm_start,
+            previous: HashMap::new(),
+        }
+    }
 }
 
 /// Hold the run ledger and the separate row cap of the options.
@@ -1350,16 +1822,23 @@ fn unique_rows(points: Array2<f64>) -> Array2<f64> {
     Array2::from_shape_fn((rows.len(), width), |(row, column)| rows[row][column])
 }
 
-/// Fit the objective or a constraint model to the newest training window.
+/// Fit the objective or a constraint model to the newest training window, and count the fit.
 ///
-/// Inputs: all observation rows, one response per row, the options, and the optional trainer.
-/// Output: the model and the window size `min(n, max_training_samples)`.
+/// Inputs: all observation rows, one response per row, the options, the optional trainer, the fit
+/// counter of the run, and the response of the fit. Output: the model and the window size
+/// `min(n, max_training_samples)`. With warm starts, a built-in refit starts at the fitted
+/// `length_scale`, `signal_variance`, `noise`, and, for the rational-quadratic kernel,
+/// `rational_quadratic_alpha` of the previous fit of the same response; the first fit of each
+/// response uses the configured start values.
 fn train_model(
     points: ArrayView2<'_, f64>,
     values: ArrayView1<'_, f64>,
     options: &BayesianOptions,
     trainer: &mut Option<&mut ModelTrainer<'_>>,
+    fits: &mut ModelFits,
+    response: Response,
 ) -> Result<(Rc<dyn SurrogateModel>, usize)> {
+    fits.count += 1;
     let rows = points.nrows();
     let count = options
         .max_training_samples
@@ -1369,11 +1848,30 @@ fn train_model(
     let window_values = values.slice_axis(Axis(0), window);
     let model: Rc<dyn SurrogateModel> = match trainer.as_deref_mut() {
         Some(trainer) => trainer(window_points, window_values, options)?,
-        None => Rc::new(GaussianProcess::fit(
-            window_points,
-            window_values,
-            &options.fit_options(),
-        )?),
+        None => {
+            let mut fit_options = options.fit_options();
+            if let Some(previous) = fits.previous.get(&response) {
+                fit_options.length_scale = Some(previous.length_scale);
+                fit_options.signal_variance = Some(previous.signal_variance);
+                fit_options.noise = Some(previous.noise);
+                if options.kernel == GaussianKernel::RationalQuadratic {
+                    fit_options.rational_quadratic_alpha = previous.rational_quadratic_alpha;
+                }
+            }
+            let fitted = GaussianProcess::fit(window_points, window_values, &fit_options)?;
+            if fits.warm_start {
+                fits.previous.insert(
+                    response,
+                    WarmStart {
+                        length_scale: fitted.length_scale(),
+                        signal_variance: fitted.signal_variance(),
+                        noise: fitted.noise(),
+                        rational_quadratic_alpha: fitted.rational_quadratic_alpha(),
+                    },
+                );
+            }
+            Rc::new(fitted)
+        }
     };
     Ok((model, count))
 }
@@ -1381,33 +1879,55 @@ fn train_model(
 /// Fit one model per inequality column and one per equality column, with the objective window.
 type ConstraintModels = (Vec<Rc<dyn SurrogateModel>>, Vec<Rc<dyn SurrogateModel>>);
 
-/// Return the surrogate constraint models of the current observations.
+/// Return the constraint models of the current observations.
 ///
-/// Predicted means restrict only the acquisition search; actual residuals decide feasibility.
+/// Surrogate constraints fit the inequality and the equality columns (`fit_equalities` true);
+/// modeled feasibility fits the inequality columns only. Each fit uses the training policy of the
+/// objective model, including the window and the warm start, and counts as one model fit. Predicted
+/// means or probabilities guide only the acquisition search; actual residuals decide feasibility.
 fn constraint_models(
     points: &Array2<f64>,
     constraints: &[ConstraintResiduals],
     options: &BayesianOptions,
     trainer: &mut Option<&mut ModelTrainer<'_>>,
+    fits: &mut ModelFits,
+    fit_equalities: bool,
 ) -> Result<ConstraintModels> {
     let first = &constraints[0];
     let mut fit_columns = |width: usize,
-                           column: &dyn Fn(&ConstraintResiduals, usize) -> f64|
+                           column: &dyn Fn(&ConstraintResiduals, usize) -> f64,
+                           response: &dyn Fn(usize) -> Response|
      -> Result<Vec<Rc<dyn SurrogateModel>>> {
         (0..width)
             .map(|index| {
                 let values =
                     Array1::from_iter(constraints.iter().map(|record| column(record, index)));
-                Ok(train_model(points.view(), values.view(), options, trainer)?.0)
+                Ok(train_model(
+                    points.view(),
+                    values.view(),
+                    options,
+                    trainer,
+                    fits,
+                    response(index),
+                )?
+                .0)
             })
             .collect()
     };
-    let inequality = fit_columns(first.inequality.len(), &|record, index| {
-        record.inequality[index]
-    })?;
-    let equality = fit_columns(first.equality.len(), &|record, index| {
-        record.equality[index]
-    })?;
+    let inequality = fit_columns(
+        first.inequality.len(),
+        &|record, index| record.inequality[index],
+        &Response::Inequality,
+    )?;
+    let equality = if fit_equalities {
+        fit_columns(
+            first.equality.len(),
+            &|record, index| record.equality[index],
+            &Response::Equality,
+        )?
+    } else {
+        Vec::new()
+    };
     Ok((inequality, equality))
 }
 
@@ -1543,6 +2063,10 @@ fn status_message(status: OptimizationStatus, budget_message: &str) -> String {
                                                               the threshold, so it withdraws the \
                                                               earlier objective-threshold success."
             .into(),
+        OptimizationStatus::MaxModelFits => "The model-fit budget denied a model fit.".into(),
+        OptimizationStatus::MaxAcquisitionRows => {
+            "The acquisition-row budget denied an acquisition request.".into()
+        }
         _ => budget_message.into(),
     }
 }
@@ -1591,5 +2115,7 @@ fn denied_initial_result(
         training_sample_count: None,
         final_reevaluated: None,
         initial_rng_state,
+        model_fits: 0,
+        acquisition_rows: 0,
     }
 }

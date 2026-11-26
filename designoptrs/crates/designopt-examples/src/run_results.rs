@@ -23,9 +23,15 @@
 //! Pitfall: `serde_json` turns a nonfinite `f64` into `null` (`Value::from(f64::NAN)` and
 //! `json!(f64::INFINITY)` both give `null`). The format has no `null`, so [`run_results_document`]
 //! rejects it. Build every float with the helpers of this module.
+//!
+//! [`read_run_results`] reads a results file back with the checks of the DesignOptPy reader
+//! `designoptpy.core.io.read_run_results`: a size limit, strict JSON, the envelope, and the tags.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
+
+use std::io::Read;
+use std::path::Path;
 
 use designopt_core::{DesignOptError, Result};
 use ndarray::ArrayView2;
@@ -36,6 +42,20 @@ pub const RUN_RESULTS_FILE: &str = "Results.json";
 
 /// Schema name in the `schema` key of every results file of this format.
 pub const RUN_RESULTS_SCHEMA: &str = "designopt.run-results/1";
+
+/// Largest results file that [`read_run_results`] reads, in bytes: 50 MiB, the DesignOptPy default
+/// `InputLimits().maximum_file_bytes`.
+pub const MAXIMUM_RUN_RESULTS_BYTES: u64 = 52_428_800;
+
+/// The six keys of the envelope of a results file, in the order of the reader checks.
+const ENVELOPE_KEYS: [&str; 6] = [
+    "schema",
+    "run_name",
+    "implementation",
+    "elapsed_seconds",
+    "settings",
+    "results",
+];
 
 /// Value of the `implementation` key of a file that DesignOptRs writes.
 const IMPLEMENTATION: &str = "DesignOptRs";
@@ -164,6 +184,143 @@ pub fn run_results_document(
     document.insert("settings".into(), settings);
     document.insert("results".into(), results);
     Ok(Value::Object(document))
+}
+
+/// Read a results file and return its document with the tags kept.
+///
+/// Input: the path of a results file, such as `<run folder>/Results.json` or a checkpoint of a study.
+/// Output: the document object with the keys `schema`, `run_name`, `implementation`, `elapsed_seconds`,
+/// `settings`, and `results`. The unavailable and nonfinite tags stay tagged objects; a caller decodes the
+/// values that it reads.
+///
+/// Behavior and checks, in this order, with the texts of the DesignOptPy reader:
+/// - the file size is at most [`MAXIMUM_RUN_RESULTS_BYTES`] before the read, and the read stops after the limit
+///   plus one byte, so a file that grows during the read is rejected too
+///   (`run results file exceeds maximum_file_bytes (52428800 bytes)`);
+/// - the text is strict JSON: `serde_json` rejects the bare tokens `NaN`, `Infinity`, and `-Infinity`, and a
+///   number outside the `f64` range such as `1e999` (`run results file <path> is not strict JSON: <reason>`);
+/// - the document is one object (`run results file must hold one JSON object`) with the key `schema`
+///   (`run results file lacks the key schema`) of the value [`RUN_RESULTS_SCHEMA`]
+///   (`unsupported run results schema: <value>`) and every other envelope key
+///   (`run results file lacks the key <key>`); `settings` and `results` are objects
+///   (`run results key <key> must hold an object`);
+/// - no value is `null` (`run results file holds null at <path>; expected a tag`), and every object with the key
+///   `state` is one of the two tags (`run results file holds an unknown tag at <path>`), where `<path>` is the key
+///   path such as `results.values[1]`.
+///
+/// Theory: the reader accepts only what a writer of the format produces, so a file of another format is never
+/// read as run results, and a missing value never reads as zero.
+///
+/// Errors: `Io` when the file cannot be opened or read; `InvalidInput` with the texts above.
+pub fn read_run_results(path: &Path) -> Result<Value> {
+    let io =
+        |error: std::io::Error| DesignOptError::Io(format!("read {}: {error}", path.display()));
+    let too_large = || {
+        invalid(format!(
+            "run results file exceeds maximum_file_bytes ({MAXIMUM_RUN_RESULTS_BYTES} bytes)"
+        ))
+    };
+    if std::fs::metadata(path).map_err(io)?.len() > MAXIMUM_RUN_RESULTS_BYTES {
+        return Err(too_large());
+    }
+    let mut data = Vec::new();
+    std::fs::File::open(path)
+        .map_err(io)?
+        .take(MAXIMUM_RUN_RESULTS_BYTES + 1)
+        .read_to_end(&mut data)
+        .map_err(io)?;
+    if data.len() as u64 > MAXIMUM_RUN_RESULTS_BYTES {
+        return Err(too_large());
+    }
+    let parsed: Value = serde_json::from_slice(&data).map_err(|error| {
+        invalid(format!(
+            "run results file {} is not strict JSON: {error}",
+            path.display()
+        ))
+    })?;
+    let Value::Object(document) = &parsed else {
+        return Err(invalid("run results file must hold one JSON object".into()));
+    };
+    let Some(schema) = document.get("schema") else {
+        return Err(invalid("run results file lacks the key schema".into()));
+    };
+    if schema.as_str() != Some(RUN_RESULTS_SCHEMA) {
+        let text = schema
+            .as_str()
+            .map_or_else(|| schema.to_string(), str::to_string);
+        return Err(invalid(format!("unsupported run results schema: {text}")));
+    }
+    for key in ENVELOPE_KEYS {
+        if !document.contains_key(key) {
+            return Err(invalid(format!("run results file lacks the key {key}")));
+        }
+    }
+    for key in ["settings", "results"] {
+        if !document[key].is_object() {
+            return Err(invalid(format!(
+                "run results key {key} must hold an object"
+            )));
+        }
+    }
+    for (key, value) in document {
+        check_read_value(value, key)?;
+    }
+    Ok(parsed)
+}
+
+/// Check one read value and its children: no `null`, and every object with the key `state` is a tag.
+///
+/// Inputs: the value and its key path. Errors: the `InvalidInput` texts of [`read_run_results`].
+fn check_read_value(value: &Value, path: &str) -> Result<()> {
+    match value {
+        Value::Null => Err(invalid(format!(
+            "run results file holds null at {path}; expected a tag"
+        ))),
+        Value::Array(items) => items
+            .iter()
+            .enumerate()
+            .try_for_each(|(index, item)| check_read_value(item, &format!("{path}[{index}]"))),
+        Value::Object(entries) if entries.contains_key(STATE_KEY) => {
+            if is_tag(entries) {
+                Ok(())
+            } else {
+                Err(invalid(format!(
+                    "run results file holds an unknown tag at {path}"
+                )))
+            }
+        }
+        Value::Object(entries) => entries
+            .iter()
+            .try_for_each(|(key, item)| check_read_value(item, &format!("{path}.{key}"))),
+        Value::Bool(_) | Value::Number(_) | Value::String(_) => Ok(()),
+    }
+}
+
+/// Return the float of a read value: a JSON number, or the value of a nonfinite tag.
+///
+/// Input: a value of a document that [`read_run_results`] returned. Output: the number, also for a JSON integer;
+/// NaN, `+inf`, or `-inf` for a nonfinite tag; `None` for any other value, also the unavailable tag.
+pub fn read_number(value: &Value) -> Option<f64> {
+    if let Some(number) = value.as_f64() {
+        return Some(number);
+    }
+    let entries = value.as_object()?;
+    if entries.get(STATE_KEY).and_then(Value::as_str) != Some("nonfinite") {
+        return None;
+    }
+    match entries.get("value").and_then(Value::as_str)? {
+        "nan" => Some(f64::NAN),
+        "positive_infinity" => Some(f64::INFINITY),
+        "negative_infinity" => Some(f64::NEG_INFINITY),
+        _ => None,
+    }
+}
+
+/// Return whether a read value is the unavailable tag `{"state": "unavailable"}`.
+pub fn is_unavailable(value: &Value) -> bool {
+    value.as_object().is_some_and(|entries| {
+        entries.len() == 1 && entries.get(STATE_KEY) == Some(&Value::from("unavailable"))
+    })
 }
 
 /// Return an input error with `message`.

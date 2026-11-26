@@ -838,5 +838,9 @@ fn status_message(status: OptimizationStatus) -> &'static str {
         OptimizationStatus::BestFeasibleSelected => {
             "An earlier observed feasible design was selected."
         }
+        OptimizationStatus::MaxModelFits => "The model-fit budget denied a model fit.",
+        OptimizationStatus::MaxAcquisitionRows => {
+            "The acquisition-row budget denied an acquisition request."
+        }
     }
 }

@@ -188,7 +188,12 @@ fn py_find_convex_hull_facet_normal_inside(
     let policy = geometry_options(geometry)?;
     to_python(
         py,
-        &find_convex_hull_facet_normal_inside(points.as_array(), &policy).map_err(region_error)?,
+        &find_convex_hull_facet_normal_inside(
+            points.as_array(),
+            FacePointPreference::Center,
+            &policy,
+        )
+        .map_err(region_error)?,
     )
 }
 

@@ -1,6 +1,7 @@
 //! Acquisition scores and bounded search for selecting expensive evaluations.
 
 use crate::Prediction;
+use crate::SamplingOptimizationTrial;
 use designopt_core::{DesignBox, DesignOptError, Result};
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis};
 
@@ -299,6 +300,36 @@ pub struct AcquisitionOptimizationResult {
     pub predictor_rows: usize,
     pub optimizer_iterations: usize,
     pub objective_history: Option<Vec<Vec<f64>>>,
+    /// The per-start evidence: one record per start (design row), in start order. Each record holds the final
+    /// row of its start (`design`), the negative final score (`objective`), `converged` (`Some(termination !=
+    /// iteration limit)` for a refined start, None for an unrefined one), the termination token (`termination`),
+    /// the acquisition rows of this start (`reported_query_rows`), its search iterations (`iterations`), no
+    /// status code, and no history (the per-start score histories stay in `objective_history`). The combined
+    /// fields keep their meaning: the record rows sum to `predictor_rows` and the record iterations sum to
+    /// `optimizer_iterations`. A merged record of the Bayesian uncertainty strategy holds the records of every
+    /// output in output-major order, the order of its `designs`. DesignOptPy `AcquisitionOptimizationResult.trials`
+    /// holds the same evidence; the configurable workflow route keeps it in `BayesianOptimizationBatch::trials`.
+    ///
+    /// The termination tokens are the snake-case tokens of every producer of `SamplingOptimizationTrial`
+    /// (`"step_tolerance"`, `"iteration_limit"`, `"fixed_domain"`, `"not_refined"`), so one record type keeps one
+    /// vocabulary. `terminations` serializes the same terminations in kebab case (`"step-tolerance"`), so the
+    /// serialized record holds both spellings of one termination.
+    ///
+    /// Row rule: the first scoring call scores every start once, so the record of a refined start reports
+    /// `1 + the poll rows of this start`, and the record of an unrefined start reports `Some(1)`. The workflow
+    /// route (`native_bayesian_batch_optimizer`) counts that start-scoring row only in its batch total and reports
+    /// `Some(0)` for an unrefined start, so the two routes give one unrefined start different row counts.
+    pub trials: Vec<SamplingOptimizationTrial>,
+}
+
+/// Return the snake-case termination token of the per-start records (`SamplingOptimizationTrial::termination`).
+fn termination_token(termination: AcquisitionTermination) -> &'static str {
+    match termination {
+        AcquisitionTermination::StepTolerance => "step_tolerance",
+        AcquisitionTermination::IterationLimit => "iteration_limit",
+        AcquisitionTermination::FixedDomain => "fixed_domain",
+        AcquisitionTermination::NotRefined => "not_refined",
+    }
 }
 
 /// Maximize a finite batch acquisition by bounded coordinate pattern search from each supplied start.
@@ -312,6 +343,10 @@ pub struct AcquisitionOptimizationResult {
 /// batch size, and of the call order. Such an acquisition gives the same designs and scores as a full poll.
 /// With `options.refined_starts = Some(k)`, only the `k` starts with the largest start scores are searched.
 /// The best returned score then always comes from a refined start, because a search never lowers its score.
+///
+/// The result keeps one `trials` record per start. The first call scores every start once, so each record
+/// reports one row for that call plus the poll rows of its own search, and the records sum to `predictor_rows`;
+/// their iterations sum to `optimizer_iterations`.
 pub fn optimize_acquisition<F>(
     mut acquisition: F,
     bounds: &DesignBox,
@@ -357,17 +392,32 @@ where
     let mut predictor_rows = starts.nrows();
     let mut iterations = 0;
     let mut terminations = Vec::new();
+    let mut trials = Vec::with_capacity(starts.nrows());
     let mut history = options.retain_history.then(Vec::new);
     for i in 0..starts.nrows() {
         let mut local_history = vec![scores[i]];
         if !refined[i] {
-            // An unrefined start keeps its coordinates and its start score.
+            // An unrefined start keeps its coordinates and its start score. Its record reports the one row
+            // of the start-scoring call.
             terminations.push(AcquisitionTermination::NotRefined);
+            trials.push(SamplingOptimizationTrial {
+                design: designs.row(i).to_owned(),
+                objective: -scores[i],
+                converged: None,
+                termination: Some(termination_token(AcquisitionTermination::NotRefined).into()),
+                reported_query_rows: Some(1),
+                iterations: Some(0),
+                status_codes: Vec::new(),
+                history: None,
+            });
             if let Some(history) = &mut history {
                 history.push(local_history);
             }
             continue;
         }
+        // The rows and iterations of this start, for its record.
+        let mut start_rows = 1;
+        let mut start_iterations = 0;
         let mut step = options.initial_step;
         let mut termination = if free.is_empty() {
             AcquisitionTermination::FixedDomain
@@ -377,6 +427,7 @@ where
         if !free.is_empty() {
             for _ in 0..options.maximum_iterations {
                 iterations += 1;
+                start_iterations += 1;
                 let mut candidates =
                     Array2::from_shape_fn((free.len() * 2, bounds.dimension()), |(_, j)| {
                         designs[[i, j]]
@@ -403,6 +454,7 @@ where
                 } else {
                     let proposed = checked_acquisition(&mut acquisition, candidates.view())?;
                     predictor_rows += candidates.nrows();
+                    start_rows += candidates.nrows();
                     let best = (0..proposed.len())
                         .max_by(|&a, &b| proposed[a].total_cmp(&proposed[b]))
                         .unwrap_or(0);
@@ -424,6 +476,16 @@ where
             }
         }
         terminations.push(termination);
+        trials.push(SamplingOptimizationTrial {
+            design: designs.row(i).to_owned(),
+            objective: -scores[i],
+            converged: Some(termination != AcquisitionTermination::IterationLimit),
+            termination: Some(termination_token(termination).into()),
+            reported_query_rows: Some(start_rows),
+            iterations: Some(start_iterations),
+            status_codes: Vec::new(),
+            history: None,
+        });
         if let Some(history) = &mut history {
             history.push(local_history);
         }
@@ -438,6 +500,7 @@ where
         predictor_rows,
         optimizer_iterations: iterations,
         objective_history: history,
+        trials,
     })
 }
 

@@ -36,8 +36,8 @@ use designopt_examples::{Capabilities, RunOptions, say};
 use designopt_plotting::style::{BAD_COLOR, GOOD_COLOR, item_color};
 use designopt_plotting::{CoordinateOrder, PlotOptions, Series2d, SeriesStyle, diagnostic_svg};
 use designopt_regions::{
-    FacetMembershipOptions, GeometryStatus, GeometryWorkPolicy, InwardHullFacets,
-    LinearProgrammingMembershipOptions, RegionError, compute_convex_hull,
+    FacePointPreference, FacetMembershipOptions, GeometryStatus, GeometryWorkPolicy,
+    InwardHullFacets, LinearProgrammingMembershipOptions, RegionError, compute_convex_hull,
     find_convex_hull_facet_normal_inside, is_in_convex_hull_linear_programming,
     is_in_convex_hull_with_facet_normal,
 };
@@ -88,7 +88,7 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         facet_indices,
         measure: area,
         ..
-    } = find_convex_hull_facet_normal_inside(points.view(), &policy)?;
+    } = find_convex_hull_facet_normal_inside(points.view(), FacePointPreference::Center, &policy)?;
     say!(
         out,
         "Hull area: {} (the 2-by-1 rectangle)",

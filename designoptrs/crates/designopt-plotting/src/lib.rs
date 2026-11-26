@@ -76,7 +76,7 @@ mod truss_structure;
 
 pub use bayesian_progress::{
     AcquisitionZeroTest, BayesianAcquisitionPanel, BayesianCurve, BayesianFigureOptions,
-    BayesianFrame, BayesianHistory, BayesianHistoryRecord, bayesian_frame_svg,
+    BayesianFrame, BayesianHistory, BayesianHistoryRecord, BayesianScoreKind, bayesian_frame_svg,
     bayesian_history_svg,
 };
 pub use candidate::{

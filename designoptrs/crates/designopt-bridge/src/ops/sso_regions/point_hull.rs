@@ -121,7 +121,10 @@ fn references(args: &Args, _context: &mut CallContext) -> BridgeResult<Value> {
 fn inward(args: &Args, _context: &mut CallContext) -> BridgeResult<Value> {
     let points = matrix(args.required("points")?)?;
     let policy = geometry_options(args.optional("geometry"))?;
-    to_value(&find_convex_hull_facet_normal_inside(points.view(), &policy).map_err(region_error)?)
+    to_value(
+        &find_convex_hull_facet_normal_inside(points.view(), FacePointPreference::Center, &policy)
+            .map_err(region_error)?,
+    )
 }
 /// Classify query rows against facet planes; optional host variant scorers replace the built-in score.
 fn facet_membership(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {

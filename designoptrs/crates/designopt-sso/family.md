@@ -176,6 +176,24 @@ Native algorithms need not follow SciPy or NumPy trajectories.
 
 Common solver inequalities contain physical residuals, the signed common score, and optional finite membership guidance.
 Guidance never replaces hard membership verification.
+
+`CommonDesignOptions::linear_inequalities` (`A x <= b`) and `linear_equalities` (`E x = e`) are hard linear rows
+of every witness, one column per design coordinate (default `None`). They hold within `feasibility_tolerance`:
+an inequality residual `a x - b` passes at most the tolerance, an absolute equality residual passes at most the
+tolerance, and a nonfinite residual rejects the design. Example: the row `[f64::MAX, -f64::MAX]` at `[2, 1.5]`
+gives `inf - inf = NaN`, although the exact residual is finite, so the point is not accepted (a conservative rule).
+The rows act in every step. A retained row qualifies only when it also passes them, so `pooled_member_rows`
+counts the rows that pass them too. The score-search solver receives them as residual columns after the raw ones;
+a nonfinite linear column reaches the solver as `+1`, a violated row. The checks of the start and the proposal
+apply them after the bounds (see "Independent start and proposal checks"). The linear-program test holds them as
+caller rows, and its point must pass them. `validate` rejects nonfinite rows and a right-hand side count other
+than the row count (`"linear rows need finite coefficients and one right-hand side per row"`); the search rejects
+another column count than the region width (`"linear rows need one column per design coordinate"`) before the
+common bounds. A finder witness that fails them is the error `"common_design finder witness violates the linear
+rows"`. Theory: unlike the physical rows, which only describe the physical constraint for the linear program,
+the linear rows are requirements; one allowance in every step keeps one feasibility claim, and a certificate
+covers the same rows with the same allowance. The family searches reject these rows in their common-design
+options and take linear rows per assignment instead (see "Cost traversal and result signals").
 Results distinguish `Feasible`, `CertifiedInfeasible`, and `SearchMiss`.
 A search miss can retain a diagnostic proposal and score. It does not prove emptiness.
 
@@ -183,8 +201,11 @@ A search miss can retain a diagnostic proposal and score. It does not prove empt
 
 When no retained sample and no score search gave a witness, `check_with_linear_program` (default true) runs one
 linear-program test as the last step, if every region is planar or a box (`CandidateRegion::membership_half_spaces`).
-Each planar cut gives one row; boxes are already part of the common bounds. `physical_linear_inequalities` adds caller rows,
-an outer linear description of the physical constraint such as catalogue hull facets. The callback stays authoritative.
+Each planar cut gives one row; boxes are already part of the common bounds. The caller rows of the test are the hard
+`linear_inequalities` followed by `physical_linear_inequalities`, an outer linear description of the physical
+constraint such as catalogue hull facets, and the hard `linear_equalities` as equality rows. The callback stays
+authoritative for the physical constraint. A certificate then proves that no design passes the bounds, the
+membership of every region, and the linear rows.
 In domain-normalized coordinates, each row is divided by its Euclidean norm, after a scale by its largest coefficient.
 The program minimizes `s` subject to every normalized row residual `<= s` and every box-face distance `<= s`.
 Its point is the Chebyshev center, the center of the largest inscribed ball, so it lies far from every boundary.
@@ -228,7 +249,7 @@ the equality multipliers `z` of any sign: `g = y'A + z'E` and `R = y'(b + delta)
 Equality rows own no region in `core`. An equality row without a free coefficient is dropped at
 an offset of exactly zero and makes the test `Undecided` otherwise. An interior point meets the equality rows
 only up to the simplex tolerance, so a direct caller checks `|E x - e| <= feasibility_tolerance` before use.
-`equality_count` reports the equality rows. The common-design search passes no equality rows.
+`equality_count` reports the equality rows. The common-design search passes `linear_equalities` as its equality rows.
 
 Every program optimum keeps its point in `minimax_point`, for every decision: the design of smallest largest
 normalized residual `s`, mapped and clamped to the bounds as the interior point. It equals `point` for
@@ -255,18 +276,21 @@ infeasible, so each of its supersets is pruned without a search. Such core subse
 Every completed bounded solve checks its start and final solver proposal independently, unless the cost
 reuse option of a family assignment solve is on (see below):
 
-1. Require a finite vector of the correct width inside exact bounds.
-2. Check required region membership.
-3. Check raw inequalities and equalities with the single tolerance.
-4. Recompute the true cost and require a finite value.
+1. Require a finite vector of the correct width inside exact bounds (`invalid-design`, `bounds`).
+2. Check the hard linear rows of the subproblem, when it has any, with the single tolerance: a nonfinite
+   residual (`nonfinite-linear-residual`), an inequality above the tolerance (`linear-inequality`), then an
+   absolute equality above it (`linear-equality`).
+3. Check required region membership (`membership`).
+4. Check raw inequalities and equalities with the single tolerance.
+5. Recompute the true cost and require a finite value (`invalid-cost`).
 
 The solver itself can be served by point memos: the common-design search keeps the classification and the
 custom score of its latest points, and a family assignment solve keeps the coverage and physical residuals of
 its latest group blocks (`reuse_group_evaluations`). Each check drops these memos first, so the checks classify
-the regions, score the point, and call the physical constraint again. The feasibility test of steps 1 to 3
+the regions, score the point, and call the physical constraint again. The feasibility test of steps 1 to 4
 never reuses a solver observation.
 
-`FamilyOptimizationOptions::reuse_evaluated_costs` (default true) changes step 4 of an assignment solve.
+`FamilyOptimizationOptions::reuse_evaluated_costs` (default true) changes step 5 of an assignment solve.
 The solve keeps the cost of every design that it evaluated, with the exact bits of the design. A check whose
 design is in this memo takes the stored cost instead of calling the cost function again. The solver usually
 evaluates the cost at the start and at its final design, so the two checks usually need no cost call.
@@ -287,7 +311,12 @@ Intermediate observations remain diagnostic. They do not become implicit final p
 
 `SubproblemEvidence` records `source`, candidate check, incumbent check, and unavailable-solve reason.
 `SubproblemCheck` retains available raw residuals and the first rejection reason.
+`linear_inequality` and `linear_equality` hold the linear residuals without placeholders, when the subproblem
+has such rows and the check reached step 2; the raw `inequality` and `equality` hold no linear column.
 Missing residuals mean an earlier decision prevented their evaluation.
+Every solver path sees the linear rows: the native sequential quadratic programming and a custom
+`FamilyContinuousOptimizer` receive them after the raw residual channels (the `FamilyTrial` channels of an
+observation hold them too), and the native global searches count them in the trial violation.
 This evidence remains available without retained solver history.
 
 `FamilyContinuousOptimizer` supplies a final proposal and optional reported diagnostics.
@@ -368,6 +397,29 @@ The genetic tournament, crossover, canonical-label mutation, and elite policy re
 Its defaults are population 10, 100 generations, tournaments of 2, 1 elite, crossover fraction 0.8, and mutation `1 / variants`, as DesignOptPy `AssignmentGeneticOptions`. Each parent pair gives two children.
 A mutation rate of `1 / variants` keeps one expected change per assignment at every family size.
 An optional stall stop ends a search after `stall_generations` generations whose best cost improves on the best known cost by no more than `function_tolerance`.
+
+`PreparedFamilyAssignment::linear_inequalities` (`A x <= b`) and `linear_equalities` (`E x = e`) give hard linear
+rows of one canonical assignment (default `None`). They act on the packed design of the assignment, one block of
+component coordinates per group in group-label order, so they need one column per packed coordinate: the
+component width times the number of groups. The packed width depends on the assignment, so the rows are given per
+assignment, as the prepared bounds and starts are; one map serves the exhaustive and genetic searches, the
+repeated runs, the custom outer search, and the parallel box route. The solver of an assignment receives its rows
+as residual columns, and its checks apply them after the exact bounds and before membership with the family
+`feasibility_tolerance` (see "Independent start and proposal checks"), so a failing point records
+`nonfinite-linear-residual`, `linear-inequality`, or `linear-equality` with its residuals in
+`SubproblemCheck::linear_inequality` and `linear_equality`. Rows that exclude every checked point give a search
+miss (no design, cost `+inf`); they never certify infeasibility, so a genetic or custom `final_status` can become
+`search-miss`, never `certified-infeasible`, because of them. An assignment that its bounds already make
+unavailable keeps that result. Every prepared entry is checked before any solve: rows with a nonfinite entry, a
+right-hand side count other than the row count, or another column count than the packed width are
+`InvalidInput("prepared assignment linear rows need finite coefficients, one right-hand side per row, and one
+column per packed design coordinate")`; an empty family skips the column check. `FamilyOptimizationOptions::validate`
+rejects `common_design.linear_inequalities` and `linear_equalities` for both geometries (`"set linear rows per
+assignment in PreparedFamilyAssignment; the common-design search of a family takes none"`), because rows that bind
+the group witnesses but not the returned family design would give the family two meanings of "feasible".
+Per-group requirements remain available through the physical constraint callback. DesignOptPy takes the same rows
+as mappings keyed by assignment (`linear_inequalities`, `linear_equalities`; `linear_inequalities_by_component` and
+`linear_equalities_by_component` in the box search).
 
 `FamilyAssignmentSearch::Custom` replaces the outer search with the caller's `FamilyExecution::metaheuristic`.
 It implements `AssignmentMetaheuristic` and owns its settings and its randomness. The nested common-design and cost solves stay.

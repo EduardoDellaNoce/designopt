@@ -2,6 +2,75 @@
 
 ## Unreleased
 
+### UAV product family: results file, checkpoints, and redraw (P60; breaking)
+
+- Add the module `uav_results` with the plain figure record `UavFigureData` (`Polytope`, `GroupBounds`,
+  `AssignmentGeometry`, `FamilyGeometry`, `MetaheuristicSummary`, `ProductSpaceGeometry`, `ComponentFigureData`,
+  `SearchRunMetrics`, `ProductSearchMetrics`), `UavFigureData::from_study`, `to_json`, and `from_json`, the JSON form of
+  DesignOptPy `uav_product_family_results.py` (the same keys and tags). `from_json` checks every length and width that a
+  figure relies on (1 to `MAXIMUM_PRODUCTS` = 5 products, one per product color; the component names and columns; one space
+  per product; the widths of bounds, starts, and vertices; the faces of 2D and 3D polytopes; the group labels, group
+  bounds, and design lengths; the metaheuristic series; the kinds and the row counts of the run histories) and names the
+  key path of the first malformed value. Add `read_uav_figure_data`, `settings_value` (every option field; the nested
+  records, also the solver and line-search controls of the seed repair, as nested objects), `preview_results`,
+  `complete_results`, `checkpoint_results`, and `checkpoint_file_name`.
+- **Breaking:** `uav_figures::write_family_figures` takes `&UavFigureData` instead of `&UavFigureInputs`;
+  `UavFigureData::from_study(&UavFigureInputs)` builds it. `uav_figures::DrawableHull` moves to `uav_results::Polytope`
+  (the shared name); `region_geometry` and `catalogue_hull_geometry` return it. The figures, their names, sizes, and
+  texts do not change: a tiny study run gives byte-identical SVG files from the live data and from a redraw of its
+  `Results.json`. The run-distribution median of the costs is computed from the saved finite costs with
+  `quartile_summary`, as before.
+- Add `uav_product_family::solution_spaces_with(..., on_product)`, which hands each finished product of step 2 to a
+  callback on the calling thread, in product order; `solution_spaces` delegates with a callback that does nothing.
+- `application_uav_product_family` writes `checkpoint-product-<p>.json` after each product of step 2 and `Results.json`
+  (the preview at its end; a complete run before the figures and, when it draws figures, again after them), only with a
+  run folder. The start notice names the files. Add `--redraw RESULTS_FILE`, which reads and decodes the file before the
+  run folder exists, draws its figures with the figure flags of the call, prints `Redrawing the figures of <file>.` and
+  `Redrew <n> figures from <file>.`, and rejects `--no-save` (`--redraw needs a run folder; remove --no-save`) and any
+  study option (`--redraw draws saved results and runs no step; remove <option>`). Result signal: a saved run writes six
+  more files; the printed results and figures do not change.
+- Add `RunOutput::write_results_as(file_name, settings, results)`: `write_results` under another plain `.json` file name
+  (no `/`, `\`, or `:`, a nonempty stem), checked before anything is written
+  (`file_name must be a plain .json file name`); `write_results` delegates. Add `run_results::read_run_results(path)`
+  with `MAXIMUM_RUN_RESULTS_BYTES` (50 MiB) and the checks and texts of the DesignOptPy reader, and the helpers
+  `read_number` and `is_unavailable`.
+- The tests read the DesignOptPy reference vector `G345-uav-figure-data.json`.
+
+### Bayesian feasibility lesson on the library solver (P60; breaking)
+
+- **Breaking:** `bayesian_point_optimization` is now the port of the DesignOptPy lesson
+  `examples/simple_examples/bayesian_feasibility_search.py` on the library solver `designopt_point::bayesian` with
+  `BayesianOptions::modeled_feasibility`, the constraint tolerance 0, and `initial_evaluations = 2`, so only the two
+  supplied infeasible designs start the run and the first iterations seek feasibility. The option `--trial-batch-size N`
+  (default 100, the library default) replaces `--acquisition-starts N`, which is now an unknown argument. The lesson
+  prints the status, the evaluation counts, `model_fits`, `acquisition_rows`, the iterations, the analytic optimum, and
+  the best feasible observation with the texts of the Python lesson; `--diagnostics` adds one line per iteration with
+  the score kind, the largest probability of feasibility, and the converged acquisition searches. A saved run draws
+  `bayesian_observations.svg` with `overlay_svg` (feasible observations as green circles, infeasible ones as red
+  crosses, the analytic optima as dark plus signs) and writes `Results.json` with the keys of the Python lesson
+  (`status`, `n_iterations`, `model_fits`, `acquisition_rows`, `best_feasible`, `observations`, `acquisition_kinds`).
+  Result signal: the printed results, the figure, and the work counts change.
+- **Breaking:** retire the examples study `designopt_examples::bayesian` (`bayesian_point`, `bayesian_point_with_callbacks`,
+  `BayesianPointOptions`, `BayesianPointResult`, and their records) and its tests `bayesian_observed_incumbent.rs`,
+  `bayesian_point_target_alignment.rs`, `bayesian_warm_start.rs`, and `bayesian_empty_initial_design.rs`. The library
+  solver now holds its capabilities: modeled feasibility, the model-fit and acquisition-row budgets
+  (`max_model_fits`, `max_acquisition_rows`), and warm-started fits. Library tests of `designopt-point`
+  (`bayesian_modeled_feasibility.rs`, `bayesian_observation_ledger.rs`, and the existing Bayesian tests) protect the
+  behaviors of the retired tests. Dropped with the module, because DesignOptPy has no counterpart: response uncertainty
+  for the built-in acquisitions, the joint multi-output fit with its likelihood and fallback counters, and the count
+  `acquisition_searches`.
+- `bayesian_progress::bayesian_progress_1d` draws the score of a modeled-feasibility record: the acquisition times
+  `previous_feasibility_model.probability(grid)` for kind `feasibility_weighted`, and the probability alone (zero-test
+  scale 1) for kind `feasibility`, and passes the kind to the panel, so the frame names the score. A record of these kinds
+  without its feasibility model is the input error "the result does not retain a feasibility model for this frame; rerun
+  the optimization with BayesianOptions::retain_surrogates set and retained iteration history". `bayesian_history`
+  copies the kind of each record. Result signal: none for runs without modeled feasibility.
+- Compile-only updates for other P60 changes: `convex_hull_membership` passes `FacePointPreference::Center` to
+  `find_convex_hull_facet_normal_inside`; `product_family_demos::rejection_reason_name` names the three new rejection
+  reasons `nonfinite-linear-residual`, `linear-inequality`, and `linear-equality`; the `PreparedFamilyAssignment` literals
+  of `product_family_box_optimization`, `product_family_component_sharing`, and the UAV study take the new linear-row
+  fields from `Default`. Result signal: none.
+
 ### Tool demos
 
 - Add ten lessons, the ports of the DesignOptPy tool demos, each with an analytic or structural self-check that

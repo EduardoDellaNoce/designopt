@@ -331,6 +331,11 @@ Common-design and high-level family refinement default to native sequential quad
 Explicit differential evolution remains available for global exploration; standalone generic search retains that default.
 Whole-family residual callbacks receive the packed design and assignment together.
 Returned checks retain raw evidence and its source; solver success alone does not qualify a family.
+Hard linear rows `A x <= b` and `E x = e` (`CommonDesignOptions::linear_inequalities` and `linear_equalities` for the
+common-design search; `PreparedFamilyAssignment::linear_inequalities` and `linear_equalities` per assignment for the
+family cost searches) reach the solver and every check, after the bounds and before membership, with the same
+tolerance; the checks report `nonfinite-linear-residual`, `linear-inequality`, or `linear-equality` with the residuals.
+The common-design linear program holds the common-design rows; family searches reject common-design rows.
 Declared product domains bound each solve. Starts and final proposals receive independent qualification.
 Intermediate query observations do not implicitly replace the final selected design.
 Restricted enumeration shares its state budget; results retain requested/processed entry counts and incomplete coverage.

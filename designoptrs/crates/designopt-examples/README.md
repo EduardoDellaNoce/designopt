@@ -54,7 +54,8 @@ and prints `Results: PATH`. Tutorials 02 to 10 write it, and so do `programming_
 `point_gradient_search`, `point_constrained_search`, `point_population_search`, the two two-ellipse lessons,
 `data_to_model_to_solution_space`, `application_bead_slide_solution_spaces`, `application_crash`,
 `application_crash_workbook`, `application_xray_stored_data`, `application_truss_movable_node_optimization`,
-`application_truss_movable_node_solution_spaces`, and `application_continuous_area_stiffness`.
+`application_truss_movable_node_solution_spaces`, `application_continuous_area_stiffness`, `bayesian_point_optimization`,
+and `application_uav_product_family`.
 A lesson whose late analytic check fails still writes `Results.json` before it returns the error.
 The file is strict JSON (RFC 8259) in UTF-8 with two-space indentation and sorted keys.
 Its envelope has the keys `schema` (`"designopt.run-results/1"`), `run_name` (the binary name),
@@ -69,6 +70,13 @@ DesignOptPy writes the same format; see "Run results files" in the DesignOptPy c
 ([`designoptpy-core/README.md`](../../../designoptpy/packages/designoptpy-core/README.md#run-results-files)).
 The two implementations write equal parsed values for equal inputs, except `implementation`.
 The file holds no absolute path and no source text.
+`RunOutput::write_results_as(file_name, settings, results)` writes a file of the same format under another plain
+JSON file name into the run folder, such as the checkpoints `checkpoint-product-<p>.json` of the UAV product-family
+study. The name must end in `.json`, have a nonempty stem, and hold none of `/`, `\`, and `:`, so no name leaves the
+run folder or writes a Windows alternate data stream; another name is an input error before anything is written.
+`run_results::read_run_results(path)` reads such a file back with the checks of the DesignOptPy reader: at most
+`MAXIMUM_RUN_RESULTS_BYTES` (50 MiB), strict JSON (no bare `NaN` or `Infinity`), the envelope keys and the schema, no
+`null`, and only the two tags under the key `state`.
 
 A lesson without figures saves `Console Output.txt`, its own result files, such as `coefficients.json` of
 `coefficient_extraction`, and, when it writes one, `Results.json`. It opens nothing.
@@ -225,8 +233,8 @@ See [the qualification guide](../../qualification.md) for the metadata keys.
 
 A run time depends on the computer and its load.
 The table gives each binary as a rough multiple of `tutorial_02_box_solution_space` in the same build.
-Each value is the median of five runs on one computer, measured on 2026-11-26 (three runs for `bayesian_point_optimization`,
-the continuous-area study, and the default `tutorial_09_component_solution_space` in the debug build, and for the UAV
+Each value is the median of five runs on one computer, measured on 2026-11-26 (three runs for
+the continuous-area study and the default `tutorial_09_component_solution_space` in the debug build, and for the UAV
 product-family study with `--fast-first-run`), so it is an estimate. The computer ran other jobs at the same time, so the
 debug values spread: the five reference runs took 1.9 to 4.8 s.
 The reference took about 3.0 s in the debug build and 0.11 s in the release build.
@@ -256,7 +264,7 @@ The debug multiple of the product-family study with `--fast-first-run` is not ti
 | tutorial_02_box_solution_space (reference) | 1 | 1 |
 | tutorial_10_independent_replicates | about 1.6 | about 2.9 |
 | tutorial_05_compensation | about 1.7 | about 1.1 |
-| bayesian_point_optimization | about 2.9 | about 4.5 |
+| bayesian_point_optimization (rewritten on the library solver; one debug run with `--no-save` took about 13 s) | not timed | not timed |
 | application_continuous_area_stiffness `--fast-first-run` | about 3.5 | about 4.8 |
 | tutorial_08_requirement_spaces | about 4.4 | about 3.7 |
 | tutorial_09_component_solution_space | about 120 | about 57 |
@@ -276,10 +284,11 @@ start with its `--fast-first-run`, or run it with `--release`.
 
 The lessons of the next table were timed in earlier series, before `tutorial_02_box_solution_space` gained its sphere part.
 Their values are multiples of that shorter reference run, so they do not compare directly with the table above.
-Six binaries were timed in both series: `application_crash_workbook`, `application_xray_stored_data`,
-`application_uav_seed_search`, `inspect_optimization_decisions`, `bayesian_point_optimization`, and the continuous-area
-fast first run. Their earlier multiples were about 9 to 10 times the values above in the debug build and about 1.5 to 3
-times in the release build.
+Five binaries were timed in both series: `application_crash_workbook`, `application_xray_stored_data`,
+`application_uav_seed_search`, `inspect_optimization_decisions`, and the continuous-area fast first run. Their earlier
+multiples were about 9 to 10 times the values above in the debug build and about 1.5 to 3 times in the release build.
+`bayesian_point_optimization` now runs the library solver with modeled feasibility, so its earlier timings no longer
+apply, and it is not timed in this series.
 The ten numerical tool demos were timed in the debug build only; their release multiples are not timed.
 The rows of the rewritten tutorials 03, 04, 06, and 07 were timed on 2026-11-26 against a new timing of the earlier
 reference, on a computer shared with other work: five runs for tutorial 06, three runs for the other rows, and one run
@@ -508,40 +517,31 @@ and return an error when one fails. The SVM lesson has no analytic reference; it
 
 ## Integrate expensive models and global adjustments
 
-[bayesian_point_optimization](src/bin/bayesian_point_optimization.rs) packages Gaussian-process fitting and bounded acquisition searches.
-The physical callback returns its objective followed by declared inequality residuals.
-Every residual uses the inclusive convention `residual <= tolerance`.
-Before an actual feasible observation exists, the acquisition seeks modeled feasibility.
-After one exists, expected improvement measures possible objective improvement over that observed feasible incumbent.
-The acquisition multiplies expected improvement by modeled inequality satisfaction.
-The example consistently uses latent predictive deviations for both terms.
-Its joint probability assumes conditionally independent response outputs and does not certify feasibility.
-
-Physical response rows, surrogate fit calls, and acquisition predictor rows have separate hard budgets.
-The acquisition preflight reduces its iteration allowance before it can exceed its query-row budget.
-An acquisition maximizer remains a proposal.
-`selected_observation` identifies the actual observation supplying the returned point and scalar.
-`best_feasible` separately retains the historical best feasible index.
-An optional fresh final observation replaces the selected observation and can withdraw threshold success or feasibility.
-It does not refit retained models. Denied final work preserves history with unavailable qualification.
-A zero or exhausted fit budget preserves earlier physical evidence.
-The result aggregates covariance likelihood evaluations and fitting fallbacks across per-output GP diagnostic records.
-These totals remain separate from fit calls. Each output adds fitted work plus available primary-attempt work.
-Optional diagnostics retain `GaussianProcessFitDiagnostics.outputs`, including each output's termination, failure, and recovery evidence.
-The dimensionless example forbids `(0.3,0.7)` while minimizing `(x-0.5)^2`.
-Its exact feasible minimum is 0.04, at either interval boundary.
-Defaults use ten initial rows, 30 rounds, 100 acquisition starts, one selected response, and exploration 0.2.
-Each start predicts about 37 rows per round (at least 19, because a poll row that the box clamps onto the incumbent is not predicted), so the default run predicts about 111,000 rows.
-The binary option `--acquisition-starts N` sets another start count. Fewer starts predict fewer rows,
-but they can miss the best acquisition peak and change the random stream, the selected designs, and the counts.
-The default GP fixes squared-exponential covariance and constant trend.
-`designopt_point::bayesian` provides the general option surface: sampler, acquisition choice and optimizer, exploration schedule, equality and direct constraints, and kernel and basis families.
-This example studies expected feasible improvement with modeled feasibility.
-`warm_start_hyperparameters` (default false) starts each refit's hyperparameter search at the previous fitted values of each output.
-It usually needs fewer likelihood evaluations, but the search can stay near the previous optimum, so models and selections can change.
-Training windows limit fitting inputs only. All observations still define novelty and historical selection.
-Empty acquisition rounds count and can invoke progress. Model and trial-point retention remain explicit options.
-Read [the workflow contract](src/bayesian.rs) before adapting its finite response and inequality-only interface; the library solver `designopt_point::bayesian` also accepts equality constraints.
+[bayesian_point_optimization](src/bin/bayesian_point_optimization.rs) runs the library solver `designopt_point::bayesian`
+with `BayesianOptions::modeled_feasibility`. It is the port of the DesignOptPy lesson
+`examples/simple_examples/bayesian_feasibility_search.py`.
+The dimensionless problem forbids `(0.3, 0.7)` while minimizing `(x - 0.5)^2` on `[0, 1]`, with the inequality
+`0.04 - (x - 0.5)^2 <= 0` and the tolerance 0. Its exact feasible minimum is 0.04, at either interval boundary.
+The two supplied initial designs `0.45` and `0.55` are infeasible, and `initial_evaluations = 2` adds no other row.
+Each iteration fits one Gaussian process to the objective and one to the constraint residual. The acquisition search has
+no constraint and makes no constraint query. Before an evaluated feasible observation exists, the search score is the
+probability of feasibility `PF` (kind `feasibility`); after one exists, it is the expected improvement over that observed
+feasible incumbent times `PF` (kind `feasibility_weighted`), the expected feasible improvement. Both terms use latent
+predictive deviations. The probability assumes conditionally independent models and does not certify feasibility: only
+evaluated feasible rows can become the incumbent, and an acquisition maximum remains a proposal.
+The run prints the status, the objective and constraint rows, the model fits, the acquisition rows, the iterations, the
+analytic optimum, and the best feasible observation with its residual; `--diagnostics` adds one line per iteration with
+the score kind, the largest `PF` among the candidates, and the converged acquisition searches. A saved run writes
+`bayesian_observations.svg` (feasible observations as green circles, infeasible ones as red crosses, the analytic optima
+as dark plus signs) and `Results.json` with the settings and the keys `status`, `n_iterations`, `model_fits`,
+`acquisition_rows`, `best_feasible`, `observations`, and `acquisition_kinds`, the keys of the DesignOptPy lesson.
+The defaults are 30 iterations, 100 acquisition starts per iteration, one selected design, and exploration 0.2.
+The binary option `--trial-batch-size N` sets another start count (it replaces the former `--acquisition-starts N`).
+Fewer starts need fewer acquisition rows, but they can miss the best score peak and change the random stream, the
+selected designs, and the counts.
+`designopt_point::bayesian` provides the general option surface: sampler, acquisition choice and optimizer, exploration
+schedule, equality and direct constraints, surrogate constraints, kernel and basis families, the work budgets
+`max_model_fits` and `max_acquisition_rows`, and `warm_start_hyperparameters`. See its `bayesian.md`.
 
 [global_compensation](src/bin/global_compensation.rs) supplies an explicit native differential-evolution adapter to the existing compensation evaluator.
 It can follow the population stage with native local coordinate polishing.
@@ -900,10 +900,43 @@ and runs no search and draws no figure:
 cargo run --manifest-path designoptrs/Cargo.toml -p designopt-examples --bin application_uav_product_family -- --preview --no-save
 ```
 
+A `--preview` run with a run folder also writes `Results.json` with the status `model-preview`, the product names, and the
+two `5 x 5` matrices of the stored-design responses.
+
 Other options replace single settings. A saved run writes the SVG figures of each component into its run folder and opens
-the figure index. `--no-show`, `--no-save`, and `--output DIRECTORY` work as for every lesson; all options can come in any order.
+the figure index. It also writes the results files of the `uav_results` module, and the start notice names them
+(`The run records Console Output.txt, a checkpoint per product, Results.json, the figures, and index.html in the run
+folder.`):
+
+- `checkpoint-product-<p>.json` after the box and component searches of product `p` (step 2), with the product's seeds,
+  box space, component regions (as polytopes), run times, and run histories. Each checkpoint holds its own product, so a
+  later failed product leaves the finished products on disk. The checkpoints follow the progress blocks in product
+  order, also with `--threads N`.
+- `Results.json` after the cost summary, before the figures, and, when the run draws figures, again after them with the
+  figure time (an atomic replace). It holds the settings (the option fields, with nested records such as the solver
+  controls of the seed repair as nested objects; the catalogue as `"bundled"` or `"custom"`, never as a path), the
+  stored-design responses, the seeds, the seconds of each step, the cost summary (with the keys of DesignOptPy; the
+  Rust study also lists the `metaheuristic` search), and `figure_data`: every value that a figure draws
+  (`UavFigureData`: the polytopes of every region and catalogue hull, the box spaces, the assignments with their costs,
+  designs, and group bounds, the independent costs, the GA runs, and the run histories of every search).
+  A run with `--no-figures` writes it once and can be drawn later.
+
+`--redraw RESULTS_FILE` draws the figures of a saved `Results.json` into a new run folder and runs no step:
+
+```powershell
+cargo run --release --manifest-path designoptrs/Cargo.toml -p designopt-examples --bin application_uav_product_family -- --redraw RESULTS/application_uav_product_family/<timestamp>/Results.json
+```
+
+It reads and checks the file before the run folder exists (a preview file is the error `the results file holds no figure
+data; it describes a preview or an unfinished run`, and a malformed value names its key path), prints `Redrawing the
+figures of <file>.` and `Redrew <n> figures from <file>.`, and writes no results file. It draws with the figure flags of
+the call (`--no-case-figures`, `--figure-size`, `--no-metaheuristic-median`, `--no-metaheuristic-runtime`,
+`--no-cost-parameters-in-title`) and accepts the run options `--output`, `--no-show`, and `--figure-formats`; any study
+option, also `--no-figures`, and `--no-save` are input errors. The figures read only the figure data, so a redraw gives
+the figures of the run, and a `Results.json` that DesignOptPy writes redraws too. `--no-show`, `--no-save`, and `--output DIRECTORY` work as for every lesson; all options can come in any order.
 The figure options set the DesignOptPy study options `create_figures`, `case_figures`, and `figures` (`UavFigureOptions`):
-`--no-figures` draws no figure, so a saved run keeps only its console record, and the start notice says so;
+`--no-figures` draws no figure; a saved run still writes its console record, the checkpoints, and `Results.json` with
+the figure data, so `--redraw` can draw the figures later, and the start notice names these files;
 `--no-case-figures` draws only the summary figures; `--figure-size WIDTHxHEIGHT` sets the size of the cost figure in
 pixels (default 640x440), every other figure keeps its proportion to it, and every text size scales by
 `min(WIDTH / 640, HEIGHT / 440)`, so the figures look like the default figures drawn larger or smaller (marker sizes
@@ -923,7 +956,8 @@ figures (`UavFigureOptions::largest_figure_sizes`) before it starts, and a figur
 cannot hold is an input error that names the largest size of the same proportions, for example `1609x1106` for
 `--figure-size 1920x1320`. An SVG-only run accepts every size from 406x280 up to the panel limit.
 
-The `uav_figures` module draws the figures (`write_family_figures`), with the paths and styles that DesignOptPy uses:
+The `uav_figures` module draws the figures from the figure data (`write_family_figures(&UavFigureData, ...)`), with the
+paths and styles that DesignOptPy uses:
 
 | Figure | Path in the run folder |
 | --- | --- |
@@ -1083,7 +1117,7 @@ From the repository root, with the environment above:
 
 ```powershell
 cargo test --manifest-path designoptrs/Cargo.toml -p designopt-examples --test physical_model_behavior
-cargo test --manifest-path designoptrs/Cargo.toml -p designopt-examples --test bayesian_observed_incumbent --test global_compensation_evidence --test crash_workbook_model --test bead_travel_physics
+cargo test --manifest-path designoptrs/Cargo.toml -p designopt-examples --test global_compensation_evidence --test crash_workbook_model --test bead_travel_physics
 cargo test --manifest-path designoptrs/Cargo.toml -p designopt-examples --test beam_point_evidence
 cargo test --manifest-path designoptrs/Cargo.toml -p designopt-examples --test run_output_options
 cargo check --manifest-path designoptrs/Cargo.toml -p designopt-examples --all-targets

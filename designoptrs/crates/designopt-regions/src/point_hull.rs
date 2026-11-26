@@ -100,7 +100,9 @@ pub struct FacetReferences {
 /// Hull facets with inward unit normals and the offsets that keep every input point inside.
 #[derive(Debug, Clone, Serialize)]
 pub struct InwardHullFacets {
-    /// Facet centers, shape `(n_facets, d)`.
+    /// Facet reference points, shape `(n_facets, d)`: the facet centers with [`FacePointPreference::Center`],
+    /// or the first indexed vertex of each facet, the row `points[facet_indices[f, 0]]`, with
+    /// [`FacePointPreference::Vertex`].
     pub facet_points: Array2<f64>,
     /// Inward unit normals, shape `(n_facets, d)`.
     pub inward_normals: Array2<f64>,
@@ -541,23 +543,41 @@ fn fixed_order_projection(
     projection
 }
 
-/// Construct a hull and return its facet centers, inward unit normals, facet indices, measure, and offsets.
+/// Construct a hull and return its facet reference points, inward unit normals, facet indices, measure, and offsets.
 ///
-/// Inputs: `points` as for [`compute_convex_hull`], and the same `policy`. Output: [`InwardHullFacets`].
+/// Inputs: `points` as for [`compute_convex_hull`]; `face_point_preference`, the reference point of each facet:
+/// [`FacePointPreference::Center`] (the default choice) gives the mean of the `d` facet vertices, computed as
+/// `sum(v / d)`, and [`FacePointPreference::Vertex`] gives the first indexed vertex, the row
+/// `points[facet_indices[f, 0]]`; and the work `policy` of [`compute_convex_hull`].
+/// Output: [`InwardHullFacets`], whose `facet_points` hold the chosen reference points.
 /// Steps:
 /// 1. [`compute_convex_hull`] gives the facets and the measure.
-/// 2. [`find_facet_reference_point_normal`] with [`FacePointPreference::Center`] gives centers and unit normals.
+/// 2. [`find_facet_reference_point_normal`] with `face_point_preference` gives the reference points and unit normals.
 /// 3. The point mean `c = sum(x / n_points)`, added in row order, lies inside the hull. A normal `n` of facet
-///    center `p` with `(p - c) . n > 0` points outward, so it is reversed. Every normal then points into the hull.
+///    reference point `p` with `(p - c) . n > 0` points outward, so it is reversed. Every normal then points into
+///    the hull.
 /// 4. Each offset is `max(0, max over all input points x of -((x - p) . n))`, with the fixed-order projection.
 ///
 /// Hull construction and normal computation round, so an input point can lie slightly outside its own facet
 /// plane. The offset moves each plane outward to the outermost input point. The membership test uses the same
 /// fixed-order projection, so with these offsets every input point classifies inside for any nonnegative
 /// tolerance. For a valid hull the offsets are at the rounding level.
+///
+/// Theory: both reference-point choices name a point on the same facet plane. The normals come from the facet
+/// edges, and the point mean lies strictly inside the hull, so the normals, their orientation, the facet indices,
+/// and the measure do not depend on the choice. The choice changes only the rounding. A vertex reference is an
+/// input row, so the plane passes exactly through that row. A center reference is rounded by the division and
+/// the sum, but it lies in the middle of the facet, so nearby queries have smaller distances `|q - p|`.
+/// The offsets and the automatic tolerance of [`is_in_convex_hull_with_facet_normal`] use the reference point.
+/// The automatic tolerance depends on it in two ways: through the distances `|q - p|`, and, by default, through
+/// the range `max - min` of the reference points. Vertex references are hull vertices, so their range is at most
+/// the hull range; center references usually have a smaller range. Pass the range of `points` as
+/// [`FacetMembershipOptions::coordinate_range`] to remove the second effect. Labels can therefore differ between
+/// the choices only for queries within the rounding allowance of a facet plane.
 /// Errors: those of steps 1 and 2, and `ArithmeticUnavailable` for a projection that is not finite.
 pub fn find_convex_hull_facet_normal_inside(
     points: ArrayView2<'_, f64>,
+    face_point_preference: FacePointPreference,
     policy: &GeometryWorkPolicy,
 ) -> RegionResult<InwardHullFacets> {
     let ConvexHullFacets {
@@ -567,11 +587,7 @@ pub fn find_convex_hull_facet_normal_inside(
     let FacetReferences {
         reference_points,
         mut normals,
-    } = find_facet_reference_point_normal(
-        points,
-        facet_indices.view(),
-        FacePointPreference::Center,
-    )?;
+    } = find_facet_reference_point_normal(points, facet_indices.view(), face_point_preference)?;
     let dimension = points.ncols();
     // Divide before summing, so the mean of points near the float64 limit stays finite.
     let mut center = Array1::zeros(dimension);

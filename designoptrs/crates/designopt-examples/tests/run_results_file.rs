@@ -9,7 +9,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use designopt_core::DesignOptError;
 use designopt_examples::run_results::{
-    RUN_RESULTS_FILE, matrix, number, numbers, optional_number, run_results_document,
+    RUN_RESULTS_FILE, matrix, number, numbers, optional_number, read_run_results,
+    run_results_document,
 };
 use designopt_examples::{Capabilities, RunOptions};
 use ndarray::array;
@@ -154,4 +155,126 @@ fn run_results_file_is_written_only_into_a_run_folder() {
         !folder.join(format!(".{RUN_RESULTS_FILE}.tmp")).exists(),
         "no temporary file remains"
     );
+}
+
+/// `write_results_as` writes a plain `.json` file name into the run folder and rejects every other name before it
+/// writes anything.
+///
+/// Fixture: a run with `--output <scratch folder>`. The names `a/b.json`, `a\b.json`, `D:b.json` (a drive-relative
+/// path on Windows), `ab:c.json` (an alternate data stream on Windows), `.json`, and `b.txt` give `InvalidInput`, and the
+/// run folder holds no file afterward; `checkpoint-product-1.json` writes that file and leaves no temporary file.
+///
+/// Regression: a name that leaves the run folder or writes a data stream, or a rejected name that writes a file.
+#[test]
+fn write_results_as_accepts_only_plain_json_file_names() {
+    let parent = ScratchFolder::new("names");
+    let output = parent.0.to_string_lossy().into_owned();
+    let run = RunOptions::new("lesson", TEXT_ONLY)
+        .parse(["--output", output.as_str()])
+        .unwrap()
+        .start()
+        .unwrap();
+    let folder = run.folder().unwrap().to_path_buf();
+    let listing = || -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(&folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    };
+    let before = listing();
+    for name in [
+        "a/b.json",
+        "a\\b.json",
+        "D:b.json",
+        "ab:c.json",
+        ".json",
+        "b.txt",
+    ] {
+        let result = run.write_results_as(name, json!({"seed": 4}), json!({"value": number(1.5)}));
+        assert!(
+            matches!(result, Err(DesignOptError::InvalidInput(_))),
+            "{name}: {result:?}"
+        );
+        assert_eq!(listing(), before, "{name} wrote a file");
+    }
+    run.write_results_as(
+        "checkpoint-product-1.json",
+        json!({"seed": 4}),
+        json!({"value": number(1.5)}),
+    )
+    .unwrap();
+    assert!(folder.join("checkpoint-product-1.json").is_file());
+    assert!(!folder.join(".checkpoint-product-1.json.tmp").exists());
+    run.finish().unwrap();
+}
+
+/// The reader accepts a written results file and rejects foreign files with the texts of the DesignOptPy reader.
+///
+/// Fixture: one file per case in a scratch folder: a valid document; another schema `"other/1"`; the bare token `NaN`;
+/// a `null` in `results`; an object with the key `state` that is no tag; a document without `results`; and a JSON
+/// array. Expected: the valid document reads back equal; every other case is `InvalidInput` whose message names the
+/// rule (`unsupported run results schema: other/1`, `is not strict JSON`, `holds null at results.value`,
+/// `holds an unknown tag at results.value`, `lacks the key results`, `must hold one JSON object`).
+///
+/// Regression: a file of another format, a bare nonfinite token, or a missing value read as run results.
+#[test]
+fn read_run_results_rejects_foreign_files() {
+    let folder = ScratchFolder::new("read");
+    fs::create_dir_all(&folder.0).unwrap();
+    let valid = run_results_document(
+        "lesson",
+        0.5,
+        json!({"seed": 4}),
+        json!({"value": number(1.5)}),
+    )
+    .unwrap();
+    let write = |name: &str, text: &str| -> PathBuf {
+        let path = folder.0.join(name);
+        fs::write(&path, text).unwrap();
+        path
+    };
+    let path = write("valid.json", &serde_json::to_string(&valid).unwrap());
+    assert_eq!(read_run_results(&path).unwrap(), valid);
+    let mut other = valid.clone();
+    other["schema"] = Value::from("other/1");
+    let mut null = valid.clone();
+    null["results"]["value"] = Value::Null;
+    let mut tag = valid.clone();
+    tag["results"]["value"] = json!({"state": "missing"});
+    let mut short = valid.clone();
+    short.as_object_mut().unwrap().remove("results");
+    let text = |value: &Value| serde_json::to_string(value).unwrap();
+    for (name, contents, expected) in [
+        (
+            "schema.json",
+            text(&other),
+            "unsupported run results schema: other/1",
+        ),
+        (
+            "nan.json",
+            text(&valid).replace("1.5", "NaN"),
+            "is not strict JSON",
+        ),
+        ("null.json", text(&null), "holds null at results.value"),
+        (
+            "tag.json",
+            text(&tag),
+            "holds an unknown tag at results.value",
+        ),
+        ("short.json", text(&short), "lacks the key results"),
+        (
+            "array.json",
+            "[1, 2]".to_string(),
+            "must hold one JSON object",
+        ),
+    ] {
+        match read_run_results(&write(name, &contents)) {
+            Err(DesignOptError::InvalidInput(message)) => {
+                assert!(message.contains(expected), "{name}: {message}")
+            }
+            other => panic!("{name}: expected an input error, got {other:?}"),
+        }
+    }
 }

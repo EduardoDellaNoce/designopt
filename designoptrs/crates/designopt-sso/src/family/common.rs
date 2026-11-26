@@ -3,9 +3,10 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use super::verification::{VerificationModel, solve_subproblem, validate_residuals};
+use super::verification::{VerificationModel, linear_check, solve_subproblem, validate_residuals};
 use super::*;
 use designopt_core::{DeficitScore, DeficitScoringPolicy, score_deficits_with_callbacks};
+use std::borrow::Cow;
 use std::cell::RefCell;
 
 /// Finite product-domain intersection, with optional membership-box restrictions.
@@ -487,7 +488,8 @@ pub struct CommonDesignOptions {
     /// weight is multiplied by one factor; the violation norm does. Weights need `use_variant_score` and no
     /// custom `CommonDesignExecution::score`.
     pub variant_score_weights: Option<Array1<f64>>,
-    /// One absolute allowance for raw physical residuals. Bounds and membership stay exact.
+    /// One absolute allowance for raw physical residuals and for the residuals of `linear_inequalities`
+    /// and `linear_equalities`. Bounds and membership stay exact.
     pub feasibility_tolerance: f64,
     /// Explicit local or global solver method and optional history controls.
     pub search: ContinuousSearchOptions,
@@ -501,6 +503,22 @@ pub struct CommonDesignOptions {
     /// Optional outer linear description of the physical constraint, used only by the linear program.
     /// Every physically feasible design must satisfy these rows within `feasibility_tolerance`.
     pub physical_linear_inequalities: Option<LinearInequalities>,
+    /// Optional hard linear inequality rows `A x <= b` of every witness, one column per design coordinate.
+    /// Default None.
+    ///
+    /// They hold within `feasibility_tolerance`: a residual `a x - b` passes at most the tolerance, and a
+    /// nonfinite residual rejects the design. They qualify the known designs and retained samples, reach the
+    /// score search as solver rows, decide the verification of every point (after the bounds, before
+    /// membership; `RejectionReason::LinearInequality`), and enter the linear-program test before the
+    /// physical rows. `physical_linear_inequalities` stays a description of the physical constraint for the
+    /// linear program only. The family searches reject these rows in their common-design options and take
+    /// their linear rows per sharing assignment (`PreparedFamilyAssignment`); the grouping searches keep them.
+    /// DesignOptPy has the same field.
+    pub linear_inequalities: Option<LinearInequalities>,
+    /// Optional hard linear equality rows `E x = e` of every witness: `|e_row x - e| <= feasibility_tolerance`.
+    /// Default None. Otherwise as `linear_inequalities` (`RejectionReason::LinearEquality`); the
+    /// linear-program test holds them as equality rows.
+    pub linear_equalities: Option<LinearEqualities>,
 }
 
 /// Position of the linear-program intersection test in the common-design search.
@@ -551,6 +569,8 @@ impl Default for CommonDesignOptions {
             check_with_linear_program: true,
             linear_program_placement: LinearProgramPlacement::AfterScoreSearch,
             physical_linear_inequalities: None,
+            linear_inequalities: None,
+            linear_equalities: None,
         }
     }
 }
@@ -559,13 +579,33 @@ impl CommonDesignOptions {
     /// Validate numerical controls. Region-dependent widths and bounds are checked by the operation.
     ///
     /// Errors (`InvalidInput`): an invalid feasibility tolerance or search control;
+    /// `"linear rows need finite coefficients and one right-hand side per row"` for `linear_inequalities` or
+    /// `linear_equalities` with a nonfinite entry or another right-hand side count than rows;
     /// `"variant_score_weights must be positive finite values with scalar or region width"` for a
     /// nonpositive or nonfinite weight; `"variant scoring requires use_variant_score"` for a rule other
     /// than the default or for weights with `use_variant_score` false, because the largest region score
-    /// uses neither.
+    /// uses neither. The common-design search and the grouping functions check the column count of the linear
+    /// rows against the region width.
     pub fn validate(&self) -> Result<()> {
         validate_feasibility_tolerance(self.feasibility_tolerance)?;
         self.search.validate()?;
+        let inequalities = self
+            .linear_inequalities
+            .as_ref()
+            .map(|rows| (&rows.matrix, &rows.rhs));
+        let equalities = self
+            .linear_equalities
+            .as_ref()
+            .map(|rows| (&rows.matrix, &rows.rhs));
+        if inequalities
+            .into_iter()
+            .chain(equalities)
+            .any(|(matrix, rhs)| !linear_rows_are_valid(matrix, rhs))
+        {
+            return Err(DesignOptError::InvalidInput(
+                "linear rows need finite coefficients and one right-hand side per row".into(),
+            ));
+        }
         check_variant_weights(
             self.variant_score_weights
                 .as_ref()
@@ -583,6 +623,72 @@ impl CommonDesignOptions {
         self.variant_score_policy != DeficitScoringPolicy::default()
             || self.variant_score_weights.is_some()
     }
+}
+
+/// Return whether linear rows have finite coefficients and right-hand sides and one right-hand side per row.
+pub(super) fn linear_rows_are_valid(matrix: &Array2<f64>, rhs: &Array1<f64>) -> bool {
+    matrix.nrows() == rhs.len() && matrix.iter().chain(rhs).all(|value| value.is_finite())
+}
+
+/// Require one column per design coordinate in the hard linear rows of the options.
+///
+/// Inputs: the common-design options and the shared coordinate width of the regions. Output: `Ok(())` when
+/// `linear_inequalities` and `linear_equalities` are absent or have `dimension` columns. Every product `A x` of a
+/// witness check needs this width, so the common-design search and the grouping functions run this check before
+/// any search or finder call. Errors: `InvalidInput("linear rows need one column per design coordinate")`.
+pub(super) fn check_linear_row_width(
+    options: &CommonDesignOptions,
+    dimension: usize,
+) -> Result<()> {
+    let inequalities = options
+        .linear_inequalities
+        .as_ref()
+        .map(|rows| &rows.matrix);
+    let equalities = options.linear_equalities.as_ref().map(|rows| &rows.matrix);
+    if inequalities
+        .into_iter()
+        .chain(equalities)
+        .any(|matrix| matrix.ncols() != dimension)
+    {
+        return Err(DesignOptError::InvalidInput(
+            "linear rows need one column per design coordinate".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Return the caller inequality rows of the linear-program test: the hard linear rows, then the physical rows.
+///
+/// Input: the common-design options. Output: `linear_inequalities` stacked over `physical_linear_inequalities`
+/// (either part can be absent), or None without both. A single part is borrowed. The caller equality rows of
+/// the test are `linear_equalities`. The test relaxes every caller row by `feasibility_tolerance`, the
+/// allowance of the hard linear check, so a certificate excludes every design that the search could accept.
+/// Errors: `InvalidInput` when the two parts have different column counts, with the text of
+/// `polyhedral_intersection_with_equalities`.
+pub(super) fn caller_rows(
+    options: &CommonDesignOptions,
+) -> Result<Option<Cow<'_, LinearInequalities>>> {
+    Ok(
+        match (
+            options.linear_inequalities.as_ref(),
+            options.physical_linear_inequalities.as_ref(),
+        ) {
+            (None, None) => None,
+            (Some(rows), None) | (None, Some(rows)) => Some(Cow::Borrowed(rows)),
+            (Some(linear), Some(physical)) => {
+                let matrix =
+                    ndarray::concatenate(Axis(0), &[linear.matrix.view(), physical.matrix.view()])
+                        .map_err(|_| {
+                            DesignOptError::InvalidInput(
+                                "linear rows need finite coefficients of the region width and one right-hand side per row"
+                                    .into(),
+                            )
+                        })?;
+                let rhs = linear.rhs.iter().chain(&physical.rhs).copied().collect();
+                Some(Cow::Owned(LinearInequalities { matrix, rhs }))
+            }
+        },
+    )
 }
 
 /// Return the error of a variant-score input together with `use_variant_score` false.
@@ -964,12 +1070,26 @@ pub fn find_common_design<'a, R: Rng>(
 /// search methods, the callbacks, and an optional cancellation predicate. Output: a verified witness
 /// (`Feasible`), a proof of emptiness (`CertifiedInfeasible`), or a `SearchMiss` with its evidence.
 ///
-/// Steps: (1) classify the known designs and the retained inside rows; (2) test the physical
-/// constraint on the qualifying rows in rank order, and keep the first row that passes; (3) by option,
-/// run the linear-program test before the score search; (4) run the score search; (5) run the
-/// linear-program test last when no step kept a witness. See `LinearProgramPlacement`. The linear-program
-/// steps check the program point like any witness: the Chebyshev center of an interior test or the
-/// minimax point of an undecided test. A passing point gives `CommonDesignReason::LinearProgram`.
+/// Steps: (1) classify the known designs and the retained inside rows; a row qualifies when every region
+/// accepts it, it lies in the common bounds, and it passes the hard linear rows of the options
+/// (`linear_inequalities`, `linear_equalities`); (2) test the physical constraint on the qualifying rows in
+/// rank order, and keep the first row that passes; (3) by option, run the linear-program test before the
+/// score search; (4) run the score search, whose solver receives the linear rows as residual columns and whose
+/// checks of the start and the proposal apply the bounds, the linear rows, membership, the nonlinear
+/// residuals, and the cost in this order; (5) run the linear-program test last when no step kept a witness.
+/// See `LinearProgramPlacement`. The caller rows of the test are the linear inequality rows followed by the
+/// physical rows, and the linear equality rows (`caller_rows`). The linear-program steps check the program
+/// point like any witness (score, linear rows, physical constraint): the Chebyshev center of an interior test
+/// or the minimax point of an undecided test. A passing point gives `CommonDesignReason::LinearProgram`.
+///
+/// Theory: the linear rows are requirements of every witness, unlike the physical rows, which only describe
+/// the physical constraint for the linear program. Every step checks them with the one allowance
+/// `feasibility_tolerance`, so every returned witness satisfies them within that allowance, and a certificate
+/// covers the same rows with the same allowance.
+///
+/// Errors: `InvalidInput` from `CommonDesignOptions::validate`, and
+/// `"linear rows need one column per design coordinate"` for linear rows of another width than the regions,
+/// checked after the regions and before the common bounds. A search without regions returns `NoRegions` first.
 ///
 /// The variant score of `options` (rules and weights) and of `execution.variant_scorers` ranks the rows,
 /// the solver points, and the refinement; membership alone decides feasibility.
@@ -993,7 +1113,7 @@ pub fn find_common_design_with_execution<R: Rng>(
 /// Run `find_common_design_with_execution`, with optional evidence of earlier searches of the same call.
 ///
 /// `reuse.linear_program` is the evidence of an earlier test of the same regions, common bounds, caller
-/// rows, and tolerance. The test reads no callback and draws no random number, so a repeat gives the same
+/// rows of the options (`caller_rows` and `linear_equalities`), and tolerance. The test reads no callback and draws no random number, so a repeat gives the same
 /// evidence. The search then reuses it instead of solving the program again, and counts it in
 /// `linear_program_reuses`. The point of a stored test (the interior point or the minimax point of an
 /// undecided test) is still checked again, because the callbacks can hold state.
@@ -1027,6 +1147,8 @@ pub(super) fn find_common_design_reusing<R: Rng>(
         ));
     }
     let dimension = validate_regions(regions)?;
+    // The width check runs before the common bounds, so it also runs for disjoint bounds.
+    check_linear_row_width(options, dimension)?;
     // Subset weights come checked from their call. Direct weights need one entry or one per region.
     let weights = match member_weights {
         Some(weights) => Some(weights),
@@ -1123,10 +1245,11 @@ pub(super) fn find_common_design_reusing<R: Rng>(
             add_count(&mut context.diagnostics.linear_program_reuses, 1)?;
             stored.clone()
         } else {
-            let evidence = polyhedral_intersection(
+            let evidence = polyhedral_intersection_with_equalities(
                 regions,
                 &bounds,
-                options.physical_linear_inequalities.as_ref(),
+                caller_rows(options)?.as_deref(),
+                options.linear_equalities.as_ref(),
                 options.feasibility_tolerance,
             )?;
             add_count(&mut context.diagnostics.linear_program_tests, 1)?;
@@ -1144,8 +1267,18 @@ pub(super) fn find_common_design_reusing<R: Rng>(
         if let Some(point) = candidate {
             // The program point is checked like every other witness. The check does not trust the
             // program, so a point of a row subset or of a zero-volume intersection cannot be a false witness.
+            // It lies in the common bounds of the program; the score, the linear rows, and the physical
+            // constraint decide, in the order of the other steps.
             let signed = context.point_score(point.view())?;
             if signed <= 0.0
+                && linear_check(
+                    point.view(),
+                    options.linear_inequalities.as_ref(),
+                    options.linear_equalities.as_ref(),
+                    options.feasibility_tolerance,
+                )
+                .0
+                .is_none()
                 && context
                     .physical(point.view())?
                     .iter()
@@ -1180,11 +1313,11 @@ pub(super) fn find_common_design_reusing<R: Rng>(
                 None => calls.borrow_mut().scored_rows(matrix.view())?,
             };
             add_count(&mut calls.borrow_mut().diagnostics.pooled_rows, pool.len())?;
-            // Rank every row inside the bounds with a nonpositive score. Then test the physical
-            // constraint in ascending (rank, row) order and keep the first row that passes. This is
-            // the passing row of lowest rank, the earliest one on a tie, so a callback runs only
-            // until the first pass. Ranks are never NaN: raw scores are non-NaN, and the signed
-            // score of a qualifying row is nonpositive.
+            // Rank every row inside the bounds with a nonpositive score that passes the linear rows.
+            // Then test the physical constraint in ascending (rank, row) order and keep the first row
+            // that passes. This is the passing row of lowest rank, the earliest one on a tie, so a
+            // callback runs only until the first pass. Ranks are never NaN: raw scores are non-NaN, and
+            // the signed score of a qualifying row is nonpositive.
             let mut ranked = pool
                 .iter()
                 .enumerate()
@@ -1193,6 +1326,14 @@ pub(super) fn find_common_design_reusing<R: Rng>(
                         && point.iter().enumerate().all(|(i, &value)| {
                             value >= bounds.lower()[i] && value <= bounds.upper()[i]
                         })
+                        && linear_check(
+                            point.view(),
+                            options.linear_inequalities.as_ref(),
+                            options.linear_equalities.as_ref(),
+                            options.feasibility_tolerance,
+                        )
+                        .0
+                        .is_none()
                 })
                 .map(|(row, _)| {
                     let rank = match options.existing_sample_ranking {
@@ -1319,6 +1460,8 @@ pub(super) fn find_common_design_reusing<R: Rng>(
             VerificationModel {
                 bounds: &bounds,
                 tolerance: options.feasibility_tolerance,
+                linear_inequalities: options.linear_inequalities.as_ref(),
+                linear_equalities: options.linear_equalities.as_ref(),
                 objective: &mut objective,
                 residuals: &mut residuals,
                 membership: &mut membership,

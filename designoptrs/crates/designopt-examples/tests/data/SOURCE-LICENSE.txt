@@ -184,6 +184,11 @@ sources of the same repository:
   tests/continuous_area_stiffness.rs reads it (exact serde_json::Value equality,
   integer and float kinds included); the description field states the same
   comparison.
+- G345-uav-figure-data.json: the figure_data value that figure_data_mapping of
+  uav_product_family_results.py writes for synthetic UAV figure data (five
+  products, unit squares and cubes, box and component families). The test
+  figure_data_matches_the_designoptpy_reference_vector in tests/uav_results.rs
+  reads it (exact serde_json::Value equality; figure counts exact).
 
 The native tests read these files, so DesignOptRs keeps the DesignOptPy
 behavior without a Python runtime.

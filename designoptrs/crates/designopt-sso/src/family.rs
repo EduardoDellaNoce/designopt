@@ -789,10 +789,12 @@ pub struct FamilyDiagnostics {
     /// point. Zero when the step scores nothing: no regions, disjoint bounds, an empty pool, or cancellation.
     #[serde(default)]
     pub pooled_rows: usize,
-    /// Pooled rows inside the exact common bounds whose membership-signed score is at most zero, counted
-    /// before the physical check. They are the candidates of that check, and without a physical constraint
-    /// each of them is a verified witness. With the default score this means that every region accepts the
-    /// row; a custom score must also be at most zero. At most `pooled_rows`.
+    /// Pooled rows inside the exact common bounds whose membership-signed score is at most zero and that pass
+    /// the hard linear rows of the options (`CommonDesignOptions::linear_inequalities` and
+    /// `linear_equalities`, when set), counted before the physical check. They are the candidates of that
+    /// check, and without a physical constraint each of them is a verified witness. With the default score
+    /// this means that every region accepts the row; a custom score must also be at most zero. Without
+    /// linear rows the count is unchanged. At most `pooled_rows`.
     #[serde(default)]
     pub pooled_member_rows: usize,
     /// Family objective callback calls.

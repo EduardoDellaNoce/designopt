@@ -1,6 +1,7 @@
 //! Verify bounded family subproblems independently of the selected solver.
 //!
-//! Inequalities use `c <= tolerance`. Equalities use `abs(h) <= tolerance`.
+//! Inequalities use `c <= tolerance`. Equalities use `abs(h) <= tolerance`. Optional hard linear rows
+//! `A x <= b` and `E x = e` use the same allowance, and a nonfinite linear residual rejects the design.
 //! Bounds and membership stay exact. Solver observations do not select the returned design.
 //! The feasibility test of each check always evaluates its callbacks again. With the cost reuse of
 //! `VerificationModel::reuse_evaluated_costs`, a check takes its cost from an earlier cost evaluation
@@ -33,12 +34,27 @@ pub enum CheckSource {
 }
 
 /// First failed decision in physical verification, in evaluation order.
+///
+/// The checks run in this order: a finite design of the bound width, the exact bounds, the hard linear rows,
+/// region membership, the nonlinear residuals, and a finite cost. The serialized names are the DesignOptPy
+/// values (`"invalid-design"`, `"bounds"`, `"nonfinite-linear-residual"`, `"linear-inequality"`,
+/// `"linear-equality"`, `"membership"`, `"invalid-nonlinear-residual"`, `"nonlinear-inequality"`,
+/// `"nonlinear-equality"`, `"invalid-cost"`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RejectionReason {
     /// No finite design was supplied.
     InvalidDesign,
     /// A coordinate lies outside an exact bound.
     Bounds,
+    /// A hard linear residual `A x - b` or `E x - e` is NaN or infinite. A finite design inside finite bounds
+    /// gives a nonfinite residual only when a product overflows, for example the row `[f64::MAX, -f64::MAX]` at
+    /// `[2, 1.5]` gives `inf - inf = NaN`. The rule is conservative: a point whose residual overflows is not
+    /// accepted.
+    NonfiniteLinearResidual,
+    /// A hard linear inequality residual `a x - b` exceeds the feasibility tolerance.
+    LinearInequality,
+    /// An absolute hard linear equality residual `|e_row x - e|` exceeds the feasibility tolerance.
+    LinearEquality,
     /// A region rejects the design independently of its score magnitude.
     Membership,
     /// An equality residual is infinite.
@@ -68,6 +84,13 @@ pub struct SubproblemCheck {
     pub inequality: Option<Vec<f64>>,
     /// Raw equality residuals, before taking absolute values.
     pub equality: Option<Vec<f64>>,
+    /// Hard linear inequality residuals `A x - b`, without placeholders, when the subproblem has such rows and
+    /// the check reached the linear step. None for a subproblem without inequality rows or a check that stopped
+    /// earlier. A value at or below the feasibility tolerance passes.
+    pub linear_inequality: Option<Vec<f64>>,
+    /// Hard linear equality residuals `E x - e`, before taking absolute values, under the rule of
+    /// `linear_inequality`.
+    pub linear_equality: Option<Vec<f64>>,
 }
 
 /// Selection evidence that remains available without a solver history.
@@ -148,6 +171,12 @@ pub type MembershipResidual<'a> =
 pub(super) struct VerificationModel<'a> {
     pub bounds: &'a DesignBox,
     pub tolerance: f64,
+    /// Validated hard linear inequality rows `A x <= b` of the subproblem design, one column per coordinate.
+    /// The solver receives them as residual columns after the raw ones (`solver_residuals`); the checks
+    /// apply them with `tolerance` after the bounds.
+    pub linear_inequalities: Option<&'a LinearInequalities>,
+    /// Validated hard linear equality rows `E x = e`, under the rule of `linear_inequalities`.
+    pub linear_equalities: Option<&'a LinearEqualities>,
     pub objective: &'a mut FamilyObjective<'a>,
     pub residuals: &'a mut SubproblemResidualFunction<'a>,
     pub membership: &'a mut dyn FnMut(ArrayView1<'_, f64>) -> Result<bool>,
@@ -251,14 +280,103 @@ pub(super) fn validate_residuals(values: &FamilyConstraints) -> Result<()> {
     Ok(())
 }
 
+/// Return the linear residuals `matrix * x - rhs` of one design, without placeholders.
+///
+/// Input: validated rows with one column per design coordinate and a design of that width. Output: one
+/// residual per row; a value at or below zero satisfies an inequality row. A finite design can give a
+/// nonfinite residual when a product overflows; the value is returned as computed.
+fn linear_residuals(
+    matrix: &Array2<f64>,
+    rhs: &Array1<f64>,
+    point: ArrayView1<'_, f64>,
+) -> Vec<f64> {
+    matrix
+        .dot(&point)
+        .iter()
+        .zip(rhs)
+        .map(|(product, offset)| product - offset)
+        .collect()
+}
+
+/// Check one design against optional hard linear rows and return the first failure and the residuals.
+///
+/// Inputs: a finite design of the row width, the optional inequality rows `A x <= b` and equality rows
+/// `E x = e`, and the nonnegative feasibility tolerance. Output: None when the design passes, else
+/// `NonfiniteLinearResidual` (a NaN or infinite residual), `LinearInequality` (an inequality residual above
+/// the tolerance), or `LinearEquality` (an absolute equality residual above it), in this order; then the
+/// inequality and the equality residuals, None for an absent group. Every family step applies this one rule,
+/// so a design that one step accepts passes every later check of the same rows.
+pub(super) fn linear_check(
+    point: ArrayView1<'_, f64>,
+    inequalities: Option<&LinearInequalities>,
+    equalities: Option<&LinearEqualities>,
+    tolerance: f64,
+) -> (Option<RejectionReason>, Option<Vec<f64>>, Option<Vec<f64>>) {
+    let inequality = inequalities.map(|rows| linear_residuals(&rows.matrix, &rows.rhs, point));
+    let equality = equalities.map(|rows| linear_residuals(&rows.matrix, &rows.rhs, point));
+    let all = || inequality.iter().chain(equality.iter()).flatten();
+    let reason = if all().any(|value| !value.is_finite()) {
+        Some(RejectionReason::NonfiniteLinearResidual)
+    } else if inequality.iter().flatten().any(|&value| value > tolerance) {
+        Some(RejectionReason::LinearInequality)
+    } else if equality
+        .iter()
+        .flatten()
+        .any(|value| value.abs() > tolerance)
+    {
+        Some(RejectionReason::LinearEquality)
+    } else {
+        None
+    };
+    (reason, inequality, equality)
+}
+
+/// Replace a nonfinite linear solver column by `+1.0`, a violated row.
+///
+/// The placeholder keeps the solver arithmetic finite, because the residual validation rejects NaN and the
+/// sequential quadratic programming needs finite rows. It carries the conservative verdict of the check:
+/// the check computes the residuals again without placeholders and rejects such a point with
+/// `NonfiniteLinearResidual`.
+fn finite_linear_column(value: f64) -> f64 {
+    if value.is_finite() { value } else { 1.0 }
+}
+
 impl VerificationModel<'_> {
-    /// Check exact bounds and membership before raw residuals, then take the true cost.
+    /// Return the solver view of the residuals: the raw residuals, then the hard linear rows.
+    ///
+    /// Input: one design of the subproblem width. Output: the raw inequality residuals followed by the linear
+    /// inequality residuals `A x - b`, and the raw equality residuals followed by `E x - e`. The raw columns
+    /// keep their positions. A nonfinite linear column becomes `+1.0` (`finite_linear_column`). The width
+    /// probe, the native sequential quadratic programming, and `observe` read this view, so every solver path
+    /// sees the rows; `check` keeps the raw and the linear residuals apart.
+    fn solver_residuals(&mut self, point: ArrayView1<'_, f64>) -> Result<FamilyConstraints> {
+        let mut values = (self.residuals)(point)?;
+        if let Some(rows) = self.linear_inequalities {
+            values.inequalities.extend(
+                linear_residuals(&rows.matrix, &rows.rhs, point)
+                    .into_iter()
+                    .map(finite_linear_column),
+            );
+        }
+        if let Some(rows) = self.linear_equalities {
+            values.equalities.extend(
+                linear_residuals(&rows.matrix, &rows.rhs, point)
+                    .into_iter()
+                    .map(finite_linear_column),
+            );
+        }
+        Ok(values)
+    }
+
+    /// Check exact bounds, the hard linear rows, and membership before raw residuals, then take the true cost.
     ///
     /// Input: the design to check, or None for an unavailable proposal, and the costs of this solve.
     /// Output: the check record with the first rejection reason, or the accepted cost.
-    /// The point memos of the caller are dropped first, so the feasibility test (bounds, membership, and
-    /// residuals) reuses no stored solver observation. The cost comes from `costs` when it holds the
-    /// design; otherwise the cost function runs, and its value is stored for a later check.
+    /// The order is a finite design, the exact bounds, the linear rows (`linear_check`), membership, the raw
+    /// residuals, and the cost. Every check that reaches the linear step records the linear residuals.
+    /// The point memos of the caller are dropped first, so the feasibility test (bounds, linear rows,
+    /// membership, and residuals) reuses no stored solver observation. The cost comes from `costs` when it
+    /// holds the design; otherwise the cost function runs, and its value is stored for a later check.
     fn check(
         &mut self,
         point: Option<&Array1<f64>>,
@@ -272,6 +390,8 @@ impl VerificationModel<'_> {
             cost: None,
             inequality: None,
             equality: None,
+            linear_inequality: None,
+            linear_equality: None,
         };
         let Some(point) = point else {
             return Ok(checked);
@@ -290,6 +410,18 @@ impl VerificationModel<'_> {
             .any(|(i, &value)| value < self.bounds.lower()[i] || value > self.bounds.upper()[i])
         {
             checked.rejection_reason = Some(RejectionReason::Bounds);
+            return Ok(checked);
+        }
+        let (linear_rejection, linear_inequality, linear_equality) = linear_check(
+            point.view(),
+            self.linear_inequalities,
+            self.linear_equalities,
+            self.tolerance,
+        );
+        checked.linear_inequality = linear_inequality;
+        checked.linear_equality = linear_equality;
+        if linear_rejection.is_some() {
+            checked.rejection_reason = linear_rejection;
             return Ok(checked);
         }
         if !(self.membership)(point.view())? {
@@ -341,6 +473,8 @@ impl VerificationModel<'_> {
 
     /// Observe one solver query without choosing it as the returned design.
     /// Its checked cost goes into `costs`, so a later check of the same design can reuse it.
+    /// The trial residuals are the solver view of `solver_residuals`, so its violation includes the hard
+    /// linear rows.
     fn observe(&mut self, point: &Array1<f64>, costs: &mut EvaluatedCosts) -> Result<FamilyTrial> {
         if point.len() != self.bounds.dimension()
             || point.iter().enumerate().any(|(i, &value)| {
@@ -353,7 +487,7 @@ impl VerificationModel<'_> {
                 "solver queries must be finite in-bound vectors of the subproblem width".into(),
             ));
         }
-        let raw = (self.residuals)(point.view())?;
+        let raw = self.solver_residuals(point.view())?;
         validate_residuals(&raw)?;
         let member = (self.membership)(point.view())?;
         let objective = (self.objective)(point.view())?;
@@ -396,6 +530,9 @@ const FINAL_CHECK_EVALUATIONS: usize = 2;
 /// share. A search that used its whole share therefore still leaves a checked design when it found one.
 /// The termination stays `EvaluationLimit`, because the allowance cut the search short. Cancellation
 /// skips the checks. An allowance below two checks the start only, or nothing.
+///
+/// Every solver path sees the hard linear rows of the model as residual columns after the raw ones
+/// (`VerificationModel::solver_residuals`); the checks apply them with the tolerance, after the bounds.
 ///
 /// The native sequential quadratic programming path first evaluates the residuals at the start to learn
 /// the row counts. The solver's first residual request at that same start reuses these values; it is
@@ -501,7 +638,7 @@ pub(super) fn solve_subproblem<R: Rng>(
             // at the same start reuses these values once: that request is still admitted and counted,
             // so `evaluations` and the termination do not change. The start and proposal checks below
             // evaluate again, so they stay independent of the solver observations.
-            let probe = RefCell::new(Some((calls.borrow_mut().residuals)(initial.view())?));
+            let probe = RefCell::new(Some(calls.borrow_mut().solver_residuals(initial.view())?));
             let widths = {
                 let values = probe.borrow();
                 let values = values.as_ref().expect("probe values exist");
@@ -528,7 +665,7 @@ pub(super) fn solve_subproblem<R: Rng>(
                 let reused = if at_start { probe.take() } else { None };
                 let values = match reused {
                     Some(values) => values,
-                    None => (calls.borrow_mut().residuals)(point)?,
+                    None => calls.borrow_mut().solver_residuals(point)?,
                 };
                 validate_residuals(&values)?;
                 if (values.inequalities.len(), values.equalities.len()) != widths {
@@ -762,6 +899,9 @@ impl Serialize for RejectionReason {
         serializer.serialize_str(match self {
             Self::InvalidDesign => "invalid-design",
             Self::Bounds => "bounds",
+            Self::NonfiniteLinearResidual => "nonfinite-linear-residual",
+            Self::LinearInequality => "linear-inequality",
+            Self::LinearEquality => "linear-equality",
             Self::Membership => "membership",
             Self::InvalidNonlinearResidual => "invalid-nonlinear-residual",
             Self::NonlinearInequality => "nonlinear-inequality",

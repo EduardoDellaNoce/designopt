@@ -1,0 +1,103 @@
+{
+  "description": "Linear rows of the box product-family exhaustive search (optimize_box_product_family_exhaustive with linear_inequalities_by_component; DesignOptRs PreparedFamilyAssignment.linear_inequalities): two product variants with one coordinate (component coordinates [0]) and the variant boxes [0, 1], the cost sum(design) of the packed design (one block per group in group-label order), and the rows A @ x <= b of each canonical assignment. The search starts at the midpoint of the group boxes, verifies the start (the incumbent) and the solver proposal with the exact bounds, then the linear rows (every residual finite, each at most feasibility_tolerance), and returns the accepted point of lower recomputed cost. Expected per assignment: the cost and the returned design (absolute tolerance 1e-6; SLSQP against the native SQP), the returned source, and the incumbent design, reason, and linear residual A @ x - b (residual absolute tolerance 1e-12; reasons and source exact). Every optimum of (0, 1) lies on x0 + x1 = 1.2, so compare its design only by the sum.",
+  "encoding": "Non-finite numbers are {state: nonfinite, value: nan | positive_infinity | negative_infinity}; an unavailable value (Python None) is {state: unavailable}. Matrices are nested row lists. Boxes have shape (2, n_dimensions, n_variants): lower then upper.",
+  "cases": [
+    {
+      "name": "two variants, rows x >= 0.8 for (0, 0) and x0 + x1 >= 1.2 for (0, 1)",
+      "boxes": [
+        [
+          [
+            0.0,
+            0.0
+          ]
+        ],
+        [
+          [
+            1.0,
+            1.0
+          ]
+        ]
+      ],
+      "component_indices": [
+        [
+          0
+        ]
+      ],
+      "cost": "sum(design)",
+      "feasibility_tolerance": 1e-06,
+      "linear_inequalities": [
+        {
+          "groups": [
+            0,
+            0
+          ],
+          "matrix": [
+            [
+              -1.0
+            ]
+          ],
+          "rhs": [
+            -0.8
+          ]
+        },
+        {
+          "groups": [
+            0,
+            1
+          ],
+          "matrix": [
+            [
+              -1.0,
+              -1.0
+            ]
+          ],
+          "rhs": [
+            -1.2
+          ]
+        }
+      ],
+      "expected": {
+        "assignments": [
+          {
+            "groups": [
+              0,
+              0
+            ],
+            "cost": 0.8000000000000005,
+            "design": [
+              0.8000000000000005
+            ],
+            "source": "candidate",
+            "incumbent_design": [
+              0.5
+            ],
+            "incumbent_reason": "linear-inequality",
+            "incumbent_linear_inequality": [
+              0.30000000000000004
+            ]
+          },
+          {
+            "groups": [
+              0,
+              1
+            ],
+            "cost": 1.1999999999999975,
+            "design": [
+              0.5999999999999988,
+              0.5999999999999988
+            ],
+            "source": "candidate",
+            "incumbent_design": [
+              0.5,
+              0.5
+            ],
+            "incumbent_reason": "linear-inequality",
+            "incumbent_linear_inequality": [
+              0.19999999999999996
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

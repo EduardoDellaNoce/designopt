@@ -8,9 +8,15 @@
 //! Theory: EI averages the positive improvement over the Gaussian predicted-value distribution;
 //! PI is the probability of beating the improvement target. Latent uncertainty excludes the
 //! observation noise, because a new evaluation can improve only the underlying function.
+//!
+//! `FeasibilityModel` gives the probability of feasibility (PF) of modeled feasibility from one model
+//! per inequality column.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
+
+use std::fmt;
+use std::rc::Rc;
 
 use designopt_core::{DesignBox, DesignOptError, Result};
 use ndarray::{Array1, ArrayView1, ArrayView2};
@@ -44,6 +50,112 @@ fn latent_prediction(
 /// occurs. Every real value is valid; `z = -inf` gives 0 and `z = +inf` gives 1.
 fn standard_normal_cdf(z: f64) -> f64 {
     0.5 * libm::erfc(-z / std::f64::consts::SQRT_2)
+}
+
+/// Give the probability of feasibility from one model per inequality constraint column.
+///
+/// Behavior: the record bundles the inequality models that modeled feasibility fits at the start of an
+/// iteration (`BayesianOptions::modeled_feasibility`) and their column tolerances. `probability` returns
+/// the probability of feasibility `PF` of design rows, in `[0, 1]`. The solver computes `PF` only through
+/// this record, so the acquisition search, the iteration record (`BayesianIteration::predicted_feasibility`),
+/// and the progress frames use one formula.
+///
+/// Theory: for column `j` with latent mean `mu_j(x)`, latent deviation `sigma_j(x)`, and tolerance `t_j`, the
+/// column probability is `Phi((t_j - mu_j) / sigma_j)`, with the standard normal distribution function
+/// `Phi`. A zero deviation gives the indicator `mu_j <= t_j`. `PF` is the product of the column
+/// probabilities, which assumes conditionally independent columns; correlated constraints make the product
+/// too small or too large. The probability guides a search; it does not certify feasibility.
+/// DesignOptPy `FeasibilityModel` has the same fields and rule.
+#[derive(Clone)]
+pub struct FeasibilityModel {
+    /// One fitted model per inequality column, in column order; at least one. The models are shared, not
+    /// copied.
+    pub inequality_models: Vec<Rc<dyn SurrogateModel>>,
+    /// Finite nonnegative acceptance tolerance of each column, one per model: a column residual `r` is
+    /// feasible when `r <= tolerance`.
+    pub tolerances: Array1<f64>,
+}
+
+impl FeasibilityModel {
+    /// Check and own the models and their tolerances.
+    ///
+    /// Inputs: one model per inequality column and one tolerance per model. Output: the record.
+    /// Errors (`InvalidInput`): `"FeasibilityModel needs at least one inequality model"` without a model;
+    /// `"tolerances must hold one finite nonnegative value per inequality model"` for another tolerance count,
+    /// a nonfinite tolerance, or a negative tolerance.
+    pub fn new(
+        inequality_models: Vec<Rc<dyn SurrogateModel>>,
+        tolerances: Array1<f64>,
+    ) -> Result<Self> {
+        if inequality_models.is_empty() {
+            return Err(DesignOptError::InvalidInput(
+                "FeasibilityModel needs at least one inequality model".into(),
+            ));
+        }
+        if tolerances.len() != inequality_models.len()
+            || tolerances
+                .iter()
+                .any(|value| !value.is_finite() || *value < 0.0)
+        {
+            return Err(DesignOptError::InvalidInput(
+                "tolerances must hold one finite nonnegative value per inequality model".into(),
+            ));
+        }
+        Ok(Self {
+            inequality_models,
+            tolerances,
+        })
+    }
+
+    /// Return the probability of feasibility of each design row.
+    ///
+    /// Input: design rows `(n, d)`. Output: `PF` of each row, shape `(n,)`, values in `[0, 1]`: the product
+    /// over the columns of `Phi((t_j - mu_j) / sigma_j)` with the latent prediction of each column model, and
+    /// the indicator `mu_j <= t_j` for a zero deviation.
+    /// Errors: a model error, or `Evaluation("feasibility models must predict one finite mean and one finite
+    /// nonnegative deviation per row")` for a prediction of another length. A `GaussianProcessPrediction`
+    /// already holds finite means and finite nonnegative deviations.
+    pub fn probability(&self, points: ArrayView2<'_, f64>) -> Result<Array1<f64>> {
+        let mut probability = Array1::ones(points.nrows());
+        for (model, &tolerance) in self.inequality_models.iter().zip(&self.tolerances) {
+            let prediction = model.predict(points, UncertaintyKind::Latent)?;
+            if prediction.mean().len() != points.nrows()
+                || prediction.standard_deviation().len() != points.nrows()
+            {
+                return Err(DesignOptError::Evaluation(
+                    "feasibility models must predict one finite mean and one finite nonnegative deviation per row"
+                        .into(),
+                ));
+            }
+            for ((value, &mean), &deviation) in probability
+                .iter_mut()
+                .zip(prediction.mean())
+                .zip(prediction.standard_deviation())
+            {
+                // A zero deviation leaves no uncertainty: the column is feasible exactly when its mean
+                // meets the tolerance.
+                *value *= if deviation > 0.0 {
+                    standard_normal_cdf((tolerance - mean) / deviation)
+                } else if mean <= tolerance {
+                    1.0
+                } else {
+                    0.0
+                };
+            }
+        }
+        Ok(probability)
+    }
+}
+
+impl fmt::Debug for FeasibilityModel {
+    /// Format the model count and the tolerances without the models, which need not implement `Debug`.
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("FeasibilityModel")
+            .field("inequality_models", &self.inequality_models.len())
+            .field("tolerances", &self.tolerances)
+            .finish()
+    }
 }
 
 /// Return the standard normal density `phi(z) = exp(-z^2 / 2) / sqrt(2 pi)`.

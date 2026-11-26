@@ -247,3 +247,72 @@ fn fixed_domain_initializes_once_then_exhausts_classifier_retry() {
     assert_eq!(result.labels.to_vec(), vec![false]);
     assert!(result.model.is_some());
 }
+
+/// The classifier result counts every round that requested proposals, also a final round without a novel
+/// candidate, independently of the retained history; a round that the budget prevents is not counted.
+///
+/// Fixtures: the SVM trainer on `[0, 1]` with the response `x - 0.5`, the initial designs `[0]` and `[1]`, one
+/// design per round, and pools of 20 rows: three rounds without stop give `proposal_rounds == 3` with and
+/// without a retained history; `max_evaluations` equal to the two initial rows gives `proposal_rounds == 0`.
+/// The fixed domain `[0.5, 0.5]` of `fixed_domain_initializes_once_then_exhausts_classifier_retry`: every pool
+/// row equals the evaluated initial design, so the pool and the retry pool hold only known rows, and the run
+/// gives `proposal_rounds == 1`, `completed_rounds == 0`, and `candidate_pools == 2`.
+///
+/// Regression: the counter is missing, skips the empty round, counts retry pools as rounds, counts a
+/// budget-prevented round, or depends on history retention.
+#[test]
+fn classifier_result_counts_proposal_rounds() {
+    let bounds = DesignBox::new(array![0.0], array![1.0]).unwrap();
+    let limits = ResponseLimits::broadcast(f64::NEG_INFINITY, 0.0, 1).unwrap();
+    let run = |retain_history: bool, max_evaluations: Option<usize>| {
+        let options = SvmActiveLearningOptions {
+            learning: ClassifierActiveLearningOptions {
+                run: LearningRunOptions {
+                    iterations: 3,
+                    batch_size: 1,
+                    max_evaluations,
+                    retain_history,
+                    ..LearningRunOptions::default()
+                },
+                candidate_count: 20,
+                ..ClassifierActiveLearningOptions::default()
+            },
+            ..SvmActiveLearningOptions::default()
+        };
+        train_svm_active(
+            |x: ArrayView2<'_, f64>| Ok(x.mapv(|v| v - 0.5)),
+            &bounds,
+            &limits,
+            ClassifierInitialization::Designs(array![[0.0], [1.0]].view()),
+            &options,
+            &mut ChaCha8Rng::seed_from_u64(4),
+        )
+        .unwrap()
+    };
+    for retain_history in [true, false] {
+        let result = run(retain_history, None);
+        assert_eq!(result.proposal_rounds, 3);
+        assert_eq!(result.completed_rounds, 3);
+        if let Some(history) = &result.history {
+            assert_eq!(history.len(), result.proposal_rounds);
+        }
+    }
+    let prevented = run(true, Some(2));
+    assert_eq!(prevented.proposal_rounds, 0);
+    assert_eq!(prevented.stop_reason, LearningStopReason::EvaluationBudget);
+
+    let fixed = DesignBox::new(array![0.5], array![0.5]).unwrap();
+    let exhausted = train_svm_active(
+        |x| Ok(x.to_owned()),
+        &fixed,
+        &limits,
+        ClassifierInitialization::Uniform,
+        &SvmActiveLearningOptions::default(),
+        &mut ChaCha8Rng::seed_from_u64(0),
+    )
+    .unwrap();
+    assert_eq!(exhausted.stop_reason, LearningStopReason::NoNovelDesigns);
+    assert_eq!(exhausted.proposal_rounds, 1);
+    assert_eq!(exhausted.completed_rounds, 0);
+    assert_eq!(exhausted.candidate_pools, 2);
+}

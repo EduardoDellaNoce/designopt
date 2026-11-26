@@ -1,7 +1,7 @@
-//! Figures of the quadrotor product-family study (`uav_product_family`): the conversion of the study
-//! results into plain plot inputs of `designopt-plotting`, and the assembly of every figure.
+//! Figures of the quadrotor product-family study (`uav_product_family`): the geometry of the study regions and
+//! catalogue hulls, and the assembly of every figure from the plain figure record `uav_results::UavFigureData`.
 //!
-//! Behavior: [`write_family_figures`] builds the figures of a completed study in a fixed order and
+//! Behavior: [`write_family_figures`] builds the figures of a study from its figure data in a fixed order and
 //! hands each one to a sink at once, as a [`NamedPlot`] whose name is its relative path without
 //! extension. For each component, in design-column order, it draws the solution-space figure
 //! `component-<k>-<name>/solution-spaces`: one tile with all products, then one tile per product.
@@ -31,9 +31,9 @@
 //! that hold three or more vertices give the drawn facets (3D); the outline (2D) orders the
 //! vertices by angle. The catalogue hull is rebuilt from its facet half-spaces by
 //! [`catalogue_hull_vertices`] with the same enumeration, which tolerates the coplanar facets of a
-//! triangulated hull. Every region and hull is reconstructed once per call and reused by every
-//! figure of the call. [`region_geometry`] states why the figures do not use
-//! `PlanarRegion::convex_hull`.
+//! triangulated hull. `UavFigureData::from_study` reconstructs every region and hull once, and every
+//! figure reads the polytopes of the record, so a figure computes no hull and a saved record redraws
+//! the same figures. [`region_geometry`] states why the figures do not use `PlanarRegion::convex_hull`.
 //!
 //! Limits:
 //! - A region that spans no area (2D) or volume (3D), or whose cuts are not representable in the
@@ -75,15 +75,16 @@ use designopt_plotting::{
     scene3d_svg, sso_metric_views, svg_grid_size, svg_grid_with_title,
 };
 use designopt_regions::{CandidateRegion, Region};
-use designopt_sso::family::{
-    CommonalityValidationResult, FamilyOptimizationCandidate, FamilyOptimizationResult,
-};
+use designopt_sso::family::FamilyOptimizationResult;
 use ndarray::{Array1, Array2};
 
-use crate::sso_figures::{box_run_history, component_run_history};
 use crate::uav_product_family::{
     CompensationStudy, ComponentFamilySearch, ComponentMetaheuristic, EvaluationSeries,
-    IndependentDesigns, SolutionSpaceStep, component_columns,
+    IndependentDesigns, SolutionSpaceStep, quartile_summary,
+};
+use crate::uav_results::{
+    AssignmentGeometry, ComponentFigureData, MAXIMUM_PRODUCTS, MetaheuristicSummary, Polytope,
+    UavFigureData,
 };
 use crate::uav_seed_search::UavProblem;
 
@@ -213,18 +214,6 @@ fn component_name(component: QuadrotorComponent) -> String {
 /// Examples: `-0.01` gives `-0.01`, `3500000` gives `3.5e+06`, `166296115.3` gives `1.663e+08`, `12.0` gives `12`.
 fn g4(value: f64) -> String {
     format_general(value, 4)
-}
-
-/// A convex polytope in the physical coordinates of one component, in the form that the figures draw.
-///
-/// The geometry is plain data, separate from the plot layers, so a caller can store or redraw it.
-#[derive(Debug, Clone, PartialEq)]
-pub struct DrawableHull {
-    /// Extreme points, one per row, in the physical component coordinates.
-    pub vertices: Array2<f64>,
-    /// Faces as zero-based rows of `vertices` in boundary order: one closed outline with two coordinates, one
-    /// polygon per facet with three coordinates.
-    pub faces: Vec<Vec<usize>>,
 }
 
 /// Return `members` in angular order around their mean, in the given unit coordinates.
@@ -409,7 +398,7 @@ impl HalfSpaces {
     /// coordinates, the vertices on a plane (`|a . u - b| <= 1e-9`) form the face of that plane; planes with the same
     /// vertex set form one face, so coplanar planes merge, and fewer than three vertices (an edge or vertex contact)
     /// form no face. Each face is ordered by angle around its mean in its plane.
-    fn drawable(&self, unit_rows: &[Vec<f64>]) -> DrawableHull {
+    fn drawable(&self, unit_rows: &[Vec<f64>]) -> Polytope {
         let d = self.lower.len();
         let unit = Array2::from_shape_fn((unit_rows.len(), d), |(i, j)| unit_rows[i][j]);
         let faces = if d == 2 {
@@ -433,7 +422,7 @@ impl HalfSpaces {
             }
             faces
         };
-        DrawableHull {
+        Polytope {
             vertices: Array2::from_shape_fn((unit_rows.len(), d), |(i, j)| {
                 self.lower[j] + unit_rows[i][j] * self.width[j]
             }),
@@ -501,7 +490,7 @@ fn solve(rows: &[&Vec<f64>], rhs: &[f64]) -> Option<Vec<f64>> {
 /// membership test of the region; vertices that lie on a cut within rounding fail that test, so it reports
 /// `HullConsistency` for the regions of a study (all 25 component regions of a `--fast-first-run`). The figures
 /// therefore use this enumeration, which keeps the DesignOptPy tolerance and needs no hull fit.
-pub fn region_geometry(region: &Region) -> Option<DrawableHull> {
+pub fn region_geometry(region: &Region) -> Option<Polytope> {
     let Region::Planar(planar) = region else {
         return None;
     };
@@ -610,7 +599,7 @@ pub fn catalogue_hull_vertices(hull: &CatalogueHull, domain: &DesignBox) -> Resu
 /// triangles merge, and a set of fewer than three vertices (an edge contact) is no face. Each face is ordered by
 /// angle around its mean in its plane. The construction needs no hull fit.
 /// Errors: the errors of [`catalogue_hull_vertices`].
-pub fn catalogue_hull_geometry(hull: &CatalogueHull, domain: &DesignBox) -> Result<DrawableHull> {
+pub fn catalogue_hull_geometry(hull: &CatalogueHull, domain: &DesignBox) -> Result<Polytope> {
     let spaces = catalogue_spaces(hull, domain)?;
     let vertices = catalogue_unit_vertices(&spaces)?;
     Ok(spaces.drawable(&vertices))
@@ -941,7 +930,7 @@ impl UavFigureOptions {
     }
 }
 
-/// Results of a completed study that the figures read.
+/// Results of a completed study, the input of `UavFigureData::from_study`.
 #[derive(Debug, Clone, Copy)]
 pub struct UavFigureInputs<'a> {
     /// Product definitions: bounds, product names, and cost parameters.
@@ -989,85 +978,10 @@ pub struct FigureCount {
     pub case: usize,
 }
 
-/// Reconstructed geometry of one call: every region and catalogue hull, built once and reused by every figure.
-struct Drawables {
-    /// Catalogue hull of each component, or `None` when it cannot be rebuilt.
-    catalogue: Vec<Option<DrawableHull>>,
-    /// Component solution space of each product and component, `component[product][component]`.
-    component: Vec<Vec<Option<DrawableHull>>>,
-    /// Compensation space of each product and component when step 4 ran.
-    compensation: Option<Vec<Vec<Option<DrawableHull>>>>,
-    /// Regions and hulls that could not be reconstructed and are not drawn.
-    undrawn: usize,
-}
-
-impl Drawables {
-    /// Reconstruct the catalogue hulls and the regions of the study.
-    fn new(inputs: &UavFigureInputs<'_>) -> Self {
-        let components = QuadrotorComponent::all();
-        let catalogue: Vec<Option<DrawableHull>> = components
-            .iter()
-            .map(|&component| {
-                let columns = component_columns(component);
-                let domain = DesignBox::new(
-                    inputs
-                        .problem
-                        .design_space
-                        .lower()
-                        .select(ndarray::Axis(0), &columns),
-                    inputs
-                        .problem
-                        .design_space
-                        .upper()
-                        .select(ndarray::Axis(0), &columns),
-                )
-                .ok()?;
-                catalogue_hull_geometry(inputs.catalogues.hull(component), &domain)
-                    .ok()
-                    .filter(|hull| hull.vertices.nrows() > hull.vertices.ncols())
-            })
-            .collect();
-        // `regions()` clones every region, so the call reads it once.
-        let component: Vec<Vec<Option<DrawableHull>>> = inputs
-            .spaces
-            .regions()
-            .iter()
-            .map(|regions| regions.iter().map(region_geometry).collect())
-            .collect();
-        let compensation = inputs.compensation.map(|study| {
-            study
-                .shared_spaces
-                .iter()
-                .zip(&study.propeller_spaces)
-                .map(|(shared, propeller)| {
-                    shared
-                        .candidate_regions
-                        .iter()
-                        .chain(propeller.candidate_regions.first())
-                        .map(region_geometry)
-                        .collect()
-                })
-                .collect()
-        });
-        let undrawn = catalogue
-            .iter()
-            .chain(component.iter().flatten())
-            .chain(compensation.iter().flatten().flatten())
-            .filter(|hull| hull.is_none())
-            .count();
-        Self {
-            catalogue,
-            component,
-            compensation,
-            undrawn,
-        }
-    }
-}
-
 /// Add the 2D layers of a drawable hull: one polygon of its outline.
 fn hull_layer_2d(
     layers: &mut Vec<OverlayLayer>,
-    hull: &DrawableHull,
+    hull: &Polytope,
     color: [u8; 3],
     fill_opacity: f64,
     pattern: LinePattern,
@@ -1095,7 +1009,7 @@ fn hull_layer_2d(
 /// the boundary edges of each face at 0.3 times `line_width`, so the inner triangulation edges stay hidden.
 fn hull_scene_3d(
     scene: &mut Scene3d,
-    hull: &DrawableHull,
+    hull: &Polytope,
     color: [u8; 3],
     fill_opacity: f64,
     pattern: LinePattern,
@@ -1186,34 +1100,29 @@ fn legend_layer(label: &str, color: [u8; 3], geometry: OverlayGeometry) -> Overl
     }
 }
 
-/// Return the box solution space of one product projected on the coordinates of one component.
-fn product_box(
-    spaces: &SolutionSpaceStep,
-    product: usize,
-    columns: &[usize],
-) -> (Array1<f64>, Array1<f64>) {
-    let bounds = &spaces.products[product].box_search.candidate_box;
-    (
-        bounds.lower().select(ndarray::Axis(0), columns),
-        bounds.upper().select(ndarray::Axis(0), columns),
-    )
+/// Return whether step 4 ran for a component: its figure data holds a compensation family search.
+fn has_compensation(component: &ComponentFigureData) -> bool {
+    component
+        .families
+        .iter()
+        .any(|family| family.kind == FamilyKind::Compensation)
 }
 
 /// Draw the solution-space figure of one component: a tile of all products, then one tile per product.
 fn solution_space_figure(
-    inputs: &UavFigureInputs<'_>,
-    drawables: &Drawables,
-    component: QuadrotorComponent,
+    data: &UavFigureData,
+    figure: &ComponentFigureData,
     options: &UavFigureOptions,
 ) -> Result<SvgPlot> {
+    let component = figure.name;
     let index = component.output_column();
-    let columns = component_columns(component);
     let labels = axis_labels(component);
-    let names = &inputs.problem.variant_names;
+    let names = &data.products;
     let products = names.len();
-    let three = columns.len() == 3;
+    let three = figure.columns.len() == 3;
     let (tile_size, grid_columns) = solution_space_grid(three);
-    let catalogue = drawables.catalogue[index].as_ref();
+    let catalogue = figure.catalogue_hull.as_ref();
+    let compensation = has_compensation(figure);
     let mut tiles = Vec::with_capacity(products + 1);
     for tile in 0..=products {
         let shown: Vec<usize> = if tile == 0 {
@@ -1224,7 +1133,7 @@ fn solution_space_figure(
         let title = if tile == 0 {
             "All products".to_string()
         } else {
-            names[tile - 1].to_string()
+            names[tile - 1].clone()
         };
         if three {
             let mut scene = Scene3d {
@@ -1233,16 +1142,16 @@ fn solution_space_figure(
             };
             for &product in &shown {
                 let color = PRODUCT_COLORS[product];
-                let (lower, upper) = product_box(inputs.spaces, product, &columns);
+                let space = &figure.spaces[product];
                 box_scene_3d(
                     &mut scene,
-                    &lower,
-                    &upper,
+                    &space.box_lower,
+                    &space.box_upper,
                     color,
                     LinePattern::Dashed,
                     BOX_WIDTH,
                 )?;
-                if let Some(hull) = &drawables.component[product][index] {
+                if let Some(hull) = &space.component {
                     hull_scene_3d(
                         &mut scene,
                         hull,
@@ -1252,9 +1161,7 @@ fn solution_space_figure(
                         COMPONENT_WIDTH,
                     );
                 }
-                if let Some(Some(hull)) =
-                    drawables.compensation.as_ref().map(|c| &c[product][index])
-                {
+                if let Some(hull) = &space.compensation {
                     hull_scene_3d(
                         &mut scene,
                         hull,
@@ -1280,7 +1187,7 @@ fn solution_space_figure(
                 // neutral color, so the kinds of space use line keys with the patterns of their outlines.
                 for (product, name) in names.iter().enumerate() {
                     scene.legend.push(SceneLegendEntry {
-                        label: (*name).to_string(),
+                        label: name.clone(),
                         color: PRODUCT_COLORS[product],
                         symbol: SceneSymbol::Surface,
                     });
@@ -1289,7 +1196,7 @@ fn solution_space_figure(
                     ("Box-shaped", SceneSymbol::DashedLine),
                     ("Component", SceneSymbol::Line),
                 ];
-                if drawables.compensation.is_some() {
+                if compensation {
                     kinds.push(("Compensation", SceneSymbol::DottedLine));
                 }
                 for (label, symbol) in kinds {
@@ -1319,16 +1226,16 @@ fn solution_space_figure(
             let mut layers = Vec::new();
             for &product in &shown {
                 let color = PRODUCT_COLORS[product];
-                let (lower, upper) = product_box(inputs.spaces, product, &columns);
+                let space = &figure.spaces[product];
                 box_layer_2d(
                     &mut layers,
-                    &lower,
-                    &upper,
+                    &space.box_lower,
+                    &space.box_upper,
                     color,
                     LinePattern::Dashed,
                     BOX_WIDTH,
                 );
-                if let Some(hull) = &drawables.component[product][index] {
+                if let Some(hull) = &space.component {
                     hull_layer_2d(
                         &mut layers,
                         hull,
@@ -1338,9 +1245,7 @@ fn solution_space_figure(
                         COMPONENT_WIDTH,
                     );
                 }
-                if let Some(Some(hull)) =
-                    drawables.compensation.as_ref().map(|c| &c[product][index])
-                {
+                if let Some(hull) = &space.compensation {
                     hull_layer_2d(
                         &mut layers,
                         hull,
@@ -1393,7 +1298,7 @@ fn solution_space_figure(
                         line_width: COMPONENT_WIDTH,
                     },
                 ));
-                if drawables.compensation.is_some() {
+                if compensation {
                     layers.push(legend_layer(
                         "Compensation",
                         NEUTRAL_COLOR,
@@ -1451,56 +1356,32 @@ const fn solution_space_grid(three_coordinates: bool) -> ([u32; 2], usize) {
     }
 }
 
-/// Return the family result of each kind that ran, for one component: box, component, and with step 4 compensation.
-fn family_results<'a>(
-    inputs: &UavFigureInputs<'a>,
-    index: usize,
-) -> Vec<(FamilyKind, &'a FamilyOptimizationResult)> {
-    let mut families = vec![
-        (FamilyKind::Box, &inputs.box_families[index]),
-        (
-            FamilyKind::Component,
-            &inputs.component_families[index].family,
-        ),
-    ];
-    if let Some(study) = inputs.compensation {
-        families.push((FamilyKind::Compensation, study.families()[index]));
-    }
-    families
-}
-
 /// Draw the cost figure of one component: the family cost of each assignment against its number of component
 /// designs, with the cheapest cost of each number and the independent designs.
 ///
-/// The title states the economies-of-scale exponent and the complexity cost with four significant digits
+/// An assignment enters with its number of groups when it has a finite cost. A finite cost belongs to a verified
+/// design, so the figure needs no design coordinates; the assignment figures check them. The title states the
+/// economies-of-scale exponent and the complexity cost with four significant digits
 /// (`options.cost_parameters_in_title`), or reads `<name>: cost against the number of designs`.
 fn cost_figure(
-    inputs: &UavFigureInputs<'_>,
-    component: QuadrotorComponent,
+    data: &UavFigureData,
+    figure: &ComponentFigureData,
     options: &UavFigureOptions,
 ) -> Result<SvgPlot> {
-    let index = component.output_column();
     let mut layers = Vec::new();
-    for (kind, result) in family_results(inputs, index) {
-        let (color, shape, pattern) = kind.cost_style();
-        let points: Vec<(usize, f64)> = result
-            .candidates
-            .as_deref()
-            .unwrap_or_default()
+    for family in &figure.families {
+        let (color, shape, pattern) = family.kind.cost_style();
+        let points: Vec<(usize, f64)> = family
+            .assignments
             .iter()
-            .filter(|candidate| candidate.design.is_some())
-            .filter_map(|candidate| {
-                candidate
-                    .cost
-                    .filter(|cost| cost.is_finite())
-                    .map(|cost| (candidate.assignment.number_of_groups(), cost))
-            })
+            .filter(|assignment| assignment.cost.is_finite())
+            .map(|assignment| (assignment.number_of_groups(), assignment.cost))
             .collect();
         if points.is_empty() {
             continue;
         }
         layers.push(OverlayLayer {
-            label: format!("{} assignments", kind.label()),
+            label: format!("{} assignments", family.kind.label()),
             color,
             geometry: OverlayGeometry::Markers {
                 points: points.iter().map(|&(n, cost)| [n as f64, cost]).collect(),
@@ -1509,7 +1390,7 @@ fn cost_figure(
             },
         });
         layers.push(OverlayLayer {
-            label: format!("{} cheapest", kind.label()),
+            label: format!("{} cheapest", family.kind.label()),
             color,
             geometry: OverlayGeometry::Polyline {
                 points: cheapest_per_design_count(&points)
@@ -1521,24 +1402,24 @@ fn cost_figure(
             },
         });
     }
-    let independent = inputs.independent.component_total_cost[index];
+    let independent = figure.independent_total_cost;
     if independent.is_finite() {
         layers.push(OverlayLayer {
             label: "Independent designs".into(),
             color: NEUTRAL_COLOR,
             geometry: OverlayGeometry::Markers {
-                points: vec![[inputs.problem.variant_names.len() as f64, independent]],
+                points: vec![[data.products.len() as f64, independent]],
                 shape: MarkerShape::Cross,
                 size: INDEPENDENT_MARKER,
             },
         });
     }
-    let name = component_name(component);
+    let name = component_name(figure.name);
     let title = if options.cost_parameters_in_title {
         format!(
             "{name}: e = {}, complexity cost {}",
-            g4(inputs.problem.economies_of_scale_factor),
-            g4(inputs.problem.complexity_cost)
+            g4(data.economies_of_scale_factor),
+            g4(figure.complexity_cost)
         )
     } else {
         format!("{name}: cost against the number of designs")
@@ -1557,138 +1438,64 @@ fn cost_figure(
     )
 }
 
-/// The commonality evidence of one family search, which holds the witness of each feasible pattern.
-///
-/// The box family has none (its starts are the midpoints of the group bounds). The component family reads the
-/// component family search of step 3; the compensation family reads the shared family searches of step 4 for the
-/// four shared components and the propeller family search for the propeller.
-fn commonality<'a>(
-    inputs: &UavFigureInputs<'a>,
-    kind: FamilyKind,
-    index: usize,
-) -> Option<&'a CommonalityValidationResult> {
-    match kind {
-        FamilyKind::Box => None,
-        FamilyKind::Component => Some(&inputs.component_families[index].commonality),
-        FamilyKind::Compensation => inputs.compensation.map(|study| {
-            &study
-                .shared_families
-                .get(index)
-                .unwrap_or(&study.propeller_family)
-                .commonality
-        }),
-    }
-}
-
 /// Bounds, start, and optimized design of one group of an assignment.
 struct GroupGeometry {
-    /// Lower bounds of the group design.
-    lower: Array1<f64>,
-    /// Upper bounds of the group design.
-    upper: Array1<f64>,
+    /// Lower and upper bounds of the group design, or `None` for a group without bounds.
+    bounds: Option<(Array1<f64>, Array1<f64>)>,
     /// Start of the group, or `None` when no start is known.
     start: Option<Array1<f64>>,
     /// Optimized design of the group, only with a finite cost and a complete finite design.
     optimized: Option<Array1<f64>>,
 }
 
-/// Return the bounds, the start, and the optimized design of each group of one searched candidate.
+/// Return the bounds, the start, and the optimized design of each group of one assignment.
 ///
-/// Group `g` occupies the packed coordinates `g * width .. (g + 1) * width` of the candidate bounds and design.
-/// The start of a box group is the midpoint of its bounds. The start of a region group is the witness of the
-/// feasible commonality pattern whose members are the group members; a group without such a pattern has no start.
-fn group_geometry(
-    candidate: &FamilyOptimizationCandidate,
-    bounds: &DesignBox,
-    width: usize,
-    kind: FamilyKind,
-    commonality: Option<&CommonalityValidationResult>,
-) -> Result<Vec<GroupGeometry>> {
-    let assignment = &candidate.assignment;
+/// Group `g` occupies the packed coordinates `g * width .. (g + 1) * width` of the design. The bounds and the start
+/// come from the group bounds of the figure data (a box group starts at its midpoint, a region group at the witness
+/// of its commonality pattern); the optimized design needs a finite cost and a finite design of the packed width.
+fn group_geometry(assignment: &AssignmentGeometry, width: usize) -> Vec<GroupGeometry> {
     let groups = assignment.number_of_groups();
-    if bounds.dimension() != groups * width {
-        return Err(DesignOptError::InvalidInput(
-            "assignment bounds must hold one box per group".into(),
-        ));
-    }
-    let block = |values: &Array1<f64>, group: usize| -> Array1<f64> {
-        values
-            .slice_axis(
-                ndarray::Axis(0),
-                ndarray::Slice::from(group * width..(group + 1) * width),
-            )
-            .to_owned()
-    };
-    let finite_cost = candidate.cost.is_some_and(f64::is_finite);
-    let design = candidate.design.as_ref().filter(|design| {
-        finite_cost && design.len() == groups * width && design.iter().all(|v| v.is_finite())
+    let design = assignment.design.as_ref().filter(|design| {
+        assignment.cost.is_finite()
+            && design.len() == groups * width
+            && design.iter().all(|v| v.is_finite())
     });
-    Ok(assignment
-        .memberships()
-        .iter()
-        .enumerate()
-        .map(|(group, members)| {
-            let lower = block(bounds.lower(), group);
-            let upper = block(bounds.upper(), group);
-            let start = match kind {
-                FamilyKind::Box => Some((&lower + &upper) * 0.5),
-                _ => commonality.and_then(|evidence| {
-                    evidence
-                        .patterns
-                        .iter()
-                        .position(|pattern| {
-                            pattern.len() == assignment.groups().len()
-                                && pattern
-                                    .iter()
-                                    .enumerate()
-                                    .all(|(product, &member)| member == members.contains(&product))
-                        })
-                        .and_then(|row| evidence.designs.get(row))
-                        .filter(|witness| witness.len() == width)
-                        .cloned()
-                }),
-            };
+    (0..groups)
+        .map(|group| {
+            let bounds = assignment.group_bounds.get(group).and_then(Option::as_ref);
             GroupGeometry {
-                optimized: design.map(|design| block(design, group)),
-                lower,
-                upper,
-                start,
+                bounds: bounds.map(|bounds| (bounds.lower.clone(), bounds.upper.clone())),
+                start: bounds.and_then(|bounds| bounds.start.clone()),
+                optimized: design.map(|design| {
+                    design
+                        .slice_axis(
+                            ndarray::Axis(0),
+                            ndarray::Slice::from(group * width..(group + 1) * width),
+                        )
+                        .to_owned()
+                }),
             }
         })
-        .collect())
+        .collect()
 }
 
 /// Draw the figure of one searched assignment of one component and family search: the solution space of each
 /// product in the color of its group, the catalogue hull, and per group the bounds, the start, and the optimized
 /// design.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "The study inputs, geometry, component, family kind, candidate, bounds, and display settings are independent inputs."
-)]
 fn assignment_figure(
-    inputs: &UavFigureInputs<'_>,
-    drawables: &Drawables,
-    component: QuadrotorComponent,
+    data: &UavFigureData,
+    figure: &ComponentFigureData,
     kind: FamilyKind,
-    candidate: &FamilyOptimizationCandidate,
-    bounds: &DesignBox,
+    assignment: &AssignmentGeometry,
     options: &UavFigureOptions,
 ) -> Result<SvgPlot> {
-    let index = component.output_column();
-    let columns = component_columns(component);
-    let width = columns.len();
+    let component = figure.name;
+    let width = figure.columns.len();
     let labels = axis_labels(component);
-    let names = &inputs.problem.variant_names;
-    let assignment = &candidate.assignment;
-    let geometry = group_geometry(
-        candidate,
-        bounds,
-        width,
-        kind,
-        commonality(inputs, kind, index),
-    )?;
+    let names = &data.products;
+    let geometry = group_geometry(assignment, width);
     let one_based: Vec<String> = assignment
-        .groups()
+        .groups
         .iter()
         .map(|group| (group + 1).to_string())
         .collect();
@@ -1697,28 +1504,30 @@ fn assignment_figure(
         component_name(component),
         kind.label(),
         one_based.join(", "),
-        candidate
-            .cost
-            .filter(|cost| cost.is_finite())
-            .map_or_else(|| "unavailable".to_string(), g4)
+        if assignment.cost.is_finite() {
+            g4(assignment.cost)
+        } else {
+            "unavailable".to_string()
+        }
     );
-    let region = |product: usize| -> Option<&DrawableHull> {
+    let region = |product: usize| -> Option<&Polytope> {
+        let space = &figure.spaces[product];
         match kind {
             FamilyKind::Box => None,
-            FamilyKind::Component => drawables.component[product][index].as_ref(),
-            FamilyKind::Compensation => drawables
-                .compensation
-                .as_ref()
-                .and_then(|regions| regions[product][index].as_ref()),
+            FamilyKind::Component => space.component.as_ref(),
+            FamilyKind::Compensation => space.compensation.as_ref(),
         }
     };
-    let catalogue = drawables.catalogue[index].as_ref();
+    let catalogue = figure.catalogue_hull.as_ref();
     let any_start = geometry.iter().any(|group| group.start.is_some());
     let any_optimized = geometry.iter().any(|group| group.optimized.is_some());
     let member_names = |group: usize| -> String {
-        assignment.memberships()[group]
+        assignment
+            .groups
             .iter()
-            .map(|&product| names[product])
+            .enumerate()
+            .filter(|(_, label)| **label == group)
+            .map(|(product, _)| names[product].as_str())
             .collect::<Vec<_>>()
             .join(", ")
     };
@@ -1728,14 +1537,14 @@ fn assignment_figure(
             title,
             ..Default::default()
         };
-        for (product, &group) in assignment.groups().iter().enumerate() {
+        for (product, &group) in assignment.groups.iter().enumerate() {
             let color = PRODUCT_COLORS[group % PRODUCT_COLORS.len()];
             if kind == FamilyKind::Box {
-                let (lower, upper) = product_box(inputs.spaces, product, &columns);
+                let space = &figure.spaces[product];
                 box_scene_3d(
                     &mut scene,
-                    &lower,
-                    &upper,
+                    &space.box_lower,
+                    &space.box_upper,
                     color,
                     LinePattern::Solid,
                     MEMBER_WIDTH,
@@ -1763,14 +1572,16 @@ fn assignment_figure(
         }
         for (group, values) in geometry.iter().enumerate() {
             let color = PRODUCT_COLORS[group % PRODUCT_COLORS.len()];
-            box_scene_3d(
-                &mut scene,
-                &values.lower,
-                &values.upper,
-                color,
-                LinePattern::Dashed,
-                BOX_WIDTH,
-            )?;
+            if let Some((lower, upper)) = &values.bounds {
+                box_scene_3d(
+                    &mut scene,
+                    lower,
+                    upper,
+                    color,
+                    LinePattern::Dashed,
+                    BOX_WIDTH,
+                )?;
+            }
             for (design, radius) in [
                 (&values.start, START_RADIUS),
                 (&values.optimized, OPTIMIZED_RADIUS),
@@ -1816,14 +1627,14 @@ fn assignment_figure(
         return scene3d_svg(&scene, &camera, &options.plot_options(ASSIGNMENT_FIGURE));
     }
     let mut layers = Vec::new();
-    for (product, &group) in assignment.groups().iter().enumerate() {
+    for (product, &group) in assignment.groups.iter().enumerate() {
         let color = PRODUCT_COLORS[group % PRODUCT_COLORS.len()];
         if kind == FamilyKind::Box {
-            let (lower, upper) = product_box(inputs.spaces, product, &columns);
+            let space = &figure.spaces[product];
             box_layer_2d(
                 &mut layers,
-                &lower,
-                &upper,
+                &space.box_lower,
+                &space.box_upper,
                 color,
                 LinePattern::Solid,
                 MEMBER_WIDTH,
@@ -1851,14 +1662,16 @@ fn assignment_figure(
     }
     for (group, values) in geometry.iter().enumerate() {
         let color = PRODUCT_COLORS[group % PRODUCT_COLORS.len()];
-        box_layer_2d(
-            &mut layers,
-            &values.lower,
-            &values.upper,
-            color,
-            LinePattern::Dashed,
-            BOX_WIDTH,
-        );
+        if let Some((lower, upper)) = &values.bounds {
+            box_layer_2d(
+                &mut layers,
+                lower,
+                upper,
+                color,
+                LinePattern::Dashed,
+                BOX_WIDTH,
+            );
+        }
         for (design, shape) in [
             (&values.start, MarkerShape::Cross),
             (&values.optimized, MarkerShape::Circle),
@@ -1940,17 +1753,17 @@ fn assignment_figure(
 /// of the finite-cost assignment counts, and of the run times of the GA runs.
 ///
 /// The cost panel holds the finite run costs (automatic bins), a solid `Best` line at the best cost, and a dashed
-/// `Median` line at the median of the finite costs; without a finite cost it shows `No finite results`. The count
-/// panel holds the finite-cost assignment count of every run in unit bins centered on the integers. The runtime
-/// panel holds the run time of every run (automatic bins) and a dashed `Median` line. The title names the failed
-/// runs, because the cost panel leaves them out. Without `options.metaheuristic_median`, no panel draws a `Median`
-/// line; without `options.metaheuristic_runtime`, the figure holds the cost and count panels in two columns.
+/// `Median` line at the median of the finite costs (`quartile_summary`, computed here from the costs); without a
+/// finite cost it shows `No finite results`. The count panel holds the finite-cost assignment count of every run in
+/// unit bins centered on the integers. The runtime panel holds the run time of every run (automatic bins) and a dashed
+/// `Median` line at the saved median run time. The title names the failed runs, because the cost panel leaves them
+/// out. Without `options.metaheuristic_median`, no panel draws a `Median` line; without
+/// `options.metaheuristic_runtime`, the figure holds the cost and count panels in two columns.
 fn run_distribution_figure(
-    study: &ComponentMetaheuristic,
+    study: &MetaheuristicSummary,
     component: QuadrotorComponent,
     options: &UavFigureOptions,
 ) -> Result<SvgPlot> {
-    let statistics = &study.statistics;
     let panel = |x_label: &str| PlotOptions {
         x_label: x_label.into(),
         y_label: "Number of runs".into(),
@@ -1966,31 +1779,28 @@ fn run_distribution_figure(
             })
     };
     let costs: Vec<f64> = study
-        .runs
+        .costs
         .iter()
-        .filter_map(|run| run.cost.filter(|cost| cost.is_finite()))
+        .copied()
+        .filter(|cost| cost.is_finite())
         .collect();
-    let best = statistics.best_cost.map(|value| HistogramMarker {
-        value,
+    let best = study.best_cost.is_finite().then(|| HistogramMarker {
+        value: study.best_cost,
         label: "Best".into(),
         dashed: false,
     });
     let cost_markers: Vec<HistogramMarker> = best
         .into_iter()
         .chain(median(
-            statistics.cost_summary.map(|summary| summary.median),
+            quartile_summary(&costs).map(|summary| summary.median),
         ))
         .collect();
     let counts: Vec<f64> = study
-        .runs
+        .finite_cost_assignments
         .iter()
-        .map(|run| run.finite_cost_assignments as f64)
+        .map(|&count| count as f64)
         .collect();
-    let times: Vec<f64> = study.runs.iter().map(|run| run.elapsed_seconds).collect();
-    let time_markers: Vec<HistogramMarker> =
-        median(statistics.runtime_summary.map(|summary| summary.median))
-            .into_iter()
-            .collect();
+    let time_markers: Vec<HistogramMarker> = median(study.runtime_median).into_iter().collect();
     let mut panels = vec![
         histogram_svg(
             &costs,
@@ -2007,20 +1817,20 @@ fn run_distribution_figure(
     ];
     if options.metaheuristic_runtime {
         panels.push(histogram_svg(
-            &times,
+            &study.runtimes,
             HistogramBins::Auto,
             &time_markers,
             &panel("Runtime [s]"),
         )?);
     }
-    let runs = study.runs.len();
+    let runs = study.costs.len();
     svg_grid_with_title(
         &panels,
         panels.len(),
         &format!(
             "{} metaheuristic runs (N = {runs}, failed = {})",
             component_name(component),
-            runs - statistics.finite_runs
+            runs.saturating_sub(study.finite_runs)
         ),
         options.plot_options(RUN_PANEL).title_font_size,
     )
@@ -2083,42 +1893,34 @@ fn work_count_figure(series: &EvaluationSeries, options: &UavFigureOptions) -> R
 /// Draw the convergence figures of every SSO search of each product and, with step 4, the work counts, and hand
 /// each to `sink`.
 ///
-/// For each product `p` (one-based), in product order: the views of `sso_metric_views` with the default options of
-/// the box search (`product-<p>/box/<View>`) and of the component search (`product-<p>/component/<View>`), then with
-/// step 4 those of the A-space search (`product-<p>/compensation/<View>`) and the work-count figure
-/// (`product-<p>/compensation/evaluations-per-iteration`). The convergence views keep their own sizes and text sizes.
-/// A search without retained iterations gives no view. Output: the number of figures handed to `sink`.
-/// Errors: those of the history conversion, of the plot functions, and of `sink`.
+/// For each product `p` (one-based), in product order: the views of `sso_metric_views` of the box search
+/// (`product-<p>/box/<View>`) and of the component search (`product-<p>/component/<View>`), then with step 4 those of
+/// the A-space search (`product-<p>/compensation/<View>`) and the work-count figure
+/// (`product-<p>/compensation/evaluations-per-iteration`). The views take the saved target of each search
+/// (`SsoMetricOptions::target_accepted_fraction`) and keep their own sizes and text sizes. A search without retained
+/// iterations gives no view; figure data without run histories gives no figure. Output: the number of figures handed
+/// to `sink`. Errors: those of the plot functions and of `sink`.
 fn search_metric_figures(
-    inputs: &UavFigureInputs<'_>,
+    data: &UavFigureData,
     options: &UavFigureOptions,
     sink: &mut dyn FnMut(NamedPlot) -> Result<()>,
 ) -> Result<usize> {
-    let metric = SsoMetricOptions::default();
     let mut count = 0;
-    for (index, product) in inputs.spaces.products.iter().enumerate() {
+    for (index, product) in data.search_metrics.iter().flatten().enumerate() {
         let folder = format!("product-{}", index + 1);
-        let mut views = vec![
-            (
-                FamilyKind::Box,
-                sso_metric_views(&box_run_history(&product.box_search)?, &metric)?,
-            ),
-            (
-                FamilyKind::Component,
-                sso_metric_views(&component_run_history(&product.component_search)?, &metric)?,
-            ),
+        let mut runs = vec![
+            (FamilyKind::Box, &product.box_search),
+            (FamilyKind::Component, &product.component_search),
         ];
-        if let Some(study) = inputs.compensation {
-            views.push((
-                FamilyKind::Compensation,
-                sso_metric_views(
-                    &component_run_history(&study.shared_spaces[index])?,
-                    &metric,
-                )?,
-            ));
+        if let Some(run) = &product.compensation_search {
+            runs.push((FamilyKind::Compensation, run));
         }
-        for (kind, kind_views) in views {
-            for view in kind_views {
+        for (kind, run) in runs {
+            let metric = SsoMetricOptions {
+                target_accepted_fraction: run.target_accepted_fraction,
+                ..SsoMetricOptions::default()
+            };
+            for view in sso_metric_views(&run.history, &metric)? {
                 sink(NamedPlot {
                     name: format!("{folder}/{}/{}", kind.as_str(), view.name),
                     plot: view.plot,
@@ -2126,10 +1928,10 @@ fn search_metric_figures(
                 count += 1;
             }
         }
-        if let Some(study) = inputs.compensation {
+        if let Some(series) = &product.compensation_evaluations {
             sink(NamedPlot {
                 name: format!("{folder}/compensation/evaluations-per-iteration"),
-                plot: work_count_figure(&study.evaluation_series[index], options)?,
+                plot: work_count_figure(series, options)?,
             })?;
             count += 1;
         }
@@ -2137,115 +1939,124 @@ fn search_metric_figures(
     Ok(count)
 }
 
-/// Build every figure of the study in the drawing order of the figure contract and hand each to `sink` at once.
+/// Build every figure of the study from its figure data in the drawing order of the figure contract and hand each
+/// to `sink` at once.
 ///
-/// Inputs: the results of a completed study (`inputs`); the case figures to draw (`selection`); the display settings
-/// (`options`: sizes, text sizes, and the median, runtime, and cost-title toggles); `sink` receives each figure as a
-/// [`NamedPlot`] whose name is its path below the run folder without extension, such as
-/// `component-1-motor/solution-spaces`; `progress` receives the progress lines. The binary saves each figure with
-/// `out.write_svg(&format!("{}.svg", name), &plot)`.
+/// Inputs: the figure data of a completed study (`data`, from `UavFigureData::from_study` of a live run or from a
+/// saved `Results.json`); the case figures to draw (`selection`); the display settings (`options`: sizes, text sizes,
+/// and the median, runtime, and cost-title toggles); `sink` receives each figure as a [`NamedPlot`] whose name is its
+/// path below the run folder without extension, such as `component-1-motor/solution-spaces`; `progress` receives the
+/// progress lines. The binary saves each figure with `out.write_svg(&format!("{}.svg", name), &plot)`.
 ///
 /// Order and progress lines: with `selection.search_metric_figures`, first `Drawing the convergence figures of every
 /// SSO search.`, the convergence and work-count figures of each product (`search_metric_figures`), and
-/// `Convergence figures: {t:.1} s.`; these figures need no region geometry. Then the call reconstructs every region
-/// and catalogue hull, and when one cannot be reconstructed, it prints
-/// `{n} solution-space regions or catalogue hulls cannot be reconstructed and are not drawn.` Then, for
-/// each component in design-column order: `Drawing the figures of component {name}.`, the solution-space figure
+/// `Convergence figures: {t:.1} s.`. When the data hold polytopes that are unavailable (a catalogue hull, a component
+/// space, or, with step 4, a compensation space), the call prints
+/// `{n} solution-space regions or catalogue hulls cannot be reconstructed and are not drawn.` Then, for each
+/// component of the data, in its order: `Drawing the figures of component {name}.`, the solution-space figure
 /// `component-<k>-<name>/solution-spaces`, the cost figure `component-<k>-<name>/cost-vs-number-of-designs`, with
-/// `selection.assignment_figures` the assignment figures of each family search that ran (box, component, then
-/// compensation) as `component-<k>-<name>/<kind>/assignment-<n>` (`n` the one-based position of the candidate in
-/// the family result; a candidate without bounds had no cost search and gets no figure),
-/// with step 6 the run-distribution figure `component-<k>-<name>/metaheuristic-run-distributions`, and
-/// `Figures of component {name}: {t:.1} s.`
+/// `selection.assignment_figures` the assignment figures of each family search (box, component, then compensation)
+/// as `component-<k>-<name>/<kind>/assignment-<n>` (`n` the one-based position of the assignment in its family;
+/// only an assignment with `searched` gets a figure), with step 6 the run-distribution figure
+/// `component-<k>-<name>/metaheuristic-run-distributions`, and `Figures of component {name}: {t:.1} s.`
 ///
 /// Output: the number of figures handed to the sink. The function draws only; it saves nothing itself.
-/// Errors: `InvalidInput` from [`UavFigureOptions::validate`], before any figure is drawn, and when the result lists
-/// do not hold one entry per product and component; the errors of the plot functions; the first error of `sink`,
-/// which stops the call.
+/// Errors: `InvalidInput` from [`UavFigureOptions::validate`], before any figure is drawn; `InvalidInput("the figures
+/// need 1 to 5 products and one space per product")` for figure data with another product count than 1 to
+/// `MAXIMUM_PRODUCTS` or a component without one space per product; the errors of the plot functions; the first error
+/// of `sink`, which stops the call.
 pub fn write_family_figures(
-    inputs: &UavFigureInputs<'_>,
+    data: &UavFigureData,
     selection: &FigureSelection,
     options: &UavFigureOptions,
     sink: &mut dyn FnMut(NamedPlot) -> Result<()>,
     progress: &mut dyn FnMut(&str),
 ) -> Result<FigureCount> {
     options.validate()?;
-    let products = inputs.problem.variant_names.len();
-    let components = QuadrotorComponent::all().len();
-    if inputs.spaces.products.len() != products
-        || inputs.box_families.len() != components
-        || inputs.component_families.len() != components
-        || inputs
-            .metaheuristic
-            .is_some_and(|study| study.len() != components)
-        || inputs.compensation.is_some_and(|study| {
-            study.shared_spaces.len() != products
-                || study.propeller_spaces.len() != products
-                || study.evaluation_series.len() != products
-        })
+    let products = data.products.len();
+    if !(1..=MAXIMUM_PRODUCTS).contains(&products)
+        || data
+            .components
+            .iter()
+            .any(|component| component.spaces.len() != products)
+        || data
+            .search_metrics
+            .as_ref()
+            .is_some_and(|records| records.len() != products)
     {
         return Err(DesignOptError::InvalidInput(
-            "the figures need one solution space per product and one family result per component"
-                .into(),
+            "the figures need 1 to 5 products and one space per product".into(),
         ));
     }
     let mut count = FigureCount::default();
     if selection.search_metric_figures {
         let started = Instant::now();
         progress("Drawing the convergence figures of every SSO search.");
-        count.case += search_metric_figures(inputs, options, sink)?;
+        count.case += search_metric_figures(data, options, sink)?;
         progress(&format!(
             "Convergence figures: {:.1} s.",
             started.elapsed().as_secs_f64()
         ));
     }
-    let drawables = Drawables::new(inputs);
-    if drawables.undrawn > 0 {
+    let undrawn: usize = data
+        .components
+        .iter()
+        .map(|component| {
+            let compensation = has_compensation(component);
+            usize::from(component.catalogue_hull.is_none())
+                + component
+                    .spaces
+                    .iter()
+                    .map(|space| {
+                        usize::from(space.component.is_none())
+                            + usize::from(compensation && space.compensation.is_none())
+                    })
+                    .sum::<usize>()
+        })
+        .sum();
+    if undrawn > 0 {
         progress(&format!(
-            "{} solution-space regions or catalogue hulls cannot be reconstructed and are not drawn.",
-            drawables.undrawn
+            "{undrawn} solution-space regions or catalogue hulls cannot be reconstructed and are not drawn."
         ));
     }
-    for component in QuadrotorComponent::all() {
+    for figure in &data.components {
+        let component = figure.name;
         let started = Instant::now();
         let name = component_name(component);
         progress(&format!("Drawing the figures of component {name}."));
         let folder = format!("component-{}-{name}", component.output_column() + 1);
         sink(NamedPlot {
             name: format!("{folder}/solution-spaces"),
-            plot: solution_space_figure(inputs, &drawables, component, options)?,
+            plot: solution_space_figure(data, figure, options)?,
         })?;
         sink(NamedPlot {
             name: format!("{folder}/cost-vs-number-of-designs"),
-            plot: cost_figure(inputs, component, options)?,
+            plot: cost_figure(data, figure, options)?,
         })?;
         count.summary += 2;
         if selection.assignment_figures {
-            for (kind, result) in family_results(inputs, component.output_column()) {
-                let candidates = result.candidates.as_deref().unwrap_or_default();
-                for (position, candidate) in candidates.iter().enumerate() {
-                    // A candidate without bounds was rejected before any cost search.
-                    let Some(bounds) = &candidate.bounds else {
+            for family in &figure.families {
+                for (position, assignment) in family.assignments.iter().enumerate() {
+                    // An assignment without a cost search gets no figure.
+                    if !assignment.searched {
                         continue;
-                    };
+                    }
                     sink(NamedPlot {
-                        name: format!("{folder}/{}/assignment-{}", kind.as_str(), position + 1),
-                        plot: assignment_figure(
-                            inputs, &drawables, component, kind, candidate, bounds, options,
-                        )?,
+                        name: format!(
+                            "{folder}/{}/assignment-{}",
+                            family.kind.as_str(),
+                            position + 1
+                        ),
+                        plot: assignment_figure(data, figure, family.kind, assignment, options)?,
                     })?;
                     count.case += 1;
                 }
             }
         }
-        if let Some(study) = inputs.metaheuristic {
+        if let Some(study) = &figure.metaheuristic {
             sink(NamedPlot {
                 name: format!("{folder}/metaheuristic-run-distributions"),
-                plot: run_distribution_figure(
-                    &study[component.output_column()],
-                    component,
-                    options,
-                )?,
+                plot: run_distribution_figure(study, component, options)?,
             })?;
             count.summary += 1;
         }

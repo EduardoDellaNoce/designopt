@@ -125,6 +125,7 @@ fn small_frame(standard_deviation: f64, acquisition: Option<Vec<f64>>) -> Bayesi
                 scale: 1.0,
                 scale_label: "objective range".into(),
             }),
+            acquisition_kind: designopt_plotting::BayesianScoreKind::Acquisition,
         },
     }
 }
@@ -277,6 +278,7 @@ fn frame_band_and_acquisition_decisions_match_the_reference_vector() {
                         scale: expected["objective_scale"].as_f64().expect("scale"),
                         scale_label: "objective range".into(),
                     }),
+                    acquisition_kind: designopt_plotting::BayesianScoreKind::Acquisition,
                 },
             };
             let (low, high) = frame.interval_95();
@@ -350,6 +352,7 @@ fn history_points_and_gaps_match_the_reference_vector() {
                     iteration: record["iteration"].as_u64().expect("iteration") as usize,
                     objective_value: record["objective_value"].as_f64().expect("value"),
                     predicted_improvement: numbers(&record["predicted_improvement"]),
+                    acquisition_kind: designopt_plotting::BayesianScoreKind::Acquisition,
                 })
                 .collect(),
             n_iterations: case["n_iterations"].as_u64().expect("count") as usize,
@@ -439,6 +442,7 @@ fn history_view_rejects_a_caller_axis_scale() {
             iteration: 1,
             objective_value: 0.5,
             predicted_improvement: vec![0.3, 0.2],
+            acquisition_kind: designopt_plotting::BayesianScoreKind::Acquisition,
         }],
         n_iterations: 1,
     };
@@ -453,4 +457,89 @@ fn history_view_rejects_a_caller_axis_scale() {
     ));
     let plot = bayesian_history_svg(&history, &options, &PlotOptions::default()).unwrap();
     assert_eq!((plot.plotted, plot.skipped), (3, 0));
+}
+
+/// Under modeled feasibility, the frame and history views name the plotted score by its kind.
+///
+/// Fixture: the two-point frame of `small_frame` with the panel kinds `FeasibilityWeighted` (expected
+/// improvement, `EI`) and `Feasibility`, and a history whose two records have the kinds `Feasibility`
+/// (iteration 1) and `FeasibilityWeighted` (iteration 2), the kinds of the DesignOptPy label test. The
+/// frames hold the texts of the table "Texts of the P23 views by score kind": the vertical label
+/// `EI × PF` or `probability of` / `feasibility`, the first title line of the kind, and the second line
+/// `of the previous models; dotted line: selected design`. The history holds the vertical label
+/// `largest` / `search score`, the panel title line `diamonds: acquisition × PF; squares: PF alone; PF:
+/// probability of feasibility`, and the two legend labels. `acquisition_series` gives one series of one
+/// point per kind in the kind order (feasibility weighted, then feasibility), and neither series draws a
+/// line, so no line joins the two kinds.
+///
+/// Regression: a feasibility-weighted score labeled as plain expected improvement, or a history line that
+/// joins scores of different kinds.
+#[test]
+fn modeled_feasibility_texts_follow_the_score_kind() {
+    use designopt_plotting::BayesianScoreKind;
+    let plot = PlotOptions::default();
+    let options = BayesianFigureOptions::default();
+    let mut weighted = small_frame(0.1, Some(vec![0.2, 0.4]));
+    weighted.acquisition.acquisition_kind = BayesianScoreKind::FeasibilityWeighted;
+    let svg = bayesian_frame_svg(&weighted, &options, &plot).unwrap().svg;
+    assert!(svg.contains("EI × PF"), "{svg}");
+    assert!(
+        svg.contains("acquisition: expected improvement (EI) × probability of feasibility (PF)")
+    );
+    assert!(svg.contains("of the previous models; dotted line: selected design"));
+
+    let mut feasibility = small_frame(0.1, Some(vec![0.2, 0.4]));
+    feasibility.acquisition.acquisition_kind = BayesianScoreKind::Feasibility;
+    let svg = bayesian_frame_svg(&feasibility, &options, &plot)
+        .unwrap()
+        .svg;
+    assert!(svg.contains("probability of"));
+    assert!(
+        svg.contains("acquisition: probability of feasibility (PF); no feasible observation yet")
+    );
+    assert!(svg.contains("of the previous models; dotted line: selected design"));
+
+    let history = BayesianHistory {
+        initial_objective_value: Some(0.0025),
+        records: vec![
+            BayesianHistoryRecord {
+                iteration: 1,
+                objective_value: 0.0025,
+                predicted_improvement: vec![0.457, 0.401, 0.463],
+                acquisition_kind: BayesianScoreKind::Feasibility,
+            },
+            BayesianHistoryRecord {
+                iteration: 2,
+                objective_value: 0.09,
+                predicted_improvement: vec![0.069, 0.049, 0.008],
+                acquisition_kind: BayesianScoreKind::FeasibilityWeighted,
+            },
+        ],
+        n_iterations: 2,
+    };
+    let series = history.acquisition_series();
+    assert_eq!(series.len(), 2);
+    assert_eq!(series[0].0, BayesianScoreKind::FeasibilityWeighted);
+    assert_eq!(series[0].1, vec![[2.0, 0.069]]);
+    assert_eq!(series[1].0, BayesianScoreKind::Feasibility);
+    assert_eq!(series[1].1, vec![[1.0, 0.463]]);
+    let history_plot = PlotOptions {
+        height: 260,
+        ..PlotOptions::default()
+    };
+    let svg = bayesian_history_svg(&history, &options, &history_plot)
+        .unwrap()
+        .svg;
+    assert!(svg.contains("search score"));
+    assert!(svg.contains("largest search score among the candidates of each iteration"));
+    assert!(
+        svg.contains(
+            "diamonds: acquisition × PF; squares: PF alone; PF: probability of feasibility"
+        )
+    );
+    assert!(svg.contains("largest PF (no feasible observation yet)"));
+    assert!(svg.contains("largest acquisition × PF"));
+    // One point per kind: neither series draws a line, so no line joins the two kinds.
+    assert_eq!(path_of(&svg, "largest-feasibility-weighted-line"), "");
+    assert_eq!(path_of(&svg, "largest-feasibility-line"), "");
 }

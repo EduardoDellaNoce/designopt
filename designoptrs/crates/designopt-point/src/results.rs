@@ -46,6 +46,14 @@ pub enum OptimizationStatus {
     Stopped,
     /// Internal arithmetic could not produce finite stationarity or descent evidence.
     NumericalError,
+    /// The model-fit budget of a surrogate-based solver denied a model fit
+    /// (`BayesianOptions::max_model_fits`). A work budget of the surrogate stopped the run; it is not
+    /// a convergence or budget success. It is independent of the evaluation budget (`MaxEvaluations`).
+    MaxModelFits,
+    /// The acquisition-row budget of a surrogate-based solver denied an acquisition request
+    /// (`BayesianOptions::max_acquisition_rows`). A work budget of the surrogate stopped the run; it is
+    /// not a convergence or budget success. It is independent of the evaluation budget.
+    MaxAcquisitionRows,
 }
 
 impl OptimizationStatus {
@@ -70,6 +78,8 @@ impl OptimizationStatus {
             Self::Stalled => "stalled",
             Self::Stopped => "stopped",
             Self::NumericalError => "numerical_error",
+            Self::MaxModelFits => "max_model_fits",
+            Self::MaxAcquisitionRows => "max_acquisition_rows",
         }
     }
 }

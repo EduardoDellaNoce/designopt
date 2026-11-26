@@ -444,11 +444,17 @@ The removed model-fit and consecutive-empty-round caps have no aliases.
 Termination distinguishes completed iterations, evaluation-budget exhaustion, and no novel designs.
 Actual physical calls/rows, trainer calls, proposal rounds, and prediction work remain separate counts.
 `completed_rounds` counts productive physical updates; `proposal_rounds` also counts empty requested rounds.
+`ClassifierActiveLearningResult::proposal_rounds` (the SVM and classifier trainers) has the same meaning: each round
+that passed the budget check counts once, its retry pool included, also without a retained history.
 
 Candidate strategies expose random acquisitions, boundary margins, regional uncertainty, and top-down combinations.
 Boundary and exploration quotas rank independently; their scores can have different units.
 `BayesianUncertaintyStrategy` evaluates the novel maximum of each output in output order, within the evaluation budget.
 It ignores `batch_size` and does not rank deviations across outputs, because the outputs can have different scales.
+Both Bayesian routes keep per-start optimizer evidence: `AcquisitionOptimizationResult::trials` of the basic route
+(one `SamplingOptimizationTrial` per start and output, output-major, also in the final empty round) and
+`BayesianOptimizationBatch::trials` of the configurable workflow route. The basic records sum to the combined
+`predictor_rows` and `optimizer_iterations`.
 `gaussian_straddle_acquisition` is a response-unit margin, not a probability.
 The removed Gaussian misclassification-probability interface has no alias.
 General binding calls default its exploration factor to zero; optimal limit sampling defaults to 0.5.

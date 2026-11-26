@@ -781,6 +781,7 @@ fn bayesian_history_text_follows_the_size_options() {
             iteration: 1,
             objective_value: 0.5,
             predicted_improvement: vec![0.3, 0.2],
+            acquisition_kind: designopt_plotting::BayesianScoreKind::Acquisition,
         }],
         n_iterations: 1,
     };

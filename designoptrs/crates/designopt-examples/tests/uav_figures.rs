@@ -20,6 +20,7 @@ use designopt_examples::uav_product_family::{
     component_family_design, independent_designs, metaheuristic_study, qualify_seeds,
     solution_spaces, study_stream,
 };
+use designopt_examples::uav_results::UavFigureData;
 use designopt_examples::uav_seed_search::{UavProblem, uav_problem};
 use designopt_plotting::{FigureFormat, NamedPlot};
 use designopt_sso::family::FamilyOptimizationResult;
@@ -245,15 +246,16 @@ fn draw(inputs: &UavFigureInputs<'_>, selection: FigureSelection) -> (Vec<NamedP
 }
 
 /// Draw the figures of `inputs` with `selection` and `options`, and return the figures that the sink received, with
-/// the count.
+/// the count. The figures read the figure data of the study (`UavFigureData::from_study`), as the binary draws them.
 fn draw_with(
     inputs: &UavFigureInputs<'_>,
     selection: FigureSelection,
     options: &UavFigureOptions,
 ) -> (Vec<NamedPlot>, FigureCount) {
     let mut figures = Vec::new();
+    let data = UavFigureData::from_study(inputs).unwrap();
     let count = write_family_figures(
-        inputs,
+        &data,
         &selection,
         options,
         &mut |figure| {
@@ -279,6 +281,45 @@ fn component_folders() -> Vec<String> {
             )
         })
         .collect()
+}
+
+/// The figure data of a study round-trip through their JSON form and draw the same named figures again.
+///
+/// Fixture: the small study of `Study::run` with step 4 and step 6. `UavFigureData::from_study` builds the data;
+/// `from_json(to_json())` reads them back. Expected: the two JSON values are equal (exact `serde_json::Value`
+/// equality), and drawing both records with every case figure gives the same figure names in the same order and the
+/// same SVG text for each figure.
+///
+/// Regression: a value of a live run that the JSON form loses, so a redraw draws other figures than the run.
+#[test]
+fn study_figure_data_round_trips_and_draws_the_same_figures() {
+    let study = Study::run();
+    let data = UavFigureData::from_study(&study.inputs()).unwrap();
+    let value = data.to_json();
+    let read = UavFigureData::from_json(&value).unwrap();
+    assert_eq!(read.to_json(), value);
+    let selection = FigureSelection {
+        assignment_figures: true,
+        search_metric_figures: true,
+    };
+    let draw_data = |record: &UavFigureData| -> Vec<(String, String)> {
+        let mut figures = Vec::new();
+        write_family_figures(
+            record,
+            &selection,
+            &UavFigureOptions::default(),
+            &mut |figure| {
+                figures.push((figure.name, figure.plot.svg));
+                Ok(())
+            },
+            &mut |_| {},
+        )
+        .unwrap();
+        figures
+    };
+    let live = draw_data(&data);
+    assert!(!live.is_empty());
+    assert_eq!(draw_data(&read), live);
 }
 
 /// Every component gets its summary figures, and each figure is a complete SVG document.
