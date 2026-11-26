@@ -6,7 +6,9 @@
 
 - Add seven lessons, the ports of the DesignOptPy lessons with the same stems. Each one checks its exact reference,
   returns an error that names a failed check, sets the log threshold `Info` as its DesignOptPy counterpart does, and
-  reads its options (`--help` lists them) before the run folder exists:
+  reads its options (`--help` lists them) before the run folder exists. The lessons read the command line with
+  `std::env::args_os`, so an `--output` directory that is not valid Unicode works, and a non-Unicode option or value
+  is an input error. The seven lessons:
   - `product_family_clique_policies` compares the four clique policies on five site families with a known minimum
     group count (`--evaluation-budget N` or `none`, default 10000). A saved run writes `clique-policy-evidence.csv`
     with the header and value rules of DesignOptPy (lowercase Booleans, six-decimal seconds, `\n` line ends).

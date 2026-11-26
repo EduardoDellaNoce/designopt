@@ -89,11 +89,16 @@ fn arguments() -> Result<Option<Arguments>> {
         },
     );
     let (mut number_variants, mut evaluation_budget, mut solver_iterations) = (3, 8, 5);
-    let mut inputs = std::env::args().skip(1);
-    while let Some(flag) = inputs.next() {
-        if run.accept(&flag, &mut inputs)? {
+    // `args_os` keeps a non-Unicode word, such as a Windows path with an unpaired surrogate, as an `OsString`.
+    // `args` would panic on that word, so `--output` passes the directory to `RunOptions` unchanged.
+    let mut inputs = std::env::args_os().skip(1);
+    while let Some(argument) = inputs.next() {
+        if run.accept(&argument, &mut inputs)? {
             continue;
         }
+        // Every option name is ASCII, so the lossy text of a non-Unicode word matches no option and only shows in
+        // the error message.
+        let flag = argument.to_string_lossy();
         if flag == "--help" || flag == "-h" {
             // The help text prints before a run starts, so no run folder records it.
             println!(
@@ -107,7 +112,7 @@ fn arguments() -> Result<Option<Arguments>> {
             );
             return Ok(None);
         }
-        let (target, accepted, message) = match flag.as_str() {
+        let (target, accepted, message) = match flag.as_ref() {
             "--number-variants" => (&mut number_variants, 1..=5, VARIANTS_MESSAGE),
             "--evaluation-budget" => (&mut evaluation_budget, 0..=usize::MAX, BUDGET_MESSAGE),
             "--solver-iterations" => (&mut solver_iterations, 1..=usize::MAX, ITERATIONS_MESSAGE),
@@ -117,9 +122,12 @@ fn arguments() -> Result<Option<Arguments>> {
                 )));
             }
         };
+        // Every value is numeric, so the lossy text of a non-Unicode value fails its domain check.
         let value = inputs
             .next()
-            .ok_or_else(|| DesignOptError::InvalidInput(format!("{flag} requires a value")))?;
+            .ok_or_else(|| DesignOptError::InvalidInput(format!("{flag} requires a value")))?
+            .to_string_lossy()
+            .into_owned();
         *target = checked_count(&value, accepted, message)?;
     }
     Ok(Some(Arguments {

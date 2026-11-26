@@ -46,12 +46,17 @@ fn arguments() -> Result<Option<Arguments>> {
         },
     );
     let mut evaluation_budget = Some(10_000);
-    let mut inputs = std::env::args().skip(1);
-    while let Some(flag) = inputs.next() {
-        if run.accept(&flag, &mut inputs)? {
+    // `args_os` keeps a non-Unicode word, such as a Windows path with an unpaired surrogate, as an `OsString`.
+    // `args` would panic on that word, so `--output` passes the directory to `RunOptions` unchanged.
+    let mut inputs = std::env::args_os().skip(1);
+    while let Some(argument) = inputs.next() {
+        if run.accept(&argument, &mut inputs)? {
             continue;
         }
-        match flag.as_str() {
+        // Every option name is ASCII, so the lossy text of a non-Unicode word matches no option and only shows in
+        // the error message.
+        let flag = argument.to_string_lossy();
+        match flag.as_ref() {
             "--help" | "-h" => {
                 // The help text prints before a run starts, so no run folder records it.
                 println!(
@@ -63,9 +68,14 @@ fn arguments() -> Result<Option<Arguments>> {
                 return Ok(None);
             }
             "--evaluation-budget" => {
-                let value = inputs.next().ok_or_else(|| {
-                    DesignOptError::InvalidInput("--evaluation-budget requires a value".into())
-                })?;
+                // The lossy text of a non-Unicode value is neither `none` nor an integer, so it fails the check.
+                let value = inputs
+                    .next()
+                    .ok_or_else(|| {
+                        DesignOptError::InvalidInput("--evaluation-budget requires a value".into())
+                    })?
+                    .to_string_lossy()
+                    .into_owned();
                 evaluation_budget = if value == "none" {
                     None
                 } else {
