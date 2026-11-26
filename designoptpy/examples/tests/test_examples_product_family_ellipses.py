@@ -373,6 +373,54 @@ def test_ellipse_family_reports_only_verified_designs() -> None:
     )
 
 
+def test_ellipse_family_reports_a_singleton_search_miss_and_continues(tmp_path: Path) -> None:
+    """A product without a witness makes the heuristic incomplete, and the other methods run.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary parent of the run folder.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The one product is a tiny circle around the corner ``(1, 1)`` of the design space. Its
+    region accepts the corner, but the default witness search finds no design in it. The clique
+    search then stops with an error. That stop is a search miss, which proves nothing, so the
+    study must report the product as unresolved, run no heuristic cost solve, and still run the
+    exhaustive and genetic searches.
+
+    Regression: a singleton search miss that aborts ``run()`` instead of returning the
+    incomplete heuristic result.
+    """
+    corner = [[1.0000001, 1.0000001, 1.4143549837293326e-7, 1.4143549837293326e-7, 0.0]]
+    result = run(
+        ellipses=corner,
+        number_runs=1,
+        generations=1,
+        results_folder=tmp_path,
+        show_figures=False,
+    )
+    assert result.regions[0].classify(np.array([[1.0, 1.0]])).is_inside[0]
+    assert result.heuristic_grouping is None
+    assert result.heuristic_optimization is None
+    assert result.heuristic_unresolved == (0,)
+    assert result.exhaustive is not None
+    assert len(result.metaheuristic_runs) == 1
+    (folder,) = (tmp_path / "product_family_ellipses").iterdir()
+    results = read_run_results(folder / RUN_RESULTS_FILE)["results"]
+    assert isinstance(results, dict)
+    assert results["complete"] is True
+    heuristic = results["heuristic"]
+    assert isinstance(heuristic, dict)
+    assert heuristic["unresolved_products"] == [0]
+    assert heuristic["cost"] == math.inf
+
+
 def test_ellipse_family_run_folder_holds_record_and_figures(tmp_path: Path) -> None:
     """A run folder holds the console copy, three figures, and a complete ``Results.json``.
 

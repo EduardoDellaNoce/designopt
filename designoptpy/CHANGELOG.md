@@ -601,8 +601,10 @@ Each component distribution and the X-Ray application has its own changelog:
   variables in `[0, 1]^2`. The study compares three product-family searches with the cost `family_cost` (0.1 per component variant
   plus the product-weighted design sizes): the clique heuristic with one cost solve of its assignment, the pattern validation with
   the cost solve of every witnessed assignment, and repeated genetic-algorithm runs (default: all three methods and 5 runs with
-  population 3 and 10 generations, seed 4). It teaches that the fewest component variants are not the cheapest assignment (2 variants
-  at about 2.034 against 3 at about 1.951), that the enumeration grows with the Bell number (`maximum_assignments` refuses a larger
+  population 3 and 10 generations, seed 4). When the clique search finds no witnessed group for a product and the witness search of
+  the product alone also misses, the heuristic reports that product in `heuristic_unresolved` (a search miss proves nothing), runs
+  no cost solve, and the other methods still run. It teaches that the fewest component variants are not the cheapest assignment
+  (2 variants at about 2.034 against 3 at about 1.951), that the enumeration grows with the Bell number (`maximum_assignments` refuses a larger
   request before any work), and that a genetic search reaches the best assignment in some runs only. `ellipse_sampling_box` returns the
   tight axis-aligned bounding box of an ellipse or ellipsoid, clipped to the design space; it is the sampling box of each region. The
   study prints every verified cost with its verification evidence, draws `ellipse_regions.png`, `family_designs.png`, and

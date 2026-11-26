@@ -23,6 +23,9 @@ The study compares three ways to choose the assignment:
 1. Heuristic: a clique search covers the products with few groups, and one cost solve optimizes
    the shared designs of that one assignment. It proves that its groups can share a design. It
    does not prove that fewer groups are impossible or that its assignment is the cheapest.
+   When the clique search finds no witnessed group for a product and the witness search of the
+   product alone also misses, no assignment covers every product. The heuristic then names that
+   product as unresolved and runs no cost solve; the other methods still run.
 2. Exhaustive: the commonality validation searches a witness for every sharing pattern, level by
    level. Every assignment whose groups are witnessed patterns is then optimized, and the
    cheapest verified cost wins. A pattern is *certified infeasible* when a proof shows that its
@@ -106,6 +109,7 @@ from designoptpy.sso.family import (
     SubproblemResult,
     bell_number,
     clique_compatible_groups,
+    find_common_design,
     optimize_component_product_family_exhaustive,
     optimize_component_product_family_metaheuristic_runs,
     scipy_bounded_optimizer,
@@ -159,6 +163,8 @@ _DESIGN_MESSAGE: Final = (
     "design must be a finite vector whose width divides evenly into the assignment groups"
 )
 _GROUP_MARKERS: Final = ("o", "s", "^", "D")
+# The clique search raises this error when its last fallback, one product alone, has no witness.
+_NO_SINGLETON_WITNESS: Final = "common_design search could not establish a feasible singleton"
 
 
 def ellipse_sampling_box(ellipse: Ellipsoid, design_space: Box) -> Box:
@@ -558,12 +564,18 @@ class EllipseFamilyResult(ImmutableArrayRecord):
     regions : tuple[AnalyticalRegion, ...]
         Ellipse regions of the products, kept as the given objects (opaque metadata).
     heuristic_grouping : CliqueGroupingResult | None
-        Clique cover with its witnesses, envelope bounds, and counters (``diagnostics``);
-        ``None`` when the heuristic was disabled.
+        Complete clique cover with its witnesses, envelope bounds, and counters
+        (``diagnostics``); ``None`` when the heuristic was disabled, and also when the clique
+        search stopped at a product without a witness (``heuristic_unresolved`` not empty),
+        because the stopped search returns no cover.
     heuristic_optimization : ExhaustiveFamilyResult | None
         Cost solve of the one heuristic assignment; ``None`` when the heuristic was disabled,
-        and also after an enabled heuristic whose cover is incomplete
-        (``heuristic_grouping.complete`` false), because a partial assignment has no cost.
+        and also when the heuristic has no assignment of every product
+        (``heuristic_unresolved`` not empty), because a partial assignment has no cost.
+    heuristic_unresolved : tuple[int, ...]
+        Zero-based products whose witness search alone missed, after such a product stopped
+        the clique search; ``()`` when the heuristic covered every product or was disabled. A
+        search miss proves nothing: the product can still have a feasible design.
     commonality : CommonalityValidationResult | None
         Witnessed, certified-infeasible, and unresolved sharing patterns; ``None`` when the
         exhaustive search was disabled.
@@ -604,6 +616,7 @@ class EllipseFamilyResult(ImmutableArrayRecord):
     heuristic_optimization: ExhaustiveFamilyResult | None = field(
         default=None, metadata={"immutable": "opaque"}
     )
+    heuristic_unresolved: tuple[int, ...] = ()
     commonality: CommonalityValidationResult | None = field(
         default=None, metadata={"immutable": "opaque"}
     )
@@ -1210,6 +1223,12 @@ def run(
     nothing; an assignment with an unresolved group is not optimized. Every reported cost
     belongs to a verified design, but each cost solve is local, so no result certifies a global
     optimum. The genetic algorithm can stop before it finds the best assignment.
+
+    Incomplete heuristic: the clique search raises ``ValueError`` when it finds no witnessed
+    group for a product and the witness search of the product alone also misses. The call does
+    not treat that stop as an error. It searches each product alone again and reports the
+    products without a witness (``heuristic_unresolved``). It runs no heuristic cost solve and
+    continues with the other methods.
     """
     rows = _checked_ellipses(ellipses)
     regions = ellipse_regions(rows)
@@ -1271,6 +1290,7 @@ def run(
     }
     grouping: CliqueGroupingResult | None = None
     heuristic: ExhaustiveFamilyResult | None = None
+    heuristic_unresolved: tuple[int, ...] = ()
     commonality: CommonalityValidationResult | None = None
     exhaustive: ExhaustiveFamilyResult | None = None
     runs: tuple[MetaheuristicFamilyResult, ...] = ()
@@ -1336,23 +1356,39 @@ def run(
         if flags["run_heuristic"]:
             print("Heuristic: clique cover of the pairwise compatibility graph.", flush=True)
             method_started = time.perf_counter()
-            grouping = clique_compatible_groups(regions)
-            diagnostics = grouping.diagnostics
-            covered = (
-                ""
-                if grouping.complete
-                else (f" of the covered products {_products(grouping.variant_indices or ())}")
-            )
-            # A search miss found neither a witness nor a proof; it proves nothing.
-            misses = diagnostics.search_misses
-            print(
-                f"  method {diagnostics.selected_method}, {diagnostics.common_design_evaluations}"
-                f" common-design searches ({misses} search miss{'' if misses == 1 else 'es'}), "
-                f"groups {grouping.assignment.groups} = {grouping.assignment.number_of_groups} "
-                f"component variants{covered}",
-                flush=True,
-            )
-            if grouping.complete:
+            try:
+                grouping = clique_compatible_groups(regions)
+            except ValueError as error:
+                # A product without a witnessed group, whose search alone also misses, stops the
+                # clique search with this error, and the search returns no cover. The stop is a
+                # search miss, not an input error: the study reports it and runs the other methods.
+                if str(error) != _NO_SINGLETON_WITNESS:
+                    raise
+                # The default witness search is deterministic, so a new search of each product
+                # alone finds the products without a witness. An ellipse region never gets a
+                # proof of infeasibility alone: its sampling box is never empty, and the
+                # linear-program test applies only to planar and box regions.
+                heuristic_unresolved = tuple(
+                    index
+                    for index, region in enumerate(regions)
+                    if find_common_design([region]).search_miss
+                )
+                if not heuristic_unresolved:
+                    raise
+            if grouping is not None:
+                # Without an evaluation budget or a cancellation, a returned cover is complete.
+                assert grouping.complete
+                diagnostics = grouping.diagnostics
+                # A search miss found neither a witness nor a proof; it proves nothing.
+                misses = diagnostics.search_misses
+                print(
+                    f"  method {diagnostics.selected_method}, "
+                    f"{diagnostics.common_design_evaluations} common-design searches ({misses} "
+                    f"search miss{'' if misses == 1 else 'es'}), groups "
+                    f"{grouping.assignment.groups} = {grouping.assignment.number_of_groups} "
+                    "component variants",
+                    flush=True,
+                )
                 lower = np.concatenate([bounds[0] for bounds in grouping.bounds])
                 upper = np.concatenate([bounds[1] for bounds in grouping.bounds])
                 start = np.concatenate(grouping.designs)
@@ -1375,33 +1411,37 @@ def run(
                         f"[{block[0]:.4f}, {block[1]:.4f}]" for block in blocks
                     )
                 print(f"{line}; {heuristic_seconds:.1f} s", flush=True)
-                record = _candidate_record(candidate)
+                record = {
+                    **_candidate_record(candidate),
+                    "covered_products": list(grouping.variant_indices or ()),
+                    "unresolved_products": list(grouping.unresolved_variants),
+                    "selected_method": diagnostics.selected_method,
+                    "common_design_searches": diagnostics.common_design_evaluations,
+                    "search_misses": diagnostics.search_misses,
+                }
             else:
-                # A singleton search missed, so the cover is partial. A partial assignment
-                # does not cover every product, and the cost workflow rejects it.
+                # No assignment covers every product, and the cost workflow rejects a partial
+                # one. The stopped clique search returns no counters, so they are unavailable.
                 heuristic_seconds = time.perf_counter() - method_started
                 print(
                     "  unresolved (search miss, proves nothing): products "
-                    f"{_products(grouping.unresolved_variants)}; the heuristic has no "
+                    f"{_products(heuristic_unresolved)}; the heuristic has no "
                     f"assignment of every product; {heuristic_seconds:.1f} s",
                     flush=True,
                 )
                 record = {
-                    "assignment": list(grouping.assignment.groups),
+                    "assignment": None,
                     "design": None,
                     "cost": math.inf,
                     "source": None,
                     "rejection_reason": None,
+                    "covered_products": [],
+                    "unresolved_products": list(heuristic_unresolved),
+                    "selected_method": None,
+                    "common_design_searches": None,
+                    "search_misses": None,
                 }
-            results["heuristic"] = {
-                **record,
-                "covered_products": list(grouping.variant_indices or ()),
-                "unresolved_products": list(grouping.unresolved_variants),
-                "selected_method": diagnostics.selected_method,
-                "common_design_searches": diagnostics.common_design_evaluations,
-                "search_misses": diagnostics.search_misses,
-                "seconds": heuristic_seconds,
-            }
+            results["heuristic"] = {**record, "seconds": heuristic_seconds}
             checkpoint()
 
         # Step 3: validate every sharing pattern, then optimize every witnessed assignment.
@@ -1730,6 +1770,7 @@ def run(
         regions=regions,
         heuristic_grouping=grouping,
         heuristic_optimization=heuristic,
+        heuristic_unresolved=heuristic_unresolved,
         commonality=commonality,
         exhaustive=exhaustive,
         metaheuristic_runs=runs,

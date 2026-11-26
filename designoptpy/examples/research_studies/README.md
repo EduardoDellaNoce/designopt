@@ -49,6 +49,8 @@ Model:
 
 What it prints: the ellipses with their sampling boxes, then the result of each method.
 The clique heuristic covers the products with few groups and optimizes that one assignment.
+When the clique search finds no witnessed group for a product and the witness search of the product alone also misses, no assignment covers every product:
+the heuristic names that product as unresolved, runs no cost solve, and the other methods still run.
 The exhaustive search validates every sharing pattern (witnessed, certified infeasible, or unresolved) and optimizes every assignment of witnessed groups.
 The genetic algorithm runs five independent searches of the assignments.
 Each cost line says whether the solver design passed the verification or the start design was kept, with the rejection reason.
