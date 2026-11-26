@@ -1545,6 +1545,9 @@ The population stage views and the Bayesian progress frames draw retained record
 views and as animation frames of one size, one per retained record. The Bayesian history view draws
 the retained scalars of a run and breaks its lines at retention gaps.
 The point-result views draw supplied trajectories; `designopt_point::trajectory` converts solver results.
+The lessons `point_progress_views` and `population_progress_views` of `designopt-examples` convert their solver
+results with the module `progress_views` and write each progress view as a static SVG view and a frame sequence for the
+slider of the figure index.
 The learning-progress figures reconstruct the observed designs of a round without a model snapshot from the supplied
 rounds (the initial designs and the designs of earlier rounds), but never a model state: such a round shows no
 predicted boundary.

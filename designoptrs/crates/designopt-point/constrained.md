@@ -3,6 +3,8 @@
 The constrained methods minimize a scalar objective with inequality and equality residuals.
 Inequalities use `c(x) <= 0`. Equalities use `h(x) = 0`.
 All numerical models and solvers run in Rust.
+The lessons `point_constrained_search` and `programming_solver_demos` of `designopt-examples` compare SLP, SQP, penalty,
+augmented-Lagrangian, barrier, and moving-asymptotes runs on problems with known optima and check each run independently.
 
 ## Inputs, callbacks, and evidence
 

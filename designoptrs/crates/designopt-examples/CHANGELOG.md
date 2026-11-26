@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-### Point-optimization lessons
+### Point-optimization lessons (breaking)
 
 - `inspect_optimization_decisions` adds Bayesian optimization on the Forrester function `(6x - 2)^2 sin(12x - 4)`
   and saves its progress frames, as the DesignOptPy lesson does. The new section calls
@@ -45,8 +45,7 @@
   rows, the SQP work counts, and the four comparison sentences, and saves the five result dashboards with their contour
   and surface background. It returns an error when a default run misses its reference or an experiment sentence would
   be false. The native simplex keeps its basis multipliers after a stopped run, so the one-pivot line prints them,
-  where DesignOptPy prints `unavailable`. No `Results.json` yet: the shared results writer of the examples is not on this
-  base. Result signal: none.
+  where DesignOptPy prints `unavailable`. Result signal: none.
 - Add the lesson `pareto_search_demo` (module and binary), the port of the DesignOptPy lesson of the same name: Pareto
   search on two squared distances with `x1 >= 0.25`, whose front `sqrt(f1) + sqrt(f2) = 1` and hypervolume
   `EXACT_FRONT_HYPERVOLUME = 1251/1536` are known. `check_front` returns a `FrontCheck` (largest `|x2|`, largest
@@ -54,7 +53,37 @@
   matches the DesignOptPy reference vector `G105-front-checks.json`. `pareto_search_demo(&ParetoDemoOptions, seed)`
   returns a `ParetoDemoResult` with the public Pareto status. The binary takes `--seed`, `--max-iterations`, and
   `--population-size` (at least 2), runs the default search and the targets 0.8 and 0.82, and saves
-  `pareto_archive.svg` and `front_check.svg`. No `Results.json` yet, as above. Result signal: none.
+  `pareto_archive.svg` and `front_check.svg`. Result signal: none.
+- Add the lessons `point_gradient_search` (steepest descent, conjugate gradients, quasi-Newton, and modified Newton in the
+  Rosenbrock valley) and `point_constrained_search` (SLP, SQP, penalty, augmented Lagrangian, and barrier on the valley
+  cut by `x1 <= 0.5`), the ports of the DesignOptPy lessons of the same names. Each run is checked with
+  `summarize_point_result`; the lessons print the comparison table, the Hessian at the minimum or at the start, the
+  conjugate-gradient status sentence or the augmented-Lagrangian multiplier, and save `search_paths.svg` and
+  `objective_error.svg`. The penalty and barrier inner quasi-Newton searches use the absolute step `1e-8`
+  (`use_relative_step_size: false`), so the barrier stencil stays inside the constraint. Options: `--initial-design`,
+  `--max-iterations`, and for the constrained lesson `--move-limit` and `--relative-move-limit`, each checked before
+  the run folder opens. Each lesson returns an error when one of its documented deterministic checks fails, also with
+  changed options. Result signal: none.
+- **Breaking:** `population_search` is renamed `point_population_search`, without an alias; its defaults follow the
+  DesignOptPy lesson (40/10/10 members, mutation rate 0.3, crossover rate 0.8, mutation factor 0.85, crossover
+  probability 0.52, velocity bound 0.125), and its stability line uses the general order-2 test
+  `swarm_order_two_terms`. Before, all three searches had 40 members, the bound was 0.2, and the test
+  `c1 + c2 < 24 (1 - w^2)/(7 - 5 w)` was exact only for equal coefficients. The failed-test verdict now reads
+  "outside the order-2 region; contraction is not guaranteed". `--velocity-bound 0` is now an input error, and so are
+  `--cognitive` or `--social` above `1e150`; the new options `--initial-design`, `--seed`, and `--max-iterations` follow
+  the DesignOptPy keywords. The lesson now checks each run independently, prints the comparison table and the objective
+  rows of each search, saves `search_paths.svg` and `objective_error.svg`, and returns an error only for a design
+  outside the box. Printed results change (lesson output, not a library signal).
+- Add the lessons `point_progress_views` and `population_progress_views`, the ports of the DesignOptPy lessons of the
+  same names, and the module `progress_views` with the converters `gradient_steps`, `line_search_replay`
+  (`LineSearchReplay`), `constraint_replay` (`ConstraintReplay`), `objective_replay` (`ObjectiveReplay`), and
+  `population_frames`, and the run-folder frame writer `save_frames`. The lessons replay steepest descent, SQP, and a
+  summed two-objective search in the gradient, line-search, constraint, and scalarized-objective views, and four
+  population searches in the stage, population, and objective views; each view is saved as a static SVG and, except
+  the scalarized view, as a frame sequence that the figure index plays with a slider. The point lesson fails when SQP
+  misses `[1.5, 0.5]` by more than `1e-6`; the population lesson fails when a search does not record exactly
+  `--max-iterations` iterations (both population tolerances `None` disable the convergence test). The test
+  `steepest_descent_steps_convert_to_one_gradient_step_per_record` covers the gradient conversion. Result signal: none.
 
 ### Two-ellipse requirement spaces
 

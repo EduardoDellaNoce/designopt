@@ -5,6 +5,8 @@
 `least_squares` solves unconstrained nonlinear residual models.
 These modules use native Rust arithmetic, `ndarray` 0.17, and `nalgebra` 0.35.
 They do not invoke foreign numerical solvers.
+The lesson `programming_solver_demos` of `designopt-examples` solves a worked linear program and a worked quadratic
+program (by the callback route and the coefficient route) and checks both against hand-derived references.
 
 ## Linear and quadratic program inputs
 

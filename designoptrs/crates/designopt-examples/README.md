@@ -116,6 +116,9 @@ A lesson reads its command words before it creates the run folder, so an unknown
 The record does not contain the help text, which prints before a run starts, or the error message of a failed run.
 A run that fails after its folder exists keeps the lines that it recorded. It writes no figure index and opens nothing.
 The point tutorial, constrained recipe, and truss application also fail if their known analytic reference check fails.
+So do `programming_solver_demos`, `point_gradient_search`, `point_constrained_search`, `point_population_search`
+(box feasibility only), `point_progress_views`, and `population_progress_views`: each lesson names its checks in its
+file header, prints a `Check failed:` line for each failed check, saves its figures, and then returns the error.
 The point tutorial deliberately prints a budget-limited pattern-search result after its converged quadratic solve.
 
 ## Default runs
@@ -151,14 +154,19 @@ The debug multiple of the product-family study with `--fast-first-run` is not ti
 
 | Binary | Debug build | Release build |
 | --- | --- | --- |
-| tutorial_01_system_mapping, tutorial_04_multi_fidelity, tutorial_05_compensation, tutorial_06_point_optimization, tutorial_07_batch_analysis, tutorial_08_requirement_spaces, starting_recipes, population_search, global_compensation, application_beam_point, application_product_family, application_truss | about 0.1 to 0.2 | about 0.7 to 0.9 |
+| tutorial_01_system_mapping, tutorial_04_multi_fidelity, tutorial_05_compensation, tutorial_06_point_optimization, tutorial_07_batch_analysis, tutorial_08_requirement_spaces, starting_recipes, global_compensation, application_beam_point, application_product_family, application_truss | about 0.1 to 0.2 | about 0.7 to 0.9 |
 | application_xray, learning_response_boundary, application_bead_descent, tutorial_09_component_solution_space | about 0.2 to 0.5 | about 0.8 to 1 |
 | truss_movable_nodes, application_crash, data_to_model_to_solution_space | about 0.5 to 0.8 | about 0.8 to 1 |
+| point_gradient_search, point_constrained_search, point_population_search (two lesson figures with 201 by 201 contour grids) | about 0.5 to 0.9 | about 0.8 to 1 |
 | application_crash_workbook | about 0.9 | about 1.7 |
 | tutorial_02_box_solution_space (reference) | 1 | 1 |
+| point_progress_views (four views and three frame sequences) | about 1.3 | about 1.9 |
 | tutorial_03_surrogate_model | about 1.7 | about 1.1 |
 | inspect_optimization_decisions (Bayesian section: 600 acquisition searches in six iterations) | about 3 | about 2 |
+| programming_solver_demos (ten solves, five dashboards with 100 by 100 landscapes) | about 5 | about 3.3 |
 | application_xray_stored_data | about 5 | about 5 |
+| population_progress_views (six views and six frame sequences) | about 7.5 | about 5 |
+| pareto_search_demo (three searches of up to 100 generations with 40 members) | about 13 | about 2 |
 | bayesian_point_optimization | about 26 | about 8 |
 | application_continuous_area_stiffness `--fast-first-run` (not timed again, see below) | about 33 | about 7 |
 | application_continuous_area_stiffness (default study, estimated; not timed again) | about 40000 | about 9000 |
@@ -245,7 +253,13 @@ These short lessons cover the same topics as the DesignOptPy examples.
 | --- | --- | --- |
 | [data_to_model_to_solution_space](src/bin/data_to_model_to_solution_space.rs) | Fit a cross-validated linear surrogate to noisy data, grow a box with the surrogate, and check the box on the noise-free system. | Purity is a Monte Carlo estimate with a Wilson interval, not a proof. |
 | [inspect_optimization_decisions](src/bin/inspect_optimization_decisions.rs) | Read retained records of limited-memory BFGS, Nelder-Mead, box search, and Bayesian optimization; draw the Bayesian frames. | The quadratic minimum `[0.25, -0.5]` and the Forrester global minimum near `x = 0.7572` are known. |
-| [population_search](src/bin/population_search.rs) | Compare a genetic algorithm, differential evolution, and particle swarm on the Himmelblau function. Options set the swarm inertia, cognitive and social weights, and velocity bound. Each value must be a finite nonnegative number, and the binary checks this before any search runs. The file explains the order-2 stability condition of the swarm and gives an unstable setting as an exercise. | A work limit is not convergence. The best design is evidence, not a global proof. |
+| [point_gradient_search](src/bin/point_gradient_search.rs) | Compare steepest descent, conjugate gradients (Fletcher-Reeves), quasi-Newton, and modified Newton in the curved Rosenbrock valley on `[0, 1.5]^2` from `[0.1, 0.5]`. Check each run independently (`point_lessons`), print the Hessian at the minimum, and draw the search paths and the objective errors. Options: `--initial-design X1,X2`, `--max-iterations N`. Read tutorial 06 first. | Minimum `[1, 1]`, `f = 0`. Steepest descent stops at its limit; conjugate gradients stall near the minimum. One start does not rank the methods. |
+| [point_constrained_search](src/bin/point_constrained_search.rs) | Compare SLP, SQP, penalty, augmented Lagrangian, and barrier searches on the Rosenbrock valley cut by `x1 <= 0.5`; print the start Hessian and the augmented-Lagrangian multiplier. Options: `--initial-design X1,X2` (with `x1 < 0.5`), `--max-iterations N`, `--move-limit M`, `--relative-move-limit`. | Minimum `[0.5, 0.25]`, `f = 0.25`, multiplier 1. The penalty design lies about `9.5e-7` outside the constraint, close to the tolerance. |
+| [point_population_search](src/bin/point_population_search.rs) | Compare a genetic algorithm (40 members), differential evolution (10), and particle swarm (10, velocity bound 0.125) on the Himmelblau function; print the general order-2 stability test of the swarm and the objective rows of each search. Options: `--initial-design X1,X2`, `--seed N`, `--max-iterations N`, `--inertia W`, `--cognitive C1`, `--social C2`, `--velocity-bound FRACTION`, each checked before any search runs. | Four minima with `f = 0`. A work limit is not convergence, and one seed shows one random outcome. |
+| [programming_solver_demos](src/bin/programming_solver_demos.rs) | Solve five programs with hand-derived solutions (LP, QP by two routes, SLP, SQP, MMA) and four experiments (one pivot, a larger move limit, the finite-difference SQP Hessian, closer asymptotes); print the LP multipliers and the recovered QP coefficients; draw five result dashboards. | References `[4, 8]`/`-760`, `[2/3, 4/3]`/`-74/9`, and `[4/3, 2/3]`/`17/9`. A finite iteration limit and a stopping tolerance can leave an approximate result. |
+| [pareto_search_demo](src/bin/pareto_search_demo.rs) | Search two squared distances with `x1 >= 0.25`, compare the archive with the analytical front, and run the hypervolume targets 0.8 and 0.82. Options: `--seed N`, `--max-iterations N`, `--population-size N`. | Front `sqrt(f1) + sqrt(f2) = 1`, exact hypervolume `1251/1536`. The archive is a finite sample; neither the stall nor the target proves a complete front. |
+| [point_progress_views](src/bin/point_progress_views.rs) | Replay steepest descent, SQP, and a summed two-objective search in the gradient, line-search, constraint, and scalarized-objective views, with frame sequences for the index slider. Option: `--max-iterations N`. | The SQP design is `[1.5, 0.5]` on the boundary. The views replay saved records; only the backgrounds call the models again. |
+| [population_progress_views](src/bin/population_progress_views.rs) | Replay a genetic algorithm, differential evolution, and particle swarm on the Himmelblau function, and differential evolution on a three-variable sphere, in the stage, population, and objective views, with frame sequences. Options: `--max-iterations N`, `--seed N`. | Every search records exactly its iteration limit. The populations are random outcomes. |
 | [truss_movable_nodes](src/bin/truss_movable_nodes.rs) | Optimize the position of a free truss node for displacement, mass, and a combined score. | In this topology all three searches end on the lower coordinate bound. |
 | [application_xray_stored_data](src/bin/application_xray_stored_data.rs) | Evaluate the crash model once, bind the rows to X-Ray, and explore and trim them without a model. | Default 50000 rows, as in the Python example. Rows are tested designs only. |
 
@@ -567,6 +581,30 @@ products of steps 2 and 7 and the GA runs of step 6 on N threads with the same r
 progress lines of a product or run print together when it ends, in their usual order.
 With the bundled catalogue (the same files as the DesignOptPy catalogue), the native repair qualifies all five stored starts. The solver usually stops with `no_feasible_step` or `stalled`. The independent check, not the solver status, qualifies each seed.
 See [engineering_applications.md](engineering_applications.md) for units, interfaces, and remaining data-dependent qualification.
+
+## Check point-optimization lessons and replay their progress
+
+Four library modules hold the shared code of the point-optimization lessons, so tests reach it and the binaries keep
+their solver calls visible:
+
+- `point_lessons`: the independent check of one returned design and the comparison figures. `PointLesson` holds the
+  bounds and the analytical minima, and `PointRun` one solver run as plain data (`PointRun::from_gradient`,
+  `from_constrained`, `from_population`, and `from_program` copy a result). `summarize_point_result` evaluates the
+  original objective and constraints once more at the returned design, outside the solver counts, and reports the
+  largest constraint or bound excess, the verdict at one shared tolerance, the distance to the nearest analytical
+  minimum, and the objective error; a nonfinite design or objective gives `invalid_numerical_result`.
+  `lesson_table_lines` gives the comparison table, and `lesson_figures` draws the search paths on the objective contours
+  (`designopt_plotting::contour_overlay_svg`) and the objective error on a logarithmic axis. `swarm_order_two_terms`
+  gives both sides of the order-2 stability test of a particle swarm.
+- `programming_solver_demos`: the five worked programs (LP, QP, SLP, SQP, MMA) with their derivations, one demo
+  function and options struct per solver.
+- `pareto_search_demo`: the Pareto lesson with its known front, `check_front`, and the front-check figure.
+- `progress_views`: converters from `designopt-point` results to the data records of the progress views (gradient
+  steps, a line-search replay, a constraint replay, an objective replay, and population frames), and `save_frames`,
+  which writes the frame sequence of one view into the run folder.
+
+The tests compare the lesson check, the swarm terms, and the front check with DesignOptPy reference vectors (see
+`tests/data/SOURCE-LICENSE.txt`).
 
 ## Draw population stages and Bayesian progress
 

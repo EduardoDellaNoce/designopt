@@ -4,6 +4,8 @@ The `designopt_point::population` module provides six independent Rust algorithm
 The numerical code calls no Python or other external runtime.
 All design matrices store one design per row and use `ndarray` 0.17 with `f64` coordinates.
 The `benchmarks` module supplies sample-major mathematical and engineering response functions.
+The lesson `point_population_search` of `designopt-examples` compares the genetic algorithm, differential evolution, and
+particle swarm on the Himmelblau function and prints the order-2 stability test of the swarm.
 
 ## Start a scalar solve
 
@@ -259,6 +261,8 @@ Call `pareto_search` with `ParetoSearchOptions` and a `MultiObjective` callback.
 The callback returns at least two objective values for one design.
 Its vector length must remain constant throughout the solve.
 All objectives are minimized directly, without scalarization.
+The lesson `pareto_search_demo` of `designopt-examples` runs Pareto search on a problem whose constrained front and
+hypervolume (`1251/1536` up to `[1, 1]`) are known, with a reachable and an unreachable hypervolume target.
 
 ```rust
 use designopt_core::{DesignBox, Result};
