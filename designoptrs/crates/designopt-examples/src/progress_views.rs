@@ -49,6 +49,7 @@ use designopt_point::gradient_methods::{GradientIteration, GradientOptimizationR
 use designopt_point::population::{PopulationDetails, PopulationResult};
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis};
 
+use crate::point_lessons::best_initial_member;
 use crate::{RunOutput, say};
 
 /// Return one gradient step per retained record of a gradient-method result.
@@ -317,30 +318,11 @@ fn initial_population(result: &PopulationResult) -> Result<ArrayView2<'_, f64>> 
 /// Errors: `InvalidInput` when the result retains no initial population, has no finite initial
 /// objective, or has a record without a design or a population.
 pub fn objective_replay(result: &PopulationResult) -> Result<ObjectiveReplay<'_>> {
-    let initial = result.initial_population.as_ref().ok_or_else(|| {
-        DesignOptError::InvalidInput(
-            "the run did not retain its initial population: set retain_populations".into(),
-        )
-    })?;
-    let (best, value) = initial
-        .objectives
-        .iter()
-        .enumerate()
-        .filter_map(|(row, value)| value.filter(|v| v.is_finite()).map(|v| (row, v)))
-        .fold(
-            None,
-            |best: Option<(usize, f64)>, (row, value)| match best {
-                Some((_, known)) if known <= value => best,
-                _ => Some((row, value)),
-            },
-        )
-        .ok_or_else(|| {
-            DesignOptError::InvalidInput("the initial population holds no finite objective".into())
-        })?;
-    let mut rows = vec![initial.points.row(best).to_owned()];
+    let (start, value) = best_initial_member(result)?;
+    let mut rows = vec![start.to_owned()];
     let mut iterations = vec![0];
     let mut objective = vec![value];
-    let mut populations = vec![initial.points.view()];
+    let mut populations = vec![initial_population(result)?];
     for record in &result.history {
         let point = record.point.as_ref().ok_or_else(|| {
             DesignOptError::InvalidInput("a population record holds no design".into())

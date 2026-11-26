@@ -262,29 +262,7 @@ impl PointRun {
         let point = result.point.clone().ok_or_else(|| {
             DesignOptError::InvalidInput("the population result holds no design".into())
         })?;
-        let initial = result.initial_population.as_ref().ok_or_else(|| {
-            DesignOptError::InvalidInput(
-                "the population result must retain its initial population (retain_populations)"
-                    .into(),
-            )
-        })?;
-        let (best, value) = initial
-            .objectives
-            .iter()
-            .enumerate()
-            .filter_map(|(row, value)| value.filter(|v| v.is_finite()).map(|v| (row, v)))
-            .fold(
-                None,
-                |best: Option<(usize, f64)>, (row, value)| match best {
-                    Some((_, known)) if known <= value => best,
-                    _ => Some((row, value)),
-                },
-            )
-            .ok_or_else(|| {
-                DesignOptError::InvalidInput(
-                    "the initial population holds no finite objective".into(),
-                )
-            })?;
+        let (start, value) = best_initial_member(result)?;
         if result.history.iter().any(|record| record.point.is_none()) {
             return Err(DesignOptError::InvalidInput(
                 "a population record holds no design".into(),
@@ -306,7 +284,7 @@ impl PointRun {
             status: result.public_status().as_str().to_owned(),
             n_iterations: result.n_iterations,
             solver_success: result.success,
-            trajectory: plain_trajectory(initial.points.row(best), Some(value), records)?,
+            trajectory: plain_trajectory(start, Some(value), records)?,
         })
     }
 
@@ -374,6 +352,35 @@ impl PointRun {
         }
         Ok(())
     }
+}
+
+/// Return the best member of the initial population of a population run and its objective: the
+/// lowest finite objective, the first on ties (DesignOptPy `initial_point` of a population result).
+///
+/// Errors: `InvalidInput` when the result retains no initial population
+/// (`PopulationOptions::retain_populations`) or holds no finite initial objective.
+pub(crate) fn best_initial_member(result: &PopulationResult) -> Result<(ArrayView1<'_, f64>, f64)> {
+    let initial = result.initial_population.as_ref().ok_or_else(|| {
+        DesignOptError::InvalidInput(
+            "the run did not retain its initial population: set retain_populations".into(),
+        )
+    })?;
+    let (best, value) = initial
+        .objectives
+        .iter()
+        .enumerate()
+        .filter_map(|(row, value)| value.filter(|v| v.is_finite()).map(|v| (row, v)))
+        .fold(
+            None,
+            |best: Option<(usize, f64)>, (row, value)| match best {
+                Some((_, known)) if known <= value => best,
+                _ => Some((row, value)),
+            },
+        )
+        .ok_or_else(|| {
+            DesignOptError::InvalidInput("the initial population holds no finite objective".into())
+        })?;
+    Ok((initial.points.row(best), value))
 }
 
 /// Build a trajectory from a start row and records without gradients or feasibility verdicts.
