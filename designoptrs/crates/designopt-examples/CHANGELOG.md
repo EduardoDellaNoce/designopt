@@ -2,6 +2,57 @@
 
 ## Unreleased
 
+### Tutorials 03, 04, 06, and 07 (P36) (breaking)
+
+The four lessons now teach the lessons of the DesignOptPy tutorials of the same numbers. The binaries keep their
+names, so the tutorial order stays, but their options and their output change. Each sets the run-logger threshold
+`Info`, because its DesignOptPy counterpart calls `logging.basicConfig(level=logging.INFO)`, so the library progress
+records appear live and in `Console Output.txt`. Native seeds do not reproduce the NumPy draws of DesignOptPy.
+
+- `tutorial_03_surrogate_model` learns a surrogate of the distance of three variables in two top-down active-learning
+  stages (point-prediction regional pool, split-limit cadence 3) and validates the labels of the hollow sphere
+  `2 <= d <= 5`: stage 1 from 10 random designs, then a boundary-band refit with `select_boundary_band` (at least 20
+  designs) and stage 2 from the refitted model. It prints the refit selection and the error, false-positive, and
+  false-negative rates of both models on the same validation designs (`nan` for a rate of an empty class), and saves
+  `training_data.svg` and `incorrect_predictions.svg`. New options: `--seed`, `--surrogate-model
+  quadratic|feedforward-network`, `--iterations`, `--candidate-count`, `--boundary-band X|none`,
+  `--validation-sample-count`, and `--fast-first-run` (10 iterations and 10000 validation designs). The binary fails
+  when its evaluated rows disagree with the stage counts or the refit selects another count than the band rule.
+  Before, it fit a polynomial and a Gaussian process to a cubic spring law; that lesson is now `surrogate_regression`.
+- `tutorial_04_multi_fidelity` trains a surrogate of the distance (active learning or a Latin hypercube; a polynomial
+  of a chosen degree or a cascade-forward network), calibrates its score threshold with `find_uncertainty_score_with`,
+  and runs box SSO from `[3, 0, 0]` from one generator state with the true model, the surrogate only, and
+  multi-fidelity replacement (`MultiFidelityEvaluator` with `CalibrationEvidence::ObservedErrors`, or
+  `NoErrorsConservative` without an observed error, which sends every query to the true model). It prints the
+  true-model costs of each method and compares each box with the largest cube in the ball (volume `(10/sqrt(3))^3`) on
+  new validation designs, with the 95 percent Wilson interval of the sampled purity, and saves `boxes.svg` and
+  `projections.svg`. The binary fails when a counted cost disagrees with the work that its method reports. Before, it
+  corrected six fixed one-variable rows with a fixed score band, and it drew no figure.
+- `tutorial_06_point_optimization` minimizes the distance under the shell limits (`optimize_quantities_of_interest`)
+  and the performance score (`optimize_performance_score`) from `[3, 1, 1]` with one solver of
+  `PointSolver::from_name` (`--solver`, default `sqp`; `--seed` seeds the population, sampling, and Bayesian solvers),
+  checks both candidates without a tolerance, and saves `candidates.svg`. New options: `--evaluation-budget`,
+  `--performance-weight`, and `--physical-feasibility-weight`. The distance check keeps the sum-of-squares distance and
+  takes the scaled `hypot` distance only when the sum overflows, so a design on a limit keeps its flag; two tests of the
+  binary protect this. With the default `sqp` and no budget, the binary fails when a distance lies more than `1e-4`
+  from its reference (2 and 3.5).
+- `tutorial_07_batch_analysis` reads a case table (`--cases`, any format of `read_batch_cases`; default the packaged
+  workbook below) and runs every case as one box or component SSO batch (`--solution-space-type box|component`; the
+  component groups `[x1, x3]` and `x2`) from one generator state, with the fixed option `adaptive_growth: false` and
+  the optional caps `--maximum-iterations` and `--sample-count`. It prints the case-limit warnings and one line per case
+  with its executed settings, final measure, last sample purity, evaluations, and termination reason, and saves the
+  comparison, sensitivity, and (unless `--no-case-figures`) case figures below `batch_metrics`. A saved run copies the
+  case table to `Files/<table file name>`. `--fast-first-run` starts from the caps 3 iterations and 50 samples. The
+  binary fails when a case evaluates more designs than the evaluation cap of both caps. Before, it compared the
+  sample means of 50 and 200 uniform draws.
+- Move the replaced lessons: the polynomial and Gaussian-process regression of the former tutorial 03 is now the binary
+  `surrogate_regression`, and the steepest-descent lesson of the former tutorial 06 is now the binary
+  `steepest_descent`. Their content, figures, and printed lines stay the same, and they keep the log threshold `Warn`.
+- Add `data/batch_tutorial_sphere.xlsx`, a byte-identical copy of the DesignOptPy tutorial workbook: six box SSO cases
+  S001 to S006 that change one option of S001 each. The test `batch_tutorial_workbook.rs` reads it with the native
+  batch reader.
+- The qualification behavior group runs tutorials 03, 04, and 07 with `--fast-first-run` (`binary_arguments`).
+
 ### Point-optimization lessons
 
 - `inspect_optimization_decisions` adds Bayesian optimization on the Forrester function `(6x - 2)^2 sin(12x - 4)`
@@ -212,6 +263,7 @@
   with `finite_difference_gradient`, and draws `point_optimization_results_svg`. It prints the counted grid and
   gradient-probe evaluations, which lie outside the solver counts. A run with `--no-save` builds no figure, so its
   output and cost do not change.
+  Superseded by "Tutorials 03, 04, 06, and 07 (P36)": this is now the binary `steepest_descent`.
 
 ### Generators of the product-family helpers own their state (breaking)
 
@@ -252,6 +304,7 @@
 - The scatter figures of `application_uav_product_family` name their colors in a legend with
   counts (products, box and component assignments, GA runs that reach the best cost), so the
   titles no longer list colors. `tutorial_06_point_optimization` passes `HistoryLine::Straight`.
+  Superseded by "Tutorials 03, 04, 06, and 07 (P36)": this is now the binary `steepest_descent`.
 
 ### Portable toolchain instructions (documentation)
 
@@ -313,6 +366,7 @@
   is still an input error, and it now creates no folder.
 - `tutorial_06_point_optimization`: a saved run retains the steepest-descent history that its figure needs, as a run with
   `--output` did before. Saved runs and `--no-save` runs print the same result lines, except the elapsed time.
+  Superseded by "Tutorials 03, 04, 06, and 07 (P36)": this is now the binary `steepest_descent`.
 - `application_crash_workbook`: `--headless` is removed (breaking); it is now an unknown flag. A plain run is the former
   headless run plus the save: the X-Ray bundle goes into the `xray_crash_workbook` subfolder of the run folder. Before,
   `--output DIRECTORY` was the bundle folder and refused `--gui`. With the `gui` feature, `--gui` now computes and saves
@@ -501,6 +555,8 @@ These changes implement findings of the read-only performance audit of DesignOpt
   examples, the two-variable car-crash score and point demos, and the truss bar-properties example (the two-ellipse
   requirement-space model was added later; see "Two-ellipse requirement spaces").
 - Tutorial 06 teaches steepest descent with a line search, as the Python lesson does.
+  Superseded by "Tutorials 03, 04, 06, and 07 (P36)": tutorial 06 now compares distance and performance-score
+  minimization, and the steepest-descent lesson is the binary `steepest_descent`.
 - `LessonOptions::from_env_for` admits only the options that a lesson uses. Lessons without a plot reject `--output`.
   Superseded by "Binaries save their results and show their figures": `RunOptions` replaces `LessonOptions` with the same
   rule, and every binary accepts `--output`.

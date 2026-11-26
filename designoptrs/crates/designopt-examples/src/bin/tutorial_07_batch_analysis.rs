@@ -16,7 +16,10 @@
 //! in `Files/<table file name>`, and the figures below `batch_metrics`: the comparison and sensitivity figures of all
 //! cases and, by default, the metric figures of each case (`batch_metrics/<case>/...`). Then it opens the figure
 //! index `index.html`. `--no-case-figures` skips the case figures, `--no-show` keeps the viewer closed, `--no-save`
-//! writes no file and draws no figure, and `--output DIRECTORY` replaces `RESULTS`.
+//! writes no file and draws no figure, and `--output DIRECTORY` replaces `RESULTS`. The deepest figure path below
+//! that folder, `tutorial_07_batch_analysis/<time>/batch_metrics/OptionSensitivity/<option>/<case>/Sensitivity.svg`,
+//! has about 120 characters. On Windows without long-path support a path above 260 characters fails to save, so keep
+//! the results folder path short.
 //!
 //! Options (`--help` lists them): `--seed N` (4), `--cases PATH` (a case table in any format of
 //! `read_batch_cases`: delimited text `.csv`, `.tsv`, `.txt`, `.dat`, the Excel workbooks `.xlsx`, `.xlsm`, `.xltx`,
@@ -36,6 +39,14 @@
 //! Limits: changes across cases show the sensitivity of this problem, but random variation also affects each
 //! outcome; one run per case gives no replicate evidence (tutorial 10 repeats cases with several seeds). The same
 //! seed repeats every result. Native seeds do not reproduce DesignOptPy (NumPy) draws.
+//!
+//! Measured with the default run (seed 4, box mode, no caps) on one development computer: the cases evaluated 8000,
+//! 4000, 12000, 8000, 8000, and 4000 designs and ended with the final box measures 229.7 (S001), 248.7 (S002), 215.1
+//! (S003), 224.7 (S004), 400.8 (S005), and 257.7 (S006). S001 to S005 ended with `consolidation-complete` and S006
+//! with `iteration-limit`. S005, whose consolidation stops at the purity 0.85, has the largest box and the last sample
+//! purity 0.945. Every final volume exceeds the volume 192.45 of the largest cube in the ball (tutorial 04), so every
+//! box holds bad designs, also where the last sample purity is 1. A saved default run writes 61 figures (9 per case
+//! and 7 summary figures) and took about 1 s in the release build and about 5 s in the debug build.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0

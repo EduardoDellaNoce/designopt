@@ -42,6 +42,14 @@
 //! work and do not establish global optimality. The same seed repeats a random solver. Native seeds do not
 //! reproduce DesignOptPy (NumPy) draws.
 //!
+//! Measured with the default run (`sqp`) on one development computer: distance minimization returned the distance
+//! 2 with the gap 4.24e-11 (status `converged`, 59 evaluations), so the exact requirement check reports it just outside
+//! the inner sphere, and score minimization returned the distance 3.5 with the gap 2.7e-11 and the score -0.5
+//! (164 evaluations). Other solvers with their default options (distance, then score run): `pattern-search` 2.000004
+//! and 3.499999; `genetic-algorithm` 1.999999 and 3.5 within 1e-7; `sampling` 2.128 and 3.446 (status `max_evaluations`
+//! after 481 rows each); `mma` 2.0000001, but its score run stops at its iteration limit after 7001 evaluations with
+//! the distance 3.407; `trust-region` and `nelder-mead` return the origin for the distance run (status `infeasible`).
+//!
 //! The lesson that tutorial 06 taught before, steepest descent with a line search, is the binary `steepest_descent`.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce

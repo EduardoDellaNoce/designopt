@@ -36,6 +36,12 @@
 //! accuracy, and a larger validation set makes the error estimate precise, not the model better. The native
 //! network search is random and differs from the DesignOptPy search, and native seeds do not reproduce
 //! DesignOptPy (NumPy) draws, so the numbers differ from the DesignOptPy lesson.
+//!
+//! Measured with the default run (seed 4) on one development computer: stage 1 evaluated 36 designs, fewer than
+//! 20 of them lie in the band 0.1, so the refit uses the 20 designs nearest to a limit (largest absolute deficit
+//! 0.163). Stage 2 added 26 designs, so the final model fits 46 designs. The validation error rate fell from 0.0737
+//! (first stage; false-positive rate 0.1003) to 0.0130 (final model; false-positive rate 0.0157). The saved run
+//! took about 6 s in the release build and about 28 s in the debug build.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0

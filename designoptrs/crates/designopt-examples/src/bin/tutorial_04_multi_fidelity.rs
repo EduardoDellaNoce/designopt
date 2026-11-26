@@ -45,6 +45,14 @@
 //! larger box is not a better box; the sampled purity is a check whose evaluations are not a method cost.
 //! Limits: an error-free calibration does not prove the untested predictions. The native optimizers and seeds
 //! differ from DesignOptPy (NumPy), so the numbers differ from the DesignOptPy lesson.
+//!
+//! Measured with the default run (seed 4, quadratic, active learning) on one development computer: training
+//! evaluated 40 designs; calibration observed 5 wrong labels in 500 checked designs and returned the score threshold
+//! 0.02574. The high-fidelity box has the volume ratio 1.14 and the sampled purity 0.9994 (6000 true-model
+//! evaluations), the low-fidelity box the ratio 1.03 and the purity 0.9995 (40 evaluations), and the multi-fidelity
+//! box the ratio 1.18 and the purity 0.9991 (862 evaluations: 40 + 500 + 322 replaced predictions). Every ratio
+//! exceeds 1, so every box holds bad designs. The saved run took about 30 s in the release build and about 4.5 min in
+//! the debug build, most of it in the active learning with one million candidates per request.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
