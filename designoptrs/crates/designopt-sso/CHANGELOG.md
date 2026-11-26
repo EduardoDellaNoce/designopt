@@ -7,6 +7,7 @@
 - Correct the documentation of `paired_difference_statistics` (rustdoc and `batch.md`): pairing reduces the
   variance of a difference, `var(a) + var(b) - 2 cov(a, b)`, only when the paired outcomes have positive covariance,
   and a shared random state does not guarantee this. The earlier text claimed the reduction without this condition.
+  `batch.md` also names tutorial 10 of `designopt-examples` as the pattern for one seed per replicate, `seed + i`.
   Result signal: none (documentation only).
 - Add the test data `tests/data/reference-vectors/G205-replicate-statistics.json`, written from the DesignOptPy
   `descriptive_statistics` and `paired_difference_statistics`, and the test

@@ -490,4 +490,5 @@ The plotting route of run metrics is `designopt_plotting::sso_metric_views`, fed
 `designopt_examples::sso_figures`.
 It does not create independent repeated-run seeds automatically.
 Supply each replicate's explicit baseline generator and retain its pairing when comparing repeated runs.
+Tutorial 10 (`tutorial_10_independent_replicates` of `designopt-examples`) shows the pattern: one seed per replicate, `seed + i`.
 The behavior fixtures are in `tests/batch_behavior.rs`, `tests/batch_tables.rs`, and `tests/batch_parallel_runners.rs`.

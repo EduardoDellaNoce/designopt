@@ -82,6 +82,21 @@
   101 x 101 nodes per region), and `Results.json`. The default search takes minutes in the debug build; the new
   option `--fast-first-run` uses 100 samples and 5 + 5 iterations, and `binary_arguments` passes it to the
   qualification run. `--help` lists the options; the per-iteration lines print only with `--diagnostics`.
+- Add `tutorial_10_independent_replicates`, the port of DesignOptPy tutorial 10. It repeats the paired box batch
+  `larger` (200 samples) and `smaller` (100 samples, reference `larger`) in the sphere of radius 5 (growth rate 0.2
+  without adaptive growth, consolidation purity 1, no leanness, 20 + 20 iterations, evaluation cap `2 * 20 * 200`)
+  over 10 replicates; replicate `i` (zero-based) starts both cases from `ChaCha8Rng::seed_from_u64(4 + i)` through
+  `iter_batch_box`. It prints one timed line per replicate with the last sampled volume before trimming of each
+  case (unavailable without iterations), the summary table of `descriptive_statistics` (mean, sample standard
+  deviation, standard error, available count; `-` for an unavailable value), and the paired difference
+  `smaller - larger` of `paired_difference_statistics`. It writes `Results.json` with the cases, the seeds, the
+  outcomes, the statistics, and the search record of every run; under `--no-save` the document is built and checked
+  and nothing is written. Options `--fast-first-run` (3 replicates), `--help`, `--no-save`, and `--output`; the log
+  threshold stays `Warn`. `binary_arguments` passes `--fast-first-run` to the qualification run.
+- The tutorial guide now says that the native lessons teach the same lessons as the DesignOptPy tutorials with
+  native interfaces, and that their numbers differ because native seeds do not reproduce NumPy random streams. It
+  lists the `--fast-first-run` option of tutorials 05, 08, 09, and 10, and tutorials 05 and 08 among the lessons with
+  the `Info` log threshold.
 
 - `inspect_optimization_decisions` adds Bayesian optimization on the Forrester function `(6x - 2)^2 sin(12x - 4)`
   and saves its progress frames, as the DesignOptPy lesson does. The new section calls

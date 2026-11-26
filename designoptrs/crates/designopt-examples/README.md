@@ -80,6 +80,8 @@ These lessons set `Info`, because their DesignOptPy counterparts call `logging.b
 so their SSO progress appears live:
 
 - `tutorial_02_box_solution_space`
+- `tutorial_05_compensation`
+- `tutorial_08_requirement_spaces`
 - `tutorial_09_component_solution_space`
 - `application_uav_seed_search`
 
@@ -113,6 +115,7 @@ Options after the Cargo argument separator `--` change one default each:
 | `--no-show` | Lessons with figures | Save the run folder and `index.html`, but do not open the viewer. |
 | `--no-save` | Every lesson | Write no file. Without files, nothing opens. |
 | `--output DIRECTORY` | Every lesson | Create the run folder below `DIRECTORY` instead of `RESULTS`. |
+| `--fast-first-run` | Tutorials 05, 08, 09, and 10, and the continuous-area and UAV product-family studies | Run the smaller budget of a first run; `--help` of each binary states it. |
 
 For example, this command creates `RESULTS/my-box/tutorial_02_box_solution_space/YYYY-MM-DD_HH-MM-SS`:
 
@@ -147,6 +150,8 @@ The continuous-area study also receives `--fast-first-run`, as `binary_arguments
 because its default run is very long in the debug build. It therefore runs with `--no-save --fast-first-run`.
 The UAV product-family study receives `--preview` in the same way, because even its fast first run is far too long
 there. It therefore runs with `--no-save --preview`, which evaluates the stored designs and runs no search.
+Tutorials 05, 08, 09, and 10 receive `--fast-first-run` in the same way, because their full lessons take long in the
+debug build (tutorial 09 takes minutes). They therefore run with `--no-save --fast-first-run`.
 That group requires that each such run writes no file and needs no interaction.
 See [the qualification guide](../../qualification.md) for the metadata keys.
 
@@ -209,11 +214,14 @@ The defining algorithm calls and decisions remain visible in each file.
 | 07 | [tutorial_07_batch_analysis](src/bin/tutorial_07_batch_analysis.rs) | Compare sample counts using the same initial generator state. | The uniform `[0,1)` mean is 0.5. Its sample-mean standard error is `sqrt(1/(12*n))`. One comparison gives no significance claim. |
 | 08 | [tutorial_08_requirement_spaces](src/bin/tutorial_08_requirement_spaces.rs) | Separate performance satisfaction, physical feasibility, acceptance, and usefulness on four controlled rows. Then search a box under each rule Omega0 to Omega3 in a problem with a ball of good designs and a ball of physically feasible designs, validate each box (sampled purity and useful fraction), and draw the four boxes with both balls. `--fast-first-run` uses 100 samples and 5 iterations per phase. | Four input rows cover every performance/physical label combination. The selected rule changes labels, not physical evidence. No closed-form box exists, so the table has no reference or ratio; purity and useful fraction are Monte Carlo estimates. |
 | 09 | [tutorial_09_component_solution_space](src/bin/tutorial_09_component_solution_space.rs) | Search the coupled components `{[x1, x3], x2}` in the sphere of radius 5: a planar region for `[x1, x3]` and a corner-removal interval for `x2`. Validate sampled combinations and compare the product with the analytic product. A saved run draws both components with their definition samples, the convergence views, and the evolution of the first component, and writes `Results.json`. `--fast-first-run` uses 100 samples and 5 iterations per phase. | The best disk-times-interval product has the disk radius `5*sqrt(2/3)`, the interval half-width `5/sqrt(3)`, and the volume 302.30. The product volume is a Monte Carlo estimate unless both component measures are exact, so a ratio above one proves bad designs only for an exact product. Finite samples do not certify all combinations. |
+| 10 | [tutorial_10_independent_replicates](src/bin/tutorial_10_independent_replicates.rs) | Repeat a paired batch over independent seeds `4, 5, ...`; summarize means, standard deviations, standard errors, and paired differences of the last sampled volume before trimming. The run writes `Results.json`. `--fast-first-run` runs 3 instead of 10 replicates. | No analytic reference. Fewer than two available replicates give unavailable deviations, not zero. Pairing reduces the variance of a difference only for positively correlated outcomes. |
 
 The sequence corresponds to the concepts in the DesignOptPy tutorials.
 These native lessons use current Rust interfaces and explicit native algorithm choices.
 Tutorial 07 uses uniform samples rather than normal samples, with its corresponding analytic standard error.
-These choices preserve the learning objective. They do not claim numerical or feature parity.
+These choices preserve the learning objective.
+The native lessons teach the same lessons as the DesignOptPy tutorials with native interfaces.
+Their numbers differ, because native seeds do not reproduce NumPy random streams.
 
 Tutorial 09 uses the lesson budget of the DesignOptPy component tutorial: 300 model rows per iteration and
 20 exploration and 20 consolidation iterations, or 100 rows and 5 + 5 iterations with `--fast-first-run`.
