@@ -1,0 +1,566 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+"""Search a box requirement space between two ellipses with a selectable requirement-space rule.
+
+The problem has two design variables, ``x_1`` and ``x_2``. A design is good when it lies inside
+the performance ellipse, physically feasible when it lies inside the physical feasibility
+ellipse, and valid when both hold. The model ``two_ellipses_requirement_space`` of the adjacent
+``geometric_models`` module returns one normalized measure per ellipse; a measure of at most one
+means inside. :func:`run` searches a box requirement space with solution space optimization
+(SSO) from the initial design ``(10, 6)``, which lies inside both ellipses.
+
+A run prints the requirement-space rule, the box (one interval per variable), its area and
+termination reason, and the elapsed time. It draws one figure, ``ellipses_and_box``: both
+ellipses, the box, and the initial design. It also draws the usual SSO metric views of the
+search, one figure per metric over the iterations. By default the run records the console output
+and the figures as PNG files in a new ``RESULTS/two_ellipses_box_requirement_space/<timestamp>``
+folder below the current folder, and shows the figures after the run folder closes.
+``results_folder=None`` writes no file, ``show_figures=False`` opens no window, and
+``keep_figures=True`` keeps the figures open after the call. Direct execution runs the default
+lesson; ``--no-save`` and ``--no-show`` turn off the run folder and the windows. Importing the
+module runs no search.
+
+Theory:
+
+1. Ellipse measure. For an ellipse with center ``v``, semi-axes ``a`` and ``b``, and the
+   counterclockwise rotation ``theta``, the measure of a design ``x`` is
+   ``m(x) = (u_1/a)**2 + (u_2/b)**2``, with ``u`` the vector ``x - v`` rotated by ``-theta``.
+   A semi-axis is the distance from the center to the boundary along one principal direction.
+   The design lies inside when ``m(x) <= 1``. Both requirements therefore have the lower limit
+   ``-inf`` and the upper limit 1.
+2. Requirement spaces. A requirement-space rule decides which sampled designs the search
+   accepts and which it counts as useful (G good, F physically feasible):
+
+   ========  ==============================  ======================
+   Rule      Accepted                        Useful
+   ========  ==============================  ======================
+   Omega0    G                               every design
+   Omega1    G and F                         every design
+   Omega2    G                               F
+   Omega3    G or not F                      F
+   ========  ==============================  ======================
+
+   This lesson uses Omega2 by default: it accepts every good sample and counts only physically
+   feasible samples as useful, so the box can hold physically infeasible designs. The component
+   lesson ``two_ellipses_component_requirement_space`` uses Omega1 by default. The two lessons
+   use different rules, so their region sizes do not compare the methods alone.
+3. Box search. SSO samples designs in a candidate box, grows and trims it in the exploration
+   phase, and only trims it in the consolidation phase. Leanness, a final trim of the regions
+   without useful samples, runs only at the end (``end-only``).
+
+Limits. The box comes from finite samples and certifies nothing; a smaller budget can give a
+smaller or less pure box.
+
+Interactive path. Compare the rules with the same seed, then try a fast first run::
+
+    from examples.simple_examples.two_ellipses_box_requirement_space import run
+
+    omega1 = run(requirement_space="Omega1")
+    quick = run(iterations_per_phase=5, number_samples=100, results_folder=None)
+    quick.result.candidate_box
+"""
+
+from __future__ import annotations
+
+import argparse
+import functools
+import logging
+import math
+import time
+from contextlib import nullcontext
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import TYPE_CHECKING, Final
+
+import numpy as np
+from numpy.typing import ArrayLike
+
+from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord
+from designoptpy.core.evaluation import RequirementSpace
+from designoptpy.core.geometry import Box
+from designoptpy.core.io import RunArchive
+from designoptpy.core.validation import validate_integer
+from designoptpy.sso import (
+    BoxOptimizationResult,
+    BoxSsoOptions,
+    LeannessPolicy,
+    MappingEvaluator,
+    optimize_box,
+)
+
+if TYPE_CHECKING or __package__:
+    from .geometric_models import two_ellipses_requirement_space
+else:
+    from geometric_models import two_ellipses_requirement_space
+
+if TYPE_CHECKING:
+    from matplotlib.axes import Axes
+    from matplotlib.figure import Figure
+
+#: Words of each requirement-space rule: the designs that the search accepts, then the
+#: designs that it counts as useful.
+REQUIREMENT_SPACE_RULES: Final[dict[RequirementSpace, tuple[str, str]]] = {
+    RequirementSpace.OMEGA_0: ("good", "every design"),
+    RequirementSpace.OMEGA_1: ("good and physically feasible", "every design"),
+    RequirementSpace.OMEGA_2: ("good", "physically feasible"),
+    RequirementSpace.OMEGA_3: ("good or physically infeasible", "physically feasible"),
+}
+_ELLIPSE_FORMAT: Final[str] = (
+    "five finite values [center_x, center_y, semi_axis_1, semi_axis_2, rotation] with "
+    "positive semi-axes"
+)
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class TwoEllipsesBoxRun(ImmutableArrayRecord):
+    """Store one run of the two-ellipse box lesson.
+
+    Attributes
+    ----------
+    ellipses : ndarray of shape (2, 5)
+        Performance ellipse row, then physical feasibility ellipse row, each
+        ``[center_x, center_y, semi_axis_1, semi_axis_2, rotation]`` (rotation in radians,
+        counterclockwise).
+    requirement_space : RequirementSpace
+        Requirement-space rule of the search.
+    design_space : Box
+        Bounds of the two design variables.
+    initial_design : ndarray of shape (2,)
+        Start design of the search.
+    result : BoxOptimizationResult
+        Box search; ``result.candidate_box`` is the box requirement space.
+    run_folder : pathlib.Path or None
+        Folder of the written files, or ``None`` when ``results_folder`` was ``None``.
+    elapsed_seconds : float
+        Wall-clock time of the lesson, in seconds. It ends before the figure windows open.
+    figures : tuple of matplotlib.figure.Figure
+        Figures kept open after the call; empty when ``keep_figures`` is False.
+    """
+
+    ellipses: FloatArray
+    requirement_space: RequirementSpace
+    design_space: Box
+    initial_design: FloatArray
+    result: BoxOptimizationResult
+    run_folder: Path | None
+    elapsed_seconds: float
+    figures: tuple[Figure, ...] = field(metadata={"immutable": "opaque"})
+
+
+def checked_two_ellipse_problem(
+    *,
+    performance_ellipse: ArrayLike,
+    physical_feasibility_ellipse: ArrayLike,
+    lower_bound: ArrayLike,
+    upper_bound: ArrayLike,
+    initial_design: ArrayLike,
+) -> tuple[FloatArray, Box, FloatArray]:
+    """Check the ellipses, the design space, and the initial design of a two-ellipse lesson.
+
+    Both two-ellipse lessons call this function before their run folder opens.
+
+    Parameters
+    ----------
+    performance_ellipse, physical_feasibility_ellipse : array_like of shape (5,)
+        ``[center_x, center_y, semi_axis_1, semi_axis_2, rotation]``: finite values with
+        positive semi-axes; rotation in radians, counterclockwise.
+    lower_bound, upper_bound : array_like of shape (2,)
+        Finite bounds of the two design variables with ``lower_bound < upper_bound``.
+    initial_design : array_like of shape (2,)
+        Finite start design inside the bounds.
+
+    Returns
+    -------
+    ellipses : ndarray of shape (2, 5)
+        Performance row, then physical feasibility row.
+    design_space : Box
+        Bounds of the design variables.
+    initial : ndarray of shape (2,)
+        Initial design.
+
+    Raises
+    ------
+    ValueError
+        If a value is not numeric, has the wrong shape, is not finite, or is outside its
+        domain. The message names the keyword, for example ``"performance_ellipse must hold
+        five finite values [center_x, center_y, semi_axis_1, semi_axis_2, rotation] with
+        positive semi-axes"``.
+    """
+    rows = []
+    for name, value in (
+        ("performance_ellipse", performance_ellipse),
+        ("physical_feasibility_ellipse", physical_feasibility_ellipse),
+    ):
+        row = _real_vector(name, value, 5, _ELLIPSE_FORMAT)
+        if np.any(row[2:4] <= 0.0):
+            raise ValueError(f"{name} must hold {_ELLIPSE_FORMAT}")
+        rows.append(row)
+    message = "two finite values with lower_bound < upper_bound"
+    lower = _real_vector("lower_bound", lower_bound, 2, message)
+    upper = _real_vector("upper_bound", upper_bound, 2, message)
+    if np.any(lower >= upper):
+        raise ValueError(f"lower_bound and upper_bound must hold {message}")
+    initial = _real_vector("initial_design", initial_design, 2, "two finite values")
+    if np.any(initial < lower) or np.any(initial > upper):
+        raise ValueError("initial_design must lie inside the bounds")
+    return np.vstack(rows), Box(lower, upper), initial
+
+
+def plot_two_ellipses(axes: Axes, ellipses: FloatArray) -> None:
+    """Draw the outlines of the performance and the physical feasibility ellipse.
+
+    Parameters
+    ----------
+    axes : matplotlib.axes.Axes
+        Destination axes.
+    ellipses : ndarray of shape (2, 5)
+        Performance row, then physical feasibility row (see
+        :func:`checked_two_ellipse_problem`).
+
+    Returns
+    -------
+    None
+        No return value. The function adds two labelled outlines to ``axes``.
+
+    Notes
+    -----
+    Both outlines take the neutral reference color, solid for performance and dashed for
+    physical feasibility. Green and red mean good and bad designs only, so the outlines do
+    not use them.
+    """
+    from designoptpy.core.plotting.geometry import plot_ellipse_2d
+    from designoptpy.core.plotting.style import NEUTRAL_COLOR
+
+    for row, linestyle, label in (
+        (ellipses[0], "-", "performance ellipse (good inside)"),
+        (ellipses[1], "--", "physical feasibility ellipse (physically feasible inside)"),
+    ):
+        plot_ellipse_2d(
+            axes,
+            row[:2],
+            row[2:4],
+            float(row[4]),
+            fill=False,
+            edgecolor=NEUTRAL_COLOR,
+            linestyle=linestyle,
+            linewidth=1.4,
+            label=label,
+        )
+
+
+def run(
+    *,
+    performance_ellipse: ArrayLike = (11.0, 5.0, 7.0, 2.0, 1.8),
+    physical_feasibility_ellipse: ArrayLike = (5.0, 6.0, 7.0, 2.0, 0.2),
+    lower_bound: ArrayLike = (-2.0, -2.0),
+    upper_bound: ArrayLike = (14.0, 12.0),
+    initial_design: ArrayLike = (10.0, 6.0),
+    requirement_space: RequirementSpace | str = "Omega2",
+    iterations_per_phase: int = 20,
+    number_samples: int = 300,
+    growth_rate: float = 0.1,
+    logging_level: int | str | None = "info",
+    rng: np.random.Generator | int | None = 6,
+    results_folder: str | Path | None = "RESULTS",
+    show_figures: bool = True,
+    keep_figures: bool = False,
+) -> TwoEllipsesBoxRun:
+    """Search a box requirement space between two ellipses and draw it.
+
+    The function builds the two-ellipse evaluator, searches a box from the initial design with
+    the selected requirement-space rule, prints the rule, the box, its area, and the
+    termination reason, and draws the ellipses with the box and the metric views of the search.
+
+    Parameters
+    ----------
+    performance_ellipse : array_like of shape (5,), default=(11, 5, 7, 2, 1.8)
+        ``[center_x, center_y, semi_axis_1, semi_axis_2, rotation]`` of the performance
+        ellipse: finite values with positive semi-axes; rotation in radians, counterclockwise.
+    physical_feasibility_ellipse : array_like of shape (5,), default=(5, 6, 7, 2, 0.2)
+        The physical feasibility ellipse, in the same form.
+    lower_bound, upper_bound : array_like of shape (2,), default=(-2, -2) and (14, 12)
+        Finite bounds of the design space with ``lower_bound < upper_bound``.
+    initial_design : array_like of shape (2,), default=(10, 6)
+        Finite start design inside the bounds. The default lies inside both ellipses (measures
+        0.1688 and 0.7368).
+    requirement_space : RequirementSpace or str, default="Omega2"
+        Requirement-space rule: ``"Omega0"`` to ``"Omega3"`` (case-insensitive) or a member.
+    iterations_per_phase : int, default=20
+        Nonnegative number of iterations of each phase. Both phases run all of them.
+    number_samples : int, default=300
+        Positive number of samples per iteration.
+    growth_rate : float, default=0.1
+        Finite, nonnegative initial growth rate of the box. Adaptive growth then adapts it.
+    logging_level : int, str, or None, default="info"
+        Lowest severity of the progress records of the search (see
+        :class:`designoptpy.sso.BoxSsoOptions`). ``"info"`` writes one record per iteration.
+        The records reach the console only when the caller configures logging; direct
+        execution of this module shows them.
+    rng : numpy.random.Generator, int, or None, default=6
+        Random generator, integer seed, or ``None`` for fresh entropy, converted with
+        ``numpy.random.default_rng``. A supplied generator advances.
+    results_folder : str, pathlib.Path, or None, default="RESULTS"
+        Parent of a new timestamped ``two_ellipses_box_requirement_space`` run folder. The run
+        folder holds ``Console Output.txt``, ``ellipses_and_box.png``, and the metric views as
+        PNG files named after their views. ``None`` writes no file.
+    show_figures : bool, default=True
+        Show the figures after the run folder closes. Without ``keep_figures``, the call waits
+        until the user closes the windows and then closes the figures.
+    keep_figures : bool, default=False
+        Keep the figures open after the call and return them in
+        :attr:`TwoEllipsesBoxRun.figures`.
+
+    Returns
+    -------
+    TwoEllipsesBoxRun
+        The checked inputs, the search result, the run folder, the run time, and the kept
+        figures.
+
+    Raises
+    ------
+    TypeError
+        If a count is not an integer (a Boolean is not an integer), the growth rate is not a
+        real number, the rule is neither a member nor a string, or a figure option is not a
+        Boolean.
+    ValueError
+        If a value is outside its domain, for example an unknown rule name, an ellipse with a
+        nonpositive semi-axis, or an initial design outside the bounds. Every check, including
+        the check of ``logging_level`` by the search options, runs before the run folder
+        opens, so an invalid call writes no file.
+
+    Notes
+    -----
+    Search settings: the selected rule; leanness only at the end; ``number_samples`` samples
+    per iteration; the initial growth rate ``growth_rate`` with adaptive growth; and fixed
+    iteration counts with ``iterations_per_phase`` iterations in each phase. Every other
+    option keeps the library default. The search keeps the box before and after each trim for
+    the ``IntervalBounds`` metric view.
+
+    With ``results_folder=None`` and both figure options false, no figure is drawn. A figure
+    that fails to draw or save is closed before the error propagates.
+    """
+    started = time.perf_counter()
+    # Check every input before the run folder opens, so an invalid call writes no file.
+    ellipses, design_space, initial = checked_two_ellipse_problem(
+        performance_ellipse=performance_ellipse,
+        physical_feasibility_ellipse=physical_feasibility_ellipse,
+        lower_bound=lower_bound,
+        upper_bound=upper_bound,
+        initial_design=initial_design,
+    )
+    rule = RequirementSpace.parse(requirement_space)
+    iterations = validate_integer(iterations_per_phase, "iterations_per_phase", minimum=0)
+    samples = validate_integer(number_samples, "number_samples", minimum=1)
+    rate = checked_growth_rate(growth_rate)
+    for name, flag in (("show_figures", show_figures), ("keep_figures", keep_figures)):
+        if not isinstance(flag, bool):
+            raise TypeError(f"{name} must be a Boolean")
+    # Search settings: the rule, leanness only at the end, the sample count, the growth rate,
+    # and fixed iteration counts in both phases. The options also check logging_level.
+    options = BoxSsoOptions(
+        requirement_space=rule,
+        apply_leanness=LeannessPolicy.END_ONLY,
+        number_samples=samples,
+        growth_rate=rate,
+        maximum_exploration_iterations=iterations,
+        maximum_consolidation_iterations=iterations,
+        fixed_exploration_iterations=True,
+        fixed_consolidation_iterations=True,
+        adaptive_growth=True,
+        save_candidate_box_before_trim=True,
+        save_candidate_box_after_trim=True,
+        logging_level=logging_level,
+    )
+    generator = np.random.default_rng(rng)
+
+    figures: list[Figure] = []
+    with (
+        nullcontext()
+        if results_folder is None
+        else RunArchive("two_ellipses_box_requirement_space", results_folder=Path(results_folder))
+    ) as archive:
+        run_folder = None if archive is None else archive.path
+        if run_folder is not None:
+            print(f"Run folder: {run_folder}", flush=True)
+        accepted, useful = REQUIREMENT_SPACE_RULES[rule]
+        print(f"Requirement space {rule.value}: accepted {accepted}; useful {useful}.", flush=True)
+
+        # Both measures are inside at most one: the upper limit of each requirement is 1.
+        evaluator = MappingEvaluator(
+            functools.partial(two_ellipses_requirement_space, system_parameters=ellipses),
+            performance_upper=1.0,
+            physical_upper=1.0,
+        )
+        result = optimize_box(evaluator, initial, design_space, options=options, rng=generator)
+        box = result.candidate_box
+        area = float(np.prod(box.upper - box.lower))
+        print(
+            f"Box requirement space: x_1 in [{box.lower[0]:.4g}, {box.upper[0]:.4g}], "
+            f"x_2 in [{box.lower[1]:.4g}, {box.upper[1]:.4g}].",
+            flush=True,
+        )
+        print(f"Box area {area:.4g}; termination {result.termination_reason.value}.", flush=True)
+
+        # The figures are drawn only when they are saved, shown, or kept.
+        if run_folder is not None or show_figures or keep_figures:
+            # Matplotlib and the plotting views load only when a figure is drawn.
+            import matplotlib.pyplot as plt
+
+            from designoptpy.core.plotting.style import ITEM_COLORS, NEUTRAL_COLOR, figure_style
+            from designoptpy.sso.plotting import plot_box, plot_box_metrics
+
+            # Interactive mode would display a figure when it is created; plt.ioff() turns it
+            # off here and restores it on exit. figure_style() gives the library look.
+            with plt.ioff(), plt.rc_context(figure_style()):
+                figure = plt.figure(figsize=(6.4, 5.2))
+                figures.append(figure)
+                try:
+                    axes = figure.subplots()
+                    plot_two_ellipses(axes, ellipses)
+                    plot_box(
+                        axes,
+                        box,
+                        color=ITEM_COLORS[0],
+                        line_width=2.2,
+                        label="box requirement space",
+                    )
+                    axes.plot(
+                        *initial,
+                        linestyle="none",
+                        marker="x",
+                        markersize=9,
+                        color=NEUTRAL_COLOR,
+                        label="initial design",
+                    )
+                    axes.set_xlim(design_space.lower[0], design_space.upper[0])
+                    axes.set_ylim(design_space.lower[1], design_space.upper[1])
+                    # One scale on both axes keeps the true shape and rotation of the ellipses.
+                    axes.set_aspect("equal")
+                    axes.set_xlabel("$x_1$")
+                    axes.set_ylabel("$x_2$")
+                    axes.grid(True)
+                    axes.set_title(f"{rule.value}: box requirement space")
+                    # An "outside" legend location needs a figure legend with constrained layout.
+                    figure.legend(loc="outside upper center", ncols=2, frameon=False)
+                    if run_folder is not None:
+                        figure.savefig(run_folder / "ellipses_and_box.png", dpi=150)
+                    # The usual SSO metric views: one figure per metric over the iterations.
+                    figures.extend(
+                        plot_box_metrics(
+                            result,
+                            save_folder=run_folder,
+                            save_options={"formats": ("png",)},
+                        )
+                    )
+                except BaseException:
+                    # A figure that fails to draw or save does not stay open.
+                    for created in figures:
+                        plt.close(created)
+                    raise
+        elapsed = time.perf_counter() - started
+        print(f"Elapsed time: {elapsed:.1f} s.", flush=True)
+
+    # Show the figures after the run folder closes; while it is open, it captures the console.
+    if figures:
+        import matplotlib.pyplot as plt
+
+        if show_figures:
+            # A blocking show returns when the user closes the windows.
+            plt.show(block=not keep_figures)
+        if not keep_figures:
+            for figure in figures:
+                plt.close(figure)
+    return TwoEllipsesBoxRun(
+        ellipses=ellipses,
+        requirement_space=rule,
+        design_space=design_space,
+        initial_design=initial,
+        result=result,
+        run_folder=run_folder,
+        elapsed_seconds=elapsed,
+        figures=tuple(figures) if keep_figures else (),
+    )
+
+
+def checked_growth_rate(growth_rate: float) -> float:
+    """Return a finite, nonnegative growth rate as a built-in float.
+
+    Parameters
+    ----------
+    growth_rate : float
+        Candidate initial growth rate.
+
+    Returns
+    -------
+    float
+        The growth rate, finite and at least zero.
+
+    Raises
+    ------
+    TypeError
+        If the value is a Boolean or not a real number.
+    ValueError
+        If the value is not finite or is negative.
+    """
+    if isinstance(growth_rate, (bool, np.bool_)) or not isinstance(
+        growth_rate, (int, float, np.integer, np.floating)
+    ):
+        raise TypeError("growth_rate must be a real number")
+    rate = float(growth_rate)
+    if not math.isfinite(rate) or rate < 0.0:
+        raise ValueError("growth_rate must be finite and nonnegative")
+    return rate
+
+
+def _real_vector(name: str, value: ArrayLike, size: int, requirement: str) -> FloatArray:
+    """Return a finite real vector of a fixed length.
+
+    Parameters
+    ----------
+    name : str
+        Keyword name for the error message.
+    value : array_like
+        Candidate vector.
+    size : int
+        Required number of entries.
+    requirement : str
+        Requirement text of the error message.
+
+    Returns
+    -------
+    ndarray of shape (size,)
+        Finite ``float64`` copy of the vector.
+
+    Raises
+    ------
+    ValueError
+        If the value is not numeric, has another shape, or holds a value that is not finite.
+        The message is ``f"{name} must hold {requirement}"``.
+    """
+    try:
+        vector = np.array(value, dtype=np.float64)
+    except (TypeError, ValueError) as error:
+        raise ValueError(f"{name} must hold {requirement}") from error
+    if vector.shape != (size,) or not np.all(np.isfinite(vector)):
+        raise ValueError(f"{name} must hold {requirement}")
+    return vector
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(
+        description=(
+            "Run the two-ellipse box lesson, record it below RESULTS in the current folder, "
+            "and show its figures."
+        )
+    )
+    parser.add_argument("--no-save", action="store_true", help="write no run folder")
+    parser.add_argument("--no-show", action="store_true", help="open no figure window")
+    arguments = parser.parse_args()
+    # The library writes progress records but adds no log handlers. Display the INFO records,
+    # one per iteration, while the search runs.
+    logging.basicConfig(level=logging.INFO)
+    run(
+        results_folder=None if arguments.no_save else "RESULTS",
+        show_figures=not arguments.no_show,
+    )

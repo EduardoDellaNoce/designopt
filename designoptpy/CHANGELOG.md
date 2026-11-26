@@ -423,6 +423,43 @@ Each component distribution and the X-Ray application has its own changelog:
   README with its table, units, and provenance.
 - The scripts of tutorials 03, 04, 06, and 07 call `logging.basicConfig(level=logging.INFO)`, so they display the progress
   records of their library calls, and each lesson prints its elapsed time as its last line.
+- Add `application_examples.bead_slide_solution_spaces.run`: the bead-slide solution-space study. The heights of a bead-slide curve at
+  `number_heights` interior nodes are the design variables; `bead_slide_mapping` joins them and the fixed end points into one PCHIP curve
+  and returns its travel time on the quadratic grid of `bead_slide_time`. The study minimizes the travel time from the straight line with
+  `optimize_quantities_of_interest`, solves the cycloid reference with its solve evidence, and prints the straight-line, minimum, and cycloid
+  times. With the straight-line time as the default travel-time limit, it searches a box solution space and component solution spaces with
+  planar trimming and with corner removal from the minimum-time curve. Every search receives a copy of one generator (common random numbers).
+  It prints the measure of each component, the products, and their ratios to the box product, and returns a `BeadSlideStudy` record.
+  It draws the summary figures `minimum_time_curve`, `box_solution_space_curve`, and `component_solution_space_<j>` and the comparison views,
+  and, with a run folder, saves the metric views of each search as case figures; all in PNG and PDF. It follows the output contract of the
+  other studies (`results_folder`, `show_figures`, `keep_figures`, figures shown after the run folder closes). The default study runs
+  200 iterations per phase with 100 samples; `FAST_FIRST_RUN` and `--fast-first-run` run 20 iterations with 50 samples.
+  Limit: the regions come from finite samples and certify nothing, and the termination reason describes only the last batch.
+- Add two two-ellipse lessons to `simple_examples`. A design is good inside the performance ellipse and physically feasible inside the
+  physical feasibility ellipse of `geometric_models.two_ellipses_requirement_space`.
+  `two_ellipses_box_requirement_space.run` searches a box requirement space with a selectable rule, `requirement_space`
+  (`"Omega0"` to `"Omega3"`, default `"Omega2"`), and leanness only at the end; it prints the rule in words, the box, its area, and the
+  termination reason. `two_ellipses_component_requirement_space.run` searches planar-trimming component requirement spaces with
+  configurable `component_indices` (default `((0,), (1,))`, one component per variable; `((0, 1),)` gives one convex polygon) and the
+  default rule `"Omega1"`; it prints the components, the box of the component sampling boxes, the component and product measures, and
+  the termination reason. Both lessons accept the ellipses, the bounds, the initial design, the budget, the growth rate, and the seed
+  as keywords, draw the ellipses with the regions on one scale for both axes and the metric views, save them as PNG, and show them
+  after the run folder closes. Limit: the regions come from finite samples and certify nothing.
+- `engineering_applications.solve_brachistochrone` accepts `max_function_evaluations` (default `None`, no allowance) and `callback`
+  (default `None`). The allowance caps the residual evaluations of the angle solve, bracket ends included; a solve that needs one more
+  evaluation stops with the termination `"evaluation-limit"`. The callback receives a `CycloidSolveStep` (evaluation count, angle,
+  residual) after each evaluation, and a true return stops the solve with `"callback-stop"`. Every solve builds a `CycloidSolveEvidence`
+  record: the termination, the Brent iterations, the residual evaluations, the angle and its residual, the radius, the signed endpoint
+  errors, the failed checks (`"termination"`, `"radius"`, `"first-arch"`, `"endpoint-residual"`, in this order), the allowance, and the
+  endpoint tolerance. A qualified solve returns it in the new last field `BrachistochroneSolution.evidence`.
+  A solve that fails a check raises `UnqualifiedCycloidError`, a `RuntimeError` subclass whose `evidence` holds the record.
+  A stopped solve never qualifies. The returned geometry does not change.
+  Result-signal change: before, a `max_iterations` that was too small raised the `RuntimeError` of `scipy.optimize.brentq`
+  ("Failed to converge ..."); now the solve raises `UnqualifiedCycloidError` with the reason
+  "the angle solve did not converge within max_iterations=...". The two other failures, "brachistochrone physical solution is outside
+  numeric range" and "brachistochrone endpoint residual is unresolved", also become `UnqualifiedCycloidError`. Its message is
+  "brachistochrone reference is unqualified: " followed by the reasons of the failed checks, for example "the endpoint residual is
+  unresolved: an endpoint error exceeds endpoint_tolerance times its distance".
 - Static checks: `run_local_quality_checks.py` runs Ruff, the repository policy check, mypy, the import source check, and import-linter.
 - Behavior tests: `run_all_tests.py` runs pytest in its own process tree with a deadline and records the duration of each test file.
 - Security checks: `run_security_checks.py` runs Bandit, a credential-name check, and pip-audit.

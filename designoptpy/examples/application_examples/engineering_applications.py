@@ -28,10 +28,12 @@ execution calls :func:`run` with this default. To write no file, call
 from __future__ import annotations
 
 import argparse
+import math
 from collections.abc import Callable, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
@@ -43,6 +45,165 @@ from designoptpy.core.io import RunArchive
 
 type FloatArray = NDArray[np.float64]
 type Curve = Callable[[FloatArray], FloatArray]
+#: Why the angle solve of :func:`solve_brachistochrone` stopped: ``"converged"`` (Brent's method
+#: met its tolerances), ``"iteration-limit"`` (``max_iterations`` reached first),
+#: ``"evaluation-limit"`` (the next residual evaluation would exceed
+#: ``max_function_evaluations``), or ``"callback-stop"`` (the callback returned true).
+type CycloidSolveTermination = Literal[
+    "converged", "iteration-limit", "evaluation-limit", "callback-stop"
+]
+#: Qualification checks of a cycloid reference, in the order of the check: the solve converged,
+#: the radius is positive and finite, the angle lies on the first arch, and the endpoint errors
+#: meet the endpoint tolerance.
+type CycloidCheck = Literal["termination", "radius", "first-arch", "endpoint-residual"]
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class CycloidSolveStep(ImmutableArrayRecord):
+    """Store one residual evaluation of the cycloid angle solve, as the callback receives it.
+
+    :func:`solve_brachistochrone` creates one record after each evaluation of the scaled angle
+    residual and passes it to its ``callback``.
+
+    Attributes
+    ----------
+    evaluation : int
+        One-based count of residual evaluations so far, bracket ends included. The first two
+        records are the bracket ends.
+    angle : float
+        Evaluated cycloid angle, in radians, in ``[0, 2*pi]``.
+    residual : float
+        Scaled residual ``f(angle)`` of the angle equation (see
+        :func:`solve_brachistochrone`). A positive value means that the angle lies below the
+        root.
+    """
+
+    evaluation: int
+    angle: float
+    residual: float
+
+
+@dataclass(frozen=True, slots=True, kw_only=True, eq=False)
+class CycloidSolveEvidence(ImmutableArrayRecord):
+    """Store how the cycloid angle solve ended and which qualification checks it failed.
+
+    :func:`solve_brachistochrone` builds this record for every solve. A qualified solve returns
+    it in :attr:`BrachistochroneSolution.evidence`. An unqualified solve raises
+    :class:`UnqualifiedCycloidError` with the record in its ``evidence`` attribute, so a
+    failed solve can be inspected.
+
+    Attributes
+    ----------
+    termination : {"converged", "iteration-limit", "evaluation-limit", "callback-stop"}
+        Why the angle solve stopped (:data:`CycloidSolveTermination`).
+    iterations : int or None
+        Iterations of Brent's method (``scipy.optimize.RootResults.iterations``), at least
+        zero. ``None`` when an allowance stop or a callback stop interrupted the solver, which
+        then reports no count.
+    function_evaluations : int
+        Residual evaluations, both bracket ends included, at least one. The count includes the
+        evaluation that the callback stopped.
+    angle : float
+        Returned root of a converged or iteration-limited solve, or the last evaluated angle
+        after a stop, in radians, in ``[0, 2*pi]``.
+    angle_residual : float
+        Scaled residual ``f(angle)``, evaluated again without counting and without the
+        callback. Dimensionless.
+    radius : float or None
+        Generating-circle radius from the larger endpoint factor, in the length unit of the
+        distances. ``None`` when the larger factor is zero or the radius is not positive and
+        finite.
+    endpoint_residual : ndarray of shape (2,) or None
+        Signed endpoint errors ``[r*(theta - sin(theta)) - x, y - r*(1 - cos(theta))]``
+        (:func:`brachistochrone_endpoint_error`), in the length unit of the distances.
+        ``None`` when ``radius`` is ``None``.
+    failed_checks : tuple of {"termination", "radius", "first-arch", "endpoint-residual"}
+        Failed qualification checks, in the order of :data:`CycloidCheck`. Empty for a
+        qualified solve.
+    max_function_evaluations : int or None
+        Evaluation allowance of the solve, at least one, or ``None`` for no allowance.
+    endpoint_tolerance : float
+        Positive finite relative endpoint tolerance of the ``"endpoint-residual"`` check.
+    """
+
+    termination: CycloidSolveTermination
+    iterations: int | None
+    function_evaluations: int
+    angle: float
+    angle_residual: float
+    radius: float | None
+    endpoint_residual: FloatArray | None
+    failed_checks: tuple[CycloidCheck, ...]
+    max_function_evaluations: int | None
+    endpoint_tolerance: float
+
+
+class UnqualifiedCycloidError(RuntimeError):
+    """Signal a cycloid reference that failed at least one qualification check.
+
+    :func:`solve_brachistochrone` raises this error. It is a ``RuntimeError``, so code that
+    catches ``RuntimeError`` also catches it.
+
+    Parameters
+    ----------
+    message : str
+        Error text: ``"brachistochrone reference is unqualified: "`` and the reasons.
+    evidence : CycloidSolveEvidence
+        Evidence of the failed solve. Its ``failed_checks`` is not empty.
+
+    Attributes
+    ----------
+    evidence : CycloidSolveEvidence
+        The ``evidence`` input, for inspection of the failed solve.
+    """
+
+    def __init__(self, message: str, evidence: CycloidSolveEvidence) -> None:
+        """Store the message and the evidence of the failed solve.
+
+        Parameters
+        ----------
+        message : str
+            Error text.
+        evidence : CycloidSolveEvidence
+            Evidence of the failed solve.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
+        super().__init__(message)
+        self.evidence = evidence
+
+
+class _CycloidSolveStopError(Exception):
+    """End the bracketed angle solve early, after an allowance stop or a callback stop.
+
+    The counted residual of :func:`solve_brachistochrone` raises this private signal, and the
+    function catches it around ``scipy.optimize.brentq``. Brent's method has no option for an
+    evaluation allowance or a callback, so an exception is the only way to end it early.
+
+    Parameters
+    ----------
+    termination : {"evaluation-limit", "callback-stop"}
+        Reason for the stop.
+    """
+
+    def __init__(self, termination: CycloidSolveTermination) -> None:
+        """Store the reason for the stop.
+
+        Parameters
+        ----------
+        termination : {"evaluation-limit", "callback-stop"}
+            Reason for the stop.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
+        super().__init__(termination)
+        self.termination: CycloidSolveTermination = termination
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -63,12 +224,16 @@ class BrachistochroneSolution(ImmutableArrayRecord):
         Positive horizontal displacement from the origin to the endpoint.
     vertical_distance : float
         Positive downward displacement from the origin to the endpoint.
+    evidence : CycloidSolveEvidence or None, default=None
+        Evidence of the angle solve of :func:`solve_brachistochrone`, with no failed check.
+        ``None`` only for a record built by hand.
     """
 
     radius: float
     terminal_angle: float
     horizontal_distance: float
     vertical_distance: float
+    evidence: CycloidSolveEvidence | None = None
 
     @property
     def travel_time(self) -> float:
@@ -290,13 +455,18 @@ def solve_brachistochrone(
     root_relative_tolerance: float = 1e-14,
     max_iterations: int = 100,
     endpoint_tolerance: float = 1e-8,
+    max_function_evaluations: int | None = None,
+    callback: Callable[[CycloidSolveStep], bool] | None = None,
 ) -> BrachistochroneSolution:
     """Find the frictionless bead's fastest-descent path to a lower endpoint.
 
     The function returns the radius and terminal angle of the cycloid joining
-    the specified positive horizontal and downward distances.
+    the specified positive horizontal and downward distances, with the evidence of the solve.
     The path assumes constant gravity and no friction.
     A bracketed angle solve selects the physical solution without an initial guess.
+    An optional evaluation allowance caps the residual evaluations, and an optional callback
+    sees every evaluation and can stop the solve. The function then checks the solved cycloid.
+    A cycloid that fails a check raises :class:`UnqualifiedCycloidError` with the evidence.
 
     Parameters
     ----------
@@ -312,19 +482,39 @@ def solve_brachistochrone(
         Positive maximum number of bracketed root iterations.
     endpoint_tolerance : float, default=1e-8
         Positive finite relative tolerance for each reconstructed endpoint coordinate.
+    max_function_evaluations : int or None, default=None
+        Evaluation allowance: the largest number of residual evaluations, an integer of at
+        least one, bracket ends included. ``None`` sets no allowance. A solve that needs one
+        more evaluation stops with the termination ``"evaluation-limit"``, which never
+        qualifies.
+    callback : callable or None, default=None
+        Function ``callback(step) -> bool`` called after each residual evaluation with a
+        :class:`CycloidSolveStep`. A true return stops the solve with the termination
+        ``"callback-stop"``, which never qualifies. An exception of the callback propagates.
+        A callback that prints each step shows the progress of the solve.
 
     Returns
     -------
     BrachistochroneSolution
-        Positive cycloid radius, terminal angle, endpoint distances, and
-        derived travel-time/height evaluators.
+        Positive cycloid radius, terminal angle, endpoint distances,
+        derived travel-time/height evaluators, and the solve evidence in ``evidence``
+        (termination ``"converged"`` and no failed check).
 
     Raises
     ------
     ValueError
-        If an endpoint distance or a solver option is outside its documented domain.
-    RuntimeError
-        If the nonlinear solve fails or converges to a nonphysical cycloid.
+        If an endpoint distance or a solver option is outside its documented domain:
+        ``"max_function_evaluations must be None or a positive integer"`` for the allowance.
+        The check runs before the first residual evaluation. SciPy ``brentq`` also raises
+        ``ValueError``, without evidence, when rounding leaves no sign change on the bracket:
+        a shallow endpoint with ``x/y`` beyond about ``2e32`` (see Notes).
+    TypeError
+        If ``callback`` is neither ``None`` nor callable.
+    UnqualifiedCycloidError
+        A ``RuntimeError`` subclass. Raised if the solved cycloid fails a qualification
+        check. Its ``evidence`` holds the record of the failed solve. The message is
+        ``"brachistochrone reference is unqualified: "`` followed by the reasons, joined by
+        ``"; "``, in the order of the checks.
 
     Notes
     -----
@@ -335,16 +525,58 @@ def solve_brachistochrone(
     A bracket identifies an angle interval containing a sign change of the scalar residual.
     A residual is the difference between the predicted endpoint relationship and its required value.
 
-    The solve accepts the cycloid only when ``abs(e_i) <= endpoint_tolerance * d_i``
-    for each coordinate,
-    with the reconstructed endpoint errors ``e`` and the distances ``d = [x, y]``. The cycloid
+    Theory of the angle equation. The ratio of the two parametric equations eliminates the
+    radius: ``(theta - sin(theta))/(1 - cos(theta)) = x/y``. On ``0 < theta < 2*pi`` the left
+    side increases monotonically from 0 to infinity, so the equation has exactly one root
+    there. The solved function has no false root at zero. With ``xs, ys`` the distances
+    divided by their maximum, it is ``f(theta) = xs*v(theta) - ys*h(theta)`` with
+    ``h = (theta - sin(theta))/theta**2`` and ``v = (1 - cos(theta))/theta**2``. Then
+    ``f(0) = xs/2 > 0`` and ``f(2*pi) = -ys/(2*pi) < 0``, so ``[0, 2*pi]`` is a bracket.
+    A positive ``f`` means the angle lies below the root. Below ``theta = 1``, a series
+    replaces the direct difference in ``h`` to avoid cancellation.
+
+    Evaluation allowance and callback. The allowance is a hard cap on residual evaluations.
+    Before each evaluation, the count is compared with the allowance; at the allowance, the
+    solve stops. Brent's method evaluates the bracket ends first (angle 0, then ``2*pi``), so
+    an allowance of 1 or 2 always stops. After each evaluation, the callback receives the
+    count, the angle, and the residual. Brent's method has no option for either control, so a
+    private exception ends it; the evidence then reports the last evaluated angle and no
+    iteration count.
+
+    Radius. The radius comes from the larger endpoint factor: ``r = x/(theta - sin(theta))``
+    when ``theta - sin(theta) >= 1 - cos(theta)``, else ``r = y/(1 - cos(theta))``. The
+    smaller factor vanishes at one end of the bracket and would amplify its rounding error.
+
+    Qualification checks, in this order (:data:`CycloidCheck`):
+
+    1. ``"termination"``: the angle solve converged.
+    2. ``"radius"``: the radius is positive and finite.
+    3. ``"first-arch"``: ``0 < theta < 2*pi``.
+    4. ``"endpoint-residual"``: the endpoint errors ``e`` exist, are finite, and meet
+       ``abs(e_i) <= endpoint_tolerance * d_i`` for each coordinate, with ``d = [x, y]``.
+
+    The cycloid
     is homogeneous in the endpoint: scaling ``x`` and ``y`` by ``c`` scales ``r`` by ``c`` and
     keeps ``theta``, so each error scales by ``c`` too. A test relative to each distance
     therefore does not depend on the length unit. The default checks each coordinate
     to 1e-8 of itself. Extreme aspect ratios can leave a coordinate unresolved because
-    of angle rounding or the chosen root tolerances. The independent endpoint check
-    then raises ``RuntimeError``. A tighter endpoint tolerance can reject less extreme
-    aspect ratios. The threshold depends on the endpoint and solver settings.
+    of angle rounding or the chosen root tolerances. Beyond an aspect ratio ``y/x`` or ``x/y``
+    of about ``1e14``, double precision cannot resolve the smaller coordinate to the default
+    tolerance. The independent endpoint check
+    then raises :class:`UnqualifiedCycloidError`. A tighter endpoint tolerance can reject less
+    extreme aspect ratios. The threshold depends on the endpoint and solver settings.
+
+    Far beyond that limit, rounding at the bracket ends decides the outcome. For a shallow
+    endpoint with ``x/y`` beyond about ``2e32``, the computed ``f(2*pi)`` stays positive. In
+    double precision, ``sin(pi)`` is about ``1.2e-16`` instead of 0, so ``v(2*pi)`` is about
+    ``7.6e-34`` instead of 0, and ``ys*h(2*pi)`` is smaller than ``xs*v(2*pi)``. This range
+    includes every scaled vertical distance that underflows to zero. The interval
+    ``[0, 2*pi]`` then has no sign change, so Brent's method (SciPy ``brentq``) raises
+    ``ValueError("f(a) and f(b) must have different signs")`` after the two bracket-end
+    evaluations. That error carries no evidence. For a steep endpoint, ``f(0) = xs/2`` is
+    positive or underflows to zero, so the bracket holds. From a ratio ``y/x`` of about
+    ``1e16``, the solve converges to the angle 0 and raises :class:`UnqualifiedCycloidError`
+    with the failed checks ``"radius"``, ``"first-arch"``, and ``"endpoint-residual"``.
     """
 
     distances = _vector([horizontal_distance, vertical_distance], size=2, name="endpoint distances")
@@ -363,7 +595,15 @@ def solve_brachistochrone(
         or max_iterations < 1
     ):
         raise ValueError("max_iterations must be a positive integer")
-    horizontal_distance, vertical_distance = distances
+    if max_function_evaluations is not None and (
+        isinstance(max_function_evaluations, bool)
+        or not isinstance(max_function_evaluations, (int, np.integer))
+        or max_function_evaluations < 1
+    ):
+        raise ValueError("max_function_evaluations must be None or a positive integer")
+    if callback is not None and not callable(callback):
+        raise TypeError("callback must be callable or None")
+    horizontal_distance, vertical_distance = float(distances[0]), float(distances[1])
     scaled = distances / np.max(distances)
 
     def residual(angle: float) -> float:
@@ -396,28 +636,144 @@ def solve_brachistochrone(
             vertical = 2.0 * (np.sin(angle / 2.0) / angle) ** 2
         return float(scaled[0] * vertical - scaled[1] * horizontal)
 
-    angle = brentq(
-        residual,
-        0.0,
-        2.0 * np.pi,
-        xtol=root_absolute_tolerance,
-        rtol=root_relative_tolerance,
-        maxiter=max_iterations,
-    )
+    # Step 1: count each residual evaluation. The allowance check runs before an evaluation,
+    # and the callback runs after it.
+    function_evaluations = 0
+    last_angle = math.nan
+
+    def counted_residual(angle: float) -> float:
+        """Evaluate the residual once, with the allowance check and the callback.
+
+        Parameters
+        ----------
+        angle : float
+            Candidate terminal angle in radians, in ``[0, 2*pi]``.
+
+        Returns
+        -------
+        float
+            Scaled residual of :func:`residual`.
+
+        Raises
+        ------
+        _CycloidSolveStopError
+            Before an evaluation at the allowance, or after an evaluation whose callback
+            returned true.
+        """
+        nonlocal function_evaluations, last_angle
+        if (
+            max_function_evaluations is not None
+            and function_evaluations == max_function_evaluations
+        ):
+            raise _CycloidSolveStopError("evaluation-limit")
+        value = residual(angle)
+        function_evaluations += 1
+        last_angle = float(angle)
+        if callback is not None and callback(
+            CycloidSolveStep(function_evaluations, last_angle, value)
+        ):
+            raise _CycloidSolveStopError("callback-stop")
+        return value
+
+    # Step 2: solve the angle equation on the bracket [0, 2*pi] with Brent's method.
+    termination: CycloidSolveTermination
+    iterations: int | None
+    try:
+        root, record = brentq(
+            counted_residual,
+            0.0,
+            2.0 * np.pi,
+            xtol=root_absolute_tolerance,
+            rtol=root_relative_tolerance,
+            maxiter=max_iterations,
+            full_output=True,
+            disp=False,
+        )
+    except _CycloidSolveStopError as stop:
+        termination, iterations, angle = stop.termination, None, last_angle
+    else:
+        termination = "converged" if record.converged else "iteration-limit"
+        iterations, angle = int(record.iterations), float(root)
+    # The residual at the returned angle, computed again without counting and without callback.
+    angle_residual = residual(angle)
+
+    # Step 3: the radius from the larger endpoint factor, and the signed endpoint errors.
     horizontal_factor = float(_angle_minus_sine(angle))
-    vertical_factor = 2.0 * np.sin(angle / 2.0) ** 2
-    radius = (
-        horizontal_distance / horizontal_factor
-        if horizontal_factor >= vertical_factor
-        else vertical_distance / vertical_factor
+    vertical_factor = 2.0 * math.sin(angle / 2.0) ** 2
+    radius: float | None = None
+    if max(horizontal_factor, vertical_factor) > 0.0:
+        candidate_radius = (
+            horizontal_distance / horizontal_factor
+            if horizontal_factor >= vertical_factor
+            else vertical_distance / vertical_factor
+        )
+        if math.isfinite(candidate_radius) and candidate_radius > 0.0:
+            radius = float(candidate_radius)
+    endpoint_residual = (
+        None
+        if radius is None
+        else brachistochrone_endpoint_error(
+            [radius, angle], [horizontal_distance, vertical_distance]
+        )
     )
-    if not np.isfinite(radius) or radius <= 0.0 or not 0.0 < angle < 2.0 * np.pi:
-        raise RuntimeError("brachistochrone physical solution is outside numeric range")
-    reconstructed = radius * np.array([horizontal_factor, vertical_factor])
-    if np.any(np.abs(reconstructed - distances) > endpoint_tolerance * distances):
-        raise RuntimeError("brachistochrone endpoint residual is unresolved")
+
+    # Step 4: the qualification checks, in the order of CycloidCheck.
+    failed_checks: list[CycloidCheck] = []
+    reasons: list[str] = []
+    if termination != "converged":
+        failed_checks.append("termination")
+        if termination == "iteration-limit":
+            reasons.append(
+                f"the angle solve did not converge within max_iterations={max_iterations}"
+            )
+        elif termination == "evaluation-limit":
+            reasons.append(
+                "the angle solve reached the evaluation allowance of "
+                f"{max_function_evaluations} residual evaluations"
+            )
+        else:
+            reasons.append("the callback stopped the angle solve")
+    if radius is None:
+        failed_checks.append("radius")
+        reasons.append("the radius is not positive and finite")
+    if not 0.0 < angle < 2.0 * np.pi:
+        failed_checks.append("first-arch")
+        reasons.append(f"the angle {angle!r} is not on the first arch, between 0 and 2*pi")
+    if (
+        endpoint_residual is None
+        or not np.all(np.isfinite(endpoint_residual))
+        or np.any(np.abs(endpoint_residual) > endpoint_tolerance * distances)
+    ):
+        failed_checks.append("endpoint-residual")
+        reasons.append(
+            "the endpoint residual is unresolved: an endpoint error exceeds "
+            "endpoint_tolerance times its distance"
+        )
+    evidence = CycloidSolveEvidence(
+        termination=termination,
+        iterations=iterations,
+        function_evaluations=function_evaluations,
+        angle=angle,
+        angle_residual=angle_residual,
+        radius=radius,
+        endpoint_residual=endpoint_residual,
+        failed_checks=tuple(failed_checks),
+        max_function_evaluations=(
+            None if max_function_evaluations is None else int(max_function_evaluations)
+        ),
+        endpoint_tolerance=float(endpoint_tolerance),
+    )
+    if failed_checks:
+        raise UnqualifiedCycloidError(
+            "brachistochrone reference is unqualified: " + "; ".join(reasons), evidence
+        )
+    assert radius is not None
     return BrachistochroneSolution(
-        float(radius), float(angle), float(horizontal_distance), float(vertical_distance)
+        radius,
+        angle,
+        float(horizontal_distance),
+        float(vertical_distance),
+        evidence=evidence,
     )
 
 
