@@ -1,6 +1,6 @@
-//! Behavior tests of the SSO figure adapters: the run-history conversion feeds every view, and
-//! the component-evolution figures are named, report missing evidence, reuse grids, and sort
-//! samples as DesignOptPy does.
+//! Behavior tests of the SSO figure adapters: the run-history conversion feeds every view, the
+//! component-evolution figures are named, report missing evidence, reuse grids, and sort samples
+//! as DesignOptPy does, and the region figure helpers place box outlines and intervals on the box.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -9,7 +9,7 @@ use designopt_core::{DesignBox, DesignEvaluation, DesignOptError, Result};
 use designopt_examples::sso_figures::{
     ComponentEvolutionOptions, EvolutionLayout, MissingEvidencePolicy, box_run_history,
     component_evolution, component_metrics_history, component_run_history,
-    evolution_sample_classes,
+    evolution_sample_classes, region_outline_2d, region_slice,
 };
 use designopt_plotting::{
     CandidatePlotOptions, SsoComparisonOptions, SsoComparisonRun, SsoMetricOptions, SsoRunKind,
@@ -669,5 +669,77 @@ fn evolution_sample_classes_match_the_reference_vectors() -> Result<()> {
             .collect();
         assert_eq!(names, expected, "component {component}");
     }
+    Ok(())
+}
+
+/// The outline of a two-coordinate box region is one closed polyline on the box boundary.
+///
+/// Fixture: the box region `[0, 1] x [0, 2]` inside the bounds `[-1, 2] x [-1, 3]`, step 0.1, so one
+/// grid step is 0.1 along `x1` and 0.2 along `x2`. Tolerance: every point lies within one grid step
+/// of the boundary and of the rectangle; the closing point equals the first point.
+///
+/// Regression: an open outline at the envelope, or an outline moved off the region.
+#[test]
+fn box_region_outline_is_its_rectangle() -> Result<()> {
+    let bounds = DesignBox::new(array![-1.0, -1.0], array![2.0, 3.0])?;
+    let candidate = DesignBox::new(array![0.0, 0.0], array![1.0, 2.0])?;
+    let region = Region::BoundingBox(BoundingBoxRegion::from_box(bounds, candidate).unwrap());
+    let polylines = region_outline_2d(&region, 0.1)?;
+    assert_eq!(polylines.len(), 1);
+    let outline = &polylines[0];
+    assert!(outline.len() > 4);
+    assert_eq!(outline.first(), outline.last());
+    for &[x, y] in outline {
+        assert!(
+            (-0.1..=1.1).contains(&x) && (-0.2..=2.2).contains(&y),
+            "{x}, {y}"
+        );
+        let near_side = x.abs().min((x - 1.0).abs()) <= 0.1;
+        let near_end = y.abs().min((y - 2.0).abs()) <= 0.2;
+        assert!(near_side || near_end, "{x}, {y} is far from the boundary");
+    }
+    Ok(())
+}
+
+/// A positive step too small for the grid limit gives an input error, not a panic.
+///
+/// Fixture: the box region `[0, 1]^2` inside `[-1, 2]^2`, with the steps `1e-5` (a grid above the
+/// limit), `1e-30` (a segment count above `usize::MAX`), and the smallest subnormal step (an infinite
+/// reciprocal).
+///
+/// Regression: the saturated segment count overflowed the node arithmetic and panicked before the
+/// grid-limit check.
+#[test]
+fn tiny_outline_step_is_an_input_error() -> Result<()> {
+    let bounds = DesignBox::new(array![-1.0, -1.0], array![2.0, 2.0])?;
+    let candidate = DesignBox::new(array![0.0, 0.0], array![1.0, 1.0])?;
+    let region = Region::BoundingBox(BoundingBoxRegion::from_box(bounds, candidate).unwrap());
+    for step in [1e-5, 1e-30, f64::from_bits(1)] {
+        assert!(
+            matches!(
+                region_outline_2d(&region, step),
+                Err(DesignOptError::InvalidInput(_))
+            ),
+            "step {step}"
+        );
+    }
+    Ok(())
+}
+
+/// The slice of a one-coordinate box region is one interval at the box bounds.
+///
+/// Fixture: the box region `[0.25, 0.75]` inside `[0, 1]`, step 0.001 (one grid step is 0.0005).
+/// Tolerance: each interval end within one grid step of its bound.
+///
+/// Regression: a missing, split, or misplaced interval in the one-height region figures.
+#[test]
+fn box_region_interval_is_its_bounds() -> Result<()> {
+    let bounds = DesignBox::new(array![0.0], array![1.0])?;
+    let candidate = DesignBox::new(array![0.25], array![0.75])?;
+    let region = Region::BoundingBox(BoundingBoxRegion::from_box(bounds, candidate).unwrap());
+    let intervals = region_slice(&region, None, 0.001)?.intervals;
+    assert_eq!(intervals.len(), 1);
+    assert!((intervals[0][0] - 0.25).abs() <= 0.0005);
+    assert!((intervals[0][1] - 0.75).abs() <= 0.0005);
     Ok(())
 }

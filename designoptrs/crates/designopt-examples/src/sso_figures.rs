@@ -8,7 +8,10 @@
 //! the initial, grown, and trimmed regions of chosen components and iterations with the evaluated
 //! samples, and [`evolution_sample_classes`] holds the class rule of its samples.
 //! [`region_slice`] classifies a whole candidate region on a grid over its plot envelope or over a
-//! shared envelope, for the region figures of the studies. The library prints nothing; a lesson
+//! shared envelope, for the region figures of the studies: intervals of one coordinate, filled
+//! triangles of two, and surfaces of three. [`region_outline_2d`] returns the outline polylines of
+//! a two-coordinate region on the same kind of grid, for figures that overlay several regions as
+//! lines on one axes. The library prints nothing; a lesson
 //! prints [`ComponentEvolutionFigures::missing_evidence`] with `say!` and saves each
 //! [`NamedPlot`] with `out.write_svg(&format!("{}.svg", view.name), &view.plot)`.
 //!
@@ -36,10 +39,10 @@ use designopt_core::{DesignBox, DesignOptError, Result, format_general};
 use designopt_plotting::style::{BAD_COLOR, GOOD_COLOR};
 use designopt_plotting::{
     Camera3d, CandidatePlotOptions, CandidateSliceData, EvolutionLegend, EvolutionPanel,
-    EvolutionRegion, EvolutionSampleClass, GrowthTarget, NamedPlot, PlotOptions, RegionState,
-    RegionStyle, SsoBoxBounds, SsoPhase, SsoRunHistory, SsoRunKind, SsoStage, StageTimeSeries,
-    candidate_slice, component_evolution_legend_height, component_evolution_scene,
-    component_evolution_svg, scene3d_svg, svg_grid,
+    EvolutionRegion, EvolutionSampleClass, FieldLimits, GrowthTarget, NamedPlot, PlotOptions,
+    RegionState, RegionStyle, SsoBoxBounds, SsoPhase, SsoRunHistory, SsoRunKind, SsoStage,
+    StageTimeSeries, candidate_slice, component_evolution_legend_height, component_evolution_scene,
+    component_evolution_svg, contours_2d, scene3d_svg, svg_grid,
 };
 use designopt_regions::{CandidateRegion, Region};
 use designopt_sso::batch::{
@@ -693,6 +696,211 @@ pub fn region_slice(
             ..CandidatePlotOptions::default()
         },
     )
+}
+
+/// Return the outline of a two-coordinate candidate region as polylines, for figures that draw
+/// regions as lines on [`designopt_plotting::diagnostic_svg`].
+///
+/// Behavior: the function classifies a grid over the plot envelope of the region
+/// (`CandidateRegion::plot_envelope`) with the region's own `classify`, in one call. Each axis has
+/// `ceil(1 / step_size)` equal segments, so `ceil(1 / step_size) + 1` nodes, both envelope ends
+/// included. One more node beyond each side gets the outside score `+1`, so a region that touches
+/// its envelope still gets a closed outline. Before contouring, each score is made to agree with its
+/// authoritative label, with the rule of `candidate_slice`: with `border = max(1, max |finite
+/// score|)` and `tiny` the spacing of the next representable value above `border`, a score of the
+/// wrong sign becomes `-tiny` (inside) or `+tiny` (outside), `+inf` becomes `border`, `-inf` becomes
+/// `-border`, and an inside zero becomes `-tiny`. `contours_2d` then draws the level 0 of the scores,
+/// and the function joins its segments into polylines by shared endpoints: two endpoints match when
+/// each coordinate agrees within `1e-9` times the envelope width of that coordinate. A closed
+/// outline repeats its first point last; a segment without a neighbor stays a two-point polyline.
+///
+/// Inputs: `region`, a candidate region of two coordinates; `step_size`, the grid step as a fraction
+/// of each envelope width, in `(0, 1]`.
+///
+/// Output: the polylines in the coordinates of the region, in the order in which they were joined;
+/// empty when no grid node lies inside, or when the envelope has zero or nonfinite width on an axis
+/// (a region without area).
+///
+/// Errors: `InvalidInput` for a step outside `(0, 1]`, a region of another dimension than two, and a
+/// grid of more than one million nodes (the node limit of `FieldLimits::default`); `Evaluation` when
+/// the region cannot classify the grid; the errors of `contours_2d`.
+///
+/// Theory: the outline is the level-0 set of the piecewise-linear interpolant of the scores on the
+/// grid triangles (marching triangles). The labels decide on which side of the outline a node lies,
+/// so `contours_2d` needs scores with the sign of the labels and without infinities: it omits every
+/// cell with a nonfinite corner and treats a zero as outside. For scores that are affine in the
+/// coordinates, the outline lies within one grid step of the classifier boundary. A thin feature
+/// between two nodes can be missed, so the outline certifies nothing.
+pub fn region_outline_2d(region: &Region, step_size: f64) -> Result<Vec<Vec<[f64; 2]>>> {
+    if !step_size.is_finite() || !(step_size > 0.0 && step_size <= 1.0) {
+        return Err(invalid("region_outline_2d step_size must lie in (0, 1]"));
+    }
+    if region.bounds().dimension() != 2 {
+        return Err(invalid(
+            "region_outline_2d needs a region of two coordinates",
+        ));
+    }
+    let envelope = region.plot_envelope();
+    let lower = [envelope.lower()[0], envelope.lower()[1]];
+    let upper = [envelope.upper()[0], envelope.upper()[1]];
+    let widths = [upper[0] - lower[0], upper[1] - lower[1]];
+    if widths
+        .iter()
+        .any(|width| !width.is_finite() || *width <= 0.0)
+    {
+        return Ok(Vec::new());
+    }
+    // The grid of `candidate_slice`: ceil(1/step) segments per axis, and one padding node per side.
+    // The node count is checked in floating point before the conversion to `usize`: a tiny step
+    // gives a segment count above `usize::MAX`, which the conversion saturates, and the node
+    // arithmetic would then overflow. Below the limit, the floating-point count is exact.
+    let segments = (1.0 / step_size).ceil();
+    let limits = FieldLimits::default();
+    if (segments + 3.0) * (segments + 3.0) > limits.max_nodes as f64 {
+        return Err(invalid(
+            "region_outline_2d grid exceeds one million nodes; increase step_size",
+        ));
+    }
+    let segments = segments as usize;
+    let nodes = segments + 1;
+    let padded = nodes + 2;
+    let axis = |dimension: usize| -> Vec<f64> {
+        let spacing = widths[dimension] / segments as f64;
+        let mut coordinates = Vec::with_capacity(padded);
+        coordinates.push(lower[dimension] - spacing);
+        for node in 0..nodes {
+            coordinates.push(if node == segments {
+                upper[dimension]
+            } else {
+                lower[dimension] + node as f64 / segments as f64 * widths[dimension]
+            });
+        }
+        coordinates.push(upper[dimension] + spacing);
+        coordinates
+    };
+    let x = axis(0);
+    let y = axis(1);
+    // Classify the inner nodes in one call, row j of the second axis after row j - 1.
+    let mut rows = Array2::zeros((nodes * nodes, 2));
+    for j in 0..nodes {
+        for i in 0..nodes {
+            rows[(j * nodes + i, 0)] = x[i + 1];
+            rows[(j * nodes + i, 1)] = y[j + 1];
+        }
+    }
+    let classification = region.classify(rows.view()).map_err(|error| {
+        DesignOptError::Evaluation(format!("region classification failed: {error}"))
+    })?;
+    // Make the scores agree with the labels; the padding nodes are outside with score +1.
+    let border = classification
+        .score
+        .iter()
+        .filter(|value| value.is_finite())
+        .fold(1.0_f64, |largest, value| largest.max(value.abs()));
+    let next = f64::from_bits(border.to_bits() + 1);
+    let tiny = if next.is_finite() {
+        next - border
+    } else {
+        border - f64::from_bits(border.to_bits() - 1)
+    };
+    let mut scores = Array2::from_elem((padded, padded), 1.0);
+    for j in 0..nodes {
+        for i in 0..nodes {
+            let index = j * nodes + i;
+            let inside = classification.is_inside[index];
+            let score = classification.score[index];
+            let consistent = if inside { score <= 0.0 } else { score > 0.0 };
+            let value = match (consistent, inside) {
+                (true, _) => score,
+                (false, true) => -tiny,
+                (false, false) => tiny,
+            };
+            scores[(j + 1, i + 1)] = if value == f64::INFINITY {
+                border
+            } else if value == f64::NEG_INFINITY {
+                -border
+            } else if value == 0.0 {
+                -tiny
+            } else {
+                value
+            };
+        }
+    }
+    let contours = contours_2d(&x, &y, scores.view(), &[0.0], &limits)?;
+    let segments: Vec<[[f64; 2]; 2]> = contours
+        .segments
+        .iter()
+        .map(|segment| segment.points)
+        .collect();
+    Ok(chain_segments(
+        &segments,
+        [1e-9 * widths[0], 1e-9 * widths[1]],
+    ))
+}
+
+/// Join line segments into polylines by shared endpoints.
+///
+/// Inputs: the segments as point pairs; `tolerance`, the largest difference of each coordinate at
+/// which two endpoints match. Output: the polylines, each started at the first unused segment and
+/// extended at its end, then at its start, until no unused segment matches. A closed polyline ends at
+/// its first point. A segment whose two endpoints match has no visible length: a crossing next to a
+/// grid node gives one on each triangle edge at that node. It is left out, because it would match the
+/// neighbors of that node in any direction and split the outline. The search is quadratic in the
+/// segment count, which suits figure outlines.
+fn chain_segments(segments: &[[[f64; 2]; 2]], tolerance: [f64; 2]) -> Vec<Vec<[f64; 2]>> {
+    let matches = |first: [f64; 2], second: [f64; 2]| {
+        (first[0] - second[0]).abs() <= tolerance[0] && (first[1] - second[1]).abs() <= tolerance[1]
+    };
+    let mut used: Vec<bool> = segments
+        .iter()
+        .map(|pair| matches(pair[0], pair[1]))
+        .collect();
+    let mut polylines = Vec::new();
+    for start in 0..segments.len() {
+        if used[start] {
+            continue;
+        }
+        used[start] = true;
+        let mut line = std::collections::VecDeque::from(segments[start].to_vec());
+        // Extend at the end, then at the start. A closed line stops at its first point.
+        for at_end in [true, false] {
+            loop {
+                let first = line[0];
+                let last = line[line.len() - 1];
+                if line.len() > 2 && matches(first, last) {
+                    break;
+                }
+                let tip = if at_end { last } else { first };
+                let Some((index, far)) = segments.iter().enumerate().find_map(|(index, pair)| {
+                    if used[index] {
+                        None
+                    } else if matches(pair[0], tip) {
+                        Some((index, pair[1]))
+                    } else if matches(pair[1], tip) {
+                        Some((index, pair[0]))
+                    } else {
+                        None
+                    }
+                }) else {
+                    break;
+                };
+                used[index] = true;
+                if at_end {
+                    line.push_back(far);
+                } else {
+                    line.push_front(far);
+                }
+            }
+        }
+        // A closed line repeats its first point exactly, not the rounded copy of the last cell.
+        let first = line[0];
+        let last = line.len() - 1;
+        if last > 1 && matches(first, line[last]) {
+            line[last] = first;
+        }
+        polylines.push(line.into_iter().collect());
+    }
+    polylines
 }
 
 /// Classify one region of an evolution figure on the slice grid and return the slice, adding the

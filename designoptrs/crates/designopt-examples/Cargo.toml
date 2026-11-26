@@ -16,7 +16,8 @@ binary_default_arguments = ["--no-save"]
 # The default runs of tutorials 03, 04, and 07 are long in the debug build (large candidate pools, validation sets, and
 # uncapped batch cases), so the behavior group runs their documented fast first runs; their analytic checks still apply.
 # Tutorials 05, 08, 09, and 10 also run their fast first runs, as the README section "Default runs" states.
-binary_arguments = { application_continuous_area_stiffness = ["--fast-first-run"], application_uav_product_family = ["--preview"], tutorial_03_surrogate_model = ["--fast-first-run"], tutorial_04_multi_fidelity = ["--fast-first-run"], tutorial_05_compensation = ["--fast-first-run"], tutorial_07_batch_analysis = ["--fast-first-run"], tutorial_08_requirement_spaces = ["--fast-first-run"], tutorial_09_component_solution_space = ["--fast-first-run"], tutorial_10_independent_replicates = ["--fast-first-run"] }
+# The default bead-slide study (200 iterations per phase) is long in the debug build, so the behavior group runs its fast first run.
+binary_arguments = { application_continuous_area_stiffness = ["--fast-first-run"], application_uav_product_family = ["--preview"], application_bead_slide_solution_spaces = ["--fast-first-run"], tutorial_03_surrogate_model = ["--fast-first-run"], tutorial_04_multi_fidelity = ["--fast-first-run"], tutorial_05_compensation = ["--fast-first-run"], tutorial_07_batch_analysis = ["--fast-first-run"], tutorial_08_requirement_spaces = ["--fast-first-run"], tutorial_09_component_solution_space = ["--fast-first-run"], tutorial_10_independent_replicates = ["--fast-first-run"] }
 
 [features]
 default = []
