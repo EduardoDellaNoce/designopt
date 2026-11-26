@@ -372,6 +372,8 @@ A `CornerCut` with direction `True` removes points strictly above its anchor in 
 A point is removed only when every coordinate condition holds. A point equal to an anchor coordinate stays.
 This set is an open orthant: one direction from the anchor on every axis.
 
+The example [`candidate_region_growth_and_update.py`](../../examples/simple_examples/candidate_region_growth_and_update.py) fits planar and convex-hull regions to labeled annulus samples, grows and updates them, and trims corner-removal components before and after growth.
+
 ### Membership and ranking scores
 
 `classify` returns a membership mask and one ranking score per row. The mask decides membership. The score only ranks.
@@ -540,6 +542,7 @@ Changing this option changes the search path and can change solution quality.
 
 Rejection sampling draws proposals and keeps only points inside the required regions.
 `sample_all_feasible` and `sample_individual_feasible` use it.
+The example [`product_sampling_comparison.py`](../../examples/simple_examples/product_sampling_comparison.py) samples a product of three analytic component regions with both samplers and compares their proposal and membership-test counts with the expected counts.
 
 Proposal limits:
 
@@ -589,6 +592,7 @@ A chord is the segment of a random line that lies inside the region. This walk i
 ## Trimming and candidate selection
 
 Each region owns its proposal options and interprets its selected proposal descriptions.
+The example [`trimming_proposals.py`](../../examples/simple_examples/trimming_proposals.py) draws every planar and corner proposal of `planar_trimming_candidates` and `corner_removal_candidates` for one rejected sample, with its anchor, its cut geometry, and the rows that it removes.
 
 - `PlanarTrimmingOptions` sets reference designs, `trimming_slack`, normalization, keep-only slack protection, tolerance, and `maximum_candidates`.
 - `CornerTrimmingOptions` sets `corners_to_test` (`"all"` or `"away"`), slack, normalization, keep-only protection, `use_vectorized_operations`, and `maximum_candidates`.
@@ -1005,6 +1009,8 @@ Default volume policy:
   `CommonSsoOptions` itself holds the function, and a `growth_adaptation` that is neither callable nor `None` raises `TypeError`.
 - A custom `growth_adaptation` receives clipped purity, target purity, dimension, and the estimated acceptable fraction of added volume.
 - Finite samples and this model do not guarantee search quality or unsampled feasibility.
+
+The example [`growth_and_measure_alternatives.py`](../../examples/simple_examples/growth_and_measure_alternatives.py) runs box SSO on an ellipse with the volume, conservative volume, and linear policies and with `box_measure_minimum_length`, and compares their growth rates and returned boxes with the analytic inscribed boxes.
 
 ## Results and unavailable data
 
