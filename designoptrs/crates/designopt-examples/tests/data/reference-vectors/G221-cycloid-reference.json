@@ -1,0 +1,110 @@
+{
+  "description": "solve_brachistochrone(horizontal_distance, vertical_distance, max_function_evaluations=...) of examples/application_examples/engineering_applications.py (DesignOptPy) with the default root tolerances 1e-14, max_iterations 100, and endpoint_tolerance 1e-8. The first five cases are qualified solves: radius r (m), angle theta (rad), and travel_time theta*sqrt(r/9.80) (s) of the first-arch cycloid x = r*(theta - sin theta), y = r*(1 - cos theta) through the end point, with termination 'converged' and no failed check. Their solver iteration and evaluation counts are not listed, because Brent steps (DesignOptPy) and bisection steps (DesignOptRs) differ. The last two cases stop at the evaluation allowance before the first interior evaluation (the bracket ends are evaluated first: angle 0, then 2*pi). They come from UnqualifiedCycloidError.evidence and list the termination, the residual evaluations, the last evaluated angle, the radius (unavailable when the larger endpoint factor is zero), and the failed checks in the order termination, radius, first-arch, endpoint-residual. Compare radius, angle, and travel_time with relative tolerance 1e-12; compare termination, failed_checks, function_evaluations, and the stop-case angles exactly. An unavailable value (None) is tagged {\"state\": \"unavailable\"}. Generated with Python 3.13.5.",
+  "cases": [
+    {
+      "name": "default (4, 2)",
+      "horizontal_distance": 4.0,
+      "vertical_distance": 2.0,
+      "max_function_evaluations": {
+        "state": "unavailable"
+      },
+      "endpoint_tolerance": 1e-08,
+      "radius": 1.0343998433730988,
+      "angle": 3.5083687685244755,
+      "travel_time": 1.1398203893955097,
+      "termination": "converged",
+      "failed_checks": []
+    },
+    {
+      "name": "equal distances (1, 1)",
+      "horizontal_distance": 1.0,
+      "vertical_distance": 1.0,
+      "max_function_evaluations": {
+        "state": "unavailable"
+      },
+      "endpoint_tolerance": 1e-08,
+      "radius": 0.5729170375317504,
+      "angle": 2.4120111439135252,
+      "travel_time": 0.5831927829716561,
+      "termination": "converged",
+      "failed_checks": []
+    },
+    {
+      "name": "half arch of the unit cycloid (pi, 2): analytic radius 1, angle pi",
+      "horizontal_distance": 3.141592653589793,
+      "vertical_distance": 2.0,
+      "max_function_evaluations": {
+        "state": "unavailable"
+      },
+      "endpoint_tolerance": 1e-08,
+      "radius": 0.9999999999999997,
+      "angle": 3.1415926535897936,
+      "travel_time": 1.0035449615772467,
+      "termination": "converged",
+      "failed_checks": []
+    },
+    {
+      "name": "steep (1, 1000)",
+      "horizontal_distance": 1.0,
+      "vertical_distance": 1000.0,
+      "max_function_evaluations": {
+        "state": "unavailable"
+      },
+      "endpoint_tolerance": 1e-08,
+      "radius": 222222522.22228006,
+      "angle": 0.002999999100000521,
+      "travel_time": 14.285719642855335,
+      "termination": "converged",
+      "failed_checks": []
+    },
+    {
+      "name": "shallow (1000, 1)",
+      "horizontal_distance": 1000.0,
+      "vertical_distance": 1.0,
+      "max_function_evaluations": {
+        "state": "unavailable"
+      },
+      "endpoint_tolerance": 1e-08,
+      "radius": 159.16089567520004,
+      "angle": 6.171028803961605,
+      "travel_time": 24.86925199217704,
+      "termination": "converged",
+      "failed_checks": []
+    },
+    {
+      "name": "evaluation allowance 1 at (4, 2)",
+      "horizontal_distance": 4.0,
+      "vertical_distance": 2.0,
+      "max_function_evaluations": 1,
+      "endpoint_tolerance": 1e-08,
+      "termination": "evaluation-limit",
+      "function_evaluations": 1,
+      "angle": 0.0,
+      "radius": {
+        "state": "unavailable"
+      },
+      "failed_checks": [
+        "termination",
+        "radius",
+        "first-arch",
+        "endpoint-residual"
+      ]
+    },
+    {
+      "name": "evaluation allowance 2 at (4, 2)",
+      "horizontal_distance": 4.0,
+      "vertical_distance": 2.0,
+      "max_function_evaluations": 2,
+      "endpoint_tolerance": 1e-08,
+      "termination": "evaluation-limit",
+      "function_evaluations": 2,
+      "angle": 6.283185307179586,
+      "radius": 0.6366197723675814,
+      "failed_checks": [
+        "termination",
+        "first-arch",
+        "endpoint-residual"
+      ]
+    }
+  ]
+}

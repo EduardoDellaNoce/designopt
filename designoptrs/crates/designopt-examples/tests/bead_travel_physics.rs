@@ -1,14 +1,20 @@
-//! Protect exact segment kinematics, unreachable launch behavior, and refined cycloid travel time.
+//! Protect exact segment kinematics, unreachable launch behavior, refined cycloid travel time, the
+//! cycloid solve evidence and stops, and the quadratic-grid bead mapping of DesignOptPy.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use designopt_core::{InterpolationCurve, InterpolationMethod, Result};
-use designopt_examples::bead::{
-    CycloidReference, bead_curve_time, bead_polyline_time, brachistochrone_endpoint_error,
-    solve_cycloid,
+use std::path::Path;
+
+use designopt_core::{
+    BottomUpMapping, DesignOptError, InterpolationCurve, InterpolationMethod, Result,
 };
-use ndarray::array;
+use designopt_examples::bead::{
+    BEAD_GRAVITY, CycloidCheck, CycloidReference, CycloidSolveOptions, CycloidSolveStep,
+    CycloidSolveTermination, bead_curve_time, bead_polyline_time, bead_slide_mapping,
+    bead_slide_time, brachistochrone_endpoint_error, solve_cycloid, solve_cycloid_with,
+};
+use ndarray::{Array2, ArrayView1, array};
 
 /// Compare a straight segment with constant tangential acceleration and verify smooth cycloid refinement independently.
 #[test]
@@ -77,7 +83,280 @@ fn signed_cycloid_endpoint_errors_retain_sign_and_small_angle_accuracy() -> Resu
         angle: 1.0,
         horizontal_distance: 4.0,
         vertical_distance: 2.0,
+        endpoint_tolerance: 1e-8,
     };
     assert!(inconsistent.sample(2).is_err());
+    Ok(())
+}
+
+/// Read one reference-vector file of this crate as a JSON value.
+fn reference_vector(name: &str) -> serde_json::Value {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/data/reference-vectors")
+        .join(name);
+    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+}
+
+/// Return a number of a reference vector, or `None` for the tag `{"state": "unavailable"}`.
+fn optional_number(value: &serde_json::Value) -> Option<f64> {
+    if value.get("state").and_then(serde_json::Value::as_str) == Some("unavailable") {
+        None
+    } else {
+        Some(value.as_f64().unwrap())
+    }
+}
+
+/// Assert that two finite values agree within a relative tolerance.
+fn assert_relative(actual: f64, expected: f64, tolerance: f64, what: &str) {
+    assert!(
+        (actual - expected).abs() <= tolerance * expected.abs(),
+        "{what}: {actual} differs from {expected}"
+    );
+}
+
+/// The cycloid solve gives the DesignOptPy radius, angle, time, termination, and failed checks.
+///
+/// Fixture: `G221-cycloid-reference.json`, the qualified solves of the end points `(4, 2)`, `(1, 1)`,
+/// `(pi, 2)`, `(1, 1000)`, and `(1000, 1)`, and the allowance stops 1 and 2 at `(4, 2)`.
+/// Tolerance: radius, angle, and travel time within `1e-12` relative; termination, failed checks,
+/// the evaluation counts of the stop cases, and their angles exact. The iteration counts are not
+/// compared, because bisection steps and Brent steps differ.
+///
+/// Regression: a different root, check, or stop rule than DesignOptPy.
+#[test]
+fn cycloid_solve_matches_the_reference_vectors() -> Result<()> {
+    let vectors = reference_vector("G221-cycloid-reference.json");
+    let cases = vectors["cases"].as_array().unwrap();
+    assert_eq!(cases.len(), 7);
+    for case in cases {
+        let name = case["name"].as_str().unwrap();
+        let options = CycloidSolveOptions {
+            max_function_evaluations: optional_number(&case["max_function_evaluations"])
+                .map(|value| value as usize),
+            endpoint_tolerance: case["endpoint_tolerance"].as_f64().unwrap(),
+            ..Default::default()
+        };
+        let solve = solve_cycloid_with(
+            case["horizontal_distance"].as_f64().unwrap(),
+            case["vertical_distance"].as_f64().unwrap(),
+            &options,
+            None,
+        )?;
+        let evidence = &solve.evidence;
+        assert_eq!(
+            Some(evidence.termination),
+            CycloidSolveTermination::from_name(case["termination"].as_str().unwrap()),
+            "{name}: termination"
+        );
+        let failed: Vec<Option<CycloidCheck>> = case["failed_checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|check| CycloidCheck::from_name(check.as_str().unwrap()))
+            .collect();
+        assert_eq!(
+            failed,
+            evidence
+                .failed_checks
+                .iter()
+                .map(|check| Some(*check))
+                .collect::<Vec<_>>(),
+            "{name}: failed checks"
+        );
+        let expected_radius = optional_number(&case["radius"]);
+        match case.get("function_evaluations") {
+            // A stop case: exact counts and angle; the radius agrees or is unavailable in both.
+            Some(count) => {
+                assert!(solve.reference.is_none(), "{name}: a stop never qualifies");
+                assert_eq!(
+                    evidence.function_evaluations as u64,
+                    count.as_u64().unwrap(),
+                    "{name}: evaluations"
+                );
+                assert_eq!(
+                    evidence.angle,
+                    case["angle"].as_f64().unwrap(),
+                    "{name}: angle"
+                );
+                assert_eq!(
+                    evidence.radius.is_some(),
+                    expected_radius.is_some(),
+                    "{name}"
+                );
+                if let (Some(actual), Some(expected)) = (evidence.radius, expected_radius) {
+                    assert_relative(actual, expected, 1e-12, name);
+                }
+            }
+            None => {
+                let reference = solve.reference.as_ref().unwrap();
+                assert_relative(reference.radius, expected_radius.unwrap(), 1e-12, name);
+                assert_relative(
+                    reference.angle,
+                    case["angle"].as_f64().unwrap(),
+                    1e-12,
+                    name,
+                );
+                assert_relative(
+                    reference.travel_time(BEAD_GRAVITY)?,
+                    case["travel_time"].as_f64().unwrap(),
+                    1e-12,
+                    name,
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The callback sees every residual evaluation in order, and a `true` return stops the solve.
+///
+/// Fixture: the end point `(4, 2)` with the default options, once with a recording callback that
+/// returns `false` and once with a callback that returns `true` at evaluation 3.
+///
+/// Regression: skipped evaluations, an ignored stop request, or a stopped solve that qualifies.
+#[test]
+fn cycloid_callback_sees_every_evaluation_and_can_stop() -> Result<()> {
+    let options = CycloidSolveOptions::default();
+    let mut steps = Vec::new();
+    let mut record = |step: &CycloidSolveStep| {
+        steps.push(*step);
+        false
+    };
+    let solve = solve_cycloid_with(4.0, 2.0, &options, Some(&mut record))?;
+    assert!(solve.reference.is_some());
+    let evaluations: Vec<usize> = steps.iter().map(|step| step.evaluation).collect();
+    assert_eq!(
+        evaluations,
+        (1..=solve.evidence.function_evaluations).collect::<Vec<_>>()
+    );
+    assert_eq!(steps[0].angle, 0.0);
+    assert_eq!(steps[1].angle, std::f64::consts::TAU);
+
+    let mut stop = |step: &CycloidSolveStep| step.evaluation == 3;
+    let stopped = solve_cycloid_with(4.0, 2.0, &options, Some(&mut stop))?;
+    assert!(stopped.reference.is_none());
+    assert_eq!(
+        stopped.evidence.termination,
+        CycloidSolveTermination::CallbackStop
+    );
+    assert_eq!(stopped.evidence.function_evaluations, 3);
+    assert_eq!(stopped.evidence.failed_checks[0], CycloidCheck::Termination);
+    Ok(())
+}
+
+/// Invalid options are input errors before the first evaluation, and a bracket without a sign
+/// change is a numerical error after the two bracket ends.
+///
+/// Fixture: `max_iterations: 0` and `max_function_evaluations: Some(0)` at `(4, 2)`; the shallow
+/// end point `(1e33, 1)`, whose computed residual at `2*pi` stays positive. A counting callback
+/// records the evaluations of each call.
+///
+/// Regression: work before validation, or a converged termination on a bracket without a root.
+#[test]
+fn cycloid_solve_rejects_invalid_options_before_evaluating() {
+    for options in [
+        CycloidSolveOptions {
+            max_iterations: 0,
+            ..Default::default()
+        },
+        CycloidSolveOptions {
+            max_function_evaluations: Some(0),
+            ..Default::default()
+        },
+    ] {
+        let mut count = 0;
+        let mut counter = |_: &CycloidSolveStep| {
+            count += 1;
+            false
+        };
+        assert!(matches!(
+            solve_cycloid_with(4.0, 2.0, &options, Some(&mut counter)),
+            Err(DesignOptError::InvalidInput(_))
+        ));
+        assert_eq!(count, 0);
+    }
+    let mut count = 0;
+    let mut counter = |_: &CycloidSolveStep| {
+        count += 1;
+        false
+    };
+    assert!(matches!(
+        solve_cycloid_with(
+            1e33,
+            1.0,
+            &CycloidSolveOptions::default(),
+            Some(&mut counter)
+        ),
+        Err(DesignOptError::Numerical(_))
+    ));
+    assert_eq!(count, 2);
+}
+
+/// The quadratic-grid time model is exact for the straight line at every grid size.
+///
+/// Fixture: `H = 4`, `V = 2`, the straight line `h = V*(1 - x/H)`, and 2, 17, and 5000 points.
+/// Tolerance: `1e-12` relative to `sqrt(2*(H^2 + V^2)/(g*V))`.
+///
+/// Regression: a different grid, speed rule, or segment time than DesignOptPy `bead_slide_time`.
+#[test]
+fn bead_slide_time_is_exact_for_the_straight_line() -> Result<()> {
+    let (horizontal, vertical) = (4.0, 2.0);
+    let exact =
+        (2.0 * (horizontal * horizontal + vertical * vertical) / (BEAD_GRAVITY * vertical)).sqrt();
+    for points in [2, 17, 5000] {
+        let mut line = |x: ArrayView1<'_, f64>| Ok(x.mapv(|x| vertical * (1.0 - x / horizontal)));
+        let time = bead_slide_time(&mut line, horizontal, vertical, points)?;
+        assert_relative(time, exact, 1e-12, &format!("{points} points"));
+    }
+    Ok(())
+}
+
+/// The bead mapping gives the DesignOptPy node positions and PCHIP travel times.
+///
+/// Fixture: `G220-bead-slide-pchip-times.json`: `H = 4`, `V = 2`, three heights, 101 and 5000 grid
+/// points, and four designs (the straight line, a curve below it, a curve near the start height, and a
+/// curve flat at the start height). Tolerance: node positions exact; finite times within `1e-10`
+/// relative; `+inf` exact.
+///
+/// Regression: a different grid, interpolant, or launch rule than DesignOptPy.
+#[test]
+fn bead_slide_mapping_matches_the_reference_vectors() -> Result<()> {
+    let vectors = reference_vector("G220-bead-slide-pchip-times.json");
+    for case in vectors["cases"].as_array().unwrap() {
+        let name = case["name"].as_str().unwrap();
+        let mut setup = bead_slide_mapping(
+            case["horizontal_distance"].as_f64().unwrap(),
+            case["vertical_distance"].as_f64().unwrap(),
+            case["number_heights"].as_u64().unwrap() as usize,
+            case["interpolation_points"].as_u64().unwrap() as usize,
+        )?;
+        let positions: Vec<f64> = case["node_positions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|value| value.as_f64().unwrap())
+            .collect();
+        assert_eq!(setup.node_positions.to_vec(), positions, "{name}: nodes");
+        let rows = case["designs"].as_array().unwrap();
+        let designs = Array2::from_shape_vec(
+            (rows.len(), positions.len()),
+            rows.iter()
+                .flat_map(|row| row.as_array().unwrap().iter().map(|v| v.as_f64().unwrap()))
+                .collect(),
+        )
+        .unwrap();
+        let response = setup.mapping.map(designs.view())?;
+        let times = response.performance_measure();
+        for (row, expected) in case["travel_times"].as_array().unwrap().iter().enumerate() {
+            let actual = times[(row, 0)];
+            if expected.get("value").and_then(serde_json::Value::as_str)
+                == Some("positive_infinity")
+            {
+                assert_eq!(actual, f64::INFINITY, "{name}: row {row}");
+            } else {
+                assert_relative(actual, expected.as_f64().unwrap(), 1e-10, name);
+            }
+        }
+    }
     Ok(())
 }

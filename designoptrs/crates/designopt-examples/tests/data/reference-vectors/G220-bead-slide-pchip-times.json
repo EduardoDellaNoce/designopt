@@ -1,0 +1,91 @@
+{
+  "description": "bead_slide_mapping(horizontal_distance=4, vertical_distance=2, number_heights=3, interpolation_points=P).mapping.response(designs) of examples/application_examples/bead_slide_solution_spaces.py (DesignOptPy). The curve joins the fixed point (0, V), the free heights at node_positions (i*H/(N+1), i = 1..N), and the fixed point (H, 0) with PCHIP (shape-preserving piecewise cubic Hermite interpolation, extrapolation on). bead_slide_time evaluates it at x_k = H*(k/(P-1))**2, k = 0..P-1, uses the speed sqrt(2*9.80*max(V - h, 0)), and sums the exact straight-segment times 2*length/(v0 + v1) in index order. Rows: the straight line (exact time sqrt(2*(H**2 + V**2)/(9.80*V)) = 1.4285714285714286 s for every P), a curve below the line, a curve that stays near the start height, and a curve flat at the start height (+inf, a model rejection). travel_times are in seconds, one per design row. Compare the node positions exactly and the finite times with relative tolerance 1e-10; +inf is tagged {\"state\": \"nonfinite\", \"value\": \"positive_infinity\"} and compares exactly. Generated with Python 3.13.5.",
+  "cases": [
+    {
+      "name": "interpolation_points 101",
+      "horizontal_distance": 4.0,
+      "vertical_distance": 2.0,
+      "number_heights": 3,
+      "interpolation_points": 101,
+      "node_positions": [
+        1.0,
+        2.0,
+        3.0
+      ],
+      "designs": [
+        [
+          1.5,
+          1.0,
+          0.5
+        ],
+        [
+          1.2,
+          0.5,
+          -0.1
+        ],
+        [
+          1.9,
+          1.9,
+          1.9
+        ],
+        [
+          2.0,
+          1.0,
+          0.0
+        ]
+      ],
+      "travel_times": [
+        1.4285714285714297,
+        1.2545679201527888,
+        3.277440183898432,
+        {
+          "state": "nonfinite",
+          "value": "positive_infinity"
+        }
+      ]
+    },
+    {
+      "name": "interpolation_points 5000",
+      "horizontal_distance": 4.0,
+      "vertical_distance": 2.0,
+      "number_heights": 3,
+      "interpolation_points": 5000,
+      "node_positions": [
+        1.0,
+        2.0,
+        3.0
+      ],
+      "designs": [
+        [
+          1.5,
+          1.0,
+          0.5
+        ],
+        [
+          1.2,
+          0.5,
+          -0.1
+        ],
+        [
+          1.9,
+          1.9,
+          1.9
+        ],
+        [
+          2.0,
+          1.0,
+          0.0
+        ]
+      ],
+      "travel_times": [
+        1.4285714285712947,
+        1.2545844970972677,
+        3.2789646207477596,
+        {
+          "state": "nonfinite",
+          "value": "positive_infinity"
+        }
+      ]
+    }
+  ]
+}

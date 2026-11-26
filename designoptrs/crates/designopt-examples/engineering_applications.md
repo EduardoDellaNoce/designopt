@@ -67,8 +67,11 @@ Squaring these values would erase that information and create double roots.
 
 Below an absolute angle of one radian, a Taylor series avoids subtracting nearly equal values.
 Its nested evaluation includes terms through `theta^17/17!`.
-The same factor serves the existing bracketed cycloid solve and sampled curve.
-The solve retains its per-coordinate reconstructed endpoint check before writing exact endpoint samples.
+The same factor serves the bracketed cycloid solve `bead::solve_cycloid_with` and the sampled curve.
+The solve qualifies its result with a per-coordinate reconstructed endpoint check.
+Each error must lie within `CycloidSolveOptions::endpoint_tolerance` (default `1e-8`) times its distance.
+The solve evidence `CycloidSolveEvidence` keeps the signed errors and the failed checks.
+`CycloidReference` stores the tolerance that qualified it, and its sampling repeats the check before it writes exact endpoint samples.
 An unresolved coordinate fails even if the other coordinate is accurate.
 
 ## Analytic crash reference
