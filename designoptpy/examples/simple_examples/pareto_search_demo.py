@@ -41,8 +41,10 @@ cannot). It prints one archive line per search, the target lines, one sentence o
 and the elapsed time. It records the console output in ``Console Output.txt`` and saves two
 figures of the default search as Portable Network Graphics (PNG) files in a new
 ``RESULTS/pareto_search_demo/<timestamp>`` folder below the current folder: the archive view
-``pareto_archive.png`` and the comparison with the analytical front ``front_check.png``. Then
-it shows the figures and waits until their windows close. ``results_folder=None``, or the
+``pareto_archive.png`` and the comparison with the analytical front ``front_check.png``. As its
+last file, it writes ``Results.json``: the settings and the status, success signals, archive
+size, and front checks of the three searches in one strict JSON file. Then it shows the
+figures and waits until their windows close. ``results_folder=None``, or the
 script option ``--no-save``, writes no file. ``show_figures=False``, or ``--no-show``, shows no
 window.
 
@@ -75,7 +77,7 @@ import numpy as np
 from numpy.typing import ArrayLike
 
 from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord
-from designoptpy.core.io import RunArchive
+from designoptpy.core.io import RunArchive, write_run_results
 from designoptpy.core.validation import validate_integer
 from designoptpy.point import (
     NonlinearConstraints,
@@ -489,8 +491,9 @@ def run(
         Parent of a new ``<results_folder>/pareto_search_demo/<timestamp>`` run folder. A
         relative path starts at the current folder. The run folder receives
         ``Console Output.txt``, a copy of the console output of the call, and the Portable
-        Network Graphics (PNG) files ``pareto_archive.png`` and ``front_check.png``. None writes
-        no file.
+        Network Graphics (PNG) files ``pareto_archive.png`` and ``front_check.png``. Its last
+        file is ``Results.json``, with the settings and the signals and front checks of the
+        three searches; the archive arrays stay in the returned record. None writes no file.
     show_figures : bool, default=True
         Show the figures after the run folder closes. Without ``keep_figures``, the call waits
         until the user closes the windows, and then it closes the figures.
@@ -564,6 +567,44 @@ def run(
                     for figure in figures:
                         plt.close(figure)
                     raise
+        # The results file is the last result file of a saved run. The settings are the
+        # fixed values of the three searches; the archive arrays stay in the returned record,
+        # because each seed reproduces them.
+        if archive is not None:
+            assert archive.path is not None
+            write_run_results(
+                archive.path,
+                run_name="pareto_search_demo",
+                elapsed_seconds=elapsed,
+                settings={
+                    "seed": 1,
+                    "max_iterations": 100,
+                    "population_size": 40,
+                    "hypervolume_reference_point": list(HYPERVOLUME_REFERENCE_POINT),
+                    "hypervolume_targets": [0.8, 0.82],
+                },
+                results={
+                    "exact_front_hypervolume": EXACT_FRONT_HYPERVOLUME,
+                    **{
+                        name: {
+                            "status": demo.status,
+                            "solver_success": demo.solver_success,
+                            "useful_completion": demo.useful_completion,
+                            "feasible": demo.feasible,
+                            "archive_size": int(demo.pareto_designs.shape[0]),
+                            "front_design_deviation": demo.front.front_design_deviation,
+                            "front_residual": demo.front.front_residual,
+                            "archive_hypervolume": demo.front.archive_hypervolume,
+                            "final_hypervolume": demo.final_hypervolume,
+                        }
+                        for name, demo in (
+                            ("default", default),
+                            ("reachable_target", reachable),
+                            ("unreachable_target", unreachable),
+                        )
+                    },
+                },
+            )
     if figures:
         import matplotlib.pyplot as plt
 

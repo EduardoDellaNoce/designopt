@@ -125,6 +125,7 @@ The lessons import it; it does not run on its own.
 - `summarize_point_result` evaluates the original objective and constraints once more at a returned design, outside the solver counts.
   It reports the largest constraint or bound excess, a feasibility verdict at one shared tolerance, the distance to the nearest analytical minimum, and the objective error.
 - A nonfinite design or objective gives the termination reason `invalid_numerical_result`, with `None` for the unavailable values.
+- `point_run_record` copies one checked run into the plain mapping that `Results.json` holds for each run.
 - A useful completion needs a feasible design and the solver's own success verdict.
   A `max_iterations` status does not prove that a design is poor, and `converged` does not prove a global minimum.
 - `plot_point_lesson` draws the search path of every run on the objective contours, with the constraint boundaries and the analytical minima,
@@ -248,6 +249,13 @@ The folder holds `Console Output.txt`, a copy of the console output.
 `point_optimization.py` runs two workflows, so it saves two folders.
 `coefficient_extraction.py` also saves the recovered coefficients as `coefficients.json`.
 `product_family_clique_policies.py` also saves its records in `clique-policy-evidence.csv`, one row per family and policy.
+`programming_solver_demos.py`, `pareto_search_demo.py`, the three comparison lessons `point_gradient_search.py`,
+`point_constrained_search.py`, and `point_population_search.py`, `benchmarking_solution_compensation_spaces.py`,
+the two ellipse lessons `two_ellipses_box_requirement_space.py` and `two_ellipses_component_requirement_space.py`,
+`data_to_model_to_solution_space.py`, and the three hollow-sphere studies `hollow_sphere_component_solution_spaces.py`,
+`hollow_sphere_projection.py`, and `hollow_sphere_surrogate_comparison.py` also write `Results.json`,
+their settings and numerical results in one strict JSON file
+(see [Run results files](../../packages/designoptpy-core/README.md#run-results-files)).
 `inspect_optimization_decisions.py`, `data_to_model_to_solution_space.py`, `steepest_descent.py`, `surrogate_regression.py`, `visualize_benchmark_functions.py`, `benchmarking_surrogate.py`,
 `benchmarking_solution_compensation_spaces.py`,
 `trimming_proposals.py`, `growth_and_measure_alternatives.py`, `candidate_region_growth_and_update.py`, `product_sampling_comparison.py`,

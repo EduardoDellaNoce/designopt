@@ -19,6 +19,7 @@ import numpy as np
 import pytest
 from numpy.testing import assert_allclose
 
+from designoptpy.core.io import RUN_RESULTS_FILE, read_run_results
 from examples.simple_examples.pareto_search_demo import (
     EXACT_FRONT_HYPERVOLUME,
     check_front,
@@ -122,7 +123,7 @@ def test_programming_experiments_show_their_documented_effects() -> None:
 
 
 def test_programming_demo_run_saves_the_console_and_five_dashboards(tmp_path: Path) -> None:
-    """A saved run writes the console log and one dashboard per default demo.
+    """A saved run writes the console log, one dashboard per default demo, and its results file.
 
     Parameters
     ----------
@@ -137,8 +138,10 @@ def test_programming_demo_run_saves_the_console_and_five_dashboards(tmp_path: Pa
     Notes
     -----
     ``show_figures=False`` opens no window, and the call closes its figures before it returns.
+    ``Results.json`` holds one record per checked run, ten in all.
 
-    Regression: a run that saves no record or no figure.
+    Regression: a run that saves no record, no figure, or no ``Results.json`` with the ten
+    checked runs.
     """
     results = run(results_folder=tmp_path, show_figures=False)
     (run_folder,) = (tmp_path / "programming_solver_demos").iterdir()
@@ -153,6 +156,12 @@ def test_programming_demo_run_saves_the_console_and_five_dashboards(tmp_path: Pa
         assert (run_folder / f"{name}.png").read_bytes().startswith(b"\x89PNG")
     assert results.linear_programming.useful_completion is True
     assert results.linear_programming_one_pivot.useful_completion is False
+    saved = read_run_results(run_folder / RUN_RESULTS_FILE)["results"]
+    assert isinstance(saved, dict)
+    assert len(saved) == 10
+    linear = saved["linear_programming"]
+    assert isinstance(linear, dict)
+    assert linear["useful_completion"] is True
 
 
 def test_pareto_demo_archive_lies_on_the_constrained_front() -> None:

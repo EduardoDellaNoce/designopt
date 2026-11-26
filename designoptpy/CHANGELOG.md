@@ -241,15 +241,20 @@ Each component distribution and the X-Ray application has its own changelog:
   nearest analytical minimum, and the objective error. A nonfinite design or objective gives the reason `invalid_numerical_result`,
   with `None` for the unavailable values. `swarm_order_two_terms` computes both sides of the order-2 test; the sum test
   `c1 + c2 < 24 (1 - w^2) / (7 - 5 w)` holds only for equal coefficients.
+  A saved lesson run also writes `Results.json` with the keywords of the call, the analytical minima, and one record per checked
+  run (the new `point_run_record`); a NaN objective is written as a nonfinite tag and an unavailable check value as unavailable,
+  never as zero.
 - Add `simple_examples.programming_solver_demos.run`: a linear program, a quadratic program by the callback and the coefficient
   route, and SLP, SQP, and method-of-moving-asymptotes problems, each with a hand-derived reference and the independent check.
   The run adds four experiments (one simplex pivot, a larger SLP move limit, the finite-difference SQP Hessian, and closer initial
   asymptotes), prints the linear-program multipliers and dual bound and the recovered quadratic-program coefficients, and saves the
   five result dashboards. Each demo function (`linear_programming_demo` and the others) prints its lines and returns its check.
+  A saved run also writes `Results.json` with the ten checked runs.
 - Add `simple_examples.pareto_search_demo.run`: the Pareto search on two squared distances with `x1 >= 0.25`, whose front
   `sqrt(f1) + sqrt(f2) = 1` and hypervolume `1251/1536` up to `[1, 1]` are known. `check_front` measures the distance of the archive
   from that front; the run adds a reachable (0.8) and an unreachable (0.82) hypervolume target and saves `pareto_archive.png` and
-  `front_check.png`.
+  `front_check.png`. A saved run also writes `Results.json` with the settings and the signals, archive size, and front checks of
+  the three searches.
 - Add `simple_examples.point_progress_views.run` and `simple_examples.population_progress_views.run`: they replay point searches
   (gradient, line-search, constraint, and scalarized-objective views) and population searches (the three stage views, the
   generic population view, and the objective progress in two and three variables) of the progress plots. Shown or kept views get a

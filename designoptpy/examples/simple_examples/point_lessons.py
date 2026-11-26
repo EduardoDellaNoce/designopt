@@ -26,6 +26,8 @@ Behavior:
   the objective error of the best design over the iterations.
 - :func:`swarm_order_two_terms` gives the two sides of the order-2 stability test of a particle
   swarm.
+- :func:`point_run_record` copies one checked run into a plain mapping for the results file
+  ``Results.json`` of a saved lesson run.
 
 Theory:
 
@@ -67,6 +69,7 @@ from matplotlib.figure import Figure
 from matplotlib.lines import Line2D
 
 from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord
+from designoptpy.core.io import RunResultsValue
 from designoptpy.core.plotting import (
     NEUTRAL_COLOR,
     darker_color,
@@ -895,3 +898,49 @@ def swarm_order_two_terms(
     left = (1.0 - w) * (1.0 + w) ** 2
     right = (1.0 + w) * variance + (1.0 - w) * (1.0 + w - mean) ** 2
     return left, right
+
+
+def point_run_record(summary: PointRunSummary) -> dict[str, RunResultsValue]:
+    """Return one checked run as a plain mapping for the results file of a lesson.
+
+    The record is the input of ``designoptpy.core.io.write_run_results``, which writes
+    ``Results.json``. The function copies values and computes nothing.
+
+    Parameters
+    ----------
+    summary : PointRunSummary
+        Independent check of one run, from :func:`summarize_point_result`.
+
+    Returns
+    -------
+    dict[str, RunResultsValue]
+        A new mapping with thirteen keys. From ``summary.run``: ``method`` (text), ``status``
+        (text), ``solver_success`` (Boolean), ``n_iterations`` (count), ``point`` (the
+        returned design as a list of floats), and ``objective_value`` (float, NaN when the
+        solver returned none). From the summary: ``recomputed_objective`` (float, NaN when no
+        callback ran), ``termination_reason`` (text), ``constraint_violation`` (float or
+        None), ``feasible`` (Boolean or None), ``useful_completion`` (Boolean),
+        ``reference_distance`` (float or None), and ``objective_error`` (float or None).
+
+    Notes
+    -----
+    ``write_run_results`` writes a NaN as the tag ``{"state": "nonfinite", "value": "nan"}``
+    and None as the tag ``{"state": "unavailable"}``. The file therefore keeps a missing
+    objective apart from an unavailable check value, and neither reads back as zero.
+    """
+    run = summary.run
+    return {
+        "method": run.method,
+        "status": run.status,
+        "solver_success": run.solver_success,
+        "n_iterations": run.n_iterations,
+        "point": run.point.tolist(),
+        "objective_value": run.objective_value,
+        "recomputed_objective": summary.recomputed_objective,
+        "termination_reason": summary.termination_reason,
+        "constraint_violation": summary.constraint_violation,
+        "feasible": summary.feasible,
+        "useful_completion": summary.useful_completion,
+        "reference_distance": summary.reference_distance,
+        "objective_error": summary.objective_error,
+    }
