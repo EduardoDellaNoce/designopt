@@ -48,6 +48,8 @@ pub mod point_lessons;
 // Stage views of retained differential-evolution, genetic-algorithm, and particle-swarm runs.
 pub mod population_stages;
 pub mod progress_blocks;
+// Conversion of retained point and population results to the progress views of designopt-plotting (P32).
+pub mod progress_views;
 // Five worked programming demos (LP, QP, SLP, SQP, MMA) with hand-derived references (P32).
 pub mod programming_solver_demos;
 mod run_log;
