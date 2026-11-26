@@ -90,11 +90,6 @@ Each component distribution and the X-Ray application has its own changelog:
     grayscale print, and magnifies one corner in an inset, because the samples of the search did not reveal those bad
     designs. Tutorial 09 draws its two component regions side by side, with their definition samples and the disk and
     interval of the analytic product.
-  - The figure of tutorial 03 has two panels. The upper panel shows the training data, the true response, both
-    predictions, and the band of two Gaussian-process standard deviations. The lower panel shows each prediction minus
-    the true response, with the band about zero, so the small differences between the curves become visible.
-    designs. Tutorial 09 puts $x_1$ in the top row and writes the bounds of the search result and of the exact interval
-    at the bar ends.
   - The figure of `simple_examples/surrogate_regression.py` has two panels. The upper panel shows the training data, the
     true response, both predictions, and the band of two Gaussian-process standard deviations. The lower panel shows each
     prediction minus the true response, with the band about zero, so the small differences between the curves become visible.
@@ -650,15 +645,8 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   five workers cut step 2 from about 15 s to about 8 s. `grow_solution_spaces` takes the run entropy instead of a generator.
 - `uav_seed_search.uav_variant_evaluator` returns an evaluator that can be pickled: its model call is a `functools.partial`
   of a module-level function instead of a local closure. The responses do not change.
-- `simple_examples.benchmarking_surrogate`: each active-learning checkpoint reuses the model that the learner fitted on exactly
-  the same rows, and fits a new model only when none matches. Before, every checkpoint fitted a new model on rows that the learner
-  had already fitted. After an early stop, budgets with one observed count share one error-rate computation.
-  The error rates do not change, because the fit is deterministic for equal rows. The `active-fit` progress stage now starts a
-  checkpoint, which can be a reuse. With two benchmarks, budgets (10, 12, 14), and 20,000 test designs, the sweep took 54 s instead of 78 s.
 - Tutorials 02, 03, 04, 06, 07, and 09, `starting_recipes.py`, `surrogate_regression.py`, `steepest_descent.py`, and
   `visualize_benchmark_functions.py` import Matplotlib and the plotting views only when they need them. Before, every import of these scripts loaded them.
-- Tutorials 02, 03, 06, and 09, `starting_recipes.py`, and `visualize_benchmark_functions.py`
-  import Matplotlib and the plotting views only when they need them. Before, every import of these scripts loaded them.
   An import without figures took about 1.2 to 1.8 s instead of 2.1 to 2.6 s. Numbers and figures do not change;
   an environment without a working Matplotlib now fails at the first figure, not at import.
   The tutorials and `run_region` load Matplotlib when they draw a figure. A default call draws figures, so only a call with
