@@ -1,8 +1,9 @@
 //! Compare five constrained searches on the Rosenbrock valley cut by `x1 <= 0.5`.
 //! From `designoptrs`: `cargo run -p designopt-examples --bin point_constrained_search`.
 //! A plain run saves its console lines, `search_paths.svg` (every path on the objective contours with
-//! the constraint boundary), and `objective_error.svg` in a new run folder below `RESULTS`, then opens
-//! the figure index. Add `--no-show` to keep the viewer closed, or `--no-save` to write no file.
+//! the constraint boundary), `objective_error.svg`, and `Results.json` (the settings, one checked-run
+//! record per method, and the augmented-Lagrangian multiplier) in a new run folder below `RESULTS`, then
+//! opens the figure index. Add `--no-show` to keep the viewer closed, or `--no-save` to write no file.
 //!
 //! Problem: minimize the Rosenbrock function `f(x) = (1 - x1)^2 + 100 (x2 - x1^2)^2` subject to
 //! `x1 - 0.5 <= 0` on the box `[0, 1.5]^2` from `[0.1, 0.5]`. The start lies strictly inside the
@@ -79,8 +80,10 @@ use std::time::Instant;
 use designopt_core::{DesignOptError, Result, format_general};
 use designopt_examples::point_lessons::{
     ConstrainedLessonResult, PointLesson, PointLessonResult, PointRun, lesson_figures,
-    lesson_table_lines, rosenbrock_hessian, summarize_point_result, symmetric_eigenvalues,
+    lesson_table_lines, point_run_record, rosenbrock_hessian, summarize_point_result,
+    symmetric_eigenvalues,
 };
+use designopt_examples::run_results::{matrix, number, numbers, optional_number, unavailable};
 use designopt_examples::{Capabilities, RunOptions, say};
 use designopt_point::constrained::{
     AugmentedLagrangianOptions, ConstrainedInnerSolver, ConstrainedOptions, ConstraintResiduals,
@@ -91,6 +94,7 @@ use designopt_point::gradient_methods::LocalOptions;
 use designopt_point::programming::SimplexOptions;
 use designopt_point::{CoordinateControl, PointBounds};
 use ndarray::{Array1, ArrayView1, array};
+use serde_json::{Value, json};
 
 /// Finite, nonnegative tolerance of the independent check, in residual units.
 const FEASIBILITY_TOLERANCE: f64 = 1e-6;
@@ -419,6 +423,30 @@ fn main() -> Result<()> {
         out.write_svg("search_paths.svg", &paths)?;
         out.write_svg("objective_error.svg", &errors)?;
     }
+    // The results file is the last result file. A `--no-save` run builds and checks it and writes nothing.
+    // Rust has no custom move-limit callback, so `move_limit_function` is unavailable, as the DesignOptPy
+    // default `None`.
+    out.write_results(
+        json!({
+            "initial_design": numbers(settings.initial_design),
+            "max_iterations": settings.max_iterations,
+            "feasibility_tolerance": number(FEASIBILITY_TOLERANCE),
+            "simplex_tolerance": number(SIMPLEX_TOLERANCE),
+            "move_limit": number(settings.move_limit),
+            "relative_move_limit": settings.relative_move_limit,
+            "move_limit_function": unavailable(),
+            "inner_gradient_step": number(INNER_GRADIENT_STEP),
+            "inner_objective_tolerance": number(INNER_OBJECTIVE_TOLERANCE),
+        }),
+        json!({
+            "lesson": checked.lesson.name,
+            "reference_points": matrix(checked.lesson.reference_points.view()),
+            "reference_objective": number(checked.lesson.reference_objective),
+            "runs": checked.summaries.iter().map(point_run_record).collect::<Vec<Value>>(),
+            "augmented_lagrangian_multiplier":
+                optional_number(result.augmented_lagrangian_multiplier),
+        }),
+    )?;
     out.finish()?;
     if failures.is_empty() {
         Ok(())

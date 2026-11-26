@@ -1,8 +1,9 @@
 //! Solve five small programs with hand-derived solutions: LP, QP, SLP, SQP, and MMA.
 //! From `designoptrs`: `cargo run -p designopt-examples --bin programming_solver_demos`.
-//! A plain run saves its console lines and the result dashboards of the five default runs
+//! A plain run saves its console lines, the result dashboards of the five default runs
 //! (`linear_programming.svg`, `quadratic_programming.svg`, `sequential_linear_programming.svg`,
-//! `sequential_quadratic_programming.svg`, and `moving_asymptotes.svg`) in a new run folder below
+//! `sequential_quadratic_programming.svg`, and `moving_asymptotes.svg`), and `Results.json` (one
+//! checked-run record per solve, `point_lessons::point_run_record`) in a new run folder below
 //! `RESULTS`, then opens the figure index. Add `--no-show` to keep the viewer closed, or `--no-save` to
 //! write no file.
 //!
@@ -18,7 +19,7 @@
 //! reaches the reference but evaluates Hessians; closer initial MMA asymptotes (the fraction 0.1
 //! instead of 1) take a shorter first step. The lesson returns an error when a default run misses its
 //! reference (distance above `1e-6` or no useful completion) or when an experiment sentence would be
-//! false.
+//! false; a saved run still writes its figures and `Results.json` first.
 //!
 //! Interactive path: change one field of a demo options struct in `main`, for example
 //! `SequentialLinearProgrammingDemoOptions { move_limit: 2.0, .. }`, and run the lesson again.
@@ -30,7 +31,9 @@
 use std::time::Instant;
 
 use designopt_core::{DesignOptError, Result, format_general};
-use designopt_examples::point_lessons::{LessonConstraints, PointLesson, PointRunSummary};
+use designopt_examples::point_lessons::{
+    LessonConstraints, PointLesson, PointRunSummary, point_run_record,
+};
 use designopt_examples::programming_solver_demos::{
     LinearProgrammingDemoOptions, MovingAsymptotesDemoOptions, QuadraticProgrammingDemoOptions,
     SequentialLinearProgrammingDemoOptions, SequentialQuadraticProgrammingDemoOptions,
@@ -49,6 +52,7 @@ use designopt_point::PointBounds;
 use designopt_point::constrained::ConstraintResiduals;
 use designopt_point::trajectory::{GradientPolicy, summary_gradient};
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, array};
+use serde_json::json;
 
 /// Return the entries of `values` with four significant digits as `[v1, v2, ...]`.
 fn vector_text(values: ArrayView1<'_, f64>) -> String {
@@ -208,7 +212,9 @@ fn reference_failure(summary: &PointRunSummary) -> Option<String> {
 ///
 /// Every default run must reach its hand-derived reference within `1e-6` as a useful completion, and
 /// every experiment sentence must hold; otherwise the lesson prints the failed checks and returns a
-/// numerical error after saving its figures.
+/// numerical error after saving its figures and `Results.json`. The results file has no settings (the
+/// run has no options; the method label of each record names its experiment knob) and one checked-run
+/// record per solve.
 fn main() -> Result<()> {
     let out = RunOptions::from_env(
         env!("CARGO_BIN_NAME"),
@@ -451,6 +457,23 @@ fn main() -> Result<()> {
             )?,
         )?;
     }
+    // The results file is the last result file. A `--no-save` run builds and checks it and writes nothing.
+    out.write_results(
+        json!({}),
+        json!({
+            "linear_programming": point_run_record(&linear.summary),
+            "linear_programming_one_pivot": point_run_record(&one_pivot.summary),
+            "quadratic_programming_callback": point_run_record(&callback.summary),
+            "quadratic_programming_coefficients": point_run_record(&coefficient.summary),
+            "sequential_linear_programming": point_run_record(&slp.summary),
+            "sequential_linear_programming_large_move": point_run_record(&slp_large.summary),
+            "sequential_quadratic_programming_bfgs": point_run_record(&sqp.summary),
+            "sequential_quadratic_programming_finite_difference":
+                point_run_record(&sqp_difference.summary),
+            "moving_asymptotes": point_run_record(&mma.summary),
+            "moving_asymptotes_close_asymptotes": point_run_record(&mma_close.summary),
+        }),
+    )?;
     out.finish()?;
     if failures.is_empty() {
         Ok(())

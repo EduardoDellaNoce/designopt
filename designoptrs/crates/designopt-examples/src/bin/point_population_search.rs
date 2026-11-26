@@ -1,8 +1,9 @@
 //! Compare three population searches on the Himmelblau function with its four minima.
 //! From `designoptrs`: `cargo run -p designopt-examples --bin point_population_search`.
 //! A plain run saves its console lines, `search_paths.svg` (the best design of each generation on the
-//! objective contours), and `objective_error.svg` in a new run folder below `RESULTS`, then opens the
-//! figure index. Add `--no-show` to keep the viewer closed, or `--no-save` to write no file.
+//! objective contours), `objective_error.svg`, and `Results.json` (the settings and one checked-run
+//! record per method) in a new run folder below `RESULTS`, then opens the figure index. Add `--no-show`
+//! to keep the viewer closed, or `--no-save` to write no file.
 //!
 //! Problem: minimize the Himmelblau function `f(x) = (x1^2 + x2 - 11)^2 + (x1 + x2^2 - 7)^2` on the box
 //! `[-4, 4]^2`. The initial design `[-3, 0]` is placed in the first population of each search. The
@@ -83,9 +84,10 @@ use std::time::Instant;
 
 use designopt_core::{DesignBox, DesignOptError, Result};
 use designopt_examples::point_lessons::{
-    PointLesson, PointLessonResult, PointRun, lesson_figures, lesson_table_lines,
+    PointLesson, PointLessonResult, PointRun, lesson_figures, lesson_table_lines, point_run_record,
     summarize_point_result, swarm_order_two_terms,
 };
+use designopt_examples::run_results::{self, matrix, numbers};
 use designopt_examples::{Capabilities, RunOptions, say};
 use designopt_point::population::{
     DifferentialEvolutionOptions, GeneticAlgorithmOptions, ParticleSwarmOptions, PopulationOptions,
@@ -94,6 +96,7 @@ use designopt_point::population::{
 use ndarray::{ArrayView1, array};
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
+use serde_json::{Value, json};
 
 /// Finite, nonnegative tolerance of the independent check, in design units of the bounds.
 const FEASIBILITY_TOLERANCE: f64 = 1e-6;
@@ -390,6 +393,37 @@ fn main() -> Result<()> {
         out.write_svg("search_paths.svg", &paths)?;
         out.write_svg("objective_error.svg", &errors)?;
     }
+    // The results file is the last result file. A `--no-save` run builds and checks it and writes nothing.
+    // The parser sets only a magnitude bound, the `--velocity-bound` fraction of the box width. The float
+    // helper is `run_results::number`, because `number` of this file reads a command option.
+    let VelocityBounds::Magnitude(velocity_bound) = swarm_options.velocity_bounds else {
+        unreachable!("the lesson sets only a magnitude velocity bound");
+    };
+    out.write_results(
+        json!({
+            "initial_design": numbers(settings.initial_design),
+            "seed": settings.seed,
+            "max_iterations": settings.max_iterations,
+            "feasibility_tolerance": run_results::number(FEASIBILITY_TOLERANCE),
+            "genetic_algorithm_population_size": GENETIC_ALGORITHM_POPULATION_SIZE,
+            "mutation_rate": run_results::number(MUTATION_RATE),
+            "crossover_rate": run_results::number(CROSSOVER_RATE),
+            "differential_evolution_population_size": DIFFERENTIAL_EVOLUTION_POPULATION_SIZE,
+            "mutation_factor": run_results::number(MUTATION_FACTOR),
+            "crossover_probability": run_results::number(CROSSOVER_PROBABILITY),
+            "particle_swarm_population_size": PARTICLE_SWARM_POPULATION_SIZE,
+            "inertia": run_results::number(w),
+            "cognitive": run_results::number(c1),
+            "social": run_results::number(c2),
+            "velocity_bounds": run_results::number(velocity_bound),
+        }),
+        json!({
+            "lesson": result.lesson.name,
+            "reference_points": matrix(result.lesson.reference_points.view()),
+            "reference_objective": run_results::number(result.lesson.reference_objective),
+            "runs": result.summaries.iter().map(point_run_record).collect::<Vec<Value>>(),
+        }),
+    )?;
     out.finish()?;
     if outside.is_empty() {
         Ok(())

@@ -539,6 +539,10 @@ records appear live and in `Console Output.txt`. Native seeds do not reproduce t
   misses `[1.5, 0.5]` by more than `1e-6`; the population lesson fails when a search does not record exactly
   `--max-iterations` iterations (both population tolerances `None` disable the convergence test). The test
   `steepest_descent_steps_convert_to_one_gradient_step_per_record` covers the gradient conversion. Result signal: none.
+- A saved run of `programming_solver_demos`, `pareto_search_demo`, `point_gradient_search`, `point_constrained_search`,
+  and `point_population_search` also writes `Results.json` with the settings and the checked runs. New function
+  `point_lessons::point_run_record`: one checked run as a results-file object (a missing objective is the NaN tag, as in
+  DesignOptPy).
 
 ### Bead-slide solution spaces (result signal, breaking)
 

@@ -176,7 +176,8 @@ So do the bead-slide study (straight-line time, time order, shared seed) and the
 one region per component group, a box or sampling box inside the design space).
 So do `programming_solver_demos`, `point_gradient_search`, `point_constrained_search`, `point_population_search`
 (box feasibility only), `point_progress_views`, and `population_progress_views`: each lesson names its checks in its
-file header, prints a `Check failed:` line for each failed check, saves its figures, and then returns the error.
+file header, prints a `Check failed:` line for each failed check, saves its figures and (except the two progress-view
+lessons) `Results.json`, and then returns the error.
 The ten numerical tool demos also fail if one of their analytic or structural self-checks fails, for example a hull area
 other than 2, a Forward Euler energy ratio other than its analytic product, or a truss out of equilibrium
 (see "Numerical tool demos").
