@@ -1255,6 +1255,9 @@ class BayesianUncertaintyResult(ImmutableArrayRecord):
         Effective shared stop controls and route options.
     completed_rounds : int, default=0
         Rounds that evaluated at least one design and updated the model.
+    proposal_rounds : int, default=0
+        Rounds that requested proposals: each drew starts and optimized the acquisition of
+        every measure.
     evaluation_ledger : ndarray of shape (n_known, n_dimensions) or None
         Distinct known coordinates: the training designs and every design evaluated in
         this run.
@@ -1271,6 +1274,12 @@ class BayesianUncertaintyResult(ImmutableArrayRecord):
     that evaluated at least one design and updated the model, also when the trace is not
     retained. A round without a novel proposal keeps its record without a snapshot, does
     not count, and stops the run.
+
+    ``proposal_rounds`` counts the rounds that requested proposals, also a final round
+    without a novel design and also when the trace is not retained; with
+    ``retain_trace=True`` it equals ``len(iterations)``. A round that the evaluation budget
+    prevents requests nothing and does not count. ``proposal_rounds - completed_rounds`` is
+    therefore 1 after a stop without a novel design and 0 otherwise.
 
     ``final_checkpoint`` holds the record of the final model update, with its pre-update
     state, when final state retention is enabled, as in the default full-model policy.
@@ -1301,6 +1310,7 @@ class BayesianUncertaintyResult(ImmutableArrayRecord):
     model_fits: int = 0
     effective_options: LearningRunOptions | None = None
     completed_rounds: int = 0
+    proposal_rounds: int = 0
     evaluation_ledger: FloatArray | None = None
     final_checkpoint: BayesianUncertaintyIteration | None = None
     elapsed_seconds: float | None = None
@@ -1562,11 +1572,15 @@ def train_bayesian_uncertainty(
         retain_trace, trace_sink, resolved_snapshot_policy.retain_final
     )
     stop_reason = LearningStopReason.ITERATIONS_COMPLETED
+    proposal_rounds = 0
     for iteration in range(1, iterations + 1):
         budget_stop = _budget_stop_reason(effective, evaluated_rows)
         if budget_stop is not None:
             stop_reason = budget_stop
             break
+        # The round passed the budget check, so it requests proposals and counts, also when
+        # it ends without a novel design.
+        proposal_rounds += 1
         _LOGGER.info("Starting iteration %d...", iteration)
         proposal_started = time.perf_counter()
 
@@ -1764,8 +1778,9 @@ def train_bayesian_uncertainty(
         stop_reason,
         fits,
         effective,
-        history.completed_rounds,
-        known,
+        completed_rounds=history.completed_rounds,
+        proposal_rounds=proposal_rounds,
+        evaluation_ledger=known,
         final_checkpoint=history.final_checkpoint,
         elapsed_seconds=time.perf_counter() - started,
     )

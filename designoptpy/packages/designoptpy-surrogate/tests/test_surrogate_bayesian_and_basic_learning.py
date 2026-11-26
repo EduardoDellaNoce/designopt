@@ -603,3 +603,57 @@ def test_basic_integer_controls_are_rejected_before_evaluation(
             upper_limits=np.array([1]),
             **options,  # type: ignore[arg-type]
         )
+
+
+@pytest.mark.parametrize("retain_trace", [True, False])
+def test_bayesian_trainer_counts_requested_rounds_also_without_a_trace(
+    retain_trace: bool,
+) -> None:
+    """``proposal_rounds`` counts every round that requested proposals, with or without a trace.
+
+    Parameters
+    ----------
+    retain_trace : bool
+        Whether the round records are kept.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The initial designs are the endpoints ``0`` and ``1`` of the unit interval. With repeated
+    evaluations allowed, each of two rounds proposes a design, so both rounds count and both
+    complete. When the sampler returns only the endpoints and the optimizer keeps its starts,
+    round 1 has no novel design: it requested proposals, so it counts, but it completes
+    nothing and stops the run. With ``max_evaluations=2`` the two initial evaluations use the
+    budget, so no round starts.
+
+    Regression: the counter skips the empty round, counts a budget-prevented round, or depends
+    on trace retention.
+    """
+    settings: dict[str, object] = {
+        "number_initial_evaluations": 2,
+        "model_factory": CoordinateSurrogate,
+        "batch_size": 2,
+        "initial_sampling_function": endpoint_sampler,
+        "sampling_function": endpoint_sampler,
+        "optimizer": keep_starts,
+        "retain_trace": retain_trace,
+        "rng": 5,
+    }
+    two_rounds = train_bayesian_uncertainty(
+        response, UNIT_BOX, iterations=2, allow_repeated_evaluations=True, **settings
+    )
+    empty_round = train_bayesian_uncertainty(response, UNIT_BOX, iterations=2, **settings)
+    no_round = train_bayesian_uncertainty(
+        response, UNIT_BOX, iterations=2, max_evaluations=2, **settings
+    )
+    assert (two_rounds.proposal_rounds, two_rounds.completed_rounds) == (2, 2)
+    assert (empty_round.proposal_rounds, empty_round.completed_rounds) == (1, 0)
+    assert empty_round.stop_reason == "no-novel-designs"
+    assert (no_round.proposal_rounds, no_round.completed_rounds) == (0, 0)
+    for result in (two_rounds, empty_round, no_round):
+        expected_records = result.proposal_rounds if retain_trace else 0
+        assert len(result.iterations) == expected_records

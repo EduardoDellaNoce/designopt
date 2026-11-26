@@ -619,7 +619,10 @@ Learning results retain `evaluated_rows`, `model_fits`, `completed_rounds`, `sto
 - `evaluated_rows` counts only rows evaluated in the current call, including initialization. Resumed observations are not charged again.
 - `completed_rounds` counts the rounds that evaluated at least one design and updated the model, in every trainer.
   A round that requested designs but evaluated none keeps its record in the trace, where it shows what was requested, but it does not count.
-- `train_active` and the top-down trainers also report `proposal_rounds`, because an all-known candidate pool uses a proposal round but completes no round.
+- Every trainer also reports `proposal_rounds`, because an all-known candidate pool or acquisition result uses a proposal round but completes no round.
+  `train_bayesian_uncertainty` and `train_svm_active` count every round that passed the budget check, also a final round without a novel design and also without a retained trace.
+  The retry pool of an SVM round belongs to that round. A round that the evaluation budget prevents requests nothing and does not count.
+  With `retain_trace=True`, `proposal_rounds` equals `len(result.iterations)` for both trainers.
   In `train_top_down` and `train_top_down_mapping`, `proposal_rounds` counts every round that called at least one candidate strategy, also without a retained trace.
   A round that the cadences skip calls no strategy and makes no record, so it does not count. With a retained trace, `proposal_rounds` equals `len(result.iterations)`.
 - `elapsed_seconds` is the wall-clock time of the whole call, including initialization, measured with `time.perf_counter`.
