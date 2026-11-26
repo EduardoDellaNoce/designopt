@@ -47,7 +47,22 @@ A plain run saves its results and shows its figures:
 5. The run opens `index.html` once in the default viewer of the operating system and does not wait for it.
    If the viewer does not start, the run prints a note and does not fail.
 
-A lesson without figures saves only `Console Output.txt` and opens nothing.
+A lesson that saves results writes `Results.json` after its figures, as its last result file, with `RunOutput::write_results`,
+and prints `Results: PATH`. Tutorials 02, 05, 08, 09, and 10 write it. The file is strict JSON (RFC 8259) in UTF-8 with
+two-space indentation and sorted keys. Its envelope has the keys `schema` (`"designopt.run-results/1"`), `run_name` (the binary name),
+`implementation` (`"DesignOptRs"`), `elapsed_seconds`, `settings`, and `results`.
+JSON has no NaN, no infinity, and no marker for a missing value, so the file writes them as tags:
+`{"state": "unavailable"}` for a missing value and `{"state": "nonfinite", "value": "nan"}` (or `"positive_infinity"`,
+`"negative_infinity"`) for a NaN or an infinity. The key `state` is reserved for these tags, and the file holds no `null`.
+Counts are JSON integers, and measures are floats with a fraction or an exponent.
+The module `run_results` builds these values (`number`, `optional_number`, `numbers`, `matrix`, `unavailable`).
+The write replaces an earlier `Results.json` atomically, and `--no-save` writes nothing.
+DesignOptPy writes the same format; see "Run results files" in the DesignOptPy core guide
+([`designoptpy-core/README.md`](../../../designoptpy/packages/designoptpy-core/README.md#run-results-files)).
+The two implementations write equal parsed values for equal inputs, except `implementation`.
+The file holds no absolute path and no source text.
+
+A lesson without figures saves `Console Output.txt` and, when it writes one, `Results.json`. It opens nothing.
 Each run has a new folder, so a run never replaces the files of an earlier run.
 When the folder of that second exists already, the run adds the suffix `_001`, then `_002`, and so on, as DesignOptPy does.
 The time in the folder name is Coordinated Universal Time (UTC), because the Rust standard library cannot read the local time zone.

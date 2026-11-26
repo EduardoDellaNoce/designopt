@@ -2,7 +2,23 @@
 
 ## Unreleased
 
-### Point-optimization lessons
+### Tutorials and results file
+
+- Add the module `run_results` and `RunOutput::write_results(settings, results)`, the structured results file
+  `Results.json` of a saved run. The file is strict JSON with the envelope keys `schema` (`RUN_RESULTS_SCHEMA`,
+  `"designopt.run-results/1"`), `run_name`, `implementation` (`"DesignOptRs"`), `elapsed_seconds` (seconds since
+  `RunOptions::start`), `settings`, and `results`, the format of DesignOptPy `designoptpy.core.io.write_run_results`.
+  A missing value is the tag `{"state": "unavailable"}`, and a NaN or an infinity is
+  `{"state": "nonfinite", "value": "nan" | "positive_infinity" | "negative_infinity"}`. The helpers `number`,
+  `optional_number`, `optional_count`, `unavailable`, `numbers`, and `matrix` build these values, and
+  `run_results_document` builds the envelope and returns an input error for an empty run name, a negative or
+  nonfinite time, a `null` anywhere (the `serde_json` form of a nonfinite `f64`), and a key `state` outside the two
+  tags. `write_results` checks the document first, also under `--no-save`, where it writes nothing; with a run folder
+  it writes `.Results.json.tmp`, renames it to `Results.json` (an atomic replacement), removes the temporary file on
+  failure, and prints `Results: PATH`. The test `run_results_encoding_matches_the_reference_vector` compares the
+  document with the DesignOptPy file (`G218-run-results-encoding.json`, exact value equality except
+  `implementation`). `serde_json` (with `float_roundtrip`) moves from the development dependencies to the
+  dependencies. Result signal: none; no existing lesson output changes.
 
 - `inspect_optimization_decisions` adds Bayesian optimization on the Forrester function `(6x - 2)^2 sin(12x - 4)`
   and saves its progress frames, as the DesignOptPy lesson does. The new section calls

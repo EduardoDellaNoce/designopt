@@ -6,7 +6,8 @@
 //!
 //! A plain run of a lesson saves its results and shows its figures. [`RunOptions`] reads the command
 //! options, and [`RunOutput`] holds the run folder, records the console lines, saves SVG figures,
-//! and opens the figure index at the end. Tests and qualification opt out with `--no-save`.
+//! writes the structured results file `Results.json` ([`run_results`]), and opens the figure index at
+//! the end. Tests and qualification opt out with `--no-save`.
 //!
 //! The library crates write progress records through the `log` facade. [`RunOptions::start`] installs the
 //! run logger of this crate, which prints each record at or above [`RunOptions::log_level`] as
@@ -23,6 +24,7 @@ use std::fs::File;
 use std::io::Write as _;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Instant;
 
 use designopt_core::{DesignEvaluation, DesignOptError, MappingResponse, Result};
 use designopt_plotting::SvgPlot;
@@ -45,6 +47,8 @@ pub mod global_compensation;
 pub mod population_stages;
 pub mod progress_blocks;
 mod run_log;
+// The structured results file `Results.json` of a run folder and the helpers that build its values (P35).
+pub mod run_results;
 // Conversion of SSO results to plot inputs and the component-evolution figures (P20).
 pub mod sso_figures;
 // Figures of the quadrotor product-family study: geometry, plot inputs, and figure assembly (P43).
@@ -265,6 +269,7 @@ impl RunOptions {
     /// - an I/O error when a copy fails; the function then removes the new run folder;
     /// - an I/O error when `Console Output.txt` cannot be created; the run folder then stays.
     pub fn start(self) -> Result<RunOutput> {
+        let started = Instant::now();
         let mut transcript = Transcript::default();
         let mut missing = Vec::new();
         let folder = match &self.results_folder {
@@ -297,6 +302,7 @@ impl RunOptions {
             show: self.show,
             folder,
             transcript,
+            started,
         };
         if let Some(folder) = &output.folder {
             output.say(format_args!("Run folder: {}", folder.display()));
@@ -440,6 +446,7 @@ impl Transcript {
 ///
 /// Create it with [`RunOptions::start`]. Print every console line through [`RunOutput::say`] or the
 /// [`say!`] macro: each line goes to the console and to `Console Output.txt` of the run folder.
+/// Save figures with [`RunOutput::write_svg`] and the structured results with [`RunOutput::write_results`].
 /// Call [`RunOutput::finish`] at the end of the run to write and open the figure index.
 ///
 /// The methods take `&self`, so a progress closure and the rest of a lesson can share one output.
@@ -460,6 +467,8 @@ pub struct RunOutput {
     folder: Option<PathBuf>,
     /// Console record, locked for each line. The run logger holds a weak reference to it.
     transcript: Arc<Mutex<Transcript>>,
+    /// Start of [`RunOptions::start`]. [`RunOutput::write_results`] measures the elapsed time from it.
+    started: Instant,
 }
 
 /// Print one line and append it to `Console Output.txt` of the run, like `println!`.
@@ -551,6 +560,62 @@ impl RunOutput {
             plot.plotted,
             plot.skipped
         ));
+        Ok(())
+    }
+
+    /// Write `Results.json` into the run folder. Without a run folder, write nothing.
+    ///
+    /// Inputs: `settings` and `results`, two JSON objects with the settings and the numerical outcomes of the
+    /// run. Build every float with the helpers of [`run_results`] ([`run_results::number`],
+    /// [`run_results::optional_number`], [`run_results::numbers`], [`run_results::matrix`]), every count with
+    /// `serde_json::Value::from(usize)`, and every missing value with [`run_results::unavailable`].
+    ///
+    /// Behavior: the function first builds and checks the whole document with
+    /// [`run_results::run_results_document`], also without a run folder, so a `--no-save` run still checks its
+    /// values. The envelope holds the run name, `implementation = "DesignOptRs"`, and the seconds since
+    /// [`RunOptions::start`], measured at this call. With a run folder, the function writes the text
+    /// (`serde_json::to_string_pretty`, two-space indentation, sorted keys, one final newline) to
+    /// `.Results.json.tmp`, renames it to `Results.json`, and prints `Results: <path>`. The rename replaces an
+    /// existing file, also on Windows, so a second call replaces the file atomically: a reader sees the old
+    /// file or the new file, never a partial one. A lesson writes the file after its figures, as its last
+    /// result file; [`RunOutput::finish`] writes `index.html` later.
+    ///
+    /// Errors: the `InvalidInput` errors of [`run_results::run_results_document`] (a `null` value, a misused
+    /// key `state`, a `settings` or `results` value that is not an object), before any file is written. An I/O
+    /// error that names the path when the write or the rename fails; the temporary file is removed first, and a
+    /// previous `Results.json` stays unchanged.
+    pub fn write_results(
+        &self,
+        settings: serde_json::Value,
+        results: serde_json::Value,
+    ) -> Result<()> {
+        let elapsed_seconds = self.started.elapsed().as_secs_f64();
+        let document =
+            run_results::run_results_document(&self.name, elapsed_seconds, settings, results)?;
+        let Some(folder) = &self.folder else {
+            return Ok(());
+        };
+        let text = serde_json::to_string_pretty(&document).map_err(|error| {
+            DesignOptError::Io(format!("encode {}: {error}", run_results::RUN_RESULTS_FILE))
+        })? + "\n";
+        let path = folder.join(run_results::RUN_RESULTS_FILE);
+        let staged = folder.join(format!(".{}.tmp", run_results::RUN_RESULTS_FILE));
+        let published = std::fs::write(&staged, text)
+            .map_err(|error| DesignOptError::Io(format!("write {}: {error}", staged.display())))
+            .and_then(|()| {
+                std::fs::rename(&staged, &path).map_err(|error| {
+                    DesignOptError::Io(format!(
+                        "replace {} with {}: {error}",
+                        path.display(),
+                        staged.display()
+                    ))
+                })
+            });
+        if let Err(error) = published {
+            let _ = std::fs::remove_file(&staged);
+            return Err(error);
+        }
+        self.say(format_args!("Results: {}", path.display()));
         Ok(())
     }
 

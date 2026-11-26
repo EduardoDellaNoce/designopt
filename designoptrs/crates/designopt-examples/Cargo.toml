@@ -37,8 +37,8 @@ log.workspace = true
 ndarray = "0.17"
 rand = "0.9"
 rand_chacha = "0.9"
-
-[dev-dependencies]
+# The lessons write their structured results file `Results.json` as strict JSON. `float_roundtrip` makes
+# the parser return the exact `f64` of a shortest round-trip text, so a parsed document compares exactly.
 serde_json = { workspace = true, features = ["float_roundtrip"] }
 
 [lints]
