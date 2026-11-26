@@ -150,3 +150,45 @@ fn malformed_figure_data_fail_at_their_key_path() {
         }
     }
 }
+
+/// The cost figures read the finite costs alone, not the saved design coordinates.
+///
+/// Fixture: the G345 vector, and a copy in which the `design` of every assignment is the unavailable tag. Each
+/// component has two assignments with a finite cost and one with an infinite cost. Expected: both records draw the five
+/// `cost-vs-number-of-designs` figures with the same SVG text.
+///
+/// Regression: an assignment with a finite cost but no saved design (a file of DesignOptPy can hold one) leaves the
+/// cost figure, so a redraw loses saved costs.
+#[test]
+fn cost_figures_do_not_need_the_saved_designs() {
+    let cost_figures = |value: &Value| -> Vec<String> {
+        let data = UavFigureData::from_json(value).unwrap();
+        let mut figures = Vec::new();
+        write_family_figures(
+            &data,
+            &FigureSelection::default(),
+            &UavFigureOptions::default(),
+            &mut |figure| {
+                if figure.name.ends_with("/cost-vs-number-of-designs") {
+                    figures.push(figure.plot.svg);
+                }
+                Ok(())
+            },
+            &mut |_| {},
+        )
+        .unwrap();
+        figures
+    };
+    let without_designs = changed(|value| {
+        for component in value["components"].as_array_mut().unwrap() {
+            for family in component["families"].as_array_mut().unwrap() {
+                for assignment in family["assignments"].as_array_mut().unwrap() {
+                    assignment["design"] = serde_json::json!({"state": "unavailable"});
+                }
+            }
+        }
+    });
+    let saved = cost_figures(&vector_figure_data());
+    assert_eq!(saved.len(), 5);
+    assert_eq!(cost_figures(&without_designs), saved);
+}

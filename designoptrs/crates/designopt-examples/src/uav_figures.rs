@@ -1359,7 +1359,8 @@ const fn solution_space_grid(three_coordinates: bool) -> ([u32; 2], usize) {
 /// Draw the cost figure of one component: the family cost of each assignment against its number of component
 /// designs, with the cheapest cost of each number and the independent designs.
 ///
-/// An assignment enters with its number of groups when it has a finite cost and a design. The title states the
+/// An assignment enters with its number of groups when it has a finite cost. A finite cost belongs to a verified
+/// design, so the figure needs no design coordinates; the assignment figures check them. The title states the
 /// economies-of-scale exponent and the complexity cost with four significant digits
 /// (`options.cost_parameters_in_title`), or reads `<name>: cost against the number of designs`.
 fn cost_figure(
@@ -1373,7 +1374,7 @@ fn cost_figure(
         let points: Vec<(usize, f64)> = family
             .assignments
             .iter()
-            .filter(|assignment| assignment.design.is_some() && assignment.cost.is_finite())
+            .filter(|assignment| assignment.cost.is_finite())
             .map(|assignment| (assignment.number_of_groups(), assignment.cost))
             .collect();
         if points.is_empty() {
