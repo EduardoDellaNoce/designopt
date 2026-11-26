@@ -1,0 +1,119 @@
+{
+  "description": "Combined displacement-and-mass requirement of the movable-node optimization lesson on 4-coordinate-planar. The limits are movable_node_requirement_limits(p0, 'displacement-and-mass') with the initial responses p0 = [0.0051778629031528235, 0.0005220471008800214, ...]; MappingEvaluator with the default deficit options gives the relative deficits max(-y / y0, y / y0 - 1) of displacement and mass; deficit_to_label_score of the performance deficits gives the label and the default score: -sqrt(product of the margins) for a good design, the Euclidean norm of the positive deficits for a bad design, +inf for a rejected design. The structural deficit is the physical feasibility column: -inf for an accepted geometry, +inf for a rejected one. Compare floats with relative tolerance 1e-9; infinities and labels exactly.",
+  "initial_performance": [
+    0.0051778629031528235,
+    0.0005220471008800214
+  ],
+  "cases": [
+    {
+      "name": "initial design",
+      "design": [
+        1.0,
+        0.0,
+        1.0,
+        1.0
+      ],
+      "displacement": 0.0051778629031528235,
+      "mass": 0.0005220471008800214,
+      "displacement_deficit": 0.0,
+      "mass_deficit": 0.0,
+      "structural_deficit": {
+        "state": "nonfinite",
+        "value": "negative_infinity"
+      },
+      "label": true,
+      "score": 0.0
+    },
+    {
+      "name": "both margins positive",
+      "design": [
+        1.1,
+        0.1,
+        1.1,
+        1.0
+      ],
+      "displacement": 0.005110423813110776,
+      "mass": 0.0005134097770036497,
+      "displacement_deficit": -0.013024502831271085,
+      "mass_deficit": -0.016545104573536893,
+      "structural_deficit": {
+        "state": "nonfinite",
+        "value": "negative_infinity"
+      },
+      "label": true,
+      "score": -0.014679637644087392
+    },
+    {
+      "name": "displacement violated",
+      "design": [
+        1.0,
+        0.2,
+        1.0,
+        1.0
+      ],
+      "displacement": 0.005362159758900726,
+      "mass": 0.000491605731102917,
+      "displacement_deficit": 0.03559322817058048,
+      "mass_deficit": -0.0583115387975319,
+      "structural_deficit": {
+        "state": "nonfinite",
+        "value": "negative_infinity"
+      },
+      "label": false,
+      "score": 0.03559322817058048
+    },
+    {
+      "name": "mass violated",
+      "design": [
+        1.0,
+        0.0,
+        1.2,
+        1.0
+      ],
+      "displacement": 0.004998369487068904,
+      "mass": 0.0005255927910132057,
+      "displacement_deficit": -0.03466554048285537,
+      "mass_deficit": 0.006791896990151443,
+      "structural_deficit": {
+        "state": "nonfinite",
+        "value": "negative_infinity"
+      },
+      "label": false,
+      "score": 0.006791896990151443
+    },
+    {
+      "name": "node 1 on node 0",
+      "design": [
+        0.0,
+        0.0,
+        1.0,
+        1.0
+      ],
+      "displacement": {
+        "state": "nonfinite",
+        "value": "positive_infinity"
+      },
+      "mass": {
+        "state": "nonfinite",
+        "value": "positive_infinity"
+      },
+      "displacement_deficit": {
+        "state": "nonfinite",
+        "value": "positive_infinity"
+      },
+      "mass_deficit": {
+        "state": "nonfinite",
+        "value": "positive_infinity"
+      },
+      "structural_deficit": {
+        "state": "nonfinite",
+        "value": "positive_infinity"
+      },
+      "label": false,
+      "score": {
+        "state": "nonfinite",
+        "value": "positive_infinity"
+      }
+    }
+  ]
+}

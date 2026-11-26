@@ -398,6 +398,45 @@ records appear live and in `Console Output.txt`. Native seeds do not reproduce t
 - `serde_json` (with `float_roundtrip`) moves from `[dev-dependencies]` to `[dependencies]`: the lessons write the
   shared termination spelling and the data-to-model record files. It adds no crate to the build.
 
+### Movable-node truss studies (breaking)
+
+- Add the module `truss_movable_nodes`, the port of the DesignOptPy movable-node examples. Shared helpers:
+  `movable_node_mapping` (the truss model of a catalogue entry of `movable_node_truss_study` as a mapping:
+  displacement, mass, bar stresses, and one structural-rejection column), `movable_node_layout` (one component per
+  movable node; incomplete movable rows are input errors), `movable_node_requirement_limits` (lower `[0, 0, -inf, ...]`,
+  upper `d0` and/or `m0` of the initial truss), `movable_node_displacements` (`None` when the truss analysis rejects the
+  geometry), and `movable_node_view_angles` (the static 3D view from the catalogue camera position). The limits match
+  `G248-movable-node-requirement-limits.json`, the combined score `G249-movable-node-combined-score.json`, and the view
+  angles and the rotation schedule `G250-movable-node-view-angles.json`.
+- Add the optimization lesson `run_movable_node_optimization` and `run_movable_node_optimization_with_progress`
+  (`MovableNodeOptimizationOptions`: `topology`, `solver` `sqp` or `genetic-algorithm`, `max_iterations`,
+  `max_evaluations`, `seed`; `fast_first_run` stops each problem after 5 iterations) and the binary
+  `application_truss_movable_node_optimization`. It minimizes the displacement and the mass from the initial truss and
+  the combined margin score from the displacement design, prints each problem when it ends, checks that the reported
+  objectives equal the model responses, and saves the truss figures and `Summary.csv`. It runs at the run-logger
+  threshold `Info`.
+- Add the solution-space study `run_movable_node_study` and `run_movable_node_study_with_progress`
+  (`MovableNodeStudyOptions` with the DesignOptPy option names; `fast_first_run` uses `4-coordinate-planar` with 10
+  iterations per phase), `study_summary_lines`, `study_summary_table`, `movable_node_study_figures` (metric and
+  comparison views), `draw_study_trusses` (sampled trusses from the planar regions, else the corner regions, else the
+  box), and the binary `application_truss_movable_node_solution_spaces`. Every method starts a new `ChaCha8Rng` from the
+  seed (common random numbers); validation is optional. The binary keeps the run-logger threshold `Warn`, because it
+  prints its own iteration lines.
+- Add the truss figures `movable_node_truss_figure` (trusses, wall, loads, and the box, planar, and corner layers of a
+  study at their nodes through `designopt_plotting::truss_structure_with_regions_svg`) and `write_movable_node_figure`,
+  which saves a spatial figure also as one camera turn: SVG frames in `<figure>-rotation/` for the slider of the
+  figure index and, with the existing feature `gif-export`, `<figure>.gif` with all 150 frames. A figure without
+  region layers writes all 150 SVG frames. A figure with region layers (`MovableNodeTrussFigure::has_region_layers`)
+  writes every fifth frame (`ROTATION_REGION_FRAME_STEP`, 30 of 150 frames) for a slider at 6 frames per second, so a
+  turn still plays in 5 seconds; each such frame holds every region triangle, and the step cuts the disk use five
+  times. The binaries print `Frames: <folder> (150 frames)` or `(30 of 150 frames)`. `--no-rotating-views` skips
+  the turns.
+- **Breaking:** the binary `truss_movable_nodes` (a two-bar demo with three Nelder-Mead searches) is removed;
+  `application_truss_movable_node_optimization` replaces it. No alias.
+- The qualification metadata `binary_arguments` runs both new binaries with `--fast-first-run`.
+- The private iteration-line helpers of `continuous_area_stiffness` are shared within the crate, so both studies print
+  one line format. The continuous-area study prints the same lines as before. Result signal: none.
+
 ### Point-optimization lessons (breaking)
 
 - `inspect_optimization_decisions` adds Bayesian optimization on the Forrester function `(6x - 2)^2 sin(12x - 4)`

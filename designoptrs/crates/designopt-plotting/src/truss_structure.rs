@@ -1,10 +1,15 @@
 //! Truss structure figure: initial, optimized, and sampled trusses with a support wall, load
-//! arrows, support triangles, and a legend, from supplied geometry and displacements.
+//! arrows, support triangles, and a legend, from supplied geometry and displacements, optionally
+//! with solution-space layers at the movable nodes.
 //!
 //! Behavior: [`truss_structure_svg`] fills the movable node coordinates of each design into the
 //! base geometry, draws every truss with its magnified deformed copy, and adds the illustrative
 //! support wall, the support triangles, and the load arrows at one reference geometry. Two-column
 //! nodes give a figure on Cartesian axes with one screen scale; three-column nodes give a 3D scene.
+//! [`truss_structure_with_regions_svg`] draws the same figure with [`TrussRegionLayer`] values
+//! below the trusses: per movable node, a box or a precomputed region slice in the coordinates of
+//! that node. [`truss_structure_scene`] returns the 3D scene of such a figure, for views from other
+//! cameras, such as the frames of an azimuth turn.
 //!
 //! Theory: a movable-node design fills the NaN coordinates of the base geometry in row-major order
 //! (node rows first, then coordinate columns), the rule of `designopt_truss::movable_node_positions`
@@ -18,16 +23,17 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use crate::diagnostic::{centered_label, label_chip};
+use crate::diagnostic::{centered_label, label_check, label_chip};
 use crate::frame::{
     Handle, LegendEntry, Shape, line_color, marker_svg, number, require_linear_scales, support_svg,
 };
 use crate::scene::{SceneLabelStyle, SceneRenderExtras, SceneSupport, render_scene};
-use crate::style::{BLUE, ITEM_COLORS, NEUTRAL_COLOR, PHASE_COLOR, hex};
+use crate::style::{BAD_COLOR, BLUE, GOOD_COLOR, ITEM_COLORS, NEUTRAL_COLOR, PHASE_COLOR, hex};
 use crate::truss_diagnostic::dash_attribute;
 use crate::{
-    Axis, Camera3d, Canvas, Decor, Label3d, Line3d, LinePattern, PlotOptions, Point3d, Result,
-    Scene3d, SvgPlot, Triangle3d, TrussLineStyle, TrussTextStyle, invalid,
+    Axis, Camera3d, CandidateSliceData, Canvas, Decor, Label3d, Line3d, LinePattern, PlotOptions,
+    Point3d, Result, Scene3d, SceneLegendEntry, SceneSymbol, SvgPlot, Triangle3d, TrussLineStyle,
+    TrussTextStyle, escape, invalid,
 };
 use ndarray::{Array2, Array3, ArrayView2, ArrayView3, Axis as ArrayAxis};
 use std::fmt::Write;
@@ -80,6 +86,45 @@ const LOAD_HEAD_WIDTH: f64 = 6.0;
 /// Gap, in pixels, between a 2D load arrow and the center of its node, so the arrow stops at the
 /// edge of the node marker.
 const LOAD_NODE_GAP: f64 = 3.0;
+/// Width, in pixels, of the outline of a region-layer box (2 points at 1.4 pixels per point), in
+/// 2D and in 3D.
+const REGION_BOX_WIDTH: f64 = 2.8;
+/// Width, in pixels, of the same-color stroke around the triangles of a 2D region slice. It closes
+/// the anti-aliasing seams between neighboring triangles; it is not an edge in another color.
+const REGION_SEAM_WIDTH: f64 = 0.3;
+
+/// One solution-space layer of a truss structure figure, drawn in the coordinates of the movable
+/// nodes.
+///
+/// A component solution space is a Cartesian product of one region per movable node, and a box
+/// solution space is a product of intervals, so the part of a layer that belongs to node `j` lies
+/// in the coordinates of node `j` and is drawn at that node. A layer is plain data: its slices are
+/// precomputed (for example with `candidate_slice`), so drawing it queries no model and no region.
+///
+/// Style (one rule for every layer; only the color differs): 2D slices are filled triangles in
+/// the layer color inside one SVG group with the layer opacity, without edges in another color;
+/// 3D slices are scene triangles of the layer color and opacity, without edge lines along the
+/// mesh, because an edge on every small triangle of a marching-tetrahedra surface makes it look
+/// opaque and hides the truss. Only boxes have outlines: a closed 2.8-pixel outline in 2D, twelve
+/// solid 2.8-pixel edges in 3D.
+#[derive(Clone, Debug)]
+pub struct TrussRegionLayer {
+    /// Plain legend text, escaped when drawn, at most 4096 bytes of valid XML text; empty adds no
+    /// legend entry.
+    pub label: String,
+    /// Stroke and fill color: an item or neutral color, never `GOOD_COLOR` or `BAD_COLOR`, which
+    /// mean good and bad designs.
+    pub color: [u8; 3],
+    /// Fill opacity of the region slices, finite in `[0, 1]`. Box outlines are opaque.
+    pub opacity: f64,
+    /// Empty, or one box per movable node in node-row order: `[lower, upper]` with one finite
+    /// entry per figure coordinate (two or three) and `lower <= upper`.
+    pub boxes: Vec<[Vec<f64>; 2]>,
+    /// Empty, or one slice per movable node in node-row order that displays every coordinate of
+    /// that node (`dimensions == [0, .., d - 1]`): finite `filled_triangles` in 2D, finite
+    /// `vertices` with in-range `faces` in 3D.
+    pub slices: Vec<CandidateSliceData>,
+}
 
 /// Borrowed truss structure, loads, supports, and designs of a structure figure.
 ///
@@ -383,19 +428,297 @@ impl Default for TrussStructureOptions {
 /// positive and finite; a single node needs one").
 ///
 /// Limits: the wall is an illustration, and the figure runs no structural analysis.
+///
+/// The function is [`truss_structure_with_regions_svg`] without region layers.
 pub fn truss_structure_svg(
     data: &TrussStructureData<'_>,
     style: &TrussStructureOptions,
     options: &PlotOptions,
 ) -> Result<SvgPlot> {
+    truss_structure_with_regions_svg(data, style, &[], options)
+}
+
+/// Draw the structure figure of [`truss_structure_svg`] with solution-space layers at the
+/// movable nodes.
+///
+/// Inputs: `data`, `style`, and `options` as for [`truss_structure_svg`]; `layers`, the region
+/// layers in drawing order (see [`TrussRegionLayer`]). Output: one SVG figure. With an empty
+/// `layers`, the output equals that of [`truss_structure_svg`].
+///
+/// Layers: the movable nodes are the node rows of `data.node_positions` with NaN coordinates, in
+/// row order; box `j` and slice `j` of a layer belong to movable node `j` and lie in the
+/// coordinates of that node. The slices are precomputed: no model or region query happens here.
+///
+/// 2D draw order: the wall; then, per layer, the region slices (each slice is one path of its
+/// triangles, filled opaque in the layer color with a 0.3-pixel stroke of the same color inside
+/// one `<g opacity="...">` group, so shared triangle edges leave no seams) and the boxes (closed
+/// 2.8-pixel outlines in the layer color, through the light-color rule of the strokes); then the
+/// trusses, supports, and loads in the order of [`truss_structure_svg`]. So the layers lie below
+/// every bar and arrow. The automatic ranges also include every box corner and slice triangle.
+///
+/// 3D: the scene of [`truss_structure_svg`] plus, per layer, one [`Triangle3d`] per slice face
+/// (layer color and opacity) and twelve solid 2.8-pixel [`Line3d`] edges per box; the renderer
+/// depth-sorts them with the trusses. A slice adds no edge line, so the mesh of a
+/// marching-tetrahedra surface does not hide the truss.
+///
+/// Legend (`style.show_legend`): the entries of [`truss_structure_svg`], then one entry per layer
+/// with a nonempty label, in layer order: a patch in the layer color and opacity for a layer with
+/// slices (in 3D the scene surface key), a 2.8-pixel line for a layer with boxes only.
+///
+/// Counts: `plotted` adds one per slice triangle (2D) or slice face (3D) and one per box outline to
+/// the displayed members of [`truss_structure_svg`]. With at least one layer, the count note ends
+/// with `"; region layers: k"`, where `k` is the number of layers.
+///
+/// Errors (`InvalidInput`), all before drawing: every error of [`truss_structure_svg`], where the
+/// primitive limit `options.max_points` also counts the slice triangles (2D) or faces (3D) and the
+/// box outlines (2D) or the twelve box edges (3D); then, with at least one layer, a movable node
+/// row with fixed and NaN coordinates ("region layers need complete movable coordinate rows"); a
+/// label longer than 4096 bytes or with characters that XML forbids; `GOOD_COLOR` or `BAD_COLOR`
+/// ("region layers use item or neutral colors"); an opacity outside `[0, 1]` or not finite;
+/// `boxes` or `slices` neither empty nor one per movable node; a box without one finite value per
+/// figure coordinate in both bounds or with `lower > upper`; a slice whose `dimensions` are not
+/// `[0, .., d - 1]`, or with nonfinite geometry or a face index outside its vertices.
+///
+/// Limits: the slices are sampled displays of a region; they certify no design between the grid
+/// nodes of the slice.
+pub fn truss_structure_with_regions_svg(
+    data: &TrussStructureData<'_>,
+    style: &TrussStructureOptions,
+    layers: &[TrussRegionLayer],
+    options: &PlotOptions,
+) -> Result<SvgPlot> {
     options.validate()?;
     require_linear_scales(options)?;
-    let plan = StructurePlan::new(data, style, options)?;
+    let dimension = data.node_positions.ncols();
+    let plan = StructurePlan::new(
+        data,
+        style,
+        Some(options.max_points),
+        region_primitives(layers, dimension),
+    )?;
+    validate_layers(layers, data.node_positions)?;
     if plan.dimension == 2 {
-        draw_plane(&plan, data, style, options)
+        draw_plane(&plan, data, style, layers, options)
     } else {
-        draw_spatial(&plan, data, style, options)
+        draw_spatial(&plan, data, style, layers, options)
     }
+}
+
+/// Return the 3D scene of a three-column structure figure with its region layers, for views from
+/// other cameras, such as the frames of `azimuth_rotation_frame`.
+///
+/// Inputs: `data` and `style` as for [`truss_structure_svg`], with three-column node rows;
+/// `layers` as for [`truss_structure_with_regions_svg`]. Output: a [`Scene3d`] with the member
+/// segments and node markers of every drawn truss layer (dashed references included), the member
+/// numbers of trusses with `show_bar_numbers`, the wall triangles and edges, the load-arrow
+/// segments, and the layer triangles and box edges, exactly as the 3D view of
+/// [`truss_structure_with_regions_svg`] holds them. With `style.show_legend`, `Scene3d::legend`
+/// names the drawn groups: the truss entries of [`truss_structure_svg`] (a solid layer as
+/// [`SceneSymbol::Line`], a dashed reference layer as [`SceneSymbol::DashedLine`], a dotted one as
+/// [`SceneSymbol::DottedLine`]), the wall as [`SceneSymbol::Surface`], the loads as
+/// [`SceneSymbol::Line`], then one entry per labeled layer ([`SceneSymbol::Surface`] with slices,
+/// [`SceneSymbol::Line`] with boxes only).
+///
+/// Errors (`InvalidInput`): the input errors of [`truss_structure_with_regions_svg`] except the
+/// primitive limit, which the scene renderer checks against its own options; two-column node rows
+/// ("truss_structure_scene needs three-column node_positions; two-column trusses use 2D axes");
+/// `style.show_supports` ("truss_structure_scene draws no supports; use
+/// truss_structure_with_regions_svg"), because the support triangles are drawn in screen space
+/// by the figure, not as scene primitives.
+///
+/// Limits: the public scene renderers (`scene3d_svg`, `azimuth_rotation_frame`) draw the
+/// bounding-box tick axes, which `show_axes: false` hides in the figure; they draw every member
+/// number with the shared label style instead of `bar_number_options`; and the scene legend keys
+/// have the fixed widths and dash patterns of [`SceneSymbol`], not the widths of the trusses.
+pub fn truss_structure_scene(
+    data: &TrussStructureData<'_>,
+    style: &TrussStructureOptions,
+    layers: &[TrussRegionLayer],
+) -> Result<Scene3d> {
+    if data.node_positions.ncols() != 3 {
+        return Err(invalid(
+            "truss_structure_scene needs three-column node_positions; two-column trusses use 2D axes",
+        ));
+    }
+    if style.show_supports {
+        return Err(invalid(
+            "truss_structure_scene draws no supports; use truss_structure_with_regions_svg",
+        ));
+    }
+    let plan = StructurePlan::new(data, style, None, 0)?;
+    validate_layers(layers, data.node_positions)?;
+    let (mut scene, _) = spatial_scene(&plan, data, style, layers, &PlotOptions::default());
+    if style.show_legend {
+        let mut legend: Vec<SceneLegendEntry> = legend_entries(&plan, data, wall_patch())
+            .into_iter()
+            .filter_map(|entry| scene_legend_entry(&entry))
+            .collect();
+        legend.append(&mut scene.legend);
+        scene.legend = legend;
+    } else {
+        scene.legend.clear();
+    }
+    Ok(scene)
+}
+
+/// Return the number of drawn primitives of the region layers: one per slice triangle (2D) or
+/// face (3D), and one outline (2D) or twelve edges (3D) per box. The count saturates, so a huge
+/// layer fails the primitive limit instead of overflowing.
+fn region_primitives(layers: &[TrussRegionLayer], dimension: usize) -> usize {
+    let per_box = if dimension == 2 { 1 } else { 12 };
+    layers.iter().fold(0usize, |sum, layer| {
+        let triangles = layer
+            .slices
+            .iter()
+            .map(|slice| {
+                if dimension == 2 {
+                    slice.filled_triangles.len()
+                } else {
+                    slice.faces.len()
+                }
+            })
+            .fold(0usize, usize::saturating_add);
+        sum.saturating_add(triangles)
+            .saturating_add(layer.boxes.len().saturating_mul(per_box))
+    })
+}
+
+/// Check the region layers of a figure against its base geometry.
+///
+/// Inputs: the layers and the base node rows (NaN at the movable coordinates). Output: `Ok(())`,
+/// or the first input error of the layer rules of [`truss_structure_with_regions_svg`]. An empty
+/// layer list is always valid.
+fn validate_layers(layers: &[TrussRegionLayer], base: ArrayView2<'_, f64>) -> Result<()> {
+    if layers.is_empty() {
+        return Ok(());
+    }
+    let dimension = base.ncols();
+    let mut movable_nodes = 0;
+    for row in base.rows() {
+        let free = row.iter().filter(|v| v.is_nan()).count();
+        if free > 0 && free < dimension {
+            return Err(invalid(
+                "region layers need complete movable coordinate rows",
+            ));
+        }
+        movable_nodes += usize::from(free > 0);
+    }
+    let displayed: Vec<usize> = (0..dimension).collect();
+    for layer in layers {
+        label_check(&layer.label)?;
+        if layer.color == GOOD_COLOR || layer.color == BAD_COLOR {
+            return Err(invalid("region layers use item or neutral colors"));
+        }
+        if !(layer.opacity.is_finite() && (0.0..=1.0).contains(&layer.opacity)) {
+            return Err(invalid(
+                "region layer opacity must be finite and within [0,1]",
+            ));
+        }
+        if !layer.boxes.is_empty() && layer.boxes.len() != movable_nodes {
+            return Err(invalid(
+                "region layer boxes must be empty or hold one box per movable node",
+            ));
+        }
+        let valid_box = |[lower, upper]: &[Vec<f64>; 2]| {
+            lower.len() == dimension
+                && upper.len() == dimension
+                && lower
+                    .iter()
+                    .zip(upper)
+                    .all(|(l, u)| l.is_finite() && u.is_finite() && l <= u)
+        };
+        if !layer.boxes.iter().all(valid_box) {
+            return Err(invalid(
+                "region layer boxes need finite lower and upper bounds with one value per figure coordinate and lower at most upper",
+            ));
+        }
+        if !layer.slices.is_empty() && layer.slices.len() != movable_nodes {
+            return Err(invalid(
+                "region layer slices must be empty or hold one slice per movable node",
+            ));
+        }
+        for slice in &layer.slices {
+            if slice.dimensions != displayed {
+                return Err(invalid(
+                    "region layer slices must display every coordinate of their node",
+                ));
+            }
+            let finite = if dimension == 2 {
+                slice
+                    .filled_triangles
+                    .iter()
+                    .flatten()
+                    .flatten()
+                    .all(|v| v.is_finite())
+            } else {
+                slice.vertices.iter().flatten().all(|v| v.is_finite())
+                    && slice
+                        .faces
+                        .iter()
+                        .flatten()
+                        .all(|&index| index < slice.vertices.len())
+            };
+            if !finite {
+                return Err(invalid(
+                    "region layer slices need finite geometry with face indices inside their vertices",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Return the twelve edges of a 3D box `[lower, upper]`: for each of the eight corners, the edges
+/// toward the corners that differ in one coordinate from lower to upper.
+fn box_edges_3d(lower: &[f64], upper: &[f64]) -> Vec<[[f64; 3]; 2]> {
+    let corner = |c: usize| -> [f64; 3] {
+        std::array::from_fn(|i| if c >> i & 1 == 1 { upper[i] } else { lower[i] })
+    };
+    let mut edges = Vec::with_capacity(12);
+    for c in 0..8usize {
+        for i in 0..3 {
+            if c >> i & 1 == 0 {
+                edges.push([corner(c), corner(c | 1 << i)]);
+            }
+        }
+    }
+    edges
+}
+
+/// Return the legend key of the 3D wall: a light grey patch with its edge color.
+fn wall_patch() -> Handle {
+    Handle::Patch {
+        fill: hex(PHASE_COLOR),
+        opacity: WALL_FACE_OPACITY,
+        stroke: Some(NEUTRAL_COLOR),
+    }
+}
+
+/// Map one legend entry of the structure figure to a scene legend entry, for
+/// [`truss_structure_scene`]: a line key keeps its color and becomes a solid, dashed, or dotted
+/// line by its dash; the wall patch becomes a surface in `PHASE_COLOR`; the load arrow becomes a
+/// line. A support key has no scene symbol and gives `None` (the scene holds no supports).
+fn scene_legend_entry(entry: &LegendEntry) -> Option<SceneLegendEntry> {
+    let (color, symbol) = match &entry.handle {
+        Handle::Line { color, dash, .. } => (
+            *color,
+            if *dash == LinePattern::Dashed.dash_array() && dash.is_some() {
+                SceneSymbol::DashedLine
+            } else if *dash == LinePattern::Dotted.dash_array() && dash.is_some() {
+                SceneSymbol::DottedLine
+            } else {
+                SceneSymbol::Line
+            },
+        ),
+        Handle::Patch { .. } => (PHASE_COLOR, SceneSymbol::Surface),
+        Handle::Arrow { color } => (*color, SceneSymbol::Line),
+        _ => return None,
+    };
+    Some(SceneLegendEntry {
+        label: entry.text.clone(),
+        color,
+        symbol,
+    })
 }
 
 /// The kind of a drawn truss; it selects the legend text.
@@ -457,12 +780,15 @@ struct StructurePlan<'s> {
 impl<'s> StructurePlan<'s> {
     /// Validate every input in the documented order and build the drawn content.
     ///
-    /// Inputs: the figure inputs of [`truss_structure_svg`]. Output: the plan, or the first input
-    /// error. No drawing happens here.
+    /// Inputs: the figure inputs of [`truss_structure_svg`], the primitive limit (`None` skips the
+    /// limit, for a scene that its renderer checks later), and the primitive count of the region
+    /// layers, which the limit also covers. Output: the plan, or the first input error. No drawing
+    /// happens here.
     fn new(
         data: &TrussStructureData<'_>,
         style: &'s TrussStructureOptions,
-        options: &PlotOptions,
+        max_points: Option<usize>,
+        extra_primitives: usize,
     ) -> Result<Self> {
         let base = data.node_positions;
         let (nodes, dimension) = base.dim();
@@ -700,10 +1026,13 @@ impl<'s> StructurePlan<'s> {
             Some(wall_primitives),
             Some(supports.len()),
             loaded.checked_mul(arrow_primitives),
+            Some(extra_primitives),
         ]
         .into_iter()
         .try_fold(0usize, |sum, n| sum.checked_add(n?));
-        if total.is_none_or(|n| n > options.max_points) {
+        if let Some(limit) = max_points
+            && total.is_none_or(|n| n > limit)
+        {
             return Err(invalid("truss structure exceeds max_points"));
         }
         // Geometries: each design fills the movable coordinates of the base.
@@ -1031,23 +1360,73 @@ fn legend_entries(
     legend
 }
 
-/// Return the count note and the count of displayed member segments.
-fn structure_counts(plan: &StructurePlan<'_>, members: usize) -> (String, usize) {
+/// Return the count note and the count of displayed items: the member segments of the displayed
+/// layers, plus one per region triangle (2D) or face (3D) and one per box outline. With at least
+/// one region layer, the note ends with `"; region layers: k"`; without one, it is the note of the
+/// figure without layers.
+fn structure_counts(
+    plan: &StructurePlan<'_>,
+    members: usize,
+    layers: &[TrussRegionLayer],
+) -> (String, usize) {
     let trusses = plan.trusses.len();
-    (
-        format!("trusses shown: {trusses}; members per truss: {members}"),
-        trusses * members,
-    )
+    let mut note = format!("trusses shown: {trusses}; members per truss: {members}");
+    let mut plotted = trusses * members;
+    if !layers.is_empty() {
+        write!(note, "; region layers: {}", layers.len()).unwrap();
+        for layer in layers {
+            let triangles: usize = layer
+                .slices
+                .iter()
+                .map(|slice| {
+                    if plan.dimension == 2 {
+                        slice.filled_triangles.len()
+                    } else {
+                        slice.faces.len()
+                    }
+                })
+                .sum();
+            plotted += triangles + layer.boxes.len();
+        }
+    }
+    (note, plotted)
+}
+
+/// Return the legend entries of the labeled region layers, in layer order: a patch in the layer
+/// color and opacity for a layer with slices, a 2.8-pixel line for a layer with boxes only.
+fn region_legend_entries(layers: &[TrussRegionLayer]) -> Vec<LegendEntry> {
+    layers
+        .iter()
+        .filter(|layer| !layer.label.is_empty())
+        .map(|layer| LegendEntry {
+            text: escape(&layer.label),
+            handle: if layer.slices.is_empty() {
+                Handle::Line {
+                    color: layer.color,
+                    width: REGION_BOX_WIDTH,
+                    dash: None,
+                    marker: None,
+                }
+            } else {
+                Handle::Patch {
+                    fill: hex(layer.color),
+                    opacity: layer.opacity,
+                    stroke: None,
+                }
+            },
+        })
+        .collect()
 }
 
 /// Draw the 2D structure figure on Cartesian axes with one screen scale.
 ///
-/// Inputs: the validated plan and the figure inputs. Output: the SVG figure in the paint order of
-/// [`truss_structure_svg`].
+/// Inputs: the validated plan, the figure inputs, and the validated region layers. Output: the SVG
+/// figure in the paint order of [`truss_structure_with_regions_svg`].
 fn draw_plane(
     plan: &StructurePlan<'_>,
     data: &TrussStructureData<'_>,
     style: &TrussStructureOptions,
+    regions: &[TrussRegionLayer],
     options: &PlotOptions,
 ) -> Result<SvgPlot> {
     let members = data.connectivity.len();
@@ -1077,9 +1456,19 @@ fn draw_plane(
     {
         points.push([row[0], row[1]]);
     }
+    // The region layers enter the ranges too: every box corner and slice triangle.
+    for region in regions {
+        for [lower, upper] in &region.boxes {
+            points.push([lower[0], lower[1]]);
+            points.push([upper[0], upper[1]]);
+        }
+        for slice in &region.slices {
+            points.extend(slice.filled_triangles.iter().flatten().copied());
+        }
+    }
     let (x, y) = frame_ranges(&points, options);
     let legend = if style.show_legend {
-        legend_entries(
+        let mut legend = legend_entries(
             plan,
             data,
             Handle::Line {
@@ -1088,7 +1477,9 @@ fn draw_plane(
                 dash: None,
                 marker: None,
             },
-        )
+        );
+        legend.extend(region_legend_entries(regions));
+        legend
     } else {
         Vec::new()
     };
@@ -1112,6 +1503,43 @@ fn draw_plane(
             hex(line_color(NEUTRAL_COLOR))
         )
         .unwrap();
+    }
+    // The region layers lie below every truss: per layer, the slices, then the box outlines.
+    for region in regions {
+        let color = hex(region.color);
+        for slice in &region.slices {
+            if slice.filled_triangles.is_empty() {
+                continue;
+            }
+            // One path with all triangles of the slice, opaque inside one translucent group, so
+            // shared triangle edges leave no seams and overlaps do not darken.
+            let mut path = String::new();
+            for triangle in &slice.filled_triangles {
+                let [a, b, c] = triangle.map(|point| canvas.point(point[0], point[1]));
+                write!(
+                    path,
+                    "M{:.3},{:.3}L{:.3},{:.3}L{:.3},{:.3}Z",
+                    a.0, a.1, b.0, b.1, c.0, c.1
+                )
+                .unwrap();
+            }
+            write!(
+                canvas.svg,
+                "<g opacity=\"{}\"><path d=\"{path}\" fill=\"{color}\" fill-rule=\"nonzero\" stroke=\"{color}\" stroke-width=\"{REGION_SEAM_WIDTH}\" stroke-linejoin=\"round\"/></g>",
+                number(region.opacity)
+            )
+            .unwrap();
+        }
+        let stroke = hex(line_color(region.color));
+        for [lower, upper] in &region.boxes {
+            let (x1, y1) = canvas.point(lower[0], lower[1]);
+            let (x2, y2) = canvas.point(upper[0], upper[1]);
+            write!(
+                canvas.svg,
+                "<path d=\"M{x1:.3},{y1:.3}L{x2:.3},{y1:.3}L{x2:.3},{y2:.3}L{x1:.3},{y2:.3}Z\" stroke=\"{stroke}\" stroke-width=\"{REGION_BOX_WIDTH}\" stroke-linejoin=\"miter\" fill=\"none\"/>"
+            )
+            .unwrap();
+        }
     }
     for layer in layers.iter().filter_map(|(back, _)| back.as_ref()) {
         draw_plane_layer(
@@ -1161,7 +1589,7 @@ fn draw_plane(
             }
         }
     }
-    let (note, plotted) = structure_counts(plan, members);
+    let (note, plotted) = structure_counts(plan, members, regions);
     Ok(canvas.finish_with_note(&note, plotted, 0))
 }
 
@@ -1283,16 +1711,19 @@ fn load_arrow_svg(svg: &mut String, start: (f64, f64), end: (f64, f64), pull: bo
     .unwrap();
 }
 
-/// Draw the 3D structure figure as a scene.
+/// Build the 3D scene of the structure figure: the truss layers, member numbers, wall, load
+/// arrows, and region layers.
 ///
-/// Inputs: the validated plan and the figure inputs. Output: the SVG figure of the scene renderer
-/// with the counts of [`truss_structure_svg`].
-fn draw_spatial(
+/// Inputs: the validated plan, the figure inputs, the validated region layers, and the figure
+/// options (their text size styles the member numbers). Output: the scene, whose legend holds the
+/// entries of the labeled region layers only, and one label style per scene label.
+fn spatial_scene(
     plan: &StructurePlan<'_>,
     data: &TrussStructureData<'_>,
     style: &TrussStructureOptions,
+    regions: &[TrussRegionLayer],
     options: &PlotOptions,
-) -> Result<SvgPlot> {
+) -> (Scene3d, Vec<SceneLabelStyle>) {
     let members = data.connectivity.len();
     let point = |c: &Array2<f64>, node: usize| [c[[node, 0]], c[[node, 1]], c[[node, 2]]];
     let mut scene = Scene3d::default();
@@ -1374,29 +1805,76 @@ fn draw_spatial(
             });
         }
     }
+    // The region layers: slice faces without edge lines, and twelve edges per box.
+    for region in regions {
+        for slice in &region.slices {
+            scene
+                .triangles
+                .extend(slice.faces.iter().map(|face| Triangle3d {
+                    points: face.map(|vertex| slice.vertices[vertex]),
+                    color: region.color,
+                    opacity: region.opacity,
+                }));
+        }
+        for [lower, upper] in &region.boxes {
+            scene
+                .lines
+                .extend(box_edges_3d(lower, upper).into_iter().map(|points| Line3d {
+                    points,
+                    color: region.color,
+                    width: REGION_BOX_WIDTH,
+                    pattern: LinePattern::Solid,
+                }));
+        }
+        if !region.label.is_empty() {
+            scene.legend.push(SceneLegendEntry {
+                label: region.label.clone(),
+                color: region.color,
+                symbol: if region.slices.is_empty() {
+                    SceneSymbol::Line
+                } else {
+                    SceneSymbol::Surface
+                },
+            });
+        }
+    }
+    (scene, label_styles)
+}
+
+/// Draw the 3D structure figure as a scene.
+///
+/// Inputs: the validated plan, the figure inputs, and the validated region layers. Output: the
+/// SVG figure of the scene renderer with the counts of [`truss_structure_with_regions_svg`].
+fn draw_spatial(
+    plan: &StructurePlan<'_>,
+    data: &TrussStructureData<'_>,
+    style: &TrussStructureOptions,
+    regions: &[TrussRegionLayer],
+    options: &PlotOptions,
+) -> Result<SvgPlot> {
+    let members = data.connectivity.len();
+    let (mut scene, label_styles) = spatial_scene(plan, data, style, regions, options);
     let reference = plan.reference();
     let supports = plan
         .supports
         .iter()
         .map(|&(node, filled)| SceneSupport {
-            position: point(reference, node),
+            position: [
+                reference[[node, 0]],
+                reference[[node, 1]],
+                reference[[node, 2]],
+            ],
             filled,
         })
         .collect();
+    // The truss entries keep their exact keys; the scene legend adds the region entries after them.
     let legend = if style.show_legend {
-        legend_entries(
-            plan,
-            data,
-            Handle::Patch {
-                fill: hex(PHASE_COLOR),
-                opacity: WALL_FACE_OPACITY,
-                stroke: Some(NEUTRAL_COLOR),
-            },
-        )
+        legend_entries(plan, data, wall_patch())
     } else {
+        scene.legend.clear();
         Vec::new()
     };
-    let (note, plotted) = structure_counts(plan, members);
+    let (note, plotted) = structure_counts(plan, members, regions);
     let camera = style.camera.clone().unwrap_or_default();
     let mut plot = render_scene(
         &scene,

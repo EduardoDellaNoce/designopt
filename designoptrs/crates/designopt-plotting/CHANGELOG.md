@@ -17,6 +17,22 @@
   `diagnostic_svg` and `contour_svg` draw as before. Result signal: none.
 - `style::FIELD_LINE_COLOR` (`#A3AEBA`, the grey of the dashboard contour lines and the DesignOptPy
   `FIELD_LINE_COLOR`) is now public, so a lesson can key its objective contours with it.
+### Truss figures with solution-space layers
+
+- Add `TrussRegionLayer { label, color, opacity, boxes, slices }`, `truss_structure_with_regions_svg(data, style,
+  layers, options)`, and `truss_structure_scene(data, style, layers)`. A layer holds, per movable node, a box or a
+  precomputed region slice in the coordinates of that node. The 2D figure draws the slices (filled triangles inside one
+  translucent group) and the box outlines (2.8 pixels) after the wall and below the trusses; the 3D figure adds slice
+  triangles without edge lines and twelve edges per box. Each labeled layer adds one legend entry. `plotted` adds the
+  slice triangles and the box outlines, and the count note ends with "; region layers: k". Invalid layers (incomplete
+  movable rows, the good or bad color, an opacity outside [0, 1], counts other than one per movable node, nonfinite
+  geometry, too many primitives) are input errors before drawing. `truss_structure_scene` returns the scene for other
+  cameras, such as the frames of `azimuth_rotation_frame`; it rejects `show_supports`. The DesignOptPy movable-node
+  truss figure draws the same layers.
+- `truss_structure_svg` now delegates to `truss_structure_with_regions_svg` with no layer. Its signature and output do
+  not change. Result signal: none.
+- The Python interface (the `designoptrs` package) does not expose the three new items; no binding package follows
+  this wave.
 
 ### Truss figure field names
 

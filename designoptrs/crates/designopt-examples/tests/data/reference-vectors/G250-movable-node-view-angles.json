@@ -1,0 +1,45 @@
+{
+  "description": "movable_node_view_angles(study) of the spatial catalogue entries of movable_node_truss_study: with the center c of the bounding box of the node positions at the initial design and v = camera_position - c, azimuth = degrees(atan2(v_y, v_x)) and elevation = degrees(atan2(v_z, hypot(v_x, v_y))); unavailable without a camera position. The rotation schedule of a spatial figure: frame_count = round(ROTATION_DURATION * ROTATION_FRAMES_PER_SECOND) and the azimuth of frame k = ROTATION_INITIAL_AZIMUTH + 360 * k / frame_count degrees, unwrapped. Compare with absolute tolerance 1e-12 degrees (compare wrapped azimuths modulo 360).",
+  "cases": [
+    {
+      "name": "9-coordinate-spatial",
+      "topology": "9-coordinate-spatial",
+      "azimuth": -72.48343925108915,
+      "elevation": 29.99749123969202
+    },
+    {
+      "name": "18-coordinate-spatial",
+      "topology": "18-coordinate-spatial",
+      "azimuth": {
+        "state": "unavailable"
+      },
+      "elevation": {
+        "state": "unavailable"
+      }
+    },
+    {
+      "name": "36-coordinate-spatial",
+      "topology": "36-coordinate-spatial",
+      "azimuth": -65.44068360954145,
+      "elevation": 30.517464839904147
+    }
+  ],
+  "rotation": {
+    "initial_azimuth": 10.0,
+    "duration": 5.0,
+    "frames_per_second": 30.0,
+    "frame_count": 150,
+    "frames": [
+      0,
+      1,
+      2,
+      149
+    ],
+    "azimuths": [
+      10.0,
+      12.4,
+      14.8,
+      367.6
+    ]
+  }
+}

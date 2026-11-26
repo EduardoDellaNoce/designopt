@@ -70,6 +70,8 @@ mod run_log;
 pub mod run_results;
 // Conversion of SSO results to plot inputs and the component-evolution figures (P20).
 pub mod sso_figures;
+// Movable-node truss optimization lesson, component solution-space study, and their figures (P41).
+pub mod truss_movable_nodes;
 // Figures of the quadrotor product-family study: geometry, plot inputs, and figure assembly (P43).
 pub mod uav_figures;
 pub mod uav_product_family;

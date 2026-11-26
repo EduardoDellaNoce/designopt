@@ -280,6 +280,7 @@ one GIF file.
 | `azimuth_rotation_gif` | One full azimuth turn of a 3D scene as a looping GIF file, written one frame at a time (feature `gif-export`). |
 | `truss_diagnostic_svg` | Undeformed/deformed overlays, area widths with smallest and largest area keys, member response colors, scalar key, and optional member numbers. Optional layer line styles and a member-number text style override the defaults in a fixed precedence. A plane truss without a camera uses Cartesian axes like `truss_svg`; other trusses are 3D scenes. |
 | `truss_structure_svg` | A movable-node truss (`TrussStructureData`: base nodes with NaN at the movable coordinates, members, loads, supports, areas, designs, and displacements) and `TrussStructureOptions`: the initial, optimized, and sampled trusses with their magnified deformed copies, the support wall, load arrows, optional support triangles, and a legend. Two-column nodes use 2D axes with one scale; three-column nodes are 3D scenes. See "Truss structure figure". |
+| `truss_structure_with_regions_svg` | The structure figure of `truss_structure_svg` with `TrussRegionLayer` values below the trusses: per movable node, a box outline or a precomputed region slice in the coordinates of that node, with one legend entry per labeled layer. `truss_structure_scene` returns the 3D scene of such a figure for other cameras, such as the frames of an azimuth turn. See "Truss structure figure". |
 | `scatter_matrix_svg` | Pairwise sample-column projections in a bounded panel grid; optional good/bad classes and a projected box in every pair panel; the full matrix shows a histogram of each variable on its diagonal. |
 | `svg_grid` | A grid of generated numerical SVG panels with independent clipping and summed counts. |
 | `svg_grid_with_title` | The grid of `svg_grid` with a figure title centered above it, at the default title size; an empty title gives `svg_grid`. |
@@ -969,6 +970,32 @@ DesignOptPy `plot_truss_structure`. It shows the initial structure, the optimize
   The ranges add 3 % of the largest coordinate span on each side. 3D scenes depth-sort; `show_axes: false` hides the
   box axes.
 - `plotted` counts the member segments of the displayed layers; the note reads "trusses shown: k; members per truss: m".
+
+`truss_structure_with_regions_svg(data, style, layers, options)` adds solution-space layers to the same figure, the
+region layers of the DesignOptPy movable-node truss figure. A component solution space is a Cartesian product of one
+region per movable node, so the region of node `j` lies in the coordinates of node `j` and is drawn at that node.
+
+- `TrussRegionLayer { label, color, opacity, boxes, slices }`: `boxes` is empty or holds one `[lower, upper]` box per
+  movable node; `slices` is empty or holds one `CandidateSliceData` per movable node that displays every coordinate of
+  that node. The slices are precomputed (for example with `candidate_slice`), so the figure queries no model or region.
+- One style for every layer, only the color differs: a 2D slice is one path of filled triangles in the layer color
+  inside a `<g opacity="...">` group, so shared edges leave no seams; a 3D slice is scene triangles of the layer color
+  and opacity without edge lines, because an edge on every small marching-tetrahedra triangle makes a surface look
+  opaque and hides the truss. Only boxes have outlines: 2.8 pixels, closed in 2D, twelve edges in 3D.
+- 2D paint order: wall; slices and boxes, layer by layer; then the trusses, supports, and loads. The automatic ranges
+  include every box corner and slice triangle. 3D layers are depth-sorted with the trusses.
+- Legend: the entries of `truss_structure_svg`, then one entry per layer with a nonempty label (a patch for a layer
+  with slices, a line for a layer with boxes only). An empty label adds no entry.
+- Counts: `plotted` adds one per slice triangle (2D) or face (3D) and one per box outline; with at least one layer the
+  note ends with "; region layers: k". With no layer, the output equals that of `truss_structure_svg`, which delegates.
+- Input errors, before drawing: incomplete movable node rows, `GOOD_COLOR` or `BAD_COLOR` (they mean good and bad
+  designs), an opacity outside [0, 1], a box or slice count other than zero or one per movable node, nonfinite or
+  misordered boxes, slices that do not display every node coordinate, and more primitives than `max_points` (slice
+  triangles and box edges count).
+- `truss_structure_scene(data, style, layers)` returns the 3D scene of a three-column figure, with `Scene3d::legend`
+  naming the drawn groups as scene symbols. It holds no supports (`show_supports: true` is an input error), and the
+  public renderers (`scene3d_svg`, `azimuth_rotation_frame`) draw its bounding-box axes and one member-number style, so
+  rotation frames differ from the static view in these two respects. The legend keys lose the truss widths.
 
 ```rust
 use designopt_plotting::{PlotOptions, TrussStructureData, TrussStructureOptions, truss_structure_svg};
