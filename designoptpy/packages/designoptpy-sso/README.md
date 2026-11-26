@@ -1463,6 +1463,9 @@ Six lessons in the same folder check further steps against exact references:
 - [`product_family_restricted_assignments.py`](../../examples/simple_examples/product_family_restricted_assignments.py) checks `restricted_assignment_schemes` against an exhaustive filter of all partitions.
 - [`product_family_commonality_frontier.py`](../../examples/simple_examples/product_family_commonality_frontier.py) shows `increase_binary_cardinality` and the superset pruning of `validate_component_commonality`.
 
+The research study [`product_family_ellipses.py`](../../examples/research_studies/product_family_ellipses.py) in `examples/research_studies` compares the clique heuristic, exhaustive enumeration, and the genetic algorithm on four products with rotated ellipse solution spaces.
+It also shows a solver constraint back-off that lets boundary optima pass the exact membership check.
+
 `designoptpy.sso.family` has one module per concept. Import every name from the package.
 
 | Module | Content |

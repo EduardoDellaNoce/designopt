@@ -596,6 +596,21 @@ Each component distribution and the X-Ray application has its own changelog:
   the termination reason. Both lessons accept the ellipses, the bounds, the initial design, the budget, the growth rate, and the seed
   as keywords, draw the ellipses with the regions on one scale for both axes and the metric views, save them as PNG, and show them
   after the run folder closes. Limit: the regions come from finite samples and certify nothing.
+- Add the folder `examples/research_studies` for studies of the methods themselves, with its guide, and its first study,
+  `research_studies.product_family_ellipses.run`. Four products have rotated ellipse solution spaces for one component with two design
+  variables in `[0, 1]^2`. The study compares three product-family searches with the cost `family_cost` (0.1 per component variant
+  plus the product-weighted design sizes): the clique heuristic with one cost solve of its assignment, the pattern validation with
+  the cost solve of every witnessed assignment, and repeated genetic-algorithm runs (default: all three methods and 5 runs with
+  population 3 and 10 generations, seed 4). It teaches that the fewest component variants are not the cheapest assignment (2 variants
+  at about 2.034 against 3 at about 1.951), that the enumeration grows with the Bell number (`maximum_assignments` refuses a larger
+  request before any work), and that a genetic search reaches the best assignment in some runs only. `ellipse_sampling_box` returns the
+  tight axis-aligned bounding box of an ellipse or ellipsoid, clipped to the design space; it is the sampling box of each region. The
+  study prints every verified cost with its verification evidence, draws `ellipse_regions.png`, `family_designs.png`, and
+  `exhaustive_costs.png`, and writes `Results.json` after each method with `results["complete"]` false (a checkpoint) and a last time
+  with `complete` true. Every cost solve uses `backoff_slsqp_optimizer`, which passes each inequality to SLSQP as `c(x) + d <= 0`
+  with `constraint_backoff` `d` (default `1e-4`); the workflow still verifies the original problem. Without it, the exact membership
+  check rejects every boundary optimum and the start designs stay. Tradeoff: an accepted design lies inside the boundary by about the
+  back-off, so it costs slightly more than a boundary design.
 - `engineering_applications.solve_brachistochrone` accepts `max_function_evaluations` (default `None`, no allowance) and `callback`
   (default `None`). The allowance caps the residual evaluations of the angle solve, bracket ends included; a solve that needs one more
   evaluation stops with the termination `"evaluation-limit"`. The callback receives a `CycloidSolveStep` (evaluation count, angle,
