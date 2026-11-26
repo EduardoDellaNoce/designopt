@@ -1,0 +1,3015 @@
+{
+  "description": "The figure_data value of the UAV product-family results file (UavFigureData of uav_product_family_results.py; DesignOptRs designopt_examples::uav_results), as the DesignOptPy encoder writes it inside Results.json (write_run_results: unavailable values are {state: unavailable}, nonfinite numbers {state: nonfinite, value: ...}). Synthetic data: five products; the two-coordinate components (frame, esc) are unit squares with one face, the three-coordinate components (motor, battery, propeller) unit cubes with six faces. Each component has a box family with one searched assignment (all products share one design, cost 10) and one unsearched assignment (cost +inf as a nonfinite tag, no design, no group bounds), and a component family with one searched assignment of three groups (cost 20). No compensation space, metaheuristic, or search metrics (unavailable). Decoding and encoding again must give the same JSON value exactly. Drawing it gives two summary figures per component and one case figure per searched assignment.",
+  "expected": {
+    "case_figures": 10,
+    "summary_figures": 10
+  },
+  "figure_data": {
+    "components": [
+      {
+        "catalogue_hull": {
+          "faces": [
+            [
+              0,
+              1,
+              3,
+              2
+            ],
+            [
+              4,
+              5,
+              7,
+              6
+            ],
+            [
+              0,
+              1,
+              5,
+              4
+            ],
+            [
+              2,
+              3,
+              7,
+              6
+            ],
+            [
+              0,
+              2,
+              6,
+              4
+            ],
+            [
+              1,
+              3,
+              7,
+              5
+            ]
+          ],
+          "vertices": [
+            [
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0
+            ],
+            [
+              0.0,
+              1.0,
+              0.0
+            ],
+            [
+              0.0,
+              1.0,
+              1.0
+            ],
+            [
+              1.0,
+              0.0,
+              0.0
+            ],
+            [
+              1.0,
+              0.0,
+              1.0
+            ],
+            [
+              1.0,
+              1.0,
+              0.0
+            ],
+            [
+              1.0,
+              1.0,
+              1.0
+            ]
+          ]
+        },
+        "columns": [
+          0,
+          1,
+          2
+        ],
+        "complexity_cost": 2.5,
+        "families": [
+          {
+            "assignments": [
+              {
+                "cost": 10.0,
+                "design": [
+                  0.5,
+                  0.5,
+                  0.5
+                ],
+                "group_bounds": [
+                  {
+                    "lower": [
+                      0.0,
+                      0.0,
+                      0.0
+                    ],
+                    "start": [
+                      0.5,
+                      0.5,
+                      0.5
+                    ],
+                    "upper": [
+                      1.0,
+                      1.0,
+                      1.0
+                    ]
+                  }
+                ],
+                "groups": [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                "searched": true
+              },
+              {
+                "cost": {
+                  "state": "nonfinite",
+                  "value": "positive_infinity"
+                },
+                "design": {
+                  "state": "unavailable"
+                },
+                "group_bounds": [
+                  {
+                    "state": "unavailable"
+                  },
+                  {
+                    "state": "unavailable"
+                  }
+                ],
+                "groups": [
+                  0,
+                  1,
+                  1,
+                  1,
+                  1
+                ],
+                "searched": false
+              }
+            ],
+            "kind": "box"
+          },
+          {
+            "assignments": [
+              {
+                "cost": 20.0,
+                "design": [
+                  0.5,
+                  0.5,
+                  0.5,
+                  0.5,
+                  0.5,
+                  0.5,
+                  0.5,
+                  0.5,
+                  0.5
+                ],
+                "group_bounds": [
+                  {
+                    "lower": [
+                      0.0,
+                      0.0,
+                      0.0
+                    ],
+                    "start": [
+                      0.5,
+                      0.5,
+                      0.5
+                    ],
+                    "upper": [
+                      1.0,
+                      1.0,
+                      1.0
+                    ]
+                  },
+                  {
+                    "lower": [
+                      0.0,
+                      0.0,
+                      0.0
+                    ],
+                    "start": [
+                      0.5,
+                      0.5,
+                      0.5
+                    ],
+                    "upper": [
+                      1.0,
+                      1.0,
+                      1.0
+                    ]
+                  },
+                  {
+                    "lower": [
+                      0.0,
+                      0.0,
+                      0.0
+                    ],
+                    "start": [
+                      0.5,
+                      0.5,
+                      0.5
+                    ],
+                    "upper": [
+                      1.0,
+                      1.0,
+                      1.0
+                    ]
+                  }
+                ],
+                "groups": [
+                  0,
+                  0,
+                  1,
+                  1,
+                  2
+                ],
+                "searched": true
+              }
+            ],
+            "kind": "component"
+          }
+        ],
+        "independent_total_cost": 30.0,
+        "metaheuristic": {
+          "state": "unavailable"
+        },
+        "name": "motor",
+        "spaces": [
+          {
+            "box": {
+              "lower": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "upper": [
+                1.0,
+                1.0,
+                1.0
+              ]
+            },
+            "compensation": {
+              "state": "unavailable"
+            },
+            "component": {
+              "faces": [
+                [
+                  0,
+                  1,
+                  3,
+                  2
+                ],
+                [
+                  4,
+                  5,
+                  7,
+                  6
+                ],
+                [
+                  0,
+                  1,
+                  5,
+                  4
+                ],
+                [
+                  2,
+                  3,
+                  7,
+                  6
+                ],
+                [
+                  0,
+                  2,
+                  6,
+                  4
+                ],
+                [
+                  1,
+                  3,
+                  7,
+                  5
+                ]
+              ],
+              "vertices": [
+                [
+                  0.0,
+                  0.0,
+                  0.0
+                ],
+                [
+                  0.0,
+                  0.0,
+                  1.0
+                ],
+                [
+                  0.0,
+                  1.0,
+                  0.0
+                ],
+                [
+                  0.0,
+                  1.0,
+                  1.0
+                ],
+                [
+                  1.0,
+                  0.0,
+                  0.0
+                ],
+                [
+                  1.0,
+                  0.0,
+                  1.0
+                ],
+                [
+                  1.0,
+                  1.0,
+                  0.0
+                ],
+                [
+                  1.0,
+                  1.0,
+                  1.0
+                ]
+              ]
+            }
+          },
+          {
+            "box": {
+              "lower": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "upper": [
+                1.0,
+                1.0,
+                1.0
+              ]
+            },
+            "compensation": {
+              "state": "unavailable"
+            },
+            "component": {
+              "faces": [
+                [
+                  0,
+                  1,
+                  3,
+                  2
+                ],
+                [
+                  4,
+                  5,
+                  7,
+                  6
+                ],
+                [
+                  0,
+                  1,
+                  5,
+                  4
+                ],
+                [
+                  2,
+                  3,
+                  7,
+                  6
+                ],
+                [
+                  0,
+                  2,
+                  6,
+                  4
+                ],
+                [
+                  1,
+                  3,
+                  7,
+                  5
+                ]
+              ],
+              "vertices": [
+                [
+                  0.0,
+                  0.0,
+                  0.0
+                ],
+                [
+                  0.0,
+                  0.0,
+                  1.0
+                ],
+                [
+                  0.0,
+                  1.0,
+                  0.0
+                ],
+                [
+                  0.0,
+                  1.0,
+                  1.0
+                ],
+                [
+                  1.0,
+                  0.0,
+                  0.0
+                ],
+                [
+                  1.0,
+                  0.0,
+                  1.0
+                ],
+                [
+                  1.0,
+                  1.0,
+                  0.0
+                ],
+                [
+                  1.0,
+                  1.0,
+                  1.0
+                ]
+              ]
+            }
+          },
+          {
+            "box": {
+              "lower": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "upper": [
+                1.0,
+                1.0,
+                1.0
+              ]
+            },
+            "compensation": {
+              "state": "unavailable"
+            },
+            "component": {
+              "faces": [
+                [
+                  0,
+                  1,
+                  3,
+                  2
+                ],
+                [
+                  4,
+                  5,
+                  7,
+                  6
+                ],
+                [
+                  0,
+                  1,
+                  5,
+                  4
+                ],
+                [
+                  2,
+                  3,
+                  7,
+                  6
+                ],
+                [
+                  0,
+                  2,
+                  6,
+                  4
+                ],
+                [
+                  1,
+                  3,
+                  7,
+                  5
+                ]
+              ],
+              "vertices": [
+                [
+                  0.0,
+                  0.0,
+                  0.0
+                ],
+                [
+                  0.0,
+                  0.0,
+                  1.0
+                ],
+                [
+                  0.0,
+                  1.0,
+                  0.0
+                ],
+                [
+                  0.0,
+                  1.0,
+                  1.0
+                ],
+                [
+                  1.0,
+                  0.0,
+                  0.0
+                ],
+                [
+                  1.0,
+                  0.0,
+                  1.0
+                ],
+                [
+                  1.0,
+                  1.0,
+                  0.0
+                ],
+                [
+                  1.0,
+                  1.0,
+                  1.0
+                ]
+              ]
+            }
+          },
+          {
+            "box": {
+              "lower": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "upper": [
+                1.0,
+                1.0,
+                1.0
+              ]
+            },
+            "compensation": {
+              "state": "unavailable"
+            },
+            "component": {
+              "faces": [
+                [
+                  0,
+                  1,
+                  3,
+                  2
+                ],
+                [
+                  4,
+                  5,
+                  7,
+                  6
+                ],
+                [
+                  0,
+                  1,
+                  5,
+                  4
+                ],
+                [
+                  2,
+                  3,
+                  7,
+                  6
+                ],
+                [
+                  0,
+                  2,
+                  6,
+                  4
+                ],
+                [
+                  1,
+                  3,
+                  7,
+                  5
+                ]
+              ],
+              "vertices": [
+                [
+                  0.0,
+                  0.0,
+                  0.0
+                ],
+                [
+                  0.0,
+                  0.0,
+                  1.0
+                ],
+                [
+                  0.0,
+                  1.0,
+                  0.0
+                ],
+                [
+                  0.0,
+                  1.0,
+                  1.0
+                ],
+                [
+                  1.0,
+                  0.0,
+                  0.0
+                ],
+                [
+                  1.0,
+                  0.0,
+                  1.0
+                ],
+                [
+                  1.0,
+                  1.0,
+                  0.0
+                ],
+                [
+                  1.0,
+                  1.0,
+                  1.0
+                ]
+              ]
+            }
+          },
+          {
+            "box": {
+              "lower": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "upper": [
+                1.0,
+                1.0,
+                1.0
+              ]
+            },
+            "compensation": {
+              "state": "unavailable"
+            },
+            "component": {
+              "faces": [
+                [
+                  0,
+                  1,
+                  3,
+                  2
+                ],
+                [
+                  4,
+                  5,
+                  7,
+                  6
+                ],
+                [
+                  0,
+                  1,
+                  5,
+                  4
+                ],
+                [
+                  2,
+                  3,
+                  7,
+                  6
+                ],
+                [
+                  0,
+                  2,
+                  6,
+                  4
+                ],
+                [
+                  1,
+                  3,
+                  7,
+                  5
+                ]
+              ],
+              "vertices": [
+                [
+                  0.0,
+                  0.0,
+                  0.0
+                ],
+                [
+                  0.0,
+                  0.0,
+                  1.0
+                ],
+                [
+                  0.0,
+                  1.0,
+                  0.0
+                ],
+                [
+                  0.0,
+                  1.0,
+                  1.0
+                ],
+                [
+                  1.0,
+                  0.0,
+                  0.0
+                ],
+                [
+                  1.0,
+                  0.0,
+                  1.0
+                ],
+                [
+                  1.0,
+                  1.0,
+                  0.0
+                ],
+                [
+                  1.0,
+                  1.0,
+                  1.0
+                ]
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "catalogue_hull": {
+          "faces": [
+            [
+              0,
+              1,
+              2,
+              3
+            ]
+          ],
+          "vertices": [
+            [
+              0.0,
+              0.0
+            ],
+            [
+              1.0,
+              0.0
+            ],
+            [
+              1.0,
+              1.0
+            ],
+            [
+              0.0,
+              1.0
+            ]
+          ]
+        },
+        "columns": [
+          3,
+          4
+        ],
+        "complexity_cost": 2.5,
+        "families": [
+          {
+            "assignments": [
+              {
+                "cost": 10.0,
+                "design": [
+                  0.5,
+                  0.5
+                ],
+                "group_bounds": [
+                  {
+                    "lower": [
+                      0.0,
+                      0.0
+                    ],
+                    "start": [
+                      0.5,
+                      0.5
+                    ],
+                    "upper": [
+                      1.0,
+                      1.0
+                    ]
+                  }
+                ],
+                "groups": [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                "searched": true
+              },
+              {
+                "cost": {
+                  "state": "nonfinite",
+                  "value": "positive_infinity"
+                },
+                "design": {
+                  "state": "unavailable"
+                },
+                "group_bounds": [
+                  {
+                    "state": "unavailable"
+                  },
+                  {
+                    "state": "unavailable"
+                  }
+                ],
+                "groups": [
+                  0,
+                  1,
+                  1,
+                  1,
+                  1
+                ],
+                "searched": false
+              }
+            ],
+            "kind": "box"
+          },
+          {
+            "assignments": [
+              {
+                "cost": 20.0,
+                "design": [
+                  0.5,
+                  0.5,
+                  0.5,
+                  0.5,
+                  0.5,
+                  0.5
+                ],
+                "group_bounds": [
+                  {
+                    "lower": [
+                      0.0,
+                      0.0
+                    ],
+                    "start": [
+                      0.5,
+                      0.5
+                    ],
+                    "upper": [
+                      1.0,
+                      1.0
+                    ]
+                  },
+                  {
+                    "lower": [
+                      0.0,
+                      0.0
+                    ],
+                    "start": [
+                      0.5,
+                      0.5
+                    ],
+                    "upper": [
+                      1.0,
+                      1.0
+                    ]
+                  },
+                  {
+                    "lower": [
+                      0.0,
+                      0.0
+                    ],
+                    "start": [
+                      0.5,
+                      0.5
+                    ],
+                    "upper": [
+                      1.0,
+                      1.0
+                    ]
+                  }
+                ],
+                "groups": [
+                  0,
+                  0,
+                  1,
+                  1,
+                  2
+                ],
+                "searched": true
+              }
+            ],
+            "kind": "component"
+          }
+        ],
+        "independent_total_cost": 30.0,
+        "metaheuristic": {
+          "state": "unavailable"
+        },
+        "name": "frame",
+        "spaces": [
+          {
+            "box": {
+              "lower": [
+                0.0,
+                0.0
+              ],
+              "upper": [
+                1.0,
+                1.0
+              ]
+            },
+            "compensation": {
+              "state": "unavailable"
+            },
+            "component": {
+              "faces": [
+                [
+                  0,
+                  1,
+                  2,
+                  3
+                ]
+              ],
+              "vertices": [
+                [
+                  0.0,
+                  0.0
+                ],
+                [
+                  1.0,
+                  0.0
+                ],
+                [
+                  1.0,
+                  1.0
+                ],
+                [
+                  0.0,
+                  1.0
+                ]
+              ]
+            }
+          },
+          {
+            "box": {
+              "lower": [
+                0.0,
+                0.0
+              ],
+              "upper": [
+                1.0,
+                1.0
+              ]
+            },
+            "compensation": {
+              "state": "unavailable"
+            },
+            "component": {
+              "faces": [
+                [
+                  0,
+                  1,
+                  2,
+                  3
+                ]
+              ],
+              "vertices": [
+                [
+                  0.0,
+                  0.0
+                ],
+                [
+                  1.0,
+                  0.0
+                ],
+                [
+                  1.0,
+                  1.0
+                ],
+                [
+                  0.0,
+                  1.0
+                ]
+              ]
+            }
+          },
+          {
+            "box": {
+              "lower": [
+                0.0,
+                0.0
+              ],
+              "upper": [
+                1.0,
+                1.0
+              ]
+            },
+            "compensation": {
+              "state": "unavailable"
+            },
+            "component": {
+              "faces": [
+                [
+                  0,
+                  1,
+                  2,
+                  3
+                ]
+              ],
+              "vertices": [
+                [
+                  0.0,
+                  0.0
+                ],
+                [
+                  1.0,
+                  0.0
+                ],
+                [
+                  1.0,
+                  1.0
+                ],
+                [
+                  0.0,
+                  1.0
+                ]
+              ]
+            }
+          },
+          {
+            "box": {
+              "lower": [
+                0.0,
+                0.0
+              ],
+              "upper": [
+                1.0,
+                1.0
+              ]
+            },
+            "compensation": {
+              "state": "unavailable"
+            },
+            "component": {
+              "faces": [
+                [
+                  0,
+                  1,
+                  2,
+                  3
+                ]
+              ],
+              "vertices": [
+                [
+                  0.0,
+                  0.0
+                ],
+                [
+                  1.0,
+                  0.0
+                ],
+                [
+                  1.0,
+                  1.0
+                ],
+                [
+                  0.0,
+                  1.0
+                ]
+              ]
+            }
+          },
+          {
+            "box": {
+              "lower": [
+                0.0,
+                0.0
+              ],
+              "upper": [
+                1.0,
+                1.0
+              ]
+            },
+            "compensation": {
+              "state": "unavailable"
+            },
+            "component": {
+              "faces": [
+                [
+                  0,
+                  1,
+                  2,
+                  3
+                ]
+              ],
+              "vertices": [
+                [
+                  0.0,
+                  0.0
+                ],
+                [
+                  1.0,
+                  0.0
+                ],
+                [
+                  1.0,
+                  1.0
+                ],
+                [
+                  0.0,
+                  1.0
+                ]
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "catalogue_hull": {
+          "faces": [
+            [
+              0,
+              1,
+              2,
+              3
+            ]
+          ],
+          "vertices": [
+            [
+              0.0,
+              0.0
+            ],
+            [
+              1.0,
+              0.0
+            ],
+            [
+              1.0,
+              1.0
+            ],
+            [
+              0.0,
+              1.0
+            ]
+          ]
+        },
+        "columns": [
+          5,
+          6
+        ],
+        "complexity_cost": 2.5,
+        "families": [
+          {
+            "assignments": [
+              {
+                "cost": 10.0,
+                "design": [
+                  0.5,
+                  0.5
+                ],
+                "group_bounds": [
+                  {
+                    "lower": [
+                      0.0,
+                      0.0
+                    ],
+                    "start": [
+                      0.5,
+                      0.5
+                    ],
+                    "upper": [
+                      1.0,
+                      1.0
+                    ]
+                  }
+                ],
+                "groups": [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                "searched": true
+              },
+              {
+                "cost": {
+                  "state": "nonfinite",
+                  "value": "positive_infinity"
+                },
+                "design": {
+                  "state": "unavailable"
+                },
+                "group_bounds": [
+                  {
+                    "state": "unavailable"
+                  },
+                  {
+                    "state": "unavailable"
+                  }
+                ],
+                "groups": [
+                  0,
+                  1,
+                  1,
+                  1,
+                  1
+                ],
+                "searched": false
+              }
+            ],
+            "kind": "box"
+          },
+          {
+            "assignments": [
+              {
+                "cost": 20.0,
+                "design": [
+                  0.5,
+                  0.5,
+                  0.5,
+                  0.5,
+                  0.5,
+                  0.5
+                ],
+                "group_bounds": [
+                  {
+                    "lower": [
+                      0.0,
+                      0.0
+                    ],
+                    "start": [
+                      0.5,
+                      0.5
+                    ],
+                    "upper": [
+                      1.0,
+                      1.0
+                    ]
+                  },
+                  {
+                    "lower": [
+                      0.0,
+                      0.0
+                    ],
+                    "start": [
+                      0.5,
+                      0.5
+                    ],
+                    "upper": [
+                      1.0,
+                      1.0
+                    ]
+                  },
+                  {
+                    "lower": [
+                      0.0,
+                      0.0
+                    ],
+                    "start": [
+                      0.5,
+                      0.5
+                    ],
+                    "upper": [
+                      1.0,
+                      1.0
+                    ]
+                  }
+                ],
+                "groups": [
+                  0,
+                  0,
+                  1,
+                  1,
+                  2
+                ],
+                "searched": true
+              }
+            ],
+            "kind": "component"
+          }
+        ],
+        "independent_total_cost": 30.0,
+        "metaheuristic": {
+          "state": "unavailable"
+        },
+        "name": "esc",
+        "spaces": [
+          {
+            "box": {
+              "lower": [
+                0.0,
+                0.0
+              ],
+              "upper": [
+                1.0,
+                1.0
+              ]
+            },
+            "compensation": {
+              "state": "unavailable"
+            },
+            "component": {
+              "faces": [
+                [
+                  0,
+                  1,
+                  2,
+                  3
+                ]
+              ],
+              "vertices": [
+                [
+                  0.0,
+                  0.0
+                ],
+                [
+                  1.0,
+                  0.0
+                ],
+                [
+                  1.0,
+                  1.0
+                ],
+                [
+                  0.0,
+                  1.0
+                ]
+              ]
+            }
+          },
+          {
+            "box": {
+              "lower": [
+                0.0,
+                0.0
+              ],
+              "upper": [
+                1.0,
+                1.0
+              ]
+            },
+            "compensation": {
+              "state": "unavailable"
+            },
+            "component": {
+              "faces": [
+                [
+                  0,
+                  1,
+                  2,
+                  3
+                ]
+              ],
+              "vertices": [
+                [
+                  0.0,
+                  0.0
+                ],
+                [
+                  1.0,
+                  0.0
+                ],
+                [
+                  1.0,
+                  1.0
+                ],
+                [
+                  0.0,
+                  1.0
+                ]
+              ]
+            }
+          },
+          {
+            "box": {
+              "lower": [
+                0.0,
+                0.0
+              ],
+              "upper": [
+                1.0,
+                1.0
+              ]
+            },
+            "compensation": {
+              "state": "unavailable"
+            },
+            "component": {
+              "faces": [
+                [
+                  0,
+                  1,
+                  2,
+                  3
+                ]
+              ],
+              "vertices": [
+                [
+                  0.0,
+                  0.0
+                ],
+                [
+                  1.0,
+                  0.0
+                ],
+                [
+                  1.0,
+                  1.0
+                ],
+                [
+                  0.0,
+                  1.0
+                ]
+              ]
+            }
+          },
+          {
+            "box": {
+              "lower": [
+                0.0,
+                0.0
+              ],
+              "upper": [
+                1.0,
+                1.0
+              ]
+            },
+            "compensation": {
+              "state": "unavailable"
+            },
+            "component": {
+              "faces": [
+                [
+                  0,
+                  1,
+                  2,
+                  3
+                ]
+              ],
+              "vertices": [
+                [
+                  0.0,
+                  0.0
+                ],
+                [
+                  1.0,
+                  0.0
+                ],
+                [
+                  1.0,
+                  1.0
+                ],
+                [
+                  0.0,
+                  1.0
+                ]
+              ]
+            }
+          },
+          {
+            "box": {
+              "lower": [
+                0.0,
+                0.0
+              ],
+              "upper": [
+                1.0,
+                1.0
+              ]
+            },
+            "compensation": {
+              "state": "unavailable"
+            },
+            "component": {
+              "faces": [
+                [
+                  0,
+                  1,
+                  2,
+                  3
+                ]
+              ],
+              "vertices": [
+                [
+                  0.0,
+                  0.0
+                ],
+                [
+                  1.0,
+                  0.0
+                ],
+                [
+                  1.0,
+                  1.0
+                ],
+                [
+                  0.0,
+                  1.0
+                ]
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "catalogue_hull": {
+          "faces": [
+            [
+              0,
+              1,
+              3,
+              2
+            ],
+            [
+              4,
+              5,
+              7,
+              6
+            ],
+            [
+              0,
+              1,
+              5,
+              4
+            ],
+            [
+              2,
+              3,
+              7,
+              6
+            ],
+            [
+              0,
+              2,
+              6,
+              4
+            ],
+            [
+              1,
+              3,
+              7,
+              5
+            ]
+          ],
+          "vertices": [
+            [
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0
+            ],
+            [
+              0.0,
+              1.0,
+              0.0
+            ],
+            [
+              0.0,
+              1.0,
+              1.0
+            ],
+            [
+              1.0,
+              0.0,
+              0.0
+            ],
+            [
+              1.0,
+              0.0,
+              1.0
+            ],
+            [
+              1.0,
+              1.0,
+              0.0
+            ],
+            [
+              1.0,
+              1.0,
+              1.0
+            ]
+          ]
+        },
+        "columns": [
+          7,
+          8,
+          9
+        ],
+        "complexity_cost": 2.5,
+        "families": [
+          {
+            "assignments": [
+              {
+                "cost": 10.0,
+                "design": [
+                  0.5,
+                  0.5,
+                  0.5
+                ],
+                "group_bounds": [
+                  {
+                    "lower": [
+                      0.0,
+                      0.0,
+                      0.0
+                    ],
+                    "start": [
+                      0.5,
+                      0.5,
+                      0.5
+                    ],
+                    "upper": [
+                      1.0,
+                      1.0,
+                      1.0
+                    ]
+                  }
+                ],
+                "groups": [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                "searched": true
+              },
+              {
+                "cost": {
+                  "state": "nonfinite",
+                  "value": "positive_infinity"
+                },
+                "design": {
+                  "state": "unavailable"
+                },
+                "group_bounds": [
+                  {
+                    "state": "unavailable"
+                  },
+                  {
+                    "state": "unavailable"
+                  }
+                ],
+                "groups": [
+                  0,
+                  1,
+                  1,
+                  1,
+                  1
+                ],
+                "searched": false
+              }
+            ],
+            "kind": "box"
+          },
+          {
+            "assignments": [
+              {
+                "cost": 20.0,
+                "design": [
+                  0.5,
+                  0.5,
+                  0.5,
+                  0.5,
+                  0.5,
+                  0.5,
+                  0.5,
+                  0.5,
+                  0.5
+                ],
+                "group_bounds": [
+                  {
+                    "lower": [
+                      0.0,
+                      0.0,
+                      0.0
+                    ],
+                    "start": [
+                      0.5,
+                      0.5,
+                      0.5
+                    ],
+                    "upper": [
+                      1.0,
+                      1.0,
+                      1.0
+                    ]
+                  },
+                  {
+                    "lower": [
+                      0.0,
+                      0.0,
+                      0.0
+                    ],
+                    "start": [
+                      0.5,
+                      0.5,
+                      0.5
+                    ],
+                    "upper": [
+                      1.0,
+                      1.0,
+                      1.0
+                    ]
+                  },
+                  {
+                    "lower": [
+                      0.0,
+                      0.0,
+                      0.0
+                    ],
+                    "start": [
+                      0.5,
+                      0.5,
+                      0.5
+                    ],
+                    "upper": [
+                      1.0,
+                      1.0,
+                      1.0
+                    ]
+                  }
+                ],
+                "groups": [
+                  0,
+                  0,
+                  1,
+                  1,
+                  2
+                ],
+                "searched": true
+              }
+            ],
+            "kind": "component"
+          }
+        ],
+        "independent_total_cost": 30.0,
+        "metaheuristic": {
+          "state": "unavailable"
+        },
+        "name": "battery",
+        "spaces": [
+          {
+            "box": {
+              "lower": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "upper": [
+                1.0,
+                1.0,
+                1.0
+              ]
+            },
+            "compensation": {
+              "state": "unavailable"
+            },
+            "component": {
+              "faces": [
+                [
+                  0,
+                  1,
+                  3,
+                  2
+                ],
+                [
+                  4,
+                  5,
+                  7,
+                  6
+                ],
+                [
+                  0,
+                  1,
+                  5,
+                  4
+                ],
+                [
+                  2,
+                  3,
+                  7,
+                  6
+                ],
+                [
+                  0,
+                  2,
+                  6,
+                  4
+                ],
+                [
+                  1,
+                  3,
+                  7,
+                  5
+                ]
+              ],
+              "vertices": [
+                [
+                  0.0,
+                  0.0,
+                  0.0
+                ],
+                [
+                  0.0,
+                  0.0,
+                  1.0
+                ],
+                [
+                  0.0,
+                  1.0,
+                  0.0
+                ],
+                [
+                  0.0,
+                  1.0,
+                  1.0
+                ],
+                [
+                  1.0,
+                  0.0,
+                  0.0
+                ],
+                [
+                  1.0,
+                  0.0,
+                  1.0
+                ],
+                [
+                  1.0,
+                  1.0,
+                  0.0
+                ],
+                [
+                  1.0,
+                  1.0,
+                  1.0
+                ]
+              ]
+            }
+          },
+          {
+            "box": {
+              "lower": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "upper": [
+                1.0,
+                1.0,
+                1.0
+              ]
+            },
+            "compensation": {
+              "state": "unavailable"
+            },
+            "component": {
+              "faces": [
+                [
+                  0,
+                  1,
+                  3,
+                  2
+                ],
+                [
+                  4,
+                  5,
+                  7,
+                  6
+                ],
+                [
+                  0,
+                  1,
+                  5,
+                  4
+                ],
+                [
+                  2,
+                  3,
+                  7,
+                  6
+                ],
+                [
+                  0,
+                  2,
+                  6,
+                  4
+                ],
+                [
+                  1,
+                  3,
+                  7,
+                  5
+                ]
+              ],
+              "vertices": [
+                [
+                  0.0,
+                  0.0,
+                  0.0
+                ],
+                [
+                  0.0,
+                  0.0,
+                  1.0
+                ],
+                [
+                  0.0,
+                  1.0,
+                  0.0
+                ],
+                [
+                  0.0,
+                  1.0,
+                  1.0
+                ],
+                [
+                  1.0,
+                  0.0,
+                  0.0
+                ],
+                [
+                  1.0,
+                  0.0,
+                  1.0
+                ],
+                [
+                  1.0,
+                  1.0,
+                  0.0
+                ],
+                [
+                  1.0,
+                  1.0,
+                  1.0
+                ]
+              ]
+            }
+          },
+          {
+            "box": {
+              "lower": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "upper": [
+                1.0,
+                1.0,
+                1.0
+              ]
+            },
+            "compensation": {
+              "state": "unavailable"
+            },
+            "component": {
+              "faces": [
+                [
+                  0,
+                  1,
+                  3,
+                  2
+                ],
+                [
+                  4,
+                  5,
+                  7,
+                  6
+                ],
+                [
+                  0,
+                  1,
+                  5,
+                  4
+                ],
+                [
+                  2,
+                  3,
+                  7,
+                  6
+                ],
+                [
+                  0,
+                  2,
+                  6,
+                  4
+                ],
+                [
+                  1,
+                  3,
+                  7,
+                  5
+                ]
+              ],
+              "vertices": [
+                [
+                  0.0,
+                  0.0,
+                  0.0
+                ],
+                [
+                  0.0,
+                  0.0,
+                  1.0
+                ],
+                [
+                  0.0,
+                  1.0,
+                  0.0
+                ],
+                [
+                  0.0,
+                  1.0,
+                  1.0
+                ],
+                [
+                  1.0,
+                  0.0,
+                  0.0
+                ],
+                [
+                  1.0,
+                  0.0,
+                  1.0
+                ],
+                [
+                  1.0,
+                  1.0,
+                  0.0
+                ],
+                [
+                  1.0,
+                  1.0,
+                  1.0
+                ]
+              ]
+            }
+          },
+          {
+            "box": {
+              "lower": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "upper": [
+                1.0,
+                1.0,
+                1.0
+              ]
+            },
+            "compensation": {
+              "state": "unavailable"
+            },
+            "component": {
+              "faces": [
+                [
+                  0,
+                  1,
+                  3,
+                  2
+                ],
+                [
+                  4,
+                  5,
+                  7,
+                  6
+                ],
+                [
+                  0,
+                  1,
+                  5,
+                  4
+                ],
+                [
+                  2,
+                  3,
+                  7,
+                  6
+                ],
+                [
+                  0,
+                  2,
+                  6,
+                  4
+                ],
+                [
+                  1,
+                  3,
+                  7,
+                  5
+                ]
+              ],
+              "vertices": [
+                [
+                  0.0,
+                  0.0,
+                  0.0
+                ],
+                [
+                  0.0,
+                  0.0,
+                  1.0
+                ],
+                [
+                  0.0,
+                  1.0,
+                  0.0
+                ],
+                [
+                  0.0,
+                  1.0,
+                  1.0
+                ],
+                [
+                  1.0,
+                  0.0,
+                  0.0
+                ],
+                [
+                  1.0,
+                  0.0,
+                  1.0
+                ],
+                [
+                  1.0,
+                  1.0,
+                  0.0
+                ],
+                [
+                  1.0,
+                  1.0,
+                  1.0
+                ]
+              ]
+            }
+          },
+          {
+            "box": {
+              "lower": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "upper": [
+                1.0,
+                1.0,
+                1.0
+              ]
+            },
+            "compensation": {
+              "state": "unavailable"
+            },
+            "component": {
+              "faces": [
+                [
+                  0,
+                  1,
+                  3,
+                  2
+                ],
+                [
+                  4,
+                  5,
+                  7,
+                  6
+                ],
+                [
+                  0,
+                  1,
+                  5,
+                  4
+                ],
+                [
+                  2,
+                  3,
+                  7,
+                  6
+                ],
+                [
+                  0,
+                  2,
+                  6,
+                  4
+                ],
+                [
+                  1,
+                  3,
+                  7,
+                  5
+                ]
+              ],
+              "vertices": [
+                [
+                  0.0,
+                  0.0,
+                  0.0
+                ],
+                [
+                  0.0,
+                  0.0,
+                  1.0
+                ],
+                [
+                  0.0,
+                  1.0,
+                  0.0
+                ],
+                [
+                  0.0,
+                  1.0,
+                  1.0
+                ],
+                [
+                  1.0,
+                  0.0,
+                  0.0
+                ],
+                [
+                  1.0,
+                  0.0,
+                  1.0
+                ],
+                [
+                  1.0,
+                  1.0,
+                  0.0
+                ],
+                [
+                  1.0,
+                  1.0,
+                  1.0
+                ]
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "catalogue_hull": {
+          "faces": [
+            [
+              0,
+              1,
+              3,
+              2
+            ],
+            [
+              4,
+              5,
+              7,
+              6
+            ],
+            [
+              0,
+              1,
+              5,
+              4
+            ],
+            [
+              2,
+              3,
+              7,
+              6
+            ],
+            [
+              0,
+              2,
+              6,
+              4
+            ],
+            [
+              1,
+              3,
+              7,
+              5
+            ]
+          ],
+          "vertices": [
+            [
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0
+            ],
+            [
+              0.0,
+              1.0,
+              0.0
+            ],
+            [
+              0.0,
+              1.0,
+              1.0
+            ],
+            [
+              1.0,
+              0.0,
+              0.0
+            ],
+            [
+              1.0,
+              0.0,
+              1.0
+            ],
+            [
+              1.0,
+              1.0,
+              0.0
+            ],
+            [
+              1.0,
+              1.0,
+              1.0
+            ]
+          ]
+        },
+        "columns": [
+          10,
+          11,
+          12
+        ],
+        "complexity_cost": 2.5,
+        "families": [
+          {
+            "assignments": [
+              {
+                "cost": 10.0,
+                "design": [
+                  0.5,
+                  0.5,
+                  0.5
+                ],
+                "group_bounds": [
+                  {
+                    "lower": [
+                      0.0,
+                      0.0,
+                      0.0
+                    ],
+                    "start": [
+                      0.5,
+                      0.5,
+                      0.5
+                    ],
+                    "upper": [
+                      1.0,
+                      1.0,
+                      1.0
+                    ]
+                  }
+                ],
+                "groups": [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                "searched": true
+              },
+              {
+                "cost": {
+                  "state": "nonfinite",
+                  "value": "positive_infinity"
+                },
+                "design": {
+                  "state": "unavailable"
+                },
+                "group_bounds": [
+                  {
+                    "state": "unavailable"
+                  },
+                  {
+                    "state": "unavailable"
+                  }
+                ],
+                "groups": [
+                  0,
+                  1,
+                  1,
+                  1,
+                  1
+                ],
+                "searched": false
+              }
+            ],
+            "kind": "box"
+          },
+          {
+            "assignments": [
+              {
+                "cost": 20.0,
+                "design": [
+                  0.5,
+                  0.5,
+                  0.5,
+                  0.5,
+                  0.5,
+                  0.5,
+                  0.5,
+                  0.5,
+                  0.5
+                ],
+                "group_bounds": [
+                  {
+                    "lower": [
+                      0.0,
+                      0.0,
+                      0.0
+                    ],
+                    "start": [
+                      0.5,
+                      0.5,
+                      0.5
+                    ],
+                    "upper": [
+                      1.0,
+                      1.0,
+                      1.0
+                    ]
+                  },
+                  {
+                    "lower": [
+                      0.0,
+                      0.0,
+                      0.0
+                    ],
+                    "start": [
+                      0.5,
+                      0.5,
+                      0.5
+                    ],
+                    "upper": [
+                      1.0,
+                      1.0,
+                      1.0
+                    ]
+                  },
+                  {
+                    "lower": [
+                      0.0,
+                      0.0,
+                      0.0
+                    ],
+                    "start": [
+                      0.5,
+                      0.5,
+                      0.5
+                    ],
+                    "upper": [
+                      1.0,
+                      1.0,
+                      1.0
+                    ]
+                  }
+                ],
+                "groups": [
+                  0,
+                  0,
+                  1,
+                  1,
+                  2
+                ],
+                "searched": true
+              }
+            ],
+            "kind": "component"
+          }
+        ],
+        "independent_total_cost": 30.0,
+        "metaheuristic": {
+          "state": "unavailable"
+        },
+        "name": "propeller",
+        "spaces": [
+          {
+            "box": {
+              "lower": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "upper": [
+                1.0,
+                1.0,
+                1.0
+              ]
+            },
+            "compensation": {
+              "state": "unavailable"
+            },
+            "component": {
+              "faces": [
+                [
+                  0,
+                  1,
+                  3,
+                  2
+                ],
+                [
+                  4,
+                  5,
+                  7,
+                  6
+                ],
+                [
+                  0,
+                  1,
+                  5,
+                  4
+                ],
+                [
+                  2,
+                  3,
+                  7,
+                  6
+                ],
+                [
+                  0,
+                  2,
+                  6,
+                  4
+                ],
+                [
+                  1,
+                  3,
+                  7,
+                  5
+                ]
+              ],
+              "vertices": [
+                [
+                  0.0,
+                  0.0,
+                  0.0
+                ],
+                [
+                  0.0,
+                  0.0,
+                  1.0
+                ],
+                [
+                  0.0,
+                  1.0,
+                  0.0
+                ],
+                [
+                  0.0,
+                  1.0,
+                  1.0
+                ],
+                [
+                  1.0,
+                  0.0,
+                  0.0
+                ],
+                [
+                  1.0,
+                  0.0,
+                  1.0
+                ],
+                [
+                  1.0,
+                  1.0,
+                  0.0
+                ],
+                [
+                  1.0,
+                  1.0,
+                  1.0
+                ]
+              ]
+            }
+          },
+          {
+            "box": {
+              "lower": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "upper": [
+                1.0,
+                1.0,
+                1.0
+              ]
+            },
+            "compensation": {
+              "state": "unavailable"
+            },
+            "component": {
+              "faces": [
+                [
+                  0,
+                  1,
+                  3,
+                  2
+                ],
+                [
+                  4,
+                  5,
+                  7,
+                  6
+                ],
+                [
+                  0,
+                  1,
+                  5,
+                  4
+                ],
+                [
+                  2,
+                  3,
+                  7,
+                  6
+                ],
+                [
+                  0,
+                  2,
+                  6,
+                  4
+                ],
+                [
+                  1,
+                  3,
+                  7,
+                  5
+                ]
+              ],
+              "vertices": [
+                [
+                  0.0,
+                  0.0,
+                  0.0
+                ],
+                [
+                  0.0,
+                  0.0,
+                  1.0
+                ],
+                [
+                  0.0,
+                  1.0,
+                  0.0
+                ],
+                [
+                  0.0,
+                  1.0,
+                  1.0
+                ],
+                [
+                  1.0,
+                  0.0,
+                  0.0
+                ],
+                [
+                  1.0,
+                  0.0,
+                  1.0
+                ],
+                [
+                  1.0,
+                  1.0,
+                  0.0
+                ],
+                [
+                  1.0,
+                  1.0,
+                  1.0
+                ]
+              ]
+            }
+          },
+          {
+            "box": {
+              "lower": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "upper": [
+                1.0,
+                1.0,
+                1.0
+              ]
+            },
+            "compensation": {
+              "state": "unavailable"
+            },
+            "component": {
+              "faces": [
+                [
+                  0,
+                  1,
+                  3,
+                  2
+                ],
+                [
+                  4,
+                  5,
+                  7,
+                  6
+                ],
+                [
+                  0,
+                  1,
+                  5,
+                  4
+                ],
+                [
+                  2,
+                  3,
+                  7,
+                  6
+                ],
+                [
+                  0,
+                  2,
+                  6,
+                  4
+                ],
+                [
+                  1,
+                  3,
+                  7,
+                  5
+                ]
+              ],
+              "vertices": [
+                [
+                  0.0,
+                  0.0,
+                  0.0
+                ],
+                [
+                  0.0,
+                  0.0,
+                  1.0
+                ],
+                [
+                  0.0,
+                  1.0,
+                  0.0
+                ],
+                [
+                  0.0,
+                  1.0,
+                  1.0
+                ],
+                [
+                  1.0,
+                  0.0,
+                  0.0
+                ],
+                [
+                  1.0,
+                  0.0,
+                  1.0
+                ],
+                [
+                  1.0,
+                  1.0,
+                  0.0
+                ],
+                [
+                  1.0,
+                  1.0,
+                  1.0
+                ]
+              ]
+            }
+          },
+          {
+            "box": {
+              "lower": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "upper": [
+                1.0,
+                1.0,
+                1.0
+              ]
+            },
+            "compensation": {
+              "state": "unavailable"
+            },
+            "component": {
+              "faces": [
+                [
+                  0,
+                  1,
+                  3,
+                  2
+                ],
+                [
+                  4,
+                  5,
+                  7,
+                  6
+                ],
+                [
+                  0,
+                  1,
+                  5,
+                  4
+                ],
+                [
+                  2,
+                  3,
+                  7,
+                  6
+                ],
+                [
+                  0,
+                  2,
+                  6,
+                  4
+                ],
+                [
+                  1,
+                  3,
+                  7,
+                  5
+                ]
+              ],
+              "vertices": [
+                [
+                  0.0,
+                  0.0,
+                  0.0
+                ],
+                [
+                  0.0,
+                  0.0,
+                  1.0
+                ],
+                [
+                  0.0,
+                  1.0,
+                  0.0
+                ],
+                [
+                  0.0,
+                  1.0,
+                  1.0
+                ],
+                [
+                  1.0,
+                  0.0,
+                  0.0
+                ],
+                [
+                  1.0,
+                  0.0,
+                  1.0
+                ],
+                [
+                  1.0,
+                  1.0,
+                  0.0
+                ],
+                [
+                  1.0,
+                  1.0,
+                  1.0
+                ]
+              ]
+            }
+          },
+          {
+            "box": {
+              "lower": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "upper": [
+                1.0,
+                1.0,
+                1.0
+              ]
+            },
+            "compensation": {
+              "state": "unavailable"
+            },
+            "component": {
+              "faces": [
+                [
+                  0,
+                  1,
+                  3,
+                  2
+                ],
+                [
+                  4,
+                  5,
+                  7,
+                  6
+                ],
+                [
+                  0,
+                  1,
+                  5,
+                  4
+                ],
+                [
+                  2,
+                  3,
+                  7,
+                  6
+                ],
+                [
+                  0,
+                  2,
+                  6,
+                  4
+                ],
+                [
+                  1,
+                  3,
+                  7,
+                  5
+                ]
+              ],
+              "vertices": [
+                [
+                  0.0,
+                  0.0,
+                  0.0
+                ],
+                [
+                  0.0,
+                  0.0,
+                  1.0
+                ],
+                [
+                  0.0,
+                  1.0,
+                  0.0
+                ],
+                [
+                  0.0,
+                  1.0,
+                  1.0
+                ],
+                [
+                  1.0,
+                  0.0,
+                  0.0
+                ],
+                [
+                  1.0,
+                  0.0,
+                  1.0
+                ],
+                [
+                  1.0,
+                  1.0,
+                  0.0
+                ],
+                [
+                  1.0,
+                  1.0,
+                  1.0
+                ]
+              ]
+            }
+          }
+        ]
+      }
+    ],
+    "economies_of_scale_factor": -0.01,
+    "products": [
+      "indoor",
+      "cinematic",
+      "racer",
+      "surveyor",
+      "spot-sprayer"
+    ],
+    "search_metrics": {
+      "state": "unavailable"
+    }
+  }
+}

@@ -63,6 +63,13 @@ DesignOptPy writes the same format; see "Run results files" in the DesignOptPy c
 ([`designoptpy-core/README.md`](../../../designoptpy/packages/designoptpy-core/README.md#run-results-files)).
 The two implementations write equal parsed values for equal inputs, except `implementation`.
 The file holds no absolute path and no source text.
+`RunOutput::write_results_as(file_name, settings, results)` writes a file of the same format under another plain
+JSON file name into the run folder, such as the checkpoints `checkpoint-product-<p>.json` of the UAV product-family
+study. The name must end in `.json`, have a nonempty stem, and hold none of `/`, `\`, and `:`, so no name leaves the
+run folder or writes a Windows alternate data stream; another name is an input error before anything is written.
+`run_results::read_run_results(path)` reads such a file back with the checks of the DesignOptPy reader: at most
+`MAXIMUM_RUN_RESULTS_BYTES` (50 MiB), strict JSON (no bare `NaN` or `Infinity`), the envelope keys and the schema, no
+`null`, and only the two tags under the key `state`.
 
 A lesson without figures saves `Console Output.txt`, its own result files, such as `coefficients.json` of
 `coefficient_extraction`, and, when it writes one, `Results.json`. It opens nothing.
@@ -879,8 +886,39 @@ and runs no search and draws no figure:
 cargo run --manifest-path designoptrs/Cargo.toml -p designopt-examples --bin application_uav_product_family -- --preview --no-save
 ```
 
+A `--preview` run with a run folder also writes `Results.json` with the status `model-preview`, the product names, and the
+two `5 x 5` matrices of the stored-design responses.
+
 Other options replace single settings. A saved run writes the SVG figures of each component into its run folder and opens
-the figure index. `--no-show`, `--no-save`, and `--output DIRECTORY` work as for every lesson; all options can come in any order.
+the figure index. It also writes the results files of the `uav_results` module, and the start notice names them
+(`The run records Console Output.txt, a checkpoint per product, Results.json, the figures, and index.html in the run
+folder.`):
+
+- `checkpoint-product-<p>.json` after the box and component searches of product `p` (step 2), with the product's seeds,
+  box space, component regions (as polytopes), run times, and run histories. Each checkpoint holds its own product, so a
+  later failed product leaves the finished products on disk. The checkpoints follow the progress blocks in product
+  order, also with `--threads N`.
+- `Results.json` after the cost summary, before the figures, and, when the run draws figures, again after them with the
+  figure time (an atomic replace). It holds the settings (the option fields; the catalogue as `"bundled"` or
+  `"custom"`, never as a path), the stored-design responses, the seeds, the seconds of each step, the cost summary (with
+  the keys of DesignOptPy; the Rust study also lists the `metaheuristic` search), and `figure_data`: every value that a
+  figure draws (`UavFigureData`: the polytopes of every region and catalogue hull, the box spaces, the assignments with
+  their costs, designs, and group bounds, the independent costs, the GA runs, and the run histories of every search).
+  A run with `--no-figures` writes it once and can be drawn later.
+
+`--redraw RESULTS_FILE` draws the figures of a saved `Results.json` into a new run folder and runs no step:
+
+```powershell
+cargo run --release --manifest-path designoptrs/Cargo.toml -p designopt-examples --bin application_uav_product_family -- --redraw RESULTS/application_uav_product_family/<timestamp>/Results.json
+```
+
+It reads and checks the file before the run folder exists (a preview file is the error `the results file holds no figure
+data; it describes a preview or an unfinished run`, and a malformed value names its key path), prints `Redrawing the
+figures of <file>.` and `Redrew <n> figures from <file>.`, and writes no results file. It draws with the figure flags of
+the call (`--no-case-figures`, `--figure-size`, `--no-metaheuristic-median`, `--no-metaheuristic-runtime`,
+`--no-cost-parameters-in-title`) and accepts the run options `--output`, `--no-show`, and `--figure-formats`; any study
+option, also `--no-figures`, and `--no-save` are input errors. The figures read only the figure data, so a redraw gives
+the figures of the run, and a `Results.json` that DesignOptPy writes redraws too. `--no-show`, `--no-save`, and `--output DIRECTORY` work as for every lesson; all options can come in any order.
 The figure options set the DesignOptPy study options `create_figures`, `case_figures`, and `figures` (`UavFigureOptions`):
 `--no-figures` draws no figure, so a saved run keeps only its console record, and the start notice says so;
 `--no-case-figures` draws only the summary figures; `--figure-size WIDTHxHEIGHT` sets the size of the cost figure in
@@ -902,7 +940,8 @@ figures (`UavFigureOptions::largest_figure_sizes`) before it starts, and a figur
 cannot hold is an input error that names the largest size of the same proportions, for example `1609x1106` for
 `--figure-size 1920x1320`. An SVG-only run accepts every size from 406x280 up to the panel limit.
 
-The `uav_figures` module draws the figures (`write_family_figures`), with the paths and styles that DesignOptPy uses:
+The `uav_figures` module draws the figures from the figure data (`write_family_figures(&UavFigureData, ...)`), with the
+paths and styles that DesignOptPy uses:
 
 | Figure | Path in the run folder |
 | --- | --- |

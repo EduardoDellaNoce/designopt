@@ -108,7 +108,7 @@ use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis, Slice};
 use rand::{Rng, RngCore, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 
-use crate::progress_blocks::map_with_progress;
+use crate::progress_blocks::{ProgressEvent, for_each_with_progress, map_with_progress};
 use crate::uav_figures::UavFigureOptions;
 use crate::uav_seed_search::{
     SeedRepairOptions, UavProblem, UavSeedEvaluator, UavSeedSearchOptions, UavSeedSearchResult,
@@ -970,6 +970,8 @@ impl SolutionSpaceStep {
 /// not depend on `options.workers`. With more than one worker, the products run on scoped threads,
 /// and the progress block of a product prints when that product and every earlier one have ended.
 /// The first failed product stops the step with its error.
+///
+/// This is [`solution_spaces_with`] with a product callback that does nothing.
 pub fn solution_spaces(
     problem: &UavProblem,
     catalogues: &QuadrotorCatalogues,
@@ -978,13 +980,47 @@ pub fn solution_spaces(
     report_every: usize,
     progress: &mut dyn FnMut(&str),
 ) -> Result<SolutionSpaceStep> {
+    solution_spaces_with(
+        problem,
+        catalogues,
+        seeds,
+        options,
+        report_every,
+        progress,
+        &mut |_, _| Ok(()),
+    )
+}
+
+/// Grow the solution spaces of step 2 as [`solution_spaces`] does, and hand each finished product to `on_product`.
+///
+/// Inputs: those of [`solution_spaces`], and `on_product`, which receives the zero-based product index and the
+/// finished searches of that product. Output: the step. The callback runs on the calling thread right after the
+/// progress block of its product, in product order, also with more workers (the replay order of the progress
+/// blocks). The binary writes the checkpoint of each product there, so a later failed product leaves the written
+/// checkpoints in place. An `Err` from the callback stops the step with that error; with more workers, no later
+/// product starts, and the running products end without printing. Errors: those of [`solution_spaces`] and of
+/// `on_product`.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "The problem, catalogues, seeds, settings, report interval, progress, and product callback are independent inputs."
+)]
+pub fn solution_spaces_with(
+    problem: &UavProblem,
+    catalogues: &QuadrotorCatalogues,
+    seeds: ArrayView2<'_, f64>,
+    options: &UavStudyOptions,
+    report_every: usize,
+    progress: &mut dyn FnMut(&str),
+    on_product: &mut dyn FnMut(usize, &ProductSolutionSpaces) -> Result<()>,
+) -> Result<SolutionSpaceStep> {
     let started = Instant::now();
     let settings = UnitSettings::new(options);
+    let mut products = Vec::with_capacity(problem.variant_names.len());
     // The products share only read-only inputs, and each draws from its own stream.
-    let products = map_with_progress(
+    for_each_with_progress(
         options.workers,
         problem.variant_names.len(),
-        |variant, progress| {
+        |variant, sink| {
             product_solution_spaces(
                 problem,
                 catalogues,
@@ -992,10 +1028,20 @@ pub fn solution_spaces(
                 variant,
                 &settings,
                 report_every,
-                progress,
+                // The sink fails only after the loop has stopped, and the loop then drops the line anyway.
+                &mut |line| sink(line).unwrap_or(()),
             )
         },
-        progress,
+        &mut |event| {
+            match event {
+                ProgressEvent::Line(line) => progress(line),
+                ProgressEvent::Finished(variant, product) => {
+                    on_product(variant, &product)?;
+                    products.push(product);
+                }
+            }
+            Ok(())
+        },
     )?;
     Ok(SolutionSpaceStep {
         products,

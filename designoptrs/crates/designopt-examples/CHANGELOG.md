@@ -2,6 +2,39 @@
 
 ## Unreleased
 
+### UAV product family: results file, checkpoints, and redraw (P60; breaking)
+
+- Add the module `uav_results` with the plain figure record `UavFigureData` (`Polytope`, `GroupBounds`,
+  `AssignmentGeometry`, `FamilyGeometry`, `MetaheuristicSummary`, `ProductSpaceGeometry`, `ComponentFigureData`,
+  `SearchRunMetrics`, `ProductSearchMetrics`), `UavFigureData::from_study`, `to_json`, and `from_json`, the JSON form of
+  DesignOptPy `uav_product_family_results.py` (the same keys and tags). `from_json` checks every length and width that a
+  figure relies on (1 to `MAXIMUM_PRODUCTS` = 5 products, one per product color; the component names and columns; one space
+  per product; the widths of bounds, starts, and vertices; the faces of 2D and 3D polytopes; the group labels, group
+  bounds, and design lengths; the metaheuristic series; the kinds and the row counts of the run histories) and names the
+  key path of the first malformed value. Add `read_uav_figure_data`, `settings_value`, `preview_results`,
+  `complete_results`, `checkpoint_results`, and `checkpoint_file_name`.
+- **Breaking:** `uav_figures::write_family_figures` takes `&UavFigureData` instead of `&UavFigureInputs`;
+  `UavFigureData::from_study(&UavFigureInputs)` builds it. `uav_figures::DrawableHull` moves to `uav_results::Polytope`
+  (the shared name); `region_geometry` and `catalogue_hull_geometry` return it. The figures, their names, sizes, and
+  texts do not change: a tiny study run gives byte-identical SVG files from the live data and from a redraw of its
+  `Results.json`. The run-distribution median of the costs is computed from the saved finite costs with
+  `quartile_summary`, as before.
+- Add `uav_product_family::solution_spaces_with(..., on_product)`, which hands each finished product of step 2 to a
+  callback on the calling thread, in product order; `solution_spaces` delegates with a callback that does nothing.
+- `application_uav_product_family` writes `checkpoint-product-<p>.json` after each product of step 2 and `Results.json`
+  (the preview at its end; a complete run before the figures and, when it draws figures, again after them), only with a
+  run folder. The start notice names the files. Add `--redraw RESULTS_FILE`, which reads and decodes the file before the
+  run folder exists, draws its figures with the figure flags of the call, prints `Redrawing the figures of <file>.` and
+  `Redrew <n> figures from <file>.`, and rejects `--no-save` (`--redraw needs a run folder; remove --no-save`) and any
+  study option (`--redraw draws saved results and runs no step; remove <option>`). Result signal: a saved run writes six
+  more files; the printed results and figures do not change.
+- Add `RunOutput::write_results_as(file_name, settings, results)`: `write_results` under another plain `.json` file name
+  (no `/`, `\`, or `:`, a nonempty stem), checked before anything is written
+  (`file_name must be a plain .json file name`); `write_results` delegates. Add `run_results::read_run_results(path)`
+  with `MAXIMUM_RUN_RESULTS_BYTES` (50 MiB) and the checks and texts of the DesignOptPy reader, and the helpers
+  `read_number` and `is_unavailable`.
+- The tests read the DesignOptPy reference vector `G345-uav-figure-data.json`.
+
 ### Bayesian feasibility lesson on the library solver (P60; breaking)
 
 - **Breaking:** `bayesian_point_optimization` is now the port of the DesignOptPy lesson

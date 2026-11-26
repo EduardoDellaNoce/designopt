@@ -28,12 +28,28 @@
 //! Options replace single settings (see `print_usage`). `--fast-first-run` applies
 //! first, so other options change its budgets.
 //!
-//! A plain run saves `Console Output.txt` and the SVG figures (for each component the solution spaces, the cost
+//! A plain run saves `Console Output.txt`, the SVG figures (for each component the solution spaces, the cost
 //! comparison, one figure per searched assignment, and the GA run distributions; for each product the convergence
-//! figures of its SSO searches and, with `--compensation`, its B-space work counts; see the `uav_figures` module)
-//! into a new run folder `RESULTS/application_uav_product_family/YYYY-MM-DD_HH-MM-SS` below the current folder,
-//! then opens the figure index. `--no-show` saves without opening the index, `--no-save` writes no file, and
-//! `--output DIRECTORY` replaces `RESULTS` as the parent of the run folder.
+//! figures of its SSO searches and, with `--compensation`, its B-space work counts; see the `uav_figures` module),
+//! and the results files into a new run folder `RESULTS/application_uav_product_family/YYYY-MM-DD_HH-MM-SS` below
+//! the current folder, then opens the figure index. `--no-show` saves without opening the index, `--no-save` writes
+//! no file, and `--output DIRECTORY` replaces `RESULTS` as the parent of the run folder.
+//!
+//! Results files (see the `uav_results` module): after the box and component searches of each product (step 2),
+//! the run writes `checkpoint-product-<p>.json` with that product's seeds, box space, component regions, run times,
+//! and run histories, so a later failed product keeps the finished products. A complete run writes `Results.json`
+//! after the cost summary, before the figures, with the settings, the stored-design responses, the seeds, the step
+//! times, the cost summary, and the figure data; when it draws figures, it writes the file again after them, with
+//! the figure time. A `--preview` run writes `Results.json` with the status `model-preview` and the stored-design
+//! responses. `Results.json` keeps every value that the figures draw, so `--redraw RESULTS_FILE` draws the figures of
+//! a saved run again into a new run folder without running any step: from `designoptrs`,
+//! `cargo run --release -p designopt-examples --bin application_uav_product_family -- --redraw
+//! RESULTS/application_uav_product_family/<timestamp>/Results.json`. The file is read and checked before the run
+//! folder exists, so a bad file creates no folder. A file that DesignOptPy writes (`uav_product_family.py`) redraws
+//! too. `--redraw` accepts the run options (`--output`, `--no-show`, `--figure-formats`) and the figure flags
+//! (`--no-case-figures`, `--figure-size`, `--no-metaheuristic-median`, `--no-metaheuristic-runtime`,
+//! `--no-cost-parameters-in-title`); every other option is a study option and an input error, also `--no-figures`,
+//! and `--no-save` is an input error because the redraw saves SVG files only.
 //! `--no-figures` saves only the console record, and `--no-case-figures` saves only the summary figures (no
 //! assignment, convergence, or work-count figures). `--figure-size WIDTHxHEIGHT` sets the size of the cost figure
 //! in pixels; every other figure and the text keep their proportion to it. `--no-metaheuristic-median`,
@@ -60,19 +76,24 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use designopt_applications::{
     QuadrotorComponent, bundled_quadrotor_catalogues, load_quadrotor_catalogues,
 };
+use designopt_core::DesignOptError;
 use designopt_core::parallel::WorkerCount;
 use designopt_examples::uav_figures::{FigureSelection, UavFigureInputs, write_family_figures};
 use designopt_examples::uav_product_family::{
     ComponentFamilySearch, ComponentMetaheuristic, UavStudyOptions, box_family_design,
     cheapest_assignment, commonality_heuristic, compensation_study, component_family_design,
     cost_summary, family_member_designs, independent_designs, metaheuristic_study,
-    preview_stored_designs, qualify_seeds, solution_spaces, study_stream,
+    preview_stored_designs, qualify_seeds, solution_spaces_with, study_stream,
+};
+use designopt_examples::uav_results::{
+    UavFigureData, checkpoint_file_name, checkpoint_results, complete_results, preview_results,
+    read_uav_figure_data, settings_value,
 };
 use designopt_examples::uav_seed_search::uav_problem;
 use designopt_examples::{Capabilities, RunOptions, RunOutput, say};
@@ -82,19 +103,32 @@ use ndarray::Array1;
 
 type Error = Box<dyn std::error::Error>;
 
-/// Command-line inputs: the optional catalogue folder, the study settings, and the run options.
+/// Command-line inputs: the optional catalogue folder, the study settings, the run options, and the optional
+/// results file of a redraw.
 struct Arguments {
     /// Folder of caller catalogue files, or None for the bundled catalogue.
     catalogue_folder: Option<PathBuf>,
     options: UavStudyOptions,
     report_every: usize,
     run: RunOptions,
+    /// Results file whose figures `--redraw` draws, or None for a study run.
+    redraw: Option<PathBuf>,
 }
+
+/// Options that `--redraw` accepts besides the run options: the figure flags.
+const REDRAW_FIGURE_OPTIONS: [&str; 5] = [
+    "--no-case-figures",
+    "--figure-size",
+    "--no-metaheuristic-median",
+    "--no-metaheuristic-runtime",
+    "--no-cost-parameters-in-title",
+];
 
 /// Print the options of this example. The usage text prints before a run starts, so no run folder records it.
 fn print_usage() {
     println!(
         "Usage: application_uav_product_family [options]
+  --redraw RESULTS_FILE          draw the figures of a saved Results.json into a new run folder; run no step
   --catalogue-folder DIRECTORY   read the five component facet files of DIRECTORY (bundled catalogue)
   --preview                      evaluate the stored designs only; run no search and draw no figure
   --fast-first-run               small budgets for a first run of every step (applied first)
@@ -169,7 +203,9 @@ fn parse_allowance(flag: &str, value: Option<String>) -> Result<Option<usize>, E
 
 /// Read the options, including the run options `--no-show`, `--no-save`, and `--output DIRECTORY`.
 /// Reading the options creates no file.
-/// Return an error for an unknown option, a missing or repeated value, or an invalid value.
+/// Return an error for an unknown option, a missing or repeated value, or an invalid value. With `--redraw`, return
+/// `InvalidInput("--redraw needs a run folder; remove --no-save")` for `--no-save` and
+/// `InvalidInput("--redraw draws saved results and runs no step; remove <option>")` for the first study option.
 fn arguments() -> Result<Arguments, Error> {
     let inputs: Vec<String> = std::env::args().skip(1).collect();
     let mut parsed = Arguments {
@@ -187,14 +223,34 @@ fn arguments() -> Result<Arguments, Error> {
                 figures: true,
             },
         ),
+        redraw: None,
     };
+    // The first study option, which `--redraw` rejects.
+    let mut study_option: Option<String> = None;
     let mut rest = inputs.into_iter();
     while let Some(flag) = rest.next() {
         if parsed.run.accept(&flag, &mut rest)? {
             continue;
         }
+        if flag != "--redraw"
+            && flag != "--help"
+            && !REDRAW_FIGURE_OPTIONS.contains(&flag.as_str())
+            && study_option.is_none()
+        {
+            study_option = Some(flag.clone());
+        }
         let options = &mut parsed.options;
         match flag.as_str() {
+            "--redraw" => {
+                // A missing value must not consume the next option, as for --output.
+                let file = rest
+                    .next()
+                    .filter(|file| !file.starts_with("--"))
+                    .ok_or("--redraw requires a results file")?;
+                if parsed.redraw.replace(PathBuf::from(file)).is_some() {
+                    return Err("give --redraw at most once".into());
+                }
+            }
             "--catalogue-folder" => {
                 // A missing value must not consume the next option, as for --output.
                 let folder = rest
@@ -285,8 +341,55 @@ fn arguments() -> Result<Arguments, Error> {
             }
         }
     }
+    if parsed.redraw.is_some() {
+        if parsed.run.results_folder.is_none() {
+            return Err(DesignOptError::InvalidInput(
+                "--redraw needs a run folder; remove --no-save".into(),
+            )
+            .into());
+        }
+        if let Some(option) = study_option {
+            return Err(DesignOptError::InvalidInput(format!(
+                "--redraw draws saved results and runs no step; remove {option}"
+            ))
+            .into());
+        }
+    }
     parsed.options.validate()?;
     Ok(parsed)
+}
+
+/// Draw the figures of a saved results file into a new run folder (`--redraw`), and run no step.
+///
+/// The file is read and its figure data decoded before the run folder exists, so a bad file creates no folder. The
+/// figures follow the figure flags of this call, not the saved settings. The call prints `Redrawing the figures of
+/// <file>.` before it draws and `Redrew <n> figures from <file>.` after it, writes no results file, and ends with the
+/// figure index. Errors: the errors of `read_uav_figure_data`, of the figure options, of the figures, and of saving.
+fn redraw(file: &Path, options: &UavStudyOptions, run: RunOptions) -> Result<(), Error> {
+    let data = read_uav_figure_data(file)?;
+    options
+        .figures
+        .validate_formats(&run.figure_formats, data.products.len())?;
+    let out = run.start()?;
+    say!(out, "Redrawing the figures of {}.", file.display());
+    let count = write_family_figures(
+        &data,
+        &FigureSelection {
+            assignment_figures: options.case_figures,
+            search_metric_figures: options.case_figures,
+        },
+        &options.figures,
+        &mut |figure| out.write_svg(&format!("{}.svg", figure.name), &figure.plot),
+        &mut |line| say!(out, "{line}"),
+    )?;
+    say!(
+        out,
+        "Redrew {} figures from {}.",
+        count.summary + count.case,
+        file.display()
+    );
+    out.finish()?;
+    Ok(())
 }
 
 /// Format an optional cost, or `unavailable`.
@@ -445,6 +548,9 @@ fn print_metaheuristic(
 fn main() -> Result<(), Error> {
     let started = Instant::now();
     let arguments = arguments()?;
+    if let Some(file) = &arguments.redraw {
+        return redraw(file, &arguments.options, arguments.run);
+    }
     let options = &arguments.options;
     let catalogues = &match &arguments.catalogue_folder {
         Some(folder) => load_quadrotor_catalogues(folder, &Default::default())?.catalogues,
@@ -487,7 +593,15 @@ fn main() -> Result<(), Error> {
                 .fold(f64::NEG_INFINITY, f64::max)
         );
     }
+    // The settings of every results file of the run; built only when the run saves.
+    let settings = out
+        .folder()
+        .is_some()
+        .then(|| settings_value(options, arguments.catalogue_folder.is_some()));
     if !options.run_optimization {
+        if let Some(settings) = &settings {
+            out.write_results(settings.clone(), preview_results(&problem, &preview))?;
+        }
         say!(
             out,
             "Preview only. Run without --preview to run steps 1 to 7."
@@ -511,9 +625,11 @@ fn main() -> Result<(), Error> {
         out,
         "The full study is long. For a first look, stop the run and add --fast-first-run. {}",
         match (out.folder().is_some(), options.create_figures) {
-            (true, true) => "Figures and the console record go to the run folder.",
+            (true, true) => {
+                "The run records Console Output.txt, a checkpoint per product, Results.json, the figures, and index.html in the run folder."
+            }
             (true, false) => {
-                "The console record goes to the run folder. The run draws no figure (--no-figures)."
+                "The run records Console Output.txt, a checkpoint per product, and Results.json in the run folder."
             }
             (false, _) => "The run writes no file.",
         }
@@ -548,16 +664,34 @@ fn main() -> Result<(), Error> {
 
     // Step 2: a box space and a component space around each seed, one product stream each.
     // With --threads N, the products run on N threads and each product prints its lines when it ends.
-    let spaces = solution_spaces(
+    // A saved run writes the checkpoint of each product after its progress block, in product order.
+    let spaces = solution_spaces_with(
         &problem,
         catalogues,
         seeds.seeds.view(),
         options,
         arguments.report_every,
         &mut progress,
+        &mut |product, space| {
+            let Some(settings) = &settings else {
+                return Ok(());
+            };
+            let number = product + 1;
+            out.write_results_as(
+                &checkpoint_file_name(number),
+                settings.clone(),
+                checkpoint_results(number, problem.variant_names[product], &seeds.seeds, space)?,
+            )
+        },
     )?;
     let boxes = spaces.boxes();
     let regions = spaces.regions();
+
+    // Seconds of each step that ran, for Results.json.
+    let mut step_seconds = vec![
+        ("seeds", seeds.elapsed_seconds),
+        ("solution_spaces", spaces.elapsed_seconds),
+    ];
 
     // Step 3: assignments inside the box spaces and inside the component spaces.
     let timer = Instant::now();
@@ -570,6 +704,7 @@ fn main() -> Result<(), Error> {
         options,
         &mut rng,
     )?;
+    step_seconds.push(("family", timer.elapsed().as_secs_f64()));
     say!(
         out,
         "Step 3: searched the box and component families in {:.1} s.",
@@ -600,6 +735,7 @@ fn main() -> Result<(), Error> {
             arguments.report_every,
             &mut progress,
         )?;
+        step_seconds.push(("compensation", study.elapsed_seconds));
         say!(
             out,
             "Step 4: developed the solution-compensation spaces in {:.1} s.",
@@ -642,6 +778,7 @@ fn main() -> Result<(), Error> {
     if options.run_commonality_heuristic {
         let timer = Instant::now();
         let heuristic = commonality_heuristic(&problem, catalogues, &regions, options, &mut rng)?;
+        step_seconds.push(("commonality_heuristic", timer.elapsed().as_secs_f64()));
         say!(
             out,
             "Step 5: estimated the largest commonality in {:.1} s.",
@@ -679,6 +816,7 @@ fn main() -> Result<(), Error> {
             options,
             &mut progress,
         )?;
+        step_seconds.push(("metaheuristic", timer.elapsed().as_secs_f64()));
         say!(
             out,
             "Step 6: ran the metaheuristic study in {:.1} s.",
@@ -765,6 +903,7 @@ fn main() -> Result<(), Error> {
         ));
     }
     let independent = independent_designs(&problem, catalogues, &starts, options, &mut progress)?;
+    step_seconds.push(("independent", independent.elapsed_seconds));
     say!(
         out,
         "Step 7: optimized the independent designs in {:.1} s.",
@@ -819,33 +958,63 @@ fn main() -> Result<(), Error> {
             ),
         }
     }
-    // Figures: drawn only when the run saves, because they go to the run folder, and only with create_figures.
-    if let Some(folder) = out.folder().filter(|_| options.create_figures) {
-        let count = write_family_figures(
-            &UavFigureInputs {
-                problem: &problem,
-                catalogues,
-                spaces: &spaces,
-                box_families: &box_families,
-                component_families: &component_families,
-                compensation: compensation.as_ref(),
-                metaheuristic: metaheuristic.as_deref(),
-                independent: &independent,
-            },
-            &FigureSelection {
-                assignment_figures: options.case_figures,
-                search_metric_figures: options.case_figures,
-            },
-            &options.figures,
-            &mut |figure| out.write_svg(&format!("{}.svg", figure.name), &figure.plot),
-            &mut |line| say!(out, "{line}"),
+    // Results and figures: only when the run saves, because they go to the run folder. The figure data rebuild every
+    // region, the slow part, so a run without a folder does not build them.
+    if let (Some(folder), Some(settings)) = (out.folder(), &settings) {
+        let data = UavFigureData::from_study(&UavFigureInputs {
+            problem: &problem,
+            catalogues,
+            spaces: &spaces,
+            box_families: &box_families,
+            component_families: &component_families,
+            compensation: compensation.as_ref(),
+            metaheuristic: metaheuristic.as_deref(),
+            independent: &independent,
+        })?;
+        // The first write keeps the data that a redraw needs, also when a figure fails.
+        out.write_results(
+            settings.clone(),
+            complete_results(
+                &problem,
+                &preview,
+                &seeds.seeds,
+                &step_seconds,
+                &summary,
+                &data,
+            ),
         )?;
-        say!(
-            out,
-            "Saved {} figures in {}.",
-            count.summary + count.case,
-            folder.display()
-        );
+        if options.create_figures {
+            let timer = Instant::now();
+            let count = write_family_figures(
+                &data,
+                &FigureSelection {
+                    assignment_figures: options.case_figures,
+                    search_metric_figures: options.case_figures,
+                },
+                &options.figures,
+                &mut |figure| out.write_svg(&format!("{}.svg", figure.name), &figure.plot),
+                &mut |line| say!(out, "{line}"),
+            )?;
+            step_seconds.push(("figures", timer.elapsed().as_secs_f64()));
+            say!(
+                out,
+                "Saved {} figures in {}.",
+                count.summary + count.case,
+                folder.display()
+            );
+            // The second write adds the figure time and the final elapsed time, after the last figure.
+            out.write_results(
+                settings.clone(),
+                complete_results(
+                    &problem,
+                    &preview,
+                    &seeds.seeds,
+                    &step_seconds,
+                    &summary,
+                    &data,
+                ),
+            )?;
+        }
     }
     say!(
         out,

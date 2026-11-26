@@ -77,6 +77,8 @@ pub mod truss_movable_nodes;
 // Figures of the quadrotor product-family study: geometry, plot inputs, and figure assembly (P43).
 pub mod uav_figures;
 pub mod uav_product_family;
+// Saved results of the UAV product-family study: figure data, checkpoints, and settings (P60).
+pub mod uav_results;
 pub mod uav_seed_search;
 
 /// Name of the file in each run folder that records the console lines of the run.
@@ -749,22 +751,58 @@ impl RunOutput {
     /// key `state`, a `settings` or `results` value that is not an object), before any file is written. An I/O
     /// error that names the path when the write or the rename fails; the temporary file is removed first, and a
     /// previous `Results.json` stays unchanged.
+    ///
+    /// This is [`RunOutput::write_results_as`] with the file name [`run_results::RUN_RESULTS_FILE`].
     pub fn write_results(
         &self,
         settings: serde_json::Value,
         results: serde_json::Value,
     ) -> Result<()> {
+        self.write_results_as(run_results::RUN_RESULTS_FILE, settings, results)
+    }
+
+    /// Write a results file of the format of `Results.json` under another plain file name into the run folder,
+    /// such as the checkpoint `checkpoint-product-1.json` of a long study. Without a run folder, write nothing.
+    ///
+    /// Inputs: `file_name`, a plain JSON file name: it ends in `.json`, has a nonempty stem before `.json`, and
+    /// holds none of `/`, `\`, and `:` on every system (`/` and `\` are separators on Windows, and `:` names a
+    /// drive or, inside a name such as `ab:c.json`, an alternate data stream); `settings` and `results` as for
+    /// [`RunOutput::write_results`].
+    ///
+    /// Behavior: the function first checks the name, before it builds the document and before any file
+    /// operation, so a rejected name writes nothing. Then it behaves as [`RunOutput::write_results`]: it builds
+    /// and checks the document (also without a run folder), stages the text in `.<file_name>.tmp`, renames it to
+    /// `<file_name>`, and prints `Results: <path>`. The run name and the elapsed time of the envelope are those of
+    /// the run. DesignOptPy `write_run_results(..., file_name=...)` applies the same name rule.
+    ///
+    /// Errors: `InvalidInput("file_name must be a plain .json file name")` for another name; the errors of
+    /// [`RunOutput::write_results`].
+    pub fn write_results_as(
+        &self,
+        file_name: &str,
+        settings: serde_json::Value,
+        results: serde_json::Value,
+    ) -> Result<()> {
+        let plain = file_name
+            .strip_suffix(".json")
+            .is_some_and(|stem| !stem.is_empty())
+            && !file_name.contains(['/', '\\', ':']);
+        if !plain {
+            return Err(DesignOptError::InvalidInput(
+                "file_name must be a plain .json file name".into(),
+            ));
+        }
         let elapsed_seconds = self.started.elapsed().as_secs_f64();
         let document =
             run_results::run_results_document(&self.name, elapsed_seconds, settings, results)?;
         let Some(folder) = &self.folder else {
             return Ok(());
         };
-        let text = serde_json::to_string_pretty(&document).map_err(|error| {
-            DesignOptError::Io(format!("encode {}: {error}", run_results::RUN_RESULTS_FILE))
-        })? + "\n";
-        let path = folder.join(run_results::RUN_RESULTS_FILE);
-        let staged = folder.join(format!(".{}.tmp", run_results::RUN_RESULTS_FILE));
+        let text = serde_json::to_string_pretty(&document)
+            .map_err(|error| DesignOptError::Io(format!("encode {file_name}: {error}")))?
+            + "\n";
+        let path = folder.join(file_name);
+        let staged = folder.join(format!(".{file_name}.tmp"));
         let published = std::fs::write(&staged, text)
             .map_err(|error| DesignOptError::Io(format!("write {}: {error}", staged.display())))
             .and_then(|()| {
