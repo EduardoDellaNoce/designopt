@@ -26,8 +26,9 @@ records appear live and in `Console Output.txt`. Native seeds do not reproduce t
   `NoErrorsConservative` without an observed error, which sends every query to the true model). It prints the
   true-model costs of each method and compares each box with the largest cube in the ball (volume `(10/sqrt(3))^3`) on
   new validation designs, with the 95 percent Wilson interval of the sampled purity, and saves `boxes.svg` and
-  `projections.svg`. The binary fails when a counted cost disagrees with the work that its method reports. Before, it
-  corrected six fixed one-variable rows with a fixed score band, and it drew no figure.
+  `projections.svg`. The binary fails when a counted cost disagrees with the work that its method reports. A search
+  schedule `2 * iterations * number-samples` above the largest `usize` count is an input error before the run
+  starts. Before, it corrected six fixed one-variable rows with a fixed score band, and it drew no figure.
 - `tutorial_06_point_optimization` minimizes the distance under the shell limits (`optimize_quantities_of_interest`)
   and the performance score (`optimize_performance_score`) from `[3, 1, 1]` with one solver of
   `PointSolver::from_name` (`--solver`, default `sqp`; `--seed` seeds the population, sampling, and Bayesian solvers),

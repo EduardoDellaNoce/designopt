@@ -30,8 +30,9 @@
 //! (1000000), `--number-samples N` (100 designs per search iteration), `--growth-rate X` (0.2),
 //! `--calibration-candidate-count N` (2000), `--calibration-maximum-evaluations N` (500),
 //! `--calibration-batch-size N` (64), `--calibration-region L1,L2,L3,U1,U2,U3` (default: the box around the good
-//! training designs), and `--validation-sample-count N` (100000). `--diagnostics` prints the calibration batches
-//! and the scheduled search rows beside the counted ones.
+//! training designs), and `--validation-sample-count N` (100000). A search schedule
+//! `2 * iterations * number-samples` above the largest `usize` count is an input error before the run starts.
+//! `--diagnostics` prints the calibration batches and the scheduled search rows beside the counted ones.
 //!
 //! Theory: the threshold is the largest absolute predicted score of a checked design with a wrong label, so it
 //! depends on the largest wrong-label score, not on the number of wrong labels. When calibration observes no
@@ -166,7 +167,8 @@ fn positive(flag: &str, value: &str) -> Result<usize> {
 /// Read the options from the command line. `--fast-first-run` sets 5 iterations, 100000 candidates, and 10000
 /// validation designs wherever it appears; every other option then replaces one value. The common options go
 /// to [`RunOptions`]. `--help` prints the options and returns `None`. Return an input error for an unknown
-/// option, a missing value, a value outside its domain, and a degree with the network. Reading creates no file.
+/// option, a missing value, a value outside its domain, a degree with the network, and a search schedule
+/// `2 * iterations * number-samples` above the largest `usize` count. Reading creates no file.
 fn arguments() -> Result<Option<(Settings, RunOptions)>> {
     let inputs: Vec<String> = std::env::args().skip(1).collect();
     let fast = inputs.iter().any(|input| input == "--fast-first-run");
@@ -316,6 +318,21 @@ fn arguments() -> Result<Option<(Settings, RunOptions)>> {
             ));
         }
         SurrogateModelName::CascadeForwardNetwork => {}
+    }
+    // The lesson counts true-model rows in `usize`. With fixed iterations, the high-fidelity search schedules
+    // `2 * iterations * number-samples` rows, so that product must be a count. It then bounds `iterations` by half
+    // the largest count, so the active-learning schedule `10 + iterations` is a count too.
+    let (iterations, samples) = (settings.iterations, settings.number_samples);
+    if iterations
+        .checked_mul(samples)
+        .and_then(|rows| rows.checked_mul(2))
+        .is_none()
+    {
+        return Err(DesignOptError::InvalidInput(format!(
+            "--iterations {iterations} and --number-samples {samples} schedule 2 * {iterations} * {samples} \
+             high-fidelity search rows, more than the largest count {}",
+            usize::MAX
+        )));
     }
     Ok(Some((settings, run)))
 }
