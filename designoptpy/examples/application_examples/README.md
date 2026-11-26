@@ -12,21 +12,22 @@ Read each model's assumptions and units before applying it to another physical s
 Each module has a callable `run()` entry point with inspectable return values.
 
 - The default call runs the full example configuration of the module.
-  The drone product-family study is the longest default run, then the continuous-area study, then the bead-slide solution-space study;
-  their sections ([drone](#drone-product-family), [continuous area](#continuous-area-stiffness), [bead slide](#bead-slide)) give a fast first run.
+  The truss element-property study is the longest default run (an estimate), then the drone product-family study and the continuous-area study.
+  The sections of the long studies give a fast first run: [truss element properties](#truss-element-properties), [truss movable nodes](#truss-movable-nodes), [drone](#drone-product-family), [continuous area](#continuous-area-stiffness), and [bead slide](#bead-slide).
 - A script run and a plain `run()` call record the run in a new `RESULTS/<module>/<timestamp>/` folder below the current folder.
   The run first prints the path of this run folder.
 - Run folders contain `Console Output.txt`, the figures, and input data, including the X-Ray workbook, without source copies.
   The X-Ray examples also write their `XRay-<timestamp>` export folder there.
-- The continuous-area, bead-slide solution-space, and drone product-family studies then show their summary figures.
+- The continuous-area, bead-slide solution-space, and drone product-family studies and the three truss studies (element properties, movable-node optimization, and movable-node solution spaces) then show their summary figures.
   The truss-cases lesson shows one figure per truss.
   The three crash studies show their figures.
   The X-Ray examples open the X-Ray window. The run ends when you close the windows.
   The three-bar truss, drone-model, and seed-search examples and the bead-slide reference `engineering_applications.py` draw no figure.
 - `results_folder=None`, or the script option `--no-save`, writes no file.
-- `show_figures=False`, or the script option `--no-show`, opens no window. Only the nine scripts with figures or a window accept `--no-show`:
+- `show_figures=False`, or the script option `--no-show`, opens no window. Only the twelve scripts with figures or a window accept `--no-show`:
   `continuous_area_stiffness.py`, `bead_slide_solution_spaces.py`, `crash_box_solution_space.py`, `crash_score_landscape.py`, `crash_point_optimization.py`,
-  `truss_analysis_cases.py`, `uav_product_family.py`, `xray_session.py`, and `xray_stored_data.py`.
+  `truss_analysis_cases.py`, `truss_bar_property_solution_spaces.py`, `truss_movable_node_optimization.py`, `truss_movable_node_solution_spaces.py`,
+  `uav_product_family.py`, `xray_session.py`, and `xray_stored_data.py`.
 - `keep_figures=True` keeps the figures or the X-Ray window open after `run()` returns.
 - The [examples README](../README.md#what-a-run-saves-and-shows) describes these options in full.
 - A debugger breakpoint in a run function lets you inspect each algorithm step.
@@ -36,6 +37,9 @@ Each module has a callable `run()` entry point with inspectable return values.
 | [truss_analysis.py](truss_analysis.py) | Calculate displacement and stress in a triangular three-bar structure under a downward load. | Prints nodal displacements, bar stresses, and bar forces beside hand statics, and counts the sampled tube designs that meet the strength limits. `run()` also returns reactions and strains. Start with this application. |
 | [truss_analysis_cases.py](truss_analysis_cases.py) | Calculate the response of five planar and spatial trusses, in millimeters and newtons. | Prints displacements, reactions, axial forces, geometric and constitutive strains, and stresses of each truss, with a hand-statics check of the two-bar truss. Saves and shows one three-panel figure per truss: the magnified deformation with supports and loads, the geometric strain, and the stress. |
 | [continuous_area_stiffness.py](continuous_area_stiffness.py) | Calculate the axial stiffness of two parallel bars whose cross-sectional area varies along each bar. | Runs a batch over division counts and sample counts. Each run searches box, planar-trimming, and corner-removal solution spaces for a stiffness within 10 percent of the initial design and checks each region with 1,000 independent validation draws. Prints each run with the normalized measure, termination reason, and validation purity of each method, then plots the measures, their tendency over the division counts, and sampled area distributions. It saves these figures and shows them when the study ends. |
+| [truss_bar_property_solution_spaces.py](truss_bar_property_solution_spaces.py) | Choose the tube radius, wall thickness, and material of each bar of a fixed truss. | Compares box, planar-trimming, and corner-removal solution spaces for a tip displacement within 10 percent of the middle design, with three and with two variables per bar and several sample counts, and checks each region with 1,000 independent validation draws. Prints the normalized measure and the validation purity of each method, saves the regions of each bar, and shows the measures and the search times. The default run is very long; [its section](#truss-element-properties) gives a fast first run. |
+| [truss_movable_node_optimization.py](truss_movable_node_optimization.py) | Place the free nodes of a truss for the smallest displacement, the smallest mass, or the best margins of both. | Solves three point-optimization problems, prints each optimum with its solver status, and saves and shows the initial and optimal trusses with their deformations. [Its section](#truss-movable-nodes) explains the combined score. |
+| [truss_movable_node_solution_spaces.py](truss_movable_node_solution_spaces.py) | Find where each free node of a truss may move while the displacement or mass limit holds. | Compares a box solution space with component solution spaces, one region per node, draws the regions at their nodes and trusses sampled inside them, and saves and shows the figures. The default run is very long; [its section](#truss-movable-nodes) gives a fast first run. |
 | [bead_slide_solution_spaces.py](bead_slide_solution_spaces.py) | How do box, planar-trimming, and corner-removal solution spaces of the heights of a bead-slide curve compare around the numerical minimum-time curve? | Prints the straight-line time, the numerical minimum time with the solver status, and the cycloid time with its solve evidence. Then it searches the three solution spaces from the minimum-time curve and prints the component measures, the totals, and the ratios to the box. It saves the summary figures (the curves, the box intervals, one region figure per component) and the comparison views, saves the case figures, and shows the summary figures. The default run is long; [its section](#bead-slide) gives a fast first run. |
 | [engineering_applications.py](engineering_applications.py) | Calculate gravity-driven bead motion and crash-energy absorption by two deforming structures. | Solves the bead's fastest-descent curve and prints analytical and numerical travel times. Import `car_crash_2d` or `car_crash_5d` to evaluate crash energy, peak acceleration, and deformation order. Import `car_crash_good_geometry` for the analytic region of good designs and its largest box, and `good_area_fraction` for the exact share of a force box that holds good designs. |
 | [crash_box_solution_space.py](crash_box_solution_space.py) | Find ranges of the two crash forces whose combinations all absorb the energy, limit the acceleration, and keep the collapse order. | Grows a box solution space from a bad start design and compares it with the exact largest good box: area ratio, exact good share, and an independent sampled purity. Saves and shows the reference figure and the convergence views. See [Crash studies](#crash-studies). |
@@ -52,6 +56,9 @@ From `designoptpy`, after [environment setup](../../README.md#installation-and-a
 ```shell
 uv run python examples/application_examples/truss_analysis.py
 uv run python examples/application_examples/continuous_area_stiffness.py
+uv run python examples/application_examples/truss_bar_property_solution_spaces.py --fast-first-run
+uv run python examples/application_examples/truss_movable_node_optimization.py --fast-first-run
+uv run python examples/application_examples/truss_movable_node_solution_spaces.py --fast-first-run
 uv run python examples/application_examples/bead_slide_solution_spaces.py --fast-first-run
 uv run python examples/application_examples/engineering_applications.py
 uv run python examples/application_examples/crash_box_solution_space.py
@@ -64,7 +71,7 @@ uv run python examples/application_examples/uav_seed_search.py
 uv run python examples/application_examples/uav_product_family.py --fast-first-run
 ```
 
-The truss, continuous-area, bead-slide, and crash examples need no external data.
+The truss examples, the continuous-area study, the bead-slide example, and the crash examples need no external data.
 Read tutorial 01 for design-to-response mapping.
 Read tutorial 02 before searching for acceptable regions.
 Each model function documents its input units and output columns.
@@ -137,6 +144,85 @@ a twelve-bar, and a six-bar spatial truss.
 - The geometric strain uses the exact deformed bar lengths; the constitutive strain is `stress / E`.
   A bar without axial force can still show a small geometric strain when its ends move across it.
 - `deformation_scale` (default 1000) magnifies the displacements in the figures only. It changes no result.
+
+## Truss element properties
+
+`truss_bar_property_solution_spaces.py` treats each bar of a fixed truss as a hollow circular tube.
+The outer radius `r`, the wall thickness `t`, and the Young's modulus `E` of each bar are design variables.
+
+- A material table relates the modulus to the density and the yield strength: steel, aluminium, titanium, and magnesium by default.
+  `material_relation` interpolates linearly in the table sorted by modulus and gives NaN outside the table.
+  Interpolation does not establish that intermediate materials exist.
+- A design is good when its tip displacement lies within 10 percent of the displacement of the initial design, the middle of every interval.
+  It is physically feasible when every wall is thinner than its radius and the truss has an equilibrium.
+  Mass, stress ratios, and buckling ratios have no limit; they stay diagnostics, so a region does not certify the strength of its designs.
+- Each bar is one component: `(r, t, E)` with three variables per element, or `(t, E)` with two, when the radius is fixed at the middle of its bounds.
+- Each case, one variable count and one sample count, runs the box, planar-trimming, and corner-removal searches from the same random numbers (common random numbers).
+  The iterations, the growth rate, and the trimming passes come from the topology catalogue `designoptpy.truss.bar_property_truss_study`.
+  Each returned region is checked with 1,000 independent validation draws.
+- The default study is the 12-bar spatial truss with three and then two variables per element and 100 to 1,000 samples in steps of 100:
+  20 cases with 200 iterations per phase. It is very long, the longest example; the [run-time table](../README.md#relative-run-times) gives an estimate.
+- After each case, `run()` prints the normalized measure of each method and one line per method with the termination reason, the validation purity, and its 95 percent Wilson interval.
+- Summary figures: `MaterialDensity`, `MaterialYieldStrength`, `Truss`, and for each variable count `VariablesPerElement-<k>/NormalizedMeasure` and `VariablesPerElement-<k>/SearchTime`.
+- With a run folder and `case_figures=True` (the default), each case also saves its case figures below `VariablesPerElement-<k>/Sample-<count>`:
+  one figure `ElementSolutionSpace<i>` per bar with the box and both component regions in that bar's variables,
+  the metric figures of each method (`ResultsBox`, `ResultsPlanarTrimming`, `ResultsCornerRemoval`), and their comparison (`ResultsComparison`).
+  Each case figure is saved and closed at once, so it is never shown or kept.
+- With a run folder, the figures are saved as PNG files, and `Summary.csv` holds one row per method and case.
+- `run(**FAST_FIRST_RUN)` runs a reduced configuration: the 2-bar planar truss with 50 and 100 samples per iteration and 10 iterations per phase, four cases in all.
+  The default study keeps the 12-bar spatial truss and its full budgets.
+  `uv run python examples/application_examples/truss_bar_property_solution_spaces.py --fast-first-run` records it and shows its summary figures.
+  It still takes a few minutes, and the export of the case figures takes more than half of that time.
+  In each case of this run, the component regions are larger than the box, which is the lesson of the study.
+
+## Truss movable nodes
+
+Two scripts treat the coordinates of the movable nodes of a truss as design variables: a movable node is a node whose position a design chooses.
+Both read a topology of the catalogue `designoptpy.truss.movable_node_truss_study` (seven trusses in millimetres, newtons, and kilograms).
+They share the truss model, the requirement limits, and the truss figures of [truss_movable_node_figures.py](truss_movable_node_figures.py), a helper module without a script block.
+
+The optimization lesson `truss_movable_node_optimization.py`:
+
+- It solves three problems with one point solver (`solver`, default `"sqp"`, sequential quadratic programming):
+  the smallest displacement and the smallest mass from the initial truss, and the best combined score of the displacement and mass margins from the displacement design.
+- The combined limits are the responses of the initial truss, so a good design is neither more flexible nor heavier than the initial truss.
+  A good design gets the score `-sqrt(margin_d * margin_m)`, the negative geometric mean of its margins.
+- At the initial truss both margins are zero, and the score has no gradient there (a kink). A gradient method started there can stop with score 0.
+  The displacement design has a positive displacement margin, so the combined problem starts there.
+- Each problem prints its optimum and a status line. A combined score that is not negative prints a note.
+- The figures show the initial truss, its deformation, and each optimal truss beside the initial truss, without and with both deformations.
+- `max_iterations` sets the iteration limit of each problem, and `max_evaluations` its budget of model rows.
+  With `solver="genetic-algorithm"`, `seed` seeds the population.
+- The default topology is `16-coordinate-planar`; SQP then runs up to its default of 100 iterations per problem.
+  `run(**FAST_FIRST_RUN)` stops each problem after 5 iterations.
+- Minimum-mass designs approach ill-conditioned geometries with short or nearly parallel bars, and the truss model then warns ("truss conditioning").
+  The warning is a truthful model signal, so the lesson does not filter it.
+
+The solution-space study `truss_movable_node_solution_spaces.py`:
+
+- The coordinates of each movable node form one component, so each node gets its own region, and the position of one node does not restrict the others.
+- `studies` selects the requirement studies: displacement (the default), mass, and displacement and mass.
+  Each study limits its responses to those of the initial truss.
+- Each study runs a box search and the component methods of `component_methods` (default: planar trimming) from the same random numbers,
+  with the iterations and growth rates of the catalogue. `validation_samples` (default 0) checks each region with independent draws.
+- `reference_searches=True` first runs one genetic-algorithm search per study, for comparison; the references do not change the limits.
+- Truss figures, the summary figures: `InitialTruss`, and for each study `TrussResult<Label>/InitialTrussBoxComponent` with the box and the regions drawn at the nodes that they move,
+  and `TrussResult<Label>/InitialRandomTrussComponent<k>` with a truss sampled inside a region and its deformation (`random_truss_count`, default 3).
+  `<Label>` is `Displacement`, `Mass`, or `DisplacementAndMass`. With reference searches, the reference designs get their own truss figures.
+- The comparison of the methods (`PerformanceComparison<Label>`) and, with `case_figures=True`, the metric figures of each method (`Performance<Method><Label>`)
+  are saved and never shown.
+- The default study, the 36-coordinate spatial truss with 300 iterations per phase, is very long; the [run-time table](../README.md#relative-run-times) gives an estimate.
+  `run(**FAST_FIRST_RUN)` uses the 4-coordinate planar truss with 10 iterations per phase.
+
+Figures of both scripts:
+
+- The box is neutral grey, the planar-trimming regions purple, the corner-removal regions cyan, the sampled trusses yellow, and an optimized truss blue.
+  Each deformation is magnified 25 times.
+- The legend sits outside the axes on the right, so it covers no bar and no region; the figure is wider by the legend width.
+- A spatial figure in a saved run also gets a rotating view: one camera turn of 150 frames, saved as a GIF file beside the PNG file.
+  `rotating_views=False` turns it off. `rotation_video=True` adds a video; it needs the external program FFmpeg.
+- A design whose truss has no equilibrium is drawn without deformation, with a printed note.
+- With a run folder, `Summary.csv` holds one row per problem (lesson) or one row per study and method (study).
 
 ## Continuous-area stiffness
 

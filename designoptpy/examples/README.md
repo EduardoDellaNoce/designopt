@@ -93,11 +93,13 @@ A script run and a plain function call print, save, and show the same output.
   The run ends when you close the windows.
 - The X-Ray examples save an `XRay-<timestamp>` export folder inside the run folder.
   Then they open the interactive X-Ray window.
-- The continuous-area, bead-slide solution-space, and drone product-family studies and tutorial 07 also make many diagnostic figures, the case figures.
+- The continuous-area, bead-slide solution-space, drone product-family, truss element-property, and movable-node solution-space studies and tutorial 07 also make many diagnostic figures, the case figures.
   A study saves each case figure and closes it at once. It shows only its summary figures.
   Tutorials 02 and 08 treat the convergence views of their searches the same way: they save them (in `sphere_metrics` and `metrics/<rule>`) and close them at once.
   The surrogate study (`benchmarking_surrogate.py`) does the same with its snapshot figures, one per method and retained model:
   it shows only its comparison and results figures.
+- The two movable-node truss examples also save a rotating view of each spatial truss figure: one camera turn as a GIF file beside the PNG file.
+  A video of the turn is written only on request, because it needs the external program FFmpeg.
 - `point_optimization.py` and `starting_recipes.py` call two entry functions, so each script run creates two run folders.
 
 These scripts have figures or a window:
@@ -106,7 +108,7 @@ These scripts have figures or a window:
 | --- | --- |
 | [tutorials](tutorials/README.md) | `tutorial_02_box_solution_space.py`, `tutorial_03_surrogate_model.py`, `tutorial_04_multi_fidelity.py`, `tutorial_05_compensation.py`, `tutorial_06_point_optimization.py`, `tutorial_07_batch_analysis.py`, `tutorial_08_requirement_spaces.py`, `tutorial_09_component_solution_space.py`, and `starting_recipes.py` |
 | [simple_examples](simple_examples/README.md) | `inspect_optimization_decisions.py`, `data_to_model_to_solution_space.py`, `steepest_descent.py`, `surrogate_regression.py`, `visualize_benchmark_functions.py`, `benchmarking_surrogate.py`, `benchmarking_solution_compensation_spaces.py`, `trimming_proposals.py`, `growth_and_measure_alternatives.py`, `candidate_region_growth_and_update.py`, `product_sampling_comparison.py`, `product_family_component_sharing.py`, `product_family_shared_intervals.py`, `product_family_box_optimization.py`, `surrogate_mapping_equivalence.py`, `surrogate_cross_validation_plots.py`, `surrogate_svm_classifier_views.py`, `two_ellipses_box_requirement_space.py`, and `two_ellipses_component_requirement_space.py`; the point-optimization lessons `point_gradient_search.py`, `point_constrained_search.py`, `point_population_search.py`, `programming_solver_demos.py`, `pareto_search_demo.py`, `point_progress_views.py`, and `population_progress_views.py`; and the numerical tool demos `convex_hull_membership.py`, `ellipse_classification.py`, `bounding_box_samples.py`, `sampling_methods.py`, `runge_kutta_oscillator.py`, `signal_filtering.py`, `color_gallery.py`, and `performance_score_contour.py` |
-| [application_examples](application_examples/README.md) | `continuous_area_stiffness.py`, `bead_slide_solution_spaces.py`, `crash_box_solution_space.py`, `crash_score_landscape.py`, `crash_point_optimization.py`, `truss_analysis_cases.py`, `uav_product_family.py`, `xray_session.py`, and `xray_stored_data.py` |
+| [application_examples](application_examples/README.md) | `continuous_area_stiffness.py`, `bead_slide_solution_spaces.py`, `crash_box_solution_space.py`, `crash_score_landscape.py`, `crash_point_optimization.py`, `truss_analysis_cases.py`, `truss_bar_property_solution_spaces.py`, `truss_movable_node_optimization.py`, `truss_movable_node_solution_spaces.py`, `uav_product_family.py`, `xray_session.py`, and `xray_stored_data.py` |
 
 The other scripts draw no figure.
 
@@ -264,9 +266,12 @@ The [tutorial guide](tutorials/README.md#relative-run-times) compares the tutori
 | `application_examples/crash_box_solution_space.py` | about 3.5 | none | short |
 | `application_examples/uav_seed_search.py` | about 3.5 | none | short |
 | `application_examples/xray_stored_data.py` | about 4 | none | short |
+| `application_examples/truss_movable_node_optimization.py` | about 70 (estimate) | about 16 | long |
 | `application_examples/bead_slide_solution_spaces.py` | about 200 (one run) | about 45 | long |
+| `application_examples/truss_movable_node_solution_spaces.py` | more than 1100 (estimate) | about 14 | very long |
 | `application_examples/continuous_area_stiffness.py` | about 1700 (estimate) | about 12 | very long |
 | `application_examples/uav_product_family.py` | about 3000 | about 19 | very long |
+| `application_examples/truss_bar_property_solution_spaces.py` | more than 15000 (estimate) | about 80 | very long |
 
 The rows of `surrogate_regression.py` and `steepest_descent.py` were measured on 2026-11-25: the shortest of two runs each,
 between three runs of the reference on the same computer under heavy load.
@@ -303,6 +308,18 @@ Most of its fast first run is the export of the summary, comparison, and case fi
 
 The three crash studies and the data-to-model lesson were measured later, together with a new reference run, on a computer under heavy load;
 their values are rougher than the others.
+
+The three truss studies were measured later, while other work kept the processor fully loaded, so read their values as upper estimates.
+The reference run took 1.7 s then. Each `--fast-first-run` value comes from two runs.
+The element-property `--fast-first-run` value comes from two later runs, after its reduced configuration changed; the reference run took 1.8 s then.
+Their default values are estimates:
+
+- Movable-node optimization: one default run without a run folder and without figures. Its displacement problem stalled after 12 SQP iterations.
+- Movable-node solution spaces: the searches with 5 instead of 300 iterations per phase, scaled linearly to 300 iterations.
+  The searches can slow down as their padding grows, and the truss figures and their rotating views add to that time.
+- Element properties: one earlier timed run of the default 12-bar truss with 50 and 100 samples and 20 iterations per phase (about 380),
+  scaled by the iteration count (200 instead of 20), the number of cases (20 instead of 4),
+  and the padding rows of each component iteration, which bound the work of one iteration from below. Larger sample counts add to that time.
 
 The default continuous-area study is too long for one timed run, so its value is an estimate.
 The four runs with 500 samples (division counts 1 to 4) and the run with 4 divisions and 100 samples were timed one by one.

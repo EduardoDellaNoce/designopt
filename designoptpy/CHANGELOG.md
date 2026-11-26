@@ -58,12 +58,13 @@ Each component distribution and the X-Ray application has its own changelog:
     `surrogate_regression.run`, `steepest_descent.run`, `inspect_optimization_decisions.run`,
     the new `visualize_benchmark_functions.run`, `benchmarking_surrogate.run_surrogate_sweep`,
     `benchmarking_solution_compensation_spaces.run_compensation_sweep`, `continuous_area_stiffness.run`,
-    `uav_product_family.run`, `xray_session.run`, and `xray_stored_data.run`.
+    `uav_product_family.run`, `xray_session.run`, `xray_stored_data.run`, and the truss studies
+    `truss_bar_property_solution_spaces.run`, `truss_movable_node_optimization.run`, and `truss_movable_node_solution_spaces.run`.
   - The windows open only after the run folder closes, because an open run folder holds a process-wide lock on the console streams.
     `Console Output.txt` is then complete before a window opens.
-  - Large sets of diagnostic figures, the case figures of the continuous-area and drone product-family studies, the
-    convergence views of the tutorial 02 sphere search and of the tutorial 08 searches, and the snapshot figures of the
-    surrogate study, are saved and closed at once. They are never shown or kept.
+  - Large sets of diagnostic figures, the case figures of the continuous-area, drone product-family, truss element-property,
+    and movable-node solution-space studies, the convergence views of the tutorial 02 sphere search and of the tutorial 08
+    searches, and the snapshot figures of the surrogate study, are saved and closed at once. They are never shown or kept.
     Only the summary figures are shown or kept.
   - The functions draw and save their figures with pyplot interactive mode off (`with matplotlib.pyplot.ioff():`), and then restore the previous mode.
     After `matplotlib.pyplot.ion()`, for example in IPython with a window backend, no window therefore opens before the show step, and `show_figures=False` opens none.
@@ -356,6 +357,34 @@ Each component distribution and the X-Ray application has its own changelog:
   as `xray_stored_data.run` already accepts `workbook_file`. Both X-Ray examples now check before the run folder that the workbook
   declares five design variables, one impact-speed parameter, and three quantities of interest, and raise `ValueError` otherwise.
   Before, a workbook of another model failed only inside the run folder, in `car_crash_5d`.
+- Add `application_examples.truss_bar_property_solution_spaces.run`: the truss element-property study.
+  Each bar of a fixed truss of `bar_property_truss_study` is a tube whose outer radius, wall thickness, and Young's modulus are design variables.
+  A material table (steel, aluminium, titanium, and magnesium by default) gives the density and the yield strength as linear functions of the modulus
+  (`material_relation`, NaN outside the table). A design is good when its tip displacement lies within 10 percent of that of the middle design.
+  For three and two variables per element (the radius fixed at its middle) and each sample count, the study runs box, planar-trimming,
+  and corner-removal searches from common random numbers, validates each region with independent draws, and prints one line per method.
+  It saves `Summary.csv`, the region figures of each bar, the metric figures, and the comparison of each case, and shows the material,
+  truss, measure, and search-time figures. The default call (20 cases of the 12-bar spatial truss) is very long, the longest example;
+  `FAST_FIRST_RUN` and `--fast-first-run` run a reduced configuration: the 2-bar planar truss with 50 and 100 samples
+  and 10 iterations per phase.
+- Add `application_examples.truss_movable_node_optimization.run`: the movable-node optimization lesson on a truss of `movable_node_truss_study`.
+  It minimizes the displacement and the mass over the node coordinates from the initial truss, and then the combined margin score
+  (`-sqrt(margin_d * margin_m)` for a good design) from the displacement design, which avoids the kink of the score at the initial truss.
+  Any named point solver serves all three problems (`solver`, default `"sqp"`; `max_iterations`, `max_evaluations`, `seed`).
+  The lesson prints each optimum with its status, saves `Summary.csv`, and saves and shows the initial and optimal trusses with their deformations.
+  `FAST_FIRST_RUN` and `--fast-first-run` stop each problem after 5 iterations.
+- Add `application_examples.truss_movable_node_solution_spaces.run`: the movable-node solution-space study. The coordinates of each movable node
+  form one component, so each node gets its own region. For the displacement, mass, and combined requirement studies (limits at the responses of
+  the initial truss), it compares a box solution space with planar-trimming and corner-removal component solution spaces, optionally validates each
+  region, and optionally runs genetic-algorithm reference searches. It saves `Summary.csv`, the comparison of the methods, and with `case_figures`
+  the metric figures of each method, and shows the truss figures: the regions drawn at the nodes that they move and trusses sampled inside them.
+  The default call (36-coordinate spatial truss, 300 iterations per phase) is very long; `FAST_FIRST_RUN` and `--fast-first-run` use the 4-coordinate
+  planar truss with 10 iterations per phase.
+- Add the helper module `application_examples/truss_movable_node_figures.py` of the two movable-node examples: the truss model as a mapping, one
+  component per movable node, the requirement limits from the initial responses, the static 3-D view from the catalogue camera position, and
+  `plot_movable_node_truss`, which draws the trusses with their deformations and the box and component regions at their nodes, with one legend
+  outside the axes. In a saved run, a spatial figure also gets a rotating view: one camera turn of 150 frames as a GIF file, and a video only with
+  `rotation_video=True` (it needs FFmpeg). A design without equilibrium is drawn without deformation, with a printed note.
 - **Result-signal change:** `uav_seed_search.uav_problem` requires a racer speed of at least 60 m/s (formerly 75 m/s)
   and a surveyor hover time of at least 50 min (formerly 90 min). The former values suited a model without the rotor-speed cap;
   with the cap, the racer and surveyor frame regions could not overlap those of the other products.
