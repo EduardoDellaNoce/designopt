@@ -4087,3 +4087,198 @@ def test_typed_assignment_snapshot_survives_caller_mutation() -> None:
     np.testing.assert_array_equal(result.assignment_values, [0])
     with pytest.raises(ValueError):
         result.assignment_values[0] = 1
+
+
+# Rows of the two sharing assignments of two variants with one coordinate in [0, 1]: one shared
+# design x >= 0.8, or two designs with x0 + x1 >= 1.2.
+_ASSIGNMENT_ROWS = {
+    AssignmentScheme((0, 0)): ([[-1.0]], [-0.8]),
+    AssignmentScheme((0, 1)): ([[-1.0, -1.0]], [-1.2]),
+}
+_ROW_REGIONS = (BoundingBoxRegion(Box([0.0], [1.0])), BoundingBoxRegion(Box([0.0], [1.0])))
+
+
+def _summed_cost(design: FloatArray, assignment: AssignmentScheme) -> float:
+    """Return the sum of the packed design, the cost of the linear-row fixture.
+
+    Parameters
+    ----------
+    design : FloatArray
+        Packed family design.
+    assignment : AssignmentScheme
+        Assignment of the design; unused.
+
+    Returns
+    -------
+    float
+        ``sum(design)``.
+    """
+    return float(np.sum(design))
+
+
+def _select_shared_group(
+    objective: Callable[[NDArray[np.int64]], float], *args: object, **kwargs: object
+) -> AssignmentMetaheuristicResult:
+    """Evaluate and select the shared group of the two variants.
+
+    Parameters
+    ----------
+    objective : Callable[[numpy.ndarray], float]
+        Assignment objective of the family search.
+    *args : object
+        Label bounds.
+    **kwargs : object
+        Keyword options.
+
+    Returns
+    -------
+    AssignmentMetaheuristicResult
+        The reduced label ``[0]``, the assignment ``(0, 0)``.
+    """
+    objective(np.array([0], dtype=np.int64))
+    return AssignmentMetaheuristicResult(np.array([0], dtype=np.int64), "shared")
+
+
+def _rows_by_search(search: str) -> dict[AssignmentScheme, SubproblemResult]:
+    """Run one family cost search of the linear-row fixture and return its results.
+
+    Parameters
+    ----------
+    search : str
+        ``"box-exhaustive"``, ``"component-exhaustive"``, or ``"metaheuristic"``.
+
+    Returns
+    -------
+    dict[AssignmentScheme, SubproblemResult]
+        The verified subproblem result of each assignment that the search returned.
+    """
+    if search == "box-exhaustive":
+        box = optimize_box_product_family_exhaustive(
+            _summed_cost,
+            np.array([[[0.0, 0.0]], [[1.0, 1.0]]]),
+            linear_inequalities_by_component=[_ASSIGNMENT_ROWS],
+        )
+        return {item.assignment: item.optimization for item in box.components[0].candidates}
+    if search == "component-exhaustive":
+        component = optimize_component_product_family_exhaustive(
+            _summed_cost, _ROW_REGIONS, linear_inequalities=_ASSIGNMENT_ROWS
+        )
+        return {item.assignment: item.optimization for item in component.candidates}
+    selected = optimize_component_product_family_metaheuristic(
+        _summed_cost,
+        _ROW_REGIONS,
+        metaheuristic=_select_shared_group,
+        linear_inequalities=_ASSIGNMENT_ROWS,
+    )
+    return {selected.candidate.assignment: selected.candidate.optimization}
+
+
+@pytest.mark.parametrize("search", ["box-exhaustive", "component-exhaustive", "metaheuristic"])
+def test_family_cost_searches_apply_the_linear_rows_of_each_assignment(search: str) -> None:
+    """Every family cost search applies the linear rows of each assignment.
+
+    Parameters
+    ----------
+    search : str
+        The cost search: the box exhaustive search, the component exhaustive search, or the
+        component metaheuristic with a stub that selects the shared assignment ``(0, 0)``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    The cost is the sum of the packed design. Without rows every cost is zero. The row of
+    ``(0, 0)`` asks ``x >= 0.8``, so its optimum is ``0.8``. The row of ``(0, 1)`` asks
+    ``x0 + x1 >= 1.2``, so every optimum lies on that line with cost ``1.2``. The box search
+    starts at the box midpoint, so its start violates the rows by ``0.3`` and ``0.2``, and the
+    check reports these residuals. These are the box cases of the reference vector
+    ``G349-family-linear-rows.json``.
+
+    Regression: a cost search ignores the rows, applies the rows of another assignment, or
+    keeps a start that violates its rows.
+    """
+    results = _rows_by_search(search)
+    shared = results[AssignmentScheme((0, 0))]
+    assert shared.design is not None
+    np.testing.assert_allclose(shared.design, [0.8], rtol=0.0, atol=1e-6)
+    np.testing.assert_allclose(shared.cost, 0.8, rtol=0.0, atol=1e-6)
+    if search != "metaheuristic":
+        separate = results[AssignmentScheme((0, 1))]
+        assert separate.design is not None
+        np.testing.assert_allclose(separate.cost, 1.2, rtol=0.0, atol=1e-6)
+        assert np.sum(separate.design) >= 1.2 - 1e-6
+    if search == "box-exhaustive":
+        for assignment, residual in (
+            (AssignmentScheme((0, 0)), 0.3),
+            (AssignmentScheme((0, 1)), 0.2),
+        ):
+            evidence = results[assignment].evidence
+            assert evidence is not None
+            assert evidence.incumbent.rejection_reason == "linear-inequality"
+            assert evidence.incumbent.linear_inequality is not None
+            np.testing.assert_allclose(evidence.incumbent.linear_inequality, [residual], atol=1e-12)
+
+
+def test_family_linear_rows_are_checked_before_any_solve() -> None:
+    """Malformed rows and common-design rows of a family search raise before any cost call.
+
+    No call-time inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    The assignment ``(0, 1)`` has two groups of one coordinate, so its packed design has two
+    columns; a one-column row is malformed. The family searches take their rows per
+    assignment, so rows in their common-design options are an input error. The cost function
+    raises if it runs, so both errors must come before any solve.
+
+    Regression: a malformed row set reaches a solve, or the witness search alone applies rows
+    that the cost check ignores.
+    """
+    malformed = {AssignmentScheme((0, 1)): ([[1.0]], [0.5])}
+    with pytest.raises(ValueError, match="packed design variable"):
+        optimize_box_product_family_exhaustive(
+            _forbidden_family_cost,
+            np.array([[[0.0, 0.0]], [[1.0, 1.0]]]),
+            linear_inequalities_by_component=[malformed],
+        )
+    with pytest.raises(ValueError, match="packed design variable"):
+        optimize_component_product_family_exhaustive(
+            _forbidden_family_cost, _ROW_REGIONS, linear_inequalities=malformed
+        )
+    with pytest.raises(ValueError, match="linear rows"):
+        optimize_component_product_family_exhaustive(
+            _forbidden_family_cost,
+            _ROW_REGIONS,
+            common_design=CommonDesignOptions(linear_inequalities=([[1.0]], [0.5])),
+        )
+
+
+def _forbidden_family_cost(design: FloatArray, assignment: AssignmentScheme) -> Never:
+    """Fail when a family cost runs after an input error should have stopped the search.
+
+    Parameters
+    ----------
+    design : FloatArray
+        Packed family design.
+    assignment : AssignmentScheme
+        Assignment of the design.
+
+    Returns
+    -------
+    Never
+        Does not return.
+
+    Raises
+    ------
+    AssertionError
+        Always.
+    """
+    raise AssertionError("the family cost must not run")

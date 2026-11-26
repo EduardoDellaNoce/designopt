@@ -118,6 +118,7 @@ Read [steepest_descent.py](steepest_descent.py) first: it runs one gradient meth
 | [pareto_search_demo.py](pareto_search_demo.py) | How close does a Pareto archive come to a known constrained front? | The archive status, its distance from the front `sqrt(f1) + sqrt(f2) = 1`, its hypervolume against the exact `1251/1536`, two hypervolume-target experiments, the archive view, and a front-check figure. | `point_population_search.py` |
 | [point_progress_views.py](point_progress_views.py) | How do the progress views replay a gradient search, its line search, and a constrained search? | Four views: gradient progress, line-search progress, constraint progress, and scalarized objectives. | `point_gradient_search.py` |
 | [population_progress_views.py](population_progress_views.py) | How does each population method build its next population? | Six views: the stages of the three population methods, the generic population view, and the objective progress in two and three variables. | `point_population_search.py` |
+| [bayesian_feasibility_search.py](bayesian_feasibility_search.py) | How does Bayesian optimization find a feasible minimum when it models the probability of feasibility instead of querying the constraint? | The status, the evaluation counts, the model fits and acquisition rows, the best feasible observation beside the analytic optimum `0.04` at `x = 0.3` or `x = 0.7`, one line per iteration with its score kind (`feasibility` first, then `feasibility_weighted`), the observation figure, and `Results.json`. `--trial-batch-size N` sets the acquisition starts per iteration. | `point_constrained_search.py` |
 
 [point_lessons.py](point_lessons.py) is the shared check and figure module of the comparison lessons and the programming demos.
 The lessons import it; it does not run on its own.
@@ -259,6 +260,7 @@ the two ellipse lessons `two_ellipses_box_requirement_space.py` and `two_ellipse
 `hollow_sphere_projection.py`, and `hollow_sphere_surrogate_comparison.py` also write `Results.json`,
 their settings and numerical results in one strict JSON file
 (see [Run results files](../../packages/designoptpy-core/README.md#run-results-files)).
+`bayesian_feasibility_search.py` also writes `Results.json`: its settings, the counters, the best feasible observation, every observation with its residual and feasibility, and the score kind of each iteration.
 `inspect_optimization_decisions.py`, `data_to_model_to_solution_space.py`, `steepest_descent.py`, `surrogate_regression.py`, `visualize_benchmark_functions.py`, `benchmarking_surrogate.py`,
 `benchmarking_solution_compensation_spaces.py`,
 `trimming_proposals.py`, `growth_and_measure_alternatives.py`, `candidate_region_growth_and_update.py`, `product_sampling_comparison.py`,
@@ -266,7 +268,7 @@ their settings and numerical results in one strict JSON file
 `surrogate_mapping_equivalence.py`, `surrogate_cross_validation_plots.py`, `surrogate_svm_classifier_views.py`,
 the three hollow-sphere studies `hollow_sphere_component_solution_spaces.py`, `hollow_sphere_projection.py`, and `hollow_sphere_surrogate_comparison.py`,
 the two ellipse lessons `two_ellipses_box_requirement_space.py` and `two_ellipses_component_requirement_space.py`,
-the seven [point-optimization lessons](#point-optimization-lessons),
+the eight [point-optimization lessons](#point-optimization-lessons),
 and every [numerical tool demo](#numerical-tool-demos) except `coefficient_extraction.py` also draw figures.
 They save each figure as a Portable Network Graphics (PNG) file in the run folder.
 The compensation study also saves each figure as a PDF file.

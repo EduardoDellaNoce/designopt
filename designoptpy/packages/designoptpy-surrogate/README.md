@@ -529,6 +529,11 @@ Exploration routes seek high uncertainty or designs far from known observations 
 `train_bayesian_uncertainty` starts `batch_size` local searches for each output.
 The `UncertaintyOptimizer`, by default `scipy_uncertainty_optimizer`, maximizes that output's predictive standard deviation.
 `BayesianMeasureSelection` records the starts, optimized designs, scores, selected design, and optimizer result.
+The optimizer result keeps the evidence of every start in `optimizer_result.trials`: one single-design `AcquisitionOptimizationResult` per start, in start order,
+with the endpoint, the objective, and that start's own `converged`, `termination_reason`, `predictor_rows`, `optimizer_iterations`, and `status_codes`.
+`scipy_uncertainty_optimizer` fills it; its trial rows sum to `predictor_rows`, and the concatenated trial codes equal `status_codes`.
+Every round record keeps it for every measure, also the final round without a novel design, because it shows why nothing was proposed.
+`trials` is `None` for an optimizer that returned coordinates only (then `optimizer_result` is `None` too) or no per-start records.
 
 The SVM route labels designs with the selected inclusive limits, as `classify_designs` does.
 The SVM route needs explicit limits:
@@ -619,7 +624,10 @@ Learning results retain `evaluated_rows`, `model_fits`, `completed_rounds`, `sto
 - `evaluated_rows` counts only rows evaluated in the current call, including initialization. Resumed observations are not charged again.
 - `completed_rounds` counts the rounds that evaluated at least one design and updated the model, in every trainer.
   A round that requested designs but evaluated none keeps its record in the trace, where it shows what was requested, but it does not count.
-- `train_active` and the top-down trainers also report `proposal_rounds`, because an all-known candidate pool uses a proposal round but completes no round.
+- Every trainer also reports `proposal_rounds`, because an all-known candidate pool or acquisition result uses a proposal round but completes no round.
+  `train_bayesian_uncertainty` and `train_svm_active` count every round that passed the budget check, also a final round without a novel design and also without a retained trace.
+  The retry pool of an SVM round belongs to that round. A round that the evaluation budget prevents requests nothing and does not count.
+  With `retain_trace=True`, `proposal_rounds` equals `len(result.iterations)` for both trainers.
   In `train_top_down` and `train_top_down_mapping`, `proposal_rounds` counts every round that called at least one candidate strategy, also without a retained trace.
   A round that the cadences skip calls no strategy and makes no record, so it does not count. With a retained trace, `proposal_rounds` equals `len(result.iterations)`.
 - `elapsed_seconds` is the wall-clock time of the whole call, including initialization, measured with `time.perf_counter`.

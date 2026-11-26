@@ -156,13 +156,14 @@ def write_run_results(
     elapsed_seconds: float,
     settings: Mapping[str, object],
     results: Mapping[str, object],
+    file_name: str = RUN_RESULTS_FILE,
 ) -> Path:
-    """Write ``Results.json`` into an existing run folder and return its path.
+    """Write a results file, by default ``Results.json``, into an existing run folder.
 
     The function builds the whole document first. It then writes the text to a temporary file
-    beside the destination and replaces ``Results.json`` with it. A second call therefore
+    beside the destination and replaces the results file with it. A second call therefore
     replaces the file atomically: a reader sees the old file or the new file, never a partial
-    one. A rejected value raises before any file is created.
+    one. A rejected value or file name raises before any file is created.
 
     Parameters
     ----------
@@ -180,11 +181,17 @@ def write_run_results(
         integer, or floating type.
     results : Mapping[str, object]
         Results of the run, with the same accepted values as ``settings``.
+    file_name : str, default="Results.json"
+        Plain file name of the results file in ``folder`` (``RUN_RESULTS_FILE`` by default),
+        for example ``"checkpoint-product-1.json"`` for an intermediate file of a run. It ends
+        in ``.json``, has a nonempty stem, and contains none of ``/``, ``\\``, and ``:``. On
+        Windows, both slashes separate folders and a colon starts a drive prefix, so each of
+        them could place the file outside ``folder``. The rule is the same on every system.
 
     Returns
     -------
     pathlib.Path
-        Path of the written ``Results.json``.
+        Path of the written results file.
 
     Raises
     ------
@@ -197,8 +204,8 @@ def write_run_results(
         ``run results value at results.sphere.box has unsupported type Box``.
     ValueError
         If ``run_name`` is empty, ``elapsed_seconds`` is negative or not finite, a mapping
-        holds the reserved key ``state``, or ``Results.json`` exists as a directory or a
-        symbolic link.
+        holds the reserved key ``state``, ``file_name`` is not a plain ``.json`` file name, or
+        the results file exists as a directory or a symbolic link.
     OSError
         If the file cannot be written. The temporary file is removed and a previous
         ``Results.json`` stays unchanged.
@@ -238,6 +245,15 @@ def write_run_results(
     for name, value in (("settings", settings), ("results", results)):
         if not isinstance(value, Mapping):
             raise TypeError(f"{name} must be a mapping; received {type(value).__name__}")
+    # A plain name keeps the file inside the run folder. Both separators count on Windows, and a
+    # colon there starts a drive prefix ("D:x.json" lies in the current folder of drive D).
+    if (
+        not isinstance(file_name, str)
+        or not file_name.endswith(".json")
+        or file_name == ".json"
+        or any(character in file_name for character in "/\\:")
+    ):
+        raise ValueError("file_name must be a plain .json file name")
     document: dict[str, RunResultsValue] = {
         "schema": RUN_RESULTS_SCHEMA,
         "run_name": run_name,
@@ -247,7 +263,7 @@ def write_run_results(
         "results": _encoded_value(results, "results"),
     }
     text = json.dumps(document, indent=2, sort_keys=True, allow_nan=False) + "\n"
-    destination = destination_folder / RUN_RESULTS_FILE
+    destination = destination_folder / file_name
     with staged_output_files((destination,)) as (staged,):
         staged.write_text(text, encoding="utf-8", newline="\n")
     return destination

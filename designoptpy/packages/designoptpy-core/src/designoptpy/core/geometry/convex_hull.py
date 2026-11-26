@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import overload
+from typing import Literal, overload
 
 import numpy as np
 from numpy.typing import ArrayLike
@@ -39,6 +39,10 @@ _PROJECTION_BLOCK_ELEMENTS = 1 << 16
 # 16 MiB. The cap bounds temporary storage only; every deficit is a property of its own query
 # row and facet, so labels and scores do not depend on it.
 _MEMBERSHIP_BATCH_ENTRIES = 1 << 21
+
+# Reference point of a facet: the mean of its vertices ("center") or its first indexed vertex
+# ("vertex"). Both name a point on the facet plane, so they differ only in rounding.
+type FacePointPreference = Literal["center", "vertex"]
 
 
 @overload
@@ -998,11 +1002,38 @@ def compute_convex_hull(points: ArrayLike) -> tuple[IntArray, float]:
     return hull.facets.copy(), hull.measure
 
 
+def _face_point_preference(value: str) -> FacePointPreference:
+    """Validate a facet reference-point choice and return its canonical value.
+
+    Parameters
+    ----------
+    value : str
+        ``"center"`` or ``"vertex"``. Letter case is folded and ``_`` reads as ``-``.
+
+    Returns
+    -------
+    FacePointPreference
+        The canonical choice, ``"center"`` or ``"vertex"``.
+
+    Raises
+    ------
+    ValueError
+        If the folded value is neither ``"center"`` nor ``"vertex"``.
+    """
+
+    preference = value.casefold().replace("_", "-")
+    if preference == "center":
+        return "center"
+    if preference == "vertex":
+        return "vertex"
+    raise ValueError("face_point_preference must be 'center' or 'vertex'")
+
+
 def find_facet_reference_point_normal(
     facet_vertices: ArrayLike,
     facet_indices: ArrayLike,
     *,
-    face_point_preference: str = "center",
+    face_point_preference: FacePointPreference = "center",
 ) -> tuple[FloatArray, FloatArray]:
     """Return a reference point and a unit normal for each indexed facet.
 
@@ -1063,9 +1094,7 @@ def find_facet_reference_point_normal(
         raise ValueError("facet_indices must have one vertex per ambient dimension")
     if np.any(indices < 0) or np.any(indices >= vertices.shape[0]):
         raise ValueError("facet_indices contain an invalid zero-based vertex index")
-    preference = face_point_preference.casefold().replace("_", "-")
-    if preference not in {"center", "vertex"}:
-        raise ValueError("face_point_preference must be 'center' or 'vertex'")
+    preference = _face_point_preference(face_point_preference)
     facet_points = vertices[indices]
     if preference == "vertex":
         reference = facet_points[:, 0]
@@ -1183,6 +1212,8 @@ def _vector_lengths(vectors: FloatArray) -> FloatArray:
 
 def find_convex_hull_facet_normal_inside(
     points: ArrayLike,
+    *,
+    face_point_preference: FacePointPreference = "center",
 ) -> tuple[FloatArray, FloatArray, IntArray, float, FloatArray]:
     """Construct a hull and return its facet reference points and inward unit normals.
 
@@ -1193,11 +1224,17 @@ def find_convex_hull_facet_normal_inside(
     ----------
     points : array_like
         Full-dimensional hull generator points.
+    face_point_preference : {"center", "vertex"}, default="center"
+        Reference point of each facet. ``"center"`` gives the mean of the facet vertices,
+        computed as ``sum(x / d)`` over the ``d`` vertices. ``"vertex"`` gives the first
+        indexed vertex, the row ``points[facet_indices[f, 0]]``. The value is checked before
+        any hull work, with the rule of :func:`find_facet_reference_point_normal`.
 
     Returns
     -------
     facet_points, inward_normals : numpy.ndarray
-        One reference point and oriented unit normal per facet.
+        One reference point (the chosen point of ``face_point_preference``) and oriented unit
+        normal per facet.
     facet_indices : numpy.ndarray
         Hull-facet vertex indices starting at zero for the first vertex.
     measure : float
@@ -1210,6 +1247,9 @@ def find_convex_hull_facet_normal_inside(
 
     Raises
     ------
+    ValueError
+        If ``face_point_preference`` is neither ``"center"`` nor ``"vertex"``, before any hull
+        work.
     ValueError, HullConsistencyError
         As for :func:`convex_hull` and :func:`find_facet_reference_point_normal`.
 
@@ -1228,11 +1268,29 @@ def find_convex_hull_facet_normal_inside(
     a valid hull the offsets are at the rounding level, so the classified set stays one convex
     polytope close to the exact hull. The offsets use the fixed-order projection of the
     classifier, so every input point classifies inside for any nonnegative tolerance.
+
+    Both reference-point choices name a point on the same facet plane. The normals come from
+    the facet edges, and the point mean lies strictly inside the hull, so the normals, their
+    orientation, the facet indices, and the measure do not depend on the choice. The choice
+    changes only the rounding. A vertex reference is an input row, so the plane passes exactly
+    through that row. A center reference is rounded by the division and the sum, but it lies
+    in the middle of the facet, so nearby queries have smaller distances ``|q - p|``.
+    The offsets and the inferred tolerance of :func:`is_in_convex_hull_with_facet_normal` use
+    the reference point. The inferred tolerance depends on it in two ways: through the
+    distances ``|q - p|``, and, by default, through the range ``ptp(facet_points)`` of the
+    reference points. Vertex references are hull vertices, so their range is at most the hull
+    range; center references usually have a smaller range. Pass
+    ``coordinate_range=numpy.ptp(points, axis=0)`` to remove the second effect. Labels can
+    therefore differ between the choices only for queries within the rounding allowance of a
+    facet plane.
     """
 
+    preference = _face_point_preference(face_point_preference)
     samples = as_samples(points)
     indices, measure = compute_convex_hull(samples)
-    facet_points, normals = find_facet_reference_point_normal(samples, indices)
+    facet_points, normals = find_facet_reference_point_normal(
+        samples, indices, face_point_preference=preference
+    )
     # Divide before summing, so the center of points near the float64 limit stays finite.
     center = np.sum(samples / samples.shape[0], axis=0)
     outward = np.einsum("ij,ij->i", facet_points - center, normals) > 0

@@ -13,7 +13,8 @@ totals. Each test passes its own small budgets and writes only into temporary fo
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Sequence
+import re
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import cast
@@ -27,6 +28,7 @@ from mpl_toolkits.mplot3d import Axes3D
 from numpy.testing import assert_allclose
 
 from designoptpy.core.geometry import Box
+from designoptpy.core.io import read_run_results, write_run_results
 from designoptpy.point import OptimizationResult, OptimizationStatus
 from designoptpy.sso.family import (
     AssignmentScheme,
@@ -62,10 +64,22 @@ from examples.application_examples.uav_product_family import (
     hybrid_family_optimizer,
     memoized_common_design,
     metaheuristic_study,
+    redraw_figures,
     run,
     unit_stream,
 )
 from examples.application_examples.uav_product_family_figures import draw_family_figures
+from examples.application_examples.uav_product_family_results import (
+    AssignmentGeometry,
+    ComponentFigureData,
+    FamilyGeometry,
+    GroupBounds,
+    Polytope,
+    ProductSpaceGeometry,
+    UavFigureData,
+    figure_data_mapping,
+    read_uav_figure_data,
+)
 from examples.application_examples.uav_seed_search import (
     repair_seed,
     uav_problem,
@@ -1209,3 +1223,404 @@ def test_preview_runs_no_search() -> None:
     assert result.status == "model-preview"
     assert result.seeds is None and result.cost_summary is None
     assert result.stored_performance.shape == (5, 5)
+
+
+#: Tiny study with a run folder: PNG files only, so saving stays short.
+_SAVED_TINY_STUDY = replace(_TINY_STUDY, figures=UavFigureOptions(formats=("png",)))
+
+
+def _figure_files(folder: Path) -> set[str]:
+    """Return the relative paths of the PNG figure files below a run folder.
+
+    Parameters
+    ----------
+    folder : pathlib.Path
+        Run folder.
+
+    Returns
+    -------
+    set of str
+        Relative paths with forward slashes.
+    """
+    return {path.relative_to(folder).as_posix() for path in folder.rglob("*.png")}
+
+
+def synthetic_figure_data() -> UavFigureData:
+    """Return the synthetic figure data of the reference vector ``G345-uav-figure-data.json``.
+
+    No inputs.
+
+    Returns
+    -------
+    UavFigureData
+        Five products; two-coordinate components as unit squares (one face) and
+        three-coordinate components as unit cubes (six faces). Each component has a box family
+        with one searched assignment (all products share one design) and one unsearched
+        assignment (cost ``+inf``, no design), and a component family with one searched
+        assignment of three groups. No compensation, metaheuristic, or search metrics.
+    """
+    square = Polytope(np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]), ((0, 1, 2, 3),))
+    corners = np.array(
+        [[x, y, z] for x in (0.0, 1.0) for y in (0.0, 1.0) for z in (0.0, 1.0)], dtype=float
+    )
+    cube = Polytope(
+        corners,
+        ((0, 1, 3, 2), (4, 5, 7, 6), (0, 1, 5, 4), (2, 3, 7, 6), (0, 2, 6, 4), (1, 3, 7, 5)),
+    )
+    products = ("indoor", "cinematic", "racer", "surveyor", "spot-sprayer")
+    components: list[ComponentFigureData] = []
+    for name, component in QUADROTOR_COMPONENTS.items():
+        width = len(component.indices)
+        polytope = square if width == 2 else cube
+        unit = GroupBounds(np.zeros(width), np.ones(width), np.full(width, 0.5))
+        box_family = FamilyGeometry(
+            "box",
+            (
+                AssignmentGeometry((0, 0, 0, 0, 0), 10.0, True, np.full(width, 0.5), (unit,)),
+                AssignmentGeometry((0, 1, 1, 1, 1), np.inf, False, None, (None, None)),
+            ),
+        )
+        component_family = FamilyGeometry(
+            "component",
+            (
+                AssignmentGeometry(
+                    (0, 0, 1, 1, 2), 20.0, True, np.full(3 * width, 0.5), (unit, unit, unit)
+                ),
+            ),
+        )
+        components.append(
+            ComponentFigureData(
+                name,
+                tuple(int(column) for column in component.indices),
+                2.5,
+                polytope,
+                tuple(
+                    ProductSpaceGeometry(np.zeros(width), np.ones(width), polytope, None)
+                    for _ in products
+                ),
+                (box_family, component_family),
+                30.0,
+                None,
+            )
+        )
+    return UavFigureData(products, -0.01, tuple(components), None)
+
+
+def test_saved_run_writes_results_checkpoints_and_redraws_its_figures(tmp_path: Path) -> None:
+    """A saved run writes its results file and five checkpoints, and a redraw draws its figures.
+
+    Parameters
+    ----------
+    tmp_path : pathlib.Path
+        Parent of the run folder and of the redraw folder.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    ``Results.json`` holds every value that a figure draws, so the redraw writes the same set
+    of summary and case figure files as the run, without any search. Each checkpoint holds its
+    own product, numbered from one.
+
+    Regression: a missing file, or a redraw whose figure set differs from the run.
+    """
+    result = run(_SAVED_TINY_STUDY, results_folder=tmp_path / "run", show_figures=False)
+    assert result.run_folder is not None
+    document = read_run_results(result.run_folder / "Results.json")
+    assert document["run_name"] == "uav_product_family"
+    assert document["results"]["status"] == "complete"  # type: ignore[index, call-overload]
+    assert "figure_data" in document["results"]  # type: ignore[operator]
+    for number in range(1, 6):
+        checkpoint = read_run_results(result.run_folder / f"checkpoint-product-{number}.json")
+        assert checkpoint["results"]["status"] == "checkpoint"  # type: ignore[index, call-overload]
+        assert checkpoint["results"]["product_number"] == number  # type: ignore[index, call-overload]
+    redraw_figures(
+        result.run_folder / "Results.json",
+        results_folder=tmp_path / "redraw",
+        show_figures=False,
+        options=UavFigureOptions(formats=("png",)),
+    )
+    (redraw_folder,) = (tmp_path / "redraw" / "uav_product_family").iterdir()
+    assert not (redraw_folder / "Results.json").exists()
+    assert _figure_files(redraw_folder) == _figure_files(result.run_folder)
+
+
+def test_preview_writes_results_without_figure_data(tmp_path: Path) -> None:
+    """The preview writes its stored-design responses, which hold no figure data to redraw.
+
+    Parameters
+    ----------
+    tmp_path : pathlib.Path
+        Parent of the run folder.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    The preview evaluates only the stored designs, so its results file has the two ``5 x 5``
+    response matrices and no figure data; a redraw of it raises before it creates a folder.
+
+    Regression: the preview writes no file, or a redraw draws figures of a run that never ran.
+    """
+    result = run(
+        UavFamilyOptions(run_optimization=False), results_folder=tmp_path, show_figures=False
+    )
+    assert result.run_folder is not None
+    results_file = result.run_folder / "Results.json"
+    values = read_run_results(results_file)["results"]
+    assert values["status"] == "model-preview"  # type: ignore[index, call-overload]
+    assert np.asarray(values["stored_design_performance"]).shape == (5, 5)  # type: ignore[index, call-overload]
+    assert np.asarray(values["stored_design_physical_feasibility"]).shape == (5, 5)  # type: ignore[index, call-overload]
+    with pytest.raises(ValueError, match="holds no figure data"):
+        redraw_figures(results_file, results_folder=tmp_path / "redraw", show_figures=False)
+    assert not (tmp_path / "redraw").exists()
+
+
+def test_figure_data_round_trips_through_the_results_file(tmp_path: Path) -> None:
+    """Figure data written to a results file reads back equal and draws the summary figures.
+
+    Parameters
+    ----------
+    tmp_path : pathlib.Path
+        Run folder of the file and of the figures.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    The synthetic figure data is the reference vector ``G345-uav-figure-data.json``. Its
+    unsearched assignments have the nonfinite cost ``+inf``, so the round trip also checks the
+    nonfinite tag. Each of the five components draws two summary figures (solution spaces and
+    cost); there is no metaheuristic figure.
+
+    Regression: a key, a kind, or a tag that does not round-trip, or a figure that the figure
+    data cannot reach.
+    """
+    data = synthetic_figure_data()
+    write_run_results(
+        tmp_path,
+        run_name="uav_product_family",
+        elapsed_seconds=0.0,
+        settings={},
+        results={"status": "complete", "figure_data": figure_data_mapping(data)},
+    )
+    assert read_uav_figure_data(tmp_path / "Results.json") == data
+    draw_family_figures(
+        data,
+        keep_figures=False,
+        save_folder=tmp_path / "figures",
+        options=UavFigureOptions(formats=("png",)),
+    )
+    assert len(_figure_files(tmp_path / "figures")) == 10
+
+
+def _without_product_spaces(component: ComponentFigureData) -> ComponentFigureData:
+    """Return the component with no product space: ``spaces`` is empty.
+
+    Parameters
+    ----------
+    component : ComponentFigureData
+        Component of the synthetic figure data.
+
+    Returns
+    -------
+    ComponentFigureData
+        Copy of ``component`` with the change; every key and value kind stays.
+    """
+    return replace(component, spaces=())
+
+
+def _with_short_box_bound(component: ComponentFigureData) -> ComponentFigureData:
+    """Return the component whose first box space has a lower bound of one entry.
+
+    Parameters
+    ----------
+    component : ComponentFigureData
+        Component of the synthetic figure data.
+
+    Returns
+    -------
+    ComponentFigureData
+        Copy of ``component`` with the change; every key and value kind stays.
+    """
+    first = replace(component.spaces[0], box_lower=np.zeros(1))
+    return replace(component, spaces=(first, *component.spaces[1:]))
+
+
+def _with_missing_group_bounds(component: ComponentFigureData) -> ComponentFigureData:
+    """Return the component whose three-group assignment has the bounds of two groups only.
+
+    Parameters
+    ----------
+    component : ComponentFigureData
+        Component of the synthetic figure data.
+
+    Returns
+    -------
+    ComponentFigureData
+        Copy of ``component`` with the change; every key and value kind stays.
+    """
+    family = component.families[1]
+    assignment = family.assignments[0]
+    shorter = replace(assignment, group_bounds=assignment.group_bounds[:2])
+    return replace(
+        component, families=(component.families[0], replace(family, assignments=(shorter,)))
+    )
+
+
+def _with_faceless_hull(component: ComponentFigureData) -> ComponentFigureData:
+    """Return the component whose 2-D catalogue hull has vertices but no face.
+
+    Parameters
+    ----------
+    component : ComponentFigureData
+        Component of the synthetic figure data.
+
+    Returns
+    -------
+    ComponentFigureData
+        Copy of ``component`` with the change; every key and value kind stays.
+    """
+    return replace(component, catalogue_hull=Polytope(np.zeros((4, 2)), ()))
+
+
+def _in_frame(
+    change: Callable[[ComponentFigureData], ComponentFigureData],
+) -> Callable[[UavFigureData], UavFigureData]:
+    """Return the change of the figure data that changes only its component ``frame`` (index 1).
+
+    Parameters
+    ----------
+    change : callable
+        Change of one component, for example :func:`_with_short_box_bound`.
+
+    Returns
+    -------
+    callable
+        Function that returns a copy of the figure data with ``change`` applied to the
+        two-coordinate component ``frame``.
+    """
+
+    def changed(data: UavFigureData) -> UavFigureData:
+        """Return a copy of the figure data with its component ``frame`` changed.
+
+        Parameters
+        ----------
+        data : UavFigureData
+            Synthetic figure data.
+
+        Returns
+        -------
+        UavFigureData
+            Copy of ``data``; only the component at index 1 differs.
+        """
+        components = list(data.components)
+        components[1] = change(components[1])
+        return replace(data, components=tuple(components))
+
+    return changed
+
+
+def _with_six_products(data: UavFigureData) -> UavFigureData:
+    """Return the figure data with a sixth product, one more than the product colors.
+
+    Parameters
+    ----------
+    data : UavFigureData
+        Synthetic figure data with five products.
+
+    Returns
+    -------
+    UavFigureData
+        Copy of ``data`` with a sixth product name, a copy of the last product space in every
+        component, and the last group label repeated in every assignment. The group count and
+        every other length stay consistent, so only the product count is unsupported.
+    """
+    components = tuple(
+        replace(
+            component,
+            spaces=(*component.spaces, component.spaces[-1]),
+            families=tuple(
+                replace(
+                    family,
+                    assignments=tuple(
+                        replace(item, groups=(*item.groups, item.groups[-1]))
+                        for item in family.assignments
+                    ),
+                )
+                for family in component.families
+            ),
+        )
+        for component in data.components
+    )
+    return replace(data, products=(*data.products, "sixth"), components=components)
+
+
+@pytest.mark.parametrize(
+    ("change", "key_path"),
+    [
+        (_in_frame(_without_product_spaces), "figure_data.components[1].spaces"),
+        (_in_frame(_with_short_box_bound), "figure_data.components[1].spaces[0].box.lower"),
+        (
+            _in_frame(_with_missing_group_bounds),
+            "figure_data.components[1].families[1].assignments[0].group_bounds",
+        ),
+        (_in_frame(_with_faceless_hull), "figure_data.components[1].catalogue_hull.faces"),
+        (_with_six_products, "figure_data.products"),
+    ],
+)
+def test_redraw_rejects_inconsistent_figure_data_before_it_creates_a_folder(
+    tmp_path: Path,
+    change: Callable[[UavFigureData], UavFigureData],
+    key_path: str,
+) -> None:
+    """A results file whose lengths or widths disagree raises with the key path and draws nothing.
+
+    Parameters
+    ----------
+    tmp_path : pathlib.Path
+        Folder of the results file and parent of the redraw folder.
+    change : callable
+        Change of the synthetic figure data.
+    key_path : str
+        Key path that the error must name.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    Each change keeps every key and every value kind, so only the dependent lengths and widths
+    reveal it: one product space per product, the component width for bounds, one entry per
+    group label for the group bounds, one face for a 2-D polytope, and at most five products,
+    one per product color.
+
+    Regression: such a file decodes, and the redraw creates its run folder before it fails with
+    an ``IndexError`` or draws figures that do not match the products.
+    """
+    write_run_results(
+        tmp_path,
+        run_name="uav_product_family",
+        elapsed_seconds=0.0,
+        settings={},
+        results={
+            "status": "complete",
+            "figure_data": figure_data_mapping(change(synthetic_figure_data())),
+        },
+    )
+    with pytest.raises(ValueError, match=f"malformed at {re.escape(key_path)}$"):
+        redraw_figures(
+            tmp_path / "Results.json", results_folder=tmp_path / "redraw", show_figures=False
+        )
+    assert not (tmp_path / "redraw").exists()

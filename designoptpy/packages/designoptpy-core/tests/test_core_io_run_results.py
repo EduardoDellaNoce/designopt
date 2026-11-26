@@ -186,3 +186,57 @@ def test_run_results_reader_rejects_bare_nonfinite_tokens_and_other_schemas(
     path.write_text(text, encoding="utf-8")
     with pytest.raises(ValueError, match=message):
         read_run_results(path)
+
+
+def test_write_run_results_accepts_only_plain_json_file_names(tmp_path: Path) -> None:
+    """The writer takes a plain ``.json`` name for another results file, and nothing else.
+
+    Parameters
+    ----------
+    tmp_path : pathlib.Path
+        Temporary run folder.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    A name with a separator or a Windows drive prefix would write outside the run folder, and a
+    name with another suffix would not be a results file, so both raise before any file exists.
+    The drive-relative name ``D:y.json`` has no separator, so only the colon rule rejects it. The
+    rule is the same on every system, so this test needs no Windows machine. A plain name writes
+    that file with the envelope of ``Results.json``.
+
+    Regression: a path in ``file_name`` escapes the run folder, for example through a drive
+    prefix, or the default name is the only one that the writer accepts.
+    """
+    arguments: dict[str, object] = {
+        "run_name": "study",
+        "elapsed_seconds": 0.0,
+        "settings": {},
+        "results": {},
+    }
+    names = (
+        "x/y.json",
+        "x\\y.json",
+        "../y.json",
+        "/y.json",
+        "D:y.json",
+        "C:\\y.json",
+        "\\\\server\\share\\y.json",
+        "y.txt",
+        ".json",
+    )
+    for name in names:
+        with pytest.raises(ValueError, match=r"plain \.json file name"):
+            write_run_results(tmp_path, file_name=name, **arguments)  # type: ignore[arg-type]
+    assert list(tmp_path.iterdir()) == []
+    path = write_run_results(
+        tmp_path,
+        file_name="checkpoint-product-1.json",
+        **arguments,  # type: ignore[arg-type]
+    )
+    assert path == tmp_path / "checkpoint-product-1.json"
+    assert read_run_results(path)["run_name"] == "study"

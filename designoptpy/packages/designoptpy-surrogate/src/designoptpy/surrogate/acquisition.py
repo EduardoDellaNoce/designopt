@@ -49,15 +49,24 @@ class AcquisitionOptimizationResult(ImmutableArrayRecord):
     status_codes : tuple of int, default=()
         Implementation status of each local optimization that reported one, in optimizer
         invocation order. An empty tuple means no implementation statuses were reported.
+    trials : tuple of AcquisitionOptimizationResult or None, default=None
+        Per-start records of a batch result, one per design row in start (row) order. Each
+        record holds the one design row of its start, its objective, and the optimizer's own
+        ``converged``, ``termination_reason``, ``predictor_rows``, ``optimizer_iterations``,
+        and ``status_codes`` for that start; it has no ``trials`` of its own. ``None`` means
+        that the optimizer reported no per-start evidence. The combined fields keep their
+        meaning, so the record without ``trials`` is unchanged.
 
     Raises
     ------
     ValueError
         If designs are not a finite matrix. If the objective is not one finite value per
         design. If a count is negative or not an integer. If a status code is not an
-        integer.
+        integer. If ``trials`` does not hold one single-design record per design row, in
+        row order, with the design of its row (and its objective, when both exist).
     TypeError
-        If ``converged`` is neither bool nor None.
+        If ``converged`` is neither bool nor None, or ``trials`` is neither None nor a
+        tuple of ``AcquisitionOptimizationResult`` records.
 
     Notes
     -----
@@ -76,6 +85,7 @@ class AcquisitionOptimizationResult(ImmutableArrayRecord):
     predictor_rows: int | None = None
     optimizer_iterations: int | None = None
     status_codes: tuple[int, ...] = ()
+    trials: tuple[AcquisitionOptimizationResult, ...] | None = None
 
     def __post_init__(self) -> None:
         """Validate optimizer coordinates and retain immutable completion evidence.
@@ -83,7 +93,8 @@ class AcquisitionOptimizationResult(ImmutableArrayRecord):
         No call-time inputs.
 
         The method reads ``designs``, the optional ``objective``, the convergence state,
-        work counts, and status codes. Designs are a finite real matrix. A supplied
+        work counts, status codes, and the optional per-start ``trials``. Each trial holds
+        the design row of its start, in row order. Designs are a finite real matrix. A supplied
         objective has one finite value per row. Convergence is Boolean or None; optional
         counts are nonnegative non-Boolean integers. Status codes are integers. The
         method copies arrays into read-only storage. Boundedness remains the caller's
@@ -113,6 +124,25 @@ class AcquisitionOptimizationResult(ImmutableArrayRecord):
                 raise ValueError(f"{name} must be a nonnegative integer or None")
         if any(isinstance(code, bool) or not isinstance(code, int) for code in self.status_codes):
             raise ValueError("status_codes must contain integer backend statuses")
+        if self.trials is not None:
+            if not isinstance(self.trials, tuple) or not all(
+                isinstance(trial, AcquisitionOptimizationResult) for trial in self.trials
+            ):
+                raise TypeError("trials must hold AcquisitionOptimizationResult records")
+            if len(self.trials) != designs.shape[0] or not all(
+                trial.trials is None
+                and trial.designs.shape[0] == 1
+                and np.array_equal(trial.designs[0], designs[row])
+                and (
+                    trial.objective is None
+                    or self.objective is None
+                    or trial.objective[0] == self.objective[row]
+                )
+                for row, trial in enumerate(self.trials)
+            ):
+                raise ValueError(
+                    "trials must hold one single-design record per design row, in row order"
+                )
         ImmutableArrayRecord.__post_init__(self)
 
 

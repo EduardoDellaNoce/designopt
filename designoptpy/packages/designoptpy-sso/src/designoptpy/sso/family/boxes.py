@@ -35,7 +35,10 @@ from designoptpy.sso.family.polyhedral import (
     _validate_feasibility_tolerance,
 )
 from designoptpy.sso.family.search_adapters import (
+    AssignmentLinearRows,
     BoundedOptimizer,
+    LinearRows,
+    _assignment_linear_rows,
     _family_constraint_values,
     _inequality_values,
     _remembered,
@@ -394,6 +397,8 @@ def optimize_box_product_family_exhaustive(
     assignment_schemes_by_component: Sequence[Sequence[AssignmentScheme]] | None = None,
     assignment_bounds_by_component: Sequence[Sequence[tuple[ArrayLike, ArrayLike]]] | None = None,
     initial_designs_by_component: Sequence[Sequence[ArrayLike]] | None = None,
+    linear_inequalities_by_component: Sequence[AssignmentLinearRows | None] | None = None,
+    linear_equalities_by_component: Sequence[AssignmentLinearRows | None] | None = None,
     constraint_function: VariantConstraint | None = None,
     constraint_options: Mapping[str, object] | None = None,
     family_constraint_function: FamilyConstraint | None = None,
@@ -414,10 +419,11 @@ def optimize_box_product_family_exhaustive(
     2. It starts at the supplied initial design, else at the midpoint of the group boxes, and
        optimizes the concatenated group design blocks.
     3. It verifies the start and the proposal with the raw values. A point passes with exact
-       bounds, inequality residuals (the per-group and complete-family inequalities) at most
-       ``feasibility_tolerance``, absolute complete-family equalities at most
-       ``feasibility_tolerance``, and a finite recomputed cost. The proposal replaces the start
-       only for a strictly lower recomputed cost.
+       bounds, the linear rows of the assignment (every residual finite, inequality and absolute
+       equality residuals at most ``feasibility_tolerance``), inequality residuals (the
+       per-group and complete-family inequalities) at most ``feasibility_tolerance``, absolute
+       complete-family equalities at most ``feasibility_tolerance``, and a finite recomputed
+       cost. The proposal replaces the start only for a strictly lower recomputed cost.
 
     Exhaustive means traversal of the requested assignments. Exact box intersections reject empty
     groups, but the default local SLSQP solver can miss a better design, so complete traversal does
@@ -447,6 +453,18 @@ def optimize_box_product_family_exhaustive(
         One packed start vector per explicit scheme, nested like
         ``assignment_bounds_by_component``. Each must be finite, have the design width, and lie
         inside its bounds. ``None`` starts at the midpoint.
+    linear_inequalities_by_component : Sequence[Mapping[AssignmentScheme, tuple]] | None
+        One mapping per component, in component order, from a canonical assignment to the rows
+        ``(A, b)`` of ``A @ x <= b`` on its packed design: one block of the component's
+        coordinates per group, in group-label order. ``A`` needs ``len(component) *
+        key.number_of_groups`` columns and one ``b`` per row. An assignment without an entry, or
+        a component whose mapping is ``None``, has no rows. The mapping serves explicit schemes
+        and the lazy enumeration alike. The solver receives the rows as residual columns, and
+        the verification applies them with ``feasibility_tolerance`` (reasons
+        ``"nonfinite-linear-residual"`` and ``"linear-inequality"``). Default ``None``.
+    linear_equalities_by_component : Sequence[Mapping[AssignmentScheme, tuple]] | None
+        The rows ``(E, e)`` of ``E @ x = e`` per component and assignment, as
+        ``linear_inequalities_by_component`` (reason ``"linear-equality"``). Default ``None``.
     constraint_function : VariantConstraint | None
         Inequality residual array for one group block. Negative infinity is inactive; positive
         infinity rejects the design. A tuple raises ``TypeError``.
@@ -498,17 +516,26 @@ def optimize_box_product_family_exhaustive(
     Raises
     ------
     TypeError
-        A constraint function returns the wrong type, or ``evaluation_budget`` is neither an
-        integer nor None.
+        A constraint function returns the wrong type, ``evaluation_budget`` is neither an
+        integer nor None, or a linear-row mapping is not a mapping with ``AssignmentScheme``
+        keys.
     ValueError
         Bounds, prepared inputs, initial designs, schemes, residuals, or the budget violate their
-        input rules.
+        input rules. Also if a linear-row sequence does not hold one mapping per component, a key
+        has another width than the variant count, a pair is malformed, or a matrix has another
+        column count than the packed design of its assignment. The rows are checked before the
+        first assignment, so before any cost or cancellation callback.
 
     Notes
     -----
     The packed box bounds already hold every member's requirement, so the verification needs no
     separate membership check. Feasibility is decided once, at verification, with
     ``feasibility_tolerance``.
+
+    Linear rows are requirements of every family design of their assignment. The verification
+    checks them with the one allowance of the search, so every returned design meets them within
+    ``feasibility_tolerance``. The rows never certify infeasibility: rows that exclude every
+    checked point give ``design=None`` and ``cost=inf``, a search miss.
     """
     values = _box_array(boxes)
     if values.shape[2] == 0:
@@ -538,6 +565,18 @@ def optimize_box_product_family_exhaustive(
         assignment_schemes_by_component,
         len(components),
         "initial designs",
+    )
+    inequality_rows = _component_linear_rows(
+        linear_inequalities_by_component,
+        "linear_inequalities_by_component",
+        components,
+        values.shape[2],
+    )
+    equality_rows = _component_linear_rows(
+        linear_equalities_by_component,
+        "linear_equalities_by_component",
+        components,
+        values.shape[2],
     )
 
     component_results: list[ExhaustiveFamilyResult] = []
@@ -626,6 +665,8 @@ def optimize_box_product_family_exhaustive(
                     equality,
                     feasibility_tolerance=tolerance,
                     reuse_observations=reuse,
+                    linear_inequalities=inequality_rows[component_index].get(assignment),
+                    linear_equalities=equality_rows[component_index].get(assignment),
                 )
             optimization = _retained(
                 optimization, keep_solver_output=keep_solver_output, keep_evidence=keep_evidence
@@ -640,6 +681,50 @@ def optimize_box_product_family_exhaustive(
             )
         )
     return BoxExhaustiveResult(tuple(component_results))
+
+
+def _component_linear_rows(
+    value: Sequence[AssignmentLinearRows | None] | None,
+    name: str,
+    components: Sequence[tuple[int, ...]],
+    variant_count: int,
+) -> tuple[dict[AssignmentScheme, LinearRows], ...]:
+    """Validate the per-component linear rows of the box search.
+
+    Parameters
+    ----------
+    value : Sequence[Mapping[AssignmentScheme, tuple] | None] | None
+        One mapping per component, or ``None`` for no rows anywhere.
+    name : str
+        Argument name used in error messages.
+    components : Sequence[tuple[int, ...]]
+        Coordinate tuples of the components; a component's width is its tuple length.
+    variant_count : int
+        Number of product variants.
+
+    Returns
+    -------
+    tuple[dict[AssignmentScheme, tuple[FloatArray, FloatArray]], ...]
+        One dictionary of validated rows per component; empty without rows.
+
+    Raises
+    ------
+    TypeError
+        If an entry is not a mapping with ``AssignmentScheme`` keys.
+    ValueError
+        If the sequence length differs from the number of components, or an entry fails the
+        checks of :func:`~designoptpy.sso.family.search_adapters._assignment_linear_rows`.
+    """
+    if value is None:
+        return tuple({} for _ in components)
+    entries = tuple(value)
+    if len(entries) != len(components):
+        raise ValueError(f"{name} must hold one mapping per component")
+    return tuple(
+        _assignment_linear_rows(entry, name, variant_count=variant_count, width=len(component))
+        or {}
+        for entry, component in zip(entries, components, strict=True)
+    )
 
 
 def _interval_array(intervals: ArrayLike) -> FloatArray:

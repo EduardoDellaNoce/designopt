@@ -2108,6 +2108,9 @@ class SvmActiveLearningResult(ImmutableArrayRecord):
         Effective shared stop controls and route options.
     completed_rounds : int
         Rounds that evaluated at least one design and refitted the classifier.
+    proposal_rounds : int, default=0
+        Rounds that requested proposals: each drew a candidate pool, and the retry pool of a
+        round belongs to that round.
     evaluation_ledger : ndarray of shape (n_known, n_dimensions)
         Distinct known coordinates: the training designs and every design evaluated in
         this run.
@@ -2138,6 +2141,10 @@ class SvmActiveLearningResult(ImmutableArrayRecord):
     ``completed_rounds`` counts rounds that evaluated at least one design and refitted
     the classifier, also when the trace is not retained. A round that found no novel
     design keeps its record without a snapshot, does not count, and stops the run.
+    ``proposal_rounds`` counts the rounds that requested proposals, also a final round
+    without a novel design and also when the trace is not retained; with
+    ``retain_trace=True`` it equals ``len(iterations)``. A round that the evaluation budget
+    prevents draws no pool and does not count, and a retry pool does not add a round.
     ``stop_reason`` names the rule that stopped the run. ``elapsed_seconds`` is the
     wall-clock time of the whole call, including initialization. It is None only in a
     record that a caller built directly.
@@ -2160,6 +2167,7 @@ class SvmActiveLearningResult(ImmutableArrayRecord):
     model_fits: int = 0
     effective_options: LearningRunOptions | None = None
     completed_rounds: int = 0
+    proposal_rounds: int = 0
     evaluation_ledger: FloatArray = field(default_factory=lambda: np.empty((0, 0)))
     final_checkpoint: SvmActiveLearningIteration | None = None
     elapsed_seconds: float | None = None
@@ -2635,11 +2643,15 @@ def train_svm_active(
         retain_trace, trace_sink, policy.retain_final
     )
     stop_reason = LearningStopReason.ITERATIONS_COMPLETED
+    proposal_rounds = 0
     for iteration in range(1, iterations + 1):
         budget_stop = _budget_stop_reason(effective, evaluated_rows)
         if budget_stop is not None:
             stop_reason = budget_stop
             break
+        # The round passed the budget check, so it requests proposals and counts once, also
+        # with a retry pool and also when it ends without a novel design.
+        proposal_rounds += 1
         _LOGGER.info("Starting iteration %d...", iteration)
         proposal_started = time.perf_counter()
 
@@ -2760,8 +2772,9 @@ def train_svm_active(
         stop_reason,
         fits,
         effective,
-        history.completed_rounds,
-        known,
+        completed_rounds=history.completed_rounds,
+        proposal_rounds=proposal_rounds,
+        evaluation_ledger=known,
         final_checkpoint=history.final_checkpoint,
         elapsed_seconds=time.perf_counter() - started,
         predicate=ClassificationPredicate(measure_choice, lower, upper),

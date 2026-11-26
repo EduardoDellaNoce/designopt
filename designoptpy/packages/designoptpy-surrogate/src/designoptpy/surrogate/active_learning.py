@@ -15,6 +15,11 @@ in advance.
 An acquisition score ranks designs for the next evaluation; larger scores receive
 priority here.
 A callback is a function supplied by the caller and called during training.
+
+The Bayesian uncertainty trainer keeps the optimizer evidence of every measure in every round
+record, also in a final round without a novel design: ``optimizer_result.trials`` of each
+:class:`BayesianMeasureSelection` holds the evidence of every start. It is ``None`` for an
+optimizer that returned coordinates only or no per-start records.
 """
 
 from __future__ import annotations
@@ -170,7 +175,9 @@ class UncertaintyOptimizer(Protocol):
         -------
         AcquisitionOptimizationResult or ndarray
             Refined coordinates with optional convergence evidence. Independent starts
-            can reach different local maxima of the acquisition score.
+            can reach different local maxima of the acquisition score. A custom optimizer
+            may fill ``trials`` with one single-design record per start, in start order,
+            so the round record keeps the evidence of each start.
         """
         ...
 
@@ -269,7 +276,11 @@ def scipy_uncertainty_optimizer(
         independent convergence status. The caller selects nonconvergence policy.
         ``optimizer_iterations`` is None when any start reports no iteration count, and
         ``status_codes`` omits starts that report no status. SciPy reports neither on a
-        fixed box, whose lower and upper bounds are equal.
+        fixed box, whose lower and upper bounds are equal. ``trials`` holds one record per
+        start, in start order: its endpoint and objective, its own convergence flag and
+        token, the acquisition rows of that start, its iteration count (``None`` when SciPy
+        reports none), and its status code (an empty tuple without one). The trial rows sum
+        to ``predictor_rows``, and the concatenated trial codes equal ``status_codes``.
 
     Raises
     ------
@@ -362,6 +373,7 @@ def scipy_uncertainty_optimizer(
     optimizer_iterations: int | None = 0
     status_codes: list[int] = []
     bounds = list(zip(design_space.lower, design_space.upper, strict=True))
+    trials: list[AcquisitionOptimizationResult] = []
     for index, start in enumerate(starts):
 
         def objective(point: FloatArray) -> float:
@@ -440,6 +452,7 @@ def scipy_uncertainty_optimizer(
             function, gradient_function = objective_and_gradient, True
         elif step is not None:
             gradient_function = lambda point: objective_and_gradient(point)[1]  # noqa: E731
+        rows_before_start = predictor_rows
         result = minimize(
             function,
             start,
@@ -462,6 +475,18 @@ def scipy_uncertainty_optimizer(
         status = getattr(result, "status", None)
         if status is not None:
             status_codes.append(int(status))
+        # The evidence of this start alone: its endpoint, its own flag, and its own work.
+        trials.append(
+            AcquisitionOptimizationResult(
+                optimized[index][None, :],
+                np.array([objective_values[index]]),
+                bool(result.success),
+                "converged" if result.success else "nonconvergence",
+                predictor_rows - rows_before_start,
+                None if iterations is None else int(iterations),
+                () if status is None else (int(status),),
+            )
+        )
     result = AcquisitionOptimizationResult(
         optimized,
         objective_values,
@@ -470,6 +495,7 @@ def scipy_uncertainty_optimizer(
         predictor_rows,
         optimizer_iterations,
         tuple(status_codes),
+        trials=tuple(trials),
     )
     accepted_optimizer_designs(result, design_space)
     return result
@@ -1152,6 +1178,9 @@ class BayesianMeasureSelection(ImmutableArrayRecord):
         ``(0, n_dimensions)`` matrix means every optimized design was already known.
     optimizer_result : AcquisitionOptimizationResult or None
         Optimizer evidence. None when the optimizer returned a plain design matrix.
+        ``optimizer_result.trials`` holds the evidence of every start; it is ``None`` for an
+        optimizer that returned coordinates only or no per-start records. The final round
+        without a novel design keeps it too, because it shows why nothing was proposed.
 
     Notes
     -----
@@ -1255,6 +1284,9 @@ class BayesianUncertaintyResult(ImmutableArrayRecord):
         Effective shared stop controls and route options.
     completed_rounds : int, default=0
         Rounds that evaluated at least one design and updated the model.
+    proposal_rounds : int, default=0
+        Rounds that requested proposals: each drew starts and optimized the acquisition of
+        every measure.
     evaluation_ledger : ndarray of shape (n_known, n_dimensions) or None
         Distinct known coordinates: the training designs and every design evaluated in
         this run.
@@ -1271,6 +1303,12 @@ class BayesianUncertaintyResult(ImmutableArrayRecord):
     that evaluated at least one design and updated the model, also when the trace is not
     retained. A round without a novel proposal keeps its record without a snapshot, does
     not count, and stops the run.
+
+    ``proposal_rounds`` counts the rounds that requested proposals, also a final round
+    without a novel design and also when the trace is not retained; with
+    ``retain_trace=True`` it equals ``len(iterations)``. A round that the evaluation budget
+    prevents requests nothing and does not count. ``proposal_rounds - completed_rounds`` is
+    therefore 1 after a stop without a novel design and 0 otherwise.
 
     ``final_checkpoint`` holds the record of the final model update, with its pre-update
     state, when final state retention is enabled, as in the default full-model policy.
@@ -1301,6 +1339,7 @@ class BayesianUncertaintyResult(ImmutableArrayRecord):
     model_fits: int = 0
     effective_options: LearningRunOptions | None = None
     completed_rounds: int = 0
+    proposal_rounds: int = 0
     evaluation_ledger: FloatArray | None = None
     final_checkpoint: BayesianUncertaintyIteration | None = None
     elapsed_seconds: float | None = None
@@ -1562,11 +1601,15 @@ def train_bayesian_uncertainty(
         retain_trace, trace_sink, resolved_snapshot_policy.retain_final
     )
     stop_reason = LearningStopReason.ITERATIONS_COMPLETED
+    proposal_rounds = 0
     for iteration in range(1, iterations + 1):
         budget_stop = _budget_stop_reason(effective, evaluated_rows)
         if budget_stop is not None:
             stop_reason = budget_stop
             break
+        # The round passed the budget check, so it requests proposals and counts, also when
+        # it ends without a novel design.
+        proposal_rounds += 1
         _LOGGER.info("Starting iteration %d...", iteration)
         proposal_started = time.perf_counter()
 
@@ -1764,8 +1807,9 @@ def train_bayesian_uncertainty(
         stop_reason,
         fits,
         effective,
-        history.completed_rounds,
-        known,
+        completed_rounds=history.completed_rounds,
+        proposal_rounds=proposal_rounds,
+        evaluation_ledger=known,
         final_checkpoint=history.final_checkpoint,
         elapsed_seconds=time.perf_counter() - started,
     )

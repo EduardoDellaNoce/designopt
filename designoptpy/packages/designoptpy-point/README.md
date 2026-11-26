@@ -732,6 +732,34 @@ Acquisition and uncertainty:
   The stored score `predicted_improvement` is the acquisition at the clipped candidate, so it can differ from `-negative_acquisition` when the optimizer left the bounds.
   With `retain_trial_points=False`, the tuple is empty, as the trial and candidate arrays.
 
+Modeled feasibility, work budgets, and warm starts (all off by default):
+
+- `modeled_feasibility=True` fits one model per inequality column at the start of each iteration, with the objective-model policy (window, family, warm start).
+  The acquisition search then has no constraint and makes no constraint query.
+  Its score is `acquisition(x) * PF(x)` when a feasible observation exists (kind `"feasibility_weighted"`) and `PF(x)` alone otherwise (kind `"feasibility"`).
+- `PF(x)` is the probability of feasibility: the product over the inequality columns `j` of `Phi((t_j - mu_j(x)) / sigma_j(x))`, with the latent mean `mu_j` and deviation `sigma_j` of the column model.
+  The tolerance `t_j` is `constraint_tolerance` when set, else the tolerance of the observed column (default `1e-6`). A zero deviation gives the indicator `mu_j <= t_j`.
+  `FeasibilityModel(inequality_models, tolerances).probability(points)` computes it; the solver, the iteration record, and the progress views use this one formula.
+- The product of the improvement and the probability is the expected feasible improvement (Schonlau, Welch, and Jones 1998; constrained expected improvement in Gardner et al. 2014).
+  It rewards designs that are likely feasible and likely better, without a feasible region in the search. The product assumes conditionally independent columns; correlated constraints make it too small or too large.
+  The probability guides the search only: actual residuals still decide the incumbent.
+- Modeled feasibility needs inequality constraints only. A problem without a constraint source or with an equality source raises `ValueError` before any callback.
+  A combined callback shows its columns only after evaluation, so its check runs after the initial evaluation and before any model fit.
+  It excludes `use_surrogate_constraints` and `acquisition_gradient="analytic"`.
+- Each record keeps `acquisition_kind`, `predicted_feasibility` (PF at the candidates), and, with `retain_surrogates`, `previous_feasibility_model`.
+  Tradeoff: every retained record then keeps one model per inequality column.
+- `max_model_fits` caps the model fits (one fit of one response column). The initial fit is always allowed.
+  An iteration starts only when its fits fit the budget (an objective fit for a stale model and one fit per constraint model); otherwise the run stops with `MAX_MODEL_FITS`.
+  A denied refit after a batch keeps the record without a new model and stops after it; the result then has no surrogate.
+- `max_acquisition_rows` caps the acquisition rows (one design at which the search score is evaluated). An iteration does not start without a remaining row.
+  A request beyond the remaining rows is denied before evaluation; the iteration keeps no record and the run stops with `MAX_ACQUISITION_ROWS`.
+  Tradeoff: SLSQP does not know its request count in advance, so the budget stops a search instead of shortening it, and the last iteration's work is lost.
+- Both budgets are independent of the evaluation budget. Neither status is a success or a useful completion. The result reports `model_fits` and `acquisition_rows`.
+- `warm_start_hyperparameters=True` starts each refit of a response at the fitted values of its previous fit (the configured starts apply to the first fit only).
+  It requires `fit_hyperparameters=True` and the built-in fit. Tradeoff: fewer likelihood evaluations, but the search can stay near the previous optimum,
+  so models, selected designs, and work counts can change.
+- [bayesian_feasibility_search.py](../../examples/simple_examples/bayesian_feasibility_search.py) teaches modeled feasibility on a problem with a forbidden interval.
+
 The [decision-history example](../../examples/simple_examples/inspect_optimization_decisions.py) runs seven of these methods on known problems.
 It prints selected decisions for comparison.
 The [point-optimization lessons](../../examples/simple_examples/README.md#point-optimization-lessons) compare four gradient methods, five constrained methods, and three population methods on problems with known minima, and check every returned design independently.
@@ -2137,6 +2165,11 @@ Bayesian progress plots:
 - Saved frames are `InitialData.png` and `Iteration-<n>.png`; `<n>` is padded to the digits of the largest retained iteration number, so the names sort in iteration order.
 - `plot_bayesian_history` draws the best objective and the largest acquisition value of each retained iteration against the iteration number.
   It needs no model and calls no objective, so it works for any number of design variables and without `retain_surrogates`. A gap in the retained iteration numbers breaks the lines.
+- Under modeled feasibility, both views name the plotted score by the `acquisition_kind` of each record.
+  A frame of kind `"feasibility_weighted"` draws the acquisition times `previous_feasibility_model.probability(grid)` and reads `EI × PF`;
+  a frame of kind `"feasibility"` draws PF alone and states that no feasible observation exists yet. Such a frame needs `previous_feasibility_model`.
+  The history view then draws one series per kind (circles, diamonds, squares), joins no points of different kinds, and labels the panel `largest search score`.
+  Runs without modeled feasibility keep every text.
 
 Progress plot layout:
 

@@ -20,6 +20,14 @@ import numpy as np
 import pytest
 from numpy.random import Generator, default_rng
 from numpy.testing import assert_allclose
+from point_bayesian_feasibility_fixtures import (
+    NearestNeighborModel,
+    fixture_options,
+    forbidden_interval_problem,
+    keep_start,
+    modeled_feasibility_run,
+    two_trial_batches,
+)
 
 from designoptpy.core.arrays import FloatArray
 from designoptpy.point import (
@@ -2145,3 +2153,274 @@ def test_direct_acquisition_constraints_evaluate_only_the_requested_group() -> N
         for result, callbacks in ((separate, 2), (combined, 1))
     ]
     assert acquisition_rows[0] == acquisition_rows[1] > 0
+
+
+def test_modeled_feasibility_seeks_feasibility_then_weights_the_acquisition() -> None:
+    """Modeled feasibility seeks feasibility first, then weights expected improvement by PF.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Both initial designs violate ``0.04 - (x - 0.5)^2 <= 0`` with the residual ``0.0375``. The
+    nearest-neighbor model predicts that residual with the deviation of the distance, so the
+    first iteration scores ``PF = Phi(-0.0375 / d)``: ``[0.45734, 0.40129, 0.46265]`` for the
+    starts ``0.1``, ``0.3``, and ``0.95``. It evaluates ``0.95``, which is feasible with the
+    objective ``0.2025``. The second iteration has a feasible incumbent, so it scores expected
+    improvement times PF, about ``[0.069409, 0.049226, 0.0078976]``, and evaluates ``0.2`` with
+    the objective ``0.09``. The acquisition search queries no constraint, so the constraint
+    rows are the two initial rows and one row per evaluated design. The fit count is five (the
+    initial objective fit, one constraint fit per iteration, one objective refit per batch), and
+    the row count is six. The test fixture is the reference vector
+    ``G346-feasibility-weighted-loop.json``.
+
+    Regression: the probability is missing, multiplies an EI without a feasible incumbent, the
+    search queries the constraints, or the record keeps another feasibility model than the
+    search used.
+    """
+    constraint_rows: list[int] = []
+    result = modeled_feasibility_run(constraint_rows)
+    first, second = result.history
+    assert first.acquisition_kind == "feasibility"
+    assert first.predicted_feasibility is not None
+    np.testing.assert_array_equal(first.predicted_improvement, first.predicted_feasibility)
+    assert_allclose(first.predicted_feasibility, [0.45733782, 0.40129367, 0.46265388], rtol=1e-7)
+    np.testing.assert_array_equal(first.evaluated_points, [[0.95]])
+    assert second.acquisition_kind == "feasibility_weighted"
+    assert second.exploration == 0.1
+    assert second.predicted_feasibility is not None
+    assert second.previous_best_value is not None
+    improvement = expected_improvement(
+        second.candidate_points,
+        cast(bayesian_module.SurrogateModel, second.previous_surrogate),
+        second.previous_best_value,
+        second.exploration,
+    )
+    assert_allclose(
+        second.predicted_improvement, improvement * second.predicted_feasibility, rtol=1e-12
+    )
+    assert_allclose(second.predicted_improvement, [0.06940853, 0.04922587, 0.00789763], rtol=1e-6)
+    np.testing.assert_array_equal(second.evaluated_points, [[0.2]])
+    assert result.objective_value == pytest.approx(0.09)
+    assert sum(constraint_rows) == 2 + 2
+    assert (result.model_fits, result.acquisition_rows) == (5, 6)
+    for record in (first, second):
+        assert record.previous_feasibility_model is not None
+        np.testing.assert_array_equal(
+            record.previous_feasibility_model.probability(record.candidate_points),
+            record.predicted_feasibility,
+        )
+
+
+def test_model_fit_and_acquisition_row_budgets_stop_with_their_statuses() -> None:
+    """The fit and row budgets stop the run with their own statuses and keep truthful records.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Without constraints, each iteration needs at most the objective fit. With two fits, the
+    initial fit and the refit after batch 1 use the budget; iteration 2 runs with the current
+    model, and its refit is denied, so its record keeps no new model and the result keeps
+    none. The fixture optimizer calls no acquisition, so each candidate costs one scoring row.
+    With four rows, iteration 1 uses three rows; iteration 2 starts with one row left, scores
+    its first candidate, and the second request is denied, so iteration 2 keeps no record.
+
+    Regression: a budget ignored, a misattributed status, or a stale model reported as current.
+    """
+    fits: list[int] = []
+
+    def trainer(points: FloatArray, values: FloatArray, options: BayesianOptions) -> object:
+        """Record one fit and return the nearest-neighbor model.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Training designs.
+        values : FloatArray
+            Training values.
+        options : BayesianOptions
+            Options of the run; unused.
+
+        Returns
+        -------
+        object
+            The fitted nearest-neighbor model.
+        """
+        fits.append(points.shape[0])
+        return NearestNeighborModel(points, values)
+
+    common = {
+        "sampling_function": two_trial_batches(),
+        "acquisition_optimizer": keep_start,
+        "model_trainer": trainer,
+    }
+    fit_limited = bayesian_optimization(
+        forbidden_interval_problem(constrained=False),
+        options=fixture_options(max_model_fits=2, max_iterations=3),
+        **common,  # type: ignore[arg-type]
+    )
+    assert fit_limited.status == "max_model_fits"
+    assert fit_limited.n_iterations == 2
+    assert fit_limited.history[1].surrogate is None
+    assert fit_limited.surrogate is None
+    assert fit_limited.model_fits == len(fits) == 2
+    assert not fit_limited.useful_completion
+    common["sampling_function"] = two_trial_batches()
+    row_limited = bayesian_optimization(
+        forbidden_interval_problem(constrained=False),
+        options=fixture_options(max_acquisition_rows=4, max_iterations=3),
+        **common,  # type: ignore[arg-type]
+    )
+    assert row_limited.status == "max_acquisition_rows"
+    assert row_limited.n_iterations == 1
+    assert len(row_limited.history) == 1
+    assert row_limited.acquisition_rows == 4
+    assert not row_limited.useful_completion
+
+
+def test_warm_started_fit_starts_at_the_previous_fitted_values() -> None:
+    """A warm-started refit starts its likelihood search at the previous fitted values.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    One iteration with retained models fits the initial model and refits after the batch.
+    With warm starts, the refit equals a direct fit of the three observations that starts at
+    the hyperparameters of the initial model; without them, it equals the default fit.
+
+    Regression: the warm start is ignored, or it applies without the option.
+    """
+    runs = {
+        warm: bayesian_optimization(
+            forbidden_interval_problem(constrained=False),
+            options=fixture_options(max_iterations=1, warm_start_hyperparameters=warm),
+            sampling_function=two_trial_batches(),
+            acquisition_optimizer=keep_start,
+        )
+        for warm in (True, False)
+    }
+    for warm, result in runs.items():
+        initial = cast(GaussianProcess, result.initial_surrogate)
+        final = cast(GaussianProcess, result.surrogate)
+        start = (
+            {
+                "length_scale": initial.length_scale,
+                "signal_variance": initial.signal_variance,
+                "noise": initial.noise,
+            }
+            if warm
+            else {}
+        )
+        expected = GaussianProcess.fit(
+            result.evaluated_points, result.evaluated_objectives, **start
+        )
+        assert final.length_scale == expected.length_scale
+        assert final.signal_variance == expected.signal_variance
+        assert final.noise == expected.noise
+
+
+def test_bayesian_feasibility_options_reject_unused_or_conflicting_inputs() -> None:
+    """Conflicting or unused modeled-feasibility inputs raise before any model callback.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The option checks need no problem. The problem checks use the constraint sources: a problem
+    without constraints, one with an equality callback, and a model trainer with warm starts
+    raise before any callback runs. A combined callback reveals its equality column only after
+    the initial evaluation, so it raises then, before the first model fit.
+
+    Regression: a conflicting option is accepted, or an unsupported problem reaches a callback.
+    """
+    for changes, message in (
+        ({"warm_start_hyperparameters": True, "fit_hyperparameters": False}, "requires fit"),
+        ({"modeled_feasibility": True, "use_surrogate_constraints": True}, "exclusive"),
+        ({"modeled_feasibility": True, "acquisition_gradient": "analytic"}, "does not support"),
+        ({"max_model_fits": 0}, "max_model_fits"),
+        ({"max_acquisition_rows": 0}, "max_acquisition_rows"),
+    ):
+        with pytest.raises(ValueError, match=message):
+            BayesianOptions(**changes)  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="modeled_feasibility must be a boolean"):
+        BayesianOptions(modeled_feasibility=1)  # type: ignore[arg-type]
+
+    def forbidden(*args: object, **kwargs: object) -> NoReturn:
+        """Fail when a callback runs before an input error.
+
+        Parameters
+        ----------
+        *args : object
+            Callback arguments.
+        **kwargs : object
+            Callback keywords.
+
+        Returns
+        -------
+        NoReturn
+            Does not return.
+
+        Raises
+        ------
+        AssertionError
+            Always.
+        """
+        raise AssertionError("no callback may run")
+
+    guarded = OptimizationProblem.from_bounds(
+        objective=forbidden, initial_design=[[0.5]], lower=[0.0], upper=[1.0]
+    )
+    with pytest.raises(ValueError, match="requires inequality constraints"):
+        bayesian_optimization(guarded, options=BayesianOptions(modeled_feasibility=True))
+    with_equality = OptimizationProblem.from_bounds(
+        objective=forbidden,
+        initial_design=[[0.5]],
+        lower=[0.0],
+        upper=[1.0],
+        constraints=NonlinearConstraints(inequality=forbidden, equality=forbidden),
+    )
+    with pytest.raises(ValueError, match="inequality constraints only"):
+        bayesian_optimization(with_equality, options=BayesianOptions(modeled_feasibility=True))
+    with pytest.raises(ValueError, match="model_trainer owns"):
+        bayesian_optimization(
+            guarded,
+            options=BayesianOptions(warm_start_hyperparameters=True),
+            model_trainer=forbidden,
+        )
+    combined = OptimizationProblem.from_bounds(
+        objective=lambda points: points[:, 0],
+        initial_design=[[0.25], [0.75]],
+        lower=[0.0],
+        upper=[1.0],
+        constraints=NonlinearConstraints(
+            combined=lambda points: (points[:, :1] - 0.5, points[:, :1] - 0.25)
+        ),
+    )
+    with pytest.raises(ValueError, match="inequality constraints only"):
+        bayesian_optimization(
+            combined,
+            options=BayesianOptions(modeled_feasibility=True, initial_evaluations=2),
+            model_trainer=forbidden,
+        )

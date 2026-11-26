@@ -85,25 +85,28 @@ A script run and a plain function call print, save, and show the same output.
 - The run folder holds `Console Output.txt`, a copy of the console output while the run folder is open.
   It also holds the saved figures and copied input data, such as the X-Ray workbook or the case table of tutorial 07.
   `coefficient_extraction.py` also saves its recovered coefficients there as `coefficients.json`.
-  Tutorials 02 to 10, twelve `simple_examples` scripts (`programming_solver_demos.py`, `pareto_search_demo.py`,
+  Tutorials 02 to 10, thirteen `simple_examples` scripts (`programming_solver_demos.py`, `pareto_search_demo.py`,
   `point_gradient_search.py`, `point_constrained_search.py`, `point_population_search.py`,
   `benchmarking_solution_compensation_spaces.py`, `two_ellipses_box_requirement_space.py`,
   `two_ellipses_component_requirement_space.py`, `data_to_model_to_solution_space.py`,
-  `hollow_sphere_component_solution_spaces.py`, `hollow_sphere_projection.py`, and `hollow_sphere_surrogate_comparison.py`),
-  fourteen `application_examples` scripts (`bead_slide_solution_spaces.py`, `crash_box_solution_space.py`,
+  `hollow_sphere_component_solution_spaces.py`, `hollow_sphere_projection.py`, `hollow_sphere_surrogate_comparison.py`,
+  and `bayesian_feasibility_search.py`),
+  fifteen `application_examples` scripts (`bead_slide_solution_spaces.py`, `crash_box_solution_space.py`,
   `crash_score_landscape.py`, `crash_point_optimization.py`, `xray_session.py`, `xray_stored_data.py`,
   `truss_bar_property_solution_spaces.py`, `truss_movable_node_optimization.py`, `truss_movable_node_solution_spaces.py`,
   `continuous_area_stiffness.py`, `truss_bar_restrictions.py`, `two_bar_truss_closed_form.py`, `springs_series_parallel.py`,
-  and `two_link_beams.py`), and ten `research_studies` scripts (`compensation_evaluation_order.py`,
-  `component_ball_volume_fraction.py`, `growth_rate_update_factors.py`, `candidate_space_geometry.py`,
-  `partial_commonality_score.py`, `trimming_method_schematics.py`, `trimming_slack.py`, `product_family_scaling.py`,
-  `uav_compensation_benchmark.py`, and `product_family_ellipses.py`)
-  also write `Results.json`, their settings and numerical results in one strict JSON file
+  `two_link_beams.py`, and the drone product-family study `uav_product_family.py`), and ten `research_studies` scripts
+  (`compensation_evaluation_order.py`, `component_ball_volume_fraction.py`, `growth_rate_update_factors.py`,
+  `candidate_space_geometry.py`, `partial_commonality_score.py`, `trimming_method_schematics.py`, `trimming_slack.py`,
+  `product_family_scaling.py`, `uav_compensation_benchmark.py`, and
+  `product_family_ellipses.py`) also write `Results.json`, their settings and numerical results in one strict JSON file
   (see [Run results files](../packages/designoptpy-core/README.md#run-results-files)).
   The compensation study `benchmarking_solution_compensation_spaces.py` replaces its `Results.json` after each finished run,
   so a failed study keeps its finished runs.
   `product_family_scaling.py`, `uav_compensation_benchmark.py`, and `product_family_ellipses.py` replace the file after each
   finished unit of work (each enumerated variant count, each run, and each method), so it always holds the finished work.
+  The drone product-family study also writes one checkpoint per product, `checkpoint-product-<p>.json`, and its `Results.json` holds the figure data,
+  so `redraw_figures` (or `--redraw RESULTS_FILE`) draws the figures of a saved run again without any search.
   The run folder never holds copies of source files.
 - An example with figures saves them in the run folder as Portable Network Graphics (PNG) files.
   The continuous-area, bead-slide solution-space, and drone product-family studies also save each figure as a PDF file.
@@ -129,7 +132,7 @@ These scripts have figures or a window:
 | Folder | Scripts with figures or a window |
 | --- | --- |
 | [tutorials](tutorials/README.md) | `tutorial_02_box_solution_space.py`, `tutorial_03_surrogate_model.py`, `tutorial_04_multi_fidelity.py`, `tutorial_05_compensation.py`, `tutorial_06_point_optimization.py`, `tutorial_07_batch_analysis.py`, `tutorial_08_requirement_spaces.py`, `tutorial_09_component_solution_space.py`, and `starting_recipes.py` |
-| [simple_examples](simple_examples/README.md) | `inspect_optimization_decisions.py`, `data_to_model_to_solution_space.py`, `steepest_descent.py`, `surrogate_regression.py`, `visualize_benchmark_functions.py`, `benchmarking_surrogate.py`, `benchmarking_solution_compensation_spaces.py`, `trimming_proposals.py`, `growth_and_measure_alternatives.py`, `candidate_region_growth_and_update.py`, `product_sampling_comparison.py`, `product_family_component_sharing.py`, `product_family_shared_intervals.py`, `product_family_box_optimization.py`, `surrogate_mapping_equivalence.py`, `surrogate_cross_validation_plots.py`, `surrogate_svm_classifier_views.py`, `hollow_sphere_component_solution_spaces.py`, `hollow_sphere_projection.py`, `hollow_sphere_surrogate_comparison.py`, `two_ellipses_box_requirement_space.py`, and `two_ellipses_component_requirement_space.py`; the point-optimization lessons `point_gradient_search.py`, `point_constrained_search.py`, `point_population_search.py`, `programming_solver_demos.py`, `pareto_search_demo.py`, `point_progress_views.py`, and `population_progress_views.py`; and the numerical tool demos `convex_hull_membership.py`, `ellipse_classification.py`, `bounding_box_samples.py`, `sampling_methods.py`, `runge_kutta_oscillator.py`, `signal_filtering.py`, `color_gallery.py`, and `performance_score_contour.py` |
+| [simple_examples](simple_examples/README.md) | `inspect_optimization_decisions.py`, `data_to_model_to_solution_space.py`, `steepest_descent.py`, `surrogate_regression.py`, `visualize_benchmark_functions.py`, `benchmarking_surrogate.py`, `benchmarking_solution_compensation_spaces.py`, `trimming_proposals.py`, `growth_and_measure_alternatives.py`, `candidate_region_growth_and_update.py`, `product_sampling_comparison.py`, `product_family_component_sharing.py`, `product_family_shared_intervals.py`, `product_family_box_optimization.py`, `surrogate_mapping_equivalence.py`, `surrogate_cross_validation_plots.py`, `surrogate_svm_classifier_views.py`, `hollow_sphere_component_solution_spaces.py`, `hollow_sphere_projection.py`, `hollow_sphere_surrogate_comparison.py`, `two_ellipses_box_requirement_space.py`, and `two_ellipses_component_requirement_space.py`; the point-optimization lessons `point_gradient_search.py`, `point_constrained_search.py`, `point_population_search.py`, `programming_solver_demos.py`, `pareto_search_demo.py`, `point_progress_views.py`, `population_progress_views.py`, and `bayesian_feasibility_search.py`; and the numerical tool demos `convex_hull_membership.py`, `ellipse_classification.py`, `bounding_box_samples.py`, `sampling_methods.py`, `runge_kutta_oscillator.py`, `signal_filtering.py`, `color_gallery.py`, and `performance_score_contour.py` |
 | [application_examples](application_examples/README.md) | `continuous_area_stiffness.py`, `bead_slide_solution_spaces.py`, `crash_box_solution_space.py`, `crash_score_landscape.py`, `crash_point_optimization.py`, `truss_analysis_cases.py`, `truss_bar_restrictions.py`, `truss_bar_property_solution_spaces.py`, `truss_movable_node_optimization.py`, `truss_movable_node_solution_spaces.py`, `springs_series_parallel.py`, `uav_product_family.py`, `xray_session.py`, and `xray_stored_data.py` |
 | [research_studies](research_studies/README.md) | `compensation_evaluation_order.py`, `component_ball_volume_fraction.py`, `growth_rate_update_factors.py`, `candidate_space_geometry.py`, `partial_commonality_score.py`, `trimming_method_schematics.py`, `trimming_slack.py`, `product_family_scaling.py`, `uav_compensation_benchmark.py`, and `product_family_ellipses.py` |
 
@@ -279,6 +282,7 @@ The [tutorial guide](tutorials/README.md#relative-run-times) compares the tutori
 | `simple_examples/programming_solver_demos.py` | about 3.6 | none | short |
 | `simple_examples/candidate_region_growth_and_update.py` | about 3.8 | none | short |
 | `simple_examples/two_ellipses_component_requirement_space.py` | about 4 | none | short |
+| `simple_examples/bayesian_feasibility_search.py` | about 4.4 | none | short |
 | `simple_examples/population_progress_views.py` | about 4.6 | none | short |
 | `simple_examples/visualize_benchmark_functions.py` | about 6 | about 3 | short |
 | `simple_examples/sampling_methods.py` | about 7 | none | short |
@@ -322,6 +326,10 @@ come from a later session (2026-11-26) with a heavier and more variable load:
 the reference run took 3.2 s to 11 s there. Each value is the shortest run of the study divided by the shortest
 of 16 reference runs of the same session: the shortest of nine or more runs for the short study and the fast first run,
 and one run for the default drone study. Read them as rough ratios.
+
+The row of `bayesian_feasibility_search.py` was measured on 2026-11-26 while parallel work loaded the computer: five runs of the
+lesson, each directly after a run of `solution_space_sphere.py`; the ratio divides the shortest lesson run (11.5 s) by the shortest
+reference run (2.6 s).
 
 The rows of `surrogate_regression.py` and `steepest_descent.py` were measured on 2026-11-25: the shortest of two runs each,
 between three runs of the reference on the same computer under heavy load.

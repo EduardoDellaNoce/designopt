@@ -20,10 +20,17 @@ design, called the incumbent, first. It verifies the solver proposal, called the
 second. A point passes when it meets all of these conditions:
 
 - It is a finite vector inside the exact bounds.
+- Its linear residuals ``A @ x - b`` and ``E @ x - e``, when the subproblem has linear rows, are
+  finite, the inequalities are at most ``feasibility_tolerance``, and the absolute equalities
+  are at most ``feasibility_tolerance``.
 - It lies in every required region.
 - Its inequality residuals are at most ``feasibility_tolerance``.
 - Its absolute equality residuals are at most ``feasibility_tolerance``.
 - Its recomputed cost is finite.
+
+Linear rows reach the solver as residual columns after the raw columns: ``A @ x - b`` after the
+inequalities and ``E @ x - e`` after the equalities. A nonfinite linear column (an overflowing
+product) reaches the solver as ``+1``, a violated row; the check still rejects that point.
 
 The solver's reported cost is not evidence, so the workflow ignores it. The proposal replaces
 the start only for a strictly lower recomputed cost. Equal costs keep the start. The evidence
@@ -50,9 +57,11 @@ from collections.abc import Callable, Mapping
 from typing import Protocol, cast
 
 import numpy as np
+from numpy.typing import ArrayLike
 
 from designoptpy.core.arrays import FloatArray, as_float_array, as_vector
 from designoptpy.core.evaluation import finite_solver_residuals
+from designoptpy.sso.family.assignments import AssignmentScheme
 from designoptpy.sso.family.polyhedral import DEFAULT_FEASIBILITY_TOLERANCE
 from designoptpy.sso.family.search_state import (
     CheckSource,
@@ -66,6 +75,8 @@ type ScalarObjective = Callable[[FloatArray], float]
 type InequalityConstraint = Callable[[FloatArray], FloatArray]
 type EqualityConstraint = Callable[[FloatArray], FloatArray]
 type MembershipCheck = Callable[[FloatArray], bool]
+type LinearRows = tuple[FloatArray, FloatArray]
+type AssignmentLinearRows = Mapping[AssignmentScheme, tuple[ArrayLike, ArrayLike]]
 
 
 class BoundedOptimizer(Protocol):
@@ -544,6 +555,227 @@ def _finite_solver_inequality(
     return evaluate
 
 
+def _linear_rows(value: object, name: str) -> LinearRows | None:
+    """Validate one pair of linear rows ``(A, b)`` and return read-only float64 copies.
+
+    The rows describe ``A @ x <= b`` or ``E @ x = e`` on one design vector. The column count is
+    not checked here, because only the search knows the design width.
+
+    Parameters
+    ----------
+    value : object
+        ``None``, or a pair ``(A, b)``: a real matrix ``A`` of shape ``(n_rows, n_columns)`` and
+        a real vector ``b`` with one right-hand side per row. Both must be finite.
+    name : str
+        Argument name used in error messages.
+
+    Returns
+    -------
+    tuple[FloatArray, FloatArray] | None
+        Read-only copies ``(A, b)`` with ``b`` flattened, or ``None`` for ``None``.
+
+    Raises
+    ------
+    ValueError
+        If ``value`` is not a pair, ``A`` is not a matrix with one ``b`` per row, an entry is
+        complex, or an entry is not finite.
+    """
+    if value is None:
+        return None
+    if not isinstance(value, tuple | list) or len(value) != 2:
+        raise ValueError(f"{name} must be (A, b) with one b per row")
+    matrix = as_float_array(value[0], name="A")
+    vector = as_float_array(value[1], name="b").reshape(-1)
+    if matrix.ndim != 2 or matrix.shape[0] != vector.size:
+        raise ValueError(f"{name} must be (A, b) with one b per row")
+    if not (np.all(np.isfinite(matrix)) and np.all(np.isfinite(vector))):
+        raise ValueError(f"{name} must be finite")
+    matrix, vector = matrix.copy(), vector.copy()
+    matrix.setflags(write=False)
+    vector.setflags(write=False)
+    return matrix, vector
+
+
+def _assignment_linear_rows(
+    value: object, name: str, *, variant_count: int, width: int | None
+) -> dict[AssignmentScheme, LinearRows] | None:
+    """Validate the linear rows of a family cost search, given per sharing assignment.
+
+    A packed family design has one block of ``width`` coordinates per group, in group-label
+    order, so the column count of the rows of an assignment is ``width`` times its number of
+    groups. The function checks every entry before any solve, so a malformed row set never
+    reaches a cost callback.
+
+    Parameters
+    ----------
+    value : object
+        ``None``, or a mapping from :class:`AssignmentScheme` keys to pairs ``(A, b)``. An entry
+        whose value is ``None`` has no rows.
+    name : str
+        Argument name used in error messages.
+    variant_count : int
+        Number of product variants; every key must have this width.
+    width : int | None
+        Number of coordinates of one group block, or ``None`` to skip the column check (a
+        family without variants, where no solve can follow).
+
+    Returns
+    -------
+    dict[AssignmentScheme, tuple[FloatArray, FloatArray]] | None
+        Read-only rows per assignment, or ``None`` for ``None``.
+
+    Raises
+    ------
+    TypeError
+        If ``value`` is not a mapping or a key is not an ``AssignmentScheme``.
+    ValueError
+        If a key width differs from ``variant_count``, a pair is malformed (see
+        :func:`_linear_rows`), or a matrix has another column count than the packed design.
+    """
+    if value is None:
+        return None
+    if not isinstance(value, Mapping) or not all(
+        isinstance(key, AssignmentScheme) for key in value
+    ):
+        raise TypeError(f"{name} must map AssignmentScheme keys to (A, b) pairs")
+    rows: dict[AssignmentScheme, LinearRows] = {}
+    for key, pair in value.items():
+        if len(key.groups) != variant_count:
+            raise ValueError(f"{name} assignments must match the number of product variants")
+        checked = _linear_rows(pair, name)
+        if checked is None:
+            continue
+        if width is not None and checked[0].shape[1] != width * key.number_of_groups:
+            raise ValueError(
+                f"{name} of an assignment must have one column per packed design variable"
+            )
+        rows[key] = checked
+    return rows
+
+
+def _linear_residuals(design: FloatArray, rows: LinearRows | None) -> FloatArray:
+    """Return the linear residuals ``A @ design - b`` of one design.
+
+    A finite design can still give a nonfinite residual when a product overflows: the row
+    ``[max, -max]`` at ``[2, 1.5]`` gives ``inf - inf = NaN``. Such values are returned without a
+    warning, so the caller decides how to treat them.
+
+    Parameters
+    ----------
+    design : FloatArray, shape (n_columns,)
+        Design vector.
+    rows : tuple[FloatArray, FloatArray] | None
+        Validated rows ``(A, b)`` with ``n_columns`` columns, or ``None``.
+
+    Returns
+    -------
+    FloatArray, shape (n_rows,)
+        One residual per row; a residual at or below zero satisfies an inequality row. An
+        empty vector for ``None``.
+    """
+    if rows is None:
+        return np.empty(0, dtype=np.float64)
+    matrix, rhs = rows
+    with np.errstate(over="ignore", invalid="ignore"):
+        residuals: FloatArray = np.asarray(matrix @ design - rhs, dtype=np.float64)
+    return residuals
+
+
+def _linear_check(
+    design: FloatArray,
+    linear_inequalities: LinearRows | None,
+    linear_equalities: LinearRows | None,
+    feasibility_tolerance: float,
+) -> tuple[RejectionReason | None, FloatArray | None, FloatArray | None]:
+    """Check one design against hard linear rows and return the reason and the residuals.
+
+    Every family search applies this one rule, so a design that one step accepts passes every
+    later check of the same rows. The residuals carry no placeholder. A nonfinite residual
+    rejects the design, because an overflowing product proves nothing about the exact
+    residual: the rule is conservative.
+
+    Parameters
+    ----------
+    design : FloatArray, shape (n_columns,)
+        Finite design vector.
+    linear_inequalities, linear_equalities : tuple[FloatArray, FloatArray] | None
+        Validated rows ``(A, b)`` of ``A @ x <= b`` and ``(E, e)`` of ``E @ x = e``, or ``None``.
+    feasibility_tolerance : float
+        Absolute allowance of each residual.
+
+    Returns
+    -------
+    tuple[RejectionReason | None, FloatArray | None, FloatArray | None]
+        ``None`` when the design passes; otherwise ``"nonfinite-linear-residual"`` (a NaN or
+        infinite residual), ``"linear-inequality"`` (an inequality residual above the
+        tolerance), or ``"linear-equality"`` (an absolute equality residual above it), in this
+        order. Then the inequality and the equality residuals, ``None`` for an absent group.
+    """
+    inequality = (
+        None if linear_inequalities is None else _linear_residuals(design, linear_inequalities)
+    )
+    equality = None if linear_equalities is None else _linear_residuals(design, linear_equalities)
+    reason: RejectionReason | None = None
+    present = [values for values in (inequality, equality) if values is not None]
+    if not all(bool(np.all(np.isfinite(values))) for values in present):
+        reason = "nonfinite-linear-residual"
+    elif inequality is not None and np.any(inequality > feasibility_tolerance):
+        reason = "linear-inequality"
+    elif equality is not None and np.any(np.abs(equality) > feasibility_tolerance):
+        reason = "linear-equality"
+    return reason, inequality, equality
+
+
+def _with_linear_columns(
+    function: Callable[[FloatArray], FloatArray] | None, rows: LinearRows | None
+) -> Callable[[FloatArray], FloatArray] | None:
+    """Append the linear residual columns of ``rows`` to the solver residuals of ``function``.
+
+    The raw columns keep their positions and the linear columns follow them. A nonfinite
+    linear column (NaN, ``+inf``, or ``-inf``) becomes ``+1``, a violated row, so the solver
+    arithmetic stays finite. The placeholder carries the conservative verdict of the check:
+    a point whose residual overflows is not accepted.
+
+    Parameters
+    ----------
+    function : callable or None
+        Solver residual function of one design, or ``None`` for no raw columns.
+    rows : tuple[FloatArray, FloatArray] | None
+        Validated linear rows, or ``None``.
+
+    Returns
+    -------
+    callable or None
+        ``function`` itself when there are no linear rows; ``None`` when neither part has a
+        column; otherwise a function that returns ``[function(x), A @ x - b]``.
+    """
+    if rows is None or rows[1].size == 0:
+        return function
+
+    def evaluate(design: FloatArray) -> FloatArray:
+        """Return the raw solver columns followed by the finite linear columns.
+
+        Parameters
+        ----------
+        design : FloatArray, shape (n_variables,)
+            Design proposed by the solver.
+
+        Returns
+        -------
+        FloatArray
+            Raw columns, then ``A @ x - b`` with nonfinite entries replaced by ``+1``.
+        """
+        values = np.asarray(design, dtype=np.float64)
+        linear = _linear_residuals(values, rows)
+        linear = np.where(np.isfinite(linear), linear, 1.0)
+        if function is None:
+            return linear
+        raw = as_float_array(function(values), name="optimizer constraint").reshape(-1)
+        return np.concatenate((raw, linear))
+
+    return evaluate
+
+
 def _check_point(
     design: FloatArray | None,
     lower_bounds: FloatArray,
@@ -553,13 +785,22 @@ def _check_point(
     equality: EqualityConstraint | None,
     membership: MembershipCheck | None,
     feasibility_tolerance: float,
+    *,
+    linear_inequalities: LinearRows | None = None,
+    linear_equalities: LinearRows | None = None,
 ) -> SubproblemCheck:
     """Apply the verification checks to one point in a fixed order and record the result.
 
     The checks stop at the first failure. They run in this order: a finite design exists, the
-    exact bounds, region membership, finite equality residuals, inequalities at most
-    ``feasibility_tolerance``, absolute equalities at most ``feasibility_tolerance``, and a
-    finite recomputed cost. The objective runs only after every feasibility check.
+    exact bounds, the linear rows, region membership, finite equality residuals, inequalities
+    at most ``feasibility_tolerance``, absolute equalities at most ``feasibility_tolerance``,
+    and a finite recomputed cost. The objective runs only after every feasibility check.
+
+    The linear check computes ``A @ x - b`` and ``E @ x - e`` without placeholders. A nonfinite
+    entry gives ``"nonfinite-linear-residual"``; otherwise an inequality residual above
+    ``feasibility_tolerance`` gives ``"linear-inequality"``; otherwise an absolute equality
+    residual above it gives ``"linear-equality"``. Every check that reaches this step records
+    both vectors, ``None`` for an absent group.
 
     Parameters
     ----------
@@ -577,6 +818,9 @@ def _check_point(
         Authoritative region-membership check without tolerance, or ``None``.
     feasibility_tolerance : float
         Absolute residual allowance.
+    linear_inequalities, linear_equalities : tuple[FloatArray, FloatArray] | None, keyword-only
+        Validated rows ``(A, b)`` of ``A @ x <= b`` and ``(E, e)`` of ``E @ x = e`` with one
+        column per design coordinate, or ``None`` (default).
 
     Returns
     -------
@@ -592,8 +836,25 @@ def _check_point(
         return SubproblemCheck(None, False, "invalid-design")
     if np.any(design < lower_bounds) or np.any(design > upper_bounds):
         return SubproblemCheck(design, False, "bounds")
+    linear_reason, linear_inequality, linear_equality = _linear_check(
+        design, linear_inequalities, linear_equalities, feasibility_tolerance
+    )
+    if linear_reason is not None:
+        return SubproblemCheck(
+            design,
+            False,
+            linear_reason,
+            linear_inequality=linear_inequality,
+            linear_equality=linear_equality,
+        )
     if membership is not None and not membership(design):
-        return SubproblemCheck(design, False, "membership")
+        return SubproblemCheck(
+            design,
+            False,
+            "membership",
+            linear_inequality=linear_inequality,
+            linear_equality=linear_equality,
+        )
     inequality_values = (
         np.empty(0, dtype=np.float64)
         if inequality is None
@@ -615,7 +876,13 @@ def _check_point(
         reason = "nonlinear-equality"
     if reason is not None:
         return SubproblemCheck(
-            design, False, reason, inequality=inequality_values, equality=equality_values
+            design,
+            False,
+            reason,
+            inequality=inequality_values,
+            equality=equality_values,
+            linear_inequality=linear_inequality,
+            linear_equality=linear_equality,
         )
     value = as_float_array(objective(design), name="objective")
     if value.ndim:
@@ -627,8 +894,19 @@ def _check_point(
             "invalid-cost",
             inequality=inequality_values,
             equality=equality_values,
+            linear_inequality=linear_inequality,
+            linear_equality=linear_equality,
         )
-    return SubproblemCheck(design, True, None, float(value), inequality_values, equality_values)
+    return SubproblemCheck(
+        design,
+        True,
+        None,
+        float(value),
+        inequality_values,
+        equality_values,
+        linear_inequality=linear_inequality,
+        linear_equality=linear_equality,
+    )
 
 
 def _solve_bounded_subproblem(
@@ -644,6 +922,8 @@ def _solve_bounded_subproblem(
     membership: MembershipCheck | None = None,
     feasibility_tolerance: float = DEFAULT_FEASIBILITY_TOLERANCE,
     reuse_observations: bool = False,
+    linear_inequalities: LinearRows | None = None,
+    linear_equalities: LinearRows | None = None,
 ) -> SubproblemResult:
     """Solve one bounded family subproblem and verify the start and the proposal.
 
@@ -653,11 +933,16 @@ def _solve_bounded_subproblem(
 
     1. The function calls the optimizer from the start design. The optimizer receives the raw
        objective, the inequality residuals with finite placeholders (``-inf`` as ``-1``,
-       ``+inf`` as ``+1``), the raw equality residuals, and the expanded option mapping.
+       ``+inf`` as ``+1``) followed by the linear inequality columns ``A @ x - b``, the raw
+       equality residuals followed by the linear equality columns ``E @ x - e``, and the
+       expanded option mapping. A nonfinite linear column reaches the optimizer as ``+1``.
+       A custom optimizer therefore receives the linear rows inside its constraint callables.
     2. It checks the start design (the incumbent) and then the proposal (the candidate) with
-       the raw values: the exact bounds, region membership, inequalities at most
-       ``feasibility_tolerance``, absolute equalities at most ``feasibility_tolerance``, and a
-       finite recomputed cost. It ignores the solver's reported cost.
+       the raw values: the exact bounds, the linear rows (every residual finite, inequalities
+       and absolute equalities at most ``feasibility_tolerance``), region membership,
+       inequalities at most ``feasibility_tolerance``, absolute equalities at most
+       ``feasibility_tolerance``, and a finite recomputed cost. It ignores the solver's
+       reported cost.
     3. It returns the accepted start, unless the accepted proposal has a strictly lower
        recomputed cost. Equal costs keep the start.
 
@@ -692,6 +977,10 @@ def _solve_bounded_subproblem(
         Whether the cost, inequality, and equality functions reuse exact observations within
         this solve. The memo holds one entry per distinct requested design and ends with the
         solve. It assumes deterministic functions of the design.
+    linear_inequalities, linear_equalities : tuple[FloatArray, FloatArray] | None, keyword-only
+        Validated rows ``(A, b)`` of ``A @ x <= b`` and ``(E, e)`` of ``E @ x = e`` with one
+        column per design coordinate, or ``None`` (default). They are hard requirements of the
+        returned design, within ``feasibility_tolerance``.
 
     Returns
     -------
@@ -711,6 +1000,10 @@ def _solve_bounded_subproblem(
     solver's convergence report is not a certificate of feasibility, and verification does not
     prove that the solver found a global optimum. The tolerance applies once, at this
     comparison; the solver residuals contain no allowance.
+
+    Linear rows are exact under the linearization of SLSQP, so residual columns serve a local
+    solver as well as linear constraints. The rows never certify infeasibility: rows that
+    exclude every checked point give ``design=None`` and ``cost=inf``, a search miss.
     """
     if reuse_observations:
         # One memo per function and solve: the checks below read what the solver observed.
@@ -723,8 +1016,10 @@ def _solve_bounded_subproblem(
         initial_design,
         lower_bounds,
         upper_bounds,
-        _finite_solver_inequality(inequality),
-        equality,
+        # The linear columns follow the finite placeholders of the raw columns, so a nonfinite
+        # linear column cannot reach the NaN check of the raw residuals.
+        _with_linear_columns(_finite_solver_inequality(inequality), linear_inequalities),
+        _with_linear_columns(equality, linear_equalities),
         **dict(optimizer_options or {}),
     )
     if proposal.design is not None and proposal.design.size != lower_bounds.size:
@@ -739,6 +1034,8 @@ def _solve_bounded_subproblem(
             equality,
             membership,
             feasibility_tolerance,
+            linear_inequalities=linear_inequalities,
+            linear_equalities=linear_equalities,
         )
         for point in (initial_design, proposal.design)
     ]

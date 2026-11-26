@@ -22,6 +22,7 @@ import pytest
 from matplotlib.colors import to_hex
 from numpy.typing import ArrayLike
 from PIL import Image
+from point_bayesian_feasibility_fixtures import modeled_feasibility_run
 from point_plot_fixtures import bayesian_stage_result
 
 from designoptpy.core.arrays import FloatArray
@@ -31,6 +32,7 @@ from designoptpy.point.methods.bayesian_optimization import (
     GaussianProcessPrediction,
     SurrogateModel,
     bayesian_optimization,
+    expected_improvement,
     probability_of_improvement,
 )
 from designoptpy.point.plotting import (
@@ -600,3 +602,79 @@ def test_an_overflowing_band_is_an_input_error() -> None:
         np.testing.assert_allclose(
             np.array([heights.min(), heights.max()]), np.array([-1.96e307, 1.96e307])
         )
+
+
+def test_progress_views_label_the_feasibility_score_of_each_iteration() -> None:
+    """The progress views name and draw the feasibility score that each iteration optimized.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The modeled-feasibility fixture has two records: iteration 1 seeks feasibility (kind
+    ``"feasibility"``), iteration 2 weights expected improvement by the probability of
+    feasibility (kind ``"feasibility_weighted"``). Each frame draws the score of its record
+    with the retained feasibility model, so the curves equal the probability, and the expected
+    improvement times the probability, on the 16-point grid. The history view draws one
+    series per kind: a square at iteration 1 and a diamond at iteration 2, with no line
+    between them, because the two scores have different meanings and scales. The
+    multiplication sign is math text, because the text font has no such glyph.
+
+    Regression: a feasibility-weighted score labeled as plain expected improvement, a frame
+    that draws another score than the search used, or a history line that joins scores of
+    different kinds.
+    """
+    result = modeled_feasibility_run()
+    frames = plot_bayesian_progress_1d(result, number_evaluation_points=16, objective_curve="omit")
+    grid = np.linspace(0.0, 1.0, 16).reshape(-1, 1)
+    first, second = (cast(BayesianIteration, record) for record in result.history)
+    times = r"$\times$"
+    expected_lines = {
+        1: (
+            "probability of\nfeasibility",
+            "acquisition: probability of feasibility (PF); no feasible observation yet",
+            "probability of feasibility (previous models)",
+        ),
+        2: (
+            f"EI {times} PF",
+            f"acquisition: expected improvement (EI) {times} probability of feasibility (PF)",
+            f"EI {times} PF (previous models)",
+        ),
+    }
+    assert first.previous_feasibility_model is not None
+    assert second.previous_feasibility_model is not None
+    assert second.previous_best_value is not None
+    expected_scores = {
+        1: first.previous_feasibility_model.probability(grid),
+        2: expected_improvement(
+            grid,
+            cast(SurrogateModel, second.previous_surrogate),
+            second.previous_best_value,
+            second.exploration,
+        )
+        * second.previous_feasibility_model.probability(grid),
+    }
+    for iteration, frame in zip((1, 2), frames[1:], strict=True):
+        acquisition_axis = frame.axes[1]
+        y_label, title, line_label = expected_lines[iteration]
+        assert acquisition_axis.get_ylabel() == y_label
+        assert acquisition_axis.get_title(loc="left").startswith(title)
+        (score_line,) = (line for line in acquisition_axis.lines if line.get_label() == line_label)
+        np.testing.assert_allclose(
+            score_line.get_ydata(), expected_scores[iteration], rtol=0.0, atol=1e-12
+        )
+    history = plot_bayesian_history(result)
+    acquisition_axis = history.axes[1]
+    assert acquisition_axis.get_ylabel() == "largest\nsearch score"
+    assert acquisition_axis.get_title(loc="left").splitlines()[1] == (
+        f"diamonds: acquisition {times} PF; squares: PF alone; PF: probability of feasibility"
+    )
+    series = {line.get_marker(): line for line in acquisition_axis.lines}
+    assert set(series) == {"D", "s"}
+    np.testing.assert_array_equal(series["s"].get_xdata(), [1.0])
+    np.testing.assert_array_equal(series["D"].get_xdata(), [2.0])

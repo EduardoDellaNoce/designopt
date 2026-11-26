@@ -68,7 +68,9 @@ from designoptpy.point.methods.augmented_lagrangian import (
 )
 from designoptpy.point.methods.bayesian_optimization import (
     AcquisitionOptimizerOutput,
+    BayesianAcquisitionKind,
     BayesianOptions,
+    FeasibilityModel,
     GaussianBasisName,
     GaussianKernelName,
     GaussianProcess,
@@ -249,6 +251,7 @@ __all__ = [
     "AugmentedLagrangianOptions",
     "AugmentedLagrangianResult",
     "BacktrackingOptions",
+    "BayesianAcquisitionKind",
     "BayesianOptimizationResult",
     "BayesianOptions",
     "BfgsInverseUpdateRecord",
@@ -268,6 +271,7 @@ __all__ = [
     "EvaluationBudget",
     "EvaluationBudgetExceededError",
     "EvaluationOptions",
+    "FeasibilityModel",
     "FeasibleStartOptions",
     "GaussNewtonIteration",
     "GaussNewtonOptions",

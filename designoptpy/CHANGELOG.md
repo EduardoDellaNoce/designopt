@@ -36,6 +36,24 @@ Each component distribution and the X-Ray application has its own changelog:
   at three designs, and prints them. Before, it returned three arrays. `dimension_scaled_sphere` returns `|x| - sqrt(n) / 2`,
   the signed radial distance to a sphere whose largest box is the unit-width cube `[-0.5, 0.5]^n` in every dimension `n`,
   an analytical reference for box searches.
+- Examples: the drone product-family study (`application_examples/uav_product_family.py`) saves its results. With a run folder it
+  writes `Results.json` (preview at its end; a complete run before the figures and again after them) and one checkpoint
+  `checkpoint-product-<p>.json` per finished product. The results hold the settings, the stored-design responses, the seeds, the
+  step times, the cost summary, and the figure data: the new plain record `UavFigureData` of
+  `application_examples/uav_product_family_results.py` with every value that a figure draws (regions as polytopes, assignments,
+  metaheuristic summaries, run histories). `draw_family_figures` takes a result or `UavFigureData` and draws only from the figure
+  data; the figures do not change. New `redraw_figures(results_file, ...)` and the script option `--redraw RESULTS_FILE` draw a
+  saved run again without any search. The redraw reads and checks the whole figure data first, also every length and width
+  that a figure relies on (for example one product space per product, and at most five products, one per product color), so a
+  malformed file raises `ValueError` with its key path and creates no folder. `grow_solution_spaces` takes `on_product`, called after each finished product.
+  `EvaluationSeries` moved to the results module. Before, the study wrote only the console log and the figures, and a figure
+  could be drawn only from a live result.
+- Examples: new lesson `examples/simple_examples/bayesian_feasibility_search.py` minimizes `(x - 0.5)^2` on `[0, 1]` outside the
+  forbidden interval `(0.3, 0.7)` with `BayesianOptions(modeled_feasibility=True)`. Both supplied initial designs are infeasible, so
+  the first iteration seeks feasibility (kind `"feasibility"`) and the later ones weight expected improvement by the probability of
+  feasibility (`"feasibility_weighted"`). It prints the counters, the best feasible observation beside the analytic optimum, and one
+  line per iteration, saves `bayesian_observations.png`, and writes `Results.json`. `--trial-batch-size N` sets the acquisition
+  starts per iteration (default 100).
 - Examples: ten new lessons teach the numerical tools with fixed inputs and printed reference values. Nine are in
   `examples/simple_examples/` (section "Numerical tool demos" of its README), and one is in `examples/application_examples/`.
   `convex_hull_membership.py` compares facet-normal and linear-programming hull membership, also for a segment without a hull.
