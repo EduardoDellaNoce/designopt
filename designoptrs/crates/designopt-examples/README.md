@@ -921,7 +921,8 @@ the call (`--no-case-figures`, `--figure-size`, `--no-metaheuristic-median`, `--
 option, also `--no-figures`, and `--no-save` are input errors. The figures read only the figure data, so a redraw gives
 the figures of the run, and a `Results.json` that DesignOptPy writes redraws too. `--no-show`, `--no-save`, and `--output DIRECTORY` work as for every lesson; all options can come in any order.
 The figure options set the DesignOptPy study options `create_figures`, `case_figures`, and `figures` (`UavFigureOptions`):
-`--no-figures` draws no figure, so a saved run keeps only its console record, and the start notice says so;
+`--no-figures` draws no figure; a saved run still writes its console record, the checkpoints, and `Results.json` with
+the figure data, so `--redraw` can draw the figures later, and the start notice names these files;
 `--no-case-figures` draws only the summary figures; `--figure-size WIDTHxHEIGHT` sets the size of the cost figure in
 pixels (default 640x440), every other figure keeps its proportion to it, and every text size scales by
 `min(WIDTH / 640, HEIGHT / 440)`, so the figures look like the default figures drawn larger or smaller (marker sizes

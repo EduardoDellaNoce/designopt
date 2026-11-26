@@ -241,8 +241,10 @@ pub struct UavStudyOptions {
     /// Keep the iteration records of every SSO search and the candidates of every GA run. Default true.
     /// The work counts stay available when false. The exhaustive family searches always keep their candidates.
     pub retain_history: bool,
-    /// Draw the figures of the run. Default true. False draws no figure, also with a run folder, and skips the
-    /// region reconstruction of the figures; the run then saves only its console record. `case_figures` keeps its
+    /// Draw the figures of the run. Default true. False draws no figure, also with a run folder. The binary
+    /// `application_uav_product_family` still rebuilds every region once for the figure data of `Results.json` when the
+    /// run has a run folder, so the saved run can be drawn later (`--redraw`); without a run folder it builds no figure
+    /// data. A saved run then holds its console record, the checkpoints, and `Results.json`. `case_figures` keeps its
     /// meaning when this setting is true. DesignOptPy has the same option name.
     pub create_figures: bool,
     /// With a run folder, also draw the case figures: one figure per assignment of each family search that had a

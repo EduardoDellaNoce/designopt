@@ -50,8 +50,9 @@
 //! (`--no-case-figures`, `--figure-size`, `--no-metaheuristic-median`, `--no-metaheuristic-runtime`,
 //! `--no-cost-parameters-in-title`); every other option is a study option and an input error, also `--no-figures`,
 //! and `--no-save` is an input error because the redraw saves SVG files only.
-//! `--no-figures` saves only the console record, and `--no-case-figures` saves only the summary figures (no
-//! assignment, convergence, or work-count figures). `--figure-size WIDTHxHEIGHT` sets the size of the cost figure
+//! `--no-figures` draws no figure: a saved run still writes the console record, the checkpoints, and `Results.json`
+//! with the figure data, so `--redraw` can draw its figures later. `--no-case-figures` saves only the summary figures
+//! (no assignment, convergence, or work-count figures). `--figure-size WIDTHxHEIGHT` sets the size of the cost figure
 //! in pixels; every other figure and the text keep their proportion to it. `--no-metaheuristic-median`,
 //! `--no-metaheuristic-runtime`, and `--no-cost-parameters-in-title` leave out the median lines, the runtime panel,
 //! and the cost parameters of the cost-figure titles. Built with the Cargo feature `figure-export`,
@@ -160,7 +161,7 @@ fn print_usage() {
   --no-metaheuristic             skip step 6
   --no-history                   keep no SSO iteration records and no GA candidates
   --report-every N               SSO progress line interval in iterations, 0 for none (50)
-  --no-figures                   draw no figure; a saved run keeps only its console record
+  --no-figures                   draw no figure; a saved run still writes its checkpoints and Results.json
   --no-case-figures              draw only the summary figures (no assignment, convergence, or work-count figures)
   --figure-size WIDTHxHEIGHT     size of the cost figure in pixels; the other figures and the text scale with it (640x440)
   --no-metaheuristic-median      draw no median line in the GA run distributions
