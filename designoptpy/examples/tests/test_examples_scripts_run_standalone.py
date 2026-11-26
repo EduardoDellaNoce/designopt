@@ -44,10 +44,11 @@ TUTORIAL_SCRIPTS = sorted(
     path for path in (EXAMPLES_ROOT / "tutorials").glob("*.py") if not path.name.startswith("_")
 )
 
-# Discover walkthroughs in both problem categories for the dedicated slow-test group.
+# Discover walkthroughs in both problem categories and the research studies for the dedicated
+# slow-test group.
 EXAMPLE_SCRIPTS = sorted(
     path
-    for category in ("application_examples", "simple_examples")
+    for category in ("application_examples", "research_studies", "simple_examples")
     for path in (EXAMPLES_ROOT / category).rglob("*.py")
     if not path.name.startswith("_")
 )
@@ -199,8 +200,8 @@ def test_example_script_runs_cleanly(script: Path) -> None:
 
     Notes
     -----
-    Each discovered application or simple example runs directly with captured subprocess
-    diagnostics.
+    Each discovered application example, research study, or simple example runs directly
+    with captured subprocess diagnostics.
 
     Regression: example main blocks depending on the repository working directory.
     """
