@@ -1255,11 +1255,12 @@ pub fn read_uav_figure_data(path: &Path) -> Result<UavFigureData> {
 /// Return the effective study settings as the `settings` value of the study files.
 ///
 /// Inputs: the study options and whether the run reads a caller catalogue folder. Output: one entry per option field
-/// under its Rust name; `seed_repair` and `figures` are nested objects with every field of their records (see
-/// [`seed_repair_value`] for the nested solver records of the seed repair); a `None` value is the unavailable tag;
-/// `shape_definition` is its option name and `workers` its thread count. A catalogue folder is never written as a path:
-/// the key `catalogue` holds `"bundled"` or `"custom"`. Readers do not interpret the settings; their field names are
-/// those of this implementation.
+/// under its Rust name; `seed_repair` and `figures` are nested objects with every field of their records
+/// (`seed_repair.solver` holds the native sequential quadratic programming controls with their nested records, and
+/// `seed_repair.line_search` the Armijo backtracking controls; a choice without a record is its Rust variant name); a
+/// `None` value is the unavailable tag; `shape_definition` is its option name and `workers` its thread count. A catalogue folder is never
+/// written as a path: the key `catalogue` holds `"bundled"` or `"custom"`. Readers do not interpret the settings; their
+/// field names are those of this implementation.
 pub fn settings_value(options: &UavStudyOptions, custom_catalogue: bool) -> Value {
     let figures = &options.figures;
     json!({
