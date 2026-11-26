@@ -365,7 +365,7 @@ def family_cost(design: ArrayLike, assignment: AssignmentScheme) -> float:
     Returns
     -------
     float
-        Finite cost of at least ``0.1 k``.
+        Finite cost of at least ``0.1 k`` for design values of ordinary magnitude.
 
     Raises
     ------
@@ -379,6 +379,10 @@ def family_cost(design: ArrayLike, assignment: AssignmentScheme) -> float:
     counts each product that uses a design (demand weighting). The division by ``sqrt(2)`` puts
     each product's size term in ``[0, 1]``, because ``||x|| <= sqrt(2)`` in ``[0, 1]^2``. A smaller
     design is cheaper, so each group prefers the point of its shared region nearest the origin.
+
+    Numerical domain: design magnitudes below about ``1e150``. Beyond that, the squares inside
+    ``numpy.linalg.norm`` can overflow, and the cost becomes ``+inf``. The designs of the study
+    lie in or near ``[0, 1]^2``, far inside this domain.
     """
     groups = assignment.number_of_groups
     values = np.asarray(design)
