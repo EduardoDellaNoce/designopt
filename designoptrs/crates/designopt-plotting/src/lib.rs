@@ -100,7 +100,8 @@ pub use field::{
 };
 pub(crate) use frame::{Canvas, Decor};
 pub use geometry::{
-    BoxSceneStyle, box_scene, convex_hull_scene, convex_hull_svg, ellipse_svg, ellipsoid_scene,
+    BoxSceneStyle, ComponentProductMesh, box_scene, component_product_mesh, convex_hull_scene,
+    convex_hull_svg, ellipse_svg, ellipsoid_scene,
 };
 pub use histogram::{
     HistogramBins, HistogramCounts, HistogramMarker, histogram_counts, histogram_svg,
