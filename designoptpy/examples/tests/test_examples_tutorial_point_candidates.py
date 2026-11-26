@@ -115,6 +115,31 @@ def test_distance_check_measures_large_coordinates_without_overflow() -> None:
         check_distance([1.7e308, 1.7e308, 0.0], 2.0)
 
 
+def test_distance_check_keeps_the_sum_of_squares_flag_at_the_outer_limit() -> None:
+    """A design at the outer radius keeps the sum-of-squares distance 5.0 and its flag.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    The sum-of-squares distance of the design is exactly 5.0, the outer limit, so the design
+    satisfies the requirements. A scaled calculation (``math.hypot``) gives
+    5.000000000000001, one bit above the limit.
+
+    Regression: a changed requirement flag for a design whose sum of squares does not
+    overflow, because the overflow-safe calculation replaces the sum of squares everywhere.
+    """
+    design = np.array([-4.838667046891125, -1.002488839492492, -0.7630971995905388])
+    check = check_distance(design, 2.0)
+    assert check.distance == float(np.linalg.norm(design)) == 5.0
+    assert check.requirements_satisfied
+
+
 @pytest.mark.parametrize(
     ("keywords", "message"),
     [

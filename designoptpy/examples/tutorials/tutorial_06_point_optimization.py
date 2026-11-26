@@ -281,10 +281,15 @@ def check_distance(design: ArrayLike, reference_distance: float) -> DistanceChec
     The check uses no tolerance: a candidate that lies ``1e-11`` outside a limit fails the
     requirement check. The bounds are inclusive.
 
-    The distance is ``math.hypot`` of the coordinates. It divides the coordinates by the
-    largest magnitude before it squares them, so a finite design with a representable
-    distance gives a finite distance. A direct sum of squares overflows to infinity for
-    coordinates above about ``1e154``.
+    The distance is ``np.linalg.norm`` of the coordinates: the square root of their sum of
+    squares. This sum overflows to infinity for coordinates above about ``1e154``. Only then
+    the check uses ``math.hypot``, which divides the coordinates by the largest magnitude
+    before it squares them, so a finite design with a representable distance gives a finite
+    distance. The two calculations can differ in the last bit. At a limit, that bit decides
+    the requirement flag. For example, ``[-4.838667046891125, -1.002488839492492,
+    -0.7630971995905388]`` has the sum-of-squares distance 5.0, which satisfies the
+    requirements, and the ``math.hypot`` distance 5.000000000000001, which does not. The
+    check therefore keeps the sum of squares for every design whose sum does not overflow.
     """
     values = np.asarray(design)
     if (
@@ -295,9 +300,13 @@ def check_distance(design: ArrayLike, reference_distance: float) -> DistanceChec
     ):
         raise ValueError("design must be a finite three-coordinate design")
     coordinates = np.asarray(values, dtype=np.float64).reshape(3)
-    distance = math.hypot(*(float(value) for value in coordinates))
+    with np.errstate(over="ignore"):
+        distance = float(np.linalg.norm(coordinates))
     if not math.isfinite(distance):
-        raise ValueError("the distance of design exceeds the float64 range")
+        # The finite coordinates make only an overflowing sum of squares infinite.
+        distance = math.hypot(*(float(value) for value in coordinates))
+        if not math.isfinite(distance):
+            raise ValueError("the distance of design exceeds the float64 range")
     return DistanceCheck(
         distance=distance,
         is_within_bounds=bool(
