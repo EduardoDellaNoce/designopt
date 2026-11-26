@@ -103,3 +103,22 @@ that one, two, or three product variants share?
   `candidate_space_geometry.py` draws the score fields of single hull, planar, and corner regions.
 - Main keyword: `grid_points` (default 500 per axis).
 - Run time: short.
+
+## trimming_method_schematics.py
+
+[trimming_method_schematics.py](trimming_method_schematics.py) answers: what does each trimming method remove from the domain
+in one, two, and three dimensions?
+
+- Model: the unit domain with the rejected design at `0.3` in every coordinate. Planar trimming keeps the half-space that the normal
+  points to (`split_box_by_plane` computes both parts exactly); corner removal removes one of the `2^d` corner boxes from the anchor
+  (`corner_box`); bounded hole removal removes a box of half-size 0.1 around the design. Bounded hole removal is shown as a concept
+  for comparison; DesignOptPy has no hole-removal trimming method. The preferential-direction diagrams draw the cut that the library
+  makes for one rejected design among good designs, at `trimming_slack=0.5` (`draw_planar_cut_diagram`).
+- Prints: for each dimension of the preferential diagrams, the target row, the cut anchor, the unit normal, and the removed rows.
+- Saves: `planar_1d.png`, `planar_2d.png`, `planar_3d.png`, `planar_preferential_1d.png`, `planar_preferential_2d.png`,
+  `planar_preferential_3d.png`, `corner_1d.png`, `corner_2d.png`, `corner_3d_separate.png`, `corner_3d_overlay.png`,
+  `hole_1d.png`, `hole_2d.png`, `hole_3d.png`, and `Results.json`.
+- Main keywords: `trimming_slack` (in `[0, 1)`: at slack 1 the inclusive plane keeps the target, so no cut exists) and `rng`.
+- Run time: short.
+- See also [trimming_proposals.py](../simple_examples/trimming_proposals.py): the trimming proposals of one target among padding
+  designs at one slack.

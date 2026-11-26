@@ -15,6 +15,7 @@ pytest.mark.parametrize runs a test once for each specified input case.
 from __future__ import annotations
 
 import numpy as np
+import pytest
 
 from designoptpy.core.geometry import Box
 from designoptpy.sso import ConvexHullRegion
@@ -26,6 +27,10 @@ from examples.research_studies.candidate_space_geometry import (
     trim_hull_in_order,
 )
 from examples.research_studies.compensation_evaluation_order import run as run_evaluation_order
+from examples.research_studies.trimming_method_schematics import (
+    draw_planar_cut_diagram,
+    split_box_by_plane,
+)
 
 
 def test_next_design_links_to_the_nearest_eligible_evaluated_design() -> None:
@@ -156,3 +161,100 @@ def test_both_trimming_orders_exclude_every_rejected_design() -> None:
     for order in (ORDER_LISTED, ORDER_SHUFFLED):
         region = trim_hull_in_order(designs, is_good, order, Box(np.zeros(2), np.ones(2)))
         assert not np.any(region.classify(designs[~is_good]).is_inside)
+
+
+@pytest.mark.parametrize(
+    ("dimension", "removed_volume"),
+    [(2, 0.6**2 / 2.0), (3, 0.9**3 / 6.0)],
+    ids=["square", "cube"],
+)
+def test_plane_split_partitions_the_box(dimension: int, removed_volume: float) -> None:
+    """The plane through ``0.3`` with the normal of ones cuts the exact corner simplex off.
+
+    Parameters
+    ----------
+    dimension : int
+        Dimension of the unit box, 2 or 3.
+    removed_volume : float
+        Volume of the removed corner simplex.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    The plane ``x_1 + ... + x_d = 0.3 d`` meets the axes at ``0.3 d``: at 0.6 in the square,
+    which removes the triangle of area ``0.6^2 / 2 = 0.18``, and at 0.9 in the cube, which
+    removes the tetrahedron of volume ``0.9^3 / 6 = 0.1215``. The kept part holds the rest of
+    the unit volume, and every kept vertex lies on the side the normal points to.
+
+    Regression: the schematic shows the kept side on the wrong side of the normal, or a part
+    that is not the exact half-space.
+    """
+    from scipy.spatial import ConvexHull
+
+    anchor = np.full(dimension, 0.3)
+    normal = np.ones(dimension)
+    kept, removed = split_box_by_plane(Box(np.zeros(dimension), np.ones(dimension)), anchor, normal)
+    np.testing.assert_allclose(ConvexHull(removed).volume, removed_volume, rtol=1e-12)
+    np.testing.assert_allclose(ConvexHull(kept).volume, 1.0 - removed_volume, rtol=1e-12)
+    assert np.all((kept - anchor) @ normal >= -1e-12)
+
+
+@pytest.mark.parametrize("dimension", [2, 3], ids=["2d-axes", "3d-axes"])
+def test_planar_cut_diagram_draws_every_layer_on_the_caller_axes(dimension: int) -> None:
+    """The cut diagram adds each layer to the caller's axes and keeps their earlier content.
+
+    Parameters
+    ----------
+    dimension : int
+        Number of coordinates, 2 (two-dimensional axes) or 3 (three-dimensional axes).
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    The cut at ``0.5`` with the inward normal ``(-1, ...)`` keeps the lower half of the unit
+    box, so both parts are full-dimensional. A sentinel line drawn first must survive, every
+    returned artist must belong to the caller's axes, and only the three-dimensional diagram
+    draws the domain box.
+
+    Regression: later layers replace earlier ones, or the function draws on other axes.
+    """
+    from matplotlib.figure import Figure
+
+    from designoptpy.sso import PlanarCut
+
+    figure = Figure()
+    axes = figure.add_subplot(projection="3d" if dimension == 3 else None)
+    (sentinel,) = axes.plot([0.0, 1.0], [0.0, 1.0])
+    cut = PlanarCut(
+        anchor=np.full(dimension, 0.5),
+        inward_normal=np.full(dimension, -1.0),
+        normalization=np.ones(dimension),
+    )
+    designs = np.array([np.full(dimension, 0.2), np.full(dimension, 0.8)])
+    artists = draw_planar_cut_diagram(
+        axes,
+        Box(np.zeros(dimension), np.ones(dimension)),
+        cut,
+        designs,
+        np.array([True, False]),
+        1,
+        normal_scale=0.2,
+    )
+    assert sentinel in axes.get_lines()
+    assert artists.removed_region is not None
+    for name in ("kept_region", "removed_region", "accepted", "rejected", "target", "cut_anchor"):
+        assert getattr(artists, name).axes is axes
+    assert artists.normal.axes is axes
+    if dimension == 2:
+        assert artists.domain_box is None
+    else:
+        assert artists.domain_box
+        assert all(artist.axes is axes for artist in artists.domain_box)
