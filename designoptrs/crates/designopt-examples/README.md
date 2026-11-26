@@ -68,7 +68,14 @@ so their SSO progress appears live:
 - `tutorial_02_box_solution_space`
 - `tutorial_09_component_solution_space`
 - `application_uav_seed_search`
+- `trimming_proposals`
+- `candidate_region_growth_and_update`
+- `product_sampling_comparison`
 
+No library call of the last three lessons writes an `Info` record today, so the setting changes no printed line now;
+it keeps the two implementations equal when a library adds records.
+`growth_and_measure_alternatives` keeps `Warn`, because its DesignOptPy counterpart configures the WARNING threshold:
+its four searches show warnings, such as a rollback, and hide their iteration records.
 A new lesson sets `Info` exactly when its DesignOptPy counterpart calls `logging.basicConfig(level=logging.INFO)`.
 These studies print their own ordered iteration lines, so they keep `Warn` with one worker and set `Off` with more workers:
 
@@ -158,13 +165,16 @@ their release multiples are not timed.
 | Binary | Debug build | Release build |
 | --- | --- | --- |
 | tutorial_01_system_mapping, tutorial_04_multi_fidelity, tutorial_05_compensation, tutorial_06_point_optimization, tutorial_07_batch_analysis, tutorial_08_requirement_spaces, starting_recipes, population_search, global_compensation, application_beam_point, application_product_family, application_truss | about 0.1 to 0.2 | about 0.7 to 0.9 |
+| product_sampling_comparison, growth_and_measure_alternatives | about 0.2 to 0.3 | not timed |
 | application_xray, learning_response_boundary, application_bead_descent, tutorial_09_component_solution_space | about 0.2 to 0.5 | about 0.8 to 1 |
+| trimming_proposals | about 0.4 | not timed |
 | truss_movable_nodes, application_crash, data_to_model_to_solution_space | about 0.5 to 0.8 | about 0.8 to 1 |
 | application_crash_workbook | about 0.9 | about 1.7 |
 | tutorial_02_box_solution_space (reference) | 1 | 1 |
 | tutorial_03_surrogate_model | about 1.7 | about 1.1 |
 | inspect_optimization_decisions (Bayesian section: 600 acquisition searches in six iterations) | about 3 | about 2 |
 | application_xray_stored_data | about 5 | about 5 |
+| candidate_region_growth_and_update (planar trimming of 1000 annulus samples, and 11 region grids of 63,001 nodes) | about 13 | not timed |
 | bayesian_point_optimization | about 26 | about 8 |
 | application_continuous_area_stiffness `--fast-first-run` (not timed again, see below) | about 33 | about 7 |
 | application_continuous_area_stiffness (default study, estimated; not timed again) | about 40000 | about 9000 |
@@ -269,6 +279,20 @@ Three initial observations and six one-row updates permit at most nine response 
 The learner retains an evaluation ledger and can retain proposal and training histories.
 The exact interval is `[-0.5,0.5]`.
 Acquisition scores and predictive deviations guide sampling; neither proves classification accuracy.
+
+## Inside the solution space searches
+
+These lessons show single steps of the solution space searches on small problems with known answers,
+as the DesignOptPy lessons of the same names in `simple_examples` do.
+Each prints the DesignOptPy lines with the same wording and number formats; the numbers can differ where random draws enter,
+because the `ChaCha8Rng` and NumPy streams differ. Each checks its invariants and returns an error when one fails.
+
+| Binary and source | What the lesson teaches | Reference and limits |
+| --- | --- | --- |
+| [trimming_proposals](src/bin/trimming_proposals.rs) | Place planar and corner trimming proposals around one rejected sample, with the slack rule, and print the removal mask and geometry of each. One figure per kind (planar, corner in two and three coordinates) has one panel per proposal; `--no-cut-geometry` hides the cut line, direction, and corner. | The planar normals and anchors and the slack-1 corner anchors depend on the fixed rows only, so they equal the DesignOptPy values (the `designopt-regions` test `trimming_lesson_proposals.rs`). The sample bounds, padding rows included, cap some slack-0.5 corner anchors, so those anchors and the removal counts can differ. Preferred keep evidence guides a cut but does not guarantee that a keep row survives. Proposals classify points only. |
+| [growth_and_measure_alternatives](src/bin/growth_and_measure_alternatives.rs) | Run box SSO four times from one generator state on the ellipse `x1^2 + 4 x2^2 <= 1`: the volume, conservative volume, and linear growth models, and the smallest-width measure. Compare the growth rates and the returned boxes. | The largest inscribed box has area 1 (widths 1.414 and 0.707); the inscribed square of the largest width has width 0.894. Each box is sampled evidence; the printed corner check of the ellipse is exact for each box. |
+| [candidate_region_growth_and_update](src/bin/candidate_region_growth_and_update.rs) | Fit planar and convex-hull regions to annulus samples and grow them; update them with a narrower batch; trim, grow, and trim again two corner-removal components. `--samples N` sets the annulus batch size (default 1000). | Planar trimming excludes the rejected center; the hull keeps it. Counts describe the drawn samples, and a planar measure is a Monte Carlo estimate. A hull needs three noncollinear acceptable samples, so a small `--samples` value can stop the run with an error. The corner lesson uses the acceptance radius 4, because the reference radius 5 almost never trims. |
+| [product_sampling_comparison](src/bin/product_sampling_comparison.rs) | Sample a product of three analytic component regions with `sample_individual_feasible` and `sample_all_feasible`, and compare the measured proposals and membership tests with their expectations. | For 200 designs, about 1155 component proposals against about 1273 complete designs (3820 tests); joint acceptance `pi/4 * 0.4 * 0.5 = 0.157`. A sampler counts whole batches, so a measured count can differ from the expectation. |
 
 ## Integrate expensive models and global adjustments
 

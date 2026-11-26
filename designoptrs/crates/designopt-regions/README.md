@@ -465,6 +465,8 @@ and it forms its own cut and mask, so the normals are independent. The proposals
 is the error of the serial loop: the first cut error, or else the first mask error. A target below
 `PARALLEL_PLANAR_WORK` (8192 row-normal pairs) stays serial, because starting threads would cost more than it saves.
 Boxes, hulls, and planar regions use these proposals in component trimming and leanness.
+The `trimming_proposals` lesson of `designopt-examples` prints and draws the planar and corner proposals of one target,
+so a reader can see the slack rule and the removal masks.
 Measured (release build, 3 coordinates, 240 keep rows, a loaded 12-thread computer, medians of 5 to 21 runs):
 10300 rows, 59 to 109 ms with one worker and 17 to 33 ms with four; 1300 rows, 9 to 17 ms and 3 to 6 ms.
 

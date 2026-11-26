@@ -1,0 +1,524 @@
+{
+  "description": "Trimming proposals of planar_trimming_candidates and corner_removal_candidates (DesignOptPy) for target row 0 and preferred keep rows 1 to 4. Each case holds the five fixed rows of the trimming_proposals lesson, then the unit-domain corners 0 and 1 as padding rows, so the sample bounds equal the unit domain. A planar cut keeps x with (x - anchor) @ (inward_normal / normalization) >= 0; its anchor moves from the target toward the retained side by (1 - trimming_slack) times the normalized gap to the nearest eligible keep row. A corner cut removes x when every coordinate lies strictly above the anchor where corner_direction is true and strictly below it where it is false. Proposals are listed in DesignOptPy order; corner orientation k sets coordinate j to bit d - 1 - j of k (itertools.product order, last coordinate fastest). removal[i] is true when the proposal removes row i. Compare anchors, inward normals, and normalizations with absolute tolerance 1e-12; compare corner directions, removal masks, proposal counts, and proposal order exactly. Generated with Python 3.13.5 and NumPy 2.5.2.",
+  "cases": [
+    {
+      "name": "planar",
+      "samples": [
+        [
+          0.31,
+          0.61
+        ],
+        [
+          0.47,
+          0.35
+        ],
+        [
+          0.18,
+          0.75
+        ],
+        [
+          0.66,
+          0.33
+        ],
+        [
+          0.62,
+          0.64
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          1.0,
+          1.0
+        ]
+      ],
+      "target": 0,
+      "is_keep": [
+        false,
+        true,
+        true,
+        true,
+        true,
+        false,
+        false
+      ],
+      "options": {
+        "reference_designs": "keep",
+        "trimming_slack": 0.5,
+        "consider_only_keep_in_slack": true,
+        "normalize_variables": true
+      },
+      "proposals": [
+        {
+          "anchor": [
+            0.33768348623853206,
+            0.5650143348623854
+          ],
+          "inward_normal": [
+            0.4740998230350173,
+            -0.8804710999221752
+          ],
+          "normalization": [
+            0.48000000000000004,
+            0.42
+          ],
+          "removal": [
+            true,
+            false,
+            true,
+            false,
+            false,
+            false,
+            true
+          ]
+        },
+        {
+          "anchor": [
+            0.245,
+            0.68
+          ],
+          "inward_normal": [
+            -0.6305926250944657,
+            0.7761140001162656
+          ],
+          "normalization": [
+            0.48000000000000004,
+            0.42
+          ],
+          "removal": [
+            true,
+            true,
+            false,
+            true,
+            true,
+            true,
+            true
+          ]
+        },
+        {
+          "anchor": [
+            0.3858892841262783,
+            0.5492885726989774
+          ],
+          "inward_normal": [
+            0.7380288120022734,
+            -0.6747691995449356
+          ],
+          "normalization": [
+            0.48000000000000004,
+            0.42
+          ],
+          "removal": [
+            true,
+            false,
+            true,
+            false,
+            false,
+            false,
+            false
+          ]
+        },
+        {
+          "anchor": [
+            0.3727999580404909,
+            0.6160774152942411
+          ],
+          "inward_normal": [
+            0.993939465655108,
+            0.10992878882821483
+          ],
+          "normalization": [
+            0.48000000000000004,
+            0.42
+          ],
+          "removal": [
+            true,
+            false,
+            true,
+            false,
+            false,
+            true,
+            false
+          ]
+        },
+        {
+          "anchor": [
+            0.415043283837896,
+            0.5536724419999689
+          ],
+          "inward_normal": [
+            0.8526266221910126,
+            -0.5225206628748229
+          ],
+          "normalization": [
+            0.48000000000000004,
+            0.42
+          ],
+          "removal": [
+            true,
+            false,
+            true,
+            false,
+            false,
+            true,
+            false
+          ]
+        }
+      ]
+    },
+    {
+      "name": "corner-2d",
+      "samples": [
+        [
+          0.31,
+          0.61
+        ],
+        [
+          0.47,
+          0.35
+        ],
+        [
+          0.18,
+          0.75
+        ],
+        [
+          0.66,
+          0.33
+        ],
+        [
+          0.62,
+          0.64
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          1.0,
+          1.0
+        ]
+      ],
+      "target": 0,
+      "is_keep": [
+        false,
+        true,
+        true,
+        true,
+        true,
+        false,
+        false
+      ],
+      "options": {
+        "corners_to_test": "all",
+        "trimming_slack": 1.0,
+        "consider_only_keep_in_slack": true,
+        "normalize_variables": false
+      },
+      "proposals": [
+        {
+          "anchor": [
+            0.31,
+            0.61
+          ],
+          "corner_direction": [
+            false,
+            false
+          ],
+          "removal": [
+            false,
+            false,
+            false,
+            false,
+            false,
+            true,
+            false
+          ]
+        },
+        {
+          "anchor": [
+            0.31,
+            0.61
+          ],
+          "corner_direction": [
+            false,
+            true
+          ],
+          "removal": [
+            false,
+            false,
+            true,
+            false,
+            false,
+            false,
+            false
+          ]
+        },
+        {
+          "anchor": [
+            0.31,
+            0.61
+          ],
+          "corner_direction": [
+            true,
+            false
+          ],
+          "removal": [
+            false,
+            true,
+            false,
+            true,
+            false,
+            false,
+            false
+          ]
+        },
+        {
+          "anchor": [
+            0.31,
+            0.61
+          ],
+          "corner_direction": [
+            true,
+            true
+          ],
+          "removal": [
+            false,
+            false,
+            false,
+            false,
+            true,
+            false,
+            true
+          ]
+        }
+      ]
+    },
+    {
+      "name": "corner-3d",
+      "samples": [
+        [
+          0.31,
+          0.61,
+          0.51
+        ],
+        [
+          0.47,
+          0.35,
+          0.45
+        ],
+        [
+          0.18,
+          0.75,
+          0.65
+        ],
+        [
+          0.66,
+          0.33,
+          0.33
+        ],
+        [
+          0.62,
+          0.64,
+          0.64
+        ],
+        [
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          1.0,
+          1.0,
+          1.0
+        ]
+      ],
+      "target": 0,
+      "is_keep": [
+        false,
+        true,
+        true,
+        true,
+        true,
+        false,
+        false
+      ],
+      "options": {
+        "corners_to_test": "all",
+        "trimming_slack": 0.5,
+        "consider_only_keep_in_slack": true,
+        "normalize_variables": false
+      },
+      "proposals": [
+        {
+          "anchor": [
+            0.39,
+            0.6799999999999999,
+            0.755
+          ],
+          "corner_direction": [
+            false,
+            false,
+            false
+          ],
+          "removal": [
+            true,
+            false,
+            false,
+            false,
+            false,
+            true,
+            false
+          ]
+        },
+        {
+          "anchor": [
+            0.39,
+            0.6799999999999999,
+            0.255
+          ],
+          "corner_direction": [
+            false,
+            false,
+            true
+          ],
+          "removal": [
+            true,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false
+          ]
+        },
+        {
+          "anchor": [
+            0.46499999999999997,
+            0.48,
+            0.5800000000000001
+          ],
+          "corner_direction": [
+            false,
+            true,
+            false
+          ],
+          "removal": [
+            true,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false
+          ]
+        },
+        {
+          "anchor": [
+            0.46499999999999997,
+            0.48,
+            0.255
+          ],
+          "corner_direction": [
+            false,
+            true,
+            true
+          ],
+          "removal": [
+            true,
+            false,
+            true,
+            false,
+            false,
+            false,
+            false
+          ]
+        },
+        {
+          "anchor": [
+            0.155,
+            0.6799999999999999,
+            0.575
+          ],
+          "corner_direction": [
+            true,
+            false,
+            false
+          ],
+          "removal": [
+            true,
+            true,
+            false,
+            true,
+            false,
+            false,
+            false
+          ]
+        },
+        {
+          "anchor": [
+            0.155,
+            0.625,
+            0.48
+          ],
+          "corner_direction": [
+            true,
+            false,
+            true
+          ],
+          "removal": [
+            true,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false
+          ]
+        },
+        {
+          "anchor": [
+            0.155,
+            0.48,
+            0.575
+          ],
+          "corner_direction": [
+            true,
+            true,
+            false
+          ],
+          "removal": [
+            true,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false
+          ]
+        },
+        {
+          "anchor": [
+            0.245,
+            0.48,
+            0.255
+          ],
+          "corner_direction": [
+            true,
+            true,
+            true
+          ],
+          "removal": [
+            true,
+            false,
+            false,
+            false,
+            true,
+            false,
+            true
+          ]
+        }
+      ]
+    }
+  ]
+}

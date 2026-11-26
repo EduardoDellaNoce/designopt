@@ -31,6 +31,48 @@
   `Cargo.lock` does not change.
 - The ellipsoid lesson now exists, so the list of examples left out as low relevance no longer names it.
 
+### Lessons inside the solution space searches
+
+- Add the binary `trimming_proposals`, the port of the DesignOptPy lesson of the same name. It builds the five fixed rows
+  (target row 0, preferred keep rows 1 to 4) and 100 Latin hypercube padding rows of `[0, 1]^d` (`ChaCha8Rng` seed 4)
+  and calls `planar_trimming_candidates` (normalized, slack 0.5) and `corner_removal_candidates` in two coordinates
+  (slack 1) and three coordinates (slack 0.5). It prints the DesignOptPy lines (settings, then each normal or corner
+  direction, anchor, and removal counts) and saves `planar_proposals.svg`, `corner_proposals_2d.svg`, and
+  `corner_proposals_3d.svg`, one panel per proposal, with the cut boundary and inside direction or the removed corner;
+  `--no-cut-geometry` leaves the cut geometry out. Self-checks: 5, 4, and 8 proposals; each removal mask equals the
+  membership of its cut; with slack 1 every corner anchor lies on the target, which stays retained. The test
+  `trimming_lesson_proposals.rs` of `designopt-regions` compares the proposals of the fixed rows, with the unit domain
+  as the sample bounds, with the DesignOptPy values (`G018-trimming-proposals.json`). The planar and slack-1 corner
+  anchors of the lesson equal the DesignOptPy anchors; the padding rows cap some slack-0.5 corner anchors, so those can
+  differ. Result signal: none; no library function changes.
+- Add the binary `growth_and_measure_alternatives`. It runs box SSO four times from one generator state (seed 1) on the
+  ellipse `x1^2 + 4 x2^2 <= 1`: `GrowthAdaptation::Volume`, `VolumeConservative`, and `Linear`, and the measure
+  `box_measure_minimum_length` through `BoxSsoCallbacks::measure`. It prints the progress of each run, a table of the
+  returned boxes with an exact corner check of the ellipse, the exploration growth rates, and the analytic references,
+  and saves `growth_and_measure_alternatives.svg`. Self-checks: equal first batches in every run; area and minimum
+  width equal the product and the minimum of the box lengths. The lesson keeps the run-logger threshold `Warn`.
+- Add the binary `candidate_region_growth_and_update` with the lessons `fit_and_grow`, `fit_and_update`, and
+  `trim_grow_trim`: planar trimming (`TrimmingPasses::Single`) and convex hulls fitted to annulus samples, grown, and
+  updated with a narrower batch; and two corner-removal components trimmed, grown, and trimmed again (acceptance radius
+  4, not the reference 5, which almost never trims). It prints the counts, shapes, and measures of every stage and saves
+  `fit_and_grow.svg`, `fit_and_update.svg`, and `trim_grow_trim.svg`. `--samples N` sets the annulus batch size
+  (default 1000, at least 4); a convex hull needs three noncollinear acceptable samples, so a small value can stop the
+  run with an error after its folder opens. Self-checks: growth keeps every fitted sample; the hull keeps every
+  acceptable sample; the planar update stays inside the fitted region and its residual counts agree with membership;
+  each corner component stays inside its grown region.
+- Add the binary `product_sampling_comparison`. It samples a product of three analytic component regions (a disk and two
+  intervals, built with `analytical_region` and local score providers) with `sample_individual_feasible` and then
+  `sample_all_feasible` from one generator (seed 4), and prints the measured proposals, membership tests, and batches
+  beside their expectations, and the joint acceptance probability. It saves `product_sampling_comparison.svg`.
+  Self-checks: complete samples whose rows lie inside every component region; joint tests equal three times the joint
+  proposals.
+- `trimming_proposals`, `candidate_region_growth_and_update`, and `product_sampling_comparison` set the run-logger
+  threshold `Info`, because their DesignOptPy counterparts call `logging.basicConfig(level=logging.INFO)`; the README
+  lists them.
+- `serde_json` moves from the development dependencies to the dependencies of this crate (same version and features),
+  for the data-only region descriptors and the kebab-case termination names of the lessons. No crate enters
+  `Cargo.lock`.
+
 ### Point-optimization lessons
 
 - `inspect_optimization_decisions` adds Bayesian optimization on the Forrester function `(6x - 2)^2 sin(12x - 4)`
