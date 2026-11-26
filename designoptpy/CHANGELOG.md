@@ -15,7 +15,7 @@ Each component distribution and the X-Ray application has its own changelog:
   No alias keeps the old names. The component folders are `packages/designoptpy-*` and `apps/designoptpy-xray`.
 - Umbrella: `designoptpy` contains no code of its own. It installs `designoptpy-core[all]`, `designoptpy-point[all]`,
   `designoptpy-surrogate`, `designoptpy-sso`, `designoptpy-truss`, and `designoptpy-xray`. It declares no extras.
-- Examples (`examples/`, MIT OR Apache-2.0 license, not published): nine numbered tutorials with bounded starting recipes,
+- Examples (`examples/`, MIT OR Apache-2.0 license, not published): ten numbered tutorials with bounded starting recipes,
   mathematical examples and benchmark studies, and physical applications.
   The applications cover trusses, bars with varying area, a bead slide, car crashes, an X-Ray session, and quadrotor drones.
   The examples have no changelog of their own.
@@ -33,7 +33,7 @@ Each component distribution and the X-Ray application has its own changelog:
   `truss_analysis_cases.py` solves five planar and spatial trusses with a hand-statics check and draws their deformation, strain,
   and stress. Every lesson except `coefficient_extraction.py` saves and shows figures and accepts `--no-show`.
 - Learning workflows accept `results_folder` for a new timestamped console log and their figures.
-  They keep their existing typed return values and copy no source files into run folders.
+  The keyword changes no return value, and no run folder holds copies of source files.
   Box and component tutorials expose their typed search settings and random generators.
   Other lessons expose relevant fitting settings, fidelity thresholds, solver limits, and sample counts.
   Tutorial defaults are the lesson configurations, with their analytical problem definitions.
@@ -54,13 +54,15 @@ Each component distribution and the X-Ray application has its own changelog:
     with `show_figures=False`, nothing displays until the caller calls `matplotlib.pyplot.show()`.
     Without `keep_figures`, the call closes its figures before it returns.
     A function draws a figure only when it saves, shows, or keeps it.
-    These functions are the `run()` of tutorials 02, 03, 06, and 09, `starting_recipes.run_region`, `inspect_optimization_decisions.run`,
+    These functions are the `run()` of tutorials 02, 03, 05, 06, 08, and 09, `starting_recipes.run_region`, `inspect_optimization_decisions.run`,
     the new `visualize_benchmark_functions.run`, `continuous_area_stiffness.run`, `uav_product_family.run`,
     `xray_session.run`, and `xray_stored_data.run`.
   - The windows open only after the run folder closes, because an open run folder holds a process-wide lock on the console streams.
     `Console Output.txt` is then complete before a window opens.
-  - Large sets of diagnostic figures, the case figures of the continuous-area and drone product-family studies,
-    are saved and closed at once. They are never shown or kept. Only the summary figures are shown or kept.
+  - Large sets of diagnostic figures, the case figures of the continuous-area and drone product-family studies and the
+    convergence views of the tutorial 02 sphere search and of the tutorial 08 searches, are saved and closed at once.
+    They are never shown or kept.
+    Only the summary figures are shown or kept.
   - The functions draw and save their figures with pyplot interactive mode off (`with matplotlib.pyplot.ioff():`), and then restore the previous mode.
     After `matplotlib.pyplot.ion()`, for example in IPython with a window backend, no window therefore opens before the show step, and `show_figures=False` opens none.
     A call that fails while it draws or saves closes the summary figures that it created, also in `continuous_area_stiffness.run` and `draw_family_figures`.
@@ -82,8 +84,8 @@ Each component distribution and the X-Ray application has its own changelog:
     reference). Tutorial 02 states the purity of the returned box on 10,000 new uniform samples in the box, also in a
     note in its measure view. It draws the box area outside the circle in red with a hatch, which stays distinct in
     grayscale print, and magnifies one corner in an inset, because the samples of the search did not reveal those bad
-    designs. Tutorial 09 puts $x_1$ in the top row and writes the bounds of the search result and of the exact interval
-    at the bar ends.
+    designs. Tutorial 09 draws its two component regions side by side, with their definition samples and the disk and
+    interval of the analytic product.
   - The figure of tutorial 03 has two panels. The upper panel shows the training data, the true response, both
     predictions, and the band of two Gaussian-process standard deviations. The lower panel shows each prediction minus
     the true response, with the band about zero, so the small differences between the curves become visible.
@@ -122,8 +124,8 @@ Each component distribution and the X-Ray application has its own changelog:
     This covers, for example, `engineering_applications.run`, tutorials 03 and 07, `starting_recipes.run_region`, the benchmark key
     lookups of both benchmark studies (now also in serial mode, before any benchmark runs), the X-Ray workbook and `monitor`, and the
     catalogue facets of `uav_product_family.run` and `uav_seed_search.run`. An input that a library function rejects during the
-    run can still leave a run folder with its console log. Tutorial 05 `run()` now raises `TypeError` for evaluator metadata of another type,
-    and tutorial 09 `run()` can raise the `RuntimeError` of `sampled_purity`; before, only the scripts raised them.
+    run can still leave a run folder with its console log. Tutorial 05 `run()` now raises `TypeError` for evaluator metadata of another type;
+    before, only the script raised it.
   - `point_optimization.py` and `starting_recipes.py` call two entry functions, so a script run creates two run folders.
 - Fix: in an interactive Python session, a shown X-Ray example window opened and closed at once.
   With `show_figures=True` and `keep_figures=False`, the examples now show the window with an explicit blocking call
@@ -224,6 +226,65 @@ Each component distribution and the X-Ray application has its own changelog:
   with the cap, the racer and surveyor frame regions could not overlap those of the other products.
   The repaired seeds of these products change. `uav_problem` also holds the production volumes and the cost parameters of the family,
   and `quadrotor_uav` exposes its component table as `QUADROTOR_COMPONENTS` and the hull facets through `component_hull_facets`.
+- **Breaking:** tutorial 01 `run()` returns a `SystemMappingLesson` record instead of the distance array; the distances
+  are its `distances` field. The lesson now also turns measures into deficits, labels, and scores. It prints the two limit
+  terms `(L - y)/s` and `(y - U)/s` beside the library deficit of `measure_to_deficit` for `y = 1, 3, 6` with `2 <= y <= 5`
+  and the scale 3, then the labels and ranking scores of `deficit_to_label_score`, and one `MappingEvaluator` call for the
+  distance limit 5 (`[3, 4, 0]` on the limit with deficit 0, `[6, 0, 0]` outside with deficit 0.2).
+- **Breaking:** tutorial 02 `run()` returns a `BoxLesson` record instead of a `BoxOptimizationResult`; the disk search is its
+  `disk` field. After the disk, the lesson searches a box inside the ball of radius 5 in three variables (`sphere_options()`:
+  100 samples, 20 exploration and 20 consolidation iterations, from `[3, 0, 0]` in `[-6, 6]^3`). It prints the largest cube in
+  the sphere (half-width `5/sqrt(3)`, volume 192.4501) and one reference comparison table with the volume, the reference, the
+  ratio, and the sampled purity of both boxes. It saves `sphere_box.png` (a 3-D view of the sphere, the box, the cube, and the
+  initial design), `sphere_projection.png` (three coordinate-pair projections), the sphere convergence views in
+  `sphere_metrics` (saved and closed at once), and `Results.json`, and it prints its elapsed time. New keywords:
+  `sphere_search_options`, `projection_samples`, and `validation_samples`. A supplied `rng` generator no longer advances:
+  each search receives a full copy of one start generator, so an integer seed gives the same disk box as before.
+- **Breaking:** tutorial 05 teaches compensation on the sphere of tutorial 02 and `run()` returns a `CompensationLesson`
+  record instead of a `DesignEvaluation`. Before, it held one variable `a` fixed, searched `b` for the band
+  `(a + b - 1)^2 <= 0.01`, and printed four rows. Now the A-space is `[x1, x2]` and the B-space is `x3`. The lesson evaluates
+  three A-space designs and prints the selected `x3`, the deficit, and whether a witness was found; then it searches a
+  full-design box and a compensation box with the same options and start generator, prints the reference comparison table
+  against the largest cube and the largest square in the A-space disk (area 50), draws `a_space_boxes.png`, writes
+  `Results.json`, and prints its elapsed time. New keywords: `options`, `maximum_closest_evaluated`,
+  `witness_maximum_iterations`, `rng`, `validation_samples`, `show_figures`, and `keep_figures`; the lesson defines
+  `lesson_options()` and `FAST_FIRST_RUN`, and its script accepts `--no-show` and `--fast-first-run` and displays the INFO
+  progress records of the searches.
+- **Breaking:** tutorial 08 `run()` returns a `RequirementSpaceLesson` record instead of the label dictionary; the labels
+  are its `labels` field, unchanged. After the label table, the lesson searches a box under each requested rule
+  (`requirement_spaces`, default all four, any letter case) for two balls: good designs within 2 of `[-1, -1, -1]` and
+  physically feasible designs within 3 of `[1, 1, 1]`, from `[0, 0, 0]` in `[-4, 4]^3` with end-only leanness and one shared
+  start state (common random numbers). It validates each box with new uniform designs and prints the sampled purity and the
+  useful fraction (no analytic reference, so no ratio). It draws `requirement_space_boxes.png` (one 3-D panel per rule), saves
+  the convergence views in `metrics/<rule>` and closes them at once, writes `Results.json`, and prints its elapsed time.
+  New keywords: `options`, `requirement_spaces`, `rng`, `validation_samples`, `show_figures`, and `keep_figures`; the lesson
+  defines `lesson_options()` and `FAST_FIRST_RUN`, and its script accepts `--no-show` and `--fast-first-run` and displays
+  the INFO progress records of the searches.
+- **Breaking:** tutorial 09 searches the coupled components `{[x1, x3], x2}` in the ball of radius 5 instead of two
+  separable one-variable components, and `run()` returns a `ComponentLesson` record instead of a
+  `ComponentOptimizationResult`; the search result is its `result` field. `sampled_purity` and `ANALYTIC_INTERVALS` are
+  removed, because they belonged to the separable problem. The analytic reference is the best disk-times-interval product
+  (disk radius `5 * sqrt(2/3)`, interval half-width `5/sqrt(3)`, volume 302.2999). The lesson prints the component measures
+  beside the analytic disk area and interval length, validates the product with `estimate_solution_space_purity`, prints the
+  reference comparison table, and draws `components.png` (both regions with their definition samples), the convergence views
+  in `metrics`, and, with the new keyword `plot_evolution` (default `True`), the evolution of the first component in
+  `evolution`. It writes `Results.json` and prints its elapsed time. The default search uses 300 samples and 20 iterations
+  per phase (formerly 100 samples and 5 + 3 iterations); the lesson defines `lesson_options()` and `FAST_FIRST_RUN`, and
+  its script accepts `--fast-first-run`. New keyword `validation_samples`. A supplied `rng` generator no longer advances:
+  the search receives a full copy of it, so an integer seed gives the same draws.
+- Add tutorial 10, `tutorial_10_independent_replicates.py`: it repeats the paired `larger`/`smaller` box SSO batch on the
+  sphere over the seeds `seed + i` (default 10 replicates from seed 4) and prints one timed line per replicate, a summary
+  table with the mean, sample standard deviation, standard error, and available count of each configuration
+  (`descriptive_statistics`), and the paired difference `smaller - larger` (`paired_difference_statistics`). Unavailable
+  outcomes count as missing, never as zero. It writes `Results.json` and prints its elapsed time; `FAST_FIRST_RUN` and
+  `--fast-first-run` run 3 replicates.
+- Tutorials 02, 05, 08, 09, and 10 write `Results.json` into their run folder after their figures, with
+  `designoptpy.core.io.write_run_results`: the settings, the search records (stopping reasons, iterations, evaluated
+  rows, final measure, box or component indices and measures, and the per-iteration history), the analytic references,
+  the reference comparisons, and the replicate statistics. Unavailable values are written as `{"state": "unavailable"}`,
+  never as zero. A run without a run folder writes nothing. The lessons share these record builders and the reference
+  comparison table in the private module `examples/tutorials/_lesson_records.py`; the standalone script test skips
+  files whose name starts with `_`.
 - Result-signal changes that the examples inherit from their components (see the component changelogs):
   the continuous-area study validates each component region with draws inside the region, so its component validation counts and purities change;
   `point_optimization.run_constrained_workflows` can report a SciPy stall as `STALLED` and can return the search phase of its refinement workflow;

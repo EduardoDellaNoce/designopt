@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- New replicate statistics: `descriptive_statistics(values)` and `paired_difference_statistics(pairs)` return a
+  `DescriptiveStatistics` record with `count`, `missing`, `mean`, `sample_variance` (divisor `count - 1`), `standard_error`,
+  `minimum`, and `maximum`. `None` is an unavailable observation and adds to `missing`; NaN and infinity raise `ValueError`,
+  and a Boolean raises `TypeError`. Estimates that the observations cannot identify are `None`, never zero. The recurrence
+  centers at the first observation and scales the central sum, so large offsets and large values keep their accuracy.
+  The functions, fields, steps, and error messages are those of DesignOptRs. Before, DesignOptPy had no summary of
+  replicate outcomes.
 - **Breaking:** `PolyhedralIntersection.solver_status` changes its type from `int | None` to the status name of the
   linear program solve: `"optimal"`, `"max_iterations"`, `"infeasible"`, `"unbounded"`, or `"numerical_error"`
   (`None` without a program, as before). A SciPy status integer outside the documented range maps to

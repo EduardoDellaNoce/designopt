@@ -22,13 +22,15 @@ from examples.tutorials.tutorial_02_box_solution_space import run as box_lesson
 from examples.tutorials.tutorial_03_surrogate_model import run as surrogate_lesson
 from examples.tutorials.tutorial_07_batch_analysis import run as batch_lesson
 
-# Two iterations of 12 samples keep the box lesson short.
+# Two iterations of 12 samples keep both searches of the box lesson short.
 SMALL_BOX_OPTIONS = BoxSsoOptions(
     number_samples=12,
     maximum_iterations=2,
     maximum_exploration_iterations=1,
     maximum_consolidation_iterations=1,
 )
+# The first bytes of every Portable Network Graphics (PNG) file.
+PNG_SIGNATURE = b"\x89PNG"
 
 
 def test_plain_lesson_call_records_its_run_below_the_current_folder(
@@ -60,7 +62,7 @@ def test_plain_lesson_call_records_its_run_below_the_current_folder(
     expected = mapping_lesson(results_folder=None)
     monkeypatch.chdir(tmp_path)
     actual = mapping_lesson()
-    np.testing.assert_array_equal(actual, expected)
+    np.testing.assert_array_equal(actual.distances, expected.distances)
     (run_folder,) = (tmp_path / "RESULTS" / "tutorial_01_system_mapping").iterdir()
     log = (run_folder / "Console Output.txt").read_text(encoding="utf-8")
     assert log.startswith("Run folder: ")
@@ -95,7 +97,7 @@ def test_kept_lesson_figure_is_saved_and_stays_open(tmp_path: Path) -> None:
     Parameters
     ----------
     tmp_path : Path
-        Temporary parent of the run folder that receives the figure.
+        Temporary parent of the run folder that receives the figures.
 
     Returns
     -------
@@ -104,26 +106,35 @@ def test_kept_lesson_figure_is_saved_and_stays_open(tmp_path: Path) -> None:
 
     Notes
     -----
-    ``show_figures=False`` opens no window. The box lesson draws its box figure and its SSO
-    convergence views; each saved PNG file must belong to one figure that stays open. The
-    autouse fixture in ``conftest.py`` closes the kept figures after the test.
+    ``show_figures=False`` opens no window. The box lesson draws its disk figure, the SSO
+    convergence views of the disk search, the sphere figure, and the projection figure; each
+    of these saved PNG files must belong to one figure that stays open. The convergence views
+    of the sphere search in ``sphere_metrics`` are saved and closed at once, so the number of
+    open figures stays below the Matplotlib warning limit of 20. The autouse fixture in
+    ``conftest.py`` closes the kept figures after the test.
 
-    Regression: keeping figures skipping the save, or closing a figure before the caller
-    can use it.
+    Regression: keeping figures skipping the save, closing a figure before the caller can use
+    it, or keeping the many sphere convergence views open.
     """
     open_figures = set(plt.get_fignums())
     box_lesson(
         options=SMALL_BOX_OPTIONS,
+        sphere_search_options=SMALL_BOX_OPTIONS,
         rng=19,
+        projection_samples=300,
+        validation_samples=100,
         results_folder=tmp_path,
         show_figures=False,
         keep_figures=True,
     )
     (figure_path,) = tmp_path.rglob("figure.png")
-    assert figure_path.read_bytes().startswith(b"\x89PNG")
+    assert figure_path.read_bytes().startswith(PNG_SIGNATURE)
     saved_figures = list(tmp_path.rglob("*.png"))
-    assert len(saved_figures) > 1
-    assert len(set(plt.get_fignums()) - open_figures) == len(saved_figures)
+    sphere_metric_views = [path for path in saved_figures if path.parent.name == "sphere_metrics"]
+    assert sphere_metric_views
+    kept_figures = len(saved_figures) - len(sphere_metric_views)
+    assert kept_figures > 1
+    assert len(set(plt.get_fignums()) - open_figures) == kept_figures
 
 
 def test_explicit_lesson_settings_control_search_and_paired_samples() -> None:
@@ -143,9 +154,16 @@ def test_explicit_lesson_settings_control_search_and_paired_samples() -> None:
 
     Regression: lesson functions ignoring requested work limits, counts, or random seeds.
     """
-    search = box_lesson(options=SMALL_BOX_OPTIONS, rng=19, results_folder=None, show_figures=False)
-    assert len(search.iterations) <= 2
-    assert all(iteration.number_evaluated_samples <= 12 for iteration in search.iterations)
+    search = box_lesson(
+        options=SMALL_BOX_OPTIONS,
+        sphere_search_options=SMALL_BOX_OPTIONS,
+        rng=19,
+        validation_samples=100,
+        results_folder=None,
+        show_figures=False,
+    )
+    assert len(search.disk.iterations) <= 2
+    assert all(iteration.number_evaluated_samples <= 12 for iteration in search.disk.iterations)
     study = batch_lesson(sample_counts=(3, 7), rng=23, results_folder=None)
     expected = np.random.default_rng(23).normal(size=7)
     np.testing.assert_allclose(study.runs[0].result["sample_mean"], np.mean(expected[:3]))

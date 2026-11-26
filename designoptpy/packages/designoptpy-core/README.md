@@ -875,6 +875,80 @@ A context manager controls setup and cleanup for a Python `with` block.
 - Create archives below a trusted directory with access controls.
 - An active instance cannot be entered again. After exit, the instance can be reused.
 
+### Run results files
+
+`write_run_results(folder, *, run_name, elapsed_seconds, settings, results)` writes the settings and the numerical outcomes of a run into `Results.json` (`RUN_RESULTS_FILE`) in an existing run folder.
+`read_run_results(path, *, input_limits=None)` reads such a file back.
+
+The file is one strict JSON object (RFC 8259) in UTF-8, with two-space indentation, sorted keys, and one final newline.
+Its envelope has six keys:
+
+| Key | Value |
+| --- | --- |
+| `schema` | `"designopt.run-results/1"` (`RUN_RESULTS_SCHEMA`) |
+| `run_name` | the script stem, which is also the name of the run-folder parent |
+| `implementation` | the implementation that wrote the file, `"DesignOptPy"` |
+| `elapsed_seconds` | the finite, nonnegative run time up to the write |
+| `settings` | an object with the settings of the run |
+| `results` | an object with the results of the run |
+
+Value encoding:
+
+- Booleans, integers, floats, and text are JSON values. An integer is written without a fraction and a float with a fraction or an exponent, so a reader keeps counts and measures apart.
+- Mappings with text keys become objects. Lists, tuples, and NumPy arrays of Boolean, integer, or floating type become nested lists in row-major order. NumPy scalars become the matching JSON value.
+- An enumeration member is written as its value, for example `RequirementSpace.OMEGA_2` as `"Omega2"`.
+- JSON has no NaN, no infinity, and no marker for a missing value. A tag replaces them:
+  `None` (unavailable) becomes `{"state": "unavailable"}`, and NaN, positive infinity, and negative infinity become
+  `{"state": "nonfinite", "value": "nan"}`, `"positive_infinity"`, or `"negative_infinity"`.
+  A tag keeps a NaN apart from an unavailable value, and an unavailable value never reads as zero.
+- The key `state` is reserved for the two tags. A mapping with this key raises `ValueError`.
+- Any other value, such as a `Box`, an evaluator, or a figure, raises `TypeError` with its key path, for example
+  `run results value at results.sphere.box has unsupported type Box`.
+  The file never holds a placeholder for an object without a JSON form. Write the numbers of such an object instead, for example the box bounds.
+
+The writer builds the whole document before it writes, so a rejected value creates no file.
+It then writes a temporary file beside `Results.json` and replaces `Results.json` with it, through `staged_output_files`.
+A second write therefore replaces the file atomically, and a failed write keeps the previous file.
+The file records no absolute path and no source text.
+
+The reader checks the file size against `maximum_file_bytes` of its `InputLimits` before it reads.
+It rejects the bare tokens `NaN`, `Infinity`, and `-Infinity`, a JSON `null`, an unknown tag, another schema, and a missing envelope key with `ValueError`.
+It also rejects a number outside the float64 range, such as `1e999`, which would otherwise read as infinity: the format holds an infinity only as a tag.
+It returns the document with each tag decoded: `None` for unavailable, and NaN or an infinity for a nonfinite tag.
+Arrays stay nested lists; convert them with `numpy.asarray`.
+
+```python
+import numpy as np
+from designoptpy.core.io import read_run_results, write_run_results
+
+path = write_run_results(
+    run_folder,  # an existing folder, for example RunArchive.path
+    run_name="tutorial_02_box_solution_space",
+    elapsed_seconds=4.2,
+    settings={"seed": 7, "limit": None},
+    results={"volume": 215.27, "widths": np.array([5.9, np.nan])},
+)
+document = read_run_results(path)
+```
+
+The file then holds:
+
+```json
+{
+  "elapsed_seconds": 4.2,
+  "implementation": "DesignOptPy",
+  "results": {
+    "volume": 215.27,
+    "widths": [5.9, {"state": "nonfinite", "value": "nan"}]
+  },
+  "run_name": "tutorial_02_box_solution_space",
+  "schema": "designopt.run-results/1",
+  "settings": {"limit": {"state": "unavailable"}, "seed": 7}
+}
+```
+
+The writer indents every nested value on its own line; this listing is compact.
+
 ### Plotting helpers
 
 Importing `designoptpy.core.plotting` loads none of its submodules.

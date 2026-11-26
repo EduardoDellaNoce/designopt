@@ -83,6 +83,8 @@ A script run and a plain function call print, save, and show the same output.
 - The run folder holds `Console Output.txt`, a copy of the console output while the run folder is open.
   It also holds the saved figures and copied input data, such as the X-Ray workbook.
   `coefficient_extraction.py` also saves its recovered coefficients there as `coefficients.json`.
+  Tutorials 02, 05, 08, 09, and 10 also write `Results.json`, their settings and numerical results in one strict JSON file
+  (see [Run results files](../packages/designoptpy-core/README.md#run-results-files)).
   The run folder never holds copies of source files.
 - An example with figures saves them in the run folder as Portable Network Graphics (PNG) files.
   The continuous-area study also saves each figure as a PDF file.
@@ -92,13 +94,14 @@ A script run and a plain function call print, save, and show the same output.
   Then they open the interactive X-Ray window.
 - The continuous-area and drone product-family studies also make many diagnostic figures, the case figures.
   A study saves each case figure and closes it at once. It shows only its summary figures.
+  Tutorials 02 and 08 treat the convergence views of their searches the same way: they save them (in `sphere_metrics` and `metrics/<rule>`) and close them at once.
 - `point_optimization.py` and `starting_recipes.py` call two entry functions, so each script run creates two run folders.
 
 These scripts have figures or a window:
 
 | Folder | Scripts with figures or a window |
 | --- | --- |
-| [tutorials](tutorials/README.md) | `tutorial_02_box_solution_space.py`, `tutorial_03_surrogate_model.py`, `tutorial_06_point_optimization.py`, `tutorial_09_component_solution_space.py`, and `starting_recipes.py` |
+| [tutorials](tutorials/README.md) | `tutorial_02_box_solution_space.py`, `tutorial_03_surrogate_model.py`, `tutorial_05_compensation.py`, `tutorial_06_point_optimization.py`, `tutorial_08_requirement_spaces.py`, `tutorial_09_component_solution_space.py`, and `starting_recipes.py` |
 | [simple_examples](simple_examples/README.md) | `inspect_optimization_decisions.py`, `visualize_benchmark_functions.py`, `trimming_proposals.py`, `growth_and_measure_alternatives.py`, `candidate_region_growth_and_update.py`, `product_sampling_comparison.py`, `product_family_component_sharing.py`, `product_family_shared_intervals.py`, `product_family_box_optimization.py`, `surrogate_mapping_equivalence.py`, `surrogate_cross_validation_plots.py`, and `surrogate_svm_classifier_views.py`; the point-optimization lessons `point_gradient_search.py`, `point_constrained_search.py`, `point_population_search.py`, `programming_solver_demos.py`, `pareto_search_demo.py`, `point_progress_views.py`, and `population_progress_views.py`; and the numerical tool demos `convex_hull_membership.py`, `ellipse_classification.py`, `bounding_box_samples.py`, `sampling_methods.py`, `runge_kutta_oscillator.py`, `signal_filtering.py`, `color_gallery.py`, and `performance_score_contour.py` |
 | [application_examples](application_examples/README.md) | `continuous_area_stiffness.py`, `truss_analysis_cases.py`, `uav_product_family.py`, `xray_session.py`, and `xray_stored_data.py` |
 
@@ -156,28 +159,27 @@ Some example studies are long; the [run-time table](#relative-run-times) compare
   Then you can still change any other keyword.
 - Smaller settings reduce work and can change solution quality.
 
-The tutorials have no `FAST_FIRST_RUN`, because every lesson is short.
-They accept their search settings as keywords too.
+Tutorials 05, 08, 09, and 10 define `FAST_FIRST_RUN` too and accept `--fast-first-run`; the other lessons are short.
+The tutorials accept their search settings as keywords too.
 For example, configure a shorter box lesson explicitly:
 
 ```python
 from designoptpy.sso import BoxSsoOptions
 from examples.tutorials.tutorial_02_box_solution_space import run
 
-result = run(
-    options=BoxSsoOptions(
-        number_samples=40,
-        maximum_iterations=4,
-        maximum_exploration_iterations=2,
-        maximum_consolidation_iterations=2,
-    ),
-    rng=7,
+short = BoxSsoOptions(
+    number_samples=40,
+    maximum_iterations=4,
+    maximum_exploration_iterations=2,
+    maximum_consolidation_iterations=2,
 )
-print(result.candidate_box)
+result = run(options=short, sphere_search_options=short, rng=7)
+print(result.disk.candidate_box, result.sphere.candidate_box)
 ```
 
-The call saves `figure.png` and the console log in a new `RESULTS/tutorial_02_box_solution_space/<timestamp>` folder.
-Then it shows the figure and returns when you close the window.
+The call saves the console log, `figure.png`, `sphere_box.png`, `sphere_projection.png`, the convergence views in `metrics` and `sphere_metrics`,
+and `Results.json` in a new `RESULTS/tutorial_02_box_solution_space/<timestamp>` folder.
+Then it shows the figures and returns when you close the windows.
 Smaller search limits reduce work and can change solution quality.
 The default problem constants stay fixed, so the analytical reference of each lesson remains valid.
 To inspect individual steps, use breakpoints and the debugger.
@@ -194,7 +196,7 @@ Each value of a short default run is the shortest of five runs, and each `--fast
 The runs used one development computer while other work ran on it.
 Each time includes the start of the interpreter and the imports, which are most of the work of the shortest scripts.
 Another computer or another load changes the times, so read the values as rough ratios.
-The tutorials are all short; the [tutorial guide](tutorials/README.md#relative-run-times) compares them.
+The [tutorial guide](tutorials/README.md#relative-run-times) compares the tutorials, including the fast first runs of tutorials 05, 08, 09, and 10.
 
 | Script | Default run | `--fast-first-run` | Length of the default run |
 | --- | --- | --- | --- |
@@ -318,6 +320,7 @@ A run that shows figures or the X-Ray window lasts until you close the windows.
   Each script saves its run folder in its temporary directory, so the default save path runs.
   A script that declares `--no-show` runs there with that option, so it opens no window.
   A script with `FAST_FIRST_RUN` runs there with `--fast-first-run`, so the check stays short.
+  A file whose name starts with `_`, such as `tutorials/_lesson_records.py`, is a helper module, not a script, and is not run.
   See [local checks](../CONTRIBUTING.md#local-checks).
 - Application inputs reside under `application_examples/data`.
     - Drone snapshots, saved copies of catalogue data, reside in its `quadrotor_catalogues` subdirectory.

@@ -36,6 +36,17 @@ This distribution is the shared foundation of the DesignOptPy family. Import it 
   Use `color_palette_ibm`, `color_palette_okabe_ito`, `color_palette_tol`, or explicit colors. No alias keeps the old name.
 - **Breaking:** `color_palette_ibm` and `color_palette_okabe_ito` raise `ValueError` for a Boolean index, as `color_palette_tol`
   already does. Before, `True` selected the second color and `False` the first.
+- New run results file: `designoptpy.core.io.write_run_results` writes the settings and the numerical results of a run
+  into `Results.json` (`RUN_RESULTS_FILE`) in an existing run folder, and `read_run_results` reads it back
+  (`RUN_RESULTS_SCHEMA` `"designopt.run-results/1"`, value type `RunResultsValue`). The file is strict JSON with a fixed
+  envelope (`schema`, `run_name`, `implementation`, `elapsed_seconds`, `settings`, `results`). `None` becomes
+  `{"state": "unavailable"}`, and NaN and the infinities become `{"state": "nonfinite", "value": ...}`, so a missing value is
+  never zero and a NaN is never `null`. A value without a JSON form raises `TypeError` with its key path, and the reserved key
+  `state` raises `ValueError`; no placeholder is written. The writer replaces the file atomically through
+  `staged_output_files`. The reader applies `InputLimits.maximum_file_bytes` and rejects bare `NaN` tokens, numbers outside
+  the float64 range such as `1e999` (an infinity is only ever a tag), `null`, unknown tags, another schema, and missing
+  envelope keys. Before, a run folder held only the
+  console log and the figures, so the numbers of a run were not saved in a machine-readable form.
 - New module `designoptpy.core.plotting.style`: `figure_style()` (Computer Modern via mathtext, Tol item-color cycle,
   constrained layout, 6.4 x 4.8 in), the color roles `GOOD_COLOR`, `BAD_COLOR`, `ITEM_COLORS`, `NEUTRAL_COLOR`,
   `PHASE_COLOR`, `TOL_BRIGHT`, and the helpers `item_color`, `darker_color`, `is_light_color`.

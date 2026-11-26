@@ -38,8 +38,11 @@ import pytest
 EXAMPLES_ROOT = Path(__file__).resolve().parents[1]
 REPO_ROOT = EXAMPLES_ROOT.parent
 
-# Every script in the tutorials folder: the numbered lessons and starting_recipes.py.
-TUTORIAL_SCRIPTS = sorted((EXAMPLES_ROOT / "tutorials").glob("*.py"))
+# Every script in the tutorials folder: the numbered lessons and starting_recipes.py. A file
+# whose name starts with "_", such as the shared lesson helpers, is a module, not a script.
+TUTORIAL_SCRIPTS = sorted(
+    path for path in (EXAMPLES_ROOT / "tutorials").glob("*.py") if not path.name.startswith("_")
+)
 
 # Discover walkthroughs in both problem categories for the dedicated slow-test group.
 EXAMPLE_SCRIPTS = sorted(
