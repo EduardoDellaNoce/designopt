@@ -39,6 +39,9 @@ type CheckSource = Literal["candidate", "incumbent", "none"]
 type RejectionReason = Literal[
     "invalid-design",
     "bounds",
+    "nonfinite-linear-residual",
+    "linear-inequality",
+    "linear-equality",
     "membership",
     "invalid-nonlinear-residual",
     "nonlinear-inequality",
@@ -50,6 +53,9 @@ _REJECTION_REASONS = frozenset(
     {
         "invalid-design",
         "bounds",
+        "nonfinite-linear-residual",
+        "linear-inequality",
+        "linear-equality",
         "membership",
         "invalid-nonlinear-residual",
         "nonlinear-inequality",
@@ -80,9 +86,12 @@ class SubproblemCheck(ImmutableArrayRecord):
 
     1. A finite design of the bound width.
     2. The exact bounds.
-    3. Region membership, when the subproblem has a membership check.
-    4. The nonlinear inequalities and equalities, within the feasibility tolerance.
-    5. A finite recomputed cost.
+    3. The linear rows ``A @ x <= b`` and ``E @ x = e``, when the subproblem has them: every
+       residual finite, and each inequality and absolute equality residual at most the
+       feasibility tolerance.
+    4. Region membership, when the subproblem has a membership check.
+    5. The nonlinear inequalities and equalities, within the feasibility tolerance.
+    6. A finite recomputed cost.
 
     Attributes
     ----------
@@ -93,13 +102,19 @@ class SubproblemCheck(ImmutableArrayRecord):
         proposal that does not lower the cost stays accepted, while the start is returned.
     rejection_reason : RejectionReason | None
         ``None`` for an accepted point. Otherwise the first failed check:
-        ``"invalid-design"``, ``"bounds"``, ``"membership"``, ``"invalid-nonlinear-residual"``
-        (a nonfinite equality residual), ``"nonlinear-inequality"``, ``"nonlinear-equality"``,
-        or ``"invalid-cost"``.
+        ``"invalid-design"``, ``"bounds"``, ``"nonfinite-linear-residual"`` (a linear residual
+        that is NaN or infinite, for example after an overflowing product),
+        ``"linear-inequality"`` (a linear inequality residual above the tolerance),
+        ``"linear-equality"`` (an absolute linear equality residual above the tolerance),
+        ``"membership"``, ``"invalid-nonlinear-residual"`` (a nonfinite equality residual),
+        ``"nonlinear-inequality"``, ``"nonlinear-equality"``, or ``"invalid-cost"``.
     cost : float | None
         Recomputed finite cost of an accepted point; ``None`` otherwise.
     inequality, equality : FloatArray | None
         Raw residuals that the checks computed, or ``None`` when the checks stopped before them.
+    linear_inequality, linear_equality : FloatArray | None
+        Linear residuals ``A @ x - b`` and ``E @ x - e`` that the checks computed, or ``None``
+        when the subproblem has no such rows or the checks stopped before them.
 
     Raises
     ------
@@ -113,6 +128,8 @@ class SubproblemCheck(ImmutableArrayRecord):
     cost: float | None = None
     inequality: FloatArray | None = None
     equality: FloatArray | None = None
+    linear_inequality: FloatArray | None = None
+    linear_equality: FloatArray | None = None
 
     def __post_init__(self) -> None:
         """Check that acceptance, reason, and cost agree; then store read-only arrays.
@@ -120,7 +137,8 @@ class SubproblemCheck(ImmutableArrayRecord):
         No call-time inputs.
 
         The method reads ``accepted``, ``rejection_reason``, ``cost``, and optional
-        ``design``, ``inequality``, and ``equality`` arrays. An accepted check needs finite
+        ``design``, ``inequality``, ``equality``, ``linear_inequality``, and
+        ``linear_equality`` arrays. An accepted check needs finite
         cost and no rejection reason; a rejected check needs a documented reason. The method
         flattens provided arrays and stores independent read-only copies. These checks
         report consistency without reevaluating the candidate's constraints.
@@ -138,7 +156,7 @@ class SubproblemCheck(ImmutableArrayRecord):
         if not accepted and self.rejection_reason not in _REJECTION_REASONS:
             raise ValueError("a rejected check needs a documented rejection reason")
         object.__setattr__(self, "accepted", accepted)
-        for name in ("design", "inequality", "equality"):
+        for name in ("design", "inequality", "equality", "linear_inequality", "linear_equality"):
             value = getattr(self, name)
             if value is not None:
                 object.__setattr__(
@@ -242,11 +260,13 @@ class CommonDesignResult(ImmutableArrayRecord):
         regions, disjoint bounds, an empty pool, or cancellation before the scoring). A
         caller-supplied finder reports its own count.
     pooled_member_rows : int, default=0, keyword-only
-        Pooled rows inside the exact common bounds whose signed score is at most zero, counted
-        before the physical check. With the default score, every region accepts such a row; a
-        custom ``score_function`` must also be at most zero. They are the candidates of the
-        physical check, so without a physical constraint each of them is a verified witness.
-        At most ``pooled_rows``.
+        Pooled rows inside the exact common bounds whose signed score is at most zero and whose
+        linear rows pass, when the options hold ``linear_inequalities`` or
+        ``linear_equalities``, counted before the physical check. Without linear rows the count
+        is unchanged. With the default score, every region accepts such a row; a custom
+        ``score_function`` must also be at most zero. They are the candidates of the physical
+        check, so without a physical constraint each of them is a verified witness. At most
+        ``pooled_rows``.
 
     Raises
     ------
@@ -487,7 +507,8 @@ class SearchDiagnostics:
         classification cells.
     pooled_rows, pooled_member_rows : int
         Sums of ``CommonDesignResult.pooled_rows`` and ``CommonDesignResult.pooled_member_rows``
-        over the common-design searches performed. Reused stored answers add nothing.
+        over the common-design searches performed. A member row also passes the linear rows
+        of the options, when they hold any. Reused stored answers add nothing.
     cache_hits : int
         Conclusive answers reused from the per-call memo, or from the solved assignments of
         earlier runs when runs share them.

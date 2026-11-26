@@ -1510,7 +1510,7 @@ Certificates of `find_common_design`:
   The check adds a rounding allowance of `(n_rows + n_equalities + d + 3) * eps` times its term magnitudes. Any multipliers that pass prove emptiness, so the check trusts no LP output.
   The LP point of every optimum is kept as `minimax_point`: the design whose largest normalized residual `s` is smallest. It equals the center for an interior decision.
 - An intersection of zero volume, such as two regions that touch along one plane, is undecided (`s = 0`).
-  The minimax point of an undecided test is checked like any witness: a membership-signed score at most zero, the exact common bounds, and physical residuals at most `feasibility_tolerance`.
+  The minimax point of an undecided test is checked like any witness: a membership-signed score at most zero, the exact common bounds, the linear rows, and physical residuals at most `feasibility_tolerance`.
   So a point on a shared plane that every region accepts becomes the witness (reason `linear-program`, `linear_program.decision == "undecided"`); otherwise the search miss stands.
   The same holds for a system that is empty only by a margin below the allowance of its caller rows: its point can be a physically feasible design.
   The check trusts no LP output, so a verified point cannot be false. It costs at most one scored row and one physical call per undecided test.
@@ -1518,10 +1518,17 @@ Certificates of `find_common_design`:
   `physical_linear_inequalities` adds caller rows `A @ x <= b` that every physically feasible design satisfies within `feasibility_tolerance` (`A @ x - b <= feasibility_tolerance`),
   for example component hull facets, whose physical residual is the facet residual.
   A system that is empty only by a margin below this allowance is undecided, because the physical check accepts a design that violates a row by up to the tolerance.
+- `linear_inequalities=(A, b)` and `linear_equalities=(E, e)` (default `None`) are hard linear requirements of every witness: `A @ x <= b` and `E @ x = e` within `feasibility_tolerance`.
+  A design passes when every residual is finite, every inequality residual is at most the tolerance, and every absolute equality residual is at most the tolerance.
+  A residual that overflows, such as `[max, -max] @ [2, 1.5] = inf - inf`, rejects its design: the rule is conservative.
+  The rows qualify the known designs and retained samples, constrain the score search, and decide the verification of every point (see Bounded subproblems).
+  The linear-program test takes `linear_inequalities` followed by `physical_linear_inequalities` as its caller inequality rows, and `linear_equalities` as its equality rows,
+  so a certificate excludes every design that the search could accept. A matrix needs one column per design variable; another width raises `ValueError` before the bound intersection.
+  Unlike the physical rows, which only describe the physical constraint for the linear program, the linear rows bind every step.
   `polyhedral_intersection` itself also accepts caller equality rows `physical_equalities=(E, e)`. They hold exactly in the LP, and the certificate adds `z @ E` to `g` and `z @ e + |z| @ delta_e` to its bound,
   with multipliers `z` of any sign and the allowance `delta_e = feasibility_tolerance + K * eps * (|E_row| @ reach + |e|)`.
   An equality system without a solution in the box gives an undecided test without a point. An interior point meets the equality rows only up to the LP solver tolerance,
-  so check `|E @ x - e| <= feasibility_tolerance` before you use it. `find_common_design` passes no equality rows.
+  so check `|E @ x - e| <= feasibility_tolerance` before you use it. `find_common_design` passes `linear_equalities` as these equality rows.
   `CommonDesignResult.linear_program` keeps the evidence: decision, row count, equality count, LP status, the optimal `s`, the minimax point, the certificate residual,
   and for an empty decision the candidate infeasible `core`: the regions that own a row with a positive multiplier or set a bound that the check uses.
 - `store_certificate_core` (default `False`) makes a family subset search prove that core again with its own common bounds.
@@ -1544,13 +1551,13 @@ Start and objective:
 - The selected pooled row is the best verified known design or retained sample. When no row passes, it is the first pooled row.
   The physical check of the pooled rows visits the membership-valid rows in ranking order and stops at the first pass,
   because no later row can be selected. `constraint_function` therefore does not run on the later rows, and their errors do not surface.
-- `CommonDesignResult.pooled_rows` counts the scored pooled rows (known designs plus retained inside samples), and `pooled_member_rows` the pooled rows inside the exact common bounds with a signed score at most zero, before the physical check.
+- `CommonDesignResult.pooled_rows` counts the scored pooled rows (known designs plus retained inside samples), and `pooled_member_rows` the pooled rows inside the exact common bounds with a signed score at most zero and passing linear rows, before the physical check.
   These are the candidates of the physical check; without a physical constraint each of them is a verified witness. Both are zero when the search scores no pool.
   The count of physically passing rows does not exist, because the check stops at the first pass. `SearchDiagnostics` sums both counts over the searches of a family call; reused answers add nothing.
 - The objective is the membership-signed cumulative score: `-|s|` inside every region and `max(|s|, tiny)` outside.
   It is at most zero exactly for shared designs and still changes continuously near a smooth boundary.
-- The inequalities are, in this order, the physical `constraint_function` residuals, the same signed score, and optional `membership_residual_function` guidance columns.
-  Every score optimizer, built-in or supplied, receives them.
+- The inequalities are, in this order, the physical `constraint_function` residuals, the same signed score, optional `membership_residual_function` guidance columns, and the linear inequality columns `A @ x - b`.
+  The linear equality columns `E @ x - e` are the equalities. Every score optimizer, built-in or supplied, receives them.
 - The workflow verifies the start and the solver proposal, independently of the solver unless the reuse option is on (see Bounded subproblems).
   A feasible point that the solver only visits is never returned.
 
@@ -1651,7 +1658,13 @@ Bounded subproblems:
 - Every bounded subproblem is solved once and then verified: the start design (the incumbent) first, the solver proposal (the candidate) second.
 - The workflow ignores the solver's reported cost and recomputes the cost of each accepted point.
 - The proposal replaces the start only for a strictly lower recomputed cost, so equal costs keep the start.
-- The solver receives the raw cost objective, also `+inf`. Only infinite inequality residuals become the placeholders `-1` and `+1`.
+- The solver receives the raw cost objective, also `+inf`. Infinite inequality residuals become the placeholders `-1` and `+1`.
+  Linear rows follow the raw columns: `A @ x - b` after the inequalities and `E @ x - e` after the equalities. A nonfinite linear column (also NaN) reaches the solver as `+1`, a violated row.
+- The checks of a point run in this order and stop at the first failure: a finite design of the bound width (`"invalid-design"`), the exact bounds (`"bounds"`),
+  the linear rows when the subproblem has them (`"nonfinite-linear-residual"`, `"linear-inequality"`, `"linear-equality"`), region membership (`"membership"`),
+  the nonlinear residuals (`"invalid-nonlinear-residual"`, `"nonlinear-inequality"`, `"nonlinear-equality"`), and a finite recomputed cost (`"invalid-cost"`).
+  The linear check uses the raw residuals without placeholders, so a point whose linear residual overflows is rejected.
+  `SubproblemCheck.linear_inequality` and `linear_equality` keep the linear residuals of every check that reached this step, `None` without rows.
 - `SubproblemResult.evidence` names the returned point (`"candidate"`, `"incumbent"`, or `"none"`) and records each check as a `SubproblemCheck` with its rejection reason and residuals.
 - Exact observation reuse: with `reuse_observations=True` (the default of the cost workflows), a cost subproblem scores each group block,
   and computes its `constraint_function` residuals, once per distinct block value within one solve.

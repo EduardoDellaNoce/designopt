@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- `CommonDesignOptions` accepts `linear_inequalities=(A, b)` and `linear_equalities=(E, e)` (default `None`): hard linear
+  requirements `A @ x <= b` and `E @ x = e` of every common-design witness within `feasibility_tolerance`. They qualify the
+  known designs and retained samples (`pooled_member_rows` counts only the rows that pass them), constrain the score search as
+  residual columns after the raw columns, decide the verification of every point, and enter the linear-program test before
+  `physical_linear_inequalities`, with `linear_equalities` as its equality rows. A residual that is not finite rejects its
+  design; it reaches the solver as `+1`. New rejection reasons `nonfinite-linear-residual`, `linear-inequality`, and
+  `linear-equality` follow the bounds check; `SubproblemCheck` gains `linear_inequality` and `linear_equality`, the residuals
+  of the check (`None` without rows). The shared solve-and-verify step takes the rows as `linear_inequalities` and
+  `linear_equalities`. A matrix with another column count than the regions raises `ValueError`. Defaults unchanged.
 - New replicate statistics: `descriptive_statistics(values)` and `paired_difference_statistics(pairs)` return a
   `DescriptiveStatistics` record with `count`, `missing`, `mean`, `sample_variance` (divisor `count - 1`), `standard_error`,
   `minimum`, and `maximum`. `None` is an unavailable observation and adds to `missing`; NaN and infinity raise `ValueError`,
