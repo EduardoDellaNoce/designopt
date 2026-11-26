@@ -289,6 +289,7 @@ one GIF file.
 | `component_regions_svg` | Precomputed `CandidateSliceData`, one slice per component in its own coordinates, optional names, and `ComponentPlotOptions`: the candidate region of each component as tiles or one overlay. |
 | `ellipse_svg` | Rotated ellipse or circle from center, radii, and explicit chord count. |
 | `convex_hull_svg` | Points with one or two columns and supplied zero-based hull facets (one row per facet, one index per column). One coordinate: a horizontal segment at `y = 0` between the smallest and the largest indexed value. Two coordinates: one separate segment per edge, on one scale. |
+| `component_product_mesh` | Definition samples and Boolean labels of an xy component region and a z component interval: the vertices, the outward prism faces for `convex_hull_scene`, the per-projection flags, and the product dimension of their product (see "Sampled boundaries and spatial scenes"). |
 | `sso_metric_views` | One SSO run history (`SsoRunHistory`): the named single-run views of a box or component run (see "SSO run histories"). |
 | `sso_comparison_views` | Several box and component run histories (`SsoComparisonRun`): nine comparison views (see "SSO run histories"). |
 | `batch::batch_comparison_svgs` | The drawn runs of an SSO batch (`BatchFigureRun`) and an optional box-run history: the evaluation, cost, and final-value comparison views (see "Batch comparison figures"). |
@@ -814,6 +815,26 @@ point count are required. Other input is an error.
 - `convex_hull_scene` takes exactly three coordinates. It returns a `Scene3d` with one translucent
   triangle per facet (opacity 0.15) and no lines, so points inside the hull stay visible.
   Render it with `scene3d_svg`.
+
+`component_product_mesh(xy_samples, xy_inside, z_samples, z_inside)` builds the display surface of the product
+of a two-variable component region (the xy plane) and a one-variable component interval (the z axis). Its inputs
+are the definition samples of the two candidate regions and one Boolean label per sample row; `true` accepts the
+row. It returns a `ComponentProductMesh`: two `vertices` rows per accepted xy sample in input order (at the
+smallest and at the largest accepted z value), outward-oriented triangle `faces` as zero-based vertex rows,
+`projection_defined = [xy, z]`, `has_definition()` when both flags hold, and `product_dimension`. Each flag uses
+only the evidence of its own component, so one missing component does not erase the other projection.
+The product of a convex polygon and an interval is a prism. The faces are therefore the prism over the convex
+hull of the accepted xy samples, found with Andrew's monotone chain: the bottom cap, the top cap, and two side
+triangles per hull edge, `4h - 4` triangles for `h` hull vertices. Every directed edge occurs once and its
+reverse once, so the surface is closed. A point, a line, or a plane (`product_dimension` 0, 1, or 2) spans no
+volume and has no faces. `product_dimension` is `None` without a definition and when an orientation value
+overflows; coordinates up to `1e153` in magnitude never overflow. The orientation test has no tolerance, so
+nearly collinear samples give a thin prism. The surface is a sample envelope for display. It does not certify
+that a design inside it is good, and for a nonconvex region, such as a corner-removal region, it can cover more
+than the region. Render a mesh with faces with `convex_hull_scene(mesh.vertices.view(), mesh.faces.view())`,
+which needs at least one facet. A sample matrix with the wrong column count or a nonfinite value, and a label
+count that differs from the row count, are input errors with the texts of DesignOptPy
+`designoptpy.sso.plotting.component_product_mesh`, which gives the same output.
 
 `box_scene(lower, upper, dimensions, style)` builds the scene of a three-dimensional box, for example a
 candidate box. `dimensions` selects three distinct coordinates (`None` selects the first three). The scene has
