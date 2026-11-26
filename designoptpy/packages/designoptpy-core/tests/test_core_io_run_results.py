@@ -203,12 +203,14 @@ def test_write_run_results_accepts_only_plain_json_file_names(tmp_path: Path) ->
 
     Notes
     -----
-    A name with a separator would write outside the run folder, and a name with another suffix
-    would not be a results file, so both raise before any file exists. A plain name writes that
-    file with the envelope of ``Results.json``.
+    A name with a separator or a Windows drive prefix would write outside the run folder, and a
+    name with another suffix would not be a results file, so both raise before any file exists.
+    The drive-relative name ``D:y.json`` has no separator, so only the colon rule rejects it. The
+    rule is the same on every system, so this test needs no Windows machine. A plain name writes
+    that file with the envelope of ``Results.json``.
 
-    Regression: a path in ``file_name`` escapes the run folder, or the default name is the only
-    one that the writer accepts.
+    Regression: a path in ``file_name`` escapes the run folder, for example through a drive
+    prefix, or the default name is the only one that the writer accepts.
     """
     arguments: dict[str, object] = {
         "run_name": "study",
@@ -216,7 +218,18 @@ def test_write_run_results_accepts_only_plain_json_file_names(tmp_path: Path) ->
         "settings": {},
         "results": {},
     }
-    for name in ("x/y.json", "x\\y.json", "y.txt", ".json"):
+    names = (
+        "x/y.json",
+        "x\\y.json",
+        "../y.json",
+        "/y.json",
+        "D:y.json",
+        "C:\\y.json",
+        "\\\\server\\share\\y.json",
+        "y.txt",
+        ".json",
+    )
+    for name in names:
         with pytest.raises(ValueError, match=r"plain \.json file name"):
             write_run_results(tmp_path, file_name=name, **arguments)  # type: ignore[arg-type]
     assert list(tmp_path.iterdir()) == []

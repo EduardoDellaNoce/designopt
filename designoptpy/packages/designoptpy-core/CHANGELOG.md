@@ -41,8 +41,10 @@ This distribution is the shared foundation of the DesignOptPy family. Import it 
   facet as its reference point. Normals, facet indices, and the measure do not change; offsets and labels can differ at the
   rounding level. The choice is checked before any hull work. The default `"center"` keeps the earlier results.
 - `write_run_results` accepts `file_name` (default `RUN_RESULTS_FILE`): a plain `.json` file name of another results file in
-  the run folder, such as `checkpoint-product-1.json`, with the same envelope and atomic replace. A name with `/` or `\`,
-  another suffix, or an empty stem raises `ValueError` before any file is written. The default keeps `Results.json`.
+  the run folder, such as `checkpoint-product-1.json`, with the same envelope and atomic replace. A name with `/`, `\`, or `:`,
+  another suffix, or an empty stem raises `ValueError` before any file is written. The colon rule keeps a Windows drive prefix
+  out: `D:x.json` names a file in the current folder of drive D, outside the run folder. The rule is the same on every system.
+  The default keeps `Results.json`.
 - New run results file: `designoptpy.core.io.write_run_results` writes the settings and the numerical results of a run
   into `Results.json` (`RUN_RESULTS_FILE`) in an existing run folder, and `read_run_results` reads it back
   (`RUN_RESULTS_SCHEMA` `"designopt.run-results/1"`, value type `RunResultsValue`). The file is strict JSON with a fixed

@@ -911,7 +911,8 @@ Value encoding:
 The writer builds the whole document before it writes, so a rejected value creates no file.
 It then writes a temporary file beside the results file and replaces the results file with it, through `staged_output_files`.
 `file_name` (default `RUN_RESULTS_FILE`, `Results.json`) names another results file of the same run folder, for example a checkpoint `checkpoint-product-1.json`.
-It must be a plain `.json` file name with a nonempty stem and without `/` or `\`; otherwise `ValueError` is raised before any file exists.
+It must be a plain `.json` file name with a nonempty stem and without `/`, `\`, or `:`; otherwise `ValueError` is raised before any file exists.
+On Windows, a colon starts a drive prefix: `D:x.json` names a file in the current folder of drive D, outside the run folder. The rule is the same on every system.
 A second write therefore replaces the file atomically, and a failed write keeps the previous file.
 The file records no absolute path and no source text.
 

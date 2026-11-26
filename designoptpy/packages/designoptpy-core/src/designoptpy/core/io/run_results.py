@@ -184,7 +184,9 @@ def write_run_results(
     file_name : str, default="Results.json"
         Plain file name of the results file in ``folder`` (``RUN_RESULTS_FILE`` by default),
         for example ``"checkpoint-product-1.json"`` for an intermediate file of a run. It ends
-        in ``.json``, has a nonempty stem, and contains neither ``/`` nor ``\\``.
+        in ``.json``, has a nonempty stem, and contains none of ``/``, ``\\``, and ``:``. On
+        Windows, both slashes separate folders and a colon starts a drive prefix, so each of
+        them could place the file outside ``folder``. The rule is the same on every system.
 
     Returns
     -------
@@ -243,13 +245,13 @@ def write_run_results(
     for name, value in (("settings", settings), ("results", results)):
         if not isinstance(value, Mapping):
             raise TypeError(f"{name} must be a mapping; received {type(value).__name__}")
-    # A plain name keeps the file inside the run folder: both separators count on Windows.
+    # A plain name keeps the file inside the run folder. Both separators count on Windows, and a
+    # colon there starts a drive prefix ("D:x.json" lies in the current folder of drive D).
     if (
         not isinstance(file_name, str)
         or not file_name.endswith(".json")
         or file_name == ".json"
-        or "/" in file_name
-        or "\\" in file_name
+        or any(character in file_name for character in "/\\:")
     ):
         raise ValueError("file_name must be a plain .json file name")
     document: dict[str, RunResultsValue] = {
