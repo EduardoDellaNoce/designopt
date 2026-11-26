@@ -119,8 +119,8 @@ def test_two_link_models_match_the_reference_rows_and_the_cantilever_formula(nam
     assembled solve must equal this formula. Rows with a positive deficit are skipped with
     ``+inf``, and impossible sections have the deficit ``+inf``.
 
-    Regression: a wrong assembly, a missing clamp, a sign flip, or ``realmax`` instead of
-    ``+inf``.
+    Regression: a wrong assembly, a missing clamp, a sign flip, or the largest finite float
+    instead of ``+inf`` for a rejected section.
     """
     model, designs, performance, deficits, _, _ = _CASES[name]
     result = model(designs)
