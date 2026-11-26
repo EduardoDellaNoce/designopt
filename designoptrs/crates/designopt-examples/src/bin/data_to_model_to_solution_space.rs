@@ -48,8 +48,9 @@
 //! `cross_validation_predictions.svg`, `model_sections.svg`, and (box branch) `solution_box_projections.svg`. The X-Ray
 //! branch exports the X-Ray bundle into the subfolder `xray_data_to_model` instead of the projection figure. The last
 //! result file is `Results.json`, with the settings after the defaults and the numerical outcomes; it names the two
-//! records and the export folder and is written before the analytic checks. The run then opens the figure index. `--no-show` saves without opening the index, `--no-save` writes no file and builds no
-//! figure, and `--output DIRECTORY` replaces `RESULTS` as the parent of the run folder.
+//! records and the export folder and is written before the analytic checks. The run then opens the figure index.
+//! `--no-show` saves without opening the index, `--no-save` writes no file and builds no figure, and
+//! `--output DIRECTORY` replaces `RESULTS` as the parent of the run folder.
 //!
 //! Options (`--help` lists them): `--data-file FILE` and `--xray-file FILE` (`.xlsx` or `.ods` workbooks with different
 //! file names; defaults: the packaged files), `--quantity-columns I,J` (zero-based measure columns, default `3,4`),

@@ -173,8 +173,8 @@ fn arguments() -> designopt_xray::Result<Option<(Arguments, RunOptions)>> {
 /// A good design meets all three requirements. The model has no physical feasibility requirement,
 /// so a good design is valid. The trimmed box describes stored evidence and does not certify unsampled designs.
 /// The options, the workbook, and its crash declarations are checked before the run folder is created.
-/// A saved run exports the X-Ray bundle into the run folder and then writes `Results.json`. With `--gui`, the native window opens after the run
-/// folder is complete; it shows the stored rows and evaluates no model.
+/// A saved run exports the X-Ray bundle into the run folder and then writes `Results.json`. With `--gui`,
+/// the native window opens after the run folder is complete; it shows the stored rows and evaluates no model.
 fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let Some((arguments, run)) = arguments()? else {
         return Ok(());

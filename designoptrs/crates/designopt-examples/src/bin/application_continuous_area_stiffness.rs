@@ -12,9 +12,9 @@
 //! A plain run saves into a new run folder `RESULTS/application_continuous_area_stiffness/YYYY-MM-DD_HH-MM-SS`
 //! below the current folder: `Console Output.txt`, the summary figures (SVG), the case figures of each
 //! run (unless `--no-case-figures`), `Summary.csv`, and, as the last result file, `Results.json` with the
-//! settings and the values of every run and method (no regions, designs, or figures). The case figures of a run are the component
-//! region of each bar, the metric views of each method, and the comparison views of the methods, in
-//! `Divisions-<n>/Sample-<count>/Seed-<seed>`. At its end, the run opens the figure index.
+//! settings and the values of every run and method (no regions, designs, or figures). The case figures of
+//! a run are the component region of each bar, the metric views of each method, and the comparison views
+//! of the methods, in `Divisions-<n>/Sample-<count>/Seed-<seed>`. At its end, the run opens the figure index.
 //! `--no-show` saves without opening the index, `--no-save` writes no file, and `--output DIRECTORY`
 //! replaces `RESULTS` as the parent of the run folder.
 //!
