@@ -196,6 +196,9 @@ Another seed gives other values; the references do not depend on the seed.
 - Figures: `data_scatter.png`, `cross_validation_predictions.png` (one panel per measure and fold; the library places at most
   three fold panels in a row, so with five folds each measure takes two rows), `model_sections.png`,
   and in the box branch `solution_box_projections.png` (the workbook pairs around the box, in the workbook violation colors).
+- A saved run writes `Results.json` last and prints its path: the settings after defaults and the numerical outcomes
+  (the row counts, the held-out R-squared and RMSE, the seed search, the box, and the reference check).
+  It names `model_record.json`, `problem_record.json`, and the X-Ray export folder and does not repeat their contents.
 - The default run (seed 4) prints the held-out R-squared `[0.9248, 0.9373]`, the seed `[10, 21.73, 38.03]`,
   the box `x1 in [11.14, 16.22]`, `x2 in [22.36, 24.58]`, `x3 in [34.3, 35.66]`, and the reference purity 0.9948.
 

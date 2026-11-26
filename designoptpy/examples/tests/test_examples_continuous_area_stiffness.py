@@ -7,9 +7,9 @@ A constant section has the stiffness ``E*A/L``, and parallel bars add their stif
 linear taper from ``A0`` to ``A1`` has the exact compliance ``L*ln(A1/A0)/(E*(A1 - A0))``, so
 the trapezoidal compliance must converge to it as the integration resolution grows. The study
 runs every case of its batch, checks every returned region with independent validation draws,
-and records a summary table and figures when it has a run folder. Every study call passes
-``results_folder=None`` or a temporary folder and ``show_figures=False``, so no test writes into
-the repository tree or opens a window.
+and records a summary table, a results file, and figures when it has a run folder. Every study
+call passes ``results_folder=None`` or a temporary folder and ``show_figures=False``, so no test
+writes into the repository tree or opens a window.
 """
 
 from __future__ import annotations
@@ -23,6 +23,8 @@ import numpy as np
 import pytest
 from numpy.testing import assert_allclose
 
+from designoptpy.core.io import read_run_results
+from designoptpy.sso import BoxOptimizationResult
 from examples.application_examples.continuous_area_stiffness import (
     ContinuousAreaSettings,
     run,
@@ -266,8 +268,8 @@ def test_study_that_keeps_no_figure_plots_none() -> None:
     assert plt.get_fignums() == open_before
 
 
-def test_recorded_study_writes_its_summary_table_and_figures(tmp_path: Path) -> None:
-    """A study with a results folder records one table row per method and run, and its figures.
+def test_recorded_study_writes_its_summary_table_results_file_and_figures(tmp_path: Path) -> None:
+    """A recorded study writes one table row per method and run, the results file, and figures.
 
     Parameters
     ----------
@@ -282,11 +284,16 @@ def test_recorded_study_writes_its_summary_table_and_figures(tmp_path: Path) -> 
     Notes
     -----
     One division count gives no tendency figure. The case figures are off, so the run folder
-    holds the summary figures in PNG and PDF, the console log, and the table. The summary
-    figures are pyplot figures; without ``keep_figures``, the study closes them after saving.
+    holds the summary figures in PNG and PDF, the console log, the table, and ``Results.json``.
+    The summary figures are pyplot figures; without ``keep_figures``, the study closes them
+    after saving. ``Results.json`` holds the 18 settings shared by both implementations, so
+    ``logging_level`` is absent, and one object per run and method. It keeps each measure at
+    the shortest round-trip text, so the measures read back exactly.
 
-    Regression: a recorded study that loses table rows, figure files, or its console log, or
-    that leaves saved figures open in pyplot.
+    Regression: a recorded study that loses table rows, figure files, its console log, or its
+    results file; a results file that loses a run or a method, holds a value that differs from
+    the returned record, or holds a setting of this implementation only; or saved figures that
+    stay open in pyplot.
     """
     settings: ContinuousAreaSettings = {**_SMALL_STUDY, "divisions": (2,), "sample_counts": (16,)}
     open_before = plt.get_fignums()
@@ -309,6 +316,47 @@ def test_recorded_study_writes_its_summary_table_and_figures(tmp_path: Path) -> 
         assert {f"{stem}.png", f"{stem}.pdf"} <= names
     assert "NormalizedMeasureTendency.png" not in names
     assert "Console Output.txt" in names
+    document = read_run_results(study.run_folder / "Results.json")
+    assert document["run_name"] == "continuous_area_stiffness"
+    settings_record = document["settings"]
+    assert isinstance(settings_record, dict)
+    assert set(settings_record) == {
+        "seeds",
+        "divisions",
+        "bar_lengths",
+        "youngs_moduli",
+        "area_bounds",
+        "interpolation_points",
+        "stiffness_lower_factor",
+        "stiffness_upper_factor",
+        "methods",
+        "sample_counts",
+        "iterations",
+        "growth_rate",
+        "minimum_padding",
+        "maximum_padding",
+        "validation_samples",
+        "random_truss_count",
+        "case_figures",
+        "workers",
+    }
+    assert settings_record["divisions"] == [2]
+    assert settings_record["case_figures"] is False
+    results = document["results"]
+    assert isinstance(results, dict)
+    (run_record,) = results["runs"]
+    assert (run_record["divisions"], run_record["samples"], run_record["seed"]) == (2, 16, 4)
+    assert [method["method"] for method in run_record["methods"]] == ["box", "planar", "corner"]
+    (case,) = study.runs
+    for method, search in zip(run_record["methods"], case.methods, strict=True):
+        assert method["normalized_measure"] == search.normalized_measure
+        assert method["validation_draws"] == 20
+        assert method["iterations"] == len(search.result.iterations)
+        if isinstance(search.result, BoxOptimizationResult):
+            box = search.result.candidate_box
+            assert method["box"] == {"lower": box.lower.tolist(), "upper": box.upper.tolist()}
+        else:
+            assert "box" not in method
 
 
 def test_study_rejects_repeated_methods_before_the_run_folder_opens(tmp_path: Path) -> None:

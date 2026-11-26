@@ -14,8 +14,9 @@ A default run records a new ``RESULTS/xray_session/<timestamp>`` run folder belo
 current folder. The folder holds the console output, a copy of the workbook, and one
 X-Ray export folder. The export holds the combined figure, one Portable Network Graphics
 (PNG) image per projection at 300 dots per inch, a results table, and a numeric archive.
-After the run folder closes, the run opens the interactive X-Ray window and waits until
-the user closes it.
+Last, the run writes ``Results.json``, the settings and the projection count in one strict
+JSON file that names the export folder, and prints its path. After the run folder closes, the
+run opens the interactive X-Ray window and waits until the user closes it.
 
 ``run(results_folder=None, show_figures=False)`` writes no file and opens no window.
 It evaluates the two-variable projections directly through XRaySession and does not
@@ -31,6 +32,7 @@ from __future__ import annotations
 
 import argparse
 import shutil
+import time
 from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
@@ -38,7 +40,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from designoptpy.core.io import RunArchive
+from designoptpy.core.io import RunArchive, write_run_results
 from designoptpy.core.validation import validate_integer
 from designoptpy.sso.xray import XRayDomain, XRaySession, parse_xray_workbook
 
@@ -232,9 +234,11 @@ def run(
     results_folder : str | pathlib.Path | None, default="RESULTS"
         Parent of a new ``<results_folder>/xray_session/<timestamp>`` run folder. A relative
         path starts at the current folder. The run folder records the console output in
-        ``Console Output.txt``, a copy of the workbook, and one ``XRay-<timestamp>`` export
-        folder. The window's Save command later writes into the same run folder. The console
-        prints the run folder first. None writes no file.
+        ``Console Output.txt``, a copy of the workbook, one ``XRay-<timestamp>`` export
+        folder, and last ``Results.json`` with the settings, the projection count, and the
+        name of the export folder (the export keeps the samples). The window's Save command
+        later writes into the same run folder. The console prints the run folder first. None
+        writes no file.
     show_figures : bool, default=True
         Open the interactive X-Ray window after the run folder closes. The window is a Qt
         window that draws the projections on a Matplotlib canvas. Without ``keep_figures``,
@@ -276,7 +280,8 @@ def run(
     for example at an IPython prompt after ``%gui qt``. When a script ends, its process and
     its kept window end too.
     """
-
+    # The results file records the time from here to its write.
+    started = time.perf_counter()
     # Check the inputs before the run folder exists, so invalid input creates no folder.
     generator = np.random.default_rng(rng)
     workbook = Path(workbook_file)
@@ -349,6 +354,31 @@ def run(
             print(f"projections evaluated: {len(session.projections)}")
             if saved_directory is not None:
                 print(f"saved to: {saved_directory}")
+            # The results file is the last result file of a saved run. The export folder keeps
+            # the configuration and the samples; the file names the folder and repeats neither.
+            if archive is not None and archive.path is not None:
+                results_path = write_run_results(
+                    archive.path,
+                    run_name="xray_session",
+                    elapsed_seconds=time.perf_counter() - started,
+                    settings={
+                        "workbook": workbook.name,
+                        # A Generator or fresh entropy has no seed to record.
+                        "seed": (
+                            int(rng)
+                            if isinstance(rng, (int, np.integer)) and not isinstance(rng, bool)
+                            else None
+                        ),
+                        "monitor": None if monitor is None else domain.monitor,
+                        "number_samples_per_plot": number_samples_per_plot,
+                        "optimize": optimize,
+                    },
+                    results={
+                        "projections": len(session.projections),
+                        "xray_export": None if saved_directory is None else saved_directory.name,
+                    },
+                )
+                print(f"Results: {results_path}", flush=True)
     except BaseException:
         # A failed run releases its window, so no hidden window outlives the error.
         if controller is not None:

@@ -47,11 +47,13 @@ to an uncertainty model, and it is not a global optimum.
 
 Output. A run prints the number of scored and good designs and the best sampled design, then
 the elapsed time. A default run records a new ``RESULTS/crash_score_landscape/<timestamp>``
-run folder below the current folder with ``Console Output.txt`` and the three-dimensional
+run folder below the current folder with ``Console Output.txt``, the three-dimensional
 figure ``performance_score.png`` (the border of good designs at height zero, the score cloud,
-and the best sampled score). Then it shows the figure and waits until the user closes the
-window. ``run(results_folder=None, show_figures=False)`` writes no file and draws no figure.
-The script accepts ``--no-save`` and ``--no-show``.
+and the best sampled score), and last ``Results.json``: the settings after defaults and the
+summary of the best sampled design in one strict JSON file, whose path the run prints. Then it
+shows the figure and waits until the user closes the window.
+``run(results_folder=None, show_figures=False)`` writes no file and draws no figure. The script
+accepts ``--no-save`` and ``--no-show``.
 
 Interactive learning path: ``result = run(results_folder=None, show_figures=False)``, then
 inspect ``result.designs[result.best_index]`` and ``result.scores[result.is_good]``.
@@ -75,7 +77,7 @@ from numpy.typing import ArrayLike
 from designoptpy.core import CallableMapping, deficit_to_label_score
 from designoptpy.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord, as_vector
 from designoptpy.core.geometry import Box
-from designoptpy.core.io import RunArchive
+from designoptpy.core.io import RunArchive, write_run_results
 from designoptpy.core.sampling import latin_hypercube_sample
 from designoptpy.core.validation import validate_integer
 from designoptpy.sso import MappingEvaluationMetadata, MappingEvaluator, MeasureDeficitOptions
@@ -227,7 +229,9 @@ def run(
     results_folder : str | pathlib.Path | None, default="RESULTS"
         Parent of a new ``<results_folder>/crash_score_landscape/<timestamp>`` run folder. A
         relative path starts at the current folder. The run folder holds
-        ``Console Output.txt`` and ``performance_score.png``. None writes no file.
+        ``Console Output.txt``, ``performance_score.png``, and last ``Results.json`` with the
+        settings and the summary of the best sampled design (not the per-row arrays). None
+        writes no file.
     show_figures : bool, default=True
         Show the figure after the run folder closes. Without ``keep_figures``, the call waits
         until the user closes the window, and then closes the figure.
@@ -372,6 +376,41 @@ def run(
                     for created in figures:
                         plt.close(created)
                     raise
+
+        # The results file is the last result file of a saved run. The per-row arrays stay in
+        # the returned record; the file holds the summary of the best sampled design.
+        if archive is not None and archive.path is not None:
+            results_path = write_run_results(
+                archive.path,
+                run_name="crash_score_landscape",
+                elapsed_seconds=elapsed_seconds,
+                settings={
+                    "system_parameters": parameters.tolist(),
+                    "design_space_lower": lower.tolist(),
+                    "design_space_upper": upper.tolist(),
+                    "maximum_acceleration": float(maximum_acceleration),
+                    "normalization_factors": factors.tolist(),
+                    "number_samples": number_samples,
+                    # A Generator or fresh entropy has no seed to record.
+                    "seed": (
+                        int(rng)
+                        if isinstance(rng, (int, np.integer)) and not isinstance(rng, bool)
+                        else None
+                    ),
+                },
+                results={
+                    "reference_polygon": geometry.polygon.tolist(),
+                    "applied_normalization_factors": applied_factors.tolist(),
+                    "number_designs": int(designs.shape[0]),
+                    "good_count": good_count,
+                    "best_index": best_index,
+                    "best_design": best.tolist(),
+                    "best_score": float(scores[best_index]),
+                    "best_performance_measures": performance_measures[best_index].tolist(),
+                    "best_performance_deficit": evaluation.performance_deficit[best_index].tolist(),
+                },
+            )
+            print(f"Results: {results_path}", flush=True)
     if figures:
         if show_figures:
             # A blocking show returns when the user closes the window.

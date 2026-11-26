@@ -38,13 +38,14 @@ iterations::
 
 By default, :func:`run` records the lesson in a new
 ``RESULTS/truss_movable_node_optimization/<timestamp>`` folder below the current folder: the
-console output, ``Summary.csv``, and the figures in PNG (and, for a spatial truss, a rotating
-GIF of each figure). After the run folder closes, the function shows the figures and waits until
-the user closes their windows. ``results_folder=None`` writes no file, ``show_figures=False``
-opens no window, and ``keep_figures=True`` keeps the figures open after the call. Direct
-execution runs the default lesson. ``python truss_movable_node_optimization.py
---fast-first-run`` runs the small lesson, and ``--no-save`` and ``--no-show`` turn off the run
-folder and the windows. Importing the module runs no optimization.
+console output, ``Summary.csv``, ``Results.json`` with the settings and the values of every
+problem, and the figures in PNG (and, for a spatial truss, a rotating GIF of each figure). After
+the run folder closes, the function shows the figures and waits until the user closes their
+windows. ``results_folder=None`` writes no file, ``show_figures=False`` opens no window, and
+``keep_figures=True`` keeps the figures open after the call. Direct execution runs the default
+lesson. ``python truss_movable_node_optimization.py --fast-first-run`` runs the small lesson,
+and ``--no-save`` and ``--no-show`` turn off the run folder and the windows. Importing the
+module runs no optimization.
 
 Supported numeric domain: the catalogue entries of
 :func:`designoptpy.truss.movable_node_truss_study`, in millimetres, newtons, megapascals, and
@@ -71,7 +72,7 @@ from numpy.typing import NDArray
 
 from designoptpy.core import coerce_mapping_result
 from designoptpy.core.arrays import ImmutableArrayRecord
-from designoptpy.core.io import RunArchive
+from designoptpy.core.io import RunArchive, RunResultsValue, write_run_results
 from designoptpy.point import (
     EvaluationBudget,
     MappedOptimizationResult,
@@ -244,7 +245,8 @@ def run(
     results_folder : str, pathlib.Path, or None, default="RESULTS"
         Parent of a new timestamped ``truss_movable_node_optimization`` run folder. A relative
         path is relative to the current folder. The run folder records the console output, the
-        figures, and ``Summary.csv`` with one row per problem. ``None`` writes no file.
+        figures, ``Summary.csv`` with one row per problem, and last ``Results.json`` with the
+        settings and the values of every problem (no figures). ``None`` writes no file.
     show_figures : bool, default=True
         Show the figures after the run folder closes. Without ``keep_figures``, the call waits
         until the user closes the windows and then closes the figures.
@@ -433,6 +435,13 @@ def run(
             print(f"Elapsed time: {elapsed:.1f} s.", flush=True)
             if run_folder is not None:
                 _write_summary_table(run_folder / "Summary.csv", results, performance)
+                write_run_results(
+                    run_folder,
+                    run_name="truss_movable_node_optimization",
+                    elapsed_seconds=elapsed,
+                    settings=_results_settings(settings),
+                    results=_results_record(names, initial_performance, results, performance),
+                )
     except BaseException:
         # A failed call returns no figure, so the figures that it created do not stay open.
         for figure, _ in figures:
@@ -734,6 +743,89 @@ def _write_summary_table(
                     *(repr(float(value)) for value in result.design),
                 ]
             )
+
+
+def _results_settings(settings: MovableNodeOptimizationSettings) -> dict[str, RunResultsValue]:
+    """Return the ``settings`` object of ``Results.json``: the lesson settings after the defaults.
+
+    Parameters
+    ----------
+    settings : MovableNodeOptimizationSettings
+        Checked settings of :func:`run`, with every key present.
+
+    Returns
+    -------
+    dict[str, RunResultsValue]
+        ``topology``, ``solver``, ``max_iterations`` and ``max_evaluations`` (counts, or
+        ``None`` without a limit), ``seed``, and ``rotating_views``. ``rotation_video`` is not
+        written, because it only adds a video file to a saved run.
+    """
+    return {
+        "topology": settings["topology"],
+        "solver": settings["solver"],
+        "max_iterations": settings["max_iterations"],
+        "max_evaluations": settings["max_evaluations"],
+        "seed": settings["seed"],
+        "rotating_views": settings["rotating_views"],
+    }
+
+
+def _results_record(
+    names: tuple[str, ...],
+    initial_performance: FloatArray,
+    results: tuple[MappedOptimizationResult, ...],
+    performance: FloatArray,
+) -> dict[str, RunResultsValue]:
+    """Return the ``results`` object of ``Results.json``: one object per problem.
+
+    Parameters
+    ----------
+    names : tuple of str
+        Names of the response columns.
+    initial_performance : FloatArray
+        Responses of the initial truss, shape ``(n_performance,)``.
+    results : tuple of MappedOptimizationResult
+        Displacement, mass, and combined results, in this order.
+    performance : FloatArray
+        Model responses of the three designs, one row per result.
+
+    Returns
+    -------
+    dict[str, RunResultsValue]
+        ``performance_names``, ``initial_performance``, ``combined_start_design`` (the
+        displacement design), and ``problems``, one object per ``Summary.csv`` row in the order
+        displacement, mass, displacement and mass. Each object holds the row values under the
+        column names ``problem``, ``objective``, ``displacement``, ``mass``, ``status``,
+        ``success`` (a Boolean), and ``evaluations``, and ``design`` (a list of floats) in
+        place of the ``x`` columns.
+
+    Notes
+    -----
+    An objective that is NaN after a denied first batch means "unavailable" and is ``None``,
+    as ``Summary.csv`` writes an empty field. A rejected design keeps its ``+inf`` responses,
+    which the writer writes as the nonfinite tag.
+    """
+    problems: list[RunResultsValue] = []
+    for kind, result, row in zip(PROBLEMS, results, performance, strict=True):
+        objective = float(result.objective)
+        problems.append(
+            {
+                "problem": kind,
+                "objective": None if math.isnan(objective) else objective,
+                "displacement": float(row[0]),
+                "mass": float(row[1]),
+                "status": result.optimization.status.value,
+                "success": bool(result.optimization.success),
+                "evaluations": result.number_of_evaluations,
+                "design": [float(value) for value in result.design],
+            }
+        )
+    return {
+        "performance_names": list[RunResultsValue](names),
+        "initial_performance": initial_performance.tolist(),
+        "combined_start_design": [float(value) for value in results[0].design],
+        "problems": problems,
+    }
 
 
 if __name__ == "__main__":

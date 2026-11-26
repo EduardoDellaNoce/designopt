@@ -19,6 +19,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from designoptpy.core.io import read_run_results
 from examples.simple_examples.data_to_model_to_solution_space import (
     DATA_FILE,
     XRAY_FILE,
@@ -49,9 +50,11 @@ def test_saved_workbook_run_holds_figures_records_and_a_validated_box(tmp_path: 
     predictions as ``[1, x] @ coefficients``, the same product that the model computes. The
     reference relation checks the box with new designs; a purity of at least 0.9 allows the
     sampling error of a small search. Both record files must read back to equal records.
+    ``Results.json`` names the model record and keeps the held-out R-squared at the shortest
+    round-trip text, so it reads back equal in value.
 
     Regression: fitting the wrong columns, losing the intercept or the design space in the
-    records, or losing a saved file.
+    records, or losing a saved file, ``Results.json`` included.
     """
     result = run(
         iterations_per_phase=2,
@@ -89,12 +92,19 @@ def test_saved_workbook_run_holds_figures_records_and_a_validated_box(tmp_path: 
         "solution_box_projections.png",
         "model_record.json",
         "problem_record.json",
+        "Results.json",
     ):
         assert (run_folder / name).is_file(), name
     model_json = json.loads((run_folder / "model_record.json").read_text(encoding="utf-8"))
     assert LinearModelRecord.from_json(model_json) == result.model_record
     problem_json = json.loads((run_folder / "problem_record.json").read_text(encoding="utf-8"))
     assert XRayProblemRecord.from_json(problem_json) == result.problem_record
+    document = read_run_results(run_folder / "Results.json")
+    assert document["run_name"] == "data_to_model_to_solution_space"
+    results = document["results"]
+    assert isinstance(results, dict)
+    assert results["model_record_file"] == "model_record.json"
+    assert results["r_squared"] == result.cross_validation.metrics.r_squared.tolist()
 
 
 def test_xray_branch_evaluates_the_workbook_projections_of_the_fitted_model() -> None:

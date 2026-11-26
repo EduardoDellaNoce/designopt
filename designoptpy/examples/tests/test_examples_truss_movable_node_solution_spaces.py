@@ -20,6 +20,7 @@ from typing import Final
 import numpy as np
 import pytest
 
+from designoptpy.core.io import read_run_results
 from designoptpy.sso import BoxOptimizationResult, ComponentOptimizationResult
 from designoptpy.truss import evaluate_movable_node_truss
 from examples.application_examples.truss_movable_node_solution_spaces import (
@@ -146,7 +147,7 @@ def test_reference_searches_report_the_selected_response(
 
 @pytest.mark.slow
 def test_movable_node_run_folder_holds_the_study_figures(tmp_path: Path) -> None:
-    """A saved run holds the truss, sampled-truss, and comparison figures and the summary.
+    """A saved run holds the truss and comparison figures, the summary, and the results file.
 
     Parameters
     ----------
@@ -162,10 +163,12 @@ def test_movable_node_run_folder_holds_the_study_figures(tmp_path: Path) -> None
     -----
     The fixture of the module without reference searches: two studies with two methods each
     give four rows of ``Summary.csv``. ``case_figures=False`` saves no per-method metric
-    folder, but the comparison figures are always saved. The slow marker applies because the
-    run saves about 30 PNG files.
+    folder, but the comparison figures are always saved. ``Results.json`` keeps each measure at
+    the shortest round-trip text, so the box measure reads back exactly. The slow marker
+    applies because the run saves about 30 PNG files.
 
-    Regression: missing or misnamed outputs.
+    Regression: missing or misnamed outputs, or a results file whose values differ from the
+    returned record.
     """
     study = run(
         **{**_FIXTURE, "reference_searches": False},
@@ -188,3 +191,16 @@ def test_movable_node_run_folder_holds_the_study_figures(tmp_path: Path) -> None
         ("mass", "planar"),
     ]
     assert "Mass study" in (folder / "Console Output.txt").read_text(encoding="utf-8")
+    document = read_run_results(folder / "Results.json")
+    assert document["run_name"] == "truss_movable_node_solution_spaces"
+    results = document["results"]
+    assert isinstance(results, dict)
+    studies = results["studies"]
+    assert isinstance(studies, list)
+    assert [entry["kind"] for entry in studies] == ["displacement", "mass"]
+    assert [[search["method"] for search in entry["searches"]] for entry in studies] == [
+        ["box", "planar"],
+        ["box", "planar"],
+    ]
+    box_search = studies[0]["searches"][0]
+    assert box_search["normalized_measure"] == study.studies[0].searches[0].normalized_measure
