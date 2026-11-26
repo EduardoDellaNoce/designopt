@@ -17,7 +17,7 @@ The benchmark studies use more advanced methods than the small examples.
 | [point_optimization.py](point_optimization.py) | How do we find a minimum of an analytical function, with or without constraints? | A Rosenbrock solution, pattern-search and sequential least squares programming (SLSQP) phase results, and a mixed-integer genetic-algorithm result. See tutorial 06 first. |
 | [steepest_descent.py](steepest_descent.py) | How does steepest descent with a line search reach the minimum of a paraboloid, and how do its progress views show the search? | The status, the returned point beside the analytic minimum `[1, -2]`, the gradient norm, and two figures: the design and objective histories with the objective contour and surface, and the trial steps of the first line search. Read tutorial 01 first. |
 | [inspect_optimization_decisions.py](inspect_optimization_decisions.py) | Inspect decisions in trust-region, curvature, simplex, population, Bayesian, multiplier, and least-squares methods. | Known solutions and selected decisions from nine method histories, plus eight figures: the differential-evolution stage view and the Bayesian frames. Read tutorial 06 and `steepest_descent.py` first. Limited-memory Broyden-Fletcher-Goldfarb-Shanno (L-BFGS) stores curvature pairs; covariance matrix adaptation evolution strategy (CMA-ES) adapts a population's sampling distribution. |
-| [geometric_models.py](geometric_models.py) | How do ellipse scores and distances turn coordinates into requirement measures? | Scores for two overlapping ellipses and distances to the origin. Distance bounds can define spheres or hollow spheres. |
+| [geometric_models.py](geometric_models.py) | How do ellipse scores and distances turn coordinates into requirement measures? | Scores for two overlapping ellipses and distances to the origin. Distance bounds can define spheres or hollow spheres; the hollow-sphere studies use these distances. |
 | [two_ellipses_box_requirement_space.py](two_ellipses_box_requirement_space.py) | What does each requirement-space rule (Omega0 to Omega3) accept and count as useful in a box search between a performance ellipse and a physical feasibility ellipse? | The rule in words, the box requirement space, its area, and the termination reason; a figure of both ellipses with the box and the initial design, and the metric views of the search. The default rule Omega2 accepts every good design, so the box can hold physically infeasible designs; `run(requirement_space="Omega1")` compares another rule with the same seed. The box comes from finite samples and certifies nothing. Read tutorials 02 and 08 first. |
 | [two_ellipses_component_requirement_space.py](two_ellipses_component_requirement_space.py) | How does a two-variable planar-trimming component follow the accepted region between the two ellipses more closely than a box? | The components, the box of the component sampling boxes, each component measure, the product measure, and the termination reason; a figure of both ellipses with the sampling box and each two-variable region, and the metric views. The default groups `((0,), (1,))` give a box; `run(component_indices=((0, 1),))` gives one convex polygon, which can have the larger area. The default rule Omega1 accepts only valid designs, so the two ellipse lessons do not compare the methods alone. Read tutorial 09 first. |
 | [product_family_design.py](product_family_design.py) | When can several products share a component value? | Heuristic and optimal sharing assignments, a common design, and cost for three abstract good intervals. Shared interval intersections determine compatible values. The cost combines variant count and squared design magnitude. The six lessons below check further product-family steps against exact references. |
@@ -218,6 +218,29 @@ capped = run(seed_max_evaluations=30, results_folder=None, show_figures=False)
 
 The solution spaces describe the model, not the physical system, and the model can be inaccurate outside its data.
 
+## Hollow-sphere studies
+
+In these studies, a design is good when its distance from a center lies between an inner and an outer radius, both included.
+The good designs fill a hollow sphere, also called a spherical shell. The problems have no physical feasibility requirement.
+The distance comes from `distance_to_centers` of `geometric_models.py`.
+
+| Example | Question it answers | What running it produces |
+| --- | --- | --- |
+| [hollow_sphere_component_solution_spaces.py](hollow_sphere_component_solution_spaces.py) | Can component solution spaces of the xy plane and the z axis follow a curved shell better than one box? | One line for the box and one for each component method (planar trimming and corner removal; the convex hull on request) with their measures. Four summary figures: the spheres, the xy component, the z component, and the solution spaces in 3D with the product surface of each method. The box-versus-component comparison views, and, with a run folder, the metric views of each search. Read tutorials 02 and 09 first. |
+| [hollow_sphere_projection.py](hollow_sphere_projection.py) | Where do good designs exist in each pair of variables around a fixed design box? | Per pair, the counts of good designs, of designs outside the outer radius, and of designs inside the inner radius. One figure with three selective projections that mark the two violations apart. Read tutorial 02 first. |
+| [hollow_sphere_surrogate_comparison.py](hollow_sphere_surrogate_comparison.py) | With the same number of training designs, which training method gives the best surrogate of a shell? | For top-down active learning, a Latin hypercube, Bayesian uncertainty, and support vector machine (SVM) active learning: the error fraction with its standard error and the false positives and false negatives on one shared validation set. A training figure, an error figure, and a predicted-boundary figure per method. Read tutorial 03 first. |
+
+- The component study searches every space from the same initial design with the same selected options, and gives every search its own copy of one start generator.
+  The 3D view draws each product of an xy region and a z interval as a sample envelope (`designoptpy.sso.plotting.component_product_mesh`), not as a certified region.
+  The convex-hull method is opt-in, because it is much slower: `run(component_methods=("planar-trimming", "convex-hull"))`.
+- The projection study states the two radii as two requirements, so each bad design shows which sphere it crosses.
+  A call with `results_folder=None`, `show_figures=False`, and `keep_figures=False` evaluates the same designs without a figure.
+- The surrogate study trains every method with the top-down training count and validates every model on the same independent designs.
+  Its validation generator is separate, so the number of validation designs never changes the training.
+- The component and surrogate studies define `FAST_FIRST_RUN`, the small settings of a short first run.
+  `--fast-first-run` runs them directly, and `run(**FAST_FIRST_RUN)` runs them from Python. Fewer samples or iterations can reduce solution quality.
+  The projection study is short and has no fast first run.
+
 ## What a run saves and shows
 
 Each script prints its results and saves them in a new `RESULTS/<workflow>/<timestamp>` folder below the current folder.
@@ -230,6 +253,7 @@ The folder holds `Console Output.txt`, a copy of the console output.
 `trimming_proposals.py`, `growth_and_measure_alternatives.py`, `candidate_region_growth_and_update.py`, `product_sampling_comparison.py`,
 `product_family_component_sharing.py`, `product_family_shared_intervals.py`, `product_family_box_optimization.py`,
 `surrogate_mapping_equivalence.py`, `surrogate_cross_validation_plots.py`, `surrogate_svm_classifier_views.py`,
+the three hollow-sphere studies `hollow_sphere_component_solution_spaces.py`, `hollow_sphere_projection.py`, and `hollow_sphere_surrogate_comparison.py`,
 the two ellipse lessons `two_ellipses_box_requirement_space.py` and `two_ellipses_component_requirement_space.py`,
 the seven [point-optimization lessons](#point-optimization-lessons),
 and every [numerical tool demo](#numerical-tool-demos) except `coefficient_extraction.py` also draw figures.
@@ -237,6 +261,8 @@ They save each figure as a Portable Network Graphics (PNG) file in the run folde
 The compensation study also saves each figure as a PDF file.
 At the end, they show the figures and wait until you close the windows.
 Examples that this section does not name draw no figure.
+The hollow-sphere component study also saves the metric views of each search, its case figures, in `metrics/` and closes each one at once.
+Without a run folder, `case_figures=True` shows them with the summary figures instead.
 
 - `visualize_benchmark_functions.py` also saves `benchmark_summaries.json` and one `<key>_retained.npz` file per benchmark.
 - `benchmarking_surrogate.py` also saves its record files: `<key>-run-<run>.json` and `<key>-run-<run>.npz` per benchmark and run, and `study.json`.

@@ -17,6 +17,15 @@
 - Result-signal change: before, `solver_status` held the SciPy `linprog` integer, for example `0`; now it holds the
   name, for example `"optimal"`. Reason: one status name in both languages. DesignOptRs
   `PolyhedralEvidence.solver_status` holds the same names.
+- Add `component_product_mesh(xy_samples, xy_inside, z_samples, z_inside)` and its record `ComponentProductMesh` to
+  `designoptpy.sso.plotting`: the display surface of an xy component region times a z component interval, from the
+  definition samples of the two regions. It extrudes the accepted xy samples between the smallest and the largest
+  accepted z value and closes them with the outward-oriented triangles of a prism over their convex hull. The record
+  holds `vertices`, `faces`, the independent flags `projection_defined` (xy, z), `has_definition`, and
+  `product_dimension` (0 point, 1 line, 2 plane, 3 solid; `None` without a definition or when the orientation value
+  overflows float64). Only a solid has faces. Before, no product surface existed. Limit: the surface is a sample
+  envelope for display and does not certify that a design inside it is good; for a nonconvex region, such as corner
+  removal, it can cover more than the region.
 - New functions `plot_component_boxes(axes, box, layout)` (in `designoptpy.sso.box_plotting`, re-exported by
   `designoptpy.sso.plotting`) and `plot_component_regions(axes, regions)` (in `designoptpy.sso.plotting`): they draw each
   component in its own variables, one panel per component or all components on one axes. `plot_component_boxes` splits a

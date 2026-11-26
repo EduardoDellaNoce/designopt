@@ -385,6 +385,22 @@ Each component distribution and the X-Ray application has its own changelog:
   `plot_movable_node_truss`, which draws the trusses with their deformations and the box and component regions at their nodes, with one legend
   outside the axes. In a saved run, a spatial figure also gets a rotating view: one camera turn of 150 frames as a GIF file, and a video only with
   `rotation_video=True` (it needs FFmpeg). A design without equilibrium is drawn without deformation, with a printed note.
+- Add three hollow-sphere studies to `simple_examples`. A design is good when its distance from a center lies between an inner and
+  an outer radius. Before, the only sphere example searched a box in a solid sphere (`solution_space_sphere.py`).
+  - `hollow_sphere_component_solution_spaces.run` searches a box solution space and component solution spaces of the xy plane and
+    the z axis with planar trimming and corner removal (the convex hull on request), with one set of selected shared options and one
+    copy of the start generator per search. It prints the measures (the planar-trimming measures with their Monte Carlo interval)
+    and draws the spheres, the two components, the solution spaces in 3D with each product surface (`component_product_mesh`),
+    the box-versus-component comparison views, and, with a run folder, the metric views of each search. `FAST_FIRST_RUN` runs
+    5 + 5 iterations of 50 samples.
+  - `hollow_sphere_projection.run` draws the three pairwise selective projections around a design box. One requirement per sphere
+    separates the designs outside the outer radius from those inside the inner radius in the figure and the printed counts.
+    Without a saved, shown, or kept figure, it evaluates the same designs without graphics.
+  - `hollow_sphere_surrogate_comparison.run` trains top-down active learning, a Latin hypercube model, Bayesian uncertainty, and
+    SVM active learning with the same number of training designs, validates them on one shared set of independent designs, and
+    prints the error fraction with its standard error and the false positives and false negatives of each method. It draws a
+    training, an error, and a predicted-boundary figure per method. `FAST_FIRST_RUN` runs 4 top-down iterations and 2,000
+    validation designs. Limit: the default study is long.
 - **Result-signal change:** `uav_seed_search.uav_problem` requires a racer speed of at least 60 m/s (formerly 75 m/s)
   and a surveyor hover time of at least 50 min (formerly 90 min). The former values suited a model without the rotor-speed cap;
   with the cap, the racer and surveyor frame regions could not overlap those of the other products.

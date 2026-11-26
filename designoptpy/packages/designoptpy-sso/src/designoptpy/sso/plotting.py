@@ -13,6 +13,7 @@ units.
 from __future__ import annotations
 
 import copy
+import math
 import re
 import textwrap
 from collections.abc import Callable, Mapping, Sequence
@@ -68,7 +69,7 @@ from designoptpy.core.plotting.style import (
     darker_color,
     figure_style,
 )
-from designoptpy.core.validation import validate_integer
+from designoptpy.core.validation import is_binary_label_array, validate_integer
 from designoptpy.sso.box_plotting import _component_targets
 from designoptpy.sso.box_plotting import plot_box as plot_box
 from designoptpy.sso.box_plotting import plot_component_boxes as plot_component_boxes
@@ -1505,6 +1506,351 @@ def plot_component_regions(
             **style,
         )
         for target, region in zip(targets, regions, strict=True)
+    )
+
+
+@dataclass(frozen=True, slots=True, kw_only=True, eq=False)
+class ComponentProductMesh(ImmutableArrayRecord):
+    """Store the display surface of an xy component region times a z component interval.
+
+    :func:`component_product_mesh` returns this record.
+
+    Attributes
+    ----------
+    vertices : FloatArray
+        Two rows per accepted xy sample, in input order: row ``2k`` holds the xy sample ``k``
+        at the smallest accepted z value, and row ``2k + 1`` holds it at the largest. Shape
+        ``(2 * n_accepted_xy, 3)``, or ``(0, 3)`` without a definition.
+    faces : IntArray
+        Outward-oriented triangles as zero-based rows of ``vertices``, ``int64`` with shape
+        ``(n_faces, 3)``. The shape is ``(0, 3)`` unless ``product_dimension == 3``.
+    projection_defined : tuple[bool, bool]
+        ``(xy has an accepted sample, z has an accepted sample)``. Each flag is independent
+        of the other.
+    product_dimension : int | None
+        Affine dimension of the sampled product: 0 a point, 1 a line, 2 a plane, 3 a solid.
+        ``None`` without a definition, or when the orientation arithmetic leaves the float64
+        range (unavailable). It is never 0 for "unavailable".
+
+    Notes
+    -----
+    A product is defined only when both projections have accepted evidence, so
+    :attr:`has_definition` is derived from ``projection_defined`` and cannot disagree with it.
+    """
+
+    vertices: FloatArray
+    faces: IntArray
+    projection_defined: tuple[bool, bool]
+    product_dimension: int | None
+
+    @property
+    def has_definition(self) -> bool:
+        """Return whether both projections are defined, so a product exists.
+
+        No call-time inputs.
+
+        Returns
+        -------
+        bool
+            ``projection_defined[0] and projection_defined[1]``.
+        """
+        return self.projection_defined[0] and self.projection_defined[1]
+
+
+def _product_sample_matrix(value: ArrayLike, columns: int, message: str) -> FloatArray:
+    """Convert component definition samples to a finite real matrix with fixed columns.
+
+    Parameters
+    ----------
+    value : array_like
+        Sample rows. With ``columns == 1``, a vector ``(m,)`` is read as one column.
+    columns : int
+        Required column count, 2 for the xy component and 1 for the z component.
+    message : str
+        Text of the ``ValueError`` for malformed samples.
+
+    Returns
+    -------
+    FloatArray
+        ``(n, columns)`` float64 matrix; zero rows are allowed.
+
+    Raises
+    ------
+    ValueError
+        With ``message`` if the values are not real numbers, the shape is wrong, or any value
+        is NaN or infinite, also in a rejected row.
+    """
+    try:
+        samples = as_float_array(value, name="samples")
+    except (TypeError, ValueError):
+        raise ValueError(message) from None
+    if columns == 1 and samples.ndim == 1:
+        samples = samples.reshape(-1, 1)
+    if samples.ndim != 2 or samples.shape[1] != columns or not np.all(np.isfinite(samples)):
+        raise ValueError(message)
+    return samples
+
+
+def _product_label_mask(value: ArrayLike, count: int, message: str) -> BoolArray:
+    """Convert one binary label per sample row to a Boolean row mask.
+
+    Parameters
+    ----------
+    value : array_like
+        Labels of shape ``(count,)``: Booleans, or finite numeric zeros and ones.
+    count : int
+        Number of sample rows.
+    message : str
+        Text of the ``ValueError`` for malformed labels.
+
+    Returns
+    -------
+    BoolArray
+        ``(count,)`` Boolean mask.
+
+    Raises
+    ------
+    ValueError
+        With ``message`` if the shape differs from ``(count,)`` or an entry is not a binary
+        label.
+
+    Notes
+    -----
+    The conversion to Boolean comes before the labels select rows. NumPy reads an integer
+    array such as ``[1, 1, 0]`` as row indices (rows 1, 1, and 0), not as a mask, so numeric
+    labels would otherwise select the wrong rows without an error.
+    """
+    try:
+        labels = np.asarray(value)
+    except (TypeError, ValueError):
+        raise ValueError(message) from None
+    if labels.shape != (count,) or not is_binary_label_array(labels):
+        raise ValueError(message)
+    return np.asarray(labels, dtype=bool)
+
+
+def component_product_mesh(
+    xy_samples: ArrayLike,
+    xy_inside: ArrayLike,
+    z_samples: ArrayLike,
+    z_inside: ArrayLike,
+) -> ComponentProductMesh:
+    """Build a closed display surface of an xy component region times a z component interval.
+
+    The function keeps the accepted xy samples of a two-variable component (the xy plane) and
+    the accepted z samples of a one-variable component (the z axis). It extrudes every accepted
+    xy sample between the smallest and the largest accepted z value, and closes the extruded
+    points with the triangles of a prism over their two-dimensional convex hull. The inputs are
+    the definition samples of the two candidate regions (``region.definition.samples`` and
+    ``region.definition.is_inside``).
+
+    Parameters
+    ----------
+    xy_samples : array_like
+        Finite real matrix ``(n, 2)``, one xy sample per row. Zero rows are allowed. Every value
+        must be finite, also in a rejected row.
+    xy_inside : array_like
+        One binary label per xy row, shape ``(n,)``: Booleans, or finite numeric zeros and
+        ones. A true label accepts the row.
+    z_samples : array_like
+        Finite real matrix ``(m, 1)``, or a vector ``(m,)`` read as one column. Zero rows are
+        allowed.
+    z_inside : array_like
+        One binary label per z row, shape ``(m,)``.
+
+    Returns
+    -------
+    ComponentProductMesh
+        ``vertices`` has two rows per accepted xy sample in input order: row ``2k`` at the
+        smallest accepted z value and row ``2k + 1`` at the largest. Duplicate and interior
+        samples keep their rows. ``faces`` holds outward-oriented triangles in this order: the
+        bottom cap (normal ``-z``), the top cap (normal ``+z``), then two side triangles per
+        hull edge. ``projection_defined`` holds the two independent flags,
+        ``has_definition`` is true when both hold, and ``product_dimension`` names the
+        outcome.
+
+    Raises
+    ------
+    ValueError
+        ``xy_samples must be a finite matrix with two columns`` if ``xy_samples`` is not a
+        finite real ``(n, 2)`` matrix. ``xy_inside must hold one binary label per xy sample``
+        if ``xy_inside`` is not one binary label per xy row.
+        ``z_samples must be a finite matrix with one column`` if ``z_samples`` is not a finite
+        real ``(m, 1)`` matrix or ``(m,)`` vector. ``z_inside must hold one binary label per z
+        sample`` if ``z_inside`` is not one binary label per z row.
+
+    Notes
+    -----
+    The four outcomes:
+
+    - No definition: one of the two components has no accepted sample. ``vertices`` and
+      ``faces`` are empty ``(0, 3)`` and ``product_dimension`` is ``None``. The flag of the
+      other component keeps its value: one missing component does not erase the other
+      projection.
+    - Lower dimension: the accepted xy samples are one point or lie on one line, or all
+      accepted z values are equal. The product is a point (0), a line (1), or a plane (2).
+      ``vertices`` holds the extruded samples and ``faces`` is empty.
+    - Unavailable orientation: an orientation value of the hull computation is not finite.
+      ``product_dimension`` is ``None``, ``faces`` is empty, and ``vertices`` is kept.
+    - Closed surface: ``product_dimension`` is 3 and ``faces`` holds ``4 h - 4`` triangles for
+      ``h`` hull vertices.
+
+    Algorithm. Andrew's monotone chain finds the convex hull, the smallest convex polygon
+    that holds the accepted xy samples (A. M. Andrew, 1979). It sorts the accepted rows by
+    ``(x, y, row index)`` and keeps the first row of each run of equal points (``-0.0`` equals
+    ``0.0``). It then builds a lower and an upper chain. Each chain drops its last point while
+    the orientation value ``cross(o, a, b) = (a_x - o_x) (b_y - o_y) - (a_y - o_y) (b_x - o_x)``
+    of the last two chain points and the next point is not positive. The hull lists its
+    vertices counterclockwise (seen from ``+z``) from the lexicographically smallest point.
+    Points on a hull edge and interior points are not hull vertices. The xy dimension is 0 or
+    1 for fewer than three distinct points, 1 for a hull of fewer than three vertices, and 2
+    otherwise. ``product_dimension`` adds 1 when the largest accepted z value exceeds the
+    smallest.
+
+    Theory. The product of a convex polygon and an interval is a prism. The convex hull of
+    the extruded vertices equals the convex hull of the accepted xy samples times
+    ``[z_low, z_high]``, so the prism faces enclose it. Every directed face edge occurs once
+    and its reverse once, so the surface is closed and consistently oriented. By the
+    divergence theorem, the sum of ``a . (b x c) / 6`` over the outward triangles ``(a, b, c)``
+    is the enclosed volume: the hull area times ``z_high - z_low``. A point, a line, or a plane
+    spans no volume, so it has no closed surface; its affine dimension names that case.
+
+    Numeric domain: finite coordinates. The orientation value uses Python float arithmetic in
+    the order written above, without fused multiply-add, and raises no overflow warning.
+    Coordinates with absolute values up to ``1e153`` always give finite orientation values:
+    each difference is at most ``2e153``, each product at most ``4e306``, and their difference
+    at most ``8e306``, below the float64 maximum of about ``1.8e308``. Larger coordinates can
+    give ``product_dimension = None``; the function reports that case as unavailable and
+    never guesses a dimension. The orientation test has no tolerance: it is the sign of one
+    float64 expression. Nearly collinear samples therefore form a polygon when their computed
+    orientation value is positive, and the surface is then a thin prism. The dimension is the
+    dimension of the computed hull, not a rank with a tolerance.
+
+    Limits. The surface is a sample envelope for display. It does not certify that a design
+    inside it is good. For a convex xy region, such as a planar-trimming region, the hull of
+    its accepted samples lies inside the region, so the surface covers no point outside it,
+    but it can cover less than the region. For a nonconvex region, the hull can cover more
+    than the region, for example the removed corners of a corner-removal region. The
+    two-dimensional view :func:`plot_region` shows the region shape from its membership test on
+    a fine grid. The vertices hold every accepted sample, so memory grows with the accepted xy
+    count.
+
+    Rendering: ``designoptpy.core.plotting.plot_convex_hull_3d(axes, mesh.vertices,
+    mesh.faces, color=..., alpha=...)`` draws the faces when ``mesh.faces`` has rows. It draws
+    the supplied triangles and computes no hull.
+    """
+    xy = _product_sample_matrix(
+        xy_samples, 2, "xy_samples must be a finite matrix with two columns"
+    )
+    xy_mask = _product_label_mask(
+        xy_inside, xy.shape[0], "xy_inside must hold one binary label per xy sample"
+    )
+    z = _product_sample_matrix(z_samples, 1, "z_samples must be a finite matrix with one column")
+    z_mask = _product_label_mask(
+        z_inside, z.shape[0], "z_inside must hold one binary label per z sample"
+    )
+
+    # Step 1: keep the accepted rows in input order (Boolean masks, never row indices).
+    accepted_xy = xy[xy_mask]
+    accepted_z = z[z_mask, 0]
+
+    # Step 2: each projection is defined by its own accepted evidence.
+    projection_defined = (bool(accepted_xy.shape[0] > 0), bool(accepted_z.shape[0] > 0))
+    empty_faces = np.empty((0, 3), dtype=np.int64)
+
+    # Step 3: without both projections, no product exists.
+    if not all(projection_defined):
+        return ComponentProductMesh(
+            vertices=np.empty((0, 3)),
+            faces=empty_faces,
+            projection_defined=projection_defined,
+            product_dimension=None,
+        )
+
+    # Step 4: extrude every accepted xy sample to the two ends of the accepted z range.
+    z_low = float(np.min(accepted_z))
+    z_high = float(np.max(accepted_z))
+    vertices = np.empty((2 * accepted_xy.shape[0], 3))
+    vertices[0::2, :2] = accepted_xy
+    vertices[0::2, 2] = z_low
+    vertices[1::2, :2] = accepted_xy
+    vertices[1::2, 2] = z_high
+
+    # Step 5: two-dimensional convex hull by Andrew's monotone chain, in Python floats.
+    points: list[tuple[float, float]] = [(float(x), float(y)) for x, y in accepted_xy.tolist()]
+    ordered = sorted(range(len(points)), key=lambda k: (points[k][0], points[k][1], k))
+    distinct: list[int] = []
+    for k in ordered:
+        # Equal points sort next to each other; the first accepted row represents them.
+        if not distinct or points[k] != points[distinct[-1]]:
+            distinct.append(k)
+    hull: list[int] = []
+    if len(distinct) < 3:
+        xy_dimension = len(distinct) - 1
+    else:
+
+        def cross(o: int, a: int, b: int) -> float:
+            """Return the orientation value of the accepted xy rows ``o``, ``a``, ``b``.
+
+            Parameters
+            ----------
+            o, a, b : int
+                Rows of the accepted xy samples.
+
+            Returns
+            -------
+            float
+                Twice the signed area of the triangle ``(o, a, b)``: positive for a
+                counterclockwise turn, zero for collinear points, and possibly not finite
+                after overflow.
+            """
+            return (points[a][0] - points[o][0]) * (points[b][1] - points[o][1]) - (
+                points[a][1] - points[o][1]
+            ) * (points[b][0] - points[o][0])
+
+        chains: list[list[int]] = []
+        for sequence in (distinct, distinct[::-1]):
+            chain: list[int] = []
+            for k in sequence:
+                while len(chain) >= 2:
+                    turn = cross(chain[-2], chain[-1], k)
+                    if not math.isfinite(turn):
+                        # Overflowed orientation: the hull and the dimension are unavailable.
+                        return ComponentProductMesh(
+                            vertices=vertices,
+                            faces=empty_faces,
+                            projection_defined=projection_defined,
+                            product_dimension=None,
+                        )
+                    if turn > 0:
+                        break
+                    chain.pop()
+                chain.append(k)
+            chains.append(chain)
+        lower, upper = chains
+        hull = lower[:-1] + upper[:-1]
+        xy_dimension = 1 if len(hull) < 3 else 2
+
+    # Step 6: the z range adds one dimension when it has a positive length.
+    product_dimension = xy_dimension + (1 if z_high > z_low else 0)
+
+    # Step 7: a solid gets the closed prism surface, every triangle oriented outward.
+    faces: list[tuple[int, int, int]] = []
+    if product_dimension == 3:
+        count = len(hull)
+        for i in range(1, count - 1):
+            faces.append((2 * hull[0], 2 * hull[i + 1], 2 * hull[i]))  # bottom cap, normal -z
+        for i in range(1, count - 1):
+            faces.append((2 * hull[0] + 1, 2 * hull[i] + 1, 2 * hull[i + 1] + 1))  # top, +z
+        for i in range(count):
+            j = (i + 1) % count
+            faces.append((2 * hull[i], 2 * hull[j], 2 * hull[j] + 1))  # side wall
+            faces.append((2 * hull[i], 2 * hull[j] + 1, 2 * hull[i] + 1))
+    return ComponentProductMesh(
+        vertices=vertices,
+        faces=np.array(faces, dtype=np.int64).reshape(-1, 3),
+        projection_defined=projection_defined,
+        product_dimension=product_dimension,
     )
 
 

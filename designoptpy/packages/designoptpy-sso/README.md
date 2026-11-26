@@ -1818,6 +1818,15 @@ Grid limits:
 - In `fixed_variables`, NaN marks a displayed coordinate. With `dimensions`, omitted coordinates default to box midpoints.
 - `dimensions` also sets the axis order. The `plot_candidate_space_*` functions accept it for the NaN coordinates of `fixed_variables`.
 
+`component_product_mesh(xy_samples, xy_inside, z_samples, z_inside)` builds a three-dimensional display surface of the product of a two-variable component region (the xy plane) and a one-variable component interval (the z axis).
+Its inputs are the definition samples and labels of the two regions (`region.definition.samples` and `region.definition.is_inside`); numeric labels must be zeros and ones.
+It extrudes every accepted xy sample between the smallest and the largest accepted z value and returns a `ComponentProductMesh`: `vertices` (two rows per accepted xy sample), outward-oriented triangle `faces`, `projection_defined` (one flag per component, each independent of the other), `has_definition` (both flags), and `product_dimension`.
+The product of a convex polygon and an interval is a prism, so the faces are the two caps and the side walls of the prism over the convex hull of the accepted xy samples (Andrew's monotone chain). They enclose the hull area times the z range.
+Outcomes: without accepted samples in a component, no product exists and the dimension is `None`; a point, a line, or a plane (dimension 0, 1, or 2) spans no volume and has no faces; an orientation value that overflows float64 (coordinates above about `1e153`) gives the dimension `None` and no faces; otherwise the dimension is 3 and the surface is closed.
+The orientation test has no tolerance, so nearly collinear samples can give a thin prism.
+Limit: the surface is a sample envelope for display, not a certificate. For a convex region, such as planar trimming, it lies inside the region but can cover less. For a nonconvex region, such as corner removal, it can cover the removed corners; `plot_region` shows the region shape from its membership test.
+Draw the faces with `designoptpy.core.plotting.plot_convex_hull_3d(axes, mesh.vertices, mesh.faces, color=..., alpha=...)` when `mesh.faces` has rows.
+
 `plot_component_boxes(axes, box, layout)` and `plot_component_regions(axes, regions)` draw each component in its own variables.
 A component is a group of design variables, such as the bar properties of one truss element or the coordinates of one movable node.
 `plot_component_boxes` splits a full design box (a `Box` or a `(2, n)` array) by a `ComponentLayout` and draws each component box with `plot_box`.

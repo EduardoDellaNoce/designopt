@@ -93,11 +93,13 @@ A script run and a plain function call print, save, and show the same output.
   The run ends when you close the windows.
 - The X-Ray examples save an `XRay-<timestamp>` export folder inside the run folder.
   Then they open the interactive X-Ray window.
-- The continuous-area, bead-slide solution-space, drone product-family, truss element-property, and movable-node solution-space studies and tutorial 07 also make many diagnostic figures, the case figures.
+- The continuous-area, bead-slide solution-space, drone product-family, truss element-property, movable-node solution-space, and hollow-sphere component studies and tutorial 07 also make many diagnostic figures, the case figures.
   A study saves each case figure and closes it at once. It shows only its summary figures.
   Tutorials 02 and 08 treat the convergence views of their searches the same way: they save them (in `sphere_metrics` and `metrics/<rule>`) and close them at once.
   The surrogate study (`benchmarking_surrogate.py`) does the same with its snapshot figures, one per method and retained model:
   it shows only its comparison and results figures.
+  The continuous-area and drone product-family studies make case figures only with a run folder.
+  The hollow-sphere component study with `results_folder=None` and `case_figures=True` shows its case figures with the summary figures instead.
 - The two movable-node truss examples also save a rotating view of each spatial truss figure: one camera turn as a GIF file beside the PNG file.
   A video of the turn is written only on request, because it needs the external program FFmpeg.
 - `point_optimization.py` and `starting_recipes.py` call two entry functions, so each script run creates two run folders.
@@ -107,7 +109,7 @@ These scripts have figures or a window:
 | Folder | Scripts with figures or a window |
 | --- | --- |
 | [tutorials](tutorials/README.md) | `tutorial_02_box_solution_space.py`, `tutorial_03_surrogate_model.py`, `tutorial_04_multi_fidelity.py`, `tutorial_05_compensation.py`, `tutorial_06_point_optimization.py`, `tutorial_07_batch_analysis.py`, `tutorial_08_requirement_spaces.py`, `tutorial_09_component_solution_space.py`, and `starting_recipes.py` |
-| [simple_examples](simple_examples/README.md) | `inspect_optimization_decisions.py`, `data_to_model_to_solution_space.py`, `steepest_descent.py`, `surrogate_regression.py`, `visualize_benchmark_functions.py`, `benchmarking_surrogate.py`, `benchmarking_solution_compensation_spaces.py`, `trimming_proposals.py`, `growth_and_measure_alternatives.py`, `candidate_region_growth_and_update.py`, `product_sampling_comparison.py`, `product_family_component_sharing.py`, `product_family_shared_intervals.py`, `product_family_box_optimization.py`, `surrogate_mapping_equivalence.py`, `surrogate_cross_validation_plots.py`, `surrogate_svm_classifier_views.py`, `two_ellipses_box_requirement_space.py`, and `two_ellipses_component_requirement_space.py`; the point-optimization lessons `point_gradient_search.py`, `point_constrained_search.py`, `point_population_search.py`, `programming_solver_demos.py`, `pareto_search_demo.py`, `point_progress_views.py`, and `population_progress_views.py`; and the numerical tool demos `convex_hull_membership.py`, `ellipse_classification.py`, `bounding_box_samples.py`, `sampling_methods.py`, `runge_kutta_oscillator.py`, `signal_filtering.py`, `color_gallery.py`, and `performance_score_contour.py` |
+| [simple_examples](simple_examples/README.md) | `inspect_optimization_decisions.py`, `data_to_model_to_solution_space.py`, `steepest_descent.py`, `surrogate_regression.py`, `visualize_benchmark_functions.py`, `benchmarking_surrogate.py`, `benchmarking_solution_compensation_spaces.py`, `trimming_proposals.py`, `growth_and_measure_alternatives.py`, `candidate_region_growth_and_update.py`, `product_sampling_comparison.py`, `product_family_component_sharing.py`, `product_family_shared_intervals.py`, `product_family_box_optimization.py`, `surrogate_mapping_equivalence.py`, `surrogate_cross_validation_plots.py`, `surrogate_svm_classifier_views.py`, `hollow_sphere_component_solution_spaces.py`, `hollow_sphere_projection.py`, `hollow_sphere_surrogate_comparison.py`, `two_ellipses_box_requirement_space.py`, and `two_ellipses_component_requirement_space.py`; the point-optimization lessons `point_gradient_search.py`, `point_constrained_search.py`, `point_population_search.py`, `programming_solver_demos.py`, `pareto_search_demo.py`, `point_progress_views.py`, and `population_progress_views.py`; and the numerical tool demos `convex_hull_membership.py`, `ellipse_classification.py`, `bounding_box_samples.py`, `sampling_methods.py`, `runge_kutta_oscillator.py`, `signal_filtering.py`, `color_gallery.py`, and `performance_score_contour.py` |
 | [application_examples](application_examples/README.md) | `continuous_area_stiffness.py`, `bead_slide_solution_spaces.py`, `crash_box_solution_space.py`, `crash_score_landscape.py`, `crash_point_optimization.py`, `truss_analysis_cases.py`, `truss_bar_property_solution_spaces.py`, `truss_movable_node_optimization.py`, `truss_movable_node_solution_spaces.py`, `uav_product_family.py`, `xray_session.py`, and `xray_stored_data.py` |
 
 The other scripts draw no figure.
@@ -215,6 +217,7 @@ The [tutorial guide](tutorials/README.md#relative-run-times) compares the tutori
 | `simple_examples/surrogate_workbook_layouts.py` | about 0.5 | none | short |
 | `simple_examples/surrogate_line_search_samplers.py` | about 0.6 | none | short |
 | `simple_examples/surrogate_weighted_cross_validation.py` | about 0.6 | none | short |
+| `simple_examples/hollow_sphere_projection.py` | about 0.6 | none | short |
 | `simple_examples/point_optimization.py` | about 0.7 | none | short |
 | `simple_examples/product_family_design.py` | about 0.7 | none | short |
 | `simple_examples/runge_kutta_oscillator.py` | about 0.7 | none | short |
@@ -254,6 +257,8 @@ The [tutorial guide](tutorials/README.md#relative-run-times) compares the tutori
 | `simple_examples/population_progress_views.py` | about 4.6 | none | short |
 | `simple_examples/visualize_benchmark_functions.py` | about 6 | about 3 | short |
 | `simple_examples/sampling_methods.py` | about 7 | none | short |
+| `simple_examples/hollow_sphere_component_solution_spaces.py` | about 13 | about 11 | medium |
+| `simple_examples/hollow_sphere_surrogate_comparison.py` | about 90 | about 17 | long |
 | `simple_examples/benchmarking_surrogate.py` | about 500 (one run, upper estimate) | about 3.6 | long |
 | `simple_examples/benchmarking_solution_compensation_spaces.py` | about 2000 (estimate) | about 5 | very long |
 | `application_examples/quadrotor_uav.py` | about 0.3 | none | short |
@@ -320,6 +325,11 @@ Their default values are estimates:
 - Element properties: one earlier timed run of the default 12-bar truss with 50 and 100 samples and 20 iterations per phase (about 380),
   scaled by the iteration count (200 instead of 20), the number of cases (20 instead of 4),
   and the padding rows of each component iteration, which bound the work of one iteration from below. Larger sample counts add to that time.
+
+The three hollow-sphere rows come from one later session on a development computer, under heavy load from other work.
+That session timed the reference script 11 times and used its shortest run.
+The default runs of the hollow-sphere component and surrogate studies are single runs.
+Most of the time of the component study goes to its figures, the case figures included, so its fast first run is almost as long as its default run.
 
 The default continuous-area study is too long for one timed run, so its value is an estimate.
 The four runs with 500 samples (division counts 1 to 4) and the run with 4 divisions and 100 samples were timed one by one.
