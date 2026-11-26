@@ -209,6 +209,21 @@ Each component distribution and the X-Ray application has its own changelog:
   Tradeoff: the default run is much longer. On one development computer, the fast first run took about 13 s as a direct script run.
   One run of each of the 23 benchmarks with every other default setting took 575 s; the preparation time plus 10 times the run
   time estimates the full default study at about 5,200 s (1.5 h).
+- Examples: new folder `examples/research_studies/` for complete research studies, with its own README and a `data` folder.
+  The type check, the import contract of the libraries, and the standalone script check include it.
+- Add `research_studies/product_family_scaling.py`: the assignment schemes of product families with 1 to `maximum_variants` variants.
+  It prints the Bell number `B(n)`, the bytes of a dense matrix of all schemes, the pattern count, and the mean accepted patterns and
+  restricted schemes of the runs, and draws both counts on a logarithmic axis (`plot_assignment_scaling`).
+  `random_valid_commonality_patterns` labels commonality patterns at random, smaller patterns first, and rejects a superset of a
+  failed pattern without a draw; its `drawn` and `pruned` flags show why the accepted fraction is below the probability.
+  A variant count above `maximum_assignments` or `maximum_patterns` is skipped and recorded as `None` with its limit flags.
+  `Results.json` is replaced after each enumerated variant count; it writes the generator start state as JSON text.
+- Add `research_studies/uav_compensation_benchmark.py`: the three compensation policies Old, ModeA, and ModeB of the compensation study
+  on the 13-variable cinematic quadrotor, with an independent witness search. It records the shared stages (initialization, center
+  check, and preparation) and their model rows apart from the policy rows (`UavSharedWork`), the solver limits of each stage
+  (`UavSolverBudgets`), and a replayable problem record with the catalogue facets. Every policy starts from the projection of the
+  initial design onto the sampling box, which bounds every search. `Results.json` is replaced after each run. `FAST_FIRST_RUN` and
+  `--fast-first-run` run one A-space design with small solver limits.
 - **Breaking:** `engineering_applications.run()` no longer accepts `max_iterations`.
   A stop at that limit could only raise `RuntimeError`, because the bracketed angle solve converges for every valid endpoint.
   `solve_brachistochrone` keeps its own `max_iterations`.

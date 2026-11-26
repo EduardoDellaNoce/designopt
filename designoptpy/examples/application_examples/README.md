@@ -633,6 +633,8 @@ Python runtime distributions exclude these source-example inputs.
 The catalogue README states the [source and license](data/quadrotor_catalogues/README.md#source-and-license) of the data.
 The data is licensed under the MIT OR Apache-2.0 license, as the example code is.
 
+The catalogue hulls are the convex hulls of the supplier rows.
+
 Use `feasibility_data_folder` to select another compatible catalogue directory.
 
 - Each evaluation checks the status of the catalogue files and reads a file only when it is new or changed.

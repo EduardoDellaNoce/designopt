@@ -40,6 +40,7 @@ The reader in `quadrotor_uav.py` checks the header names, the column count of ea
 Eduardo Rodrigues Della Noce compiled the catalogue in October and November 2025 from product specifications listed on getfpv.com and rotorriot.com.
 The files contain only numeric component properties and the convex-hull facets derived from them.
 They contain no product names, prices, descriptions, or images.
+The facets are the convex hulls of the source rows.
 The values are the retailers' listed values, not independent measurements, and listings change after collection.
 The data is licensed under the MIT OR Apache-2.0 license.
 A paper that uses this data is in preparation; cite it after publication.
