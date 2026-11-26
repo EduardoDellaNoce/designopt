@@ -21,6 +21,8 @@
 //!   the objective contours, with the constraint boundaries and the analytical minima, and the
 //!   objective error of the best design over the iterations.
 //! - [`swarm_order_two_terms`] gives the two sides of the order-2 stability test of a particle swarm.
+//! - [`point_run_record`] returns one checked run as an object of the `results` part of `Results.json`
+//!   ([`crate::run_results`]), with the keys of DesignOptPy.
 //!
 //! Theory:
 //!
@@ -63,6 +65,9 @@ use designopt_point::population::PopulationResult;
 use designopt_point::programming::ProgramResult;
 use designopt_point::trajectory::{PointTrajectory, RetainedTrajectory};
 use ndarray::{Array1, Array2, ArrayView1, Axis};
+use serde_json::{Map, Value};
+
+use crate::run_results::{number, numbers, optional_number, unavailable};
 
 /// Termination reason of a check whose design or objective is not finite.
 pub const INVALID_NUMERICAL_RESULT: &str = "invalid_numerical_result";
@@ -975,4 +980,65 @@ pub fn swarm_order_two_terms(
     let shift = 1.0 + w - mean;
     let right = (1.0 + w) * variance + (1.0 - w) * (shift * shift);
     Ok(Some((left, right)))
+}
+
+/// Return one checked run as an object of the `results` part of `Results.json`.
+///
+/// Input: the independent check of one run, from [`summarize_point_result`]. The function copies
+/// values, computes nothing, and cannot fail.
+///
+/// Output: a new JSON object with thirteen keys, the keys of DesignOptPy `point_run_record`. From
+/// `summary.run`: `method` (text), `status` (text), `solver_success` (Boolean), `n_iterations`
+/// (integer), `point` (the returned design as a list of floats), and `objective_value` (float). From
+/// the summary: `recomputed_objective` (float), `termination_reason` (text), `constraint_violation`
+/// (float or the unavailable tag), `feasible` (Boolean or the unavailable tag), `useful_completion`
+/// (Boolean), and `reference_distance` and `objective_error` (float or the unavailable tag). Every
+/// float comes from the [`crate::run_results`] helpers, so a NaN or an infinity is its nonfinite tag
+/// and never `null`.
+///
+/// A missing objective (`None` in `objective_value` or `recomputed_objective`) is the NaN tag
+/// `{"state": "nonfinite", "value": "nan"}`, because DesignOptPy holds NaN in the same case. The other
+/// `None` values are the unavailable tag `{"state": "unavailable"}`, as DesignOptPy writes its `None`.
+/// The two files therefore agree, and neither value reads back as zero.
+pub fn point_run_record(summary: &PointRunSummary) -> Value {
+    let run = &summary.run;
+    let mut record = Map::new();
+    record.insert("method".into(), Value::from(run.method.as_str()));
+    record.insert("status".into(), Value::from(run.status.as_str()));
+    record.insert("solver_success".into(), Value::from(run.solver_success));
+    record.insert("n_iterations".into(), Value::from(run.n_iterations));
+    record.insert("point".into(), numbers(run.point.iter().copied()));
+    record.insert(
+        "objective_value".into(),
+        number(run.objective_value.unwrap_or(f64::NAN)),
+    );
+    record.insert(
+        "recomputed_objective".into(),
+        number(summary.recomputed_objective.unwrap_or(f64::NAN)),
+    );
+    record.insert(
+        "termination_reason".into(),
+        Value::from(summary.termination_reason.as_str()),
+    );
+    record.insert(
+        "constraint_violation".into(),
+        optional_number(summary.constraint_violation),
+    );
+    record.insert(
+        "feasible".into(),
+        summary.feasible.map_or_else(unavailable, Value::from),
+    );
+    record.insert(
+        "useful_completion".into(),
+        Value::from(summary.useful_completion),
+    );
+    record.insert(
+        "reference_distance".into(),
+        optional_number(summary.reference_distance),
+    );
+    record.insert(
+        "objective_error".into(),
+        optional_number(summary.objective_error),
+    );
+    Value::Object(record)
 }

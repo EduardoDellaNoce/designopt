@@ -311,6 +311,10 @@ records appear live and in `Console Output.txt`. Native seeds do not reproduce t
   S001 to S006 that change one option of S001 each. The test `batch_tutorial_workbook.rs` reads it with the native
   batch reader.
 - The qualification behavior group runs tutorials 03, 04, and 07 with `--fast-first-run` (`binary_arguments`).
+- A saved run of tutorials 03, 04, 06, and 07 also writes `Results.json`. Tutorial 04 retains the history of its three
+  box searches, and tutorial 07 keeps the optimization result of each case, in a saved run, because the search records
+  of the file read them; the searches do not change. Tutorial 07 checks its evaluation cap after it writes the file
+  (and the `Elapsed time` line), so a saved run whose cap check fails keeps the file; the error still ends the run.
 
 ### Crash and data-to-model lessons
 
@@ -539,6 +543,10 @@ records appear live and in `Console Output.txt`. Native seeds do not reproduce t
   misses `[1.5, 0.5]` by more than `1e-6`; the population lesson fails when a search does not record exactly
   `--max-iterations` iterations (both population tolerances `None` disable the convergence test). The test
   `steepest_descent_steps_convert_to_one_gradient_step_per_record` covers the gradient conversion. Result signal: none.
+- A saved run of `programming_solver_demos`, `pareto_search_demo`, `point_gradient_search`, `point_constrained_search`,
+  and `point_population_search` also writes `Results.json` with the settings and the checked runs. New function
+  `point_lessons::point_run_record`: one checked run as a results-file object (a missing objective is the NaN tag, as in
+  DesignOptPy).
 
 ### Bead-slide solution spaces (result signal, breaking)
 
@@ -595,6 +603,8 @@ records appear live and in `Console Output.txt`. Native seeds do not reproduce t
   `region_slice` for one and three coordinates. A step whose grid exceeds the node limit, however small, is an input
   error. Tests: `box_region_outline_is_its_rectangle`, `tiny_outline_step_is_an_input_error`, and
   `box_region_interval_is_its_bounds`.
+- A saved run of `application_bead_slide_solution_spaces`, `two_ellipses_box_requirement_space`, and
+  `two_ellipses_component_requirement_space` also writes `Results.json` with the settings and the numerical outcomes.
 
 ### Two-ellipse requirement spaces
 

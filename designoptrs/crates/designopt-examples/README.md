@@ -50,8 +50,12 @@ A plain run saves its results and shows its figures:
    If the viewer does not start, the run prints a note and does not fail.
 
 A lesson that saves results writes `Results.json` after its figures, as its last result file, with `RunOutput::write_results`,
-and prints `Results: PATH`. Tutorials 02, 05, 08, 09, and 10 write it. The file is strict JSON (RFC 8259) in UTF-8 with
-two-space indentation and sorted keys. Its envelope has the keys `schema` (`"designopt.run-results/1"`), `run_name` (the binary name),
+and prints `Results: PATH`. Tutorials 02 to 10 write it, and so do `programming_solver_demos`, `pareto_search_demo`,
+`point_gradient_search`, `point_constrained_search`, `point_population_search`, the two two-ellipse lessons, and
+`application_bead_slide_solution_spaces`.
+A lesson whose late analytic check fails still writes `Results.json` before it returns the error.
+The file is strict JSON (RFC 8259) in UTF-8 with two-space indentation and sorted keys.
+Its envelope has the keys `schema` (`"designopt.run-results/1"`), `run_name` (the binary name),
 `implementation` (`"DesignOptRs"`), `elapsed_seconds`, `settings`, and `results`.
 JSON has no NaN, no infinity, and no marker for a missing value, so the file writes them as tags:
 `{"state": "unavailable"}` for a missing value and `{"state": "nonfinite", "value": "nan"}` (or `"positive_infinity"`,
@@ -176,7 +180,8 @@ So do the bead-slide study (straight-line time, time order, shared seed) and the
 one region per component group, a box or sampling box inside the design space).
 So do `programming_solver_demos`, `point_gradient_search`, `point_constrained_search`, `point_population_search`
 (box feasibility only), `point_progress_views`, and `population_progress_views`: each lesson names its checks in its
-file header, prints a `Check failed:` line for each failed check, saves its figures, and then returns the error.
+file header, prints a `Check failed:` line for each failed check, saves its figures and (except the two progress-view
+lessons) `Results.json`, and then returns the error.
 The ten numerical tool demos also fail if one of their analytic or structural self-checks fails, for example a hull area
 other than 2, a Forward Euler energy ratio other than its analytic product, or a truss out of equilibrium
 (see "Numerical tool demos").

@@ -13,8 +13,9 @@
 //! designs. The lesson prints one line per stage, the refit selection, and the validation error rates.
 //!
 //! A plain run saves its console lines, `training_data.svg` (the final training designs and the two limit
-//! spheres), and `incorrect_predictions.svg` (the wrong labels of both models in 3-D and in the slice
-//! `|x3| <= 0.5`) in a new run folder below `RESULTS`, then opens the figure index `index.html`.
+//! spheres), `incorrect_predictions.svg` (the wrong labels of both models in 3-D and in the slice
+//! `|x3| <= 0.5`), and `Results.json` (the settings, the stage counts, the refit selection, and the validation
+//! rates) in a new run folder below `RESULTS`, then opens the figure index `index.html`.
 //! `--no-show` keeps the viewer closed, `--no-save` writes no file, and `--output DIRECTORY` replaces `RESULTS`.
 //!
 //! Options (`--help` lists them): `--seed N` (default 4), `--surrogate-model quadratic|feedforward-network`
@@ -53,6 +54,7 @@ use designopt_core::{
     DeficitConversionPolicy, DesignBox, DesignOptError, Result, classification_metrics,
     confusion_matrix, format_general, measure_to_deficit, sample_box,
 };
+use designopt_examples::run_results::{number, numbers, optional_number, unavailable};
 use designopt_examples::{Capabilities, RunOptions, RunOutput, say};
 use designopt_plotting::style::{BAD_COLOR, GOOD_COLOR, NEUTRAL_COLOR, item_color};
 use designopt_plotting::{
@@ -71,6 +73,7 @@ use designopt_surrogate::{
 use ndarray::{Array1, Array2, ArrayView2, Axis, array};
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
+use serde_json::{Value, json};
 
 /// Half-width of the design space `[-6, 6]^3`.
 const DESIGN_BOUND: f64 = 6.0;
@@ -92,6 +95,17 @@ enum SurrogateModelName {
     Quadratic,
     /// `feedforward-network`: a feedforward network whose settings are searched at every fit.
     FeedforwardNetwork,
+}
+
+impl SurrogateModelName {
+    /// Return the command-line spelling of the model class, which equals the DesignOptPy value:
+    /// `quadratic` or `feedforward-network`.
+    fn name(self) -> &'static str {
+        match self {
+            Self::Quadratic => "quadratic",
+            Self::FeedforwardNetwork => "feedforward-network",
+        }
+    }
 }
 
 /// The lesson settings after the command-line options.
@@ -317,6 +331,24 @@ fn validate_labels<M: SurrogateModel>(
         error_rate: errors as f64 / sample_count as f64,
         false_positive_rate: rates.false_positive_rate,
         false_negative_rate: rates.false_negative_rate,
+    })
+}
+
+/// Return one label validation as an object of the `results` part of `Results.json`.
+///
+/// Input: the validation of one model. Output: the keys of DesignOptPy: `sample_count`, `error_rate` (a float),
+/// `false_positive_rate` and `false_negative_rate` (floats, or the unavailable tag for the NaN rate of an empty
+/// class), and `false_positive_count` and `false_negative_count` (the `true` entries of the two masks, integers).
+fn validation_record(record: &LabelValidation) -> Value {
+    let rate = |value: f64| optional_number(Some(value).filter(|rate| !rate.is_nan()));
+    let count = |mask: &Array1<bool>| mask.iter().filter(|wrong| **wrong).count();
+    json!({
+        "sample_count": record.sample_count,
+        "error_rate": number(record.error_rate),
+        "false_positive_rate": rate(record.false_positive_rate),
+        "false_negative_rate": rate(record.false_negative_rate),
+        "false_positive_count": count(&record.false_positive),
+        "false_negative_count": count(&record.false_negative),
     })
 }
 
@@ -604,6 +636,49 @@ where
         "Elapsed time: {:.1} s.",
         started.elapsed().as_secs_f64()
     );
+    // Step 6: the results file of a saved run. A NaN rate of an empty class is written as unavailable. Without a
+    // refit, the first-stage model is the final model, so both validation objects hold the same record, as in
+    // DesignOptPy. The validation designs and predictions stay in memory.
+    if out.folder().is_some() {
+        let boundary_refit = selection.as_ref().map_or_else(unavailable, |chosen| {
+            json!({
+                "band": number(chosen.band),
+                "minimum_count": chosen.minimum_count,
+                "design_count": chosen.design_count,
+                "largest_deficit": optional_number(chosen.largest_deficit),
+                "is_widened": chosen.is_widened,
+                "is_selected": chosen.is_selected.to_vec(),
+                "absolute_deficit": numbers(chosen.absolute_deficit.iter().copied()),
+            })
+        });
+        let stage_records: Vec<Value> = stages
+            .iter()
+            .map(|stage| {
+                json!({
+                    "evaluated_rows": stage.evaluated_rows,
+                    "training_rows": stage.design_samples.nrows(),
+                })
+            })
+            .collect();
+        out.write_results(
+            json!({
+                "seed": settings.seed,
+                "surrogate_model": settings.surrogate_model.name(),
+                "iterations": settings.iterations,
+                "candidate_count": settings.candidate_count,
+                "boundary_band": optional_number(settings.boundary_band),
+                "validation_sample_count": settings.validation_sample_count,
+            }),
+            json!({
+                "evaluation_count": evaluation_count,
+                "stages": stage_records,
+                "boundary_refit": boundary_refit,
+                "first_stage_validation":
+                    validation_record(first_validation.as_ref().unwrap_or(&validation)),
+                "validation": validation_record(&validation),
+            }),
+        )?;
+    }
     Ok(())
 }
 

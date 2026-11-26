@@ -14,8 +14,9 @@
 //! `RESULTS/two_ellipses_component_requirement_space/YYYY-MM-DD_HH-MM-SS` below the current folder:
 //! `Console Output.txt`, `ellipses_and_components.svg` (both ellipses, the box of the sampling boxes,
 //! the outline of each two-variable component region with `x1` horizontal, and the initial design, with
-//! one screen scale on both axes), and the SSO metric views of the search. At its end, the run opens the
-//! figure index.
+//! one screen scale on both axes), the SSO metric views of the search, and `Results.json` (the checked
+//! inputs, the box of the sampling boxes, the measures, and the termination reason). At its end, the run
+//! opens the figure index.
 //!
 //! Options: `--requirement-space NAME` (`Omega0` to `Omega3`, default `Omega1`), `--components SPEC`
 //! (groups separated by `,`, the zero-based variables of one group joined by `+`, in the coordinate order
@@ -65,6 +66,8 @@ use designopt_core::{
 use designopt_examples::ellipses::{
     EllipseDefinition, TwoEllipses, parse_component_groups, two_ellipses_requirement_space,
 };
+use designopt_examples::lesson_records::{bounds_record, component_reason_text};
+use designopt_examples::run_results::{number, numbers, optional_number, unavailable};
 use designopt_examples::sso_figures::{component_run_history, region_outline_2d};
 use designopt_examples::{Capabilities, RunOptions, say};
 use designopt_plotting::style::{BLUE, NEUTRAL_COLOR, PURPLE};
@@ -81,6 +84,7 @@ use designopt_sso::{LeannessPolicy, RequirementSpace, TrimmingOrderMode, Trimmin
 use ndarray::{ArrayView2, array};
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
+use serde_json::{Value, json};
 
 /// The design space of the lesson: `x1` in `[-2, 14]` and `x2` in `[-2, 12]`.
 const DESIGN_SPACE: ([f64; 2], [f64; 2]) = ([-2.0, -2.0], [14.0, 12.0]);
@@ -101,6 +105,18 @@ struct Settings {
     growth_rate: f64,
     /// Seed of the search generator.
     seed: u64,
+}
+
+/// Return one ellipse as the five values of `EllipseDefinition::from_row` for `Results.json`: center `x_1`,
+/// center `x_2`, the two semi-axes, and the counterclockwise rotation in radians, the DesignOptPy row.
+fn ellipse_row(ellipse: &EllipseDefinition) -> Value {
+    numbers([
+        ellipse.center[0],
+        ellipse.center[1],
+        ellipse.semi_axes[0],
+        ellipse.semi_axes[1],
+        ellipse.rotation,
+    ])
 }
 
 /// Return the words of a rule: the designs that the search accepts, then the designs that it counts as
@@ -498,5 +514,30 @@ fn main() -> Result<()> {
         "Elapsed time: {:.1} s.",
         started.elapsed().as_secs_f64()
     );
+    // The results file is the last result file: the checked inputs, the box of the sampling boxes, and the
+    // measures. The component measures are unavailable as a whole when one of them is unavailable. A
+    // `--no-save` run builds and checks it and writes nothing.
+    out.write_results(
+        json!({
+            "performance_ellipse": ellipse_row(&ellipses.performance_ellipse),
+            "physical_feasibility_ellipse": ellipse_row(&ellipses.physical_feasibility_ellipse),
+            "design_space": bounds_record(&design_space),
+            "initial_design": numbers(INITIAL_DESIGN),
+            "requirement_space": rule.as_str(),
+            "component_indices": settings.component_indices,
+            "iterations_per_phase": settings.iterations_per_phase,
+            "number_samples": settings.number_samples,
+            "growth_rate": number(settings.growth_rate),
+            "seed": settings.seed,
+        }),
+        json!({
+            "sampling_box": {"lower": numbers(lower), "upper": numbers(upper)},
+            "component_measures": measures
+                .as_ref()
+                .map_or_else(unavailable, |values| numbers(values.iter().copied())),
+            "product_measure": optional_number(result.final_measure),
+            "termination_reason": component_reason_text(result.termination_reason),
+        }),
+    )?;
     out.finish()
 }

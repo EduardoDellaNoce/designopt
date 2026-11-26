@@ -1,5 +1,6 @@
 //! Behavior tests of the point-lesson module: the independent check and the swarm stability terms agree with the
-//! DesignOptPy reference vectors, and the comparison figures draw every path and its objective error.
+//! DesignOptPy reference vectors, the results-file record keeps the DesignOptPy value kinds, and the comparison
+//! figures draw every path and its objective error.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -9,12 +10,13 @@ use std::path::Path;
 use designopt_core::{DesignOptError, Result};
 use designopt_examples::point_lessons::{
     INVALID_NUMERICAL_RESULT, LessonConstraints, PointLesson, PointRun, PointRunSummary,
-    lesson_figures, summarize_point_result, swarm_order_two_terms,
+    lesson_figures, point_run_record, summarize_point_result, swarm_order_two_terms,
 };
+use designopt_examples::run_results::run_results_document;
 use designopt_point::constrained::ConstraintResiduals;
 use designopt_point::trajectory::PointTrajectory;
 use ndarray::{Array1, Array2, ArrayView1, array};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 /// Read one reference-vector file of this crate as a JSON value.
 fn reference_vector(name: &str) -> Value {
@@ -96,6 +98,53 @@ fn run_at(
     }
 }
 
+/// Check one case of `G243-point-lesson-checks.json` with the independent check.
+///
+/// Input: one case object: the objective `x1^2 + x2^2`, the constraint `x1 - 0.5 <= 0` or none, the bounds, the
+/// analytical minima, the tolerance, and the run fields. A NaN run objective reads as `None`, and a NaN design
+/// coordinate as NaN. Output: the check of the run and the number of objective calls of the check.
+fn summarize_reference_case(case: &Value) -> (PointRunSummary, usize) {
+    let name = case["name"].as_str().unwrap();
+    assert_eq!(case["objective"], "sum_of_squares", "{name}");
+    let lesson = PointLesson {
+        name: name.into(),
+        lower: vector(&case["lower"]),
+        upper: vector(&case["upper"]),
+        reference_points: matrix(&case["reference_points"]),
+        reference_objective: case["reference_objective"].as_f64().unwrap(),
+    };
+    let run = &case["run"];
+    let point = vector(&run["point"]);
+    let objective_value = optional(&run["objective_value"]);
+    let mut objective_calls = 0;
+    let mut objective = |x: ArrayView1<'_, f64>| -> Result<f64> {
+        objective_calls += 1;
+        Ok(x[0] * x[0] + x[1] * x[1])
+    };
+    let mut constraint =
+        |x: ArrayView1<'_, f64>| ConstraintResiduals::new(array![x[0] - 0.5], array![]);
+    let constraints: Option<&mut LessonConstraints<'_>> = match case["constraint"].as_str().unwrap()
+    {
+        "x1_at_most_half" => Some(&mut constraint),
+        "none" => None,
+        other => panic!("unknown constraint fixture {other}"),
+    };
+    let summary: PointRunSummary = summarize_point_result(
+        &lesson,
+        run_at(
+            point,
+            objective_value,
+            run["status"].as_str().unwrap(),
+            run["solver_success"].as_bool().unwrap(),
+        ),
+        &mut objective,
+        constraints,
+        case["feasibility_tolerance"].as_f64().unwrap(),
+    )
+    .unwrap();
+    (summary, objective_calls)
+}
+
 /// The independent check reproduces every field of the DesignOptPy check for the seven reference cases.
 ///
 /// Fixture: `G243-point-lesson-checks.json`, cases a to g: the objective `x1^2 + x2^2`, the constraint
@@ -112,43 +161,7 @@ fn point_run_summaries_match_reference_vectors() {
     assert_eq!(cases.len(), 7);
     for case in cases {
         let name = case["name"].as_str().unwrap();
-        assert_eq!(case["objective"], "sum_of_squares", "{name}");
-        let lesson = PointLesson {
-            name: name.into(),
-            lower: vector(&case["lower"]),
-            upper: vector(&case["upper"]),
-            reference_points: matrix(&case["reference_points"]),
-            reference_objective: case["reference_objective"].as_f64().unwrap(),
-        };
-        let run = &case["run"];
-        let point = vector(&run["point"]);
-        let objective_value = optional(&run["objective_value"]);
-        let mut objective_calls = 0;
-        let mut objective = |x: ArrayView1<'_, f64>| -> Result<f64> {
-            objective_calls += 1;
-            Ok(x[0] * x[0] + x[1] * x[1])
-        };
-        let mut constraint =
-            |x: ArrayView1<'_, f64>| ConstraintResiduals::new(array![x[0] - 0.5], array![]);
-        let constraints: Option<&mut LessonConstraints<'_>> =
-            match case["constraint"].as_str().unwrap() {
-                "x1_at_most_half" => Some(&mut constraint),
-                "none" => None,
-                other => panic!("unknown constraint fixture {other}"),
-            };
-        let summary: PointRunSummary = summarize_point_result(
-            &lesson,
-            run_at(
-                point,
-                objective_value,
-                run["status"].as_str().unwrap(),
-                run["solver_success"].as_bool().unwrap(),
-            ),
-            &mut objective,
-            constraints,
-            case["feasibility_tolerance"].as_f64().unwrap(),
-        )
-        .unwrap();
+        let (summary, objective_calls) = summarize_reference_case(case);
         let expected = &case["expected"];
         assert_close(
             summary.recomputed_objective,
@@ -185,6 +198,101 @@ fn point_run_summaries_match_reference_vectors() {
         assert_eq!(objective_calls, usize::from(name != "g"), "{name}");
     }
     assert_eq!(INVALID_NUMERICAL_RESULT, "invalid_numerical_result");
+}
+
+/// The results-file record of a checked run keeps a missing objective apart from an unavailable check value.
+///
+/// Fixture: the seven checks of `G243-point-lesson-checks.json` (the summaries of
+/// `point_run_summaries_match_reference_vectors`). Case f has no run objective, and case g has a NaN design
+/// coordinate and no recomputed objective; both checks hold `None` values. Every record has the thirteen keys of
+/// DesignOptPy
+/// `point_run_record`. `objective_value` and `recomputed_objective` are a JSON number or the NaN tag, never the
+/// unavailable tag. `feasible`, `constraint_violation`, `reference_distance`, and `objective_error` are the
+/// unavailable tag exactly when the check holds `None`. The records form a valid results document.
+///
+/// Regression: a missing objective written as the unavailable tag (DesignOptPy writes NaN), a `null`, or a lost
+/// key.
+#[test]
+fn point_run_record_keeps_a_missing_objective_apart_from_unavailable_checks() {
+    const KEYS: [&str; 13] = [
+        "constraint_violation",
+        "feasible",
+        "method",
+        "n_iterations",
+        "objective_error",
+        "objective_value",
+        "point",
+        "recomputed_objective",
+        "reference_distance",
+        "solver_success",
+        "status",
+        "termination_reason",
+        "useful_completion",
+    ];
+    let unavailable = json!({"state": "unavailable"});
+    let nan = json!({"state": "nonfinite", "value": "nan"});
+    let vectors = reference_vector("G243-point-lesson-checks.json");
+    let mut records = Vec::new();
+    for case in vectors["cases"].as_array().unwrap() {
+        let name = case["name"].as_str().unwrap();
+        let (summary, _) = summarize_reference_case(case);
+        let record = point_run_record(&summary);
+        let keys: Vec<&str> = record
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(keys, KEYS, "{name}");
+        for key in ["objective_value", "recomputed_objective"] {
+            assert!(
+                record[key].is_f64() || record[key] == nan,
+                "{name}: {key} is {}",
+                record[key]
+            );
+        }
+        assert_eq!(
+            record["objective_value"] == nan,
+            summary.run.objective_value.is_none(),
+            "{name}"
+        );
+        assert_eq!(
+            record["recomputed_objective"] == nan,
+            summary.recomputed_objective.is_none(),
+            "{name}"
+        );
+        for (key, missing) in [
+            ("feasible", summary.feasible.is_none()),
+            (
+                "constraint_violation",
+                summary.constraint_violation.is_none(),
+            ),
+            ("reference_distance", summary.reference_distance.is_none()),
+            ("objective_error", summary.objective_error.is_none()),
+        ] {
+            assert_eq!(record[key] == unavailable, missing, "{name}: {key}");
+        }
+        records.push(record);
+    }
+    // Cases f and g hold the missing objectives and the unavailable checks, so both rules are exercised.
+    assert!(
+        records
+            .iter()
+            .any(|record| record["objective_value"] == nan)
+    );
+    assert!(
+        records
+            .iter()
+            .any(|record| record["recomputed_objective"] == nan)
+    );
+    assert!(
+        records
+            .iter()
+            .any(|record| record["feasible"] == unavailable)
+    );
+    assert!(
+        run_results_document("point_lessons", 0.0, json!({}), json!({ "runs": records })).is_ok()
+    );
 }
 
 /// The order-2 terms of the swarm equal the DesignOptPy values, and out-of-domain inputs are input errors.

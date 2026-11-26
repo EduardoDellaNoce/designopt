@@ -1,9 +1,9 @@
 //! Compare four gradient searches in the curved Rosenbrock valley from one bounded start.
 //! From `designoptrs`: `cargo run -p designopt-examples --bin point_gradient_search`.
-//! A plain run saves its console lines, `search_paths.svg` (every path on the objective contours), and
-//! `objective_error.svg` (`|f - f*|` of the best design over the iterations) in a new run folder below
-//! `RESULTS`, then opens the figure index. Add `--no-show` to keep the viewer closed, or `--no-save` to
-//! write no file.
+//! A plain run saves its console lines, `search_paths.svg` (every path on the objective contours),
+//! `objective_error.svg` (`|f - f*|` of the best design over the iterations), and `Results.json` (the
+//! settings and one checked-run record per method) in a new run folder below `RESULTS`, then opens the
+//! figure index. Add `--no-show` to keep the viewer closed, or `--no-save` to write no file.
 //!
 //! Problem: minimize the Rosenbrock function `f(x) = (1 - x1)^2 + 100 (x2 - x1^2)^2` on the box
 //! `[0, 1.5]^2` from `[0.1, 0.5]`. The analytical minimum is `[1, 1]` with `f = 0`.
@@ -57,9 +57,10 @@ use std::time::Instant;
 
 use designopt_core::{DesignOptError, Result, format_general};
 use designopt_examples::point_lessons::{
-    PointLesson, PointLessonResult, PointRun, lesson_figures, lesson_table_lines,
+    PointLesson, PointLessonResult, PointRun, lesson_figures, lesson_table_lines, point_run_record,
     rosenbrock_hessian, summarize_point_result, symmetric_eigenvalues,
 };
+use designopt_examples::run_results::{matrix, number, numbers};
 use designopt_examples::{Capabilities, RunOptions, say};
 use designopt_point::PointBounds;
 use designopt_point::gradient_methods::{
@@ -67,6 +68,7 @@ use designopt_point::gradient_methods::{
     modified_newton, quasi_newton, steepest_descent,
 };
 use ndarray::{ArrayView1, array};
+use serde_json::{Value, json};
 
 /// Finite, nonnegative tolerance of the independent check, in objective units of the bounds.
 const FEASIBILITY_TOLERANCE: f64 = 1e-6;
@@ -283,6 +285,22 @@ fn main() -> Result<()> {
         out.write_svg("search_paths.svg", &paths)?;
         out.write_svg("objective_error.svg", &errors)?;
     }
+    // The results file is the last result file. A `--no-save` run builds and checks it and writes nothing.
+    // Rust has one conjugacy coefficient function, the Fletcher-Reeves default, so the file names it.
+    out.write_results(
+        json!({
+            "initial_design": numbers(settings.initial_design),
+            "max_iterations": settings.max_iterations,
+            "feasibility_tolerance": number(FEASIBILITY_TOLERANCE),
+            "conjugacy_coefficient_function": "fletcher_reeves_coefficient",
+        }),
+        json!({
+            "lesson": result.lesson.name,
+            "reference_points": matrix(result.lesson.reference_points.view()),
+            "reference_objective": number(result.lesson.reference_objective),
+            "runs": result.summaries.iter().map(point_run_record).collect::<Vec<Value>>(),
+        }),
+    )?;
     out.finish()?;
     if failures.is_empty() {
         Ok(())

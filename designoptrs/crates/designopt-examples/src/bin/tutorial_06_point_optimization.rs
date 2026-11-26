@@ -12,8 +12,9 @@
 //! measures the distance of each returned candidate and compares it with its analytical answer.
 //!
 //! A plain run prints one summary line per optimization, the comparison table, and the elapsed time. It saves
-//! its console lines and `candidates.svg` (the two limit spheres, the initial design, and both candidates in 3-D)
-//! in a new run folder below `RESULTS`, then opens the figure index `index.html`. `--no-show` keeps the viewer
+//! its console lines, `candidates.svg` (the two limit spheres, the initial design, and both candidates in 3-D), and
+//! `Results.json` (the settings, both optimization results, and both checks) in a new run folder below `RESULTS`,
+//! then opens the figure index `index.html`. `--no-show` keeps the viewer
 //! closed, `--no-save` writes no file, and `--output DIRECTORY` replaces `RESULTS`.
 //!
 //! Options (`--help` lists them): `--solver NAME` (default `sqp`, sequential quadratic programming),
@@ -61,6 +62,9 @@ use designopt_core::{
     DeficitConversionPolicy, DesignEvaluation, DesignOptError, MappingResponse, Result,
     format_general, measure_to_deficit,
 };
+use designopt_examples::run_results::{
+    number, numbers, optional_count, optional_number, unavailable,
+};
 use designopt_examples::{Capabilities, RunOptions, say};
 use designopt_plotting::style::{NEUTRAL_COLOR, item_color};
 use designopt_plotting::{
@@ -74,6 +78,7 @@ use designopt_point::workflow::{
     SolverSelection, optimize_performance_score, optimize_quantities_of_interest,
 };
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, array};
+use serde_json::{Value, json};
 
 /// Half-width of the design space `[-6, 6]^3`.
 const DESIGN_BOUND: f64 = 6.0;
@@ -301,6 +306,37 @@ fn check_distance(design: ArrayView1<'_, f64>, reference_distance: f64) -> Resul
         requirements_satisfied: (LOWER_LIMIT..=UPPER_LIMIT).contains(&distance),
         reference_distance,
         distance_gap: (distance - reference_distance).abs(),
+    })
+}
+
+/// Return one optimization result as an object of the `results` part of `Results.json`.
+///
+/// Input: the result of one run. Output: the keys of DesignOptPy: `design` (floats), `status` (the status text),
+/// `success` (Boolean), `feasible` (Boolean, or the unavailable tag when the solver reports none), `objective` (a
+/// float, or the unavailable tag when no design was evaluated or the objective is NaN), `evaluations` (the counted
+/// model rows), and `iterations` (integers).
+fn optimization_record(result: &MappedOptimizationResult) -> Value {
+    let solve = &result.optimization;
+    json!({
+        "design": numbers(result.design.iter().copied()),
+        "status": solve.status.as_str(),
+        "success": solve.success,
+        "feasible": solve.feasible.map_or_else(unavailable, Value::from),
+        "objective": optional_number(result.objective.filter(|value| !value.is_nan())),
+        "evaluations": result.number_of_evaluations,
+        "iterations": solve.n_iterations,
+    })
+}
+
+/// Return one independent check as an object of the `results` part of `Results.json`: `distance`,
+/// `is_within_bounds`, `requirements_satisfied`, `reference_distance`, and `distance_gap`, the keys of DesignOptPy.
+fn check_record(check: &DistanceCheck) -> Value {
+    json!({
+        "distance": number(check.distance),
+        "is_within_bounds": check.is_within_bounds,
+        "requirements_satisfied": check.requirements_satisfied,
+        "reference_distance": number(check.reference_distance),
+        "distance_gap": number(check.distance_gap),
     })
 }
 
@@ -621,6 +657,25 @@ fn main() -> Result<()> {
         "Elapsed time: {:.1} s.",
         started.elapsed().as_secs_f64()
     );
+    // The results file of a saved run. The solver options have no JSON form, so the file records the solver name
+    // and the seed.
+    if out.folder().is_some() {
+        out.write_results(
+            json!({
+                "solver": settings.solver,
+                "evaluation_budget": optional_count(settings.evaluation_budget),
+                "performance_weight": number(settings.performance_weight),
+                "physical_feasibility_weight": number(settings.physical_feasibility_weight),
+                "seed": settings.seed,
+            }),
+            json!({
+                "distance": optimization_record(&distance),
+                "score": optimization_record(&score),
+                "distance_check": check_record(&distance_check),
+                "score_check": check_record(&score_check),
+            }),
+        )?;
+    }
     out.finish()
 }
 

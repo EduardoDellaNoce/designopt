@@ -1,9 +1,9 @@
 //! Search a constrained two-objective problem whose Pareto front and hypervolume are known.
 //! From `designoptrs`: `cargo run -p designopt-examples --bin pareto_search_demo`.
-//! A plain run saves its console lines, the archive view `pareto_archive.svg`, and the comparison with
-//! the analytical front `front_check.svg` of the default search in a new run folder below `RESULTS`,
-//! then opens the figure index. Add `--no-show` to keep the viewer closed, or `--no-save` to write no
-//! file.
+//! A plain run saves its console lines, the archive view `pareto_archive.svg` and the comparison with
+//! the analytical front `front_check.svg` of the default search, and `Results.json` (the settings and the
+//! front checks of the three searches) in a new run folder below `RESULTS`, then opens the figure index.
+//! Add `--no-show` to keep the viewer closed, or `--no-save` to write no file.
 //!
 //! Problem: minimize `f1 = x1^2 + x2^2` and `f2 = (x1 - 1)^2 + x2^2` subject to `x1 >= 0.25` on
 //! `[-2, 2]^2`. The constrained front is `sqrt(f1) + sqrt(f2) = 1` from `[0.0625, 0.5625]` to `[1, 0]`,
@@ -31,13 +31,41 @@ use std::time::Instant;
 
 use designopt_core::{DesignOptError, Result};
 use designopt_examples::pareto_search_demo::{
-    ParetoDemoOptions, archive_line, front_check_svg, pareto_search_demo, target_line,
+    EXACT_FRONT_HYPERVOLUME, HYPERVOLUME_REFERENCE_POINT, ParetoDemoOptions, ParetoDemoResult,
+    archive_line, front_check_svg, pareto_search_demo, target_line,
 };
+use designopt_examples::run_results::{number, numbers, optional_number, unavailable};
 use designopt_examples::{Capabilities, RunOptions, say};
 use designopt_plotting::{
     ParetoArchiveData, ParetoArchivePlotOptions, PlotOptions, pareto_archive_svg,
 };
 use ndarray::Array2;
+use serde_json::{Value, json};
+
+/// Hypervolume targets of the two target experiments: 0.8 is reachable, and 0.82 lies above the exact
+/// hypervolume `1251/1536`, so it is unreachable.
+const HYPERVOLUME_TARGETS: [f64; 2] = [0.8, 0.82];
+
+/// Return one search of the demo as an object of the `results` part of `Results.json`.
+///
+/// Input: one search and its front check. Output: the keys of DesignOptPy: `status` (text),
+/// `solver_success` and `useful_completion` (Booleans), `feasible` (Boolean, or the unavailable tag when
+/// the final check was unavailable), `archive_size` (the archive designs, an integer), and
+/// `front_design_deviation`, `front_residual`, `archive_hypervolume`, and `final_hypervolume` (floats, or
+/// the unavailable tag for an empty archive or a search without a target).
+fn search_record(demo: &ParetoDemoResult) -> Value {
+    json!({
+        "status": demo.status,
+        "solver_success": demo.solver_success,
+        "useful_completion": demo.useful_completion,
+        "feasible": demo.feasible.map_or_else(unavailable, Value::from),
+        "archive_size": demo.pareto_designs.nrows(),
+        "front_design_deviation": optional_number(demo.front.front_design_deviation),
+        "front_residual": optional_number(demo.front.front_residual),
+        "archive_hypervolume": optional_number(demo.front.archive_hypervolume),
+        "final_hypervolume": optional_number(demo.final_hypervolume),
+    })
+}
 
 /// Read the command words `arguments` (the process arguments without the program name).
 ///
@@ -94,7 +122,8 @@ fn parse_arguments(
     Ok((run, seed, options))
 }
 
-/// Run the default search and the two target experiments, print their checks, and draw two figures.
+/// Run the default search and the two target experiments, print their checks, draw two figures, and
+/// write `Results.json`.
 ///
 /// The searches are random evidence, so no check of this lesson returns an error.
 fn main() -> Result<()> {
@@ -102,7 +131,8 @@ fn main() -> Result<()> {
     let out = run.start()?;
     let started = Instant::now();
     let mut searches = Vec::new();
-    for hypervolume_target in [None, Some(0.8), Some(0.82)] {
+    let [reachable, unreachable] = HYPERVOLUME_TARGETS;
+    for hypervolume_target in [None, Some(reachable), Some(unreachable)] {
         let demo = pareto_search_demo(
             &ParetoDemoOptions {
                 hypervolume_target,
@@ -151,5 +181,21 @@ fn main() -> Result<()> {
         out.write_svg("pareto_archive.svg", &archive)?;
         out.write_svg("front_check.svg", &front_check_svg(default)?)?;
     }
+    // The results file is the last result file. A `--no-save` run builds and checks it and writes nothing.
+    out.write_results(
+        json!({
+            "seed": seed,
+            "max_iterations": options.max_iterations,
+            "population_size": options.population_size,
+            "hypervolume_reference_point": numbers(HYPERVOLUME_REFERENCE_POINT),
+            "hypervolume_targets": numbers(HYPERVOLUME_TARGETS),
+        }),
+        json!({
+            "exact_front_hypervolume": number(EXACT_FRONT_HYPERVOLUME),
+            "default": search_record(&searches[0]),
+            "reachable_target": search_record(&searches[1]),
+            "unreachable_target": search_record(&searches[2]),
+        }),
+    )?;
     out.finish()
 }
