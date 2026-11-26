@@ -331,14 +331,15 @@ fn ellipsoid_svg(
             radius: 2.0,
         }));
     }
+    // The renderer adds the count of finite points of each color, so the labels read "inside (n)".
     scene.legend = vec![
         SceneLegendEntry {
-            label: format!("inside ({})", inner.len()),
+            label: "inside".into(),
             color: GOOD_COLOR,
             symbol: SceneSymbol::Point,
         },
         SceneLegendEntry {
-            label: format!("outside ({})", outer.len()),
+            label: "outside".into(),
             color: BAD_COLOR,
             symbol: SceneSymbol::Point,
         },

@@ -45,6 +45,30 @@ sources of the same repository:
   test catalogue_hull_vertices_match_the_reference_vector in
   tests/uav_figures.rs reads it (set equality; each coordinate within 1e-8 of
   the design width).
+- G177-runge-kutta-oscillator.json: run() of
+  examples/simple_examples/runge_kutta_oscillator.py with the defaults, with
+  integrate_runge_kutta and RungeKuttaMethod of designoptpy.core.integrate. The
+  test oscillator_trajectories_match_the_reference_vector in
+  tests/tool_demo_reference_vectors.rs reads it (absolute 1e-12).
+- G178-signal-filtering-noise-free.json: run() of
+  examples/simple_examples/signal_filtering.py without noise, with
+  spencer_smoothing, low_pass_filter_first_order, and
+  derivative_with_low_pass_filter of designoptpy.core.signal and
+  signal_derivative of designoptpy.core.numdiff. The test
+  noise_free_signal_filtering_matches_the_reference_vector in
+  tests/tool_demo_reference_vectors.rs reads it (absolute 1e-10).
+- G184-truss-cases.json: run() of
+  examples/application_examples/truss_analysis_cases.py, with TrussModel,
+  analyze_truss, and truss_strain of designoptpy.truss. The test
+  truss_case_responses_match_the_reference_vector in
+  tests/tool_demo_reference_vectors.rs reads it (per array, 1e-9 times the
+  largest absolute expected value).
+- G195-score-grid.json: run() of
+  examples/simple_examples/performance_score_contour.py on a 7-by-7 grid under
+  two scoring policies, with measure_to_deficit and deficit_to_label_score of
+  designoptpy.core.evaluation. The test
+  score_grid_labels_and_scores_match_the_reference_vector in
+  tests/tool_demo_reference_vectors.rs reads it (labels exact; absolute 1e-12).
 
 The native tests read these files, so DesignOptRs keeps the DesignOptPy
 behavior without a Python runtime.
