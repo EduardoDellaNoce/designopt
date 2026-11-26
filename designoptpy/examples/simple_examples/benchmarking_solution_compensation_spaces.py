@@ -1777,6 +1777,16 @@ def run_compensation_sweep(
     A failed call returns no figure. When the work, a save, or the show step fails, the call
     closes every figure that it created and re-raises the exception.
 
+    With windows or ``keep_figures``, the figure of each benchmark stays open until the show
+    step, so the default study holds 23 figures at once. Matplotlib warns ("More than 20
+    figures have been opened") when it creates a pyplot figure while
+    ``figure.max_open_warning`` figures (20 by default) are open, because figures that are
+    never closed waste memory. The study keeps its figures open on purpose. It therefore draws
+    each figure with this limit set to the number of figures that were open before the call
+    plus one per benchmark that runs. Unless other code opens figures during the call, the
+    open figures stay below this limit, so the warning does not report the study figures.
+    After each draw, the setting of the caller applies again.
+
     The results do not depend on the executor or on the other selected benchmarks: every
     stream comes from its identity, and every unit builds its own evaluators.
 
@@ -1876,6 +1886,10 @@ def run_compensation_sweep(
 
     # A figure is used only when a file, a window, or the returned record holds it.
     figures_used = results_folder is not None or show_figures or keep_figures
+    # Matplotlib warns when it creates a pyplot figure while figure.max_open_warning figures
+    # are open. The study keeps one figure per benchmark open on purpose, so its draws use a
+    # limit that stays above the open figures and the study figures (see the Notes).
+    max_open_figures = len(plt.get_fignums()) + len(selected)
     figures: list[Figure] = []
     benchmarks: list[CompensationBenchmarkResult] = []
     try:
@@ -1920,7 +1934,8 @@ def run_compensation_sweep(
                 benchmarks.append(result)
                 print_compensation_summary((result,))
                 if figures_used:
-                    figure = plot_policy_evaluations(result)
+                    with plt.rc_context({"figure.max_open_warning": max_open_figures}):
+                        figure = plot_policy_evaluations(result)
                     # The list holds the figure while it is saved, so a failed save closes it.
                     figures.append(figure)
                     if run_folder is not None:

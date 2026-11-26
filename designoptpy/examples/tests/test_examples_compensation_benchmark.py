@@ -7,8 +7,8 @@ The study prepares valid designs per benchmark, then lets the policies Old, Mode
 search the B-space of the same A-space designs. An independent witness search checks each
 A-space design. These tests protect the limited solves, the preparation, the counts and
 costs, the stream identities, the executor independence, the progress reports, the input
-checks, the witness search, the policy run summary, the figure, and the figure cleanup of a
-failed call.
+checks, the witness search, the policy run summary, the figure, the figure cleanup of a
+failed call, and the kept figures without the Matplotlib warning about many open figures.
 
 Several tests replace the benchmark registry of the study module with a two-variable affine
 fixture. Its response ``x_1`` lies in ``[0, 1]`` on the whole design space, and its limits are
@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import math
 import re
+import warnings
 from collections.abc import Callable
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
@@ -1052,3 +1053,57 @@ def test_compensation_study_closes_its_figures_when_the_show_fails(
         # A regression leaves figures open; close them so later tests start clean.
         for number in set(plt.get_fignums()) - open_before:
             plt.close(number)
+
+
+def test_compensation_study_keeps_its_figures_without_the_open_figure_warning(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A study that keeps its figures open draws them without the many-figures warning.
+
+    Parameters
+    ----------
+    monkeypatch : pytest.MonkeyPatch
+        Patch fixture that restores the study registry.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    Matplotlib warns when it creates a pyplot figure while ``figure.max_open_warning``
+    figures are open. The test sets this limit to 1 and opens one figure before the call, so
+    the kept study figure would cross the limit, as the 21st figure of the default study does
+    with the default limit of 20. The call must emit no such warning and must leave the limit
+    of the caller unchanged.
+
+    Regression: the "More than 20 figures" warning in a default study run with windows.
+    """
+    import matplotlib
+    import matplotlib.pyplot as plt
+
+    _affine_fixture(monkeypatch)
+    open_before = set(plt.get_fignums())
+    with matplotlib.rc_context({"figure.max_open_warning": 1}):
+        plt.figure()
+        try:
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                study = run_compensation_sweep(
+                    benchmark_keys=("AffineFixture",),
+                    n_runs=1,
+                    n_points_per_run=1,
+                    n_preparation_starts=0,
+                    n_witness_samples=0,
+                    results_folder=None,
+                    show_figures=False,
+                    keep_figures=True,
+                )
+            assert len(study.figures) == 1
+            assert not [item for item in caught if "figures have been opened" in str(item.message)]
+            assert matplotlib.rcParams["figure.max_open_warning"] == 1
+        finally:
+            # Close the figure of the caller and the kept study figure.
+            for number in set(plt.get_fignums()) - open_before:
+                plt.close(number)

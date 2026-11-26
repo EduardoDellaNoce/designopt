@@ -175,7 +175,8 @@ Each component distribution and the X-Ray application has its own changelog:
   per run, in a panel for the searches that found a valid design and a panel for the failed searches. With a run folder, it saves
   the figure as `<key>-ModelEvaluations.png` and `.pdf`. The figures are shown after the run folder closes, as in the other
   examples; with `show_figures=False` and without `keep_figures`, each saved figure closes at once.
-  A failed call, also a failed show, closes the figures that it created.
+  A failed call, also a failed show, closes the figures that it created. The study keeps its figures open on purpose, so it draws
+  them without the Matplotlib warning about more than 20 open figures (`figure.max_open_warning`).
   The script accepts `--no-show`. Before, the study drew no figure.
 - **Result-signal change:** the default compensation study changes. It runs the 23 benchmarks of the study list
   `DEFAULT_BENCHMARK_KEYS` (formerly every catalogue benchmark with an A-space and a B-space variable, 57 keys) and 100 A-space
