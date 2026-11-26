@@ -31,6 +31,19 @@
   `component_search_record`, `comparison_record`, and `statistics_record` build the records of `Results.json`; the
   two search records take their history from `postprocess_box` and `postprocess_components` and return an input error
   without retained history, and every missing or nonfinite measure is unavailable. Result signal: none.
+- `tutorial_02_box_solution_space` adds Part 2, the box search in the sphere of radius 5, after the unchanged disk
+  search (DesignOptPy tutorial 02). The sphere search starts at `[3, 0, 0]` in `[-6, 6]^3` with 100 samples and 20 + 20
+  fixed iterations from a `ChaCha8Rng` of the seed 12 and prints `Sphere search: REASON, N iterations, M evaluated
+  designs` and the analytic cube (half-width `5/sqrt(3)`, volume 192.4501). Both boxes are validated with 10000 new
+  designs from their own generators (the disk validation count rises from 4000 to 10000; seeds 912 and 913), and
+  `lesson_records::say_reference_comparisons` prints one table with both rows. A saved run also writes
+  `sphere_box.svg` (sphere of good designs, returned box, dashed largest cube, initial design), `sphere_metrics/*.svg`
+  (`sso_metric_views` with the reference measure 192.45 of the "largest all-good box"), `sphere_projection.svg` (three
+  `projection_svg` panels whose hidden coordinate is drawn inside the box, continuing the search generator), and
+  `Results.json` with the keys of the DesignOptPy lesson. A saved run retains the history of both searches; the
+  per-iteration lines of the disk search print only with `--diagnostics`. Add `lesson_records::box_reason_text` and
+  `component_reason_text`, which return the hyphenated text of a termination reason, as DesignOptPy prints it.
+  Result signal: the disk validation now uses 10000 designs, so its printed purity changes; the disk box does not.
 
 - `inspect_optimization_decisions` adds Bayesian optimization on the Forrester function `(6x - 2)^2 sin(12x - 4)`
   and saves its progress frames, as the DesignOptPy lesson does. The new section calls

@@ -22,10 +22,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use designopt_core::{DesignBox, DesignOptError, Result, format_general};
-use designopt_sso::BoxOptimizationResult;
-use designopt_sso::OptimizationPhase;
 use designopt_sso::batch::{DescriptiveStatistics, postprocess_box, postprocess_components};
-use designopt_sso::components::ComponentOptimizationResult;
+use designopt_sso::components::{ComponentOptimizationResult, ComponentTerminationReason};
+use designopt_sso::{BoxOptimizationResult, OptimizationPhase, SsoTerminationReason};
 use serde_json::{Map, Value};
 
 use crate::RunOutput;
@@ -225,11 +224,17 @@ pub fn box_search_record(result: &BoxOptimizationResult) -> Result<Value> {
     Ok(object([
         (
             "termination_reason",
-            reason_text(serde_json::to_value(result.termination_reason))?,
+            Value::from(box_reason_text(result.termination_reason)),
         ),
         (
             "termination_reasons",
-            reason_texts(result.termination_reasons.iter().map(serde_json::to_value))?,
+            Value::Array(
+                result
+                    .termination_reasons
+                    .iter()
+                    .map(|&reason| Value::from(box_reason_text(reason)))
+                    .collect(),
+            ),
         ),
         ("iterations", Value::from(result.n_iterations)),
         ("evaluated_rows", Value::from(result.evaluated_rows)),
@@ -288,11 +293,17 @@ pub fn component_search_record(result: &ComponentOptimizationResult) -> Result<V
     Ok(object([
         (
             "termination_reason",
-            reason_text(serde_json::to_value(result.termination_reason))?,
+            Value::from(component_reason_text(result.termination_reason)),
         ),
         (
             "termination_reasons",
-            reason_texts(result.termination_reasons.iter().map(serde_json::to_value))?,
+            Value::Array(
+                result
+                    .termination_reasons
+                    .iter()
+                    .map(|&reason| Value::from(component_reason_text(reason)))
+                    .collect(),
+            ),
         ),
         ("iterations", Value::from(result.n_iterations)),
         ("evaluated_rows", Value::from(result.evaluated_rows)),
@@ -402,25 +413,29 @@ fn finite_measure(value: Option<f64>) -> Value {
     optional_number(value.filter(|measure| measure.is_finite()))
 }
 
-/// Return the text value of a serialized termination reason, such as `consolidation-complete`.
+/// Return the text value of a box-search termination reason, such as `consolidation-complete`.
 ///
-/// Input: the `serde_json::to_value` result of a reason. The reasons derive kebab-case `Serialize` with the
-/// DesignOptPy spellings and have no `as_str`. Errors: `InvalidInput` when the reason is not text.
-fn reason_text(serialized: serde_json::Result<Value>) -> Result<Value> {
-    match serialized {
-        Ok(Value::String(text)) => Ok(Value::String(text)),
-        _ => Err(invalid(
-            "a termination reason must serialize to its text value".into(),
-        )),
-    }
+/// Input: a reason. Output: its hyphenated serialized name, which equals the DesignOptPy value that the lessons
+/// print and save. The reasons derive kebab-case `Serialize` and have no `as_str`.
+pub fn box_reason_text(reason: SsoTerminationReason) -> String {
+    serialized_text(serde_json::to_value(reason)).unwrap_or_else(|| format!("{reason:?}"))
 }
 
-/// Return the text values of serialized termination reasons as a list, with the errors of [`reason_text`].
-fn reason_texts(serialized: impl Iterator<Item = serde_json::Result<Value>>) -> Result<Value> {
+/// Return the text value of a component-search termination reason, such as `consolidation-complete`.
+///
+/// Input: a reason. Output: its hyphenated serialized name, which equals the DesignOptPy value.
+pub fn component_reason_text(reason: ComponentTerminationReason) -> String {
+    serialized_text(serde_json::to_value(reason)).unwrap_or_else(|| format!("{reason:?}"))
+}
+
+/// Return the text of a serialized unit variant, or `None` when the value is not text.
+///
+/// A unit variant with a derived `Serialize` always serializes to text, so the callers' fallback to the
+/// `Debug` name is never reached.
+fn serialized_text(serialized: serde_json::Result<Value>) -> Option<String> {
     serialized
-        .map(reason_text)
-        .collect::<Result<Vec<_>>>()
-        .map(Value::Array)
+        .ok()
+        .and_then(|value| value.as_str().map(str::to_owned))
 }
 
 /// Return a JSON object of the given entries.
