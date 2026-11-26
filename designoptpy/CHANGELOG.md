@@ -586,7 +586,8 @@ Each component distribution and the X-Ray application has its own changelog:
   It prints the measure of each component, the products, and their ratios to the box product, and returns a `BeadSlideStudy` record.
   It draws the summary figures `minimum_time_curve`, `box_solution_space_curve`, and `component_solution_space_<j>` and the comparison views,
   and, with a run folder, saves the metric views of each search as case figures; all in PNG and PDF. It follows the output contract of the
-  other studies (`results_folder`, `show_figures`, `keep_figures`, figures shown after the run folder closes). The default study runs
+  other studies (`results_folder`, `show_figures`, `keep_figures`, figures shown after the run folder closes). A saved run also writes
+  `Results.json` with the settings after the defaults, the times, the cycloid solve evidence, the box, and the measures. The default study runs
   200 iterations per phase with 100 samples; `FAST_FIRST_RUN` and `--fast-first-run` run 20 iterations with 50 samples.
   Limit: the regions come from finite samples and certify nothing, and the termination reason describes only the last batch.
 - Add two two-ellipse lessons to `simple_examples`. A design is good inside the performance ellipse and physically feasible inside the

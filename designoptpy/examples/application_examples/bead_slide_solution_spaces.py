@@ -41,11 +41,13 @@ A fast first run with the small settings of :data:`FAST_FIRST_RUN` is short::
 
 By default, :func:`run` records the study in a new
 ``RESULTS/bead_slide_solution_spaces/<timestamp>`` folder below the current folder: the console
-output, the summary figures in PNG and PDF, the comparison views in ``ResultsComparison``, and
-the case figures in ``ResultsBox``, ``ResultsPlanarTrimming``, and ``ResultsCornerRemoval``.
-After the run folder closes, the function shows the summary figures and waits until the user
-closes their windows. ``results_folder=None`` writes no file, ``show_figures=False`` opens no
-window, and ``keep_figures=True`` keeps the summary figures open after the call. Direct
+output, the summary figures in PNG and PDF, the comparison views in ``ResultsComparison``, the
+case figures in ``ResultsBox``, ``ResultsPlanarTrimming``, and ``ResultsCornerRemoval``, and
+``Results.json``, the settings after the defaults and the numerical outcomes: the times, the
+cycloid solve evidence, the box, and the measures of the three searches. After the run folder
+closes, the function shows the summary figures and waits until the user closes their windows.
+``results_folder=None`` writes no file, ``show_figures=False`` opens no window, and
+``keep_figures=True`` keeps the summary figures open after the call. Direct
 execution runs the default study. ``python bead_slide_solution_spaces.py --fast-first-run``
 runs the small study, and ``--no-save`` and ``--no-show`` turn off the run folder and the
 windows. Importing the module runs no search.
@@ -116,7 +118,7 @@ from designoptpy.core import (
 )
 from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord, IntArray
 from designoptpy.core.geometry import Box
-from designoptpy.core.io import RunArchive
+from designoptpy.core.io import RunArchive, write_run_results
 from designoptpy.core.sampling import copy_generator
 from designoptpy.core.validation import validate_integer
 from designoptpy.point import (
@@ -461,9 +463,9 @@ def run(
         starts from the same random state and a supplied generator does not advance.
     results_folder : str, pathlib.Path, or None, default="RESULTS"
         Parent of a new timestamped ``bead_slide_solution_spaces`` run folder. A relative path
-        is relative to the current folder. The run folder records the console output and the
-        figures in PNG and PDF. The console prints the run folder first. ``None`` writes no
-        file.
+        is relative to the current folder. The run folder records the console output, the
+        figures in PNG and PDF, and ``Results.json``, the settings and the numerical outcomes,
+        as its last file. The console prints the run folder first. ``None`` writes no file.
     show_figures : bool, default=True
         Show the summary figures after the run folder closes. Without ``keep_figures``, the
         call waits until the user closes the windows and then closes the figures.
@@ -792,6 +794,86 @@ def run(
             # The elapsed time is computed once and printed.
             elapsed = time.perf_counter() - started
             print(f"Elapsed time: {elapsed:.1f} s.", flush=True)
+            if run_folder is not None:
+                # The results file is the last file of the run. It holds the settings after
+                # the defaults and the numerical outcomes; the returned record keeps the
+                # mapping, the solver results, and the regions.
+                write_run_results(
+                    run_folder,
+                    run_name="bead_slide_solution_spaces",
+                    elapsed_seconds=elapsed,
+                    settings={
+                        "horizontal_distance": horizontal,
+                        "vertical_distance": vertical,
+                        "number_heights": count,
+                        "interpolation_points": settings["interpolation_points"],
+                        "travel_time_limit": settings["travel_time_limit"],
+                        "minimum_time_evaluation_budget": budget,
+                        "iterations_per_phase": iterations,
+                        "number_samples": settings["number_samples"],
+                        "growth_rate": settings["growth_rate"],
+                        "component_group_size": size,
+                        "minimum_padding": settings["minimum_padding"],
+                        "maximum_padding": settings["maximum_padding"],
+                        "reference_endpoint_tolerance": settings["reference_endpoint_tolerance"],
+                        "case_figures": draw_case_figures,
+                        "seed": (
+                            int(rng)
+                            if isinstance(rng, (int, np.integer)) and not isinstance(rng, bool)
+                            else None
+                        ),
+                    },
+                    results={
+                        "node_positions": node_positions.tolist(),
+                        "design_space": {
+                            "lower": design_space.lower.tolist(),
+                            "upper": design_space.upper.tolist(),
+                        },
+                        "component_indices": [group.tolist() for group in groups],
+                        "straight_line_design": straight_line_design.tolist(),
+                        "straight_line_time": straight_line_time,
+                        "travel_time_limit": limit,
+                        "minimum_time_design": minimum_time_design.tolist(),
+                        "minimum_time": minimum_time,
+                        "minimum_time_status": minimum_time_result.optimization.status.value,
+                        "minimum_time_evaluations": minimum_time_result.number_of_evaluations,
+                        "cycloid_time": cycloid_time,
+                        "cycloid_evidence": {
+                            "termination": evidence.termination,
+                            "iterations": evidence.iterations,
+                            "function_evaluations": evidence.function_evaluations,
+                            "angle": evidence.angle,
+                            "angle_residual": evidence.angle_residual,
+                            "radius": evidence.radius,
+                            "endpoint_residual": endpoint_residual.tolist(),
+                            "failed_checks": list(evidence.failed_checks),
+                            "max_function_evaluations": evidence.max_function_evaluations,
+                            "endpoint_tolerance": evidence.endpoint_tolerance,
+                        },
+                        "box": {"lower": box.lower.tolist(), "upper": box.upper.tolist()},
+                        "box_search": {
+                            "termination_reason": box_result.termination_reason.value,
+                            "final_measure": box_result.final_measure,
+                        },
+                        "planar_search": {
+                            "termination_reason": planar_result.termination_reason.value,
+                            "final_measure": planar_result.final_measure,
+                        },
+                        "corner_search": {
+                            "termination_reason": corner_result.termination_reason.value,
+                            "final_measure": corner_result.final_measure,
+                        },
+                        "box_measures": box_measures.tolist(),
+                        "planar_measures": (
+                            None if planar_measures is None else planar_measures.tolist()
+                        ),
+                        "corner_measures": (
+                            None if corner_measures is None else corner_measures.tolist()
+                        ),
+                        "planar_measure_ratio": planar_ratio,
+                        "corner_measure_ratio": corner_ratio,
+                    },
+                )
     except BaseException:
         # A failed call returns no figure, so the figures that it created do not stay open.
         if figures:
