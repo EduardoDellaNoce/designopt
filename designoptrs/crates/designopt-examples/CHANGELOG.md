@@ -1168,8 +1168,6 @@ These changes implement findings of the read-only performance audit of DesignOpt
 - Add `application_xray_stored_data` (default 50000 rows), `data_to_model_to_solution_space`, `inspect_optimization_decisions`,
   `population_search`, `truss_movable_nodes`, and `application_uav_product_family` (needs `catalogue-io` and a caller-owned catalogue folder).
   Left out as low relevance: the hollow-sphere geometry examples, the benchmark visualization
-  examples, the two-variable car-crash score and point demos, and the truss bar-properties example (the two-ellipse
-  requirement-space model was added later; see "Two-ellipse requirement spaces").
   examples, the two-variable car-crash score and point demos, and the truss bar-properties example (the two-ellipse examples
   were added later; see "Two-ellipse requirement spaces").
 - Tutorial 06 teaches steepest descent with a line search, as the Python lesson does.
