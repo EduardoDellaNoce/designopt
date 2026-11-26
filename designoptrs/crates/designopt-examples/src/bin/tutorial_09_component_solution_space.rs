@@ -139,8 +139,9 @@ fn arguments() -> Result<Option<(RunOptions, bool)>> {
 /// convergence views, and the evolution of the first component (up to six evenly spaced iterations): growth expands
 /// the region, and trimming removes the parts with bad samples. The evolution needs the regions and samples of every
 /// iteration (about 2 MB for 20 + 20 iterations of 300 samples); retention does not change the search. Each drawn
-/// region is classified on a grid of 101 x 101 nodes, coarser than the library default of the step 0.001, so the
-/// figures take seconds instead of minutes in the debug build; the grid changes only the drawn boundary detail.
+/// region is classified on a grid of 101 x 101 nodes instead of the library default of the step 0.001 (about one
+/// million nodes), so the view classifies about one percent of the nodes; the grid changes only the drawn boundary
+/// detail.
 fn main() -> Result<()> {
     let started = Instant::now();
     let Some((mut run, fast_first_run)) = arguments()? else {
@@ -310,8 +311,8 @@ fn main() -> Result<()> {
                     // One name per design variable: the view indexes the names with full-design indices.
                     variable_names: Some(vec!["x1".into(), "x2".into(), "x3".into()]),
                     // A grid of 101 x 101 nodes per drawn region. The default step 0.001 classifies about one
-                    // million nodes per region, which takes minutes in the debug build; the coarser grid changes
-                    // only the detail of the drawn boundary, not the search.
+                    // million nodes per region; the coarser grid changes only the detail of the drawn boundary,
+                    // not the search.
                     grid: CandidatePlotOptions {
                         step_size: Some(0.01),
                         ..Default::default()

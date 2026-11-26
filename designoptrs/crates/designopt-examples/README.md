@@ -150,8 +150,9 @@ The continuous-area study also receives `--fast-first-run`, as `binary_arguments
 because its default run is very long in the debug build. It therefore runs with `--no-save --fast-first-run`.
 The UAV product-family study receives `--preview` in the same way, because even its fast first run is far too long
 there. It therefore runs with `--no-save --preview`, which evaluates the stored designs and runs no search.
-Tutorials 05, 08, 09, and 10 receive `--fast-first-run` in the same way, because their full lessons take long in the
-debug build (tutorial 09 takes minutes). They therefore run with `--no-save --fast-first-run`.
+Tutorials 05, 08, 09, and 10 receive `--fast-first-run` in the same way, as their DesignOptPy counterparts define a
+fast first run; the default search of tutorial 09 takes minutes in the debug build. They therefore run with
+`--no-save --fast-first-run`.
 That group requires that each such run writes no file and needs no interaction.
 See [the qualification guide](../../qualification.md) for the metadata keys.
 
@@ -159,44 +160,53 @@ See [the qualification guide](../../qualification.md) for the metadata keys.
 
 A run time depends on the computer and its load.
 The table gives each binary as a rough multiple of `tutorial_02_box_solution_space` in the same build.
-Each value is the median of five runs on one computer (three runs for `bayesian_point_optimization` and the continuous-area
-study in the debug build, and for the UAV product family), so it is an estimate.
+Each value is the median of five runs on one computer, measured on 2026-11-26 (three runs for `bayesian_point_optimization`,
+the continuous-area study, and the default `tutorial_09_component_solution_space` in the debug build, and for the UAV
+product-family study with `--fast-first-run`), so it is an estimate. The computer ran other jobs at the same time, so the
+debug values spread: the five reference runs took 1.9 to 4.8 s.
+The reference took about 3.0 s in the debug build and 0.11 s in the release build.
 The binaries with figures ran with `--no-show`, and the other binaries ran without options.
-Each run therefore saved its run folder (console record, SVG files, figure index, and X-Ray bundle), and no viewer opened.
+Each run therefore saved its run folder (console record, SVG files, figure index, `Results.json`, and X-Ray bundle), and no viewer opened.
 The executables ran directly, so the times do not include the start of Cargo.
 The debug build is the build of `cargo run` and of the qualification behavior group, which passes `--no-save` instead.
-In the release build (`cargo run --release`), process start dominates the short lessons, so their multiples are between about 0.7 and 1.
+In the release build (`cargo run --release`), process start dominates the short lessons: the shortest runs take about 0.01 s.
 The behavior group runs the two UAV binaries with the bundled catalogue; the product-family study runs its `--preview` there.
 The debug multiple of the product-family study with `--fast-first-run` is not timed.
 
 | Binary | Debug build | Release build |
 | --- | --- | --- |
-| tutorial_01_system_mapping, tutorial_04_multi_fidelity, tutorial_05_compensation, tutorial_06_point_optimization, tutorial_07_batch_analysis, tutorial_08_requirement_spaces, starting_recipes, population_search, global_compensation, application_beam_point, application_product_family, application_truss | about 0.1 to 0.2 | about 0.7 to 0.9 |
-| application_xray, learning_response_boundary, application_bead_descent, tutorial_09_component_solution_space | about 0.2 to 0.5 | about 0.8 to 1 |
-| truss_movable_nodes, application_crash, data_to_model_to_solution_space | about 0.5 to 0.8 | about 0.8 to 1 |
-| application_crash_workbook | about 0.9 | about 1.7 |
+| tutorial_04_multi_fidelity, tutorial_07_batch_analysis, starting_recipes, population_search, global_compensation, application_beam_point, application_product_family, application_truss, application_xray, learning_response_boundary, application_bead_descent, truss_movable_nodes, application_crash, data_to_model_to_solution_space, application_uav_product_family `--preview` | below 0.1 | about 0.07 to 0.2 |
+| tutorial_01_system_mapping | about 0.13 | about 0.08 |
+| application_crash_workbook | about 0.09 | about 0.6 |
+| inspect_optimization_decisions (Bayesian section: 600 acquisition searches in six iterations) | about 0.3 | about 0.7 |
+| application_uav_seed_search | about 0.3 | about 0.5 |
+| tutorial_08_requirement_spaces `--fast-first-run` | about 0.4 | about 1 |
+| tutorial_10_independent_replicates `--fast-first-run` | about 0.5 | about 0.9 |
+| tutorial_03_surrogate_model | about 0.5 | about 0.3 |
+| tutorial_06_point_optimization | about 0.5 | about 0.6 |
+| application_xray_stored_data | about 0.5 | about 2.5 |
+| tutorial_05_compensation `--fast-first-run` | about 0.6 | about 0.4 |
+| tutorial_09_component_solution_space `--fast-first-run` | about 0.7 | about 1.2 |
 | tutorial_02_box_solution_space (reference) | 1 | 1 |
-| tutorial_03_surrogate_model | about 1.7 | about 1.1 |
-| inspect_optimization_decisions (Bayesian section: 600 acquisition searches in six iterations) | about 3 | about 2 |
-| application_xray_stored_data | about 5 | about 5 |
-| bayesian_point_optimization | about 26 | about 8 |
-| application_continuous_area_stiffness `--fast-first-run` (not timed again, see below) | about 33 | about 7 |
-| application_continuous_area_stiffness (default study, estimated; not timed again) | about 40000 | about 9000 |
-| application_uav_product_family `--preview` | about 0.05 | not timed |
-| application_uav_seed_search | about 2.6 | about 1.4 |
-| application_uav_product_family `--fast-first-run` | not timed | about 130 |
+| tutorial_10_independent_replicates | about 1.6 | about 2.9 |
+| tutorial_05_compensation | about 1.7 | about 1.1 |
+| bayesian_point_optimization | about 2.9 | about 4.5 |
+| application_continuous_area_stiffness `--fast-first-run` | about 3.5 | about 4.8 |
+| tutorial_08_requirement_spaces | about 4.4 | about 3.7 |
+| tutorial_09_component_solution_space | about 120 | about 57 |
+| application_uav_product_family `--fast-first-run` | not timed | about 78 |
+| application_continuous_area_stiffness (default study, estimated) | about 4200 | about 5800 |
 
 The default continuous-area study is too long for routine timing, so its row is an estimate.
 An earlier series timed, in the release build, the four cases with 500 samples (division counts 1 to 4) and the case with
 4 divisions and 100 samples once each with the default budgets. The growth of the time with the sample count at 4 divisions
 gave the other cases. The sum over the 20 cases gave a default study about 1200 times as long as the fast first run.
 The row multiplies the fast-first-run values of both builds by that factor.
-Both continuous-area rows were measured when the study saved three case figures for each combination of division count,
-sample count, and seed. It now saves about 40 for each combination (the region figures, the metric views of each method,
-and the comparison views). The rows were not timed again: the only later check ran on a computer under full processor
-load. In that check (debug build, `--fast-first-run --no-show`, three executions each), one execution took 20 to 38 s with
-the case figures and 22 to 38 s with `--no-case-figures`, so the difference stayed within the spread between executions.
+The fast-first-run row includes the current case figures: the region figures, the metric views of each method, and the
+comparison views.
 Run the default study with `--release`, or pass `--fast-first-run`.
+The default component search of tutorial 09 (300 samples, 20 + 20 iterations) takes minutes in the debug build;
+start with its `--fast-first-run`, or run it with `--release`.
 
 ## Follow the tutorials
 
@@ -238,7 +248,8 @@ The complete cut-direction and anchor search remains enabled.
 Noisy Monte Carlo measure rankings can select different geometry.
 `options.trimming.measure.number_samples` sets the ranking sample count. Fewer samples cost less and can change the retained region.
 The evolution view classifies each drawn region on a grid of 101 x 101 nodes instead of the library default
-(step 0.001), so the figures take seconds; the coarser grid changes only the drawn boundary detail.
+(step 0.001, about one million nodes), so it classifies about one percent of the nodes; the coarser grid changes
+only the drawn boundary detail, not the search.
 
 The module `ellipses` holds a small requirement-space model in two design variables.
 `two_ellipses_requirement_space(designs, &TwoEllipses)` returns one performance measure and one physical

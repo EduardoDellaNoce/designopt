@@ -97,6 +97,10 @@
   native interfaces, and that their numbers differ because native seeds do not reproduce NumPy random streams. It
   lists the `--fast-first-run` option of tutorials 05, 08, 09, and 10, and tutorials 05 and 08 among the lessons with
   the `Info` log threshold.
+- The relative run-time table of the README was measured again on 2026-11-26 with the method it states. The reference
+  `tutorial_02_box_solution_space` now also runs the sphere part (about 3.0 s in the debug build and 0.11 s in the
+  release build), so every multiple changed. The table adds the default and fast first runs of tutorials 05, 08, 09,
+  and 10; the default tutorial 09 search is about 120 times the reference in the debug build.
 
 - `inspect_optimization_decisions` adds Bayesian optimization on the Forrester function `(6x - 2)^2 sin(12x - 4)`
   and saves its progress frames, as the DesignOptPy lesson does. The new section calls
