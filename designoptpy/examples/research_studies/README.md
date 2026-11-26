@@ -88,3 +88,18 @@ candidate regions look like when they grow, how do their scores rank designs, an
 - Run time: medium; the fast first run is short.
 - See also [candidate_region_growth_and_update.py](../simple_examples/candidate_region_growth_and_update.py): planar and hull regions
   that fit, grow, and update inside a search loop.
+
+## partial_commonality_score.py
+
+[partial_commonality_score.py](partial_commonality_score.py) answers: how does the cumulative score rank component designs
+that one, two, or three product variants share?
+
+- Model: three product variants whose component regions are circles of radius 0.3 in the unit square (`circle_score`, `variant_regions`).
+  `component_cumulative_score` with `use_variant_score=True` aggregates the region scores of the first `k` variants;
+  membership fixes its sign, so the score is at most zero exactly where every variant of the pattern accepts the design.
+- Prints: for each `k`, the minimum score with its location and the fraction of grid points with a score of at most zero.
+- Saves: `variant_regions.png` (the three circles), `partial_commonality_score_1.png` to `partial_commonality_score_3.png`
+  (the score contours of the first `k` variants), and `Results.json`.
+  `candidate_space_geometry.py` draws the score fields of single hull, planar, and corner regions.
+- Main keyword: `grid_points` (default 500 per axis).
+- Run time: short.
