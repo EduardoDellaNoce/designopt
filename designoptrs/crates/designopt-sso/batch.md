@@ -212,7 +212,11 @@ Constant observations still return a true zero sample variance when at least two
 `paired_difference_statistics` accepts matched `(case, reference)` observations.
 It summarizes `case-reference` for each available pair.
 A missing member makes the pair unavailable.
-Keeping pairs intact preserves covariance reduction from common random numbers.
+Keeping pairs intact keeps the covariance reduction that common random numbers can give.
+The variance of a difference is `var(a) + var(b) - 2 cov(a, b)`.
+It is smaller than the sum of the two variances only when the paired outcomes have positive covariance.
+A shared random state does not guarantee this: outcomes that respond to the shared draws in opposite directions
+have negative covariance, and their difference varies more than either outcome.
 The reported standard error describes repeated independent pairs.
 The function does not claim that different option cases are independent replicates.
 It does not infer confidence coverage from finite SSO evidence.
