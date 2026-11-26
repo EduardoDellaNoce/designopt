@@ -67,6 +67,8 @@ so their SSO progress appears live:
 - `tutorial_02_box_solution_space`
 - `tutorial_09_component_solution_space`
 - `application_uav_seed_search`
+- `application_truss_movable_node_optimization` (the point workflows write no `log` record yet, so the console shows only
+  the lesson lines; a later library INFO record appears as in DesignOptPy)
 
 A new lesson sets `Info` exactly when its DesignOptPy counterpart calls `logging.basicConfig(level=logging.INFO)`.
 These studies print their own ordered iteration lines, so they keep `Warn` with one worker and set `Off` with more workers:
@@ -75,6 +77,9 @@ These studies print their own ordered iteration lines, so they keep `Warn` with 
 - `application_uav_product_family`
 
 `Info` records would repeat the study lines, and records from worker threads would break the item order of the progress blocks.
+`application_truss_movable_node_solution_spaces` also prints its own iteration lines (`--iteration-log`), so it keeps `Warn`;
+it has no worker option. Its DesignOptPy counterpart calls `logging.basicConfig(level=logging.INFO)`, but the INFO records of
+the SSO searches would repeat its iteration lines. WARN records, such as rollbacks, still appear.
 The threshold is process-wide, so the last started run sets it. If a program installs another `log` backend before the first run starts,
 the run logger leaves that backend and its threshold unchanged, and library records do not reach `Console Output.txt`.
 
@@ -132,6 +137,10 @@ The continuous-area study also receives `--fast-first-run`, as `binary_arguments
 because its default run is very long in the debug build. It therefore runs with `--no-save --fast-first-run`.
 The UAV product-family study receives `--preview` in the same way, because even its fast first run is far too long
 there. It therefore runs with `--no-save --preview`, which evaluates the stored designs and runs no search.
+The two movable-node truss studies, `application_truss_movable_node_optimization` and
+`application_truss_movable_node_solution_spaces`, also receive `--fast-first-run`: the default optimization lesson runs
+up to 100 SQP iterations per problem, and the default solution-space study is very long. They therefore run with
+`--no-save --fast-first-run`.
 That group requires that each such run writes no file and needs no interaction.
 See [the qualification guide](../../qualification.md) for the metadata keys.
 
@@ -153,7 +162,7 @@ The debug multiple of the product-family study with `--fast-first-run` is not ti
 | --- | --- | --- |
 | tutorial_01_system_mapping, tutorial_04_multi_fidelity, tutorial_05_compensation, tutorial_06_point_optimization, tutorial_07_batch_analysis, tutorial_08_requirement_spaces, starting_recipes, population_search, global_compensation, application_beam_point, application_product_family, application_truss | about 0.1 to 0.2 | about 0.7 to 0.9 |
 | application_xray, learning_response_boundary, application_bead_descent, tutorial_09_component_solution_space | about 0.2 to 0.5 | about 0.8 to 1 |
-| truss_movable_nodes, application_crash, data_to_model_to_solution_space | about 0.5 to 0.8 | about 0.8 to 1 |
+| application_crash, data_to_model_to_solution_space | about 0.5 to 0.8 | about 0.8 to 1 |
 | application_crash_workbook | about 0.9 | about 1.7 |
 | tutorial_02_box_solution_space (reference) | 1 | 1 |
 | tutorial_03_surrogate_model | about 1.7 | about 1.1 |
@@ -162,6 +171,10 @@ The debug multiple of the product-family study with `--fast-first-run` is not ti
 | bayesian_point_optimization | about 26 | about 8 |
 | application_continuous_area_stiffness `--fast-first-run` (not timed again, see below) | about 33 | about 7 |
 | application_continuous_area_stiffness (default study, estimated; not timed again) | about 40000 | about 9000 |
+| application_truss_movable_node_optimization `--fast-first-run` (one run, see below) | about 22 | not timed |
+| application_truss_movable_node_optimization (default lesson, one run with `--no-save`) | about 34 | not timed |
+| application_truss_movable_node_solution_spaces `--fast-first-run` (one run, see below) | about 110 | not timed |
+| application_truss_movable_node_solution_spaces (default study, estimated) | more than 19000 | not timed |
 | application_uav_product_family `--preview` | about 0.05 | not timed |
 | application_uav_seed_search | about 2.6 | about 1.4 |
 | application_uav_product_family `--fast-first-run` | not timed | about 130 |
@@ -177,6 +190,12 @@ and the comparison views). The rows were not timed again: the only later check r
 load. In that check (debug build, `--fast-first-run --no-show`, three executions each), one execution took 20 to 38 s with
 the case figures and 22 to 38 s with `--no-case-figures`, so the difference stayed within the spread between executions.
 Run the default study with `--release`, or pass `--fast-first-run`.
+The four movable-node rows come from one debug run each on a computer shared with other work, divided by the median of
+five reference runs of the same session (1.3 s). The fast first runs saved their run folders with `--no-show` (planar
+trusses, so no rotation was written). The default optimization lesson ran with `--no-save`; its SQP displacement
+problem then stopped with `numerical_error` after 6107 model rows. The default solution-space row is an estimate: its
+searches ran with 5 instead of 300 iterations per phase (417 s), scaled linearly to 300 iterations, without the figures;
+its four rotation sequences add the region turns described in "Additional engineering studies".
 
 ## Follow the tutorials
 
@@ -246,7 +265,8 @@ These short lessons cover the same topics as the DesignOptPy examples.
 | [data_to_model_to_solution_space](src/bin/data_to_model_to_solution_space.rs) | Fit a cross-validated linear surrogate to noisy data, grow a box with the surrogate, and check the box on the noise-free system. | Purity is a Monte Carlo estimate with a Wilson interval, not a proof. |
 | [inspect_optimization_decisions](src/bin/inspect_optimization_decisions.rs) | Read retained records of limited-memory BFGS, Nelder-Mead, box search, and Bayesian optimization; draw the Bayesian frames. | The quadratic minimum `[0.25, -0.5]` and the Forrester global minimum near `x = 0.7572` are known. |
 | [population_search](src/bin/population_search.rs) | Compare a genetic algorithm, differential evolution, and particle swarm on the Himmelblau function. Options set the swarm inertia, cognitive and social weights, and velocity bound. Each value must be a finite nonnegative number, and the binary checks this before any search runs. The file explains the order-2 stability condition of the swarm and gives an unstable setting as an exercise. | A work limit is not convergence. The best design is evidence, not a global proof. |
-| [truss_movable_nodes](src/bin/truss_movable_nodes.rs) | Optimize the position of a free truss node for displacement, mass, and a combined score. | In this topology all three searches end on the lower coordinate bound. |
+| [application_truss_movable_node_optimization](src/bin/application_truss_movable_node_optimization.rs) | Optimize the movable node positions of a catalogue truss for minimum displacement, minimum mass, and the best combined margin score with SQP or the genetic algorithm. The combined problem starts at the displacement design, away from the kink of the score at the initial truss. | The binary checks that the reported objectives equal the model responses (relative `1e-10`). Each result is a local optimum. `--fast-first-run` stops each problem after 5 iterations. |
+| [application_truss_movable_node_solution_spaces](src/bin/application_truss_movable_node_solution_spaces.rs) | Compare a box solution space with planar-trimming and corner-removal component solution spaces, one component per movable node, for displacement, mass, or combined limits, and draw the regions at the nodes that they move. | Finite sampling estimates the regions and certifies nothing. The default study is very long; see "Additional engineering studies". |
 | [application_xray_stored_data](src/bin/application_xray_stored_data.rs) | Evaluate the crash model once, bind the rows to X-Ray, and explore and trim them without a model. | Default 50000 rows, as in the Python example. Rows are tested designs only. |
 
 [starting_recipes](src/bin/starting_recipes.rs) minimizes a constrained quadratic using native sequential quadratic programming.
@@ -500,6 +520,66 @@ A second process that starts in the same second receives the suffix `_001`.
 With fixed iteration counts, a termination reason describes only the last consolidation batch.
 `consolidation-complete` means that every design of that batch was good, so the reason can change with the seed.
 Increase integration resolution to assess quadrature error; equal settings do not establish identical search results.
+
+`application_truss_movable_node_optimization` and `application_truss_movable_node_solution_spaces` study a truss whose
+movable node coordinates are the design variables. Both take a catalogue entry of
+`designopt_truss::movable_node_truss_study` (`--topology`, seven entries from `2-coordinate-planar` to
+`36-coordinate-spatial`) and share the module `truss_movable_nodes`: the truss model as a mapping
+(`movable_node_mapping`: displacement in the load direction in mm, mass in kg, the stress of each bar in MPa, and one
+structural-rejection column), one component per movable node (`movable_node_layout`), and the requirement limits of a
+displacement, mass, or combined study at the responses of the initial truss (`movable_node_requirement_limits`).
+The Rust truss model reports near-singular geometries through its acceptance rule (a rejected row) and its optional
+diagnostics, not through a warning record, so the minimum-mass searches print no conditioning warning.
+
+The optimization lesson solves three problems with one point solver (`--solver sqp`, the default, or
+`genetic-algorithm`): the minimum displacement and the minimum mass from the initial truss, and the minimum combined
+performance score from the displacement design. A good combined design gets the score `-sqrt(margin_d * margin_m)`, the
+negative geometric mean of its margins below the initial responses; at the initial truss both margins are zero and the
+score has a kink, where a finite-difference gradient method can stop. So the combined problem starts at the displacement
+design. `MovableNodeOptimizationOptions::default()` (`16-coordinate-planar`, SQP with its default limit of 100
+iterations per problem) is the full lesson; `--fast-first-run` stops each problem after 5 iterations. `--iterations N`, `--evaluations N`
+(the model-row budget of each problem), and `--seed N` (genetic algorithm) replace single settings. Each problem prints
+its optimum and `status ..., success true|false, n model evaluations.` as soon as it ends; an unavailable objective
+prints `unavailable`. The binary returns an error when a reported displacement or mass objective differs from the model
+response at its design by more than `1e-10` relative. A saved run writes `InitialTruss`, `InitialTrussDeformation`,
+`InitialOptimizedTruss<Label>`, and `InitialOptimized<Label>TrussDeformation` (labels `Displacement`, `Mass`,
+`DisplacementAndMass`) and `Summary.csv` with one row per problem.
+
+The solution-space study compares a box solution space with planar-trimming and corner-removal component solution
+spaces (`--component-methods planar,corner`; `""` runs the box only) for the studies of `--studies` (displacement, mass,
+displacement-and-mass, run in that order). Each node gets its own region, so the position of one node does not restrict
+the others. `MovableNodeStudyOptions::default()` is the full study of DesignOptPy: `36-coordinate-spatial`, the
+displacement study with the box and planar trimming, and the catalogue budget of 300 iterations per phase of 100 samples
+with 1000 to 10000 padding rows. It is a very long run (see the run-time table). `--fast-first-run` uses
+`4-coordinate-planar` with 10 iterations per phase. Every method of a study starts a new ChaCha8 generator from
+`--seed` (common random numbers), and native seeds do not reproduce NumPy samples.
+`--validation-samples N` checks each region with independent draws (95 percent Wilson interval), and
+`--reference-searches` first runs one genetic-algorithm search per study for comparison. After each study, the binary
+prints one line per method (`normalized measure`, termination reason, and validation `k of n draws valid`) and saves the
+comparison views (`PerformanceComparison<Label>/`) and, unless `--no-case-figures`, the metric views of each method
+(`PerformanceBox<Label>/`, `PerformancePlanarTrimming<Label>/`, `PerformanceCornerRemoval<Label>/`). After all studies it
+saves the truss figures: `InitialTruss`, the reference figures, and per study `TrussResult<Label>/InitialTrussBoxComponent`
+and `TrussResult<Label>/InitialRandomTrussComponent<k>`, trusses drawn inside the planar regions, else the corner regions,
+else the box (`draw_study_trusses`). `Summary.csv` holds one row per study and method.
+
+The truss figures (`movable_node_truss_figure`) draw the initial truss light grey, an optimized truss blue, and sampled
+trusses yellow, each deformation magnified 25 times, with the support wall, the load arrow, and the regions of a study at
+the nodes that they move: the box in neutral grey outlines, planar regions purple, corner regions cyan. Region surfaces in
+3D have no edge lines, because an edge on every small triangle would hide the truss. The legend sits above the data area,
+as in every Rust figure, instead of beside the axes as in DesignOptPy, so the figures keep the default size times the
+catalogue `figure_size_multiplier`. A spatial truss also saves one camera turn of each truss figure
+(`write_movable_node_figure`): 150 SVG frames in `<figure>-rotation/` from the azimuth 10 degrees at the static
+elevation, which the figure index plays with a slider. The frames show the bounding-box axes of the scene renderer, which
+the static view hides. Built with the `gif-export` feature (see "Draw population stages and Bayesian progress" for the
+build command), a run also saves `<figure>.gif`. A turn of a figure with region surfaces is large, because every frame
+holds every surface triangle. In one measurement
+(`9-coordinate-spatial`, displacement study, box and planar regions, 10 iterations per phase, debug build), the figure
+`TrussResultDisplacement/InitialTrussBoxComponent` held about 33000 primitives: one frame took 4.3 MB, the 150 frames
+641 MB, and the turn took about 200 s to render. The turn of `InitialTruss`, without regions, took 0.9 MB. The default
+`36-coordinate-spatial` has four times as many movable nodes, so its region turns are larger (estimate: about 2.5 GB
+each). `--no-rotating-views` skips the turns.
+The optimization lesson runs at the run-logger threshold `Info`, and the solution-space study keeps `Warn` (see "Saved
+results and figures").
 
 `car_crash_good_geometry` derives a closed triangle or quadrilateral in force space.
 Good designs satisfy every performance requirement. This model has no physical feasibility requirement.

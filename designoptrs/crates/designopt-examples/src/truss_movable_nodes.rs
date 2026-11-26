@@ -510,7 +510,7 @@ pub fn movable_node_displacements(
 /// Options of the movable-node optimization lesson.
 ///
 /// `Default::default()` is the full lesson: `16-coordinate-planar` with sequential quadratic
-/// programming (SQP) to its solver default of 100 iterations per problem, which takes minutes.
+/// programming (SQP) and its solver default limit of 100 iterations per problem.
 /// [`MovableNodeOptimizationOptions::fast_first_run`] stops each problem after 5 iterations.
 #[derive(Debug, Clone)]
 pub struct MovableNodeOptimizationOptions {

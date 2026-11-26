@@ -10,8 +10,8 @@
 //! status line.
 //!
 //! A call without options runs the full lesson of `MovableNodeOptimizationOptions::default()`: the
-//! `16-coordinate-planar` truss with sequential quadratic programming (SQP) to its solver default of 100
-//! iterations per problem. It takes minutes. For a fast first run with at most 5 iterations per problem,
+//! `16-coordinate-planar` truss with sequential quadratic programming (SQP) and its solver default limit of
+//! 100 iterations per problem. For a fast first run with at most 5 iterations per problem,
 //! add `-- --fast-first-run`. Options replace single settings; `--help` lists them.
 //!
 //! A plain run saves into a new run folder `RESULTS/application_truss_movable_node_optimization/YYYY-MM-DD_HH-MM-SS`
