@@ -13,7 +13,8 @@
   `sampling_methods` (random, Latin-hypercube, hit-and-run, and full-factorial rows on three regions),
   `runge_kutta_oscillator` (Runge-Kutta trajectories of a mass-spring oscillator against the analytic solution, with
   the Forward Euler energy ratio `prod(1 + (omega h)^2)`; `omega = sqrt(k) / sqrt(m)` and the scaled energy
-  `x^2 + (v / omega)^2` keep the ratio valid for any common scale of mass and stiffness), `signal_filtering` (Spencer
+  `x^2 + (v / omega)^2` keep the ratio valid for any common scale of mass and stiffness; a ratio above the float64
+  range makes the comparison unavailable and fails the run), `signal_filtering` (Spencer
   smoothing, low-pass and derivative filters, chunked continuation, and the clamp and error time-constant policies),
   `coefficient_extraction` (affine and quadratic coefficient recovery from probes, written to `coefficients.json`),
   `application_truss_cases` (five planar and spatial trusses with a hand-statics check of the two-bar case and three

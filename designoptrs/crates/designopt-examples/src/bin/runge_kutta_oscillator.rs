@@ -38,6 +38,12 @@
 //! below about `1.8e308`; above it, the integrator returns its error for a nonfinite derivative. Below about
 //! `2.2e-308`, the acceleration loses precision and can become zero. This is harmless while `omega * end_time` is
 //! tiny, because the motion then stays below the float64 resolution.
+//!
+//! Self-check: the run returns an error when a state is not finite, or when the Forward Euler energy ratio differs
+//! from the analytic ratio `prod(1 + (omega h_k)^2)` by more than the relative `1e-9`. A ratio above about
+//! `1.8e308` overflows to infinity. The comparison is then unavailable: the analytic line and the error message
+//! print such a ratio as `unavailable`, and the run returns an error. A plain tolerance test would accept such a
+//! run, because `|ratio - inf| <= 1e-9 * inf` holds for every ratio.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -236,12 +242,26 @@ fn scaled_energy(state: ArrayView1<'_, f64>, omega: f64) -> f64 {
     state[0] * state[0] + scaled_velocity * scaled_velocity
 }
 
+/// Return the text of one ratio of the Forward Euler self-check.
+///
+/// Input: an energy ratio. Output: the value with 12 significant digits, or `unavailable` for a nonfinite value.
+/// Both ratios of the check are nonnegative sums or products, so a nonfinite value is an overflow to infinity: the
+/// true ratio exceeds about `1.8e308` and has no float64 value.
+fn checked_ratio_text(ratio: f64) -> String {
+    if ratio.is_finite() {
+        format_general(ratio, 12)
+    } else {
+        "unavailable".into()
+    }
+}
+
 /// Integrate the oscillator with each method, print the errors, and draw the positions.
 ///
 /// Reference result (defaults, 21 times): the largest position error is about `4.26e-08` for `4thOrder` and
 /// `1.47e-02` for `ForwardEuler`; the analytic final state is `[cos 1, -sin 1]`. The run returns an error when a
-/// state is not finite, or when the Forward Euler energy ratio differs from `prod(1 + (omega h_k)^2)` by more
-/// than the relative `1e-9`. The integrator returns its own error for a nonfinite derivative or state.
+/// state is not finite, when the Forward Euler energy ratio differs from `prod(1 + (omega h_k)^2)` by more than
+/// the relative `1e-9`, or when one of these two ratios is not finite (the comparison is then unavailable).
+/// The integrator returns its own error for a nonfinite derivative or state.
 fn main() -> Result<()> {
     let Some((run, lesson)) = parse_arguments(std::env::args().skip(1))? else {
         return Ok(());
@@ -324,10 +344,18 @@ fn main() -> Result<()> {
                 out,
                 "{:>19}  analytic Euler energy ratio prod(1 + (omega h_k)^2) = {}: Euler adds energy at every step",
                 "",
-                format_general(analytic, 12)
+                checked_ratio_text(analytic)
             );
-            // Equal values pass, also two equal infinities; a NaN ratio fails both tests.
-            let agrees = ratio == analytic || (ratio - analytic).abs() <= 1e-9 * analytic.abs();
+            // An infinite ratio makes the comparison unavailable, so the check fails:
+            // |ratio - inf| <= 1e-9 * inf would hold for every ratio.
+            if !(ratio.is_finite() && analytic.is_finite()) {
+                return Err(DesignOptError::Numerical(format!(
+                    "the Forward Euler energy-ratio self-check is unavailable: the energy ratio is {} and the analytic ratio prod(1 + (omega h_k)^2) is {}; both must stay below about 1.8e308, so decrease omega * time_step or the number of steps",
+                    checked_ratio_text(ratio),
+                    checked_ratio_text(analytic)
+                )));
+            }
+            let agrees = (ratio - analytic).abs() <= 1e-9 * analytic.abs();
             if !agrees {
                 return Err(DesignOptError::Numerical(format!(
                     "the Forward Euler energy ratio {ratio} differs from the analytic ratio {analytic} by more than the relative 1e-9"
