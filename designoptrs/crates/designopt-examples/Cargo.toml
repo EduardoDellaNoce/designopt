@@ -39,6 +39,8 @@ rand = "0.9"
 rand_chacha = "0.9"
 
 [dev-dependencies]
+# The lesson-figure tests parse the SVG documents, as the plotting tests do.
+quick-xml = "0.39"
 serde_json = { workspace = true, features = ["float_roundtrip"] }
 
 [lints]

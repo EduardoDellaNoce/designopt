@@ -14,6 +14,23 @@
   now accepts `--no-show`. Native seeds do not reproduce the NumPy draws, so the selected designs differ from the
   DesignOptPy run. Its run takes longer: the six iterations run 600 acquisition searches. Result signal: none. The
   Bayesian outcome is random evidence, not an analytic check, so the binary returns no error for it.
+- Add the module `point_lessons`, the port of the DesignOptPy lesson module `point_lessons.py`: `PointLesson` (bounds,
+  analytical minima, reference objective; `validate`), `PointRun` (one solver run as plain data with a
+  `PointTrajectory`; `from_gradient`, `from_constrained`, `from_population`, `from_program`, `validate`),
+  `summarize_point_result` with `PointRunSummary`, `lesson_table_lines`, `lesson_figures`, `PointLessonResult`,
+  `ConstrainedLessonResult`, `swarm_order_two_terms`, `rosenbrock_hessian`, `symmetric_eigenvalues`,
+  `INVALID_NUMERICAL_RESULT`, and `LESSON_CONTOUR_LEVELS`. The check evaluates the original objective and constraints
+  once more at the returned design, outside every solver count, and reports the largest constraint or bound excess,
+  a verdict at one shared tolerance, the distance to the nearest analytical minimum, and the objective error; a
+  nonfinite design or objective gives `invalid_numerical_result` with `None` for the unavailable values, and a
+  nonfinite residual is an `Evaluation` error. `lesson_figures` draws the search paths on the objective contours and
+  constraint boundaries (`designopt_plotting::contour_overlay_svg`) and the objective error of the best design on a
+  logarithmic axis; an exact zero error is omitted and named in the count note. `swarm_order_two_terms` evaluates
+  `left` as `(1 - w)(1 + w)^2` with products, so `c1 = c2 = 0` gives two equal terms, and rejects coefficients above
+  `1e150`. The tests compare the check and the swarm terms with the DesignOptPy reference vectors
+  (`G243-point-lesson-checks.json`, `G242-swarm-order-two-terms.json`, relative `1e-12`). The crate gains the
+  dev-dependency `quick-xml = "0.39"` (already in the lock through `designopt-plotting`) for the figure test.
+  Result signal: none; no existing function changes.
 
 ### Two-ellipse requirement spaces
 
