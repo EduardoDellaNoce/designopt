@@ -72,7 +72,8 @@ each problem and one check line per run, the multipliers and the dual lower boun
 program, the recovered quadratic-program coefficients, the SQP work counts, one sentence per
 experiment, and the elapsed time. It records the console output in ``Console Output.txt`` and
 saves the result dashboards of the five default runs as Portable Network Graphics (PNG) files
-in a new ``RESULTS/programming_solver_demos/<timestamp>`` folder below the current folder. Then
+in a new ``RESULTS/programming_solver_demos/<timestamp>`` folder below the current folder. As
+its last file, it writes ``Results.json``, the ten checked runs in one strict JSON file. Then
 it shows the dashboards and waits until their windows close. ``results_folder=None``, or the
 script option ``--no-save``, writes no file. ``show_figures=False``, or ``--no-show``, shows no
 window.
@@ -101,7 +102,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord
-from designoptpy.core.io import RunArchive
+from designoptpy.core.io import RunArchive, write_run_results
 from designoptpy.point import (
     ActiveSetOptions,
     BacktrackingOptions,
@@ -128,9 +129,21 @@ if TYPE_CHECKING:
     from matplotlib.figure import Figure
 
 if TYPE_CHECKING or __package__:
-    from .point_lessons import PointLesson, PointRunSummary, point_run, summarize_point_result
+    from .point_lessons import (
+        PointLesson,
+        PointRunSummary,
+        point_run,
+        point_run_record,
+        summarize_point_result,
+    )
 else:
-    from point_lessons import PointLesson, PointRunSummary, point_run, summarize_point_result
+    from point_lessons import (
+        PointLesson,
+        PointRunSummary,
+        point_run,
+        point_run_record,
+        summarize_point_result,
+    )
 
 
 def linear_objective(points: FloatArray) -> FloatArray:
@@ -867,7 +880,8 @@ def run(
         ``Console Output.txt``, a copy of the console output of the call, and the Portable
         Network Graphics (PNG) files ``linear_programming.png``, ``quadratic_programming.png``,
         ``sequential_linear_programming.png``, ``sequential_quadratic_programming.png``, and
-        ``moving_asymptotes.png``. None writes no file.
+        ``moving_asymptotes.png``. Its last file is ``Results.json``, with the ten checked
+        runs under the field names of :class:`ProgrammingDemoResults`. None writes no file.
     show_figures : bool, default=True
         Show the dashboards after the run folder closes. Without ``keep_figures``, the call
         waits until the user closes the windows, and then it closes the figures.
@@ -981,6 +995,30 @@ def run(
                     for figure in figures:
                         plt.close(figure)
                     raise
+        # The results file is the last result file of a saved run. The run has no options;
+        # the method label of each checked run names its experiment knob.
+        if archive is not None:
+            assert archive.path is not None
+            write_run_results(
+                archive.path,
+                run_name="programming_solver_demos",
+                elapsed_seconds=elapsed,
+                settings={},
+                results={
+                    "linear_programming": point_run_record(linear),
+                    "linear_programming_one_pivot": point_run_record(one_pivot),
+                    "quadratic_programming_callback": point_run_record(callback),
+                    "quadratic_programming_coefficients": point_run_record(coefficient),
+                    "sequential_linear_programming": point_run_record(slp),
+                    "sequential_linear_programming_large_move": point_run_record(slp_large),
+                    "sequential_quadratic_programming_bfgs": point_run_record(sqp),
+                    "sequential_quadratic_programming_finite_difference": point_run_record(
+                        sqp_difference
+                    ),
+                    "moving_asymptotes": point_run_record(mma),
+                    "moving_asymptotes_close_asymptotes": point_run_record(mma_close),
+                },
+            )
     if figures:
         import matplotlib.pyplot as plt
 

@@ -24,8 +24,9 @@ A call of :func:`run`, and also direct execution, prints one summary line per op
 the comparison table, and the elapsed time. It records the console output in a new
 ``RESULTS/tutorial_06_point_optimization/<timestamp>`` folder below the current folder, saves
 the figure ``candidates.png`` (the two limit spheres, the initial design, and both candidates
-in 3-D), and then shows it. ``results_folder=None``, or the script option ``--no-save``,
-writes no file.
+in 3-D), writes ``Results.json`` (the settings, both runs, and both checks in one strict JSON
+file), and then shows the figure. ``results_folder=None``, or the script option
+``--no-save``, writes no file.
 
 Theory, in five parts:
 
@@ -118,7 +119,7 @@ from numpy.typing import ArrayLike
 
 from designoptpy.core import CallableMapping
 from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord
-from designoptpy.core.io import RunArchive
+from designoptpy.core.io import RunArchive, write_run_results
 from designoptpy.core.validation import validate_integer
 from designoptpy.point import (
     EvaluationBudget,
@@ -129,6 +130,11 @@ from designoptpy.point import (
 )
 from designoptpy.point.workflow_dispatch import SolverOptions
 from designoptpy.sso import MappingEvaluator
+
+if TYPE_CHECKING or __package__:
+    from ._lesson_records import seed_record
+else:
+    from _lesson_records import seed_record
 
 if TYPE_CHECKING:
     from matplotlib.figure import Figure
@@ -497,8 +503,10 @@ def run(
         Parent of a new timestamped run folder,
         ``<results_folder>/tutorial_06_point_optimization/<timestamp>``. A relative path
         starts at the current folder. The run folder holds ``Console Output.txt``, a copy of
-        the console output, and the figure ``candidates.png``, a Portable Network Graphics
-        (PNG) file. None writes no file. Source files are never copied.
+        the console output, the figure ``candidates.png``, a Portable Network Graphics (PNG)
+        file, and ``Results.json``, the settings, both runs, and both checks. The options
+        record has no JSON form, so the file records the solver name and the seed only. None
+        writes no file. Source files are never copied.
     show_figures : bool, default=True
         Show the figure in a window after the run folder closes. Without ``keep_figures``,
         the call waits until the user closes the window, and then closes the figure.
@@ -652,6 +660,51 @@ def run(
                     raise
         elapsed_seconds = time.perf_counter() - start
         print(f"Elapsed time: {elapsed_seconds:.1f} s.", flush=True)
+        # The results file of a saved run. The solver options record has no JSON form, so the
+        # file records the solver name and the seed. A NaN objective means that no design was
+        # evaluated, so it is written as unavailable.
+        if archive is not None and archive.path is not None:
+            write_run_results(
+                archive.path,
+                run_name="tutorial_06_point_optimization",
+                elapsed_seconds=elapsed_seconds,
+                settings={
+                    "solver": solver,
+                    "evaluation_budget": evaluation_budget,
+                    "performance_weight": performance_weight,
+                    "physical_feasibility_weight": physical_feasibility_weight,
+                    "seed": seed_record(rng),
+                },
+                results={
+                    **{
+                        name: {
+                            "design": [float(value) for value in result.design],
+                            "status": result.optimization.status.value,
+                            "success": bool(result.optimization.success),
+                            "feasible": result.optimization.feasible,
+                            "objective": (
+                                None if math.isnan(result.objective) else float(result.objective)
+                            ),
+                            "evaluations": result.number_of_evaluations,
+                            "iterations": result.optimization.n_iterations,
+                        }
+                        for name, result in (("distance", distance), ("score", score))
+                    },
+                    **{
+                        name: {
+                            "distance": check.distance,
+                            "is_within_bounds": check.is_within_bounds,
+                            "requirements_satisfied": check.requirements_satisfied,
+                            "reference_distance": check.reference_distance,
+                            "distance_gap": check.distance_gap,
+                        }
+                        for name, check in (
+                            ("distance_check", distance_check),
+                            ("score_check", score_check),
+                        )
+                    },
+                },
+            )
     if figures:
         if show_figures:
             # A blocking show returns when the user closes the window.

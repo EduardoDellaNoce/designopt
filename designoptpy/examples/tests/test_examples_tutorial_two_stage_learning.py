@@ -16,6 +16,7 @@ import numpy as np
 from numpy.testing import assert_allclose, assert_array_equal
 
 from designoptpy.core.arrays import FloatArray
+from designoptpy.core.io import RUN_RESULTS_FILE, read_run_results
 from examples.tutorials.tutorial_03_surrogate_model import run as two_stage_lesson
 
 PNG_SIGNATURE = b"\x89PNG"
@@ -144,7 +145,7 @@ def test_boundary_refit_keeps_the_designs_nearest_the_limits() -> None:
 
 
 def test_one_stage_lesson_without_a_band_saves_both_figures(tmp_path: Path) -> None:
-    """Without a band the lesson runs one stage and saves both figures in its run folder.
+    """Without a band the lesson runs one stage and saves both figures and its results file.
 
     Parameters
     ----------
@@ -160,8 +161,10 @@ def test_one_stage_lesson_without_a_band_saves_both_figures(tmp_path: Path) -> N
     -----
     Two iterations evaluate ``10 + 2 + 2 // 3 = 12`` designs. Without a refit, the final
     model is the first-stage model, and its validation record is the first-stage record.
+    ``Results.json`` holds the same evaluation count and no refit selection.
 
-    Regression: a second stage without a band, a wrong evaluation count, or missing figures.
+    Regression: a second stage without a band, a wrong evaluation count, missing figures, or
+    a missing or disagreeing ``Results.json``.
     """
     result = two_stage_lesson(
         boundary_band=None,
@@ -179,3 +182,10 @@ def test_one_stage_lesson_without_a_band_saves_both_figures(tmp_path: Path) -> N
     for name in ("training_data.png", "incorrect_predictions.png"):
         (figure_path,) = tmp_path.rglob(name)
         assert figure_path.read_bytes().startswith(PNG_SIGNATURE)
+    (results_path,) = tmp_path.rglob(RUN_RESULTS_FILE)
+    document = read_run_results(results_path)
+    assert document["run_name"] == "tutorial_03_surrogate_model"
+    results = document["results"]
+    assert isinstance(results, dict)
+    assert results["evaluation_count"] == 12
+    assert results["boundary_refit"] is None

@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pytest
 
+from designoptpy.core.io import RUN_RESULTS_FILE, read_run_results
 from examples.simple_examples import (
     point_constrained_search,
     point_gradient_search,
@@ -114,7 +115,7 @@ def test_population_lesson_ends_each_search_in_a_himmelblau_well() -> None:
 
 
 def test_lesson_run_folder_holds_the_console_and_both_figures(tmp_path: Path) -> None:
-    """A saved lesson writes its console log and both comparison figures.
+    """A saved lesson writes its console log, both comparison figures, and its results file.
 
     Parameters
     ----------
@@ -129,9 +130,11 @@ def test_lesson_run_folder_holds_the_console_and_both_figures(tmp_path: Path) ->
     Notes
     -----
     The run folder is ``<tmp_path>/point_population_search/<timestamp>``. The call closes its
-    figures before it returns.
+    figures before it returns. ``Results.json`` holds the lesson name, one record per method
+    (three), and the default seed 4.
 
-    Regression: a lesson that saves no record or no figure.
+    Regression: a lesson that saves no record, no figure, or no ``Results.json`` with its runs
+    and settings.
     """
     point_population_search.run(results_folder=tmp_path, show_figures=False)
     (run_folder,) = (tmp_path / "point_population_search").iterdir()
@@ -139,6 +142,13 @@ def test_lesson_run_folder_holds_the_console_and_both_figures(tmp_path: Path) ->
     assert "Himmelblau function, bounds only" in console
     for name in ("search_paths.png", "objective_error.png"):
         assert (run_folder / name).read_bytes().startswith(b"\x89PNG")
+    document = read_run_results(run_folder / RUN_RESULTS_FILE)
+    settings, results = document["settings"], document["results"]
+    assert isinstance(settings, dict) and isinstance(results, dict)
+    assert results["lesson"] == "Himmelblau function, bounds only"
+    runs = results["runs"]
+    assert isinstance(runs, list) and len(runs) == 3
+    assert settings["seed"] == 4
 
 
 def test_invalid_lesson_inputs_create_no_run_folder(tmp_path: Path) -> None:

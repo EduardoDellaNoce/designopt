@@ -64,8 +64,10 @@ beside its analytical value 1, and the elapsed time. It records the console outp
 ``Console Output.txt`` and saves two figures as Portable Network Graphics (PNG) files in a new
 ``RESULTS/point_constrained_search/<timestamp>`` folder below the current folder:
 ``search_paths.png`` (every path on the objective contours with the constraint boundary) and
-``objective_error.png``. Then it shows the figures and waits until their windows close.
-``results_folder=None``, or the script option ``--no-save``, writes no file.
+``objective_error.png``. As its last file, it writes ``Results.json``: the settings, the
+analytical minimum, the checked runs, and the final multiplier in one strict JSON file. Then it
+shows the figures and waits until their windows close. ``results_folder=None``, or the script
+option ``--no-save``, writes no file.
 ``show_figures=False``, or ``--no-show``, shows no window.
 
 Limits: a finite iteration limit can stop a search before the minimum. One start illustrates
@@ -97,7 +99,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from designoptpy.core.arrays import FloatArray
-from designoptpy.core.io import RunArchive
+from designoptpy.core.io import RunArchive, write_run_results
 from designoptpy.core.validation import validate_integer
 from designoptpy.point import (
     AugmentedLagrangianOptions,
@@ -127,6 +129,7 @@ if TYPE_CHECKING or __package__:
         finite_real,
         plot_point_lesson,
         point_run,
+        point_run_record,
         print_point_lesson,
         rosenbrock_hessian,
         summarize_point_result,
@@ -138,6 +141,7 @@ else:
         finite_real,
         plot_point_lesson,
         point_run,
+        point_run_record,
         print_point_lesson,
         rosenbrock_hessian,
         summarize_point_result,
@@ -249,8 +253,10 @@ def run(
         Parent of a new ``<results_folder>/point_constrained_search/<timestamp>`` run folder. A
         relative path starts at the current folder. The run folder receives
         ``Console Output.txt``, a copy of the console output of the call, and the Portable
-        Network Graphics (PNG) files ``search_paths.png`` and ``objective_error.png``. None
-        writes no file.
+        Network Graphics (PNG) files ``search_paths.png`` and ``objective_error.png``. Its last
+        file is ``Results.json``, with the keywords of the call, the analytical minimum, one
+        record per checked run, and the final augmented-Lagrangian multiplier. None writes no
+        file.
     show_figures : bool, default=True
         Show the figures after the run folder closes. Without ``keep_figures``, the call waits
         until the user closes the windows, and then it closes the figures.
@@ -439,6 +445,41 @@ def run(
                     for figure in figures:
                         plt.close(figure)
                     raise
+        # The results file is the last result file of a saved run. A callable has no JSON
+        # form, so the file names it.
+        if archive is not None:
+            assert archive.path is not None
+            write_run_results(
+                archive.path,
+                run_name="point_constrained_search",
+                elapsed_seconds=elapsed,
+                settings={
+                    "initial_design": [float(value) for value in start_design],
+                    "max_iterations": int(max_iterations),
+                    "feasibility_tolerance": float(feasibility_tolerance),
+                    "simplex_tolerance": float(simplex_tolerance),
+                    "move_limit": float(move_limit),
+                    "relative_move_limit": bool(relative_move_limit),
+                    "move_limit_function": (
+                        None
+                        if move_limit_function is None
+                        else getattr(
+                            move_limit_function,
+                            "__name__",
+                            type(move_limit_function).__name__,
+                        )
+                    ),
+                    "inner_gradient_step": float(inner_gradient_step),
+                    "inner_objective_tolerance": float(inner_objective_tolerance),
+                },
+                results={
+                    "lesson": lesson.name,
+                    "reference_points": lesson.reference_points,
+                    "reference_objective": lesson.reference_objective,
+                    "runs": [point_run_record(summary) for summary in summaries],
+                    "augmented_lagrangian_multiplier": multiplier,
+                },
+            )
     if figures:
         import matplotlib.pyplot as plt
 

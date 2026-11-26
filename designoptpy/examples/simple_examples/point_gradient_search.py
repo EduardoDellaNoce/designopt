@@ -46,9 +46,11 @@ status, and the elapsed time. It records the console output in ``Console Output.
 two figures as Portable Network Graphics (PNG) files in a new
 ``RESULTS/point_gradient_search/<timestamp>`` folder below the current folder:
 ``search_paths.png`` (every path on the objective contours) and ``objective_error.png``
-(``|f - f*|`` of the best design over the iterations). Then it shows the figures and waits
-until their windows close. ``results_folder=None``, or the script option ``--no-save``, writes no
-file. ``show_figures=False``, or ``--no-show``, shows no window.
+(``|f - f*|`` of the best design over the iterations). As its last file, it writes
+``Results.json``: the settings, the analytical minimum, and the checked runs in one strict JSON
+file. Then it shows the figures and waits until their windows close. ``results_folder=None``,
+or the script option ``--no-save``, writes no file. ``show_figures=False``, or ``--no-show``,
+shows no window.
 
 Limits: a finite iteration limit can stop a search before the minimum. One start illustrates
 each mechanism; it does not rank the methods in general. "Feasible" in this lesson refers to the
@@ -77,7 +79,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from designoptpy.core.io import RunArchive
+from designoptpy.core.io import RunArchive, write_run_results
 from designoptpy.core.validation import validate_integer
 from designoptpy.point import (
     LocalOptions,
@@ -101,6 +103,7 @@ if TYPE_CHECKING or __package__:
         finite_real,
         plot_point_lesson,
         point_run,
+        point_run_record,
         print_point_lesson,
         rosenbrock_hessian,
         summarize_point_result,
@@ -112,6 +115,7 @@ else:
         finite_real,
         plot_point_lesson,
         point_run,
+        point_run_record,
         print_point_lesson,
         rosenbrock_hessian,
         summarize_point_result,
@@ -145,8 +149,9 @@ def run(
         Parent of a new ``<results_folder>/point_gradient_search/<timestamp>`` run folder. A
         relative path starts at the current folder. The run folder receives
         ``Console Output.txt``, a copy of the console output of the call, and the Portable
-        Network Graphics (PNG) files ``search_paths.png`` and ``objective_error.png``. None
-        writes no file.
+        Network Graphics (PNG) files ``search_paths.png`` and ``objective_error.png``. Its last
+        file is ``Results.json``, with the keywords of the call, the analytical minimum, and
+        one record per checked run. None writes no file.
     show_figures : bool, default=True
         Show the figures after the run folder closes. Without ``keep_figures``, the call waits
         until the user closes the windows, and then it closes the figures.
@@ -279,6 +284,31 @@ def run(
                     for figure in figures:
                         plt.close(figure)
                     raise
+        # The results file is the last result file of a saved run. A callable has no JSON
+        # form, so the file names it.
+        if archive is not None:
+            assert archive.path is not None
+            write_run_results(
+                archive.path,
+                run_name="point_gradient_search",
+                elapsed_seconds=elapsed,
+                settings={
+                    "initial_design": [float(value) for value in start_design],
+                    "max_iterations": int(max_iterations),
+                    "feasibility_tolerance": float(feasibility_tolerance),
+                    "conjugacy_coefficient_function": getattr(
+                        conjugacy_coefficient_function,
+                        "__name__",
+                        type(conjugacy_coefficient_function).__name__,
+                    ),
+                },
+                results={
+                    "lesson": lesson.name,
+                    "reference_points": lesson.reference_points,
+                    "reference_objective": lesson.reference_objective,
+                    "runs": [point_run_record(summary) for summary in summaries],
+                },
+            )
     if figures:
         import matplotlib.pyplot as plt
 

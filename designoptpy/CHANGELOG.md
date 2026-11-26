@@ -241,15 +241,20 @@ Each component distribution and the X-Ray application has its own changelog:
   nearest analytical minimum, and the objective error. A nonfinite design or objective gives the reason `invalid_numerical_result`,
   with `None` for the unavailable values. `swarm_order_two_terms` computes both sides of the order-2 test; the sum test
   `c1 + c2 < 24 (1 - w^2) / (7 - 5 w)` holds only for equal coefficients.
+  A saved lesson run also writes `Results.json` with the keywords of the call, the analytical minima, and one record per checked
+  run (the new `point_run_record`); a NaN objective is written as a nonfinite tag and an unavailable check value as unavailable,
+  never as zero.
 - Add `simple_examples.programming_solver_demos.run`: a linear program, a quadratic program by the callback and the coefficient
   route, and SLP, SQP, and method-of-moving-asymptotes problems, each with a hand-derived reference and the independent check.
   The run adds four experiments (one simplex pivot, a larger SLP move limit, the finite-difference SQP Hessian, and closer initial
   asymptotes), prints the linear-program multipliers and dual bound and the recovered quadratic-program coefficients, and saves the
   five result dashboards. Each demo function (`linear_programming_demo` and the others) prints its lines and returns its check.
+  A saved run also writes `Results.json` with the ten checked runs.
 - Add `simple_examples.pareto_search_demo.run`: the Pareto search on two squared distances with `x1 >= 0.25`, whose front
   `sqrt(f1) + sqrt(f2) = 1` and hypervolume `1251/1536` up to `[1, 1]` are known. `check_front` measures the distance of the archive
   from that front; the run adds a reachable (0.8) and an unreachable (0.82) hypervolume target and saves `pareto_archive.png` and
-  `front_check.png`.
+  `front_check.png`. A saved run also writes `Results.json` with the settings and the signals, archive size, and front checks of
+  the three searches.
 - Add `simple_examples.point_progress_views.run` and `simple_examples.population_progress_views.run`: they replay point searches
   (gradient, line-search, constraint, and scalarized-objective views) and population searches (the three stage views, the
   generic population view, and the objective progress in two and three variables) of the progress plots. Shown or kept views get a
@@ -545,6 +550,7 @@ Each component distribution and the X-Ray application has its own changelog:
   (`"quadratic"` or `"feedforward-network"`), `iterations`, `candidate_count`, `boundary_band` (`None` runs one stage), and
   `validation_sample_count`, and returns a `SurrogateLessonResult`. It prints the refit selection and the error rates, and saves
   `training_data.png` and `incorrect_predictions.png`. The default run lowers the error rate from 0.080 to 0.005.
+  A saved run also writes `Results.json`.
   Before, tutorial 03 compared a polynomial and a Gaussian process on 1-D data and returned a dictionary of errors; that
   lesson is now `simple_examples/surrogate_regression.py`, with the run name `surrogate_regression` and otherwise unchanged.
 - **Breaking:** tutorial 04 compares box searches of the ball `d <= 5` with the true model, a surrogate, and multi-fidelity
@@ -556,13 +562,14 @@ Each component distribution and the X-Ray application has its own changelog:
   defines `FAST_FIRST_RUN`, and its script accepts `--fast-first-run`, because its default training uses one million
   candidates per acquisition. Before, it evaluated three fixed designs with the fixed threshold `performance_threshold=0.15`
   and returned a `DesignEvaluation`; the keyword is removed, and the worked example is part of the lesson text.
+  A saved run also writes `Results.json`.
 - **Breaking:** tutorial 06 minimizes the distance (mapped quantities with the shell limits as inequalities) and the
   performance score of `2 <= d <= 5` with one point solver from `[3, 1, 1]`. It checks both candidates against the inner
   radius 2 and the balanced midpoint 3.5 with `check_distance`, and saves `candidates.png`. `run()` takes `solver` (any scalar
   name of `list_solvers()`, default `"sqp"`), `options`, `evaluation_budget`, `performance_weight`,
   `physical_feasibility_weight`, and `rng`, and returns a `PointLessonResult`. Before, tutorial 06 ran steepest descent on a
   2-D paraboloid; that lesson is now `simple_examples/steepest_descent.py`, with the run name `steepest_descent` and otherwise
-  unchanged.
+  unchanged. A saved run also writes `Results.json`.
 - **Breaking:** tutorial 07 runs the six cases of the packaged workbook `examples/tutorials/data/batch_tutorial_sphere.xlsx`
   (or another case table or a sequence of `BatchCase` records) as one SSO batch with `batch_sso_stochastic_analysis`, in box
   or component mode, from one random state, with the fixed option `adaptive_growth=False` and the optional caps
@@ -570,6 +577,7 @@ Each component distribution and the X-Ray application has its own changelog:
   into the run folder, and saves the comparison and sensitivity figures and, with a run folder, the metric figures of each
   case below `batch_metrics`. `run()` returns a `BatchLessonResult`. A saved default run draws 61 figures and is the longest
   lesson. Before, tutorial 07 compared the means of normal draws with `run_batch`; the keyword `sample_counts` is removed.
+  A saved run also writes `Results.json`.
 - Add the tutorial data folder `examples/tutorials/data` with the six-case sphere sensitivity workbook of tutorial 07 and a
   README with its table, units, and provenance.
 - The scripts of tutorials 03, 04, 06, and 07 call `logging.basicConfig(level=logging.INFO)`, so they display the progress

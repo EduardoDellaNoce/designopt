@@ -16,13 +16,14 @@ import numpy as np
 import pytest
 
 from designoptpy.core.geometry import Box
+from designoptpy.core.io import RUN_RESULTS_FILE, read_run_results
 from examples.tutorials.tutorial_04_multi_fidelity import run as multi_fidelity_lesson
 
 PNG_SIGNATURE = b"\x89PNG"
 
 
 def test_multi_fidelity_lesson_counts_the_true_model_evaluations(tmp_path: Path) -> None:
-    """Each cost category counts its true-model rows, and both figures are saved.
+    """Each cost category counts its true-model rows, and both figures and the results are saved.
 
     Parameters
     ----------
@@ -41,10 +42,11 @@ def test_multi_fidelity_lesson_counts_the_true_model_evaluations(tmp_path: Path)
     samples per phase to the true model, so its count equals the evaluated-row total of
     its own result, 40. The multi-fidelity search replaces at most the rows that it
     evaluated. Calibration checks at most 20 designs. The analytical cube has the side
-    ``10 / sqrt(3)``.
+    ``10 / sqrt(3)``. ``Results.json`` holds the same cost counts as the returned record.
 
     Regression: costs that lose their defined meaning, a counter that loses rows or counts
-    uncounted validation rows, a wrong analytical reference, or missing figures.
+    uncounted validation rows, a wrong analytical reference, missing figures, or a missing or
+    disagreeing ``Results.json``.
     """
     result = multi_fidelity_lesson(
         iterations=2,
@@ -77,6 +79,13 @@ def test_multi_fidelity_lesson_counts_the_true_model_evaluations(tmp_path: Path)
     for name in ("boxes.png", "projections.png"):
         (figure_path,) = tmp_path.rglob(name)
         assert figure_path.read_bytes().startswith(PNG_SIGNATURE)
+    (results_path,) = tmp_path.rglob(RUN_RESULTS_FILE)
+    document = read_run_results(results_path)
+    assert document["run_name"] == "tutorial_04_multi_fidelity"
+    results = document["results"]
+    assert isinstance(results, dict)
+    assert results["high_fidelity_evaluations"] == 40
+    assert results["multi_fidelity_evaluations"] == result.multi_fidelity_evaluations
 
 
 def test_multi_fidelity_latin_hypercube_costs_its_designs() -> None:

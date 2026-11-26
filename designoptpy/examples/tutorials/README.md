@@ -30,7 +30,7 @@ What a lesson does when it runs:
   This is the fraction of new random designs in the result that meet the requirements.
 - The run folder holds `Console Output.txt`, a copy of the console output.
   It also holds the figures of the lesson as Portable Network Graphics (PNG) files.
-  Tutorials 02, 05, 08, 09, and 10 also write `Results.json`, the settings and the numerical results of the run in one strict JSON file
+  Tutorials 02 to 10 also write `Results.json`, the settings and the numerical results of the run in one strict JSON file
   (see [Run results files](../../packages/designoptpy-core/README.md#run-results-files) in the core guide).
   Tutorial 07 also keeps a copy of its case table, which is input data.
   It never holds copies of source files.

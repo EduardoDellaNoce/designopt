@@ -61,8 +61,10 @@ search, and the elapsed time. It records the console output in ``Console Output.
 two figures as Portable Network Graphics (PNG) files in a new
 ``RESULTS/point_population_search/<timestamp>`` folder below the current folder:
 ``search_paths.png`` (the best design of each generation on the objective contours) and
-``objective_error.png``. Then it shows the figures and waits until their windows close.
-``results_folder=None``, or the script option ``--no-save``, writes no file.
+``objective_error.png``. As its last file, it writes ``Results.json``: the settings, the four
+analytical minima, and the checked runs in one strict JSON file. Then it shows the figures and
+waits until their windows close. ``results_folder=None``, or the script option ``--no-save``,
+writes no file.
 ``show_figures=False``, or ``--no-show``, shows no window.
 
 Limits: a finite iteration limit can stop a search before the minimum; one seed shows one
@@ -92,7 +94,7 @@ from typing import TYPE_CHECKING, Final
 import numpy as np
 
 from designoptpy.core.arrays import FloatArray
-from designoptpy.core.io import RunArchive
+from designoptpy.core.io import RunArchive, write_run_results
 from designoptpy.core.validation import validate_integer
 from designoptpy.point import (
     DifferentialEvolutionOptions,
@@ -114,6 +116,7 @@ if TYPE_CHECKING or __package__:
         finite_real,
         plot_point_lesson,
         point_run,
+        point_run_record,
         print_point_lesson,
         summarize_point_result,
         swarm_order_two_terms,
@@ -125,6 +128,7 @@ else:
         finite_real,
         plot_point_lesson,
         point_run,
+        point_run_record,
         print_point_lesson,
         summarize_point_result,
         swarm_order_two_terms,
@@ -253,8 +257,9 @@ def run(
         Parent of a new ``<results_folder>/point_population_search/<timestamp>`` run folder. A
         relative path starts at the current folder. The run folder receives
         ``Console Output.txt``, a copy of the console output of the call, and the Portable
-        Network Graphics (PNG) files ``search_paths.png`` and ``objective_error.png``. None
-        writes no file.
+        Network Graphics (PNG) files ``search_paths.png`` and ``objective_error.png``. Its last
+        file is ``Results.json``, with the keywords of the call, the analytical minima, and one
+        record per checked run. None writes no file.
     show_figures : bool, default=True
         Show the figures after the run folder closes. Without ``keep_figures``, the call waits
         until the user closes the windows, and then it closes the figures.
@@ -436,6 +441,39 @@ def run(
                     for figure in figures:
                         plt.close(figure)
                     raise
+        # The results file is the last result file of a saved run.
+        if archive is not None:
+            assert archive.path is not None
+            write_run_results(
+                archive.path,
+                run_name="point_population_search",
+                elapsed_seconds=elapsed,
+                settings={
+                    "initial_design": [float(value) for value in start_design],
+                    "seed": int(seed),
+                    "max_iterations": int(max_iterations),
+                    "feasibility_tolerance": float(feasibility_tolerance),
+                    "genetic_algorithm_population_size": int(genetic_algorithm_population_size),
+                    "mutation_rate": float(mutation_rate),
+                    "crossover_rate": float(crossover_rate),
+                    "differential_evolution_population_size": int(
+                        differential_evolution_population_size
+                    ),
+                    "mutation_factor": float(mutation_factor),
+                    "crossover_probability": float(crossover_probability),
+                    "particle_swarm_population_size": int(particle_swarm_population_size),
+                    "inertia": float(inertia),
+                    "cognitive": float(cognitive),
+                    "social": float(social),
+                    "velocity_bounds": float(velocity_bounds),
+                },
+                results={
+                    "lesson": lesson.name,
+                    "reference_points": lesson.reference_points,
+                    "reference_objective": lesson.reference_objective,
+                    "runs": [point_run_record(summary) for summary in summaries],
+                },
+            )
     if figures:
         import matplotlib.pyplot as plt
 
