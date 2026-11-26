@@ -4,7 +4,8 @@ description and the comparison tolerances. A short script wrote each file from
 the DesignOptPy implementation of the same behavior in the same repository; the
 description of each file names the Python version.
 
-SSO run-history, box, and projection views (package designoptpy-sso):
+SSO run-history, box, projection, and component product views (package
+designoptpy-sso):
 
 - G015-metric-views.json: _metric_views of designoptpy.sso.plotting, the
   renderer of plot_box_metrics and plot_component_metrics, for the fixtures of
@@ -28,6 +29,11 @@ SSO run-history, box, and projection views (package designoptpy-sso):
   for the fixture of tests/projection_figure.rs. The test
   projection_layers_match_the_reference_vectors in that file reads it; the
   tolerance is stated in the description field and in that test.
+- G252-component-product-mesh.json: component_product_mesh of
+  designoptpy.sso.plotting. The test
+  component_product_mesh_matches_designoptpy_reference_vectors in
+  tests/component_product_mesh.rs reads it; the tolerance is stated in the
+  description field and in that test (exact, sign of zero included).
 
 Batch figures (package designoptpy-sso, the merged P21 implementation; these
 two descriptions name no Python version):

@@ -33,6 +33,19 @@
   not change. Result signal: none.
 - The Python interface (the `designoptrs` package) does not expose the three new items; no binding package follows
   this wave.
+### Component product mesh
+
+- Add `component_product_mesh(xy_samples, xy_inside, z_samples, z_inside)` and `ComponentProductMesh`: the display
+  surface of an xy component region times a z component interval, built from the definition samples of the two
+  candidate regions. It extrudes the accepted xy samples between the smallest and the largest accepted z value and
+  closes a solid with the outward triangles of a prism over their monotone-chain convex hull (bottom cap, top cap,
+  side walls). `projection_defined` keeps one independent flag per component, `has_definition()` derives from it,
+  and `product_dimension` reports a point, line, plane, or solid (0 to 3), or `None` without a definition or after
+  an overflowed orientation value (coordinates above about `1e153`). The orientation test has no tolerance. A sample
+  matrix with the wrong column count or a nonfinite value, and a label count that differs from the row count, are
+  input errors. DesignOptPy `designoptpy.sso.plotting.component_product_mesh` gives the same output (tested against
+  its reference vectors, exactly). The surface is a sample envelope for display: it does not certify that a design
+  inside it is good, and for a nonconvex region it can cover more than the region.
 
 ### Truss figure field names
 

@@ -1,0 +1,987 @@
+{
+ "description": "component_product_mesh of designoptpy.sso.plotting on eleven cases (Generated with Python 3.13.5). It keeps the accepted xy and z rows, writes vertex rows 2k and 2k + 1 at the smallest and largest accepted z for accepted xy row k, and closes a solid with the outward triangles of a prism over the monotone-chain convex hull of the accepted xy rows: bottom cap, top cap, then two side triangles per hull edge. Matrices are nested row lists; an empty matrix is [] (xy 2 columns, z 1, vertices 3, faces 3). Faces are zero-based vertex rows. projection_defined is [xy, z]. product_dimension is 0 point, 1 line, 2 plane, 3 solid, or {\"state\": \"unavailable\"} without a definition or after an overflowed orientation value. Compare everything exactly (tolerance 0), including the face order and -0.0.",
+ "cases": [
+  {
+   "name": "rectangle",
+   "xy_samples": [
+    [
+     -1.0,
+     -2.0
+    ],
+    [
+     1.0,
+     -2.0
+    ],
+    [
+     1.0,
+     2.0
+    ],
+    [
+     -1.0,
+     2.0
+    ],
+    [
+     100.0,
+     100.0
+    ]
+   ],
+   "xy_inside": [
+    true,
+    true,
+    true,
+    true,
+    false
+   ],
+   "z_samples": [
+    [
+     -3.0
+    ],
+    [
+     3.0
+    ],
+    [
+     100.0
+    ]
+   ],
+   "z_inside": [
+    true,
+    true,
+    false
+   ],
+   "expected": {
+    "vertices": [
+     [
+      -1.0,
+      -2.0,
+      -3.0
+     ],
+     [
+      -1.0,
+      -2.0,
+      3.0
+     ],
+     [
+      1.0,
+      -2.0,
+      -3.0
+     ],
+     [
+      1.0,
+      -2.0,
+      3.0
+     ],
+     [
+      1.0,
+      2.0,
+      -3.0
+     ],
+     [
+      1.0,
+      2.0,
+      3.0
+     ],
+     [
+      -1.0,
+      2.0,
+      -3.0
+     ],
+     [
+      -1.0,
+      2.0,
+      3.0
+     ]
+    ],
+    "faces": [
+     [
+      0,
+      4,
+      2
+     ],
+     [
+      0,
+      6,
+      4
+     ],
+     [
+      1,
+      3,
+      5
+     ],
+     [
+      1,
+      5,
+      7
+     ],
+     [
+      0,
+      2,
+      3
+     ],
+     [
+      0,
+      3,
+      1
+     ],
+     [
+      2,
+      4,
+      5
+     ],
+     [
+      2,
+      5,
+      3
+     ],
+     [
+      4,
+      6,
+      7
+     ],
+     [
+      4,
+      7,
+      5
+     ],
+     [
+      6,
+      0,
+      1
+     ],
+     [
+      6,
+      1,
+      7
+     ]
+    ],
+    "projection_defined": [
+     true,
+     true
+    ],
+    "has_definition": true,
+    "product_dimension": 3
+   }
+  },
+  {
+   "name": "empty",
+   "xy_samples": [],
+   "xy_inside": [],
+   "z_samples": [],
+   "z_inside": [],
+   "expected": {
+    "vertices": [],
+    "faces": [],
+    "projection_defined": [
+     false,
+     false
+    ],
+    "has_definition": false,
+    "product_dimension": {
+     "state": "unavailable"
+    }
+   }
+  },
+  {
+   "name": "point",
+   "xy_samples": [
+    [
+     2.0,
+     0.0
+    ]
+   ],
+   "xy_inside": [
+    true
+   ],
+   "z_samples": [
+    [
+     0.0
+    ]
+   ],
+   "z_inside": [
+    true
+   ],
+   "expected": {
+    "vertices": [
+     [
+      2.0,
+      0.0,
+      0.0
+     ],
+     [
+      2.0,
+      0.0,
+      0.0
+     ]
+    ],
+    "faces": [],
+    "projection_defined": [
+     true,
+     true
+    ],
+    "has_definition": true,
+    "product_dimension": 0
+   }
+  },
+  {
+   "name": "line",
+   "xy_samples": [
+    [
+     2.0,
+     0.0
+    ]
+   ],
+   "xy_inside": [
+    true
+   ],
+   "z_samples": [
+    [
+     -1.0
+    ],
+    [
+     1.0
+    ]
+   ],
+   "z_inside": [
+    true,
+    true
+   ],
+   "expected": {
+    "vertices": [
+     [
+      2.0,
+      0.0,
+      -1.0
+     ],
+     [
+      2.0,
+      0.0,
+      1.0
+     ]
+    ],
+    "faces": [],
+    "projection_defined": [
+     true,
+     true
+    ],
+    "has_definition": true,
+    "product_dimension": 1
+   }
+  },
+  {
+   "name": "plane",
+   "xy_samples": [
+    [
+     -1.0,
+     -2.0
+    ],
+    [
+     1.0,
+     -2.0
+    ],
+    [
+     1.0,
+     2.0
+    ],
+    [
+     -1.0,
+     2.0
+    ]
+   ],
+   "xy_inside": [
+    true,
+    true,
+    true,
+    true
+   ],
+   "z_samples": [
+    [
+     3.0
+    ]
+   ],
+   "z_inside": [
+    true
+   ],
+   "expected": {
+    "vertices": [
+     [
+      -1.0,
+      -2.0,
+      3.0
+     ],
+     [
+      -1.0,
+      -2.0,
+      3.0
+     ],
+     [
+      1.0,
+      -2.0,
+      3.0
+     ],
+     [
+      1.0,
+      -2.0,
+      3.0
+     ],
+     [
+      1.0,
+      2.0,
+      3.0
+     ],
+     [
+      1.0,
+      2.0,
+      3.0
+     ],
+     [
+      -1.0,
+      2.0,
+      3.0
+     ],
+     [
+      -1.0,
+      2.0,
+      3.0
+     ]
+    ],
+    "faces": [],
+    "projection_defined": [
+     true,
+     true
+    ],
+    "has_definition": true,
+    "product_dimension": 2
+   }
+  },
+  {
+   "name": "xy-only",
+   "xy_samples": [
+    [
+     -1.0,
+     -2.0
+    ],
+    [
+     1.0,
+     -2.0
+    ],
+    [
+     1.0,
+     2.0
+    ],
+    [
+     -1.0,
+     2.0
+    ]
+   ],
+   "xy_inside": [
+    true,
+    true,
+    true,
+    true
+   ],
+   "z_samples": [],
+   "z_inside": [],
+   "expected": {
+    "vertices": [],
+    "faces": [],
+    "projection_defined": [
+     true,
+     false
+    ],
+    "has_definition": false,
+    "product_dimension": {
+     "state": "unavailable"
+    }
+   }
+  },
+  {
+   "name": "z-only",
+   "xy_samples": [
+    [
+     -1.0,
+     -2.0
+    ],
+    [
+     1.0,
+     -2.0
+    ],
+    [
+     1.0,
+     2.0
+    ],
+    [
+     -1.0,
+     2.0
+    ]
+   ],
+   "xy_inside": [
+    false,
+    false,
+    false,
+    false
+   ],
+   "z_samples": [
+    [
+     -3.0
+    ],
+    [
+     3.0
+    ]
+   ],
+   "z_inside": [
+    true,
+    true
+   ],
+   "expected": {
+    "vertices": [],
+    "faces": [],
+    "projection_defined": [
+     false,
+     true
+    ],
+    "has_definition": false,
+    "product_dimension": {
+     "state": "unavailable"
+    }
+   }
+  },
+  {
+   "name": "collinear-interior-duplicate",
+   "xy_samples": [
+    [
+     0.0,
+     0.0
+    ],
+    [
+     1.0,
+     0.0
+    ],
+    [
+     2.0,
+     0.0
+    ],
+    [
+     2.0,
+     2.0
+    ],
+    [
+     0.0,
+     2.0
+    ],
+    [
+     1.0,
+     1.0
+    ],
+    [
+     0.0,
+     0.0
+    ],
+    [
+     1.0,
+     2.0
+    ]
+   ],
+   "xy_inside": [
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true
+   ],
+   "z_samples": [
+    [
+     0.5
+    ],
+    [
+     -0.5
+    ],
+    [
+     0.25
+    ]
+   ],
+   "z_inside": [
+    true,
+    true,
+    true
+   ],
+   "expected": {
+    "vertices": [
+     [
+      0.0,
+      0.0,
+      -0.5
+     ],
+     [
+      0.0,
+      0.0,
+      0.5
+     ],
+     [
+      1.0,
+      0.0,
+      -0.5
+     ],
+     [
+      1.0,
+      0.0,
+      0.5
+     ],
+     [
+      2.0,
+      0.0,
+      -0.5
+     ],
+     [
+      2.0,
+      0.0,
+      0.5
+     ],
+     [
+      2.0,
+      2.0,
+      -0.5
+     ],
+     [
+      2.0,
+      2.0,
+      0.5
+     ],
+     [
+      0.0,
+      2.0,
+      -0.5
+     ],
+     [
+      0.0,
+      2.0,
+      0.5
+     ],
+     [
+      1.0,
+      1.0,
+      -0.5
+     ],
+     [
+      1.0,
+      1.0,
+      0.5
+     ],
+     [
+      0.0,
+      0.0,
+      -0.5
+     ],
+     [
+      0.0,
+      0.0,
+      0.5
+     ],
+     [
+      1.0,
+      2.0,
+      -0.5
+     ],
+     [
+      1.0,
+      2.0,
+      0.5
+     ]
+    ],
+    "faces": [
+     [
+      0,
+      6,
+      4
+     ],
+     [
+      0,
+      8,
+      6
+     ],
+     [
+      1,
+      5,
+      7
+     ],
+     [
+      1,
+      7,
+      9
+     ],
+     [
+      0,
+      4,
+      5
+     ],
+     [
+      0,
+      5,
+      1
+     ],
+     [
+      4,
+      6,
+      7
+     ],
+     [
+      4,
+      7,
+      5
+     ],
+     [
+      6,
+      8,
+      9
+     ],
+     [
+      6,
+      9,
+      7
+     ],
+     [
+      8,
+      0,
+      1
+     ],
+     [
+      8,
+      1,
+      9
+     ]
+    ],
+    "projection_defined": [
+     true,
+     true
+    ],
+    "has_definition": true,
+    "product_dimension": 3
+   }
+  },
+  {
+   "name": "triangle",
+   "xy_samples": [
+    [
+     0.0,
+     0.0
+    ],
+    [
+     4.0,
+     0.0
+    ],
+    [
+     0.0,
+     3.0
+    ]
+   ],
+   "xy_inside": [
+    true,
+    true,
+    true
+   ],
+   "z_samples": [
+    [
+     1.0
+    ],
+    [
+     2.0
+    ]
+   ],
+   "z_inside": [
+    true,
+    true
+   ],
+   "expected": {
+    "vertices": [
+     [
+      0.0,
+      0.0,
+      1.0
+     ],
+     [
+      0.0,
+      0.0,
+      2.0
+     ],
+     [
+      4.0,
+      0.0,
+      1.0
+     ],
+     [
+      4.0,
+      0.0,
+      2.0
+     ],
+     [
+      0.0,
+      3.0,
+      1.0
+     ],
+     [
+      0.0,
+      3.0,
+      2.0
+     ]
+    ],
+    "faces": [
+     [
+      0,
+      4,
+      2
+     ],
+     [
+      1,
+      3,
+      5
+     ],
+     [
+      0,
+      2,
+      3
+     ],
+     [
+      0,
+      3,
+      1
+     ],
+     [
+      2,
+      4,
+      5
+     ],
+     [
+      2,
+      5,
+      3
+     ],
+     [
+      4,
+      0,
+      1
+     ],
+     [
+      4,
+      1,
+      5
+     ]
+    ],
+    "projection_defined": [
+     true,
+     true
+    ],
+    "has_definition": true,
+    "product_dimension": 3
+   }
+  },
+  {
+   "name": "overflow",
+   "xy_samples": [
+    [
+     -1e+308,
+     0.0
+    ],
+    [
+     1e+308,
+     0.0
+    ],
+    [
+     0.0,
+     1e+308
+    ]
+   ],
+   "xy_inside": [
+    true,
+    true,
+    true
+   ],
+   "z_samples": [
+    [
+     0.0
+    ],
+    [
+     1.0
+    ]
+   ],
+   "z_inside": [
+    true,
+    true
+   ],
+   "expected": {
+    "vertices": [
+     [
+      -1e+308,
+      0.0,
+      0.0
+     ],
+     [
+      -1e+308,
+      0.0,
+      1.0
+     ],
+     [
+      1e+308,
+      0.0,
+      0.0
+     ],
+     [
+      1e+308,
+      0.0,
+      1.0
+     ],
+     [
+      0.0,
+      1e+308,
+      0.0
+     ],
+     [
+      0.0,
+      1e+308,
+      1.0
+     ]
+    ],
+    "faces": [],
+    "projection_defined": [
+     true,
+     true
+    ],
+    "has_definition": true,
+    "product_dimension": {
+     "state": "unavailable"
+    }
+   }
+  },
+  {
+   "name": "signed-zero-duplicate",
+   "xy_samples": [
+    [
+     0.0,
+     1.0
+    ],
+    [
+     -0.0,
+     1.0
+    ],
+    [
+     1.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0
+    ]
+   ],
+   "xy_inside": [
+    true,
+    true,
+    true,
+    true
+   ],
+   "z_samples": [
+    [
+     0.0
+    ],
+    [
+     1.0
+    ]
+   ],
+   "z_inside": [
+    true,
+    true
+   ],
+   "expected": {
+    "vertices": [
+     [
+      0.0,
+      1.0,
+      0.0
+     ],
+     [
+      0.0,
+      1.0,
+      1.0
+     ],
+     [
+      -0.0,
+      1.0,
+      0.0
+     ],
+     [
+      -0.0,
+      1.0,
+      1.0
+     ],
+     [
+      1.0,
+      0.0,
+      0.0
+     ],
+     [
+      1.0,
+      0.0,
+      1.0
+     ],
+     [
+      0.0,
+      0.0,
+      0.0
+     ],
+     [
+      0.0,
+      0.0,
+      1.0
+     ]
+    ],
+    "faces": [
+     [
+      6,
+      0,
+      4
+     ],
+     [
+      7,
+      5,
+      1
+     ],
+     [
+      6,
+      4,
+      5
+     ],
+     [
+      6,
+      5,
+      7
+     ],
+     [
+      4,
+      0,
+      1
+     ],
+     [
+      4,
+      1,
+      5
+     ],
+     [
+      0,
+      6,
+      7
+     ],
+     [
+      0,
+      7,
+      1
+     ]
+    ],
+    "projection_defined": [
+     true,
+     true
+    ],
+    "has_definition": true,
+    "product_dimension": 3
+   }
+  }
+ ]
+}
