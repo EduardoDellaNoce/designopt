@@ -599,7 +599,8 @@ Each component distribution and the X-Ray application has its own changelog:
   default rule `"Omega1"`; it prints the components, the box of the component sampling boxes, the component and product measures, and
   the termination reason. Both lessons accept the ellipses, the bounds, the initial design, the budget, the growth rate, and the seed
   as keywords, draw the ellipses with the regions on one scale for both axes and the metric views, save them as PNG, and show them
-  after the run folder closes. Limit: the regions come from finite samples and certify nothing.
+  after the run folder closes. A saved run of either lesson also writes `Results.json` with the settings, the box or the box of the
+  component sampling boxes, the measures, and the termination reason. Limit: the regions come from finite samples and certify nothing.
 - `engineering_applications.solve_brachistochrone` accepts `max_function_evaluations` (default `None`, no allowance) and `callback`
   (default `None`). The allowance caps the residual evaluations of the angle solve, bracket ends included; a solve that needs one more
   evaluation stops with the termination `"evaluation-limit"`. The callback receives a `CycloidSolveStep` (evaluation count, angle,

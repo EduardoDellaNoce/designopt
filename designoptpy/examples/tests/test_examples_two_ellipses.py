@@ -18,6 +18,7 @@ import numpy as np
 import pytest
 from numpy.testing import assert_array_equal
 
+from designoptpy.core.io import read_run_results
 from examples.simple_examples.two_ellipses_box_requirement_space import run as run_box_lesson
 from examples.simple_examples.two_ellipses_component_requirement_space import (
     run as run_component_lesson,
@@ -49,9 +50,11 @@ def test_two_ellipse_box_lesson_returns_a_box_inside_the_design_space_and_record
     -----
     The search grows and trims a box inside the design space ``[-2, 14] x [-2, 12]``, so the
     returned box lies inside it with ordered bounds for every rule. A saved run holds the
-    ellipse figure and the console record with the box line.
+    ellipse figure, the console record with the box line, and ``Results.json`` with the rule
+    name and the returned box.
 
-    Regression: a failing rule, a lost box, or a lost run record.
+    Regression: a failing rule, a lost box, a lost run record, or a missing ``Results.json``
+    or one whose box or rule differs from the returned record.
     """
     lesson = run_box_lesson(
         requirement_space=rule,
@@ -69,6 +72,12 @@ def test_two_ellipse_box_lesson_returns_a_box_inside_the_design_space_and_record
     assert (lesson.run_folder / "ellipses_and_box.png").is_file()
     console = (lesson.run_folder / "Console Output.txt").read_text(encoding="utf-8")
     assert "Box requirement space" in console
+    document = read_run_results(lesson.run_folder / "Results.json")
+    settings = document["settings"]
+    results = document["results"]
+    assert isinstance(settings, dict) and isinstance(results, dict)
+    assert settings["requirement_space"] == rule
+    assert results["box"] == {"lower": box.lower.tolist(), "upper": box.upper.tolist()}
 
 
 @pytest.mark.parametrize(
