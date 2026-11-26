@@ -422,8 +422,8 @@ fn draw_alternatives(runs: &[AlternativeRun]) -> Result<SvgPlot> {
 /// Compare the growth models and box measures, print the results, check them, and save one figure.
 ///
 /// Reference results: the analytic largest-area inscribed box has the widths 1.414 and 0.707 and the area 1; the
-/// inscribed square of the largest smallest width has the width 0.894 and the area 0.8. The DesignOptPy lesson (seed
-/// 1) returns, for the volume run, a box of area 1.169 that is not inside the ellipse. The native seeds do not
+/// inscribed square of the largest smallest width has the width 0.894 and the area 0.8. With seed 1, the DesignOptPy
+/// lesson returns, for the volume run, a box of area 1.169 that is not inside the ellipse. The native seeds do not
 /// reproduce the NumPy draws, so the native boxes and rates differ.
 ///
 /// Limits: the boxes are sampled evidence of finite runs, not certified solution spaces; `inside_ellipse` is exact

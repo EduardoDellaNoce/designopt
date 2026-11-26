@@ -676,7 +676,8 @@ fn panel_3d(lesson: &ProposalLesson, index: usize, show_cut_geometry: bool) -> R
             .map(|(_, point)| [point[0], point[1], point[2]])
             .collect()
     };
-    let categories: [(&str, [u8; 3], f64, Vec<[f64; 3]>); 5] = [
+    // Each category: legend label, color, marker radius in pixels, and positions.
+    let categories = [
         (
             "retained by the proposal",
             BLUE,

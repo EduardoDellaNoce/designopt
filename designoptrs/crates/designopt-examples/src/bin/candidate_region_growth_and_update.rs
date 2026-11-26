@@ -569,15 +569,17 @@ fn trim_grow_trim(
 /// otherwise `d` decimals with `d = max(0, 3 - floor(log10(|value|)))`, for example `5.900` and `0.06935`. The
 /// DesignOptPy lesson uses the same rule, because a `g` format drops trailing zeros.
 fn measure_text(value: Option<f64>) -> String {
-    match value {
-        None => "unavailable".into(),
-        Some(value) if value == 0.0 => "0.000".into(),
-        Some(value) if !value.is_finite() => value.to_string(),
-        Some(value) => {
-            let decimals = (3 - value.abs().log10().floor() as i32).max(0) as usize;
-            format!("{value:.decimals$}")
-        }
+    let Some(value) = value else {
+        return "unavailable".into();
+    };
+    if value == 0.0 {
+        return "0.000".into();
     }
+    if !value.is_finite() {
+        return value.to_string();
+    }
+    let decimals = (3 - value.abs().log10().floor() as i32).max(0) as usize;
+    format!("{value:.decimals$}")
 }
 
 /// Return the measure of a region: exact when the library computes one, else a repeatable Monte Carlo estimate with
