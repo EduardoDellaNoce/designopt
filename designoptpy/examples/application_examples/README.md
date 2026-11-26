@@ -168,7 +168,8 @@ The outer radius `r`, the wall thickness `t`, and the Young's modulus `E` of eac
   one figure `ElementSolutionSpace<i>` per bar with the box and both component regions in that bar's variables,
   the metric figures of each method (`ResultsBox`, `ResultsPlanarTrimming`, `ResultsCornerRemoval`), and their comparison (`ResultsComparison`).
   Each case figure is saved and closed at once, so it is never shown or kept.
-- With a run folder, the figures are saved as PNG files, and `Summary.csv` holds one row per method and case.
+- With a run folder, the figures are saved as PNG files, `Summary.csv` holds one row per method and case,
+  and `Results.json` holds the settings and the values of every case and method.
 - `run(**FAST_FIRST_RUN)` runs a reduced configuration: the 2-bar planar truss with 50 and 100 samples per iteration and 10 iterations per phase, four cases in all.
   The default study keeps the 12-bar spatial truss and its full budgets.
   `uv run python examples/application_examples/truss_bar_property_solution_spaces.py --fast-first-run` records it and shows its summary figures.
@@ -223,6 +224,7 @@ Figures of both scripts:
   `rotating_views=False` turns it off. `rotation_video=True` adds a video; it needs the external program FFmpeg.
 - A design whose truss has no equilibrium is drawn without deformation, with a printed note.
 - With a run folder, `Summary.csv` holds one row per problem (lesson) or one row per study and method (study).
+  `Results.json` holds the settings and the values of every problem (lesson), or of every reference search, study, and method (study).
 
 ## Continuous-area stiffness
 

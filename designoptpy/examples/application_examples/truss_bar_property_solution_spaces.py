@@ -44,14 +44,15 @@ small settings of :data:`FAST_FIRST_RUN` is a reduced configuration: the 2-bar p
 
 By default, :func:`run` records the study in a new
 ``RESULTS/truss_bar_property_solution_spaces/<timestamp>`` folder below the current folder: the
-console output, ``Summary.csv``, the summary figures, and the figures of each case, all in PNG.
-The figures of each case are closed as soon as they are saved. After the run folder closes, the
-function shows the summary figures and waits until the user closes their windows.
-``results_folder=None`` writes no file, ``show_figures=False`` opens no window, and
-``keep_figures=True`` keeps the summary figures open after the call. Direct execution runs the
-default study with these defaults. ``python truss_bar_property_solution_spaces.py
---fast-first-run`` runs the small study, and ``--no-save`` and ``--no-show`` turn off the run
-folder and the windows. Importing the module runs no search.
+console output, ``Summary.csv``, ``Results.json`` with the settings and the values of every case
+and method, the summary figures, and the figures of each case, all figures in PNG. The figures
+of each case are closed as soon as they are saved. After the run folder closes, the function
+shows the summary figures and waits until the user closes their windows. ``results_folder=None``
+writes no file, ``show_figures=False`` opens no window, and ``keep_figures=True`` keeps the
+summary figures open after the call. Direct execution runs the default study with these
+defaults. ``python truss_bar_property_solution_spaces.py --fast-first-run`` runs the small
+study, and ``--no-save`` and ``--no-show`` turn off the run folder and the windows. Importing
+the module runs no search.
 
 Supported numeric domain: ordinary engineering magnitudes in double precision (metres, newtons,
 pascals, kilograms per cubic metre), as for the truss tube models.
@@ -91,7 +92,7 @@ from designoptpy.core import (
 )
 from designoptpy.core.arrays import ImmutableArrayRecord
 from designoptpy.core.geometry import Box
-from designoptpy.core.io import RunArchive
+from designoptpy.core.io import RunArchive, RunResultsValue, write_run_results
 from designoptpy.core.plotting.figures import save_print_figure
 from designoptpy.core.plotting.style import NEUTRAL_COLOR, TOL_BRIGHT, figure_style, item_color
 from designoptpy.sso import (
@@ -470,8 +471,9 @@ def run(
     results_folder : str, pathlib.Path, or None, default="RESULTS"
         Parent of a new timestamped ``truss_bar_property_solution_spaces`` run folder. A
         relative path is relative to the current folder. The run folder records the console
-        output, the figures in PNG, and ``Summary.csv`` with one row per method and case. The
-        console prints the run folder first. ``None`` writes no file.
+        output, the figures in PNG, ``Summary.csv`` with one row per method and case, and last
+        ``Results.json`` with the settings and the values of every case and method (no regions,
+        designs, or figures). The console prints the run folder first. ``None`` writes no file.
     show_figures : bool, default=True
         Show the summary figures after the run folder closes. Without ``keep_figures``, the
         call waits until the user closes the windows and then closes the figures.
@@ -681,6 +683,13 @@ def run(
             print(f"Elapsed time: {elapsed:.1f} s.", flush=True)
             if run_folder is not None:
                 _write_summary_table(run_folder / "Summary.csv", cases)
+                write_run_results(
+                    run_folder,
+                    run_name="truss_bar_property_solution_spaces",
+                    elapsed_seconds=elapsed,
+                    settings=_results_settings(settings),
+                    results=_results_record(settings["topology"], cases),
+                )
     except BaseException:
         # A failed call returns no figure, so the summary figures that it created do not stay
         # open.
@@ -1747,6 +1756,125 @@ def _write_summary_table(path: Path, cases: Sequence[BarPropertyCase]) -> None:
                         "" if interval is None else repr(interval[1]),
                     ]
                 )
+
+
+def _results_settings(settings: BarPropertySettings) -> dict[str, RunResultsValue]:
+    """Return the ``settings`` object of ``Results.json``: the study settings after the defaults.
+
+    Parameters
+    ----------
+    settings : BarPropertySettings
+        Checked settings of :func:`run`, with every key present and ``case_figures`` resolved
+        against the run folder.
+
+    Returns
+    -------
+    dict[str, RunResultsValue]
+        Every key of :class:`BarPropertySettings` except ``logging_level``, in the key order of
+        the class. Sequences are lists, the material table is in modulus order,
+        ``requirement_space`` is its text (for example ``"Omega1"``), and
+        ``maximum_iterations_per_phase``, ``growth_rate``, ``trimming_passes``, and
+        ``validation_seed`` are the values that the study used, from the catalogue or the
+        seed where the keyword was ``None``.
+
+    Notes
+    -----
+    The mapping is built key by key, so a later key of :class:`BarPropertySettings` is a
+    deliberate addition. ``logging_level`` is not written, because it sets only the threshold of
+    the progress records. A ``list`` is invariant for the type checker, so each built list is
+    typed ``list[RunResultsValue]``.
+    """
+    return {
+        "topology": settings["topology"],
+        "material_youngs_modulus": list[RunResultsValue](settings["material_youngs_modulus"]),
+        "material_density": list[RunResultsValue](settings["material_density"]),
+        "material_yield_strength": list[RunResultsValue](settings["material_yield_strength"]),
+        "radius_bounds": list[RunResultsValue](settings["radius_bounds"]),
+        "thickness_bounds": list[RunResultsValue](settings["thickness_bounds"]),
+        "displacement_lower_factor": settings["displacement_lower_factor"],
+        "displacement_upper_factor": settings["displacement_upper_factor"],
+        "requirement_space": RequirementSpace.parse(settings["requirement_space"]).value,
+        "variables_per_element": list[RunResultsValue](settings["variables_per_element"]),
+        "sample_counts": list[RunResultsValue](settings["sample_counts"]),
+        "maximum_iterations_per_phase": settings["maximum_iterations_per_phase"],
+        "growth_rate": settings["growth_rate"],
+        "trimming_passes": settings["trimming_passes"],
+        "maximum_growth_factor": settings["maximum_growth_factor"],
+        "minimum_padding": settings["minimum_padding"],
+        "maximum_padding": settings["maximum_padding"],
+        "trimming_slack": settings["trimming_slack"],
+        "measure_estimation_factor": settings["measure_estimation_factor"],
+        "validation_samples": settings["validation_samples"],
+        "validation_seed": settings["validation_seed"],
+        "seed": settings["seed"],
+        "case_figures": settings["case_figures"],
+    }
+
+
+def _results_record(
+    topology: BarPropertyTrussStudyName, cases: Sequence[BarPropertyCase]
+) -> dict[str, RunResultsValue]:
+    """Return the ``results`` object of ``Results.json``: one object per case and method.
+
+    Parameters
+    ----------
+    topology : str
+        Catalogue name of the truss.
+    cases : sequence of BarPropertyCase
+        Case records of :func:`run`, in run order.
+
+    Returns
+    -------
+    dict[str, RunResultsValue]
+        ``topology`` and ``cases``. Each case object holds ``variables_per_element``,
+        ``sample_count``, ``fixed_radius`` (m, ``None`` with three variables per element),
+        ``initial_displacement`` (the tip displacement of the initial design, m), and
+        ``methods`` in the order box, planar, corner. Each method object holds the values of
+        its ``Summary.csv`` row under the column names, without ``variables_per_element``,
+        ``samples``, and ``seed``: ``method``, ``normalized_measure``, ``status``,
+        ``search_seconds`` (full precision), ``validation_draws``, ``validation_valid``,
+        ``purity``, ``purity_lower``, and ``purity_upper``. It adds ``iterations``, and the box
+        method adds ``box``, the bounds of the returned box.
+
+    Notes
+    -----
+    The file holds numbers, text, and Booleans only. Regions, search results, and validation
+    designs have no JSON form; the returned :class:`BarPropertyStudy` keeps them. A value that
+    ``Summary.csv`` writes as an empty field is ``None``, which the writer writes as the
+    unavailable tag.
+    """
+    case_records: list[RunResultsValue] = []
+    for case in cases:
+        methods: list[RunResultsValue] = []
+        for search in case.methods:
+            validation = search.validation
+            interval = None if validation is None else validation.purity_interval
+            method: dict[str, RunResultsValue] = {
+                "method": search.method,
+                "normalized_measure": search.normalized_measure,
+                "status": search.result.termination_reason.value,
+                "search_seconds": search.search_seconds,
+                "validation_draws": None if validation is None else validation.in_region_count,
+                "validation_valid": None if validation is None else validation.accepted_count,
+                "purity": None if validation is None else validation.empirical_purity,
+                "purity_lower": None if interval is None else interval[0],
+                "purity_upper": None if interval is None else interval[1],
+                "iterations": len(search.result.iterations),
+            }
+            if isinstance(search.result, BoxOptimizationResult):
+                box = search.result.candidate_box
+                method["box"] = {"lower": box.lower.tolist(), "upper": box.upper.tolist()}
+            methods.append(method)
+        case_records.append(
+            {
+                "variables_per_element": case.variables_per_element,
+                "sample_count": case.sample_count,
+                "fixed_radius": case.fixed_radius,
+                "initial_displacement": float(case.initial_performance[0]),
+                "methods": methods,
+            }
+        )
+    return {"topology": topology, "cases": case_records}
 
 
 if __name__ == "__main__":

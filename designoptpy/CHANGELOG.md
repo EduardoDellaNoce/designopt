@@ -364,20 +364,22 @@ Each component distribution and the X-Ray application has its own changelog:
   It saves `Summary.csv`, the region figures of each bar, the metric figures, and the comparison of each case, and shows the material,
   truss, measure, and search-time figures. The default call (20 cases of the 12-bar spatial truss) is very long, the longest example;
   `FAST_FIRST_RUN` and `--fast-first-run` run a reduced configuration: the 2-bar planar truss with 50 and 100 samples
-  and 10 iterations per phase.
+  and 10 iterations per phase. A saved run also writes `Results.json` with the settings and the values of every case and method.
 - Add `application_examples.truss_movable_node_optimization.run`: the movable-node optimization lesson on a truss of `movable_node_truss_study`.
   It minimizes the displacement and the mass over the node coordinates from the initial truss, and then the combined margin score
   (`-sqrt(margin_d * margin_m)` for a good design) from the displacement design, which avoids the kink of the score at the initial truss.
   Any named point solver serves all three problems (`solver`, default `"sqp"`; `max_iterations`, `max_evaluations`, `seed`).
   The lesson prints each optimum with its status, saves `Summary.csv`, and saves and shows the initial and optimal trusses with their deformations.
   `FAST_FIRST_RUN` and `--fast-first-run` stop each problem after 5 iterations.
+  A saved run also writes `Results.json` with the settings and the values of every problem.
 - Add `application_examples.truss_movable_node_solution_spaces.run`: the movable-node solution-space study. The coordinates of each movable node
   form one component, so each node gets its own region. For the displacement, mass, and combined requirement studies (limits at the responses of
   the initial truss), it compares a box solution space with planar-trimming and corner-removal component solution spaces, optionally validates each
   region, and optionally runs genetic-algorithm reference searches. It saves `Summary.csv`, the comparison of the methods, and with `case_figures`
   the metric figures of each method, and shows the truss figures: the regions drawn at the nodes that they move and trusses sampled inside them.
   The default call (36-coordinate spatial truss, 300 iterations per phase) is very long; `FAST_FIRST_RUN` and `--fast-first-run` use the 4-coordinate
-  planar truss with 10 iterations per phase.
+  planar truss with 10 iterations per phase. A saved run also writes `Results.json` with the settings and the values of every
+  reference search, study, and method.
 - Add the helper module `application_examples/truss_movable_node_figures.py` of the two movable-node examples: the truss model as a mapping, one
   component per movable node, the requirement limits from the initial responses, the static 3-D view from the catalogue camera position, and
   `plot_movable_node_truss`, which draws the trusses with their deformations and the box and component regions at their nodes, with one legend

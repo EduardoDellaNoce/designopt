@@ -40,14 +40,15 @@ planar trimming) is a very long run. A fast first run with the small settings of
 
 By default, :func:`run` records the study in a new
 ``RESULTS/truss_movable_node_solution_spaces/<timestamp>`` folder below the current folder: the
-console output, ``Summary.csv``, the truss figures (with a rotating GIF of each spatial figure),
-the comparison figures, and the metric figures of each method, all in PNG. After the run folder
-closes, the function shows the truss figures and waits until the user closes their windows.
-``results_folder=None`` writes no file, ``show_figures=False`` opens no window, and
-``keep_figures=True`` keeps the figures open after the call. Direct execution runs the default
-study. ``python truss_movable_node_solution_spaces.py --fast-first-run`` runs the small study,
-and ``--no-save`` and ``--no-show`` turn off the run folder and the windows. Importing the
-module runs no search.
+console output, ``Summary.csv``, ``Results.json`` with the settings and the values of every
+reference search, study, and method, the truss figures (with a rotating GIF of each spatial
+figure), the comparison figures, and the metric figures of each method, all figures in PNG.
+After the run folder closes, the function shows the truss figures and waits until the user
+closes their windows. ``results_folder=None`` writes no file, ``show_figures=False`` opens no
+window, and ``keep_figures=True`` keeps the figures open after the call. Direct execution runs
+the default study. ``python truss_movable_node_solution_spaces.py --fast-first-run`` runs the
+small study, and ``--no-save`` and ``--no-show`` turn off the run folder and the windows.
+Importing the module runs no search.
 
 Supported numeric domain: the catalogue entries of
 :func:`designoptpy.truss.movable_node_truss_study`, in millimetres, newtons, megapascals, and
@@ -75,7 +76,7 @@ from numpy.typing import NDArray
 from designoptpy.core import coerce_mapping_result
 from designoptpy.core.arrays import ImmutableArrayRecord
 from designoptpy.core.geometry import Box
-from designoptpy.core.io import RunArchive
+from designoptpy.core.io import RunArchive, RunResultsValue, write_run_results
 from designoptpy.core.plotting.style import NEUTRAL_COLOR, TOL_BRIGHT
 from designoptpy.point import (
     GeneticAlgorithmOptions,
@@ -459,7 +460,10 @@ def run(
         :class:`designoptpy.sso.BoxSsoOptions`). ``None`` or ``"off"`` writes none.
     results_folder : str, pathlib.Path, or None, default="RESULTS"
         Parent of a new timestamped ``truss_movable_node_solution_spaces`` run folder. A
-        relative path is relative to the current folder. ``None`` writes no file.
+        relative path is relative to the current folder. The run folder records the console
+        output, the figures, ``Summary.csv`` with one row per study and method, and last
+        ``Results.json`` with the settings and the values of every reference search, study, and
+        method (no regions, designs drawn for the figures, or figures). ``None`` writes no file.
     show_figures : bool, default=True
         Show the truss figures after the run folder closes. Without ``keep_figures``, the call
         waits until the user closes the windows and then closes the figures.
@@ -644,6 +648,13 @@ def run(
             print(f"Elapsed time: {elapsed:.1f} s.", flush=True)
             if run_folder is not None:
                 _write_summary_table(run_folder / "Summary.csv", runs)
+                write_run_results(
+                    run_folder,
+                    run_name="truss_movable_node_solution_spaces",
+                    elapsed_seconds=elapsed,
+                    settings=_results_settings(settings),
+                    results=_results_record(names, initial_performance, layout, references, runs),
+                )
     except BaseException:
         # A failed call returns no figure, so the figures that it created do not stay open.
         for figure, _ in truss_figures:
@@ -1551,6 +1562,150 @@ def _write_summary_table(path: Path, runs: Sequence[MovableNodeStudyRun]) -> Non
                         "" if interval is None else repr(interval[1]),
                     ]
                 )
+
+
+def _results_settings(settings: MovableNodeStudySettings) -> dict[str, RunResultsValue]:
+    """Return the ``settings`` object of ``Results.json``: the study settings after the defaults.
+
+    Parameters
+    ----------
+    settings : MovableNodeStudySettings
+        Checked settings of :func:`run`, with every key present and ``case_figures`` resolved
+        against the run folder.
+
+    Returns
+    -------
+    dict[str, RunResultsValue]
+        ``topology``, ``studies`` and ``component_methods`` (names in run order),
+        ``start_components_from_box``, ``number_samples`` and ``trimming_passes`` (the option,
+        else the catalogue value), ``maximum_function_evaluations`` (a count, or ``None``),
+        ``minimum_padding``, ``maximum_padding``, ``validation_samples``, ``validation_seed``
+        (resolved), ``reference_searches``, ``reference_population_size`` and
+        ``reference_max_iterations`` (counts, or ``None`` for the solver defaults),
+        ``random_truss_count`` (the option, else the catalogue value), ``seed``,
+        ``case_figures`` (resolved), and ``rotating_views``.
+
+    Notes
+    -----
+    Each study resolves its own iteration count and growth rate, so the study objects of
+    :func:`_results_record` hold them. ``rotation_video`` and ``logging_level`` are not written:
+    the first only adds a video file, and the second sets only the threshold of the progress
+    records.
+    """
+    return {
+        "topology": settings["topology"],
+        "studies": list[RunResultsValue](settings["studies"]),
+        "component_methods": list[RunResultsValue](settings["component_methods"]),
+        "start_components_from_box": settings["start_components_from_box"],
+        "number_samples": settings["number_samples"],
+        "trimming_passes": settings["trimming_passes"],
+        "maximum_function_evaluations": settings["maximum_function_evaluations"],
+        "minimum_padding": settings["minimum_padding"],
+        "maximum_padding": settings["maximum_padding"],
+        "validation_samples": settings["validation_samples"],
+        "validation_seed": settings["validation_seed"],
+        "reference_searches": settings["reference_searches"],
+        "reference_population_size": settings["reference_population_size"],
+        "reference_max_iterations": settings["reference_max_iterations"],
+        "random_truss_count": settings["random_truss_count"],
+        "seed": settings["seed"],
+        "case_figures": settings["case_figures"],
+        "rotating_views": settings["rotating_views"],
+    }
+
+
+def _results_record(
+    names: tuple[str, ...],
+    initial_performance: FloatArray,
+    layout: ComponentLayout,
+    references: Sequence[MovableNodeReferenceSearch],
+    runs: Sequence[MovableNodeStudyRun],
+) -> dict[str, RunResultsValue]:
+    """Return the ``results`` object of ``Results.json``: references, studies, and methods.
+
+    Parameters
+    ----------
+    names : tuple of str
+        Names of the response columns.
+    initial_performance : FloatArray
+        Responses of the initial truss, shape ``(n_performance,)``.
+    layout : ComponentLayout
+        One component per movable node.
+    references : sequence of MovableNodeReferenceSearch
+        Reference searches in study order; empty without reference searches.
+    runs : sequence of MovableNodeStudyRun
+        Study records of :func:`run`, in run order.
+
+    Returns
+    -------
+    dict[str, RunResultsValue]
+        ``performance_names``, ``initial_performance``, ``component_indices`` (zero-based
+        design columns, one list per movable node), ``references`` (one object per reference
+        search with ``kind``, ``objective``, ``status``, ``evaluations``, and ``design``), and
+        ``studies``. Each study object holds ``kind``, ``maximum_iterations_per_phase``,
+        ``growth_rate``, ``sampled_method`` (``None`` when no truss was drawn), and
+        ``searches`` in the order box, planar, corner. Each search object holds the values of
+        its ``Summary.csv`` row under the column names, without ``study``: ``method``,
+        ``normalized_measure``, ``status``, ``elapsed_seconds`` (full precision),
+        ``validation_draws``, ``validation_valid``, ``purity``, ``purity_lower``, and
+        ``purity_upper``. It adds ``iterations``, and the box method adds ``box``, the bounds
+        of the returned box.
+
+    Notes
+    -----
+    The file holds numbers, text, and Booleans only. Regions, search results, and sampled
+    designs have no JSON form; the returned :class:`MovableNodeSolutionSpaceStudy` keeps them.
+    A value that ``Summary.csv`` writes as an empty field is ``None``, which the writer writes
+    as the unavailable tag. A rejected design keeps its ``+inf`` objective as the nonfinite tag.
+    """
+    reference_records: list[RunResultsValue] = [
+        {
+            "kind": reference.kind,
+            "objective": float(reference.result.objective),
+            "status": reference.result.optimization.status.value,
+            "evaluations": reference.result.number_of_evaluations,
+            "design": [float(value) for value in reference.result.design],
+        }
+        for reference in references
+    ]
+    study_records: list[RunResultsValue] = []
+    for study_run in runs:
+        searches: list[RunResultsValue] = []
+        for search in study_run.searches:
+            validation = search.validation
+            interval = None if validation is None else validation.purity_interval
+            method: dict[str, RunResultsValue] = {
+                "method": search.method,
+                "normalized_measure": search.normalized_measure,
+                "status": search.result.termination_reason.value,
+                "elapsed_seconds": search.elapsed_seconds,
+                "validation_draws": None if validation is None else validation.in_region_count,
+                "validation_valid": None if validation is None else validation.accepted_count,
+                "purity": None if validation is None else validation.empirical_purity,
+                "purity_lower": None if interval is None else interval[0],
+                "purity_upper": None if interval is None else interval[1],
+                "iterations": len(search.result.iterations),
+            }
+            if isinstance(search.result, BoxOptimizationResult):
+                box = search.result.candidate_box
+                method["box"] = {"lower": box.lower.tolist(), "upper": box.upper.tolist()}
+            searches.append(method)
+        study_records.append(
+            {
+                "kind": study_run.kind,
+                "maximum_iterations_per_phase": study_run.maximum_iterations_per_phase,
+                "growth_rate": study_run.growth_rate,
+                "sampled_method": study_run.sampled_method,
+                "searches": searches,
+            }
+        )
+    return {
+        "performance_names": list[RunResultsValue](names),
+        "initial_performance": initial_performance.tolist(),
+        "component_indices": [[int(index) for index in indices] for indices in layout.indices],
+        "references": reference_records,
+        "studies": study_records,
+    }
 
 
 if __name__ == "__main__":
