@@ -1,0 +1,281 @@
+//! Behavior tests of the product-family lessons: the clique-policy comparison and its shared evidence file, the
+//! circle bounds, and the interval frontier agree with the DesignOptPy reference vectors, and the site helpers reject
+//! malformed inputs with the shared input-rule message.
+
+// Copyright 2026 Eduardo Rodrigues Della Noce
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+use std::path::Path;
+
+use designopt_core::DesignOptError;
+use designopt_examples::product_family_demos::{
+    CliquePolicyCase, CliquePolicyRecord, clique_policy_cases, clique_policy_csv,
+    clique_policy_grouping, compare_clique_policies, exact_minimum_groups, site_coordinates,
+    site_regions, stop_reason_name,
+};
+use designopt_regions::CandidateRegion;
+use designopt_sso::family::CliqueSelectionMethod;
+use serde_json::Value;
+
+/// Read one reference-vector file of this crate as a JSON value.
+fn reference_vector(name: &str) -> Value {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/data/reference-vectors")
+        .join(name);
+    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+}
+
+/// Return a JSON array of numbers as `f64` values.
+fn floats(value: &Value) -> Vec<f64> {
+    value
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry.as_f64().unwrap())
+        .collect()
+}
+
+/// Return a JSON array of zero-based indices.
+fn indices(value: &Value) -> Vec<usize> {
+    value
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| usize::try_from(entry.as_u64().unwrap()).unwrap())
+        .collect()
+}
+
+/// Return a JSON matrix of Booleans as rows.
+fn bool_rows(value: &Value) -> Vec<Vec<bool>> {
+    value
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| {
+            row.as_array()
+                .unwrap()
+                .iter()
+                .map(|entry| entry.as_bool().unwrap())
+                .collect()
+        })
+        .collect()
+}
+
+/// Return a JSON count as `usize`.
+fn count(value: &Value) -> usize {
+    usize::try_from(value.as_u64().unwrap()).unwrap()
+}
+
+/// Compare one comparison record and its grouping with one expected record of `G066-clique-policy-cases.json`.
+fn assert_clique_record(
+    case: &CliquePolicyCase,
+    record: &CliquePolicyRecord,
+    budget: usize,
+    expected: &Value,
+) {
+    let context = format!("{} {}", case.name, expected["requested_method"]);
+    assert_eq!(
+        record.requested_method.as_str(),
+        expected["requested_method"],
+        "{context}"
+    );
+    assert_eq!(
+        record.selected_method.as_str(),
+        expected["selected_method"],
+        "{context}"
+    );
+    for (actual, key) in [
+        (record.groups, "groups"),
+        (record.subset_results, "subset_results"),
+        (record.common_design_searches, "common_design_searches"),
+        (record.cache_hits, "cache_hits"),
+        (record.search_misses, "search_misses"),
+        (record.assigned_products, "assigned_products"),
+    ] {
+        assert_eq!(actual, count(&expected[key]), "{context} {key}");
+    }
+    assert_eq!(
+        record.complete,
+        expected["complete"].as_bool().unwrap(),
+        "{context}"
+    );
+    assert!(record.feasible, "{context}");
+    let regions = site_regions(&case.allowed).unwrap();
+    let refs: Vec<&dyn CandidateRegion> = regions
+        .iter()
+        .map(|region| region as &dyn CandidateRegion)
+        .collect();
+    let grouping = clique_policy_grouping(&refs, record.requested_method, Some(budget)).unwrap();
+    assert_eq!(
+        grouping.variant_indices,
+        indices(&expected["variant_indices"]),
+        "{context}"
+    );
+    assert_eq!(
+        grouping.assignment.groups(),
+        indices(&expected["assignment"]).as_slice(),
+        "{context}"
+    );
+    assert_eq!(
+        grouping.unresolved_variants,
+        indices(&expected["unresolved_variants"]),
+        "{context}"
+    );
+    assert_eq!(
+        stop_reason_name(grouping.stop_reason),
+        expected["stop_reason"],
+        "{context}"
+    );
+}
+
+/// The comparison reproduces every DesignOptPy record of the five site families and of the budget stop.
+///
+/// Fixture: `G066-clique-policy-cases.json`. The test checks that `clique_policy_cases` holds the vector's names and
+/// allowed matrices, that `site_coordinates` gives its sites, and that `exact_minimum_groups` gives its minima. It
+/// then runs `compare_clique_policies` with the four methods and budget 10000, and compares the method names, the
+/// group count, the subset results, the searches, the cache hits, the search misses, completion, and the assigned
+/// products of each record; the variant indices, assignment, unresolved variants, and stop reason come from
+/// `clique_policy_grouping` with the same inputs. The budget case (separated-medium, pure backtracking, budget 45)
+/// assigns `(0, 3, 6)` after 45 searches and stops with `evaluation-budget`. Everything compares exactly.
+///
+/// Regression: the native policies, counters, sites, or the exact reference diverge from DesignOptPy.
+#[test]
+fn clique_policy_cases_match_reference_vectors() {
+    let vector = reference_vector("G066-clique-policy-cases.json");
+    let inputs = &vector["inputs"];
+    let methods: Vec<CliqueSelectionMethod> = inputs["methods"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|name| CliqueSelectionMethod::from_name(name.as_str().unwrap()).unwrap())
+        .collect();
+    let budget = count(&inputs["evaluation_budget"]);
+    let cases = clique_policy_cases();
+    let input_cases = inputs["cases"].as_array().unwrap();
+    assert_eq!(cases.len(), input_cases.len());
+    for (case, input) in cases.iter().zip(input_cases) {
+        assert_eq!(case.name, input["name"]);
+        assert_eq!(case.allowed, bool_rows(&input["allowed"]), "{}", case.name);
+    }
+    let records = compare_clique_policies(&cases, &methods, Some(budget)).unwrap();
+    let expected_cases = vector["expected"]["cases"].as_array().unwrap();
+    assert_eq!(records.len(), cases.len() * methods.len());
+    for (index, (case, expected)) in cases.iter().zip(expected_cases).enumerate() {
+        assert_eq!(case.name, expected["name"]);
+        assert_eq!(
+            site_coordinates(case.allowed[0].len()),
+            floats(&expected["sites"]),
+            "{}",
+            case.name
+        );
+        assert_eq!(
+            exact_minimum_groups(&case.allowed).unwrap(),
+            count(&expected["exact_minimum_groups"]),
+            "{}",
+            case.name
+        );
+        let expected_records = expected["records"].as_array().unwrap();
+        let case_records = &records[index * methods.len()..(index + 1) * methods.len()];
+        for (record, wanted) in case_records.iter().zip(expected_records) {
+            assert_eq!(record.case, case.name);
+            assert_clique_record(case, record, budget, wanted);
+        }
+    }
+    let budget_input = &inputs["budget_case"];
+    let case = cases
+        .iter()
+        .find(|case| case.name == budget_input["case"])
+        .unwrap();
+    let method =
+        CliqueSelectionMethod::from_name(budget_input["method"].as_str().unwrap()).unwrap();
+    let budget = count(&budget_input["evaluation_budget"]);
+    let records =
+        compare_clique_policies(std::slice::from_ref(case), &[method], Some(budget)).unwrap();
+    assert_clique_record(
+        case,
+        &records[0],
+        budget,
+        &vector["expected"]["budget_case"],
+    );
+}
+
+/// The evidence file has the shared header, one line per record, lowercase Booleans, and six-decimal seconds.
+///
+/// Fixture: two hand-made records, the DesignOptPy test records (elapsed seconds `0.0123456789` and `2.5`). The
+/// expected text is the DesignOptPy file text byte for byte; every line ends with `\n`.
+///
+/// Regression: the shared file format drifts from DesignOptPy.
+#[test]
+fn clique_policy_csv_has_the_shared_header_and_one_row_per_record() {
+    let first = CliquePolicyRecord {
+        case: "shared-small".into(),
+        variants: 4,
+        requested_method: CliqueSelectionMethod::Auto,
+        selected_method: CliqueSelectionMethod::RepeatSearch,
+        groups: 1,
+        exact_minimum_groups: 1,
+        feasible: true,
+        subset_results: 7,
+        common_design_searches: 7,
+        cache_hits: 0,
+        search_misses: 0,
+        complete: true,
+        assigned_products: 4,
+        elapsed_seconds: 0.0123456789,
+    };
+    let second = CliquePolicyRecord {
+        case: "separated-medium".into(),
+        variants: 9,
+        requested_method: CliqueSelectionMethod::PureBacktracking,
+        selected_method: CliqueSelectionMethod::PureBacktracking,
+        groups: 1,
+        exact_minimum_groups: 3,
+        feasible: true,
+        subset_results: 4,
+        common_design_searches: 45,
+        cache_hits: 0,
+        search_misses: 36,
+        complete: false,
+        assigned_products: 3,
+        elapsed_seconds: 2.5,
+    };
+    assert_eq!(
+        clique_policy_csv(&[first, second]),
+        "case,variants,requested_method,selected_method,groups,exact_minimum_groups,feasible,\
+         subset_results,common_design_searches,cache_hits,search_misses,complete,assigned_products,\
+         elapsed_seconds\n\
+         shared-small,4,auto,repeat-search,1,1,true,7,7,0,0,true,4,0.012346\n\
+         separated-medium,9,pure-backtracking,pure-backtracking,1,3,true,4,45,0,36,false,3,2.500000\n"
+    );
+}
+
+/// Both site helpers reject every malformed `allowed` input with the one input-rule message of DesignOptPy.
+///
+/// Fixture: no row, ragged rows (the Rust form of a non-matrix input), a row without a site column, and a product
+/// without an accepted site. Each case expects `InvalidInput("every product must accept at least one site")` from
+/// `site_regions` and from `exact_minimum_groups`.
+///
+/// Regression: a malformed input gives another message or another error kind.
+#[test]
+fn site_helpers_reject_a_bad_allowed_matrix_with_the_input_rule_message() {
+    let cases: [Vec<Vec<bool>>; 4] = [
+        Vec::new(),
+        vec![vec![true, false], vec![true]],
+        vec![Vec::new(), Vec::new()],
+        vec![vec![true], vec![false]],
+    ];
+    let rule = |error: Option<DesignOptError>| {
+        matches!(error, Some(DesignOptError::InvalidInput(message))
+            if message == "every product must accept at least one site")
+    };
+    for allowed in &cases {
+        assert!(
+            rule(site_regions(allowed).err()),
+            "site_regions {allowed:?}"
+        );
+        assert!(
+            rule(exact_minimum_groups(allowed).err()),
+            "exact_minimum_groups {allowed:?}"
+        );
+    }
+}

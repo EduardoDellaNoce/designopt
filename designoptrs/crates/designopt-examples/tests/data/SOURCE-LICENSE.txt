@@ -46,6 +46,14 @@ sources of the same repository:
   tests/uav_figures.rs reads it (set equality; each coordinate within 1e-8 of
   the design width).
 
+- G066-clique-policy-cases.json: compare_clique_policies, site_regions, and
+  exact_minimum_groups of the DesignOptPy lesson
+  examples/simple_examples/product_family_clique_policies.py, with
+  clique_compatible_groups of designoptpy.sso.family and its
+  SearchDiagnostics.search_misses. The test
+  clique_policy_cases_match_reference_vectors in tests/product_family_demos.rs
+  reads it (exact: sites, counts, names, assignments, and the budget case).
+
 The native tests read these files, so DesignOptRs keeps the DesignOptPy
 behavior without a Python runtime.
 

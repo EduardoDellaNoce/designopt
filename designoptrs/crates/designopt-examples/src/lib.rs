@@ -43,6 +43,8 @@ pub mod ellipses;
 pub mod global_compensation;
 // Stage views of retained differential-evolution, genetic-algorithm, and particle-swarm runs.
 pub mod population_stages;
+// Constructed families, the clique-policy comparison, and printed result names of the product-family lessons (P34).
+pub mod product_family_demos;
 pub mod progress_blocks;
 mod run_log;
 // Conversion of SSO results to plot inputs and the component-evolution figures (P20).
