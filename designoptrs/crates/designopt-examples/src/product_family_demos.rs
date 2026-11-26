@@ -20,15 +20,18 @@
 use std::time::Instant;
 
 use designopt_core::{DesignBox, DesignOptError, Result};
+use designopt_plotting::LinePattern;
+use designopt_plotting::style::MarkerShape;
 use designopt_regions::{
     AnalyticalScoreProvider, CandidateRegion, DynamicRegion, RegionDescriptor, RegionError,
     RegionResult, analytical_region,
 };
 use designopt_sso::family::{
-    BinaryVectorIter, CheckSource, CliqueSelectionMethod, CommonDesignOptions, FamilyStopReason,
-    GroupingExecution, GroupingOptions, GroupingResult, RejectionReason, clique_compatible_groups,
+    AssignmentScheme, BinaryVectorIter, CheckSource, CliqueSelectionMethod, CommonDesignOptions,
+    FamilyStopReason, GroupingExecution, GroupingOptions, GroupingResult, RejectionReason,
+    SubproblemStopReason, clique_compatible_groups,
 };
-use ndarray::{Array1, Array2, ArrayView2, Axis, array};
+use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis, Slice, array};
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 
@@ -455,4 +458,230 @@ pub fn rejection_reason_name(reason: RejectionReason) -> &'static str {
         RejectionReason::NonlinearEquality => "nonlinear-equality",
         RejectionReason::InvalidCost => "invalid-cost",
     }
+}
+
+/// Return the DesignOptPy name of why a family subproblem has no complete pair of checks, such as
+/// `"search-miss-group"` or `"evaluation-budget"`.
+pub fn subproblem_stop_reason_name(reason: SubproblemStopReason) -> &'static str {
+    match reason {
+        SubproblemStopReason::Cancelled => "cancelled",
+        SubproblemStopReason::EvaluationBudget => "evaluation-budget",
+        SubproblemStopReason::CertifiedInfeasibleGroup => "certified-infeasible-group",
+        SubproblemStopReason::SearchMissGroup => "search-miss-group",
+    }
+}
+
+/// Return assignment group labels as a tuple text, as DesignOptPy prints them: `"(0, 1, 0)"`, and `"(0,)"` for one
+/// product.
+pub fn group_labels(groups: &[usize]) -> String {
+    match groups {
+        [single] => format!("({single},)"),
+        _ => format!(
+            "({})",
+            groups
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    }
+}
+
+/// Return a pattern row as a text mask, such as `"101"` for products 1 and 3.
+pub fn pattern_mask(pattern: &[bool]) -> String {
+    pattern
+        .iter()
+        .map(|&selected| if selected { '1' } else { '0' })
+        .collect()
+}
+
+/// Return a nonnegative finite value with four significant digits, trailing zeros kept, such as `"2.110"`.
+///
+/// This is the `{value:#.4g}` text of the DesignOptPy legends for values in `[1e-4, 1e4)`; other values use the
+/// shortest round-trip text. Rounding that reaches the next power of ten (9.9996) keeps four significant digits
+/// (`"10.00"`).
+pub fn four_significant_digits(value: f64) -> String {
+    if !value.is_finite() || !(1e-4..1e4).contains(&value.abs()) {
+        return value.to_string();
+    }
+    let exponent = value.abs().log10().floor() as i32;
+    let mut decimals = (3 - exponent).max(0);
+    let mut text = format!("{value:.*}", decimals as usize);
+    if text
+        .parse::<f64>()
+        .is_ok_and(|rounded| rounded.abs() >= 10f64.powi(exponent + 1) && decimals > 0)
+    {
+        decimals -= 1;
+        text = format!("{value:.*}", decimals as usize);
+    }
+    text
+}
+
+// Figure helpers of the geometry lessons.
+
+/// Marker shapes of the marker layers, in turn: circle, square, diamond, triangle-up (Matplotlib `o`, `s`, `D`,
+/// `^`), so marker layer `k` gets shape `k mod 4` in both implementations.
+pub const MARKER_SHAPES: [MarkerShape; 4] = [
+    MarkerShape::Circle,
+    MarkerShape::Square,
+    MarkerShape::Diamond,
+    MarkerShape::TriangleUp,
+];
+
+/// Return the line pattern of item `index`: solid for items 0 to 3 and dashed from item 4 on. Item colors repeat
+/// after four items, so the dash is the second cue of a fifth or later item.
+pub fn item_pattern(index: usize) -> LinePattern {
+    if index < 4 {
+        LinePattern::Solid
+    } else {
+        LinePattern::Dashed
+    }
+}
+
+/// Return the figure height that leaves the default data area for `labeled` legend entries.
+///
+/// The legend sits above the axes, its rows are 1.5 times the 14-pixel legend font high (21 pixels), and two
+/// entries of these lessons fit in one row. The height grows by 21 pixels for every two entries above
+/// `default_labeled`, the entry count of the default run, from the default 480 pixels. A legend that leaves less
+/// than 60 pixels of data height is a layout error, so without this growth a valid large input could not draw its
+/// figure.
+pub fn legend_height(labeled: usize, default_labeled: usize) -> u32 {
+    let extra_rows = labeled.saturating_sub(default_labeled).div_ceil(2);
+    480 + 21 * u32::try_from(extra_rows).unwrap_or(u32::MAX / 64)
+}
+
+/// Return the four corners of the axis-aligned rectangle from `lower` to `upper` (two coordinates), in boundary
+/// order.
+pub fn rectangle(lower: [f64; 2], upper: [f64; 2]) -> Vec<[f64; 2]> {
+    vec![
+        [lower[0], lower[1]],
+        [upper[0], lower[1]],
+        [upper[0], upper[1]],
+        [lower[0], upper[1]],
+    ]
+}
+
+// Circular component solution spaces of the lesson product_family_component_sharing.
+
+/// Circle centers `c_i` of the five products, one row per product. DesignOptPy `CIRCLE_CENTERS`.
+pub const CIRCLE_CENTERS: [[f64; 2]; 5] =
+    [[0.3, 0.3], [0.7, 0.7], [0.4, 0.6], [0.6, 0.8], [0.5, 0.5]];
+/// Circle radii `r_i` of the five products. DesignOptPy `CIRCLE_RADII`.
+pub const CIRCLE_RADII: [f64; 5] = [0.1, 0.2, 0.3, 0.4, 0.1];
+
+/// Score of a circular component solution space: `||x - c||^2 - r^2`, inside at or below zero.
+#[derive(Debug, Clone)]
+struct CircleScore {
+    /// Circle center `c`.
+    center: [f64; 2],
+    /// Positive circle radius `r`.
+    radius: f64,
+}
+
+impl AnalyticalScoreProvider for CircleScore {
+    /// Copy the owned center and radius into independent callback state.
+    fn clone_box(&self) -> RegionResult<Box<dyn AnalyticalScoreProvider>> {
+        Ok(Box::new(self.clone()))
+    }
+
+    /// Return the circle score of each finite two-column row.
+    fn score(&mut self, samples: ArrayView2<'_, f64>) -> RegionResult<Array1<f64>> {
+        Ok(Array1::from_shape_fn(samples.nrows(), |row| {
+            let dx = samples[[row, 0]] - self.center[0];
+            let dy = samples[[row, 1]] - self.center[1];
+            (dx * dx + dy * dy) - self.radius * self.radius
+        }))
+    }
+}
+
+/// Return the circular component solution spaces of the first `number_variants` products.
+///
+/// Product `i` gets declared bounds `[0, 1]^2`, the score `||x - c_i||^2 - r_i^2` of [`CIRCLE_CENTERS`] and
+/// [`CIRCLE_RADII`], and sampling bounds `[c_i - r_i, c_i + r_i]`, clipped to the declared bounds. The sampling box
+/// also limits membership (it is the membership box of the region). The circle lies inside it, so the box changes no
+/// membership decision, but it makes the box intersection of the common bounds a valid proof: two circles whose
+/// boxes do not meet cannot share a design. The bounds are computed as `c - r` and `c + r` in floating point
+/// (`0.3 - 0.1 = 0.19999999999999998`), as in DesignOptPy.
+///
+/// Input: `number_variants`, an integer from 1 through 5. Output: one region per product, in product order.
+/// Errors (`InvalidInput`): `"number_variants must be an integer from 1 through 5"`.
+pub fn circle_regions(number_variants: usize) -> Result<Vec<DynamicRegion>> {
+    if !(1..=CIRCLE_RADII.len()).contains(&number_variants) {
+        return Err(DesignOptError::InvalidInput(
+            "number_variants must be an integer from 1 through 5".into(),
+        ));
+    }
+    (0..number_variants)
+        .map(|index| {
+            let [x, y] = CIRCLE_CENTERS[index];
+            let radius = CIRCLE_RADII[index];
+            analytical_region(
+                RegionDescriptor::new("product-family-circle", 1, Default::default())
+                    .map_err(region_error)?,
+                DesignBox::new(array![0.0, 0.0], array![1.0, 1.0])?,
+                Some(DesignBox::new(
+                    array![x - radius, y - radius],
+                    array![x + radius, y + radius],
+                )?),
+                true,
+                Some(Box::new(CircleScore {
+                    center: [x, y],
+                    radius,
+                })),
+            )
+            .map_err(region_error)
+        })
+        .collect()
+}
+
+/// Return the illustrative family cost `k / 5 + (1 / sqrt(2)) * sum_g n_g * ||x_g||` of the component-sharing lesson.
+///
+/// The design holds one block of two coordinates per group, in group-label order. `k` is the number of groups and
+/// `n_g` the number of products in group `g`. The group-count term penalizes distinct component variants; the
+/// weighted norm term counts each product that uses a design. On `[0, 1]^2` the largest norm is `sqrt(2)`, so the
+/// weights make both terms of the same order. It shows a tradeoff; it is not a calibrated manufacturing cost.
+///
+/// Inputs: a finite packed design of `2 k` entries and the canonical assignment of the products to `k` groups.
+/// Output: the nonnegative cost. Errors (`InvalidInput`): `"design must hold two coordinates per group"`.
+pub fn sharing_cost(design: ArrayView1<'_, f64>, assignment: &AssignmentScheme) -> Result<f64> {
+    let groups = assignment.number_of_groups();
+    if design.len() != 2 * groups {
+        return Err(DesignOptError::InvalidInput(
+            "design must hold two coordinates per group".into(),
+        ));
+    }
+    Ok(groups as f64 / 5.0 + weighted_norms(design, assignment, 2) / 2f64.sqrt())
+}
+
+/// Return `sum_g n_g * ||x_g||` of a packed design with blocks of `width` coordinates, one block per group in label
+/// order, with `n_g` the product count of group `g`. The caller checks the design width.
+fn weighted_norms(design: ArrayView1<'_, f64>, assignment: &AssignmentScheme, width: usize) -> f64 {
+    let mut counts = vec![0usize; assignment.number_of_groups()];
+    for &group in assignment.groups() {
+        counts[group] += 1;
+    }
+    counts
+        .iter()
+        .enumerate()
+        .map(|(group, &count)| {
+            let block = design.slice_axis(Axis(0), Slice::from(group * width..(group + 1) * width));
+            count as f64 * block.dot(&block).sqrt()
+        })
+        .sum()
+}
+/// Return a lesson count read from the command line, or an input error with `message`.
+///
+/// Inputs: the text of the value, the accepted range, and the domain message of the lesson input (the DesignOptPy
+/// message, such as `"number_variants must be an integer from 1 through 5"`). A value that is not a nonnegative
+/// integer, or that lies outside `accepted`, gives `InvalidInput(message)`, so the domain message is the only message.
+pub fn checked_count(
+    value: &str,
+    accepted: std::ops::RangeInclusive<usize>,
+    message: &str,
+) -> Result<usize> {
+    value
+        .parse::<usize>()
+        .ok()
+        .filter(|count| accepted.contains(count))
+        .ok_or_else(|| DesignOptError::InvalidInput(message.into()))
 }

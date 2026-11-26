@@ -1,0 +1,142 @@
+{
+  "description": "Circular component solution spaces (P34 G067). Product i accepts x in [0, 1]^2 with ||x - c_i||^2 - r_i^2 <= 0; its sampling bounds, also its membership box, are [c_i - r_i, c_i + r_i] (floating-point differences, for example 0.3 - 0.1 = 0.19999999999999998). For number_variants = 1..5 (the first products): common_bounds (the intersection of the declared bounds and membership boxes; unavailable when empty) and all_inclusive_bounds (the envelope of the sampling boxes). For 3 products, validate_component_commonality certifies the pattern 110 infeasible by empty common bounds. Compare bounds with absolute tolerance 1e-12; masks exactly. Generated with DesignOptPy.",
+  "inputs": {
+    "centers": [
+      [
+        0.3,
+        0.3
+      ],
+      [
+        0.7,
+        0.7
+      ],
+      [
+        0.4,
+        0.6
+      ],
+      [
+        0.6,
+        0.8
+      ],
+      [
+        0.5,
+        0.5
+      ]
+    ],
+    "radii": [
+      0.1,
+      0.2,
+      0.3,
+      0.4,
+      0.1
+    ],
+    "declared_bounds": {
+      "lower": [
+        0.0,
+        0.0
+      ],
+      "upper": [
+        1.0,
+        1.0
+      ]
+    }
+  },
+  "expected": {
+    "bounds": [
+      {
+        "number_variants": 1,
+        "common_bounds": {
+          "lower": [
+            0.19999999999999998,
+            0.19999999999999998
+          ],
+          "upper": [
+            0.4,
+            0.4
+          ]
+        },
+        "inclusive_bounds": {
+          "lower": [
+            0.19999999999999998,
+            0.19999999999999998
+          ],
+          "upper": [
+            0.4,
+            0.4
+          ]
+        }
+      },
+      {
+        "number_variants": 2,
+        "common_bounds": {
+          "state": "unavailable"
+        },
+        "inclusive_bounds": {
+          "lower": [
+            0.19999999999999998,
+            0.19999999999999998
+          ],
+          "upper": [
+            0.8999999999999999,
+            0.8999999999999999
+          ]
+        }
+      },
+      {
+        "number_variants": 3,
+        "common_bounds": {
+          "state": "unavailable"
+        },
+        "inclusive_bounds": {
+          "lower": [
+            0.10000000000000003,
+            0.19999999999999998
+          ],
+          "upper": [
+            0.8999999999999999,
+            0.8999999999999999
+          ]
+        }
+      },
+      {
+        "number_variants": 4,
+        "common_bounds": {
+          "state": "unavailable"
+        },
+        "inclusive_bounds": {
+          "lower": [
+            0.10000000000000003,
+            0.19999999999999998
+          ],
+          "upper": [
+            1.0,
+            1.0
+          ]
+        }
+      },
+      {
+        "number_variants": 5,
+        "common_bounds": {
+          "state": "unavailable"
+        },
+        "inclusive_bounds": {
+          "lower": [
+            0.10000000000000003,
+            0.19999999999999998
+          ],
+          "upper": [
+            1.0,
+            1.0
+          ]
+        }
+      }
+    ],
+    "certified_patterns_for_3": [
+      [
+        true,
+        true,
+        false
+      ]
+    ]
+  }
+}

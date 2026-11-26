@@ -7,14 +7,20 @@
 
 use std::path::Path;
 
-use designopt_core::DesignOptError;
+use designopt_core::{DesignBox, DesignOptError};
 use designopt_examples::product_family_demos::{
-    CliquePolicyCase, CliquePolicyRecord, clique_policy_cases, clique_policy_csv,
-    clique_policy_grouping, compare_clique_policies, exact_minimum_groups, site_coordinates,
-    site_regions, stop_reason_name,
+    CIRCLE_CENTERS, CIRCLE_RADII, CliquePolicyCase, CliquePolicyRecord, circle_regions,
+    clique_policy_cases, clique_policy_csv, clique_policy_grouping, compare_clique_policies,
+    exact_minimum_groups, site_coordinates, site_regions, stop_reason_name,
 };
 use designopt_regions::CandidateRegion;
-use designopt_sso::family::CliqueSelectionMethod;
+use designopt_sso::family::{
+    CliqueSelectionMethod, CommonDesignOptions, ContinuousSearchMethod, ContinuousSearchOptions,
+    GroupingExecution, GroupingOptions, all_inclusive_bounds, common_bounds,
+    validate_component_commonality,
+};
+use rand::SeedableRng;
+use rand_chacha::ChaCha8Rng;
 use serde_json::Value;
 
 /// Read one reference-vector file of this crate as a JSON value.
@@ -278,4 +284,111 @@ fn site_helpers_reject_a_bad_allowed_matrix_with_the_input_rule_message() {
             "exact_minimum_groups {allowed:?}"
         );
     }
+}
+
+/// Return the `{lower, upper}` box of a JSON record, or `None` for the `{"state": "unavailable"}` tag.
+fn optional_box(value: &Value) -> Option<(Vec<f64>, Vec<f64>)> {
+    (value.get("state").is_none()).then(|| (floats(&value["lower"]), floats(&value["upper"])))
+}
+
+/// Assert that two vectors agree within absolute `1e-12`.
+fn assert_close(actual: &[f64], expected: &[f64], context: &str) {
+    assert_eq!(actual.len(), expected.len(), "{context}");
+    for (value, target) in actual.iter().zip(expected) {
+        assert!(
+            (value - target).abs() <= 1e-12,
+            "{context}: {actual:?} != {expected:?}"
+        );
+    }
+}
+
+/// The circle regions give the DesignOptPy common and all-inclusive bounds for 1 to 5 products, and the commonality
+/// validation of 3 products certifies exactly the pair of products 1 and 2 by its empty common bounds.
+///
+/// Fixture: `G067-circle-bounds.json` (centers, radii, and the bounds of `c - r` and `c + r` in floating point). The
+/// all-inclusive bounds come from the sampling boxes of the regions. The validation uses the lesson settings
+/// (sequential quadratic programming with 5 iterations, 8 explicit checks). Tolerance: bounds absolute `1e-12`;
+/// availability and masks exactly.
+///
+/// Regression: the circle construction or the bound semantics (empty common bounds as a proof) diverge.
+#[test]
+fn circle_bounds_match_reference_vectors() {
+    let vector = reference_vector("G067-circle-bounds.json");
+    let inputs = &vector["inputs"];
+    let centers: Vec<Vec<f64>> = inputs["centers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(floats)
+        .collect();
+    assert_eq!(
+        CIRCLE_CENTERS
+            .iter()
+            .map(|center| center.to_vec())
+            .collect::<Vec<_>>(),
+        centers
+    );
+    assert_eq!(CIRCLE_RADII.to_vec(), floats(&inputs["radii"]));
+    for expected in vector["expected"]["bounds"].as_array().unwrap() {
+        let products = count(&expected["number_variants"]);
+        let regions = circle_regions(products).unwrap();
+        let refs: Vec<&dyn CandidateRegion> = regions
+            .iter()
+            .map(|region| region as &dyn CandidateRegion)
+            .collect();
+        let shared = common_bounds(&refs).unwrap();
+        match optional_box(&expected["common_bounds"]) {
+            None => assert!(shared.is_none(), "{products} products: common bounds"),
+            Some((lower, upper)) => {
+                let shared = shared.expect("common bounds exist");
+                assert_close(shared.lower().as_slice().unwrap(), &lower, "common lower");
+                assert_close(shared.upper().as_slice().unwrap(), &upper, "common upper");
+            }
+        }
+        let boxes: Vec<DesignBox> = refs
+            .iter()
+            .map(|region| region.sampling_box().clone())
+            .collect();
+        let inclusive = all_inclusive_bounds(&boxes).unwrap();
+        let (lower, upper) = optional_box(&expected["inclusive_bounds"]).unwrap();
+        assert_close(
+            inclusive.lower().as_slice().unwrap(),
+            &lower,
+            "inclusive lower",
+        );
+        assert_close(
+            inclusive.upper().as_slice().unwrap(),
+            &upper,
+            "inclusive upper",
+        );
+    }
+    let regions = circle_regions(3).unwrap();
+    let refs: Vec<&dyn CandidateRegion> = regions
+        .iter()
+        .map(|region| region as &dyn CandidateRegion)
+        .collect();
+    let commonality = validate_component_commonality(
+        &refs,
+        None,
+        &CommonDesignOptions {
+            search: ContinuousSearchOptions {
+                method: ContinuousSearchMethod::SequentialQuadraticProgramming,
+                maximum_iterations: 5,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        &GroupingOptions {
+            evaluation_budget: Some(8),
+            ..Default::default()
+        },
+        &mut ChaCha8Rng::seed_from_u64(4),
+        &mut GroupingExecution::default(),
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        commonality.failed_patterns,
+        bool_rows(&vector["expected"]["certified_patterns_for_3"])
+    );
 }

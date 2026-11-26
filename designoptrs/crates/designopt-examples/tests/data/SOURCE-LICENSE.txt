@@ -53,6 +53,12 @@ sources of the same repository:
   SearchDiagnostics.search_misses. The test
   clique_policy_cases_match_reference_vectors in tests/product_family_demos.rs
   reads it (exact: sites, counts, names, assignments, and the budget case).
+- G067-circle-bounds.json: circle_regions of the DesignOptPy lesson
+  examples/simple_examples/product_family_component_sharing.py, with
+  common_bounds, all_inclusive_bounds, and validate_component_commonality of
+  designoptpy.sso.family. The test circle_bounds_match_reference_vectors in
+  tests/product_family_demos.rs reads it (bounds absolute 1e-12; availability
+  and masks exact).
 
 The native tests read these files, so DesignOptRs keeps the DesignOptPy
 behavior without a Python runtime.
