@@ -3,6 +3,9 @@
 //! Read `README.md`, then execute the lessons under `src/bin` in learning order.
 //! Algorithms remain in each lesson. This crate calls only native Rust components.
 //! Small analytic models live in modules such as [`ellipses`], the two-ellipse requirement-space model.
+//! Studies keep their shared code in a module of their own, such as [`bead_slide_solution_spaces`].
+//! [`sso_figures`] holds the region figure helpers of the studies: `region_slice` for regions of one to
+//! three coordinates and `region_outline_2d` for the outline of a two-coordinate region.
 //!
 //! A plain run of a lesson saves its results and shows its figures. [`RunOptions`] reads the command
 //! options, and [`RunOutput`] holds the run folder, records the console lines, saves SVG figures,
@@ -35,6 +38,8 @@ pub mod batch_figures;
 // Progress frames of retained one-variable runs of `designopt_point::bayesian`.
 pub mod bayesian_progress;
 pub mod bead;
+// Bead-slide study: minimum-time curve, cycloid reference, and box and component solution spaces (P39).
+pub mod bead_slide_solution_spaces;
 pub mod beam_point;
 pub mod continuous_area_stiffness;
 pub mod crash_xray;
