@@ -31,6 +31,22 @@
   (`G243-point-lesson-checks.json`, `G242-swarm-order-two-terms.json`, relative `1e-12`). The crate gains the
   dev-dependency `quick-xml = "0.39"` (already in the lock through `designopt-plotting`) for the figure test.
   Result signal: none; no existing function changes.
+- Add the lesson `programming_solver_demos` (module and binary), the port of the DesignOptPy lesson of the same name:
+  five two-variable programs with hand-derived references, each solved by one native solver and checked with
+  `summarize_point_result`. `linear_programming_demo` (callback simplex; reference `[4, 8]`, -760),
+  `quadratic_programming_demo` (callback route and coefficient route; `[2/3, 4/3]`, `-74/9`),
+  `sequential_linear_programming_demo` (`[4, 8]` on `[0, 20]^2`), `sequential_quadratic_programming_demo`
+  (`[2/3, 4/3]`), and `moving_asymptotes_demo` (`[4/3, 2/3]`, `17/9`) take `*DemoOptions` structs with the DesignOptPy
+  keywords and defaults; each `tolerance` sets the native fields that its rustdoc names. They return a `DemoOutcome`
+  with the check, the native result, the lesson, and the problem line; the coefficient route returns a
+  `CoefficientRouteResult` with the recovered model. The binary runs the ten calls of the DesignOptPy `run()` (the four
+  experiments: one simplex pivot, the SLP move limit 2, the finite-difference SQP Hessian, the MMA initial fraction
+  0.1), prints the check lines, the LP multipliers and dual lower bound, the recovered Hessian `Q + Q^T` and the affine
+  rows, the SQP work counts, and the four comparison sentences, and saves the five result dashboards with their contour
+  and surface background. It returns an error when a default run misses its reference or an experiment sentence would
+  be false. The native simplex keeps its basis multipliers after a stopped run, so the one-pivot line prints them,
+  where DesignOptPy prints `unavailable`. No `Results.json` yet: the shared results writer of the examples is not on this
+  base. Result signal: none.
 
 ### Two-ellipse requirement spaces
 

@@ -8,8 +8,8 @@ use std::path::Path;
 
 use designopt_core::{DesignOptError, Result};
 use designopt_examples::point_lessons::{
-    INVALID_NUMERICAL_RESULT, PointLesson, PointRun, PointRunSummary, lesson_figures,
-    summarize_point_result, swarm_order_two_terms,
+    INVALID_NUMERICAL_RESULT, LessonConstraints, PointLesson, PointRun, PointRunSummary,
+    lesson_figures, summarize_point_result, swarm_order_two_terms,
 };
 use designopt_point::constrained::ConstraintResiduals;
 use designopt_point::trajectory::PointTrajectory;
@@ -130,13 +130,12 @@ fn point_run_summaries_match_reference_vectors() {
         };
         let mut constraint =
             |x: ArrayView1<'_, f64>| ConstraintResiduals::new(array![x[0] - 0.5], array![]);
-        let constraints: Option<
-            &mut dyn FnMut(ArrayView1<'_, f64>) -> Result<ConstraintResiduals>,
-        > = match case["constraint"].as_str().unwrap() {
-            "x1_at_most_half" => Some(&mut constraint),
-            "none" => None,
-            other => panic!("unknown constraint fixture {other}"),
-        };
+        let constraints: Option<&mut LessonConstraints<'_>> =
+            match case["constraint"].as_str().unwrap() {
+                "x1_at_most_half" => Some(&mut constraint),
+                "none" => None,
+                other => panic!("unknown constraint fixture {other}"),
+            };
         let summary: PointRunSummary = summarize_point_result(
             &lesson,
             run_at(

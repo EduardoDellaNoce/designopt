@@ -46,6 +46,8 @@ pub mod point_lessons;
 // Stage views of retained differential-evolution, genetic-algorithm, and particle-swarm runs.
 pub mod population_stages;
 pub mod progress_blocks;
+// Five worked programming demos (LP, QP, SLP, SQP, MMA) with hand-derived references (P32).
+pub mod programming_solver_demos;
 mod run_log;
 // Conversion of SSO results to plot inputs and the component-evolution figures (P20).
 pub mod sso_figures;

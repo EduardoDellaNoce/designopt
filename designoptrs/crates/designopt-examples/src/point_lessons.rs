@@ -88,6 +88,16 @@ pub const LESSON_CONTOUR_LEVELS: [f64; 13] = [
     1000.0,
 ];
 
+/// The original objective of a lesson at one design, as the check and the figures call it.
+///
+/// Input: one design of the problem dimension. Output: the objective value, or a callback error.
+pub type LessonObjective<'a> = dyn FnMut(ArrayView1<'_, f64>) -> Result<f64> + 'a;
+
+/// The original constraints of a lesson at one design: residuals `c(x) <= 0` and `h(x) = 0`.
+///
+/// Input: one design of the problem dimension. Output: the residuals, or a callback error.
+pub type LessonConstraints<'a> = dyn FnMut(ArrayView1<'_, f64>) -> Result<ConstraintResiduals> + 'a;
+
 /// Grid points per axis of the objective and constraint evaluations of the path figure, the
 /// default grid of the DesignOptPy contour view.
 const GRID_POINTS: usize = 201;
@@ -462,8 +472,8 @@ pub struct PointRunSummary {
 pub fn summarize_point_result(
     lesson: &PointLesson,
     run: PointRun,
-    objective: &mut dyn FnMut(ArrayView1<'_, f64>) -> Result<f64>,
-    constraints: Option<&mut dyn FnMut(ArrayView1<'_, f64>) -> Result<ConstraintResiduals>>,
+    objective: &mut LessonObjective<'_>,
+    constraints: Option<&mut LessonConstraints<'_>>,
     feasibility_tolerance: f64,
 ) -> Result<PointRunSummary> {
     lesson.validate()?;
@@ -628,8 +638,8 @@ pub fn lesson_table_lines(lesson: &PointLesson, summaries: &[PointRunSummary]) -
 pub fn lesson_figures(
     lesson: &PointLesson,
     summaries: &[PointRunSummary],
-    objective: &mut dyn FnMut(ArrayView1<'_, f64>) -> Result<f64>,
-    constraints: Option<&mut dyn FnMut(ArrayView1<'_, f64>) -> Result<ConstraintResiduals>>,
+    objective: &mut LessonObjective<'_>,
+    constraints: Option<&mut LessonConstraints<'_>>,
 ) -> Result<(SvgPlot, SvgPlot)> {
     lesson.validate()?;
     if lesson.lower.len() != 2 {
