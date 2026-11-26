@@ -128,8 +128,17 @@ class OptimizationStatus(StrEnum):
       passed there. The SciPy adapters also report STOPPED for a backend termination code that
       has no other name.
 
-    EVALUATIONS_COMPLETED, NO_FINITE_CANDIDATE, and FINAL_OBJECTIVE_THRESHOLD_FAILED are not
-    successes.
+    - MAX_MODEL_FITS states that the model-fit budget of a surrogate-based solver denied a model
+      fit (``BayesianOptions.max_model_fits``).
+    - MAX_ACQUISITION_ROWS states that the acquisition-row budget of a surrogate-based solver
+      denied an acquisition request (``BayesianOptions.max_acquisition_rows``).
+
+    A work budget of the surrogate stopped the run in both cases; it is not a convergence or
+    budget success. Both budgets are independent of the evaluation budget, which MAX_EVALUATIONS
+    reports.
+
+    EVALUATIONS_COMPLETED, NO_FINITE_CANDIDATE, FINAL_OBJECTIVE_THRESHOLD_FAILED,
+    MAX_MODEL_FITS, and MAX_ACQUISITION_ROWS are not successes.
 
     Two more states name a failed final qualification of the returned design, after the solver
     run.
@@ -163,6 +172,8 @@ class OptimizationStatus(StrEnum):
     STALLED = "stalled"
     STOPPED = "stopped"
     BEST_FEASIBLE_SELECTED = "best_feasible_selected"
+    MAX_MODEL_FITS = "max_model_fits"
+    MAX_ACQUISITION_ROWS = "max_acquisition_rows"
 
 
 class EvaluationBudgetExceededError(RuntimeError):
@@ -1583,6 +1594,14 @@ class BayesianOptimizationResult(OptimizationResult):
         False). True when the returned observation is the fresh final observation, the last
         observation row. False when the evaluation budget denied the requested fresh
         observation; the accounting boundary then reports ``feasible=None``.
+    model_fits : int
+        Model fits of the run: one call of the built-in fit or of ``model_trainer`` for one
+        response column (the objective or one constraint column). Default 0.
+    acquisition_rows : int
+        Granted acquisition rows of the run: the designs at which the solver evaluated its
+        search score (the negative acquisition passed to the optimizer, the analytic
+        value-and-gradient call, and the scoring of the candidates). With modeled feasibility,
+        the probability of feasibility at the same design belongs to the same row. Default 0.
     """
 
     evaluated_points: FloatArray
@@ -1597,6 +1616,8 @@ class BayesianOptimizationResult(OptimizationResult):
     constraint_tolerance: float | None = None
     training_sample_count: int | None = None
     final_reevaluated: bool | None = None
+    model_fits: int = 0
+    acquisition_rows: int = 0
 
     def __post_init__(self) -> None:
         """Fill the solver status, then validate the selected complete observation.

@@ -11,6 +11,11 @@ design variables, needs no model, and calls no objective.
 
 A surrogate is a model fitted to recorded observations.
 Acquisition is the score used to select the next evaluation.
+
+Under modeled feasibility, the stored score of an iteration is the acquisition weighted by the
+modeled probability of feasibility (PF), or PF alone before a feasible observation exists. Each
+record names its score in ``acquisition_kind``, and both progress views label the drawn score by
+that kind, so a feasibility-weighted score never reads as plain expected improvement.
 """
 
 from __future__ import annotations
@@ -33,6 +38,7 @@ from designoptpy.core.plotting.style import NEUTRAL_COLOR, item_color
 from designoptpy.core.validation import validate_integer
 from designoptpy.point.methods.bayesian_optimization import (
     AcquisitionFunction,
+    BayesianAcquisitionKind,
     BayesianIteration,
     SurrogateModel,
     expected_improvement,
@@ -290,6 +296,185 @@ def _acquisition_text(
     return _AcquisitionText("acquisition", None, None)
 
 
+_TIMES = r"$\times$"
+"""Multiplication sign of the score texts, as math text: the text font has no such glyph."""
+
+_SCORE_KIND_ORDER: tuple[BayesianAcquisitionKind, ...] = (
+    "acquisition",
+    "feasibility_weighted",
+    "feasibility",
+)
+"""Order of the score kinds in the history view."""
+
+_HISTORY_MARKERS: dict[BayesianAcquisitionKind, str] = {
+    "acquisition": "o",
+    "feasibility_weighted": "D",
+    "feasibility": "s",
+}
+"""History marker of each score kind: circles, diamonds, and squares."""
+
+_HISTORY_MARK_NAMES: dict[BayesianAcquisitionKind, str] = {
+    "acquisition": "circles",
+    "feasibility_weighted": "diamonds",
+    "feasibility": "squares",
+}
+"""Plural marker name of each score kind in the history panel title."""
+
+_HISTORY_SCORE_NAMES: dict[BayesianAcquisitionKind, str] = {
+    "acquisition": "acquisition",
+    "feasibility_weighted": f"acquisition {_TIMES} PF",
+    "feasibility": "PF alone",
+}
+"""Score name of each kind in the history panel title."""
+
+_HISTORY_LEGEND_LABELS: dict[BayesianAcquisitionKind, str] = {
+    "acquisition": "largest acquisition value",
+    "feasibility_weighted": f"largest acquisition {_TIMES} PF",
+    "feasibility": "largest PF (no feasible observation yet)",
+}
+"""Legend label of each score kind in the history view."""
+
+
+@dataclass(frozen=True, slots=True)
+class _ScoreTexts:
+    """Texts of the acquisition panel of one iteration frame, by score kind.
+
+    Attributes
+    ----------
+    y_label : str
+        Y label of the panel.
+    panel_title : str
+        Two-line panel title.
+    line_label : str
+        Legend label of the score curve.
+    zero_name : str
+        Name of the score in the first line of the numerically-zero note.
+    zero_test : tuple[float, str] | None
+        Scale and scale name of the numerically-zero test, or None for no test.
+    """
+
+    y_label: str
+    panel_title: str
+    line_label: str
+    zero_name: str
+    zero_test: tuple[float, str] | None
+
+
+def _score_texts(acquisition: _AcquisitionText, kind: BayesianAcquisitionKind) -> _ScoreTexts:
+    """Return the texts of an iteration frame for the score kind of its record.
+
+    Parameters
+    ----------
+    acquisition : _AcquisitionText
+        Texts and zero test of the acquisition of the frame (expected improvement, probability
+        of improvement, or a supplied function).
+    kind : {"acquisition", "feasibility_weighted", "feasibility"}
+        ``acquisition_kind`` of the record.
+
+    Returns
+    -------
+    _ScoreTexts
+        For ``"acquisition"``, the texts of the acquisition. For ``"feasibility_weighted"``, the
+        acquisition times the probability of feasibility (PF), with the zero test of the
+        acquisition (``EI * PF <= EI``, so the objective scale still applies). For
+        ``"feasibility"``, PF alone, with the zero-test scale 1.
+    """
+    name, abbreviation = acquisition.name, acquisition.abbreviation
+    selected = "dotted line: selected design"
+    if kind == "acquisition":
+        first = (
+            "acquisition: supplied function of the previous model"
+            if abbreviation is None
+            else f"acquisition: {name} ({abbreviation}) of the previous model"
+        )
+        return _ScoreTexts(
+            "\n".join(name.rsplit(" ", 1)),
+            f"{first}\n{selected}",
+            f"{name} (previous model)",
+            name,
+            acquisition.zero_test,
+        )
+    second = f"of the previous models; {selected}"
+    if kind == "feasibility":
+        return _ScoreTexts(
+            "probability of\nfeasibility",
+            "acquisition: probability of feasibility (PF); no feasible observation yet\n" + second,
+            "probability of feasibility (previous models)",
+            "probability of feasibility",
+            (1.0, "scale"),
+        )
+    short = "acquisition" if abbreviation is None else abbreviation
+    source = "supplied function" if abbreviation is None else f"{name} ({abbreviation})"
+    return _ScoreTexts(
+        f"{short} {_TIMES} PF",
+        f"acquisition: {source} {_TIMES} probability of feasibility (PF)\n{second}",
+        f"{short} {_TIMES} PF (previous models)",
+        f"{short} {_TIMES} PF",
+        acquisition.zero_test,
+    )
+
+
+def _frame_scores(
+    record: BayesianIteration,
+    grid: FloatArray,
+    acquisition: AcquisitionFunction,
+) -> FloatArray:
+    """Return the search score of one iteration record on the design grid.
+
+    Parameters
+    ----------
+    record : BayesianIteration
+        Retained record with its previous model, incumbent, and exploration.
+    grid : FloatArray
+        One-variable design grid, shape (n_points, 1).
+    acquisition : AcquisitionFunction
+        Acquisition of the run.
+
+    Returns
+    -------
+    FloatArray
+        Finite nonnegative scores, shape (n_points,): the acquisition for kind
+        ``"acquisition"``, the acquisition times ``previous_feasibility_model.probability``
+        for ``"feasibility_weighted"``, and the probability alone for ``"feasibility"``.
+
+    Raises
+    ------
+    ValueError
+        The chronology evidence or a retained model is missing, or a score is not one finite
+        nonnegative value per grid point.
+    """
+    previous_best = record.previous_best_value
+    if record.evaluation_offset is None or previous_best is None:
+        raise ValueError("acquisition chronology evidence is unavailable.")
+    kind = record.acquisition_kind
+    if kind != "acquisition" and record.previous_feasibility_model is None:
+        raise ValueError(
+            "the result does not retain a feasibility model for this frame; rerun the "
+            "optimization with BayesianOptions(retain_surrogates=True) and retained iteration "
+            "history."
+        )
+    if kind == "feasibility":
+        assert record.previous_feasibility_model is not None
+        return _acquisition_scores(
+            record.previous_feasibility_model.probability(grid), grid.shape[0]
+        )
+    scores = _acquisition_scores(
+        acquisition(
+            grid,
+            _saved_model(record.previous_surrogate),
+            float(previous_best),
+            record.exploration,
+        ),
+        grid.shape[0],
+    )
+    if kind == "acquisition":
+        return scores
+    assert record.previous_feasibility_model is not None
+    return _acquisition_scores(
+        scores * record.previous_feasibility_model.probability(grid), grid.shape[0]
+    )
+
+
 def _bayesian_progress_frame(
     grid: FloatArray,
     objective_curve: tuple[FloatArray, str] | None,
@@ -299,6 +484,7 @@ def _bayesian_progress_frame(
     *,
     with_acquisition: bool,
     figure_options: Mapping[str, Any] | None,
+    kind: BayesianAcquisitionKind = "acquisition",
 ) -> tuple[Figure, Axes, Axes]:
     """Draw the objective, surrogate mean, and uncertainty band of one frame.
 
@@ -336,6 +522,9 @@ def _bayesian_progress_frame(
     figure_options : Mapping[str, Any] | None
         Matplotlib figure properties applied with ``Figure.set`` right after the figure is
         created, or None.
+    kind : {"acquisition", "feasibility_weighted", "feasibility"}, default="acquisition"
+        Score kind of the iteration record; it selects the y label and the panel title (see
+        :func:`_score_texts`). The initial frame keeps the acquisition texts.
 
     Returns
     -------
@@ -412,26 +601,42 @@ def _bayesian_progress_frame(
     axis.set_ylabel("objective")
     figure.suptitle(title)
     # "expected improvement" reads "expected" above "improvement".
-    acquisition_axis.set_ylabel("\n".join(acquisition.name.rsplit(" ", 1)))
+    y_label, panel_title = _frame_panel_texts(acquisition, kind, with_acquisition=with_acquisition)
+    acquisition_axis.set_ylabel(y_label)
     # Both y labels sit at one fixed distance from the spine, so they line up and do not move
     # between frames with and without tick labels.
     for labeled in (axis, acquisition_axis):
         labeled.yaxis.set_label_coords(-0.14, 0.5)
-    if not with_acquisition:
-        panel_title = "acquisition"
-    elif acquisition.abbreviation is None:
-        panel_title = "acquisition: supplied function of the previous model"
-    else:
-        panel_title = (
-            f"acquisition: {acquisition.name} ({acquisition.abbreviation}) of the previous model"
-        )
     acquisition_axis.set_title(
-        f"{panel_title}\ndotted line: selected design" if with_acquisition else panel_title,
+        panel_title,
         loc="left",
         fontsize=plt.rcParams["legend.fontsize"],
     )
     acquisition_axis.set_xlabel("$x_{1}$")
     return figure, axis, acquisition_axis
+
+
+def _frame_panel_texts(
+    acquisition: _AcquisitionText, kind: BayesianAcquisitionKind, *, with_acquisition: bool
+) -> tuple[str, str]:
+    """Return the y label and the panel title of a progress frame.
+
+    Parameters
+    ----------
+    acquisition : _AcquisitionText
+        Texts of the acquisition of the run.
+    kind : {"acquisition", "feasibility_weighted", "feasibility"}
+        Score kind of the iteration record.
+    with_acquisition : bool, keyword-only
+        False for the initial frame, whose title is ``"acquisition"``.
+
+    Returns
+    -------
+    tuple[str, str]
+        Y label and panel title.
+    """
+    texts = _score_texts(acquisition, kind)
+    return texts.y_label, texts.panel_title if with_acquisition else "acquisition"
 
 
 def _supplied_objective_curve(objective_curve: ObjectiveCurve) -> FloatArray | None:
@@ -625,8 +830,8 @@ def plot_bayesian_progress_1d(
         or the acquisition returns other than one finite value per grid point (the
         acquisition also no negative value), a band edge ``mean +/- 1.96 *
         standard_deviation`` overflows to an infinity (``|mean| + 1.96 * standard_deviation``
-        above about 1.8e308), or the result lacks the initial design, a model, or the
-        chronology evidence of a frame.
+        above about 1.8e308), or the result lacks the initial design, a model, the feasibility
+        model of a modeled-feasibility frame, or the chronology evidence of a frame.
 
     Notes
     -----
@@ -648,6 +853,17 @@ def plot_bayesian_progress_1d(
     that iteration's exploration setting, because the previous model chose the new design.
     The acquisition curve is truthful only when ``acquisition_function`` is the acquisition of
     the run; the result does not record which function the run used.
+
+    Under modeled feasibility, each record names its score in ``acquisition_kind``. A frame of
+    kind ``"feasibility_weighted"`` draws ``acquisition_function(grid, previous_surrogate,
+    previous_best_value, exploration) * previous_feasibility_model.probability(grid)``, labeled
+    ``EI`` times ``PF`` (the abbreviation of the acquisition, or ``acquisition`` for a supplied
+    function), with the zero test of the acquisition. A frame of kind ``"feasibility"`` draws
+    the probability of feasibility (PF) alone, with the zero-test scale 1, and its title states
+    that no feasible observation exists yet. The search optimized exactly this score with these
+    models, so the curve shows the search score, not the plain acquisition of the objective
+    model. A record of these kinds without ``previous_feasibility_model`` raises
+    ``ValueError`` before its figure exists. Records of kind ``"acquisition"`` keep every text.
     A separate y-axis prevents acquisition values from being
     interpreted as objective values. An acquisition whose largest value is at most
     ``NUMERICALLY_ZERO_EI`` of its scale (expected improvement: the range of the drawn
@@ -789,19 +1005,11 @@ def plot_bayesian_progress_1d(
         for index, record in enumerate(iterations):
             if index % frame_stride and index != len(iterations) - 1:
                 continue
-            previous_best = record.previous_best_value
-            if record.evaluation_offset is None or previous_best is None:
-                raise ValueError("acquisition chronology evidence is unavailable.")
+            # The scores are checked before the figure exists.
+            scores = _frame_scores(record, grid, acquisition)
+            assert record.evaluation_offset is not None
             offset = record.evaluation_offset
-            scores = _acquisition_scores(
-                acquisition(
-                    grid,
-                    _saved_model(record.previous_surrogate),
-                    float(previous_best),
-                    record.exploration,
-                ),
-                grid.shape[0],
-            )
+            score_texts = _score_texts(text, record.acquisition_kind)
             figure, axis, acquisition_axis = _bayesian_progress_frame(
                 grid,
                 curve,
@@ -810,6 +1018,7 @@ def plot_bayesian_progress_1d(
                 text,
                 with_acquisition=True,
                 figure_options=figure_options,
+                kind=record.acquisition_kind,
             )
             axis.plot(
                 evaluated[:offset, 0],
@@ -830,7 +1039,7 @@ def plot_bayesian_progress_1d(
                         float(design), color=NEUTRAL_COLOR, linestyle=":", linewidth=1.0
                     )
             top = float(np.max(scores))
-            zero_test = text.zero_test
+            zero_test = score_texts.zero_test
             # An acquisition far below its scale is rounding noise of the normal distribution
             # tail; drawn to its own scale it would look like structure.
             if zero_test is not None and top <= NUMERICALLY_ZERO_EI * zero_test[0]:
@@ -838,7 +1047,7 @@ def plot_bayesian_progress_1d(
                 acquisition_axis.text(
                     0.5,
                     0.5,
-                    f"{text.name} numerically zero on the whole grid\n"
+                    f"{score_texts.zero_name} numerically zero on the whole grid\n"
                     f"(largest {_number(top)}, {scale_label} {_number(scale)});\n"
                     "the search still returns its candidate with the largest value",
                     transform=acquisition_axis.transAxes,
@@ -862,7 +1071,7 @@ def plot_bayesian_progress_1d(
                     "-",
                     color=item_color(3),
                     linewidth=1.5,
-                    label=f"{text.name} (previous model)",
+                    label=score_texts.line_label,
                 )
                 # A supplied acquisition without a zero test can be zero everywhere.
                 acquisition_axis.set_ylim(0.0, 1.05 * top or 1.0)
@@ -949,13 +1158,24 @@ def plot_bayesian_history(
         Figure titled ``Bayesian optimization history, <k> of <n> iterations retained`` and
         its two axes, best objective first. Both share the iteration axis.
 
+    Under modeled feasibility, the records hold other scores, named by ``acquisition_kind``.
+    When every retained record has kind ``"acquisition"``, or no record exists, every text and
+    mark above stays. Otherwise the lower panel draws one purple series per kind present, in the
+    order ``"acquisition"`` (circles), ``"feasibility_weighted"`` (diamonds), and
+    ``"feasibility"`` (squares). The gap rule applies inside each series, and no line joins
+    points of different kinds, because the kinds have different meanings and scales. The y label
+    is ``largest`` / ``search score``, the panel title names each present score, and the legend
+    has one entry per present kind.
+
     Notes
     -----
     The best objective is the incumbent of the run after each iteration: the best observation,
     feasible designs first. The largest acquisition value is the largest score of the round's
     candidates under the run's acquisition, computed with the model before the round's
-    evaluations; scores are nonnegative by the solver contract. The solver can retain a sparse
-    history (``history_stride`` and ``history_limit``). A gap in the iteration numbers then
+    evaluations; scores are nonnegative by the solver contract. The stored score of a
+    modeled-feasibility iteration is the acquisition weighted by the modeled probability of
+    feasibility (PF), or PF alone before a feasible observation exists. The solver can retain a
+    sparse history (``history_stride`` and ``history_limit``). A gap in the iteration numbers then
     breaks the lines, so the plot does not claim values between retained records. The title
     states how many of the completed iterations the result retains.
     """
@@ -989,14 +1209,25 @@ def plot_bayesian_history(
         )
         _log_if_wide(objective_axis, best_objective)
         objective_axis.set_ylabel("best objective")
-        (acquisition_line,) = acquisition_axis.plot(
-            *_with_gaps(iterations[1:], largest_score),
-            "-o",
-            color=item_color(3),
-            linewidth=1.5,
-            markersize=4.0,
-            label="largest acquisition value",
-        )
+        kinds = np.asarray([record.acquisition_kind for record in records], dtype=object)
+        present: list[BayesianAcquisitionKind] = [
+            kind for kind in _SCORE_KIND_ORDER if np.any(kinds == kind)
+        ]
+        modeled = bool(present) and present != ["acquisition"]
+        score_lines = []
+        # One series per score kind: a line never joins scores of different kinds.
+        series_kinds: list[BayesianAcquisitionKind] = present if modeled else ["acquisition"]
+        for kind in series_kinds:
+            members = kinds == kind if modeled else np.ones(len(records), dtype=bool)
+            (score_line,) = acquisition_axis.plot(
+                *_with_gaps(iterations[1:][members], largest_score[members]),
+                "-" + _HISTORY_MARKERS[kind],
+                color=item_color(3),
+                linewidth=1.5,
+                markersize=4.0,
+                label=_HISTORY_LEGEND_LABELS[kind],
+            )
+            score_lines.append(score_line)
         if not records:
             acquisition_axis.text(
                 0.5,
@@ -1009,9 +1240,23 @@ def plot_bayesian_history(
                 fontsize=0.9 * plt.rcParams["font.size"],
             )
         acquisition_axis.set_ylim(bottom=0.0)
-        acquisition_axis.set_ylabel("largest\nacquisition")
+        if modeled:
+            if len(present) == 1:
+                scores_line = f"score: {_HISTORY_SCORE_NAMES[present[0]]}"
+            else:
+                scores_line = "; ".join(
+                    f"{_HISTORY_MARK_NAMES[kind]}: {_HISTORY_SCORE_NAMES[kind]}" for kind in present
+                )
+            acquisition_axis.set_ylabel("largest\nsearch score")
+            panel_title = (
+                "largest search score among the candidates of each iteration\n"
+                f"{scores_line}; PF: probability of feasibility"
+            )
+        else:
+            acquisition_axis.set_ylabel("largest\nacquisition")
+            panel_title = "largest acquisition value among the candidates of each iteration"
         acquisition_axis.set_title(
-            "largest acquisition value among the candidates of each iteration",
+            panel_title,
             loc="left",
             fontsize=plt.rcParams["legend.fontsize"],
         )
@@ -1022,7 +1267,7 @@ def plot_bayesian_history(
             "iterations retained"
         )
         if include_legend:
-            _legend_above(objective_axis, [objective_line, acquisition_line])
+            _legend_above(objective_axis, [objective_line, *score_lines])
     _finish_owned_figure(figure)
     return _finalize_plot(
         PlotResult(figure=figure, axes=(objective_axis, acquisition_axis)),
