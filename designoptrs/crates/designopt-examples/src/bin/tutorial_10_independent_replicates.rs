@@ -59,11 +59,15 @@ fn arguments() -> Result<Option<(RunOptions, bool)>> {
         },
     );
     let mut fast_first_run = false;
-    let mut inputs = std::env::args().skip(1);
+    // `args_os` keeps a word that is not valid Unicode as an `OsString`; `args` would panic on it.
+    let mut inputs = std::env::args_os().skip(1);
     while let Some(flag) = inputs.next() {
         if run.accept(&flag, &mut inputs)? {
             continue;
         }
+        // Every option name is ASCII, so the lossy text of a non-Unicode word matches no option and only shows in
+        // the error message.
+        let flag = flag.to_string_lossy().into_owned();
         match flag.as_str() {
             "--fast-first-run" => fast_first_run = true,
             "--help" | "-h" => {

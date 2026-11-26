@@ -780,11 +780,15 @@ fn arguments() -> Result<Option<(RunOptions, bool)>> {
         },
     );
     let mut show_cut_geometry = true;
-    let mut inputs = std::env::args().skip(1);
+    // `args_os` keeps a word that is not valid Unicode as an `OsString`; `args` would panic on it.
+    let mut inputs = std::env::args_os().skip(1);
     while let Some(flag) = inputs.next() {
         if run.accept(&flag, &mut inputs)? {
             continue;
         }
+        // Every option name is ASCII, so the lossy text of a non-Unicode word matches no option and only shows in
+        // the error message.
+        let flag = flag.to_string_lossy().into_owned();
         match flag.as_str() {
             "--help" | "-h" => {
                 // The help text prints before a run starts, so no run folder records it.

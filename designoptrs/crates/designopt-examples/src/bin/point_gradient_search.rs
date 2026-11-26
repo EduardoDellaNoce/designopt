@@ -54,6 +54,7 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+use std::ffi::OsString;
 use std::time::Instant;
 
 use designopt_core::{DesignOptError, Result, format_general};
@@ -102,7 +103,7 @@ const HELP_USAGE: &str = "Compare four gradient searches in the curved Rosenbroc
 /// error for an unknown option, a missing value, or a value outside its domain: two finite values inside
 /// `[0, 1.5]^2`, and a positive integer.
 fn parse_arguments(
-    arguments: impl IntoIterator<Item = String>,
+    arguments: impl IntoIterator<Item = OsString>,
 ) -> Result<Option<(RunOptions, Settings)>> {
     let mut run = RunOptions::new(
         env!("CARGO_BIN_NAME"),
@@ -120,6 +121,9 @@ fn parse_arguments(
         if run.accept(&flag, &mut inputs)? {
             continue;
         }
+        // Every option name is ASCII, so the lossy text of a non-Unicode word matches no option and only shows in
+        // the error message.
+        let flag = flag.to_string_lossy().into_owned();
         if flag == "--help" || flag == "-h" {
             // The help text prints before a run starts, so no run folder records it.
             println!("{}", run.help_text(HELP_USAGE));
@@ -127,6 +131,7 @@ fn parse_arguments(
         }
         let text = inputs
             .next()
+            .map(|value| value.to_string_lossy().into_owned())
             .ok_or_else(|| DesignOptError::InvalidInput(format!("{flag} requires a value")))?;
         match flag.as_str() {
             "--initial-design" => {
@@ -178,7 +183,8 @@ fn parse_arguments(
 /// modified Newton does not converge within `1e-3` of `[1, 1]`, or when steepest descent does not
 /// stop with `max_iterations`.
 fn main() -> Result<()> {
-    let Some((run, settings)) = parse_arguments(std::env::args().skip(1))? else {
+    // `args_os` keeps a word that is not valid Unicode as an `OsString`; `args` would panic on it.
+    let Some((run, settings)) = parse_arguments(std::env::args_os().skip(1))? else {
         return Ok(());
     };
     let out = run.start()?;

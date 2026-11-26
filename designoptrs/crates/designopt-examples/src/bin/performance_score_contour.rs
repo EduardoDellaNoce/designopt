@@ -35,6 +35,8 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+use std::ffi::OsString;
+
 use designopt_core::{
     BadScorePolicy, DeficitConversionPolicy, DeficitScoringPolicy, DesignOptError, GoodScorePolicy,
     Result, measure_to_deficit, score_deficits_with_policy,
@@ -55,7 +57,7 @@ const CONTOUR_LEVELS: [f64; 10] = [-0.4, -0.3, -0.2, -0.1, 0.0, 0.25, 0.5, 0.75,
 /// Output: the run options, which have not created a folder yet, the grid size, and the scoring policy.
 /// Errors: an input error for an unknown option, a missing value, or a value outside its domain.
 fn parse_arguments(
-    arguments: impl IntoIterator<Item = String>,
+    arguments: impl IntoIterator<Item = OsString>,
 ) -> Result<Option<(RunOptions, usize, DeficitScoringPolicy)>> {
     let mut run = RunOptions::new(
         env!("CARGO_BIN_NAME"),
@@ -71,6 +73,9 @@ fn parse_arguments(
         if run.accept(&flag, &mut inputs)? {
             continue;
         }
+        // Every option name is ASCII, so the lossy text of a non-Unicode word matches no option and only shows in
+        // the error message.
+        let flag = flag.to_string_lossy().into_owned();
         if flag == "--help" || flag == "-h" {
             // The help text prints before a run starts, so no run folder records it.
             println!(
@@ -86,6 +91,7 @@ fn parse_arguments(
         }
         let value = inputs
             .next()
+            .map(|value| value.to_string_lossy().into_owned())
             .ok_or_else(|| DesignOptError::InvalidInput(format!("{flag} requires a value")))?;
         match flag.as_str() {
             "--grid-size" => {
@@ -152,7 +158,8 @@ fn deficits_of(measures: &Array2<f64>) -> Result<(Array2<f64>, Array1<f64>)> {
 /// The run returns an error when a label differs from `deficit_1 <= 0 and deficit_2 <= 0`, or when the default
 /// policy scores the worked examples `[2.5, 2.5]` and `[4, 4]` other than `-0.5` and `sqrt(2)` within `1e-12`.
 fn main() -> Result<()> {
-    let Some((run, grid_size, policy)) = parse_arguments(std::env::args().skip(1))? else {
+    // `args_os` keeps a word that is not valid Unicode as an `OsString`; `args` would panic on it.
+    let Some((run, grid_size, policy)) = parse_arguments(std::env::args_os().skip(1))? else {
         return Ok(());
     };
     let out = run.start()?;

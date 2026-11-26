@@ -60,6 +60,7 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+use std::ffi::OsString;
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -140,17 +141,22 @@ fn print_usage() {
 }
 
 /// Parse a value of one option, or return an error that names the option.
-fn parse<T: std::str::FromStr>(flag: &str, value: Option<String>) -> Result<T, Error> {
+///
+/// A value that is not valid Unicode keeps its lossy text, which parses as no number or name, so it is an
+/// input error.
+fn parse<T: std::str::FromStr>(flag: &str, value: Option<OsString>) -> Result<T, Error> {
     value
         .ok_or_else(|| format!("{flag} requires a value"))?
+        .to_string_lossy()
         .parse()
         .map_err(|_| format!("{flag} has an invalid value").into())
 }
 
 /// Parse a figure size `WIDTHxHEIGHT` of two positive integers in pixels, such as `640x440`.
 /// Return an error with an example for a missing value or another form.
-fn parse_figure_size(value: Option<String>) -> Result<[u32; 2], Error> {
-    let size = value.as_deref().and_then(|text| {
+fn parse_figure_size(value: Option<OsString>) -> Result<[u32; 2], Error> {
+    let size = value.and_then(|value| {
+        let text = value.to_string_lossy();
         let (width, height) = text.split_once('x')?;
         let width: u32 = width.parse().ok()?;
         let height: u32 = height.parse().ok()?;
@@ -160,9 +166,9 @@ fn parse_figure_size(value: Option<String>) -> Result<[u32; 2], Error> {
 }
 
 /// Parse a positive allowance, or `inf` for no allowance.
-fn parse_allowance(flag: &str, value: Option<String>) -> Result<Option<usize>, Error> {
-    match value.as_deref() {
-        Some("inf") => Ok(None),
+fn parse_allowance(flag: &str, value: Option<OsString>) -> Result<Option<usize>, Error> {
+    match value {
+        Some(text) if text == "inf" => Ok(None),
         _ => Ok(Some(parse(flag, value)?)),
     }
 }
@@ -171,7 +177,8 @@ fn parse_allowance(flag: &str, value: Option<String>) -> Result<Option<usize>, E
 /// Reading the options creates no file.
 /// Return an error for an unknown option, a missing or repeated value, or an invalid value.
 fn arguments() -> Result<Arguments, Error> {
-    let inputs: Vec<String> = std::env::args().skip(1).collect();
+    // `args_os` keeps a word that is not valid Unicode as an `OsString`; `args` would panic on it.
+    let inputs: Vec<OsString> = std::env::args_os().skip(1).collect();
     let mut parsed = Arguments {
         catalogue_folder: None,
         options: if inputs.iter().any(|input| input == "--fast-first-run") {
@@ -193,13 +200,16 @@ fn arguments() -> Result<Arguments, Error> {
         if parsed.run.accept(&flag, &mut rest)? {
             continue;
         }
+        // Every option name is ASCII, so the lossy text of a non-Unicode word matches no option and only shows in
+        // the error message.
+        let flag = flag.to_string_lossy().into_owned();
         let options = &mut parsed.options;
         match flag.as_str() {
             "--catalogue-folder" => {
                 // A missing value must not consume the next option, as for --output.
                 let folder = rest
                     .next()
-                    .filter(|folder| !folder.starts_with("--"))
+                    .filter(|folder| !folder.to_string_lossy().starts_with("--"))
                     .ok_or("--catalogue-folder requires a directory")?;
                 if parsed
                     .catalogue_folder

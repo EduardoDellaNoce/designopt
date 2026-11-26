@@ -25,6 +25,7 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+use std::ffi::OsString;
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -69,7 +70,8 @@ struct Arguments {
 /// Return an input error for an unknown option, a missing value, or a seed that does not parse.
 /// Reading creates no file.
 fn arguments() -> Result<Option<Arguments>> {
-    let inputs: Vec<String> = std::env::args().skip(1).collect();
+    // `args_os` keeps a word that is not valid Unicode as an `OsString`; `args` would panic on it.
+    let inputs: Vec<OsString> = std::env::args_os().skip(1).collect();
     let mut options = if inputs.iter().any(|input| input == "--fast-first-run") {
         BeadSlideStudyOptions::fast_first_run()
     } else {
@@ -88,6 +90,9 @@ fn arguments() -> Result<Option<Arguments>> {
         if run.accept(&flag, &mut inputs)? {
             continue;
         }
+        // Every option name is ASCII, so the lossy text of a non-Unicode word matches no option and only shows in
+        // the error message.
+        let flag = flag.to_string_lossy().into_owned();
         match flag.as_str() {
             "--help" | "-h" => {
                 let defaults = BeadSlideStudyOptions::default();
@@ -110,9 +115,12 @@ fn arguments() -> Result<Option<Arguments>> {
                 continue;
             }
             "--seed" => {
-                let value = inputs.next().ok_or_else(|| {
-                    DesignOptError::InvalidInput("--seed requires a value".into())
-                })?;
+                let value = inputs
+                    .next()
+                    .map(|value| value.to_string_lossy().into_owned())
+                    .ok_or_else(|| {
+                        DesignOptError::InvalidInput("--seed requires a value".into())
+                    })?;
                 options.seed = value.parse().map_err(|_| {
                     DesignOptError::InvalidInput(format!(
                         "--seed cannot read the value {value:?}; use a nonnegative integer"

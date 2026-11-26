@@ -76,6 +76,7 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+use std::ffi::OsString;
 use std::time::Instant;
 
 use designopt_core::{DesignOptError, Result, format_general};
@@ -147,7 +148,7 @@ const HELP_USAGE: &str = "Compare five constrained searches on the Rosenbrock va
 /// starts no run. Errors: an input error for an unknown option, a missing value, or a value outside its
 /// domain.
 fn parse_arguments(
-    arguments: impl IntoIterator<Item = String>,
+    arguments: impl IntoIterator<Item = OsString>,
 ) -> Result<Option<(RunOptions, Settings)>> {
     let mut run = RunOptions::new(
         env!("CARGO_BIN_NAME"),
@@ -167,6 +168,9 @@ fn parse_arguments(
         if run.accept(&flag, &mut inputs)? {
             continue;
         }
+        // Every option name is ASCII, so the lossy text of a non-Unicode word matches no option and only shows in
+        // the error message.
+        let flag = flag.to_string_lossy().into_owned();
         if flag == "--relative-move-limit" {
             settings.relative_move_limit = true;
             continue;
@@ -178,6 +182,7 @@ fn parse_arguments(
         }
         let text = inputs
             .next()
+            .map(|value| value.to_string_lossy().into_owned())
             .ok_or_else(|| DesignOptError::InvalidInput(format!("{flag} requires a value")))?;
         match flag.as_str() {
             "--initial-design" => {
@@ -240,7 +245,8 @@ fn parse_arguments(
 /// The searches use no random numbers. The lesson returns a numerical error when one of the checks of
 /// the module documentation fails.
 fn main() -> Result<()> {
-    let Some((run, settings)) = parse_arguments(std::env::args().skip(1))? else {
+    // `args_os` keeps a word that is not valid Unicode as an `OsString`; `args` would panic on it.
+    let Some((run, settings)) = parse_arguments(std::env::args_os().skip(1))? else {
         return Ok(());
     };
     let max_iterations = settings.max_iterations;

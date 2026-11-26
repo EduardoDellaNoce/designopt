@@ -479,6 +479,13 @@ records appear live and in `Console Output.txt`. Native seeds do not reproduce t
   lesson options with their defaults, and the common lines of `help_text`. Before, these lessons rejected `--help` as
   an unknown option (exit code 1). The test `every_lesson_prints_its_help_and_starts_no_run` runs every binary of
   `src/bin` with `--help`.
+- Every lesson reads its command words with `std::env::args_os`: a word that is not valid Unicode is an input error,
+  and `--output` accepts such a directory. Before, the lessons that read `std::env::args` panicked (exit code 101).
+  The 31 lessons that read `std::env::args` pass each word unchanged to `RunOptions::accept` and match their own
+  options and values on its lossy text; the case table of `tutorial_07_batch_analysis --cases` and the catalogue
+  folder of `application_uav_product_family --catalogue-folder` keep their operating-system path. The test
+  `every_lesson_rejects_a_non_unicode_word_as_an_input_error` runs every binary of `src/bin` with `--no-save` and
+  such a word.
 
 ### Point-optimization lessons (breaking)
 

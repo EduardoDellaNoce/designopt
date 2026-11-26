@@ -40,6 +40,8 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+use std::ffi::OsString;
+
 use designopt_core::{DesignOptError, Result, format_general};
 use designopt_examples::progress_views::{
     constraint_replay, gradient_steps, line_search_replay, save_frames,
@@ -157,7 +159,7 @@ const HELP_USAGE: &str = "Replay three point searches in the progress views: gra
 /// `-h`, which prints the options and starts no run. Errors: an input error for an unknown option, a
 /// missing value, or a limit that is not a positive integer.
 fn parse_arguments(
-    arguments: impl IntoIterator<Item = String>,
+    arguments: impl IntoIterator<Item = OsString>,
 ) -> Result<Option<(RunOptions, usize)>> {
     let mut run = RunOptions::new(
         env!("CARGO_BIN_NAME"),
@@ -172,6 +174,9 @@ fn parse_arguments(
         if run.accept(&flag, &mut inputs)? {
             continue;
         }
+        // Every option name is ASCII, so the lossy text of a non-Unicode word matches no option and only shows in
+        // the error message.
+        let flag = flag.to_string_lossy().into_owned();
         if flag == "--help" || flag == "-h" {
             // The help text prints before a run starts, so no run folder records it.
             println!("{}", run.help_text(HELP_USAGE));
@@ -185,6 +190,7 @@ fn parse_arguments(
         }
         let text = inputs
             .next()
+            .map(|value| value.to_string_lossy().into_owned())
             .ok_or_else(|| DesignOptError::InvalidInput(format!("{flag} requires a value")))?;
         max_iterations = text
             .parse::<usize>()
@@ -203,7 +209,8 @@ fn parse_arguments(
 ///
 /// The lesson returns a numerical error when the SQP design is not within `1e-6` of `[1.5, 0.5]`.
 fn main() -> Result<()> {
-    let Some((run, max_iterations)) = parse_arguments(std::env::args().skip(1))? else {
+    // `args_os` keeps a word that is not valid Unicode as an `OsString`; `args` would panic on it.
+    let Some((run, max_iterations)) = parse_arguments(std::env::args_os().skip(1))? else {
         return Ok(());
     };
     // The views need the retained records, derivatives, and line searches (the defaults).

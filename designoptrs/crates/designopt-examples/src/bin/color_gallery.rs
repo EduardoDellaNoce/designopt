@@ -35,6 +35,7 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+use std::ffi::OsString;
 use std::fmt::Write as _;
 
 use designopt_core::{DesignOptError, Result};
@@ -90,7 +91,7 @@ struct Tile<'a> {
 /// Output: the run options, which have not created a folder yet, and the level count.
 /// Errors: an input error for an unknown option, a missing value, or a value outside its domain.
 fn parse_arguments(
-    arguments: impl IntoIterator<Item = String>,
+    arguments: impl IntoIterator<Item = OsString>,
 ) -> Result<Option<(RunOptions, usize)>> {
     let mut run = RunOptions::new(
         env!("CARGO_BIN_NAME"),
@@ -105,6 +106,9 @@ fn parse_arguments(
         if run.accept(&flag, &mut inputs)? {
             continue;
         }
+        // Every option name is ASCII, so the lossy text of a non-Unicode word matches no option and only shows in
+        // the error message.
+        let flag = flag.to_string_lossy().into_owned();
         match flag.as_str() {
             "--help" | "-h" => {
                 // The help text prints before a run starts, so no run folder records it.
@@ -118,9 +122,12 @@ fn parse_arguments(
                 return Ok(None);
             }
             "--number-levels" => {
-                let text = inputs.next().ok_or_else(|| {
-                    DesignOptError::InvalidInput(format!("{flag} requires a value"))
-                })?;
+                let text = inputs
+                    .next()
+                    .map(|value| value.to_string_lossy().into_owned())
+                    .ok_or_else(|| {
+                        DesignOptError::InvalidInput(format!("{flag} requires a value"))
+                    })?;
                 number_levels = text.parse().map_err(|_| {
                     DesignOptError::InvalidInput(format!("{flag} cannot read the value {text:?}"))
                 })?;
@@ -148,7 +155,8 @@ fn parse_arguments(
 /// each. With an odd `N`, the middle row of `signed` is the grey `SIGNED_ZERO_COLOR`. The run returns an error
 /// when one of these checks fails.
 fn main() -> Result<()> {
-    let Some((run, number_levels)) = parse_arguments(std::env::args().skip(1))? else {
+    // `args_os` keeps a word that is not valid Unicode as an `OsString`; `args` would panic on it.
+    let Some((run, number_levels)) = parse_arguments(std::env::args_os().skip(1))? else {
         return Ok(());
     };
     let out = run.start()?;

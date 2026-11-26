@@ -27,6 +27,7 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+use std::ffi::OsString;
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -69,7 +70,8 @@ fn parse_list<T: std::str::FromStr>(flag: &str, value: &str) -> Result<Vec<T>> {
 /// Return an input error for an unknown option, a missing value, or a value that does not parse.
 /// The study checks the domains of the values (for example, positive divisions). Reading creates no file.
 fn arguments() -> Result<Option<Arguments>> {
-    let inputs: Vec<String> = std::env::args().skip(1).collect();
+    // `args_os` keeps a word that is not valid Unicode as an `OsString`; `args` would panic on it.
+    let inputs: Vec<OsString> = std::env::args_os().skip(1).collect();
     let mut options = if inputs.iter().any(|input| input == "--fast-first-run") {
         ContinuousAreaStudyOptions::fast_first_run()
     } else {
@@ -88,6 +90,9 @@ fn arguments() -> Result<Option<Arguments>> {
         if run.accept(&flag, &mut inputs)? {
             continue;
         }
+        // Every option name is ASCII, so the lossy text of a non-Unicode word matches no option and only shows in
+        // the error message.
+        let flag = flag.to_string_lossy().into_owned();
         match flag.as_str() {
             "--help" | "-h" => {
                 let defaults = ContinuousAreaStudyOptions::default();
@@ -139,6 +144,7 @@ fn arguments() -> Result<Option<Arguments>> {
         }
         let value = inputs
             .next()
+            .map(|value| value.to_string_lossy().into_owned())
             .ok_or_else(|| DesignOptError::InvalidInput(format!("{flag} requires a value")))?;
         match flag.as_str() {
             "--seeds" => options.seeds = parse_list(&flag, &value)?,

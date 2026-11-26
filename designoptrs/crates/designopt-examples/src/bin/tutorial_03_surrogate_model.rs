@@ -48,6 +48,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use std::cell::Cell;
+use std::ffi::OsString;
 use std::time::Instant;
 
 use designopt_core::{
@@ -163,7 +164,8 @@ fn positive(flag: &str, value: &str) -> Result<usize> {
 /// `--help` prints the options and returns `None`. Return an input error for an unknown option, a missing
 /// value, or a value outside its domain. Reading creates no file.
 fn arguments() -> Result<Option<(Settings, RunOptions)>> {
-    let inputs: Vec<String> = std::env::args().skip(1).collect();
+    // `args_os` keeps a word that is not valid Unicode as an `OsString`; `args` would panic on it.
+    let inputs: Vec<OsString> = std::env::args_os().skip(1).collect();
     let mut settings = Settings::default();
     if inputs.iter().any(|input| input == "--fast-first-run") {
         settings.iterations = 10;
@@ -181,6 +183,9 @@ fn arguments() -> Result<Option<(Settings, RunOptions)>> {
         if run.accept(&flag, &mut inputs)? {
             continue;
         }
+        // Every option name is ASCII, so the lossy text of a non-Unicode word matches no option and only shows in
+        // the error message.
+        let flag = flag.to_string_lossy().into_owned();
         match flag.as_str() {
             "--help" | "-h" => {
                 // The help text prints before a run starts, so no run folder records it.
@@ -205,6 +210,7 @@ fn arguments() -> Result<Option<(Settings, RunOptions)>> {
         }
         let value = inputs
             .next()
+            .map(|value| value.to_string_lossy().into_owned())
             .ok_or_else(|| DesignOptError::InvalidInput(format!("{flag} requires a value")))?;
         match flag.as_str() {
             "--seed" => settings.seed = parse(&flag, &value)?,

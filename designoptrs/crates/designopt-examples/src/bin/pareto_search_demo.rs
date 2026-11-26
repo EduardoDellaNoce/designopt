@@ -28,6 +28,7 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+use std::ffi::OsString;
 use std::time::Instant;
 
 use designopt_core::{DesignOptError, Result};
@@ -76,7 +77,7 @@ fn search_record(demo: &ParetoDemoResult) -> Value {
 /// and starts no run. Errors: an input error for an unknown option, a missing value, a value that is not a
 /// nonnegative integer, or a population size below two.
 fn parse_arguments(
-    arguments: impl IntoIterator<Item = String>,
+    arguments: impl IntoIterator<Item = OsString>,
 ) -> Result<Option<(RunOptions, u64, ParetoDemoOptions)>> {
     let mut run = RunOptions::new(
         env!("CARGO_BIN_NAME"),
@@ -92,6 +93,9 @@ fn parse_arguments(
         if run.accept(&flag, &mut inputs)? {
             continue;
         }
+        // Every option name is ASCII, so the lossy text of a non-Unicode word matches no option and only shows in
+        // the error message.
+        let flag = flag.to_string_lossy().into_owned();
         if flag == "--help" || flag == "-h" {
             // The help text prints before a run starts, so no run folder records it.
             println!(
@@ -107,6 +111,7 @@ fn parse_arguments(
         }
         let text = inputs
             .next()
+            .map(|value| value.to_string_lossy().into_owned())
             .ok_or_else(|| DesignOptError::InvalidInput(format!("{flag} requires a value")))?;
         let number = |text: &str| {
             text.parse::<u64>().map_err(|_| {
@@ -142,7 +147,8 @@ fn parse_arguments(
 ///
 /// The searches are random evidence, so no check of this lesson returns an error.
 fn main() -> Result<()> {
-    let Some((run, seed, options)) = parse_arguments(std::env::args().skip(1))? else {
+    // `args_os` keeps a word that is not valid Unicode as an `OsString`; `args` would panic on it.
+    let Some((run, seed, options)) = parse_arguments(std::env::args_os().skip(1))? else {
         return Ok(());
     };
     let out = run.start()?;

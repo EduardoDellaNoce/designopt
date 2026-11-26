@@ -36,6 +36,7 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+use std::ffi::OsString;
 use std::str::FromStr;
 
 use designopt_core::{DesignOptError, Result, format_general};
@@ -199,9 +200,10 @@ fn truss_cases() -> Vec<CaseData> {
 
 /// Read the next word after `flag` as a value of type `T`.
 /// Return an input error that names the flag when the value is missing or does not parse.
-fn value_of<T: FromStr>(flag: &str, inputs: &mut impl Iterator<Item = String>) -> Result<T> {
+fn value_of<T: FromStr>(flag: &str, inputs: &mut impl Iterator<Item = OsString>) -> Result<T> {
     let text = inputs
         .next()
+        .map(|value| value.to_string_lossy().into_owned())
         .ok_or_else(|| DesignOptError::InvalidInput(format!("{flag} requires a value")))?;
     text.parse()
         .map_err(|_| DesignOptError::InvalidInput(format!("{flag} cannot read the value {text:?}")))
@@ -215,7 +217,7 @@ fn value_of<T: FromStr>(flag: &str, inputs: &mut impl Iterator<Item = String>) -
 /// Output: the run options, which have not created a folder yet, and the deformation scale.
 /// Errors: an input error for an unknown option, a missing value, or a value outside its domain.
 fn parse_arguments(
-    arguments: impl IntoIterator<Item = String>,
+    arguments: impl IntoIterator<Item = OsString>,
 ) -> Result<Option<(RunOptions, f64)>> {
     let mut run = RunOptions::new(
         env!("CARGO_BIN_NAME"),
@@ -230,6 +232,9 @@ fn parse_arguments(
         if run.accept(&flag, &mut inputs)? {
             continue;
         }
+        // Every option name is ASCII, so the lossy text of a non-Unicode word matches no option and only shows in
+        // the error message.
+        let flag = flag.to_string_lossy().into_owned();
         match flag.as_str() {
             "--help" | "-h" => {
                 // The help text prints before a run starts, so no run folder records it.
@@ -399,7 +404,8 @@ fn check_cases(cases: &[SolvedCase]) -> Result<()> {
 /// the equilibrium of reactions and loads. The run returns an error when a check of `check_cases` fails.
 /// Limits: pin joints, linear elasticity, axial action, and small displacements define the model's domain.
 fn main() -> Result<()> {
-    let Some((run, deformation_scale)) = parse_arguments(std::env::args().skip(1))? else {
+    // `args_os` keeps a word that is not valid Unicode as an `OsString`; `args` would panic on it.
+    let Some((run, deformation_scale)) = parse_arguments(std::env::args_os().skip(1))? else {
         return Ok(());
     };
     let out = run.start()?;

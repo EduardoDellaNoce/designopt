@@ -80,6 +80,7 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+use std::ffi::OsString;
 use std::time::Instant;
 
 use designopt_core::{DesignBox, DesignOptError, Result};
@@ -171,7 +172,7 @@ const HELP_USAGE: &str = "Compare three population searches on the Himmelblau fu
 /// `--help` or `-h`, which prints the options and starts no run. Errors: an input error for an unknown
 /// option, a missing value, or a value outside its domain.
 fn parse_arguments(
-    arguments: impl IntoIterator<Item = String>,
+    arguments: impl IntoIterator<Item = OsString>,
 ) -> Result<Option<(RunOptions, Settings)>> {
     let mut run = RunOptions::new(
         env!("CARGO_BIN_NAME"),
@@ -198,6 +199,9 @@ fn parse_arguments(
         if run.accept(&flag, &mut inputs)? {
             continue;
         }
+        // Every option name is ASCII, so the lossy text of a non-Unicode word matches no option and only shows in
+        // the error message.
+        let flag = flag.to_string_lossy().into_owned();
         if flag == "--help" || flag == "-h" {
             // The help text prints before a run starts, so no run folder records it.
             println!("{}", run.help_text(HELP_USAGE));
@@ -205,6 +209,7 @@ fn parse_arguments(
         }
         let text = inputs
             .next()
+            .map(|value| value.to_string_lossy().into_owned())
             .ok_or_else(|| DesignOptError::InvalidInput(format!("{flag} requires a value")))?;
         let integer = |minimum: u64| {
             text.parse::<u64>()
@@ -267,7 +272,8 @@ fn parse_arguments(
 /// The wells that the searches reach are random outcomes. The lesson returns a numerical error only
 /// when a returned design lies outside the box.
 fn main() -> Result<()> {
-    let Some((run, settings)) = parse_arguments(std::env::args().skip(1))? else {
+    // `args_os` keeps a word that is not valid Unicode as an `OsString`; `args` would panic on it.
+    let Some((run, settings)) = parse_arguments(std::env::args_os().skip(1))? else {
         return Ok(());
     };
     let population = |population_size: usize| PopulationOptions {
