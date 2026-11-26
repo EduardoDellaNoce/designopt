@@ -69,6 +69,19 @@
   design), and `Results.json`. New options `--fast-first-run` (100 samples, 5 iterations per phase), `--help`,
   `--diagnostics` (the iteration lines of each search), and `--no-show`; the log threshold is `Info`, as its
   DesignOptPy script. `binary_arguments` passes `--fast-first-run` to the qualification run.
+- **Breaking (lesson):** `tutorial_09_component_solution_space` now teaches the coupled components `{[x1, x3], x2}`
+  in the sphere of radius 5 (DesignOptPy tutorial 09) instead of two one-variable components. The search uses a
+  planar region (slack 0.5, stated explicitly) for `[x1, x3]` and a corner-removal interval for `x2`, 300 samples and
+  20 + 20 fixed iterations, and the seed 19. It prints `Component search: REASON, N iterations`, both component
+  measures beside the analytic disk area 52.3599 and interval length 5.7735 (with `exact` and the standard error of
+  each), the comparison of the product with the analytic disk-times-interval product 302.2999 (10000 validation
+  designs, seed 919), and the analytic product. A saved run writes `components.svg` (each region from
+  `region_slice` and its definition samples with the analytic disk or interval ends, drawn with `overlay_svg`),
+  `metrics/*.svg` (`sso_metric_views` with the reference "largest disk-and-interval product"),
+  `evolution/Component0/Iterations.svg` (up to six evenly spaced iterations of the first component, on a grid of
+  101 x 101 nodes per region), and `Results.json`. The default search takes minutes in the debug build; the new
+  option `--fast-first-run` uses 100 samples and 5 + 5 iterations, and `binary_arguments` passes it to the
+  qualification run. `--help` lists the options; the per-iteration lines print only with `--diagnostics`.
 
 - `inspect_optimization_decisions` adds Bayesian optimization on the Forrester function `(6x - 2)^2 sin(12x - 4)`
   and saves its progress frames, as the DesignOptPy lesson does. The new section calls

@@ -208,21 +208,29 @@ The defining algorithm calls and decisions remain visible in each file.
 | 06 | [tutorial_06_point_optimization](src/bin/tutorial_06_point_optimization.rs) | Minimize a bounded quadratic with steepest descent and a line search. Inspect a one-call pattern search. | The exact minimum is `[1,-2]`. A feasible incumbent returned by a work limit does not establish an optimum. |
 | 07 | [tutorial_07_batch_analysis](src/bin/tutorial_07_batch_analysis.rs) | Compare sample counts using the same initial generator state. | The uniform `[0,1)` mean is 0.5. Its sample-mean standard error is `sqrt(1/(12*n))`. One comparison gives no significance claim. |
 | 08 | [tutorial_08_requirement_spaces](src/bin/tutorial_08_requirement_spaces.rs) | Separate performance satisfaction, physical feasibility, acceptance, and usefulness on four controlled rows. Then search a box under each rule Omega0 to Omega3 in a problem with a ball of good designs and a ball of physically feasible designs, validate each box (sampled purity and useful fraction), and draw the four boxes with both balls. `--fast-first-run` uses 100 samples and 5 iterations per phase. | Four input rows cover every performance/physical label combination. The selected rule changes labels, not physical evidence. No closed-form box exists, so the table has no reference or ratio; purity and useful fraction are Monte Carlo estimates. |
-| 09 | [tutorial_09_component_solution_space](src/bin/tutorial_09_component_solution_space.rs) | Search the Cartesian product of separate planar and corner-removal components. Validate sampled combinations. | Exact acceptable component lengths are two and one. Planar measures can be estimates. Finite samples do not certify all combinations. |
+| 09 | [tutorial_09_component_solution_space](src/bin/tutorial_09_component_solution_space.rs) | Search the coupled components `{[x1, x3], x2}` in the sphere of radius 5: a planar region for `[x1, x3]` and a corner-removal interval for `x2`. Validate sampled combinations and compare the product with the analytic product. A saved run draws both components with their definition samples, the convergence views, and the evolution of the first component, and writes `Results.json`. `--fast-first-run` uses 100 samples and 5 iterations per phase. | The best disk-times-interval product has the disk radius `5*sqrt(2/3)`, the interval half-width `5/sqrt(3)`, and the volume 302.30. The product volume is a Monte Carlo estimate unless both component measures are exact, so a ratio above one proves bad designs only for an exact product. Finite samples do not certify all combinations. |
 
 The sequence corresponds to the concepts in the DesignOptPy tutorials.
 These native lessons use current Rust interfaces and explicit native algorithm choices.
 Tutorial 07 uses uniform samples rather than normal samples, with its corresponding analytic standard error.
 These choices preserve the learning objective. They do not claim numerical or feature parity.
 
-Tutorial 09 uses the lesson budget of the DesignOptPy component tutorial: 100 model rows per iteration,
-five growth iterations, and three consolidation iterations. It keeps the library measure settings.
+Tutorial 09 uses the lesson budget of the DesignOptPy component tutorial: 300 model rows per iteration and
+20 exploration and 20 consolidation iterations, or 100 rows and 5 + 5 iterations with `--fast-first-run`.
+The default search takes minutes in the debug build, so start with the fast first run or add `--release`.
+It keeps the library measure settings and states the planar trimming slack 0.5 explicitly.
 Its printed workload states these choices.
-It prints the product measure as unavailable if the initial geometry work limit prevents measurement.
+It prints a component measure as unavailable if the initial geometry work limit prevents measurement.
 An unavailable measure is distinct from a measured zero. The typed termination remains visible.
+Each component measure prints with `exact` and its standard error. Component `i` estimates a Monte Carlo
+measure with the seed `trimming.measure.seed + i`, so the product of the two estimates has no bias from a
+shared stream, but it is still an estimate: its ratio to the analytic product can exceed one by sampling error
+alone. Only an exact product volume above the reference proves that the product holds bad designs.
 The complete cut-direction and anchor search remains enabled.
 Noisy Monte Carlo measure rankings can select different geometry.
 `options.trimming.measure.number_samples` sets the ranking sample count. Fewer samples cost less and can change the retained region.
+The evolution view classifies each drawn region on a grid of 101 x 101 nodes instead of the library default
+(step 0.001), so the figures take seconds; the coarser grid changes only the drawn boundary detail.
 
 The module `ellipses` holds a small requirement-space model in two design variables.
 `two_ellipses_requirement_space(designs, &TwoEllipses)` returns one performance measure and one physical
