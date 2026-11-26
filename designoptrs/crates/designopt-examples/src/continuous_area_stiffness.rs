@@ -7,7 +7,9 @@
 //! The study runs every combination of a division count (area values per bar), a sample count,
 //! and a seed. Each run searches a box and two component solution spaces, then checks each
 //! returned region with independent designs drawn inside it. The plot functions turn the runs
-//! into SVG figures; they write no file. [`case_figures`] gives the figures of one run: the
+//! into SVG figures; they write no file. [`results_settings`] and [`results_record`] build the
+//! `settings` and `results` values of `Results.json` under the DesignOptPy keys; they write no file
+//! either. [`case_figures`] gives the figures of one run: the
 //! component region of each bar, the metric views of each method, and the comparison views of
 //! the methods. The methods of all runs are independent work items, so
 //! `ContinuousAreaStudyOptions::workers` can run them on several threads with the same results.
@@ -48,8 +50,11 @@ use designopt_sso::{
 use ndarray::{Array1, Array2, ArrayView2, Axis, Slice};
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
+use serde_json::{Value, json};
 
+use crate::lesson_records::bounds_record;
 use crate::progress_blocks::{ProgressEvent, for_each_with_progress};
+use crate::run_results::{number, numbers, optional_count, optional_number};
 use crate::sso_figures::{box_run_history, component_run_history, region_slice};
 
 /// The validation generator of a run starts from `(seed + 104729) mod 2^32`, apart from the search draws.
@@ -1003,6 +1008,109 @@ pub fn summary_table(runs: &[ContinuousAreaRun]) -> String {
         }
     }
     table
+}
+
+/// Return the `settings` object of the run results file: the study settings that both implementations share,
+/// under the DesignOptPy keys. `case_figures` is the resolved case-figure choice of the caller.
+///
+/// Inputs: the study options and the case-figure choice of the binary (the flag, and false without a run folder).
+/// Output: an object with 18 keys: `seeds`, `divisions`, and `sample_counts` (lists of integers in the given
+/// order), `bar_lengths` (m), `youngs_moduli` (Pa), and `area_bounds` (m^2) (lists of two floats),
+/// `interpolation_points`, `stiffness_lower_factor` and `stiffness_upper_factor` (floats), `methods` (names in run
+/// order), `iterations`, `growth_rate` (float), `minimum_padding`, `maximum_padding`, `validation_samples`,
+/// `random_truss_count` (integers), `case_figures` (Boolean), and `workers` (integer). A real quantity is a float
+/// also when it is whole, and a count is an integer, so the file keeps the two kinds apart.
+///
+/// Host difference: three option fields have other names than the DesignOptPy keywords. The file writes
+/// `young_moduli` as `youngs_moduli`, `integration_points` as `interpolation_points`, and `iterations_per_phase` as
+/// `iterations`, so the files of both implementations compare equal. `workers` is the thread count here and the
+/// process count in DesignOptPy; the results depend on neither. The Rust-only settings `iteration_log` and
+/// `keep_diagnostics`, and the derived validation seed of each run, are not written. The function writes no file
+/// and cannot fail.
+pub fn results_settings(options: &ContinuousAreaStudyOptions, case_figures: bool) -> Value {
+    let methods: Vec<&str> = options.methods.iter().map(|method| method.name()).collect();
+    json!({
+        "seeds": options.seeds,
+        "divisions": options.divisions,
+        "bar_lengths": numbers(options.bar_lengths),
+        "youngs_moduli": numbers(options.young_moduli),
+        "area_bounds": numbers(options.area_bounds),
+        "interpolation_points": options.integration_points,
+        "stiffness_lower_factor": number(options.stiffness_lower_factor),
+        "stiffness_upper_factor": number(options.stiffness_upper_factor),
+        "methods": methods,
+        "sample_counts": options.sample_counts,
+        "iterations": options.iterations_per_phase,
+        "growth_rate": number(options.growth_rate),
+        "minimum_padding": options.minimum_padding,
+        "maximum_padding": options.maximum_padding,
+        "validation_samples": options.validation_samples,
+        "random_truss_count": options.random_truss_count,
+        "case_figures": case_figures,
+        "workers": options.workers.get(),
+    })
+}
+
+/// Return the `results` object of the run results file: one object per run, with one object per method.
+///
+/// Input: a completed study. Output: `{"runs": [...]}` with one object per run in record order (division count,
+/// then sample count, then seed). A run object holds `divisions`, `samples`, and `seed` (integers) and `methods`,
+/// one object per search in the method order of the run. A method object holds the values of its
+/// [`summary_table`] row under the column names, without `divisions`, `samples`, and `seed`: `method`,
+/// `normalized_measure`, `status`, `validation_draws` and `validation_good` (integers), `purity`, `purity_lower`,
+/// `purity_upper`, and `elapsed_seconds` (full precision). It adds `iterations` (completed iterations, counted
+/// also without retained records) and, for the method `box`, `box` (the bounds of the returned box, m^2).
+///
+/// Value rules: a value that the record holds as unavailable stays unavailable (`{"state": "unavailable"}`):
+/// every validation value without validation draws, and the purity values of a component region that could not be
+/// sampled, whose draw counts are 0, as `Summary.csv` writes `0,0,,,`. A nonfinite normalized measure is
+/// unavailable too, because DesignOptPy reports a nonfinite measure as unavailable. The file holds numbers, text,
+/// and Booleans only; the returned study keeps the regions, the search results, and the validation designs. The
+/// function writes no file and cannot fail.
+pub fn results_record(study: &ContinuousAreaStudy) -> Value {
+    let runs: Vec<Value> = study
+        .runs
+        .iter()
+        .map(|run| {
+            let methods: Vec<Value> = run
+                .methods
+                .iter()
+                .map(|search| {
+                    let validation = search.validation.as_ref();
+                    let interval = validation.and_then(|item| item.purity_interval);
+                    let iterations = match &search.result {
+                        ContinuousAreaSearchResult::Box(result) => result.n_iterations,
+                        ContinuousAreaSearchResult::Components(result) => result.n_iterations,
+                    };
+                    let mut method = json!({
+                        "method": search.method.name(),
+                        "normalized_measure": optional_number(
+                            search.normalized_measure.filter(|value| value.is_finite())
+                        ),
+                        "status": search.result.status(),
+                        "validation_draws": optional_count(validation.map(|item| item.draw_count)),
+                        "validation_good": optional_count(validation.map(|item| item.accepted_count)),
+                        "purity": optional_number(validation.and_then(|item| item.empirical_purity)),
+                        "purity_lower": optional_number(interval.map(|bounds| bounds.0)),
+                        "purity_upper": optional_number(interval.map(|bounds| bounds.1)),
+                        "elapsed_seconds": number(search.elapsed_seconds),
+                        "iterations": iterations,
+                    });
+                    if let ContinuousAreaSearchResult::Box(result) = &search.result {
+                        method["box"] = bounds_record(&result.candidate_box);
+                    }
+                    method
+                })
+                .collect();
+            json!({
+                "divisions": run.divisions,
+                "samples": run.samples,
+                "seed": run.seed,
+                "methods": methods,
+            })
+        })
+        .collect();
+    json!({ "runs": runs })
 }
 
 /// Draw designs uniformly inside the returned region of one search, with a caller-owned generator.

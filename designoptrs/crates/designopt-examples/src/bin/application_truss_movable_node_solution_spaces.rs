@@ -25,7 +25,8 @@
 //! after all studies, the truss figures (SVG): `InitialTruss`, with reference searches the reference
 //! figures, and per study `TrussResult<Label>/InitialTrussBoxComponent` (the initial truss with the box
 //! and component regions at the nodes they move) and `TrussResult<Label>/InitialRandomTrussComponent<k>`
-//! (a truss sampled inside a region, with both deformations); and `Summary.csv` with one row per study and
+//! (a truss sampled inside a region, with both deformations); `Summary.csv` with one row per study and
+//! method; and, as the last result file, `Results.json` with the settings and the values of every study and
 //! method. A spatial truss also saves one camera turn of each truss figure as a frame sequence
 //! `<figure>-rotation/`, which the figure index plays with a slider: 150 frames, or every fifth frame
 //! (30 of 150) for a figure with region layers, because each such frame holds every region triangle;
@@ -50,7 +51,8 @@ use designopt_examples::truss_movable_nodes::{
     MovableNodeSearchMethod, MovableNodeSearchResult, MovableNodeStudyKind,
     MovableNodeStudyOptions, MovableNodeStudyRun, draw_study_trusses, movable_node_displacements,
     movable_node_study_figures, movable_node_truss_figure, run_movable_node_study_with_progress,
-    study_summary_lines, study_summary_table, write_movable_node_figure,
+    study_results_record, study_results_settings, study_summary_lines, study_summary_table,
+    write_movable_node_figure,
 };
 use designopt_examples::{Capabilities, RunOptions, RunOutput, say};
 use designopt_regions::Region;
@@ -140,7 +142,7 @@ fn arguments() -> Result<Option<Arguments>> {
                      --case-figures                 Save the metric views of each method (default)\n\
                      --no-rotating-views            Save no camera turn of the spatial truss figures\n\
                      --no-show                      Save the run folder, but do not open the figure index\n\
-                     --no-save                      Write no file (no run folder, figures, or Summary.csv)\n\
+                     --no-save                      Write no file (no run folder, figures, Summary.csv, or Results.json)\n\
                      --output DIRECTORY             Create the run folder below DIRECTORY instead of RESULTS",
                     defaults.topology.name(),
                     defaults.minimum_padding,
@@ -287,6 +289,9 @@ fn regions(run: &MovableNodeStudyRun, method: MovableNodeSearchMethod) -> Option
 
 /// Save the truss figures of one study: its regions at the nodes they move, and the trusses sampled
 /// inside them, each with both deformations and only the region that it came from.
+///
+/// Output: the region method of the sampled trusses (planar, else corner, else box), or `None` when no
+/// truss was drawn (`count` is 0, or the region could not be sampled). `Results.json` records it.
 #[allow(
     clippy::too_many_arguments,
     reason = "The figure inputs of one study stay explicit in the lesson file."
@@ -300,7 +305,7 @@ fn write_study_trusses(
     count: usize,
     seed: u64,
     rotating_views: bool,
-) -> Result<()> {
+) -> Result<Option<MovableNodeSearchMethod>> {
     let initial = study.initial_design.to_vec();
     let box_space = run.searches.iter().find_map(|search| match &search.result {
         MovableNodeSearchResult::Box(result) => Some(&result.candidate_box),
@@ -336,7 +341,7 @@ fn write_study_trusses(
                 run.kind.name()
             );
         }
-        return Ok(());
+        return Ok(None);
     };
     let digits = count.to_string().len();
     for (index, design) in trusses.designs.rows().into_iter().enumerate() {
@@ -363,12 +368,13 @@ fn write_study_trusses(
             },
         )?;
     }
-    Ok(())
+    Ok(Some(trusses.method))
 }
 
 /// Run the study and print the progress as it occurs: the start lines, the reference searches, the
 /// iteration records, and after each study one line per method. A saved run writes the metric and
-/// comparison views of each study as soon as it ends, then the truss figures and the summary table.
+/// comparison views of each study as soon as it ends, then the truss figures, the summary table, and the
+/// results file.
 ///
 /// Finite sampling estimates the regions and certifies nothing. The genetic algorithm limits bound its
 /// population and generations, not its time. The support wall is drawn at `x = 0` for every topology;
@@ -403,7 +409,9 @@ fn main() -> Result<()> {
     })?;
 
     // Draw the truss figures into the run folder: the initial truss, the reference designs, and the
-    // regions and sampled trusses of each study.
+    // regions and sampled trusses of each study. The method of the sampled trusses of each study goes to
+    // the results file.
+    let mut sampled_methods = Vec::with_capacity(result.studies.len());
     if out.folder().is_some() {
         let study = &result.study;
         let initial = study.initial_design.to_vec();
@@ -464,7 +472,7 @@ fn main() -> Result<()> {
             .random_truss_count
             .unwrap_or(study.random_truss_count);
         for run in &result.studies {
-            write_study_trusses(
+            let sampled_method = write_study_trusses(
                 &out,
                 study,
                 &result.component_layout,
@@ -474,6 +482,7 @@ fn main() -> Result<()> {
                 options.seed,
                 arguments.rotating_views,
             )?;
+            sampled_methods.push(sampled_method);
         }
     }
     say!(
@@ -487,6 +496,17 @@ fn main() -> Result<()> {
             study_summary_table(&result.studies),
         )
         .map_err(|error| DesignOptError::Io(error.to_string()))?;
+        // The results file is the last result file of a saved run. Inside this block `case_figures`
+        // equals the flag.
+        out.write_results(
+            study_results_settings(
+                options,
+                &result.study,
+                case_figures,
+                arguments.rotating_views,
+            ),
+            study_results_record(&result, &sampled_methods)?,
+        )?;
     }
     out.finish()
 }

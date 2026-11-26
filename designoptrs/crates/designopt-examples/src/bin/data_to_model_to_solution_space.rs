@@ -46,9 +46,11 @@
 //! `RESULTS/data_to_model_to_solution_space/YYYY-MM-DD_HH-MM-SS` below the current folder: `Console Output.txt`, copies of
 //! both workbooks, `model_record.json`, `problem_record.json`, and the figures `data_scatter.svg`,
 //! `cross_validation_predictions.svg`, `model_sections.svg`, and (box branch) `solution_box_projections.svg`. The X-Ray
-//! branch exports the X-Ray bundle into the subfolder `xray_data_to_model` instead of the projection figure. The run
-//! then opens the figure index. `--no-show` saves without opening the index, `--no-save` writes no file and builds no
-//! figure, and `--output DIRECTORY` replaces `RESULTS` as the parent of the run folder.
+//! branch exports the X-Ray bundle into the subfolder `xray_data_to_model` instead of the projection figure. The last
+//! result file is `Results.json`, with the settings after the defaults and the numerical outcomes; it names the two
+//! records and the export folder and is written before the analytic checks. The run then opens the figure index.
+//! `--no-show` saves without opening the index, `--no-save` writes no file and builds no figure, and
+//! `--output DIRECTORY` replaces `RESULTS` as the parent of the run folder.
 //!
 //! Options (`--help` lists them): `--data-file FILE` and `--xray-file FILE` (`.xlsx` or `.ods` workbooks with different
 //! file names; defaults: the packaged files), `--quantity-columns I,J` (zero-based measure columns, default `3,4`),
@@ -72,6 +74,10 @@ use designopt_core::{
 use designopt_examples::data_to_model::{
     LinearModelRecord, MODEL_RECORD_FILE, PROBLEM_RECORD_FILE, SURROGATE_EVALUATOR_ID,
     SURROGATE_EVALUATOR_VERSION, XRayProblemRecord, reference_relation,
+};
+use designopt_examples::lesson_records::{bounds_record, box_reason_text};
+use designopt_examples::run_results::{
+    number, numbers, optional_count, optional_number, unavailable,
 };
 use designopt_examples::{Capabilities, RunOptions, say};
 use designopt_io::model_data::read_workbook_model_data;
@@ -102,6 +108,7 @@ use designopt_xray::{
 use ndarray::{Array1, Array2, ArrayView2, Axis};
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
+use serde_json::{Value, json};
 
 /// Result type of this lesson: library, X-Ray, and file errors share one boxed error.
 type LessonResult<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -126,8 +133,9 @@ const HELP: &str = "Data to model to solution space
 --no-save                     Write no file and build no figure
 --output DIRECTORY            Create the run folder below DIRECTORY instead of RESULTS
 
-A plain run saves Console Output.txt, both workbooks, model_record.json, problem_record.json, and the SVG
-figures into RESULTS/data_to_model_to_solution_space/YYYY-MM-DD_HH-MM-SS and opens the figure index.";
+A plain run saves Console Output.txt, both workbooks, model_record.json, problem_record.json, the SVG
+figures, and Results.json into RESULTS/data_to_model_to_solution_space/YYYY-MM-DD_HH-MM-SS and opens the
+figure index.";
 
 /// Lesson inputs after the defaults and the command-line options.
 struct Settings {
@@ -371,7 +379,8 @@ fn surrogate_measures(
 /// close to one. The seed and the box depend on the native random draws and on the native solver.
 ///
 /// Analytic checks (an `Err` when one fails): the record predictions equal the model predictions on the retained rows
-/// within `1e-9 * max(1, |prediction|)`, and the box lies inside the design space.
+/// within `1e-9 * max(1, |prediction|)`, and the box lies inside the design space. A saved run writes `Results.json`
+/// before these checks, so the file stays for inspection when a check fails.
 ///
 /// Limits: the solution spaces describe the model, not the physical system, and the box comes from finite samples.
 fn main() -> LessonResult<()> {
@@ -544,6 +553,11 @@ fn main() -> LessonResult<()> {
 
     let mut session_and_registry = None;
     let mut solution_box = None;
+    // The branch objects of `Results.json`. Each one stays unavailable in the other branch.
+    let mut xray_record = unavailable();
+    let mut seed_search_record = unavailable();
+    let mut termination_reason = unavailable();
+    let mut reference_check = unavailable();
     if settings.use_xray {
         // Step 5: the X-Ray projections of the fitted model. The registry gives each job its own evaluator.
         let mut registry = EvaluatorRegistry::default();
@@ -568,6 +582,11 @@ fn main() -> LessonResult<()> {
             "X-Ray: {projection_count} projections of the fitted model, {} samples per projection.",
             config.samples_per_pair
         );
+        xray_record = json!({
+            "projections": projection_count,
+            "samples_per_projection": config.samples_per_pair,
+            "xray_export": "xray_data_to_model",
+        });
         // The run folder is new, so the bundle folder does not exist yet. The export never replaces a path.
         if let Some(folder) = out.folder() {
             let export = folder.join("xray_data_to_model");
@@ -631,6 +650,13 @@ fn main() -> LessonResult<()> {
             if seed_is_good { "good" } else { "bad" },
             optimum.number_of_evaluations
         );
+        seed_search_record = json!({
+            "design": numbers(seed.iter().copied()),
+            "score": optional_number(optimum.objective),
+            "status": optimum.optimization.status.as_str(),
+            "good": seed_is_good,
+            "model_rows": optimum.number_of_evaluations,
+        });
 
         // Box SSO from the zero-volume box at the seed.
         let initial = DesignBox::new(seed.clone(), seed)?;
@@ -669,6 +695,7 @@ fn main() -> LessonResult<()> {
             100.0 * volume / space_volume,
             reason_text(solution_space.termination_reason)?
         );
+        termination_reason = Value::from(box_reason_text(solution_space.termination_reason));
 
         // Reference check: only the packaged data with its packaged column split follow the reference relation.
         let same_file = |a: &Path, b: &Path| match (a.canonicalize(), b.canonicalize()) {
@@ -726,6 +753,17 @@ fn main() -> LessonResult<()> {
                 "Reference check: unavailable, because no design entered the box."
             ),
         }
+        // A skipped check stays unavailable.
+        reference_check = validation.as_ref().map_or_else(unavailable, |estimate| {
+            json!({
+                "draw_count": estimate.draw_count,
+                "accepted_count": estimate.accepted_count,
+                "empirical_purity": optional_number(estimate.empirical_purity),
+                "purity_interval": estimate
+                    .purity_interval
+                    .map_or_else(unavailable, |(low, high)| numbers([low, high])),
+            })
+        });
         solution_box = Some(candidate);
     }
 
@@ -855,6 +893,42 @@ fn main() -> LessonResult<()> {
         "Elapsed time: {:.1} s.",
         started.elapsed().as_secs_f64()
     );
+    // The results file is the last result file of a saved run. It names the two records and the X-Ray export and
+    // repeats neither. It comes before the analytic checks, so a saved run whose check fails keeps it for
+    // inspection. Without a run folder, the call checks the values and writes nothing.
+    out.write_results(
+        json!({
+            "data_file": settings.data_file.file_name().unwrap_or_default().to_string_lossy(),
+            "xray_file": settings.xray_file.file_name().unwrap_or_default().to_string_lossy(),
+            "quantity_columns": settings.quantity_columns,
+            "include_intercept": settings.include_intercept,
+            "cross_validation_folds": settings.cross_validation_folds,
+            "use_xray": settings.use_xray,
+            "iterations_per_phase": settings.iterations_per_phase,
+            "samples_per_iteration": settings.samples_per_iteration,
+            "seed_max_evaluations": optional_count(settings.seed_max_evaluations),
+            "validation_samples": settings.validation_samples,
+            "seed": settings.seed,
+        }),
+        json!({
+            "data_rows": row_count,
+            "retained_rows": retained.len(),
+            "design_variable_names": data.design_variable_names,
+            "measure_names": data.measure_names,
+            "r_squared": numbers(cross_validation.metrics.r_squared.iter().copied()),
+            "rmse": numbers(cross_validation.metrics.rmse.iter().copied()),
+            "record_prediction_difference": number(difference),
+            "model_record_file": MODEL_RECORD_FILE,
+            "problem_record_file": PROBLEM_RECORD_FILE,
+            "xray": xray_record,
+            "seed_search": seed_search_record,
+            "solution_box": solution_box.as_ref().map_or_else(unavailable, bounds_record),
+            "box_volume": optional_number(solution_box.as_ref().map(DesignBox::volume)),
+            "design_space_volume": number(design_space.volume()),
+            "termination_reason": termination_reason,
+            "reference_check": reference_check,
+        }),
+    )?;
 
     // Analytic checks: a failure is a defect of the records or of the search.
     let mut failures = Vec::new();

@@ -9,7 +9,9 @@
 //! A plain run computes every declared projection without a native window. It saves `Console Output.txt`
 //! into a new run folder `RESULTS/application_crash_workbook/YYYY-MM-DD_HH-MM-SS` below the current folder.
 //! It exports the X-Ray bundle (one SVG figure per pair, CSV results, and a portable JSON session) into
-//! the new subfolder `xray_crash_workbook` of the run folder, then opens the figure index of the SVG figures.
+//! the new subfolder `xray_crash_workbook` of the run folder. Its last result file is `Results.json`, with the
+//! settings and the number of computed projections; it names the export folder and repeats no sample. The run then
+//! opens the figure index of the SVG figures.
 //! With `--gui`, the native window with the computed projections opens instead of the figure index.
 //! The index is still saved. The window blocks until it closes.
 //! `--no-show` saves without opening the index, `--no-save` writes no file, and `--output DIRECTORY`
@@ -24,8 +26,10 @@ use designopt_examples::crash_xray::{
     CRASH_EVALUATOR_ID, CRASH_EVALUATOR_VERSION, apply_monitor_override, check_crash_declarations,
     crash_registry,
 };
+use designopt_examples::run_results::optional_count;
 use designopt_examples::{Capabilities, RunOptions, say};
 use designopt_xray::{JobControl, XRayDomain, XRayError, XRaySession, compute_projections};
+use serde_json::json;
 
 /// Explicit launcher inputs and the run options. Without `--gui`, the launcher creates no window.
 struct Arguments {
@@ -67,7 +71,7 @@ fn arguments() -> designopt_xray::Result<Option<Arguments>> {
             "--help" | "-h" => {
                 // The help text prints before a run starts, so no run folder records it.
                 println!(
-                    "Native crash workbook\n\n--workbook FILE     Override the packaged workbook with an .xlsx or .ods X-Ray workbook that declares\n                    the five crash variables, one impact speed, and three quantities\n--gui               Open the optional native GUI after the run instead of the figure index; requires --features gui\n--samples N         Explicit positive projection sample override\n--monitor N         One-based display monitor; replaces the workbook value (the last monitor when N exceeds the count)\n--seed N            Native random seed (default 31)\n--no-show           Save the run folder, but do not open the figure index\n--no-save           Write no file (no run folder and no X-Ray bundle)\n--output DIRECTORY  Create the run folder below DIRECTORY instead of RESULTS\n\nA plain run saves Console Output.txt and the X-Ray bundle (CSV, JSON, and SVG) into\nRESULTS/application_crash_workbook/YYYY-MM-DD_HH-MM-SS and opens the figure index."
+                    "Native crash workbook\n\n--workbook FILE     Override the packaged workbook with an .xlsx or .ods X-Ray workbook that declares\n                    the five crash variables, one impact speed, and three quantities\n--gui               Open the optional native GUI after the run instead of the figure index; requires --features gui\n--samples N         Explicit positive projection sample override\n--monitor N         One-based display monitor; replaces the workbook value (the last monitor when N exceeds the count)\n--seed N            Native random seed (default 31)\n--no-show           Save the run folder, but do not open the figure index\n--no-save           Write no file (no run folder, X-Ray bundle, or Results.json)\n--output DIRECTORY  Create the run folder below DIRECTORY instead of RESULTS\n\nA plain run saves Console Output.txt, the X-Ray bundle (CSV, JSON, and SVG), and Results.json into\nRESULTS/application_crash_workbook/YYYY-MM-DD_HH-MM-SS and opens the figure index."
                 );
                 return Ok(None);
             }
@@ -132,8 +136,9 @@ fn arguments() -> designopt_xray::Result<Option<Arguments>> {
 /// The model uses SI units, constant collapse forces, and one nonnegative impact-speed parameter.
 /// Workbook display controls remain attached to the configuration. A run without a window preserves their values.
 /// The workbook and the overrides are checked before the run folder is created, so invalid input creates no folder.
-/// A saved run exports the X-Ray bundle into a new subfolder of the run folder. Finite projection evidence
-/// does not certify unsampled designs. With `--gui`, the native window opens after the run folder is complete.
+/// A saved run exports the X-Ray bundle into a new subfolder of the run folder and then writes `Results.json`.
+/// Finite projection evidence does not certify unsampled designs. With `--gui`, the native window opens after the
+/// run folder is complete.
 fn main() -> designopt_xray::Result<()> {
     let Some(arguments) = arguments()? else {
         return Ok(());
@@ -199,6 +204,8 @@ fn main() -> designopt_xray::Result<()> {
         projections.evaluation_batches,
         projections.elapsed_seconds
     );
+    // The commit moves the record, so the count is read before it.
+    let projection_count = projections.projections.len();
     session.commit_projections(projections)?;
     // The run folder is new, so the bundle folder does not exist yet. The export never replaces a path.
     if let Some(folder) = out.folder() {
@@ -206,6 +213,21 @@ fn main() -> designopt_xray::Result<()> {
             say!(out, "Export: {}", path.display());
         }
     }
+    // The results file is the last result file of a saved run. The export keeps the configuration and the
+    // samples; the file names the export folder and repeats neither. Without a run folder, it writes nothing.
+    out.write_results(
+        json!({
+            "workbook": arguments.workbook.file_name().unwrap_or_default().to_string_lossy(),
+            "seed": arguments.seed,
+            "monitor": optional_count(arguments.monitor),
+            // Unavailable when the run keeps the workbook value.
+            "number_samples_per_plot": optional_count(arguments.samples),
+        }),
+        json!({
+            "projections": projection_count,
+            "xray_export": "xray_crash_workbook",
+        }),
+    )?;
     out.finish()?;
     // The window shows the committed projections, so it does not compute them again.
     // `arguments()` accepts `--gui` only with the gui feature.

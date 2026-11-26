@@ -401,6 +401,9 @@ records appear live and in `Console Output.txt`. Native seeds do not reproduce t
   the build through `designopt-sso`; one `Cargo.lock` line).
 - `serde_json` (with `float_roundtrip`) moves from `[dev-dependencies]` to `[dependencies]`: the lessons write the
   shared termination spelling and the data-to-model record files. It adds no crate to the build.
+- `application_crash`, `application_crash_workbook`, `application_xray_stored_data`, and `data_to_model_to_solution_space`
+  write `Results.json` into their run folder as their last result file, with the options after defaults and the
+  numerical outcomes, and print `Results: <path>`.
 
 ### Movable-node truss studies (breaking)
 
@@ -440,6 +443,10 @@ records appear live and in `Console Output.txt`. Native seeds do not reproduce t
 - The qualification metadata `binary_arguments` runs both new binaries with `--fast-first-run`.
 - The private iteration-line helpers of `continuous_area_stiffness` are shared within the crate, so both studies print
   one line format. The continuous-area study prints the same lines as before. Result signal: none.
+- A saved run of `application_truss_movable_node_optimization`, `application_truss_movable_node_solution_spaces`, and
+  `application_continuous_area_stiffness` also writes `Results.json`. New functions
+  `truss_movable_nodes::{optimization_results_settings, optimization_results_record, study_results_settings,
+  study_results_record}` and `continuous_area_stiffness::{results_settings, results_record}`.
 
 ### Saved figure formats (`--figure-formats`)
 

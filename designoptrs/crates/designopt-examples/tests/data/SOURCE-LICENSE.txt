@@ -177,6 +177,13 @@ sources of the same repository:
   truss_movable_node_figures.py for the three spatial entries and the rotation
   schedule of its rotating views. The test view_angles_match_the_reference_vector
   in tests/truss_movable_node_studies.rs reads it (1e-12 degrees).
+- G348-continuous-area-results-settings.json: the settings object of the
+  Results.json file that run of examples/application_examples/
+  continuous_area_stiffness.py writes for two cases (the default model and a
+  changed model), read back with read_run_results of designoptpy.core.io. The test results_settings_match_the_reference_vector in
+  tests/continuous_area_stiffness.rs reads it (exact serde_json::Value equality,
+  integer and float kinds included); the description field states the same
+  comparison.
 
 The native tests read these files, so DesignOptRs keeps the DesignOptPy
 behavior without a Python runtime.

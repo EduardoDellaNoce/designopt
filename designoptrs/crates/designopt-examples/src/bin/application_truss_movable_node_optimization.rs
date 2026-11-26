@@ -16,8 +16,9 @@
 //!
 //! A plain run saves into a new run folder `RESULTS/application_truss_movable_node_optimization/YYYY-MM-DD_HH-MM-SS`
 //! below the current folder: `Console Output.txt`, the truss figures (SVG: the initial truss, its
-//! deformation, and each optimal truss beside the initial truss without and with both deformations), and
-//! `Summary.csv` with one row per problem. A spatial truss also saves one camera turn of each figure as a
+//! deformation, and each optimal truss beside the initial truss without and with both deformations),
+//! `Summary.csv` with one row per problem, and `Results.json` with the settings and the values of every
+//! problem, the last result file. A spatial truss also saves one camera turn of each figure as a
 //! frame sequence `<figure>-rotation/` (150 frames), which the figure index plays with a slider;
 //! `--no-rotating-views` skips the turns. Built with `--features gif-export`, the run also saves
 //! `<figure>.gif`. At its end, the run opens the figure index. `--no-show` saves without opening the index,
@@ -37,8 +38,8 @@ use designopt_core::{DesignOptError, Result};
 use designopt_examples::truss_movable_nodes::{
     MovableNodeFigureLayers, MovableNodeOptimizationOptions, MovableNodeSolver,
     MovableNodeStudyKind, movable_node_displacements, movable_node_truss_figure,
-    optimization_summary_table, run_movable_node_optimization_with_progress,
-    write_movable_node_figure,
+    optimization_results_record, optimization_results_settings, optimization_summary_table,
+    run_movable_node_optimization_with_progress, write_movable_node_figure,
 };
 use designopt_examples::{Capabilities, RunOptions, RunOutput, say};
 use designopt_point::workflow::MappedOptimizationResult;
@@ -99,7 +100,7 @@ fn arguments() -> Result<Option<Arguments>> {
                      --seed N                   Seed of the genetic algorithm, below 2^32 (default {})\n\
                      --no-rotating-views        Save no camera turn of the spatial figures\n\
                      --no-show                  Save the run folder, but do not open the figure index\n\
-                     --no-save                  Write no file (no run folder, figures, or Summary.csv)\n\
+                     --no-save                  Write no file (no run folder, figures, Summary.csv, or Results.json)\n\
                      --output DIRECTORY         Create the run folder below DIRECTORY instead of RESULTS",
                     defaults.topology.name(),
                     defaults.solver.name(),
@@ -177,7 +178,7 @@ fn displacements(
 }
 
 /// Run the lesson, print each problem when it ends, check the reported objectives, and save the
-/// figures and the summary table of a saved run.
+/// figures, the summary table, and the results file of a saved run.
 ///
 /// The reference check: the displacement and mass objectives equal the model responses at the returned
 /// designs (relative `1e-10`); the binary returns an error otherwise. Each result is a local optimum; a
@@ -295,6 +296,11 @@ fn main() -> Result<()> {
             optimization_summary_table(&lesson),
         )
         .map_err(|error| DesignOptError::Io(error.to_string()))?;
+        // The results file is the last result file of a saved run.
+        out.write_results(
+            optimization_results_settings(options, arguments.rotating_views),
+            optimization_results_record(&lesson),
+        )?;
     }
     out.finish()
 }

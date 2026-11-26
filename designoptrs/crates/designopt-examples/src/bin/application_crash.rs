@@ -36,7 +36,8 @@
 //! evaluated designs, the independent purity, and the elapsed time. It shows the INFO record of each SSO iteration
 //! (`box SSO <phase> iteration <i>: purity=<p> measure=<m>`) and the SSO warnings live.
 //! It saves `Console Output.txt`, `solution_box.svg` (border of good designs, box, largest analytic good box, and
-//! start), and the SSO convergence views `metrics/<View>.svg` into a new run folder
+//! start), the SSO convergence views `metrics/<View>.svg`, and `Results.json` (the settings after the defaults and
+//! the numerical outcomes, written after the figures and before the analytic checks) into a new run folder
 //! `RESULTS/application_crash/YYYY-MM-DD_HH-MM-SS` below the current folder, then opens the figure index.
 //! `--no-show` saves without opening the index, `--no-save` writes no file, and `--output DIRECTORY` replaces `RESULTS`
 //! as the parent of the run folder.
@@ -71,6 +72,8 @@ use designopt_core::{
 use designopt_examples::crash_xray::{
     CrashGoodGeometry, car_crash_good_geometry, good_area_fraction,
 };
+use designopt_examples::lesson_records::{bounds_record, box_reason_text};
+use designopt_examples::run_results;
 use designopt_examples::sso_figures::box_run_history;
 use designopt_examples::{Capabilities, RunOptions, crash_measures, say};
 use designopt_plotting::style::{BAD_COLOR, GOOD_COLOR, MarkerShape, item_color};
@@ -85,6 +88,7 @@ use designopt_sso::{
 use ndarray::{ArrayView2, array};
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
+use serde_json::json;
 
 /// Help text of the lesson options.
 const HELP: &str = "Box solution space of the two-force car crash with its exact analytic reference
@@ -103,8 +107,8 @@ const HELP: &str = "Box solution space of the two-force car crash with its exact
 --no-save                       Write no file
 --output DIRECTORY              Create the run folder below DIRECTORY instead of RESULTS
 
-Lists are comma-separated without spaces. A plain run saves Console Output.txt, solution_box.svg, and
-metrics/<View>.svg into RESULTS/application_crash/YYYY-MM-DD_HH-MM-SS and opens the figure index.";
+Lists are comma-separated without spaces. A plain run saves Console Output.txt, solution_box.svg,
+metrics/<View>.svg, and Results.json into RESULTS/application_crash/YYYY-MM-DD_HH-MM-SS and opens the figure index.";
 
 /// Lesson inputs after the defaults and the command-line options.
 struct Settings {
@@ -421,6 +425,7 @@ fn solution_box_figure(
 /// an exact share strictly below one. A strict test, not a margin such as `1 - 1e-12`: a box that passes the
 /// largest good box at its order corner by `delta` newtons holds a bad triangle of area `delta^2 / 2`, so a small
 /// area excess gives a bad share far below `1e-12`, while the shoelace rounding error is about `1e-15`.
+/// A saved run writes `Results.json` before these checks, so the file stays for inspection when a check fails.
 ///
 /// Limits: the box comes from finite samples, and the sampled purity is an estimate. Neither establishes the
 /// time-resolved occupant or structural safety of a crash.
@@ -595,6 +600,51 @@ fn main() -> Result<()> {
             out.write_svg(&format!("metrics/{}.svg", view.name), &view.plot)?;
         }
     }
+    // The results file is the last result file of a saved run. It comes before the analytic checks, so a saved run
+    // whose check fails keeps it for inspection. Without a run folder, the call checks the values and writes nothing.
+    out.write_results(
+        json!({
+            "system_parameters": run_results::numbers(settings.system_parameters),
+            "design_space_lower": run_results::numbers(lower),
+            "design_space_upper": run_results::numbers(upper),
+            "initial_design": run_results::numbers(start),
+            "maximum_acceleration": run_results::number(settings.maximum_acceleration),
+            "iterations_per_phase": settings.iterations_per_phase,
+            "samples_per_iteration": settings.samples_per_iteration,
+            "growth_rate": run_results::number(settings.growth_rate),
+            "validation_samples": settings.validation_samples,
+            "seed": settings.seed,
+        }),
+        json!({
+            "reference_polygon": run_results::matrix(geometry.polygon.view()),
+            "reference_box": bounds_record(reference),
+            "initial_design_is_good": initial_design_is_good,
+            "solution_box": bounds_record(candidate),
+            "area_ratio": run_results::number(area_ratio),
+            "good_area_fraction": run_results::optional_number(share),
+            "termination_reason": box_reason_text(result.termination_reason),
+            "termination_reasons": result
+                .termination_reasons
+                .iter()
+                .map(|&reason| box_reason_text(reason))
+                .collect::<Vec<_>>(),
+            "iterations": result.n_iterations,
+            "evaluated_rows": result.evaluated_rows,
+            // A box without area has no independent purity.
+            "validation": validation.as_ref().map_or_else(run_results::unavailable, |estimate| {
+                json!({
+                    "draw_count": estimate.draw_count,
+                    "accepted_count": estimate.accepted_count,
+                    "empirical_purity": run_results::optional_number(estimate.empirical_purity),
+                    "purity_interval": estimate
+                        .purity_interval
+                        .map_or_else(run_results::unavailable, |(low, high)| {
+                            run_results::numbers([low, high])
+                        }),
+                })
+            }),
+        }),
+    )?;
 
     // Analytic checks: a failure is a defect of the search or of the exact share.
     let mut failures = Vec::new();
