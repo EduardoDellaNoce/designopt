@@ -24,7 +24,7 @@ cut kind sets the shape of the removed part. The study draws each cut kind in th
   removed sub-box. There are ``2^d`` choices.
 - Bounded hole removal. A box of half-size 0.1 around the rejected design is removed. Bounded
   hole removal is shown as a concept for comparison. DesignOptPy has no hole-removal trimming
-  method.
+  method. The caption of each hole figure states this.
 
 The trimming slack ``s`` sets how far the plane moves from the target toward the nearest
 accepted design: the anchor moves by ``(1 - s)`` times that gap. At ``s = 1`` the plane passes
@@ -1432,11 +1432,17 @@ def _draw_hole(figure: Figure, dimension: int) -> None:
     -------
     None
         No return value. The hole is a concept for comparison; DesignOptPy has no hole-removal
-        trimming method.
+        trimming method. A caption above the view states this, so a saved figure carries the
+        notice.
     """
     from designoptpy.core.plotting.style import ITEM_COLORS, PHASE_COLOR
     from designoptpy.sso.box_plotting import plot_box
 
+    figure.suptitle(
+        "Bounded hole removal is shown as a concept for comparison.\n"
+        "DesignOptPy has no hole-removal trimming method.",
+        fontsize="medium",
+    )
     low = ANCHOR_COORDINATE - HOLE_HALF_SIZE
     high = ANCHOR_COORDINATE + HOLE_HALF_SIZE
     if dimension == 1:
