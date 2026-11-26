@@ -383,8 +383,12 @@ fn main() -> Result<()> {
     print_state(&out, "Low-pass", &filter_state);
     print_state(&out, "Derivative", &derivative_state);
 
-    // Self-check of the three filter claims.
-    if difference > 1e-12
+    // Self-check of the three filter claims. Each value must pass the test, so a NaN value fails it.
+    let chunk_agrees = chunked
+        .iter()
+        .zip(&filtered)
+        .all(|(chunk, whole)| (chunk - whole).abs() <= 1e-12);
+    if !chunk_agrees
         || clamped_time_constant != largest_interval
         || !matches!(refused, Err(DesignOptError::InvalidInput(_)))
     {

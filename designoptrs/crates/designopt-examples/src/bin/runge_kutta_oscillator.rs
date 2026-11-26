@@ -326,7 +326,9 @@ fn main() -> Result<()> {
                 "",
                 format_general(analytic, 12)
             );
-            if ratio != analytic && (ratio - analytic).abs() > 1e-9 * analytic.abs() {
+            // Equal values pass, also two equal infinities; a NaN ratio fails both tests.
+            let agrees = ratio == analytic || (ratio - analytic).abs() <= 1e-9 * analytic.abs();
+            if !agrees {
                 return Err(DesignOptError::Numerical(format!(
                     "the Forward Euler energy ratio {ratio} differs from the analytic ratio {analytic} by more than the relative 1e-9"
                 )));

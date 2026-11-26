@@ -260,12 +260,17 @@ fn parse_arguments(
 }
 
 /// Return the largest absolute coordinate of `sum(reactions) + sum(loads)` over the nodes, in N.
+/// A NaN coordinate gives NaN, so the equilibrium check cannot pass it.
 fn equilibrium_residual(case: &SolvedCase) -> f64 {
     let residual =
         case.result.reactions.sum_axis(Axis(0)) + case.data.node_forces.sum_axis(Axis(0));
-    residual
-        .iter()
-        .fold(0.0, |largest, value| largest.max(value.abs()))
+    residual.iter().fold(0.0, |largest: f64, value| {
+        if largest.is_nan() || value.is_nan() {
+            f64::NAN
+        } else {
+            largest.max(value.abs())
+        }
+    })
 }
 
 /// Print the response of one case and its equilibrium residual.
@@ -375,7 +380,9 @@ fn check_cases(cases: &[SolvedCase]) -> Result<()> {
     }
     for case in cases {
         let load_sum: f64 = case.data.node_forces.iter().map(|value| value.abs()).sum();
-        if equilibrium_residual(case) > 1e-9 * load_sum {
+        // A NaN residual fails this test.
+        let balanced = equilibrium_residual(case) <= 1e-9 * load_sum;
+        if !balanced {
             return Err(DesignOptError::Numerical(format!(
                 "the {} truss violates the equilibrium of reactions and loads",
                 case.data.name

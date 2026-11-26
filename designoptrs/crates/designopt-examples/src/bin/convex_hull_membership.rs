@@ -169,7 +169,9 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
 
     // Self-check of the known analytic answers.
     let expected = [true, true, false, false];
-    if (area - 2.0).abs() > 1e-12
+    // A NaN area fails this test, so it cannot pass the check.
+    let area_is_two = (area - 2.0).abs() <= 1e-12;
+    if !area_is_two
         || facet.is_inside.to_vec() != expected
         || linear_programming.is_inside.to_vec() != expected
         || segment.is_inside.to_vec() != [true, false]
