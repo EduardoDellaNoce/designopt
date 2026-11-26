@@ -45,6 +45,15 @@ sources of the same repository:
   test catalogue_hull_vertices_match_the_reference_vector in
   tests/uav_figures.rs reads it (set equality; each coordinate within 1e-8 of
   the design width).
+- G155-model-data-workbook-layouts.json: the three reads of
+  read_workbook_model_data of designoptpy.core.io in the workbook lesson
+  (examples/simple_examples/surrogate_workbook_layouts.py) on its two bundled
+  workbooks, which data/model_data_one_sheet.xlsx and
+  data/model_data_two_sheets.xlsx of this crate copy byte for byte: the
+  matrices, the names, and the five row diagnostics. The test
+  packaged_workbooks_hold_the_documented_model_data in
+  tests/model_data_workbook_layouts.rs reads it (exact comparison; NaN where
+  the file holds the nonfinite tag).
 
 The native tests read these files, so DesignOptRs keeps the DesignOptPy
 behavior without a Python runtime.

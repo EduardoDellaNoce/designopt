@@ -1,0 +1,295 @@
+{
+  "description": "read_workbook_model_data on the two bundled model-data workbooks of the workbook-layout lesson surrogate_workbook_layouts: the one-sheet file with a header row and the zero-based measure columns 3 and 4; the two-sheet file without a header row (first sheet designs, second sheet measures; quantity_columns is ignored); and the one-sheet file read with has_header=False, where the header text becomes data row 0 and holds only NaN. Each case gives the inputs (file, quantity_columns, has_header) and every output: the design and measure matrices, the column names (headerless columns are named Column1, Column2, ...), and the five row diagnostics as zero-based data-row indices (invalid_design_rows, invalid_measure_rows, complete_rows, and one list per column). NaN is tagged {\"state\": \"nonfinite\", \"value\": \"nan\"}. Compare exactly.",
+  "cases": [
+    {
+      "name": "one-sheet-with-header",
+      "file": "model_data_one_sheet.xlsx",
+      "quantity_columns": [
+        3,
+        4
+      ],
+      "has_header": true,
+      "design_samples": [
+        [
+          1.0,
+          6.0,
+          11.0
+        ],
+        [
+          2.0,
+          7.0,
+          12.0
+        ],
+        [
+          3.0,
+          8.0,
+          13.0
+        ],
+        [
+          4.0,
+          9.0,
+          14.0
+        ],
+        [
+          5.0,
+          10.0,
+          15.0
+        ]
+      ],
+      "measure_samples": [
+        [
+          100.0,
+          201.0
+        ],
+        [
+          101.0,
+          202.0
+        ],
+        [
+          102.0,
+          203.0
+        ],
+        [
+          103.0,
+          204.0
+        ],
+        [
+          104.0,
+          205.0
+        ]
+      ],
+      "design_variable_names": [
+        "DV1",
+        "DV2",
+        "DV3"
+      ],
+      "measure_names": [
+        "QOI1",
+        "QOI2"
+      ],
+      "invalid_design_rows": [],
+      "invalid_measure_rows": [],
+      "complete_rows": [
+        0,
+        1,
+        2,
+        3,
+        4
+      ],
+      "invalid_design_rows_by_column": [
+        [],
+        [],
+        []
+      ],
+      "invalid_measure_rows_by_column": [
+        [],
+        []
+      ]
+    },
+    {
+      "name": "two-sheets-without-header",
+      "file": "model_data_two_sheets.xlsx",
+      "quantity_columns": [],
+      "has_header": false,
+      "design_samples": [
+        [
+          1.0,
+          6.0,
+          11.0
+        ],
+        [
+          2.0,
+          7.0,
+          12.0
+        ],
+        [
+          3.0,
+          8.0,
+          13.0
+        ],
+        [
+          4.0,
+          9.0,
+          14.0
+        ],
+        [
+          5.0,
+          10.0,
+          15.0
+        ]
+      ],
+      "measure_samples": [
+        [
+          100.0,
+          201.0
+        ],
+        [
+          101.0,
+          202.0
+        ],
+        [
+          102.0,
+          203.0
+        ],
+        [
+          103.0,
+          204.0
+        ],
+        [
+          104.0,
+          205.0
+        ]
+      ],
+      "design_variable_names": [
+        "Column1",
+        "Column2",
+        "Column3"
+      ],
+      "measure_names": [
+        "Column1",
+        "Column2"
+      ],
+      "invalid_design_rows": [],
+      "invalid_measure_rows": [],
+      "complete_rows": [
+        0,
+        1,
+        2,
+        3,
+        4
+      ],
+      "invalid_design_rows_by_column": [
+        [],
+        [],
+        []
+      ],
+      "invalid_measure_rows_by_column": [
+        [],
+        []
+      ]
+    },
+    {
+      "name": "one-sheet-header-read-as-data",
+      "file": "model_data_one_sheet.xlsx",
+      "quantity_columns": [
+        3,
+        4
+      ],
+      "has_header": false,
+      "design_samples": [
+        [
+          {
+            "state": "nonfinite",
+            "value": "nan"
+          },
+          {
+            "state": "nonfinite",
+            "value": "nan"
+          },
+          {
+            "state": "nonfinite",
+            "value": "nan"
+          }
+        ],
+        [
+          1.0,
+          6.0,
+          11.0
+        ],
+        [
+          2.0,
+          7.0,
+          12.0
+        ],
+        [
+          3.0,
+          8.0,
+          13.0
+        ],
+        [
+          4.0,
+          9.0,
+          14.0
+        ],
+        [
+          5.0,
+          10.0,
+          15.0
+        ]
+      ],
+      "measure_samples": [
+        [
+          {
+            "state": "nonfinite",
+            "value": "nan"
+          },
+          {
+            "state": "nonfinite",
+            "value": "nan"
+          }
+        ],
+        [
+          100.0,
+          201.0
+        ],
+        [
+          101.0,
+          202.0
+        ],
+        [
+          102.0,
+          203.0
+        ],
+        [
+          103.0,
+          204.0
+        ],
+        [
+          104.0,
+          205.0
+        ]
+      ],
+      "design_variable_names": [
+        "Column1",
+        "Column2",
+        "Column3"
+      ],
+      "measure_names": [
+        "Column4",
+        "Column5"
+      ],
+      "invalid_design_rows": [
+        0
+      ],
+      "invalid_measure_rows": [
+        0
+      ],
+      "complete_rows": [
+        1,
+        2,
+        3,
+        4,
+        5
+      ],
+      "invalid_design_rows_by_column": [
+        [
+          0
+        ],
+        [
+          0
+        ],
+        [
+          0
+        ]
+      ],
+      "invalid_measure_rows_by_column": [
+        [
+          0
+        ],
+        [
+          0
+        ]
+      ]
+    }
+  ]
+}
