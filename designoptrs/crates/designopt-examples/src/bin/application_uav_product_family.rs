@@ -28,11 +28,23 @@
 //! Options replace single settings (see `print_usage`). `--fast-first-run` applies
 //! first, so other options change its budgets.
 //!
-//! A plain run saves `Console Output.txt` and the SVG figures of each component (solution spaces, cost
-//! comparison, one figure per searched assignment, and GA run distributions; see the `uav_figures` module) into a new run folder
-//! `RESULTS/application_uav_product_family/YYYY-MM-DD_HH-MM-SS` below the current folder, then opens
-//! the figure index. `--no-show` saves without opening the index, `--no-save` writes no file, and
+//! A plain run saves `Console Output.txt` and the SVG figures (for each component the solution spaces, the cost
+//! comparison, one figure per searched assignment, and the GA run distributions; for each product the convergence
+//! figures of its SSO searches and, with `--compensation`, its B-space work counts; see the `uav_figures` module)
+//! into a new run folder `RESULTS/application_uav_product_family/YYYY-MM-DD_HH-MM-SS` below the current folder,
+//! then opens the figure index. `--no-show` saves without opening the index, `--no-save` writes no file, and
 //! `--output DIRECTORY` replaces `RESULTS` as the parent of the run folder.
+//! `--no-figures` saves only the console record, and `--no-case-figures` saves only the summary figures (no
+//! assignment, convergence, or work-count figures). `--figure-size WIDTHxHEIGHT` sets the size of the cost figure
+//! in pixels; every other figure and the text keep their proportion to it. `--no-metaheuristic-median`,
+//! `--no-metaheuristic-runtime`, and `--no-cost-parameters-in-title` leave out the median lines, the runtime panel,
+//! and the cost parameters of the cost-figure titles. Built with the Cargo feature `figure-export`,
+//! `--figure-formats svg,png` also saves a PNG copy of each figure: `cargo run --release -p designopt-examples
+//! --features figure-export --bin application_uav_product_family -- --figure-formats svg,png`. With PNG copies, a
+//! figure size whose largest figure exceeds the PNG raster limits is an input error before the run starts; the
+//! message names the largest size of the same proportions for PNG (1609x1106 at the default proportions).
+//! SVG-only runs keep the full size range. No build writes PDF files: `pdf` is an input error that names the
+//! missing PDF backend.
 //!
 //! `--threads N` runs the products of steps 2 and 7 and the GA runs of step 6 on up to N threads.
 //! Each product and each GA run draws from its own random stream, so the results are the same with
@@ -114,7 +126,14 @@ fn print_usage() {
   --no-metaheuristic             skip step 6
   --no-history                   keep no SSO iteration records and no GA candidates
   --report-every N               SSO progress line interval in iterations, 0 for none (50)
+  --no-figures                   draw no figure; a saved run keeps only its console record
+  --no-case-figures              draw only the summary figures (no assignment, convergence, or work-count figures)
+  --figure-size WIDTHxHEIGHT     size of the cost figure in pixels; the other figures and the text scale with it (640x440)
+  --no-metaheuristic-median      draw no median line in the GA run distributions
+  --no-metaheuristic-runtime     draw no runtime panel in the GA run distributions
+  --no-cost-parameters-in-title  title the cost figures without the exponent and the complexity cost
   --no-show                      save the run folder, but do not open the figure index
+  --figure-formats LIST          formats of each figure: svg, or svg,png with the figure-export feature; no build writes pdf (svg)
   --no-save                      write no file (no run folder and no figures)
   --output DIRECTORY             create the run folder below DIRECTORY instead of RESULTS"
     );
@@ -126,6 +145,18 @@ fn parse<T: std::str::FromStr>(flag: &str, value: Option<String>) -> Result<T, E
         .ok_or_else(|| format!("{flag} requires a value"))?
         .parse()
         .map_err(|_| format!("{flag} has an invalid value").into())
+}
+
+/// Parse a figure size `WIDTHxHEIGHT` of two positive integers in pixels, such as `640x440`.
+/// Return an error with an example for a missing value or another form.
+fn parse_figure_size(value: Option<String>) -> Result<[u32; 2], Error> {
+    let size = value.as_deref().and_then(|text| {
+        let (width, height) = text.split_once('x')?;
+        let width: u32 = width.parse().ok()?;
+        let height: u32 = height.parse().ok()?;
+        (width > 0 && height > 0).then_some([width, height])
+    });
+    size.ok_or_else(|| "--figure-size needs WIDTHxHEIGHT in pixels, for example 640x440".into())
 }
 
 /// Parse a positive allowance, or `inf` for no allowance.
@@ -236,6 +267,14 @@ fn arguments() -> Result<Arguments, Error> {
             "--no-metaheuristic" => options.run_metaheuristic = false,
             "--no-history" => options.retain_history = false,
             "--report-every" => parsed.report_every = parse(&flag, rest.next())?,
+            "--no-figures" => options.create_figures = false,
+            "--no-case-figures" => options.case_figures = false,
+            "--figure-size" => {
+                options.figures.figure_size = Some(parse_figure_size(rest.next())?);
+            }
+            "--no-metaheuristic-median" => options.figures.metaheuristic_median = false,
+            "--no-metaheuristic-runtime" => options.figures.metaheuristic_runtime = false,
+            "--no-cost-parameters-in-title" => options.figures.cost_parameters_in_title = false,
             "--help" => {
                 print_usage();
                 std::process::exit(0);
@@ -400,7 +439,9 @@ fn print_metaheuristic(
 
 /// Run the seven steps for the five products and print the evidence of each step as it occurs.
 /// The options and the catalogues are read before the run folder is created, so invalid input creates no folder.
-/// `--preview` stops after the stored-design lines. A saved run writes the figures of each component at its end.
+/// This includes a figure size whose largest figure a PNG copy of `--figure-formats svg,png` cannot hold.
+/// `--preview` stops after the stored-design lines. A saved run writes the figures of each component at its end,
+/// unless `--no-figures` is given.
 fn main() -> Result<(), Error> {
     let started = Instant::now();
     let arguments = arguments()?;
@@ -412,6 +453,10 @@ fn main() -> Result<(), Error> {
     let problem = uav_problem()?;
     let products = problem.variant_names.len();
     let mut run = arguments.run;
+    // The figures are drawn after the whole study, so a size that a PNG copy cannot hold must fail here.
+    options
+        .figures
+        .validate_formats(&run.figure_formats, products)?;
     // The study prints its own ordered iteration lines, so INFO records would repeat them. Records from worker
     // threads would also break the item order of the progress blocks, so more workers show no record.
     if !options.workers.is_serial() {
@@ -465,10 +510,12 @@ fn main() -> Result<(), Error> {
     say!(
         out,
         "The full study is long. For a first look, stop the run and add --fast-first-run. {}",
-        if out.folder().is_some() {
-            "Figures and the console record go to the run folder."
-        } else {
-            "The run writes no file."
+        match (out.folder().is_some(), options.create_figures) {
+            (true, true) => "Figures and the console record go to the run folder.",
+            (true, false) => {
+                "The console record goes to the run folder. The run draws no figure (--no-figures)."
+            }
+            (false, _) => "The run writes no file.",
         }
     );
     // Each product of step 2 and each GA run of step 6 draws from its own stream.
@@ -563,7 +610,9 @@ fn main() -> Result<(), Error> {
                 out,
                 "  {name}: A-space search {:?}; B-space model rows {}; propeller start from {}; propeller search {:?}",
                 study.shared_spaces[variant].termination_reason,
-                study.b_space_rows[variant].last().copied().unwrap_or(0),
+                study.evaluation_series[variant]
+                    .observed_subtotal
+                    .map_or("unavailable".to_string(), |rows| rows.to_string()),
                 if study.recoveries[variant].is_some() {
                     "a recovery"
                 } else {
@@ -770,8 +819,8 @@ fn main() -> Result<(), Error> {
             ),
         }
     }
-    // Figures: drawn only when the run saves, because they go to the run folder.
-    if let Some(folder) = out.folder() {
+    // Figures: drawn only when the run saves, because they go to the run folder, and only with create_figures.
+    if let Some(folder) = out.folder().filter(|_| options.create_figures) {
         let count = write_family_figures(
             &UavFigureInputs {
                 problem: &problem,
@@ -784,8 +833,10 @@ fn main() -> Result<(), Error> {
                 independent: &independent,
             },
             &FigureSelection {
-                assignment_figures: true,
+                assignment_figures: options.case_figures,
+                search_metric_figures: options.case_figures,
             },
+            &options.figures,
             &mut |figure| out.write_svg(&format!("{}.svg", figure.name), &figure.plot),
             &mut |line| say!(out, "{line}"),
         )?;

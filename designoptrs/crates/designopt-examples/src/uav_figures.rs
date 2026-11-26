@@ -18,8 +18,12 @@
 //! the start (cross), and the optimized design (circle, only with a finite cost). With step 6, the
 //! run-distribution figure `component-<k>-<name>/metaheuristic-run-distributions` shows histograms of
 //! the final costs, the finite-cost assignment counts (unit bins), and the run times of the GA runs,
-//! with the best and median costs and the median time. The convergence and work-count figures are
-//! not drawn yet.
+//! with the best and median costs and the median time. With
+//! [`FigureSelection::search_metric_figures`], the convergence figures of every SSO search come
+//! first: for each product `p`, the views of `designopt_plotting::sso_metric_views` of its box
+//! search (`product-<p>/box/<View>`), of its component search (`product-<p>/component/<View>`), and
+//! with step 4 of its A-space search (`product-<p>/compensation/<View>`), and its B-space work
+//! counts (`product-<p>/compensation/evaluations-per-iteration`).
 //!
 //! Theory: a planar region is the intersection of its envelope box and its retained cuts, so it
 //! is a convex polytope. Its vertices come from a complete vertex enumeration of its planes with
@@ -47,8 +51,13 @@
 //!
 //! Colors follow the color roles of the plotting crate: products take [`PRODUCT_COLORS`] (no
 //! green or red, which mean good and bad), the catalogue hull is [`HULL_COLOR`], and the legend
-//! keys of the kinds of space are neutral. Sizes are fixed: 2D tiles 420 x 360 pixels in three
-//! columns, 3D tiles 420 x 460 pixels in two columns.
+//! keys of the kinds of space are neutral. [`UavFigureOptions`] sets the sizes and the display
+//! toggles. By default, 2D tiles are 420 x 360 pixels in three columns, 3D tiles 420 x 460 pixels
+//! in two columns, the cost figure 640 x 440, an assignment figure 640 x 500, and a run-distribution
+//! panel 400 x 400 pixels. `figure_size` scales every size and every text size in proportion.
+//! [`UavFigureOptions::largest_figure_sizes`] computes the composed size of each figure kind without drawing it,
+//! with the grid size rule of the plotting crate, so [`UavFigureOptions::validate_formats`] can reject a size that a
+//! PNG copy cannot hold before the study runs.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -59,10 +68,11 @@ use designopt_applications::{CatalogueHull, QuadrotorCatalogues, QuadrotorCompon
 use designopt_core::{DesignBox, DesignOptError, Result, format_general};
 use designopt_plotting::style::{BLUE, CYAN, MarkerShape, NEUTRAL_COLOR, PURPLE, YELLOW};
 use designopt_plotting::{
-    BoxSceneStyle, Camera3d, HistogramBins, HistogramMarker, Line3d, LinePattern, NamedPlot,
-    OverlayGeometry, OverlayLayer, OverlayOptions, PlotOptions, Point3d, Scene3d, SceneLegendEntry,
-    SceneSymbol, SvgPlot, Triangle3d, box_scene, histogram_svg, overlay_svg, scene3d_svg,
-    svg_grid_with_title,
+    BoxSceneStyle, Camera3d, CoordinateOrder, FigureFormat, HistogramBins, HistogramMarker, Line3d,
+    LinePattern, NamedPlot, OverlayGeometry, OverlayLayer, OverlayOptions, PlotOptions, Point3d,
+    ReferenceLine, Scene3d, SceneLegendEntry, SceneSymbol, Series2d, SeriesStyle, SsoMetricOptions,
+    SvgPlot, Triangle3d, box_scene, diagnostic_svg, histogram_svg, overlay_svg, png_raster_size,
+    scene3d_svg, sso_metric_views, svg_grid_size, svg_grid_with_title,
 };
 use designopt_regions::{CandidateRegion, Region};
 use designopt_sso::family::{
@@ -70,9 +80,10 @@ use designopt_sso::family::{
 };
 use ndarray::{Array1, Array2};
 
+use crate::sso_figures::{box_run_history, component_run_history};
 use crate::uav_product_family::{
-    CompensationStudy, ComponentFamilySearch, ComponentMetaheuristic, IndependentDesigns,
-    SolutionSpaceStep, component_columns,
+    CompensationStudy, ComponentFamilySearch, ComponentMetaheuristic, EvaluationSeries,
+    IndependentDesigns, SolutionSpaceStep, component_columns,
 };
 use crate::uav_seed_search::UavProblem;
 
@@ -623,6 +634,313 @@ pub fn cheapest_per_design_count(points: &[(usize, f64)]) -> Vec<(usize, f64)> {
     cheapest
 }
 
+/// Default size of the cost figure in pixels, `[width, height]`: the base size that
+/// [`UavFigureOptions::figure_size`] replaces.
+const COST_FIGURE: [u32; 2] = [640, 440];
+/// Default size of one 2D solution-space tile in pixels.
+const TILE_2D: [u32; 2] = [420, 360];
+/// Default size of one 3D solution-space tile in pixels.
+const TILE_3D: [u32; 2] = [420, 460];
+/// Default size of one assignment figure in pixels.
+const ASSIGNMENT_FIGURE: [u32; 2] = [640, 500];
+/// Default size of one run-distribution panel in pixels.
+const RUN_PANEL: [u32; 2] = [400, 400];
+/// Default size of the compensation work-count figure in pixels.
+const WORK_COUNT_FIGURE: [u32; 2] = [640, 400];
+/// Every default figure and panel size, the sizes that [`UavFigureOptions::validate`] checks against the panel limit
+/// after scaling.
+const DEFAULT_SIZES: [[u32; 2]; 6] = [
+    TILE_2D,
+    TILE_3D,
+    COST_FIGURE,
+    ASSIGNMENT_FIGURE,
+    RUN_PANEL,
+    WORK_COUNT_FIGURE,
+];
+/// Smallest accepted [`UavFigureOptions::figure_size`], `[width, height]` in pixels: the smallest size at which every
+/// figure of a study draws (see the field documentation).
+const SMALLEST_FIGURE_SIZE: [u32; 2] = [406, 280];
+/// Largest side of a panel in pixels: the panel limit of `svg_grid_with_title`.
+const LARGEST_PANEL_SIDE: u32 = 8192;
+
+/// Display settings of the UAV study figures. `Default` gives the study defaults: every element of every figure at
+/// the default sizes.
+///
+/// DesignOptPy has the record `UavFigureOptions` with the same field names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UavFigureOptions {
+    /// Size of the cost figure in pixels, `[width, height]`; every other figure keeps its proportion to it.
+    ///
+    /// `None` (default) keeps the default sizes: 2D solution-space tiles 420 x 360, 3D tiles 420 x 460, the cost
+    /// figure 640 x 440, an assignment figure 640 x 500, a run-distribution panel 400 x 400, and the compensation
+    /// work-count figure 640 x 400 pixels. `Some([W, H])` scales every default width by `W / 640` and every default
+    /// height by `H / 440`, rounded to whole pixels, so the cost figure gets `W x H`.
+    ///
+    /// The text scales with the figures: every text size (general text, tick labels, axis labels, titles, grid
+    /// titles, and legend entries) is its default size times `s = min(W / 640, H / 440)`, so `[1280, 880]` doubles
+    /// the text and `None` keeps it. Reason: the layout bands of a figure (title, legend rows, tick labels, axis
+    /// labels) grow with their text, so a reduced figure with full-size text keeps a small data area, and its legend
+    /// can leave none. With scaled text, a figure at another base size is close to the default figure drawn larger
+    /// or smaller. The smaller of the two factors keeps text that fits the default figure inside the scaled figure in
+    /// both directions. Tradeoff: marker sizes and line widths keep their pixel values, so they are relatively larger
+    /// in a reduced figure. The SSO convergence views keep their own sizes and text sizes.
+    ///
+    /// [`UavFigureOptions::validate`] rejects a width below 406 or a height below 280 pixels and a size that makes
+    /// any figure or panel larger than 8192 pixels per side (the panel limit of a figure grid), so no figure fails in
+    /// the middle of a run. 406 x 280 is the smallest size at which every figure of a study draws: below it, the
+    /// title, legend rows, and axes of a 2D solution-space tile leave its data area no height (the layout error of
+    /// `overlay_svg`), because the layout pads keep their pixel sizes. The size was found by drawing the figures of a
+    /// small study with step 4 and every assignment figure at decreasing sizes, and checked on a
+    /// `--fast-first-run`. The two limits apply separately, so the rule stays simple; a narrower but much higher
+    /// figure can still draw. The panel minimum 240 x 200 of `PlotOptions::validate` alone would allow 384 x 244, where
+    /// the 2D tiles fail. At 406 x 280, every panel is at least 254 x 229 pixels. DesignOptPy accepts any positive size and gives it in inches;
+    /// 1 inch is 100 pixels here.
+    ///
+    /// PNG copies (`RunOptions::figure_formats` with `Png`) have a smaller range: [`UavFigureOptions::validate_formats`]
+    /// rejects a size whose largest composed figure needs a PNG copy beyond the raster limits (each side at most
+    /// 16384 and the area at most 16,777,216 pixels at 1.5 raster pixels per SVG pixel), and names the largest size of
+    /// the same proportions that fits. At the default proportions, that is 1609 x 1106 pixels for the five products
+    /// of the quadrotor study, where the 3D solution-space figure sets the limit.
+    pub figure_size: Option<[u32; 2]>,
+    /// Draw the dashed `Median` line in the final-cost and the runtime panels of the run-distribution figure.
+    /// Default true.
+    pub metaheuristic_median: bool,
+    /// Draw the third panel of the run-distribution figure, the histogram of the run times. Default true. False
+    /// draws the final-cost and the assignment-count panels only, in two columns.
+    pub metaheuristic_runtime: bool,
+    /// Write the economies-of-scale exponent `e` and the complexity cost into the title of each cost figure, for
+    /// example `motor: e = -0.01, complexity cost 3.5e+06`. Default true. False gives the title
+    /// `motor: cost against the number of designs`.
+    pub cost_parameters_in_title: bool,
+}
+
+impl Default for UavFigureOptions {
+    /// Return the default sizes and every display element: no `figure_size`, median lines, the runtime panel, and the
+    /// cost parameters in the titles.
+    fn default() -> Self {
+        Self {
+            figure_size: None,
+            metaheuristic_median: true,
+            metaheuristic_runtime: true,
+            cost_parameters_in_title: true,
+        }
+    }
+}
+
+impl UavFigureOptions {
+    /// Reject a figure size that a figure cannot draw, before any figure is drawn.
+    ///
+    /// Input: these settings. Output: `Ok(())` for `figure_size` `None`, or for a size of at least 406 x 280
+    /// pixels whose scaled figures and panels (the rule of [`UavFigureOptions::figure_size`], rounded to whole
+    /// pixels) are at most 8192 pixels per side.
+    /// Errors (`InvalidInput`): `figure_size {w}x{h} is smaller than 406 x 280 pixels, the smallest size at which
+    /// every figure draws` for a smaller width or height (a zero entry included); `figure_size {w}x{h} makes a figure
+    /// panel larger than 8192 pixels per side` for a panel above the upper limit.
+    pub fn validate(&self) -> Result<()> {
+        let Some([width, height]) = self.figure_size else {
+            return Ok(());
+        };
+        if width < SMALLEST_FIGURE_SIZE[0] || height < SMALLEST_FIGURE_SIZE[1] {
+            return Err(DesignOptError::InvalidInput(format!(
+                "figure_size {width}x{height} is smaller than 406 x 280 pixels, the smallest size at which every figure draws"
+            )));
+        }
+        if DEFAULT_SIZES
+            .iter()
+            .map(|&size| self.scaled_size(size))
+            .any(|[w, h]| w > LARGEST_PANEL_SIDE || h > LARGEST_PANEL_SIDE)
+        {
+            return Err(DesignOptError::InvalidInput(format!(
+                "figure_size {width}x{height} makes a figure panel larger than 8192 pixels per side"
+            )));
+        }
+        Ok(())
+    }
+
+    /// Reject a figure size whose figures the requested file formats cannot hold, before the study runs.
+    ///
+    /// A PNG copy has raster limits (each side at most 16384 pixels and the area at most 16,777,216 pixels, at
+    /// 1.5 raster pixels per SVG pixel), and a composed figure is larger than its panels: a solution-space figure
+    /// holds `products + 1` tiles and a title band. Without this check, a run with PNG copies and a large
+    /// `figure_size` would fail at its first solution-space figure, after the whole study.
+    ///
+    /// Inputs: these settings; `formats`, the saved formats of each figure (`RunOptions::figure_formats`); and
+    /// `products`, the number of products of the study (5 for the quadrotor study).
+    /// Output: `Ok(())` when [`UavFigureOptions::validate`] accepts the settings and, with [`FigureFormat::Png`] in
+    /// `formats`, the PNG copy of the largest size of every figure kind ([`UavFigureOptions::largest_figure_sizes`])
+    /// fits the raster limits (`designopt_plotting::png_raster_size`). Without PNG, the size range of
+    /// [`UavFigureOptions::validate`] applies unchanged.
+    /// Errors (`InvalidInput`): the errors of [`UavFigureOptions::validate`] and of
+    /// [`UavFigureOptions::largest_figure_sizes`]; with PNG, `figure_size {W}x{H} is too large for PNG copies: the
+    /// {figure} is {w}x{h} pixels, and {raster error}; the largest figure_size of these proportions for PNG copies is
+    /// {W'}x{H'} (an SVG-only run accepts {W}x{H})`. `{W}x{H}` is the requested size (640x440 without `figure_size`),
+    /// `{figure}` the first figure kind that does not fit, and `{raster error}` the message of `png_raster_size`.
+    /// `{W'}x{H'}` is the largest size of at least 406 x 280 pixels whose height is `round(W' H / W)` and whose
+    /// figures all fit. When no such size exists, `no figure_size of these proportions allows PNG copies` replaces
+    /// the clause of the largest size. For the quadrotor study, `1920x1320` makes the 2D solution-space figure
+    /// 3780 x 2230 pixels and the 3D one 2520 x 4210 pixels; their PNG copies of 5670 x 3345 and 3780 x 6315 pixels
+    /// hold more than 16,777,216 pixels, and the largest size of these proportions for PNG copies is 1609x1106.
+    pub fn validate_formats(&self, formats: &[FigureFormat], products: usize) -> Result<()> {
+        self.validate()?;
+        if !formats.contains(&FigureFormat::Png) {
+            return Ok(());
+        }
+        let Some((figure, [figure_width, figure_height], raster_error)) =
+            self.png_overflow(products)?
+        else {
+            return Ok(());
+        };
+        let [width, height] = self.figure_size.unwrap_or(COST_FIGURE);
+        let largest = match self.largest_png_figure_size(products)? {
+            Some([largest_width, largest_height]) => format!(
+                "the largest figure_size of these proportions for PNG copies is {largest_width}x{largest_height}"
+            ),
+            None => "no figure_size of these proportions allows PNG copies".to_string(),
+        };
+        Err(DesignOptError::InvalidInput(format!(
+            "figure_size {width}x{height} is too large for PNG copies: the {figure} is {figure_width}x{figure_height} \
+             pixels, and {raster_error}; {largest} (an SVG-only run accepts {width}x{height})"
+        )))
+    }
+
+    /// Return the largest size in pixels of each figure kind of a study whose size follows
+    /// [`UavFigureOptions::figure_size`], without drawing any figure.
+    ///
+    /// Input: these settings and `products`, the number of products of the study (5 for the quadrotor study).
+    /// Output: one `(figure, [width, height])` pair per kind, in this order: the solution-space figure of a
+    /// two-coordinate component and of a three-coordinate component (`products + 1` tiles in the grid of
+    /// `solution_space_grid`, below a title band), the cost figure, the assignment figure, the run-distribution
+    /// figure (two or three panels in one row, after `metaheuristic_runtime`, below a title band), and the
+    /// compensation work-count figure. Each size uses the scaled sizes and text sizes of the figures
+    /// (`plot_options`), and each grid size comes from `designopt_plotting::svg_grid_size`, the size rule of
+    /// `svg_grid_with_title`. A drawn figure has this size, or is shorter when its panels fit their content. The SSO
+    /// convergence views keep their own sizes and are not listed.
+    /// Errors (`InvalidInput`): the errors of `svg_grid_size`, for example for one product, whose 2D solution-space
+    /// grid would have more columns than tiles.
+    pub fn largest_figure_sizes(&self, products: usize) -> Result<Vec<(&'static str, [u32; 2])>> {
+        let grid = |panel: [u32; 2], panels: usize, columns: usize| {
+            svg_grid_size(
+                self.scaled_size(panel),
+                panels,
+                columns,
+                Some(self.plot_options(panel).title_font_size),
+            )
+        };
+        let (tile_2d, columns_2d) = solution_space_grid(false);
+        let (tile_3d, columns_3d) = solution_space_grid(true);
+        // The run-distribution figure draws the cost and assignment-count panels, and the runtime panel when asked.
+        let run_panels = 2 + usize::from(self.metaheuristic_runtime);
+        Ok(vec![
+            (
+                "solution-space figure of a two-coordinate component",
+                grid(tile_2d, products + 1, columns_2d)?,
+            ),
+            (
+                "solution-space figure of a three-coordinate component",
+                grid(tile_3d, products + 1, columns_3d)?,
+            ),
+            ("cost figure", self.scaled_size(COST_FIGURE)),
+            ("assignment figure", self.scaled_size(ASSIGNMENT_FIGURE)),
+            (
+                "run-distribution figure",
+                grid(RUN_PANEL, run_panels, run_panels)?,
+            ),
+            ("work-count figure", self.scaled_size(WORK_COUNT_FIGURE)),
+        ])
+    }
+
+    /// Return the first figure kind of [`UavFigureOptions::largest_figure_sizes`] whose PNG copy at
+    /// `crate::PNG_SCALE` exceeds the raster limits: its name, its size in pixels, and the message of
+    /// `png_raster_size`; `None` when every kind fits.
+    ///
+    /// Errors: those of [`UavFigureOptions::largest_figure_sizes`].
+    fn png_overflow(&self, products: usize) -> Result<Option<(&'static str, [u32; 2], String)>> {
+        Ok(self
+            .largest_figure_sizes(products)?
+            .into_iter()
+            .find_map(|(figure, size)| {
+                png_raster_size(size, crate::PNG_SCALE)
+                    .err()
+                    .map(|error| match error {
+                        DesignOptError::InvalidInput(message) => (figure, size, message),
+                        other => (figure, size, other.to_string()),
+                    })
+            }))
+    }
+
+    /// Return the largest figure size with the proportions of `figure_size` (640 x 440 without it) whose figures
+    /// all fit a PNG copy, or `None` when no such size exists.
+    ///
+    /// The scan grows the width `W'` from 406 to the requested width `W`, with the height `round(W' H / W)`, and
+    /// skips heights below 280 (the smallest size of [`UavFigureOptions::validate`]). Every figure size grows with
+    /// `W'`, so the first size that does not fit ends the scan, and the size before it is the largest that fits.
+    /// The scan takes at most `W - 405` steps (`validate` keeps `W` below about 12500 pixels), and each step
+    /// computes six figure sizes.
+    ///
+    /// Errors: those of [`UavFigureOptions::largest_figure_sizes`].
+    fn largest_png_figure_size(&self, products: usize) -> Result<Option<[u32; 2]>> {
+        let [width, height] = self.figure_size.unwrap_or(COST_FIGURE);
+        let mut largest = None;
+        for candidate_width in SMALLEST_FIGURE_SIZE[0]..=width {
+            let candidate_height =
+                (f64::from(candidate_width) * f64::from(height) / f64::from(width)).round() as u32;
+            if candidate_height < SMALLEST_FIGURE_SIZE[1] {
+                continue;
+            }
+            let candidate = Self {
+                figure_size: Some([candidate_width, candidate_height]),
+                ..self.clone()
+            };
+            if candidate.png_overflow(products)?.is_some() {
+                break;
+            }
+            largest = Some([candidate_width, candidate_height]);
+        }
+        Ok(largest)
+    }
+
+    /// Return the size of a figure or panel whose default size is `size`, under the rule of
+    /// [`UavFigureOptions::figure_size`].
+    ///
+    /// `None` keeps `size`. `Some([W, H])` gives `[round(w W / 640), round(h H / 440)]` for `size = [w, h]`, the
+    /// rounding that [`UavFigureOptions::validate`] checks; a value beyond `u32::MAX` saturates.
+    fn scaled_size(&self, size: [u32; 2]) -> [u32; 2] {
+        let Some(base) = self.figure_size else {
+            return size;
+        };
+        std::array::from_fn(|axis| {
+            (f64::from(size[axis]) * f64::from(base[axis]) / f64::from(COST_FIGURE[axis])).round()
+                as u32
+        })
+    }
+
+    /// Return the plot options of a figure or panel whose default size is `size`: the size and the text sizes of
+    /// [`UavFigureOptions::figure_size`].
+    ///
+    /// Output: `PlotOptions::default()` with the size of [`UavFigureOptions::scaled_size`] and each of the five text
+    /// sizes (12, 14, 16, 18, and 14 pixels by default) multiplied by the text scale `s = min(W / 640, H / 440)`, or
+    /// 1 without `figure_size`. Every figure of the module takes its size and text from here, so the size rule and
+    /// the text rule exist once. A grid title takes the `title_font_size` of its panels.
+    fn plot_options(&self, size: [u32; 2]) -> PlotOptions {
+        let scale = self.figure_size.map_or(1.0, |[width, height]| {
+            (f64::from(width) / f64::from(COST_FIGURE[0]))
+                .min(f64::from(height) / f64::from(COST_FIGURE[1]))
+        });
+        let [width, height] = self.scaled_size(size);
+        let standard = PlotOptions::default();
+        PlotOptions {
+            width,
+            height,
+            text_font_size: scale * standard.text_font_size,
+            axes_font_size: scale * standard.axes_font_size,
+            label_font_size: scale * standard.label_font_size,
+            title_font_size: scale * standard.title_font_size,
+            legend_font_size: scale * standard.legend_font_size,
+            ..standard
+        }
+    }
+}
+
 /// Results of a completed study that the figures read.
 #[derive(Debug, Clone, Copy)]
 pub struct UavFigureInputs<'a> {
@@ -650,8 +968,15 @@ pub struct UavFigureInputs<'a> {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct FigureSelection {
     /// Draw one figure per assignment that had a cost search, for each component and family search
-    /// (`component-<k>-<name>/<kind>/assignment-<n>`). Default false. The binary sets it when the run saves.
+    /// (`component-<k>-<name>/<kind>/assignment-<n>`). Default false. The binary sets it from
+    /// `UavStudyOptions::case_figures` when the run saves.
     pub assignment_figures: bool,
+    /// Draw the convergence figures of every SSO search of each product (`product-<p>/box/<View>`,
+    /// `product-<p>/component/<View>`, and with step 4 `product-<p>/compensation/<View>`) and, with step 4, its
+    /// B-space work counts (`product-<p>/compensation/evaluations-per-iteration`). Default false. The binary sets it
+    /// from `UavStudyOptions::case_figures` when the run saves. A search without retained iterations (`--no-history`)
+    /// gives no convergence view.
+    pub search_metric_figures: bool,
 }
 
 /// Number of figures that one call of [`write_family_figures`] handed to its sink.
@@ -660,7 +985,7 @@ pub struct FigureCount {
     /// Summary figures: the solution-space and cost figures of each component and, with step 6, its
     /// run-distribution figure.
     pub summary: usize,
-    /// Case figures: the assignment figures.
+    /// Case figures: the assignment figures, the convergence figures, and the work-count figures.
     pub case: usize,
 }
 
@@ -879,6 +1204,7 @@ fn solution_space_figure(
     inputs: &UavFigureInputs<'_>,
     drawables: &Drawables,
     component: QuadrotorComponent,
+    options: &UavFigureOptions,
 ) -> Result<SvgPlot> {
     let index = component.output_column();
     let columns = component_columns(component);
@@ -886,6 +1212,7 @@ fn solution_space_figure(
     let names = &inputs.problem.variant_names;
     let products = names.len();
     let three = columns.len() == 3;
+    let (tile_size, grid_columns) = solution_space_grid(three);
     let catalogue = drawables.catalogue[index].as_ref();
     let mut tiles = Vec::with_capacity(products + 1);
     for tile in 0..=products {
@@ -986,11 +1313,7 @@ fn solution_space_figure(
             tiles.push(scene3d_svg(
                 &scene,
                 &camera,
-                &PlotOptions {
-                    width: 420,
-                    height: 460,
-                    ..Default::default()
-                },
+                &options.plot_options(tile_size),
             )?);
         } else {
             let mut layers = Vec::new();
@@ -1099,22 +1422,33 @@ fn solution_space_figure(
                     title,
                     x_label: labels[0].into(),
                     y_label: labels[1].into(),
-                    width: 420,
-                    height: 360,
-                    ..Default::default()
+                    ..options.plot_options(tile_size)
                 },
             )?);
         }
     }
     svg_grid_with_title(
         &tiles,
-        if three { 2 } else { 3 },
+        grid_columns,
         &format!(
             "Component {}: {} solution spaces",
             index + 1,
             component_name(component)
         ),
+        options.plot_options(tile_size).title_font_size,
     )
+}
+
+/// Return the grid of the solution-space figure of a component: the default tile size in pixels and the column
+/// count. Two coordinates give 2D tiles of 420 x 360 pixels in three columns; three coordinates give 3D tiles of
+/// 420 x 460 pixels in two columns. The figure and the size check of [`UavFigureOptions::largest_figure_sizes`] both
+/// take the grid from here.
+const fn solution_space_grid(three_coordinates: bool) -> ([u32; 2], usize) {
+    if three_coordinates {
+        (TILE_3D, 2)
+    } else {
+        (TILE_2D, 3)
+    }
 }
 
 /// Return the family result of each kind that ran, for one component: box, component, and with step 4 compensation.
@@ -1137,7 +1471,14 @@ fn family_results<'a>(
 
 /// Draw the cost figure of one component: the family cost of each assignment against its number of component
 /// designs, with the cheapest cost of each number and the independent designs.
-fn cost_figure(inputs: &UavFigureInputs<'_>, component: QuadrotorComponent) -> Result<SvgPlot> {
+///
+/// The title states the economies-of-scale exponent and the complexity cost with four significant digits
+/// (`options.cost_parameters_in_title`), or reads `<name>: cost against the number of designs`.
+fn cost_figure(
+    inputs: &UavFigureInputs<'_>,
+    component: QuadrotorComponent,
+    options: &UavFigureOptions,
+) -> Result<SvgPlot> {
     let index = component.output_column();
     let mut layers = Vec::new();
     for (kind, result) in family_results(inputs, index) {
@@ -1192,23 +1533,26 @@ fn cost_figure(inputs: &UavFigureInputs<'_>, component: QuadrotorComponent) -> R
             },
         });
     }
+    let name = component_name(component);
+    let title = if options.cost_parameters_in_title {
+        format!(
+            "{name}: e = {}, complexity cost {}",
+            g4(inputs.problem.economies_of_scale_factor),
+            g4(inputs.problem.complexity_cost)
+        )
+    } else {
+        format!("{name}: cost against the number of designs")
+    };
     overlay_svg(
         &layers,
         &OverlayOptions {
             integer_x_ticks: true,
         },
         &PlotOptions {
-            title: format!(
-                "{}: e = {}, complexity cost {}",
-                component_name(component),
-                g4(inputs.problem.economies_of_scale_factor),
-                g4(inputs.problem.complexity_cost)
-            ),
+            title,
             x_label: "Number of component designs".into(),
             y_label: "Cost [$]".into(),
-            width: 640,
-            height: 440,
-            ..Default::default()
+            ..options.plot_options(COST_FIGURE)
         },
     )
 }
@@ -1317,6 +1661,10 @@ fn group_geometry(
 /// Draw the figure of one searched assignment of one component and family search: the solution space of each
 /// product in the color of its group, the catalogue hull, and per group the bounds, the start, and the optimized
 /// design.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "The study inputs, geometry, component, family kind, candidate, bounds, and display settings are independent inputs."
+)]
 fn assignment_figure(
     inputs: &UavFigureInputs<'_>,
     drawables: &Drawables,
@@ -1324,6 +1672,7 @@ fn assignment_figure(
     kind: FamilyKind,
     candidate: &FamilyOptimizationCandidate,
     bounds: &DesignBox,
+    options: &UavFigureOptions,
 ) -> Result<SvgPlot> {
     let index = component.output_column();
     let columns = component_columns(component);
@@ -1464,15 +1813,7 @@ fn assignment_figure(
             axis_labels: [labels[0], labels[1], labels[2]].map(String::from),
             ..Default::default()
         };
-        return scene3d_svg(
-            &scene,
-            &camera,
-            &PlotOptions {
-                width: 640,
-                height: 500,
-                ..Default::default()
-            },
-        );
+        return scene3d_svg(&scene, &camera, &options.plot_options(ASSIGNMENT_FIGURE));
     }
     let mut layers = Vec::new();
     for (product, &group) in assignment.groups().iter().enumerate() {
@@ -1590,9 +1931,7 @@ fn assignment_figure(
             title,
             x_label: labels[0].into(),
             y_label: labels[1].into(),
-            width: 640,
-            height: 500,
-            ..Default::default()
+            ..options.plot_options(ASSIGNMENT_FIGURE)
         },
     )
 }
@@ -1604,25 +1943,27 @@ fn assignment_figure(
 /// `Median` line at the median of the finite costs; without a finite cost it shows `No finite results`. The count
 /// panel holds the finite-cost assignment count of every run in unit bins centered on the integers. The runtime
 /// panel holds the run time of every run (automatic bins) and a dashed `Median` line. The title names the failed
-/// runs, because the cost panel leaves them out.
+/// runs, because the cost panel leaves them out. Without `options.metaheuristic_median`, no panel draws a `Median`
+/// line; without `options.metaheuristic_runtime`, the figure holds the cost and count panels in two columns.
 fn run_distribution_figure(
     study: &ComponentMetaheuristic,
     component: QuadrotorComponent,
+    options: &UavFigureOptions,
 ) -> Result<SvgPlot> {
     let statistics = &study.statistics;
     let panel = |x_label: &str| PlotOptions {
         x_label: x_label.into(),
         y_label: "Number of runs".into(),
-        width: 400,
-        height: 400,
-        ..Default::default()
+        ..options.plot_options(RUN_PANEL)
     };
     let median = |summary: Option<f64>| {
-        summary.map(|value| HistogramMarker {
-            value,
-            label: "Median".into(),
-            dashed: true,
-        })
+        summary
+            .filter(|_| options.metaheuristic_median)
+            .map(|value| HistogramMarker {
+                value,
+                label: "Median".into(),
+                dashed: true,
+            })
     };
     let costs: Vec<f64> = study
         .runs
@@ -1650,7 +1991,7 @@ fn run_distribution_figure(
         median(statistics.runtime_summary.map(|summary| summary.median))
             .into_iter()
             .collect();
-    let panels = [
+    let mut panels = vec![
         histogram_svg(
             &costs,
             HistogramBins::Auto,
@@ -1663,33 +2004,152 @@ fn run_distribution_figure(
             &[],
             &panel("Finite-cost assignments"),
         )?,
-        histogram_svg(
+    ];
+    if options.metaheuristic_runtime {
+        panels.push(histogram_svg(
             &times,
             HistogramBins::Auto,
             &time_markers,
             &panel("Runtime [s]"),
-        )?,
-    ];
+        )?);
+    }
     let runs = study.runs.len();
     svg_grid_with_title(
         &panels,
-        3,
+        panels.len(),
         &format!(
             "{} metaheuristic runs (N = {runs}, failed = {})",
             component_name(component),
             runs - statistics.finite_runs
         ),
+        options.plot_options(RUN_PANEL).title_font_size,
     )
+}
+
+/// Draw the B-space work counts of one product of step 4: the base-model rows of each A-space iteration.
+///
+/// Input: the evaluation series of the product. The counts form a dashed blue line with markers over the one-based
+/// iteration numbers; a missing count is a gap (NaN, marked on the axis), never zero. When a consolidation iteration
+/// follows the last exploration iteration, a reference line at `exploration_end + 1.5`, the boundary between the two
+/// phases on the one-based axis, is labeled `end of exploration`. The title gives the observed subtotal or says
+/// `no available counts`. Size: 640 x 400 pixels, scaled by `options`. Errors: those of `diagnostic_svg`.
+fn work_count_figure(series: &EvaluationSeries, options: &UavFigureOptions) -> Result<SvgPlot> {
+    let count = series.iteration_evaluations.len();
+    let points: Vec<[f64; 2]> = series
+        .iteration_evaluations
+        .iter()
+        .enumerate()
+        .map(|(index, rows)| {
+            [
+                (index + 1) as f64,
+                rows.map_or(f64::NAN, |rows| rows as f64),
+            ]
+        })
+        .collect();
+    let references: Vec<ReferenceLine> = series
+        .exploration_end
+        .filter(|end| end + 1 < count)
+        .map(|end| ReferenceLine::Vertical {
+            value: end as f64 + 1.5,
+            label: "end of exploration".into(),
+            color: NEUTRAL_COLOR,
+        })
+        .into_iter()
+        .collect();
+    let subtotal = series
+        .observed_subtotal
+        .map_or("no available counts".to_string(), |rows| {
+            format!("observed subtotal {rows}")
+        });
+    diagnostic_svg(
+        &[Series2d {
+            label: String::new(),
+            points,
+            color: BLUE,
+            style: SeriesStyle::LineAndMarkers(CoordinateOrder::StrictlyIncreasing),
+            dashed: true,
+        }],
+        &[],
+        &references,
+        &PlotOptions {
+            title: format!("Compensation evaluations per iteration ({subtotal})"),
+            x_label: "Iteration".into(),
+            y_label: "Base-model evaluations".into(),
+            ..options.plot_options(WORK_COUNT_FIGURE)
+        },
+    )
+}
+
+/// Draw the convergence figures of every SSO search of each product and, with step 4, the work counts, and hand
+/// each to `sink`.
+///
+/// For each product `p` (one-based), in product order: the views of `sso_metric_views` with the default options of
+/// the box search (`product-<p>/box/<View>`) and of the component search (`product-<p>/component/<View>`), then with
+/// step 4 those of the A-space search (`product-<p>/compensation/<View>`) and the work-count figure
+/// (`product-<p>/compensation/evaluations-per-iteration`). The convergence views keep their own sizes and text sizes.
+/// A search without retained iterations gives no view. Output: the number of figures handed to `sink`.
+/// Errors: those of the history conversion, of the plot functions, and of `sink`.
+fn search_metric_figures(
+    inputs: &UavFigureInputs<'_>,
+    options: &UavFigureOptions,
+    sink: &mut dyn FnMut(NamedPlot) -> Result<()>,
+) -> Result<usize> {
+    let metric = SsoMetricOptions::default();
+    let mut count = 0;
+    for (index, product) in inputs.spaces.products.iter().enumerate() {
+        let folder = format!("product-{}", index + 1);
+        let mut views = vec![
+            (
+                FamilyKind::Box,
+                sso_metric_views(&box_run_history(&product.box_search)?, &metric)?,
+            ),
+            (
+                FamilyKind::Component,
+                sso_metric_views(&component_run_history(&product.component_search)?, &metric)?,
+            ),
+        ];
+        if let Some(study) = inputs.compensation {
+            views.push((
+                FamilyKind::Compensation,
+                sso_metric_views(
+                    &component_run_history(&study.shared_spaces[index])?,
+                    &metric,
+                )?,
+            ));
+        }
+        for (kind, kind_views) in views {
+            for view in kind_views {
+                sink(NamedPlot {
+                    name: format!("{folder}/{}/{}", kind.as_str(), view.name),
+                    plot: view.plot,
+                })?;
+                count += 1;
+            }
+        }
+        if let Some(study) = inputs.compensation {
+            sink(NamedPlot {
+                name: format!("{folder}/compensation/evaluations-per-iteration"),
+                plot: work_count_figure(&study.evaluation_series[index], options)?,
+            })?;
+            count += 1;
+        }
+    }
+    Ok(count)
 }
 
 /// Build every figure of the study in the drawing order of the figure contract and hand each to `sink` at once.
 ///
-/// Inputs: the results of a completed study (`inputs`); `sink` receives each figure as a [`NamedPlot`] whose name
-/// is its path below the run folder without extension, such as `component-1-motor/solution-spaces`; `progress`
-/// receives the progress lines. The binary saves each figure with `out.write_svg(&format!("{}.svg", name), &plot)`.
+/// Inputs: the results of a completed study (`inputs`); the case figures to draw (`selection`); the display settings
+/// (`options`: sizes, text sizes, and the median, runtime, and cost-title toggles); `sink` receives each figure as a
+/// [`NamedPlot`] whose name is its path below the run folder without extension, such as
+/// `component-1-motor/solution-spaces`; `progress` receives the progress lines. The binary saves each figure with
+/// `out.write_svg(&format!("{}.svg", name), &plot)`.
 ///
-/// Order and progress lines: when a region or catalogue hull cannot be reconstructed, the line
-/// `{n} solution-space regions or catalogue hulls cannot be reconstructed and are not drawn.` comes first. Then, for
+/// Order and progress lines: with `selection.search_metric_figures`, first `Drawing the convergence figures of every
+/// SSO search.`, the convergence and work-count figures of each product (`search_metric_figures`), and
+/// `Convergence figures: {t:.1} s.`; these figures need no region geometry. Then the call reconstructs every region
+/// and catalogue hull, and when one cannot be reconstructed, it prints
+/// `{n} solution-space regions or catalogue hulls cannot be reconstructed and are not drawn.` Then, for
 /// each component in design-column order: `Drawing the figures of component {name}.`, the solution-space figure
 /// `component-<k>-<name>/solution-spaces`, the cost figure `component-<k>-<name>/cost-vs-number-of-designs`, with
 /// `selection.assignment_figures` the assignment figures of each family search that ran (box, component, then
@@ -1699,14 +2159,17 @@ fn run_distribution_figure(
 /// `Figures of component {name}: {t:.1} s.`
 ///
 /// Output: the number of figures handed to the sink. The function draws only; it saves nothing itself.
-/// Errors: `InvalidInput` when the result lists do not hold one entry per product and component; the errors of
-/// the plot functions; the first error of `sink`, which stops the call.
+/// Errors: `InvalidInput` from [`UavFigureOptions::validate`], before any figure is drawn, and when the result lists
+/// do not hold one entry per product and component; the errors of the plot functions; the first error of `sink`,
+/// which stops the call.
 pub fn write_family_figures(
     inputs: &UavFigureInputs<'_>,
     selection: &FigureSelection,
+    options: &UavFigureOptions,
     sink: &mut dyn FnMut(NamedPlot) -> Result<()>,
     progress: &mut dyn FnMut(&str),
 ) -> Result<FigureCount> {
+    options.validate()?;
     let products = inputs.problem.variant_names.len();
     let components = QuadrotorComponent::all().len();
     if inputs.spaces.products.len() != products
@@ -1716,12 +2179,24 @@ pub fn write_family_figures(
             .metaheuristic
             .is_some_and(|study| study.len() != components)
         || inputs.compensation.is_some_and(|study| {
-            study.shared_spaces.len() != products || study.propeller_spaces.len() != products
+            study.shared_spaces.len() != products
+                || study.propeller_spaces.len() != products
+                || study.evaluation_series.len() != products
         })
     {
         return Err(DesignOptError::InvalidInput(
             "the figures need one solution space per product and one family result per component"
                 .into(),
+        ));
+    }
+    let mut count = FigureCount::default();
+    if selection.search_metric_figures {
+        let started = Instant::now();
+        progress("Drawing the convergence figures of every SSO search.");
+        count.case += search_metric_figures(inputs, options, sink)?;
+        progress(&format!(
+            "Convergence figures: {:.1} s.",
+            started.elapsed().as_secs_f64()
         ));
     }
     let drawables = Drawables::new(inputs);
@@ -1731,7 +2206,6 @@ pub fn write_family_figures(
             drawables.undrawn
         ));
     }
-    let mut count = FigureCount::default();
     for component in QuadrotorComponent::all() {
         let started = Instant::now();
         let name = component_name(component);
@@ -1739,11 +2213,11 @@ pub fn write_family_figures(
         let folder = format!("component-{}-{name}", component.output_column() + 1);
         sink(NamedPlot {
             name: format!("{folder}/solution-spaces"),
-            plot: solution_space_figure(inputs, &drawables, component)?,
+            plot: solution_space_figure(inputs, &drawables, component, options)?,
         })?;
         sink(NamedPlot {
             name: format!("{folder}/cost-vs-number-of-designs"),
-            plot: cost_figure(inputs, component)?,
+            plot: cost_figure(inputs, component, options)?,
         })?;
         count.summary += 2;
         if selection.assignment_figures {
@@ -1757,7 +2231,7 @@ pub fn write_family_figures(
                     sink(NamedPlot {
                         name: format!("{folder}/{}/assignment-{}", kind.as_str(), position + 1),
                         plot: assignment_figure(
-                            inputs, &drawables, component, kind, candidate, bounds,
+                            inputs, &drawables, component, kind, candidate, bounds, options,
                         )?,
                     })?;
                     count.case += 1;
@@ -1767,7 +2241,11 @@ pub fn write_family_figures(
         if let Some(study) = inputs.metaheuristic {
             sink(NamedPlot {
                 name: format!("{folder}/metaheuristic-run-distributions"),
-                plot: run_distribution_figure(&study[component.output_column()], component)?,
+                plot: run_distribution_figure(
+                    &study[component.output_column()],
+                    component,
+                    options,
+                )?,
             })?;
             count.summary += 1;
         }

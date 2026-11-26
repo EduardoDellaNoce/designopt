@@ -10,6 +10,9 @@ authors.workspace = true
 default = []
 # Raster GIF export of SVG frames: resvg renders, the gif crate encodes.
 gif-export = ["dep:resvg", "dep:gif"]
+# PNG copies of SVG figures (FigureExporter): resvg renders, its tiny-skia encodes PNG. No PDF writer: no svg2pdf
+# release reads the usvg 0.50 tree of resvg 0.50 (svg2pdf 0.13 reads usvg 0.45).
+figure-export = ["dep:resvg"]
 
 [dependencies]
 designopt-core = { path = "../designopt-core" }
@@ -39,6 +42,10 @@ required-features = ["gif-export"]
 [[test]]
 name = "azimuth_rotation_gif"
 required-features = ["gif-export"]
+
+[[test]]
+name = "figure_export"
+required-features = ["figure-export"]
 
 [lints]
 workspace = true

@@ -437,6 +437,26 @@ records appear live and in `Console Output.txt`. Native seeds do not reproduce t
 - The private iteration-line helpers of `continuous_area_stiffness` are shared within the crate, so both studies print
   one line format. The continuous-area study prints the same lines as before. Result signal: none.
 
+### Saved figure formats (`--figure-formats`)
+
+- Add `RunOptions::figure_formats: Vec<FigureFormat>` (default `[Svg]`, no change) and the common option
+  `--figure-formats LIST` of every lesson with figures (`Capabilities::figures`); `accepted_options` lists it. The list
+  takes the exact names `svg`, `png`, and `pdf`, separated by commas. `accept` and, for a list set in code, `start`
+  return an input error before anything is created for an unknown or empty name, a repeated name, a second
+  `--figure-formats`, a list without `svg` (`--figure-formats must include svg; the figure index shows SVG files`),
+  `png` without the feature (`--figure-formats png needs the figure-export feature: cargo run --features
+  figure-export ...`), and `pdf`, whose message names the missing PDF backend and says that `svg` and, with the
+  feature, `png` are available.
+- Add the Cargo feature `figure-export` (`designopt-plotting/figure-export`). With `png` in the list, `start` loads the
+  system fonts once for a saved run, and `RunOutput::write_svg` writes a PNG copy with the same stem next to each SVG
+  at 1.5 raster pixels per SVG pixel (150 pixels per inch at the 100 SVG pixels per inch of the figure sizes, the PNG
+  resolution of DesignOptPy) and prints `PNG: <path>`. The figure index keeps listing the SVG files. A machine without
+  any font gives the warning record `no system font was found, so the PNG copies of the figures show no text`.
+  `--no-save` writes no copy. The test `saved_run_writes_a_png_copy_of_each_figure` runs with
+  `cargo test -p designopt-examples --features figure-export`.
+- No PDF copy: no `svg2pdf` release matches the `resvg` 0.50 renderer of `designopt-plotting` (see its changelog).
+  DesignOptPy saves PNG and PDF by default. Result signal: none; a run without the option saves the same files.
+
 ### Point-optimization lessons (breaking)
 
 - `inspect_optimization_decisions` adds Bayesian optimization on the Forrester function `(6x - 2)^2 sin(12x - 4)`
@@ -651,8 +671,8 @@ records appear live and in `Console Output.txt`. Native seeds do not reproduce t
   long for the behavior group.
 - The start notice of `application_uav_product_family` ("Steps 1 to 7 start ...") prints after the stored-design lines and
   only when the steps run, as in DesignOptPy. Result signal: none; the steps and their results do not change.
-- Add the module `uav_figures`: `write_family_figures(inputs, sink, progress)` with `UavFigureInputs` and `FigureCount`
-  draws the figures of a completed study and hands each to a sink as a `NamedPlot`; `PRODUCT_COLORS`, `HULL_COLOR`,
+- Add the module `uav_figures`: `write_family_figures(inputs, selection, options, sink, progress)` with
+  `UavFigureInputs`, `FigureSelection`, `UavFigureOptions`, and `FigureCount` draws the figures of a completed study and hands each to a sink as a `NamedPlot`; `PRODUCT_COLORS`, `HULL_COLOR`,
   `FamilyKind` (`as_str`, `from_name`, `label`), and `axis_labels` hold the shared figure names and styles of DesignOptPy.
   `region_geometry`, `catalogue_hull_vertices`, and `catalogue_hull_geometry` return the drawn geometry as plain
   vertices and faces (`DrawableHull`). `catalogue_hull_vertices` rebuilds a catalogue hull from its facet half-spaces
@@ -674,22 +694,93 @@ records appear live and in `Console Output.txt`. Native seeds do not reproduce t
   of the independent designs, with the title `<name>: e = <e>, complexity cost <c>` (four significant digits), as
   DesignOptPy draws it. It replaces `component-<k>-<name>-cost-vs-designs.svg`, a scatter of the box and component
   costs without the compensation family, the cheapest lines, and the independent reference.
-- Add the assignment figures and `FigureSelection { assignment_figures }` (default false), the new second input of
-  `write_family_figures`: one figure `component-<k>-<name>/<kind>/assignment-<n>.svg` per assignment of each family
+- Add the assignment figures and `FigureSelection::assignment_figures` (default false); `FigureSelection` is the
+  second input of `write_family_figures`: one figure `component-<k>-<name>/<kind>/assignment-<n>.svg` per assignment of each family
   search that had a cost search (`FamilyOptimizationCandidate::bounds` is `Some`), counted in `FigureCount::case`. It
   draws the solution space of each product in the color of its group (`PRODUCT_COLORS[g]`), the catalogue hull, and per
   group the bounds, the start (the box midpoint, or the commonality witness of the group's pattern), and the optimized
   design only with a finite cost; the legend names the members of each group, and the title gives the one-based group
   labels and the cost or `unavailable`. In 3D the start and the optimized design are points of radius 3 and 6 pixels
   in the group color without a legend key, because a scene point key states the number of points in its color. The
-  binary sets the switch when the run saves. Formerly the binary drew no assignment figure.
+  binary sets the switch from `UavStudyOptions::case_figures` when the run saves. Formerly the binary drew no
+  assignment figure.
 - **Breaking:** with step 6, the run-distribution figure of each component is
   `component-<k>-<name>/metaheuristic-run-distributions.svg`: three histograms (`histogram_svg` of `designopt-plotting`)
   of the finite final costs with a solid `Best` and a dashed `Median` line, of the finite-cost assignment counts in unit
   bins centered on the integers, and of the run times with a dashed `Median` line, titled
   `<name> metaheuristic runs (N = <runs>, failed = <runs without a finite cost>)`, as DesignOptPy draws it. It replaces
   `component-<k>-<name>-metaheuristic-runs.svg`, a scatter of the finite run costs against the run number.
-- The figures of `application_uav_product_family` list no convergence or work-count figure yet.
+- Add the convergence and work-count figures and `FigureSelection::search_metric_figures` (default false). With it,
+  `write_family_figures` first prints `Drawing the convergence figures of every SSO search.` and hands over, for each
+  product `p`, the `sso_metric_views` of its box search (`product-<p>/box/<View>.svg`), of its component search
+  (`product-<p>/component/<View>.svg`), and with step 4 of its A-space search (`product-<p>/compensation/<View>.svg`),
+  and the B-space work-count figure `product-<p>/compensation/evaluations-per-iteration.svg`, then prints
+  `Convergence figures: {t:.1} s.`, before it reconstructs the regions, as DesignOptPy does. The work-count figure
+  (640 x 400 pixels, scaled by `figure_size`) draws the count of each A-space iteration as a dashed blue line with
+  markers, a missing count as a gap, never zero, and, when a consolidation iteration follows, the labeled line `end
+  of exploration` at `exploration_end + 1.5`; its title gives `observed subtotal N` or `no available counts`.
+  `FigureCount::case` counts the assignment, convergence, and work-count figures. The binary sets both switches from
+  `UavStudyOptions::case_figures`. A search without retained iterations (`--no-history`) gives no convergence view.
+  Formerly the binary drew no convergence or work-count figure.
+- **Breaking:** `ProductSolutionSpaces` keeps the complete component SSO result as `component_search:
+  ComponentOptimizationResult` (as `box_search`), the input of the component convergence figures. The fields
+  `component_regions`, `component_termination`, `component_useful_evidence`, `component_measure`, and
+  `component_rows` are removed: `component_search.candidate_regions`, `termination_reason`,
+  `has_useful_retained_evidence`, `final_measure`, and `evaluated_rows` hold the same values.
+  `SolutionSpaceStep::regions` copies `component_search.candidate_regions`. Step 2 still returns an `Evaluation`
+  error when a component region is not planar. Result signal: none.
+- Add `component_solution_space_with(..., observe)`: `component_solution_space` with an observer that receives every
+  iteration record of the component search, also without retained history. The plain function delegates with an
+  observer that does nothing. Result signal: none.
+- **Breaking:** `CompensationStudy::evaluation_series: Vec<EvaluationSeries>` replaces `b_space_rows`.
+  `EvaluationSeries { iteration_evaluations, observed_subtotal, exploration_end }` (DesignOptPy `EvaluationSeries`)
+  holds the B-space base-model rows of each A-space iteration of one product; `EvaluationSeries::from_iterations`
+  builds it from the batch counts and phases of the iterations: an iteration count is the sum of its batch counts, or
+  `None` when a batch has no count; an iteration without batches has `Some(0)`; the subtotal sums every available
+  count and is `None` without any; `exploration_end` is the zero-based last exploration iteration. The counting
+  evaluator of step 4 keeps a batch without diagnostics as `None`, and an observer of `component_solution_space_with`
+  assigns the batches since the previous record to the iteration of the next record; batches after the last record
+  belong to no iteration. `b_space_rows` held cumulative rows per batch and counted a batch without diagnostics as 0.
+  **Result signal:** the progress line `B-space model rows N` of `compensation_study` and the step 4 line of the
+  binary print the observed subtotal, or `unavailable` without any count (formerly 0); a batch after the last
+  iteration record is no longer counted.
+- Add `UavFigureOptions` (`figure_size`, `metaheuristic_median`, `metaheuristic_runtime`, `cost_parameters_in_title`;
+  `validate`), the display record of DesignOptPy, as the third input of `write_family_figures`. `Default` keeps every
+  figure as before: no `figure_size`, median lines, the runtime panel, and the cost parameters in the titles.
+  `figure_size: Some([W, H])` gives the cost figure `W x H` pixels and scales every other default width by `W / 640` and
+  height by `H / 440` (rounded to whole pixels), and every text size, the grid titles included, by
+  `min(W / 640, H / 440)`, the rule of DesignOptPy (1 inch there is 100 pixels here). Tradeoff: marker sizes and line
+  widths keep their pixel values. `validate` rejects a width below 406 or a height below 280 pixels, the smallest size at
+  which every figure draws (below it, the legend and axes of a 2D tile leave no data area), and a size that makes a
+  figure or panel larger than 8192 pixels per side (the panel limit of a figure grid), so no figure fails in the
+  middle of a run. Without `metaheuristic_runtime`, the run-distribution figure holds the
+  cost and count panels in two columns; without `metaheuristic_median`, no panel draws a `Median` line; without
+  `cost_parameters_in_title`, the cost titles read `<name>: cost against the number of designs`. Formerly every size
+  was fixed and every element was drawn.
+- Add `UavStudyOptions::create_figures` (default true), `case_figures` (default true), and `figures` (default
+  `UavFigureOptions::default()`), the DesignOptPy study options; `UavStudyOptions::validate` checks `figures`.
+  `application_uav_product_family` gains `--no-figures`, `--no-case-figures`, `--figure-size WIDTHxHEIGHT` (two positive
+  integers, else `--figure-size needs WIDTHxHEIGHT in pixels, for example 640x440`), `--no-metaheuristic-median`,
+  `--no-metaheuristic-runtime`, and `--no-cost-parameters-in-title`. It draws figures only when the run saves and
+  `create_figures` holds; with a run folder and `--no-figures`, its start notice ends with `The console record goes to
+  the run folder. The run draws no figure (--no-figures).` Result signal: none; a run without the new options draws
+  the same figures.
+- Add `UavFigureOptions::largest_figure_sizes(products)`, the largest composed size of each figure kind (solution-space
+  grids of two and three coordinates, cost, assignment, run-distribution grid, and work-count figure), computed
+  without drawing with `designopt_plotting::svg_grid_size`, the size rule of the figure grids, and
+  `UavFigureOptions::validate_formats(formats, products)`. With `Png` in `formats`, `validate_formats` rejects a
+  `figure_size` whose largest figure needs a PNG copy beyond the raster limits (`designopt_plotting::png_raster_size`
+  at 1.5 raster pixels per SVG pixel), with `figure_size {W}x{H} is too large for PNG copies: the {figure} is
+  {w}x{h} pixels, and {raster error}; the largest figure_size of these proportions for PNG copies is {W'}x{H'} (an
+  SVG-only run accepts {W}x{H})`. `application_uav_product_family` calls it before the run folder is created.
+  Formerly `--figure-size 1920x1320 --figure-formats svg,png` passed the checks, ran the whole study, and failed at
+  the first solution-space figure; now it fails at once and names `1609x1106`. Without PNG, the size range does not
+  change. Result signal: none for accepted settings.
+- **Result signal:** the family and independent costs of `application_uav_product_family` and `uav_product_family`
+  follow the corrected frame price of `designopt-applications` (`2.7722*size^2 + 18.855`, formerly `+ 18.553`). With the
+  study volumes, the frame cost of an assignment rises by 57,428 (one shared design) to 58,240 (five designs), and that
+  of the independent designs by 58,240. For a fixed assignment the rise does not depend on the design, so the cheapest
+  designs stay the same up to rounding and solver paths. Performance, physical feasibility, seeds, and regions do not change.
 - Documentation: `UavStudyOptions::compensation_maximum_evaluations` and `compensation_study` state the unit of the
   B-space allowance, objective and constraint callback rows of the native SQP including numerical derivative probes
   (formerly "model rows"); the README names the unit of each flat allowance. Result signal: none.

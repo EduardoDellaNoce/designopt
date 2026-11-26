@@ -19,20 +19,32 @@ use std::fmt::Write;
 /// Returned counts sum child counts; a sample shown in several panels counts once per panel.
 /// [`svg_grid_with_title`] composes the same grid below a figure title.
 pub fn svg_grid(plots: &[SvgPlot], columns: usize) -> Result<SvgPlot> {
-    svg_grid_with_title(plots, columns, "")
+    svg_grid_with_title(plots, columns, "", FigureText::STANDARD.title)
 }
 
 /// Compose generated SVG plots into a figure grid, as [`svg_grid`] does, with `title` centered above the grid.
 ///
-/// Inputs: the panels and the column count of [`svg_grid`], and the figure title, plain text that is escaped and
-/// processed with the default markup ([`crate::TextInterpreter::Tex`]: "^3" becomes a superscript).
-/// Output: the grid of [`svg_grid`] below a title band of 34 pixels (the title size plus 16); the title is drawn
-/// at the default title size (18 pixels, [`PlotOptions::title_font_size`] of [`PlotOptions::default`]), because
-/// the composition takes no [`PlotOptions`]. An empty title draws no band, so the result equals [`svg_grid`].
-/// The counts sum the child counts.
+/// Inputs: the panels and the column count of [`svg_grid`]; the figure title, plain text that is escaped and
+/// processed with the default markup ([`crate::TextInterpreter::Tex`]: "^3" becomes a superscript); and
+/// `title_font_size`, the size of the title in pixels, finite and positive. Pass 18, the default
+/// [`PlotOptions::title_font_size`], for panels with the default text sizes, or the title size of the panels when
+/// they scale their text, so that the title keeps its ratio to the panel text.
+/// Output: the grid of [`svg_grid`] below a title band of `title_font_size + 16` pixels, rounded up to whole pixels
+/// (34 pixels at 18): 8 pixels, the title line, and 8 pixels below its baseline. An empty title draws no band, so
+/// the result equals [`svg_grid`]. The counts sum the child counts. [`svg_grid_size`] gives the figure size without
+/// drawing it.
 /// Errors (`InvalidInput`): the errors of [`svg_grid`], also when the band makes the figure taller than 32768
-/// pixels; a title longer than 4096 bytes or with invalid XML characters.
-pub fn svg_grid_with_title(plots: &[SvgPlot], columns: usize, title: &str) -> Result<SvgPlot> {
+/// pixels; a title longer than 4096 bytes or with invalid XML characters; a title size that is not finite and
+/// positive ("font sizes must be finite and positive", the message of [`PlotOptions::validate`]).
+pub fn svg_grid_with_title(
+    plots: &[SvgPlot],
+    columns: usize,
+    title: &str,
+    title_font_size: f64,
+) -> Result<SvgPlot> {
+    if !(title_font_size.is_finite() && title_font_size > 0.0) {
+        return Err(invalid("font sizes must be finite and positive"));
+    }
     label_check(title)?;
     if plots.is_empty() || plots.len() > 64 || columns == 0 || columns > plots.len() {
         return Err(invalid(
@@ -74,18 +86,18 @@ pub fn svg_grid_with_title(plots: &[SvgPlot], columns: usize, title: &str) -> Re
     }
     let panel_width = dimensions.iter().map(|d| d.1).max().unwrap_or(240);
     let panel_height = dimensions.iter().map(|d| d.2).max().unwrap_or(200);
-    let text = FigureText::STANDARD;
-    // The title band: 8 pixels, the title line, and 8 pixels below its baseline.
-    let band = if title.is_empty() {
-        0
-    } else {
-        (text.title + 16.0).ceil() as usize
+    let text = FigureText {
+        title: title_font_size,
+        ..FigureText::STANDARD
     };
-    let width = panel_width as usize * columns;
-    let height = panel_height as usize * plots.len().div_ceil(columns) + band;
-    if width > 32768 || height > 32768 {
-        return Err(invalid("figure grid exceeds 32768 pixels per side"));
-    }
+    let title_size = (!title.is_empty()).then_some(title_font_size);
+    let [width, height] = svg_grid_size(
+        [panel_width, panel_height],
+        plots.len(),
+        columns,
+        title_size,
+    )?;
+    let band = title_band(title_size) as usize;
     let name = if title.is_empty() {
         "Numerical figure grid".to_string()
     } else {
@@ -124,6 +136,54 @@ pub fn svg_grid_with_title(plots: &[SvgPlot], columns: usize, title: &str) -> Re
         plotted,
         skipped,
     })
+}
+
+/// Return the size of the figure that [`svg_grid_with_title`] composes, without drawing it.
+///
+/// Use it to check a figure size before a long computation draws the figure, for example against the raster limits
+/// of [`crate::png_raster_size`]. [`svg_grid_with_title`] computes its own size here, so the two cannot disagree.
+///
+/// Inputs: `panel`, the largest panel `[width, height]` in pixels (each cell of the grid has this size; width 240 to
+/// 8192, height 100 to 8192); `panels`, the number of panels, one to 64; `columns`, one to `panels`; and
+/// `title_font_size`, the title size in pixels (finite and positive), or `None` for a grid without a title.
+/// Output: `[panel[0] * columns, panel[1] * rows + band]` in pixels, with `rows = ceil(panels / columns)` and the
+/// title band `ceil(title_font_size + 16)` (0 without a title).
+/// Errors (`InvalidInput`): the messages of [`svg_grid_with_title`] for a panel count, column count, panel size, or
+/// title size outside these ranges, and `figure grid exceeds 32768 pixels per side` for a larger figure.
+pub fn svg_grid_size(
+    panel: [u32; 2],
+    panels: usize,
+    columns: usize,
+    title_font_size: Option<f64>,
+) -> Result<[u32; 2]> {
+    if title_font_size.is_some_and(|size| !(size.is_finite() && size > 0.0)) {
+        return Err(invalid("font sizes must be finite and positive"));
+    }
+    if panels == 0 || panels > 64 || columns == 0 || columns > panels {
+        return Err(invalid(
+            "SVG grid requires one to 64 panels and valid column count",
+        ));
+    }
+    if !(240..=8192).contains(&panel[0]) || !(100..=8192).contains(&panel[1]) {
+        return Err(invalid("panel dimensions exceed plot bounds"));
+    }
+    let width = u64::from(panel[0]) * columns as u64;
+    let height =
+        u64::from(panel[1]) * panels.div_ceil(columns) as u64 + title_band(title_font_size);
+    if width > 32768 || height > 32768 {
+        return Err(invalid("figure grid exceeds 32768 pixels per side"));
+    }
+    // Both sides are at most 32768, so they fit u32.
+    Ok([width as u32, height as u32])
+}
+
+/// Return the height in pixels of the title band of a figure grid: 8 pixels, the title line, and 8 pixels below its
+/// baseline, `ceil(title_font_size + 16)`, or 0 without a title.
+///
+/// The cap keeps a huge title size from overflowing; a capped band is above the 32768-pixel limit of
+/// [`svg_grid_size`], which rejects it.
+fn title_band(title_font_size: Option<f64>) -> u64 {
+    title_font_size.map_or(0, |size| (size + 16.0).min(65536.0).ceil() as u64)
 }
 
 /// Draw every distinct pair of sample columns, optionally retaining only the lower triangle.

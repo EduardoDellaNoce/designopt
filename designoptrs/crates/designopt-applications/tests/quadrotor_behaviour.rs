@@ -234,12 +234,16 @@ fn native_point_hulls_preserve_convex_geometry_and_reject_degeneracy() {
 }
 
 /// Compare every empirical single-component cost to source-formula constants and retain unused input validation.
+///
+/// The 5-inch frame costs `2.7722 * 25 + 18.855 = 88.16` (hand computation; Rust gives `88.16000000000001`), within
+/// the relative tolerance `2e-12` of `close`.
+/// Regression: a changed cost constant, such as a frame constant with two exchanged digits.
 #[test]
 fn empirical_costs_match_source_constants_and_ignore_unused_columns() {
     let designs = reference_quadrotor_design();
     let expected = [
         26.4725529883469,
-        87.858,
+        88.16,
         157.433001599407,
         82.8971,
         2.6753699993838262,
@@ -291,7 +295,7 @@ fn fleet_scaling_retains_quantities_and_independent_physical_responses() {
     .unwrap();
     let single_costs = [
         26.4725529883469,
-        87.858,
+        88.16,
         157.433001599407,
         82.8971,
         2.6753699993838262,

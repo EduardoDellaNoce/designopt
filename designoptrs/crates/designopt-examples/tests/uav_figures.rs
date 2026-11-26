@@ -1,5 +1,5 @@
-//! Protect the figures of the UAV product-family study: the catalogue hull geometry and the set of figures that
-//! one drawing call writes.
+//! Protect the figures of the UAV product-family study: the catalogue hull geometry, the set of figures that one
+//! drawing call writes, and the display settings that select panels, titles, and sizes.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -9,10 +9,10 @@ use std::path::Path;
 use designopt_applications::{
     QuadrotorCatalogues, QuadrotorComponent, bundled_quadrotor_catalogues,
 };
-use designopt_core::DesignBox;
+use designopt_core::{DesignBox, DesignOptError};
 use designopt_examples::uav_figures::{
-    FamilyKind, FigureCount, FigureSelection, UavFigureInputs, catalogue_hull_vertices,
-    cheapest_per_design_count, write_family_figures,
+    FamilyKind, FigureCount, FigureSelection, UavFigureInputs, UavFigureOptions,
+    catalogue_hull_vertices, cheapest_per_design_count, write_family_figures,
 };
 use designopt_examples::uav_product_family::{
     CompensationStudy, ComponentFamilySearch, ComponentMetaheuristic, IndependentDesigns,
@@ -21,7 +21,7 @@ use designopt_examples::uav_product_family::{
     solution_spaces, study_stream,
 };
 use designopt_examples::uav_seed_search::{UavProblem, uav_problem};
-use designopt_plotting::NamedPlot;
+use designopt_plotting::{FigureFormat, NamedPlot};
 use designopt_sso::family::FamilyOptimizationResult;
 use ndarray::{Array1, Array2, Axis};
 
@@ -238,12 +238,24 @@ impl Study {
     }
 }
 
-/// Draw the figures of `inputs` with `selection` and return the figures that the sink received, with the count.
+/// Draw the figures of `inputs` with `selection` and the default display settings, and return the figures that the
+/// sink received, with the count.
 fn draw(inputs: &UavFigureInputs<'_>, selection: FigureSelection) -> (Vec<NamedPlot>, FigureCount) {
+    draw_with(inputs, selection, &UavFigureOptions::default())
+}
+
+/// Draw the figures of `inputs` with `selection` and `options`, and return the figures that the sink received, with
+/// the count.
+fn draw_with(
+    inputs: &UavFigureInputs<'_>,
+    selection: FigureSelection,
+    options: &UavFigureOptions,
+) -> (Vec<NamedPlot>, FigureCount) {
     let mut figures = Vec::new();
     let count = write_family_figures(
         inputs,
         &selection,
+        options,
         &mut |figure| {
             figures.push(figure);
             Ok(())
@@ -349,22 +361,31 @@ fn cheapest_per_design_count_keeps_the_smallest_finite_cost_of_each_count() {
     assert!(cheapest_per_design_count(&[]).is_empty());
 }
 
-/// The assignment switch adds exactly one figure per searched assignment of each family search.
+/// The case switches add one figure per searched assignment and the convergence and work-count figures of each
+/// product.
 ///
-/// Fixture: the small study of `Study::run` with step 4 and `FigureSelection { assignment_figures: true }`.
-/// Expected: beside the summary figures of `summary_figures_cover_every_component`, the sink receives exactly one
+/// Fixture: the small study of `Study::run` with step 4 and retained history, and
+/// `FigureSelection { assignment_figures: true, search_metric_figures: true }`. Expected: beside the summary figures
+/// of `summary_figures_cover_every_component`, the sink receives exactly one
 /// `component-<k>-<name>/<kind>/assignment-<n>` for each candidate `n` (one-based position in the candidates of the
 /// family result) with bounds, for the box, component, and compensation families of every component, and none for a
-/// candidate without bounds; every name occurs once; `FigureCount::case` equals the number of these names.
-/// Regression: an assignment figure for an assignment that had no cost search, a missing one, or a wrong count.
+/// candidate without bounds. For each product `p` it receives `product-<p>/box/TotalMeasure`,
+/// `product-<p>/component/TotalMeasure`, `product-<p>/compensation/TotalMeasure` (`TotalMeasure` is the view that
+/// `sso_metric_views` draws for every history with an iteration), and
+/// `product-<p>/compensation/evaluations-per-iteration`, before the first summary figure. Every name occurs once,
+/// and `FigureCount::case` equals the number of assignment names plus the number of names that start with
+/// `product-`.
+/// Regression: an assignment figure for an assignment that had no cost search, a missing one, a missing
+/// convergence or work-count figure, a convergence figure after the component figures, or a wrong count.
 #[test]
-fn case_figures_add_one_assignment_figure_per_searched_assignment() {
+fn case_figures_add_assignment_convergence_and_work_count_figures() {
     let study = Study::run();
     let inputs = study.inputs();
     let (figures, count) = draw(
         &inputs,
         FigureSelection {
             assignment_figures: true,
+            search_metric_figures: true,
         },
     );
     let mut expected = Vec::new();
@@ -392,20 +413,250 @@ fn case_figures_add_one_assignment_figure_per_searched_assignment() {
             }
         }
     }
-    let mut cases: Vec<&str> = figures
+    let names: Vec<&str> = figures.iter().map(|figure| figure.name.as_str()).collect();
+    let mut cases: Vec<&str> = names
         .iter()
-        .map(|figure| figure.name.as_str())
+        .copied()
         .filter(|name| name.contains("/assignment-"))
         .collect();
     assert!(!expected.is_empty());
-    assert_eq!(cases.len(), count.case);
-    assert_eq!(count.case, expected.len());
     cases.sort_unstable();
     expected.sort_unstable();
     assert_eq!(cases, expected);
+    let products: Vec<&str> = names
+        .iter()
+        .copied()
+        .filter(|name| name.starts_with("product-"))
+        .collect();
+    for product in 1..=study.problem.variant_names.len() {
+        for view in [
+            "box/TotalMeasure",
+            "component/TotalMeasure",
+            "compensation/TotalMeasure",
+            "compensation/evaluations-per-iteration",
+        ] {
+            let name = format!("product-{product}/{view}");
+            assert!(products.contains(&name.as_str()), "missing {name}");
+        }
+    }
+    let first_summary = names
+        .iter()
+        .position(|name| name.starts_with("component-"))
+        .unwrap();
+    assert!(
+        names[..first_summary]
+            .iter()
+            .all(|name| name.starts_with("product-"))
+    );
+    assert_eq!(products.len(), first_summary);
+    assert_eq!(count.case, cases.len() + products.len());
+    let mut unique = names.clone();
+    unique.sort_unstable();
+    unique.dedup();
+    assert_eq!(unique.len(), names.len());
     assert!(
         figures
             .iter()
             .all(|figure| figure.plot.svg.starts_with("<svg"))
+    );
+}
+
+/// Return the figure of the given name.
+fn figure<'a>(figures: &'a [NamedPlot], name: &str) -> &'a NamedPlot {
+    figures
+        .iter()
+        .find(|figure| figure.name == name)
+        .unwrap_or_else(|| panic!("no figure {name}"))
+}
+
+/// Return the `width` and `height` of the root element of an SVG document, in pixels.
+fn root_size(svg: &str) -> [u32; 2] {
+    let root = &svg[..svg.find('>').unwrap()];
+    ["width", "height"].map(|name| {
+        root.split_once(&format!(" {name}=\""))
+            .and_then(|(_, tail)| tail.split_once('"'))
+            .and_then(|(value, _)| value.parse().ok())
+            .unwrap()
+    })
+}
+
+/// Return the font size of the first `<text>` element whose content is `text`, in pixels.
+fn text_size(svg: &str, text: &str) -> f64 {
+    let end = svg
+        .find(&format!(">{text}</text>"))
+        .unwrap_or_else(|| panic!("no text {text}"));
+    let element = &svg[svg[..end].rfind("<text").unwrap()..end];
+    element
+        .split_once("font-size=\"")
+        .and_then(|(_, tail)| tail.split_once('"'))
+        .and_then(|(value, _)| value.parse().ok())
+        .unwrap()
+}
+
+/// The display toggles reach their figures: the runtime panel, the median lines, and the cost-figure title.
+///
+/// Fixture: the small study of `Study::run`, drawn with the default settings and with
+/// `UavFigureOptions { metaheuristic_median: false, metaheuristic_runtime: false, cost_parameters_in_title: false }`.
+/// Expected, default: the motor run-distribution figure holds the grid root and three panels (four `<svg` roots) and
+/// a `Median` line (the run times are always finite); the motor cost title is
+/// `motor: e = -0.01, complexity cost 3.5e+06`. Expected, toggled: two panels (three roots), no `Median` text in any
+/// figure, and the title `motor: cost against the number of designs`.
+/// Regression: a display toggle that does not reach its figure.
+#[test]
+fn figure_options_select_panels_and_titles() {
+    let study = Study::run();
+    let inputs = study.inputs();
+    let runs = "component-1-motor/metaheuristic-run-distributions";
+    let cost = "component-1-motor/cost-vs-number-of-designs";
+    let (figures, _) = draw(&inputs, FigureSelection::default());
+    assert_eq!(figure(&figures, runs).plot.svg.matches("<svg ").count(), 4);
+    assert!(figure(&figures, runs).plot.svg.contains("Median"));
+    assert!(
+        figure(&figures, cost)
+            .plot
+            .svg
+            .contains(">motor: e = -0.01, complexity cost 3.5e+06</text>")
+    );
+    let toggled = UavFigureOptions {
+        metaheuristic_median: false,
+        metaheuristic_runtime: false,
+        cost_parameters_in_title: false,
+        ..Default::default()
+    };
+    let (figures, _) = draw_with(&inputs, FigureSelection::default(), &toggled);
+    assert_eq!(figure(&figures, runs).plot.svg.matches("<svg ").count(), 3);
+    assert!(
+        figures
+            .iter()
+            .all(|figure| !figure.plot.svg.contains("Median"))
+    );
+    assert!(
+        figure(&figures, cost)
+            .plot
+            .svg
+            .contains(">motor: cost against the number of designs</text>")
+    );
+}
+
+/// A figure size that makes a panel too small or too large is rejected before any figure is drawn.
+///
+/// Fixture: `UavFigureOptions` with only `figure_size` set. Expected: `[300, 200]`, `[405, 880]`, `[1280, 279]`,
+/// `[0, 440]`, and `[20000, 440]` give `InvalidInput`; `None`, `[640, 440]`, and the smallest accepted size
+/// `[406, 280]` validate.
+/// Regression: a size at which a figure layout, `PlotOptions::validate`, or the grid composition would fail in the
+/// middle of a run.
+#[test]
+fn figure_size_below_the_panel_limits_is_rejected() {
+    let sized = |size: Option<[u32; 2]>| UavFigureOptions {
+        figure_size: size,
+        ..Default::default()
+    };
+    for size in [[300, 200], [405, 880], [1280, 279], [0, 440], [20_000, 440]] {
+        assert!(
+            matches!(
+                sized(Some(size)).validate(),
+                Err(DesignOptError::InvalidInput(_))
+            ),
+            "{size:?}"
+        );
+    }
+    for size in [None, Some([640, 440]), Some([406, 280])] {
+        sized(size).validate().unwrap();
+    }
+}
+
+/// The base figure size sets the cost figure, keeps the proportions of the other figures, and scales the text.
+///
+/// Fixture: the small study of `Study::run`, drawn with `figure_size: Some([1280, 880])`, twice the default
+/// 640 x 440. Expected: the motor cost figure is 1280 x 880 pixels and its title is drawn at 36 pixels (twice 18);
+/// the motor solution-space figure (3D tiles of twice 420 x 460 in two columns and three rows) is 1680 x 2812
+/// pixels, 2760 for the tiles and a title band of `36 + 16`, and its grid title is drawn at 36 pixels.
+/// `UavFigureOptions::largest_figure_sizes` gives these two sizes, and no drawn solution-space, cost, or
+/// run-distribution figure is larger than the size of its kind.
+/// Regression: a size that does not reach a figure, swapped width and height, text that does not scale, or a
+/// figure-size check whose sizes drift from the drawn figures.
+#[test]
+fn figure_size_scales_the_figures_and_their_text() {
+    let study = Study::run();
+    let options = UavFigureOptions {
+        figure_size: Some([1280, 880]),
+        ..Default::default()
+    };
+    let (figures, _) = draw_with(&study.inputs(), FigureSelection::default(), &options);
+    let cost = &figure(&figures, "component-1-motor/cost-vs-number-of-designs")
+        .plot
+        .svg;
+    assert_eq!(root_size(cost), [1280, 880]);
+    assert_eq!(
+        text_size(cost, "motor: e = -0.01, complexity cost 3.5e+06"),
+        36.0
+    );
+    let spaces = &figure(&figures, "component-1-motor/solution-spaces")
+        .plot
+        .svg;
+    assert_eq!(root_size(spaces), [2 * 840, 3 * 920 + 52]);
+    assert_eq!(
+        text_size(spaces, "Component 1: motor solution spaces"),
+        36.0
+    );
+    let largest = options
+        .largest_figure_sizes(study.problem.variant_names.len())
+        .unwrap();
+    assert_eq!(largest[1].1, root_size(spaces));
+    assert_eq!(largest[2].1, root_size(cost));
+    for (folder, component) in component_folders().iter().zip(QuadrotorComponent::all()) {
+        let spaces_kind = if component.dimension() == 3 { 1 } else { 0 };
+        for (name, kind) in [
+            ("solution-spaces", spaces_kind),
+            ("cost-vs-number-of-designs", 2),
+            ("metaheuristic-run-distributions", 4),
+        ] {
+            let drawn = root_size(&figure(&figures, &format!("{folder}/{name}")).plot.svg);
+            let [width, height] = largest[kind].1;
+            assert!(drawn[0] <= width && drawn[1] <= height, "{folder}/{name}");
+        }
+    }
+}
+
+/// With PNG copies, a figure size whose largest figure exceeds the PNG raster limits is rejected before the study
+/// runs, and the message names the largest size of the same proportions; SVG-only settings keep the size.
+///
+/// Fixture: `UavFigureOptions` with `figure_size: Some([1920, 1320])` (three times the default) and the five
+/// products of the quadrotor study. There, the 2D solution-space figure is 3780 x 2230 pixels, and its PNG copy at
+/// 1.5 raster pixels per SVG pixel (5670 x 3345) holds more than 16,777,216 pixels.
+/// Expected: `[Svg]` validates; `[Svg, Png]` gives `InvalidInput` that names the 2D solution-space figure and
+/// `1609x1106`; `[1609, 1106]` and the default size validate with PNG, and the next size of these proportions,
+/// `[1610, 1107]`, does not (its 3D solution-space figure needs a PNG copy of 3171 x 5300 pixels).
+/// Regression: a run with PNG copies that fails at its first solution-space figure after the whole study, or a
+/// message that names a size that is not the largest one that fits.
+#[test]
+fn png_figure_size_above_the_raster_limits_is_rejected() {
+    let sized = |size: Option<[u32; 2]>| UavFigureOptions {
+        figure_size: size,
+        ..Default::default()
+    };
+    let svg = [FigureFormat::Svg];
+    let png = [FigureFormat::Svg, FigureFormat::Png];
+    let products = uav_problem().unwrap().variant_names.len();
+    sized(Some([1920, 1320]))
+        .validate_formats(&svg, products)
+        .unwrap();
+    let Err(DesignOptError::InvalidInput(message)) =
+        sized(Some([1920, 1320])).validate_formats(&png, products)
+    else {
+        panic!("figure_size 1920x1320 with PNG copies must be an input error");
+    };
+    assert!(
+        message.contains("two-coordinate component is 3780x2230 pixels")
+            && message.contains("is 1609x1106"),
+        "{message}"
+    );
+    for size in [None, Some([1609, 1106])] {
+        sized(size).validate_formats(&png, products).unwrap();
+    }
+    assert!(
+        sized(Some([1610, 1107]))
+            .validate_formats(&png, products)
+            .is_err()
     );
 }

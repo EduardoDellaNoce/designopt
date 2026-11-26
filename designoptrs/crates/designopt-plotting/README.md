@@ -67,9 +67,9 @@ small" or "figure is too narrow" error of the figure, or the 32768-pixel limit o
 be finite and positive (`"font sizes must be finite and positive"`). DesignOptPy
 `use_minimum_font_size` has no counterpart: a native figure is drawn new from its options, so no larger earlier size
 exists to keep. `sso_metric_views`, `sso_comparison_views`, the batch views `batch::batch_comparison_svgs` and
-`batch::batch_sensitivity_svg`, `surrogate_sections_svg`, `cross_validation_svg`,
-`top_down_iteration_progress_svg`, and the title of `svg_grid_with_title` take no `PlotOptions` and draw the
-default sizes.
+`batch::batch_sensitivity_svg`, `surrogate_sections_svg`, `cross_validation_svg`, and
+`top_down_iteration_progress_svg` take no `PlotOptions` and draw the default sizes. `svg_grid_with_title` takes
+the size of its title as an input, so a caller that scales the text of its panels passes their title size.
 
 `PlotOptions::interpreter` (`TextInterpreter`, shared names `tex` and `none`) decides whether markup is processed in
 titles, axis labels, color-key labels, scene axis names, truss key labels, and the unit labels of candidate slices.
@@ -249,6 +249,42 @@ and differential evolution with the seeded generator `ChaCha8Rng::seed_from_u64(
 background once with `objective_landscape`, and also writes frame sequences, and, built with `--features gif-export`,
 one GIF file.
 
+## Saved formats and PNG copies
+
+`FigureFormat` names the formats of a saved figure with the DesignOptPy names: `Svg` (`"svg"`, the default),
+`Png` (`"png"`), and `Pdf` (`"pdf"`), with `as_str`, `from_name` (exact names), and `is_available`. SVG is the native
+format of every figure and always available.
+
+PNG copies need the optional Cargo feature `figure-export`: `cargo build -p designopt-plotting --features
+figure-export`. It adds `resvg`, the renderer of the `gif-export` feature, and no other crate; a default build has
+neither. `FigureExporter::new()` loads the system fonts once. `write_png(&plot, path, scale)` rasterizes the SVG on
+white at `scale` raster pixels per SVG pixel (finite in `(0, 8]`; 1.5 gives 150 pixels per 100 SVG pixels, the PNG
+resolution of DesignOptPy) into a PNG of `ceil(width * scale)` by `ceil(height * scale)` pixels, each side at most
+16384 pixels and the area at most 16,777,216 pixels. `png_raster_size(size, scale)` returns that raster size, or the
+error of `write_png` for a copy beyond the limits, in every build; `write_png` checks each figure with it, so a
+caller can check a figure size before it draws, for example with the size of `svg_grid_size`. The file is written
+to a temporary sibling and published by rename, so a failed export keeps the old file. Text uses the system fonts: a machine without the font stack of the
+figures renders a substitute font, and a machine without any font renders no text, which `font_faces() == 0` reports.
+Raster pixels differ from the Matplotlib pixels of DesignOptPy; the file kind, the pixel size, and the content compare.
+
+No build writes PDF, so `FigureFormat::Pdf.is_available()` is false. The vector converter `svg2pdf` converts the parse
+tree of the `usvg` crate, and no released `svg2pdf` reads the `usvg` 0.50 tree of the `resvg` 0.50 renderer of this
+crate; the newest, `svg2pdf` 0.13, reads `usvg` 0.45. A second `usvg` and `resvg` stack would load a second font
+database, and the PNG and the PDF of one figure could lay out their text differently, so the crate keeps one stack
+until a matching `svg2pdf` release exists. DesignOptPy saves PNG and PDF.
+
+```rust,no_run
+# #[cfg(feature = "figure-export")]
+# {
+use designopt_plotting::{FigureExporter, PlotOptions, history_svg};
+
+let plot = history_svg(&[4.0, 2.0, 1.5], &PlotOptions::default())?;
+plot.write("history.svg")?;
+FigureExporter::new().write_png(&plot, "history.png", 1.5)?;
+# }
+# Ok::<(), designopt_core::DesignOptError>(())
+```
+
 ## Plot functions
 
 | Function | Inputs and meaning |
@@ -283,7 +319,8 @@ one GIF file.
 | `truss_structure_with_regions_svg` | The structure figure of `truss_structure_svg` with `TrussRegionLayer` values below the trusses: per movable node, a box outline or a precomputed region slice in the coordinates of that node, with one legend entry per labeled layer. `truss_structure_scene` returns the 3D scene of such a figure for other cameras, such as the frames of an azimuth turn. See "Truss structure figure". |
 | `scatter_matrix_svg` | Pairwise sample-column projections in a bounded panel grid; optional good/bad classes and a projected box in every pair panel; the full matrix shows a histogram of each variable on its diagonal. |
 | `svg_grid` | A grid of generated numerical SVG panels with independent clipping and summed counts. |
-| `svg_grid_with_title` | The grid of `svg_grid` with a figure title centered above it, at the default title size; an empty title gives `svg_grid`. |
+| `svg_grid_with_title` | The grid of `svg_grid` with a figure title centered above it, at a given title size (18 pixels for panels with the default text sizes); an empty title gives `svg_grid`. |
+| `svg_grid_size` | The size of the figure that `svg_grid_with_title` composes from a panel size, a panel count, a column count, and an optional title size, without drawing it; `svg_grid_with_title` takes its size from here, so a caller can check a figure size before a long computation. |
 | `overlay_svg` | Layers of 2D geometry (`OverlayLayer`): closed polygons with a fill opacity and an optional solid, dashed, or dotted outline, polylines, and `MarkerShape` markers, in input order on shared linear axes, with one legend entry per labeled layer (see "Geometry overlays and histograms"). |
 | `histogram_counts` | Bin edges and counts of the finite values with the `numpy.histogram` rules: automatic or given equal-width bins, or unit bins centered on integers (`HistogramBins`). |
 | `histogram_svg` | The bars of `histogram_counts` with optional labeled vertical marker lines (`HistogramMarker`), or the note `No finite results` without a finite value. |
@@ -1627,7 +1664,9 @@ All projected plots hide unselected coordinates. They cannot certify a full-dime
 Run behavior tests with `cargo test -p designopt-plotting` from the Rust workspace.
 Run static checks separately with `cargo clippy -p designopt-plotting --all-targets -- -D warnings`.
 The qualification runner keeps the default features. Test the GIF export with
-`cargo test -p designopt-plotting --features gif-export`, and check it with Clippy and `cargo doc` with the same feature.
+`cargo test -p designopt-plotting --features gif-export` and the PNG copies with
+`cargo test -p designopt-plotting --features figure-export`, and check them with Clippy and `cargo doc` with the same
+features.
 Tests parse SVG XML and check missing data, category colors, shapes, and extreme coordinates.
 Run-folder tests use temporary folders. They do not use a window or browser.
 

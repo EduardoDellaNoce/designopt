@@ -152,6 +152,7 @@ Options after the Cargo argument separator `--` change one default each:
 | `--no-save` | Every lesson | Write no file. Without files, nothing opens. |
 | `--output DIRECTORY` | Every lesson | Create the run folder below `DIRECTORY` instead of `RESULTS`. |
 | `--fast-first-run` | Tutorials 05, 08, 09, and 10, and the continuous-area and UAV product-family studies | Run the smaller budget of a first run; `--help` of each binary states it. |
+| `--figure-formats LIST` | Lessons with figures | Save each figure in the comma-separated formats of LIST: `svg` (default), or `svg,png` in a build with the Cargo feature `figure-export`, which adds a PNG copy at 1.5 raster pixels per SVG pixel. The list must include `svg`, because the figure index shows the SVG files. `pdf` is a known name that no build writes: no PDF converter matches the SVG renderer, so it is an input error that names the missing PDF backend. |
 
 For example, this command creates `RESULTS/my-box/tutorial_02_box_solution_space/YYYY-MM-DD_HH-MM-SS`:
 
@@ -163,7 +164,8 @@ The solver still reports its termination, actual work, and final result when dia
 Diagnostics can contain model observations, sampled designs, histories, masks, and timing.
 Retention increases memory use.
 
-Each lesson accepts only the options that it uses. A lesson without figures rejects `--no-show`, and a lesson without diagnostics rejects `--diagnostics`.
+Each lesson accepts only the options that it uses. A lesson without figures rejects `--no-show` and `--figure-formats`, and a lesson without diagnostics rejects `--diagnostics`.
+A list of figure formats that the build cannot write is an input error before the run folder exists, so a run never stops at its first figure for it.
 `--no-save` and `--output` both choose where the run saves, so a run accepts at most one of them, once.
 Unknown command arguments return an input error.
 A lesson reads its command words before it creates the run folder, so an unknown option creates no folder.
@@ -887,6 +889,27 @@ cargo run --manifest-path designoptrs/Cargo.toml -p designopt-examples --bin app
 
 Other options replace single settings. A saved run writes the SVG figures of each component into its run folder and opens
 the figure index. `--no-show`, `--no-save`, and `--output DIRECTORY` work as for every lesson; all options can come in any order.
+The figure options set the DesignOptPy study options `create_figures`, `case_figures`, and `figures` (`UavFigureOptions`):
+`--no-figures` draws no figure, so a saved run keeps only its console record, and the start notice says so;
+`--no-case-figures` draws only the summary figures; `--figure-size WIDTHxHEIGHT` sets the size of the cost figure in
+pixels (default 640x440), every other figure keeps its proportion to it, and every text size scales by
+`min(WIDTH / 640, HEIGHT / 440)`, so the figures look like the default figures drawn larger or smaller (marker sizes
+and line widths keep their pixel values); `--no-metaheuristic-median`, `--no-metaheuristic-runtime`, and
+`--no-cost-parameters-in-title` leave out the median lines and the runtime panel of the run distributions and the cost
+parameters of the cost titles. A figure size below 406x280, at which a 2D tile has no room for its data, is an input
+error before the run starts. With the Cargo feature `figure-export`, `--figure-formats svg,png` also saves a PNG copy of
+each figure (DesignOptPy saves PNG and PDF copies; no DesignOptRs build writes PDF):
+
+```powershell
+cargo run --release --manifest-path designoptrs/Cargo.toml -p designopt-examples --features figure-export --bin application_uav_product_family -- --figure-formats svg,png
+```
+A PNG copy holds at most 16384 pixels per side and 16,777,216 pixels in total, at 1.5 raster pixels per SVG pixel.
+The composed figures are larger than the cost figure: at 640x440, the 3D solution-space figure is 840 x 1414 pixels.
+So with `png` in `--figure-formats`, the run computes the largest size of each figure from the grid layout of the
+figures (`UavFigureOptions::largest_figure_sizes`) before it starts, and a figure size whose figures a PNG copy
+cannot hold is an input error that names the largest size of the same proportions, for example `1609x1106` for
+`--figure-size 1920x1320`. An SVG-only run accepts every size from 406x280 up to the panel limit.
+
 The `uav_figures` module draws the figures (`write_family_figures`), with the paths and styles that DesignOptPy uses:
 
 | Figure | Path in the run folder |
@@ -895,10 +918,17 @@ The `uav_figures` module draws the figures (`write_family_figures`), with the pa
 | Cost comparison: the cost of each assignment of the box (yellow squares), component (blue circles), and compensation (purple diamonds) family searches against its number of component designs, a line through the cheapest cost of each number (dashed, solid, dotted), and the component cost of the independent designs (grey cross); the title gives the economies-of-scale exponent and the complexity cost | `component-<k>-<name>/cost-vs-number-of-designs.svg` |
 | One assignment of one family search (`<kind>` is `box`, `component`, or `compensation`; `<n>` the one-based position of the assignment in the candidates of the search): the solution space of each product in the color of its group, the catalogue hull, and per group the group bounds (dashed), the start (cross), and the optimized design (circle, only with a finite cost); the title gives the one-based group labels and the cost | `component-<k>-<name>/<kind>/assignment-<n>.svg` |
 | Run distributions (step 6): histograms of the final costs of the GA runs with the best and median cost, of the finite-cost assignment counts in unit bins, and of the run times with the median; the title names the runs and the failed runs | `component-<k>-<name>/metaheuristic-run-distributions.svg` |
+| Box convergence: the views of `sso_metric_views` (`<View>` such as `TotalMeasure`) of the box search of product `p` | `product-<p>/box/<View>.svg` |
+| Component convergence: the views of the component search of product `p` | `product-<p>/component/<View>.svg` |
+| Compensation convergence (with `--compensation`): the views of the A-space search of product `p` | `product-<p>/compensation/<View>.svg` |
+| Compensation work counts (with `--compensation`): the B-space base-model rows of each A-space iteration (dashed line; a missing count is a gap, never zero) with the end of exploration; the title gives the observed subtotal | `product-<p>/compensation/evaluations-per-iteration.svg` |
 
-`<k>` is the one-based component number and `<name>` the lowercase component name (`motor`, `frame`, `esc`, `battery`,
-`propeller`). A saved run draws an assignment figure for every assignment that had a cost search (`FigureSelection`);
-an assignment rejected before any cost search gets none. Components of two coordinates (frame, controller) use 2D tiles in three columns; the others use 3D scenes in
+`<k>` is the one-based component number, `<name>` the lowercase component name (`motor`, `frame`, `esc`, `battery`,
+`propeller`), and `<p>` the one-based product number. The assignment, convergence, and work-count figures are case
+figures (`FigureSelection`): a saved run draws them unless `--no-case-figures` is given. It draws the convergence and
+work-count figures first, then an assignment figure for every assignment that had a cost search; an assignment
+rejected before any cost search gets none. A run with `--no-history` keeps no SSO iteration records, so it draws no
+convergence view. Components of two coordinates (frame, controller) use 2D tiles in three columns; the others use 3D scenes in
 two columns. Each product has one color, and the legend of the first tile names the products and the kinds of space.
 The regions are drawn from their vertices, which a complete vertex enumeration of their planes gives with the DesignOptPy
 tolerance `1e-9`; a region without area or volume is not drawn, and the run then prints how many regions it leaves out.

@@ -46,6 +46,30 @@
   input errors. DesignOptPy `designoptpy.sso.plotting.component_product_mesh` gives the same output (tested against
   its reference vectors, exactly). The surface is a sample envelope for display: it does not certify that a design
   inside it is good, and for a nonconvex region it can cover more than the region.
+### Saved figure formats and PNG copies
+
+- Add `FigureFormat` (`Svg`, the default, `Png`, `Pdf`; `ALL`, `as_str`, `from_name` with the exact DesignOptPy names
+  `svg`, `png`, and `pdf`, and `is_available`). It is always compiled, so run options can parse the names in every
+  build. `is_available` is true for SVG, true for PNG with the feature `figure-export`, and false for PDF.
+- Add the optional feature `figure-export` (`["dep:resvg"]`, the `resvg` 0.50 entry of `gif-export`; no new crate and
+  no lock change) and `FigureExporter` (`new`, `font_faces`, `write_png`; `Debug` prints the font-face count):
+  `write_png(&plot, path, scale)` rasterizes an SVG figure on white at `scale` raster pixels per SVG pixel (finite in
+  `(0, 8]`, else "png scale must be finite in (0, 8]"), with the raster limits of the GIF frames, and publishes the
+  PNG through a temporary sibling and a rename. Parse, encoding, and file failures are `Io` errors that name the path.
+  Text uses the system fonts, loaded once per exporter.
+- No PDF writer: no released `svg2pdf` reads the `usvg` 0.50 tree of `resvg` 0.50 (the newest, 0.13, reads `usvg`
+  0.45), and a second rendering stack would load a second font database and could lay out the text of the PNG and
+  the PDF of one figure differently. `FigureFormat::Pdf` stays a known name that no build writes. DesignOptPy writes
+  PDF copies.
+- Add `png_raster_size(size, scale)`, compiled in every build: the raster size `[ceil(width * scale),
+  ceil(height * scale)]` of a PNG copy, or the `InvalidInput` error of `write_png` for a scale outside `(0, 8]` or a
+  copy beyond the raster limits (each side at most 16384, the area at most 16,777,216 pixels). `write_png` checks
+  each figure with it. Add `svg_grid_size(panel, panels, columns, title_font_size)`, the size of the figure that
+  `svg_grid_with_title` composes, with its errors; `svg_grid_with_title` takes its size from it. Together they let a
+  program reject a figure size before a long computation draws the figure. Result signal: none; every figure, size,
+  and message stays the same.
+- The test `figure_export` runs only with the feature (`required-features`), as the GIF tests do:
+  `cargo test -p designopt-plotting --features figure-export`. Result signal: none; the default build does not change.
 
 ### Truss figure field names
 
@@ -69,8 +93,11 @@
   integer ("integer bins need integer values") or a magnitude of 2^52 or more, where the half-integer edges are not
   exact. Equal-width edges that coincide in floating point are an input error, as in `numpy.histogram` (for example
   one value at 1e16 in one bin, where `v - 0.5` and `v + 0.5` round to `v`), so no bin has zero width.
-- Add `svg_grid_with_title(plots, columns, title)`: the `svg_grid` composition with a title centered above it, at the
-  default title size. `svg_grid` delegates with an empty title, so its output does not change. Result signal: none.
+- Add `svg_grid_with_title(plots, columns, title, title_font_size)`: the `svg_grid` composition with a title centered
+  above it, at `title_font_size` pixels (finite and positive, else "font sizes must be finite and positive") in a band
+  of `title_font_size + 16` pixels. Pass 18, the default title size of `PlotOptions`, for panels with the default text
+  sizes, or the title size of panels that scale their text. `svg_grid` delegates with an empty title and 18, so its
+  output does not change. Result signal: none.
 
 ### Evolution series legends and projection figure styles
 

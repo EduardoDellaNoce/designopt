@@ -7,8 +7,9 @@ use std::fs;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use designopt_core::DesignOptError;
 use designopt_examples::{CONSOLE_OUTPUT_FILE, Capabilities, RunOptions, say};
-use designopt_plotting::{PlotOptions, SvgPlot, scatter_svg};
+use designopt_plotting::{FigureFormat, PlotOptions, SvgPlot, scatter_svg};
 use ndarray::array;
 
 const TEXT_ONLY: Capabilities = Capabilities {
@@ -145,6 +146,102 @@ fn saved_run_records_console_lines_figures_and_index() {
     assert_eq!(lines[1], "Result: 42");
     assert!(lines[2].starts_with("SVG: ") && lines[2].contains("figure.svg"));
     assert!(lines[3].starts_with("Figure index: "));
+}
+
+/// `--figure-formats` accepts only lists with SVG and with formats that this build writes, before any file exists.
+///
+/// Fixture: `RunOptions` of a lesson with figures, parsed from command words, and of a text-only lesson. Expected:
+/// `svg` gives `[Svg]`; `png` (no SVG), `svg,gif`, `svg,svg`, an empty list, a missing list, a second option, and the
+/// option in a text-only lesson are input errors; `svg,pdf` is an input error that names the missing PDF backend and
+/// says that SVG and PNG are available, also when the list is set in code and checked by `start`, which then creates
+/// no folder; `svg,png` gives `[Svg, Png]` with the feature `figure-export` and an input error that names the feature
+/// without it.
+/// Regression: a silent fallback to fewer formats, or a PDF request that starts a run that cannot write it.
+#[test]
+fn figure_formats_option_requires_svg_and_known_names() {
+    let lesson = RunOptions::new("lesson", FULL);
+    let parsed = |words: &[&str]| lesson.clone().parse(words.iter().copied());
+    assert_eq!(
+        parsed(&["--figure-formats", "svg"]).unwrap().figure_formats,
+        [FigureFormat::Svg]
+    );
+    for words in [
+        &["--figure-formats", "png"][..],
+        &["--figure-formats", "svg,gif"],
+        &["--figure-formats", "svg,svg"],
+        &["--figure-formats", ""],
+        &["--figure-formats"],
+        &["--figure-formats", "svg", "--figure-formats", "svg"],
+    ] {
+        assert!(
+            matches!(parsed(words), Err(DesignOptError::InvalidInput(_))),
+            "{words:?}"
+        );
+    }
+    assert!(
+        RunOptions::new("lesson", TEXT_ONLY)
+            .parse(["--figure-formats", "svg"])
+            .is_err()
+    );
+    let names_the_backend = |error: DesignOptError| {
+        let text = error.to_string();
+        assert!(
+            text.contains("PDF backend") && text.contains("svg") && text.contains("png"),
+            "{text}"
+        );
+    };
+    names_the_backend(parsed(&["--figure-formats", "svg,pdf"]).unwrap_err());
+    let parent = ScratchFolder::new("pdf");
+    let mut options = RunOptions::new("lesson", FULL);
+    options.results_folder = Some(parent.0.clone());
+    options.figure_formats = vec![FigureFormat::Svg, FigureFormat::Pdf];
+    names_the_backend(options.start().unwrap_err());
+    assert!(!parent.0.exists());
+    let png = parsed(&["--figure-formats", "svg,png"]);
+    if cfg!(feature = "figure-export") {
+        assert_eq!(
+            png.unwrap().figure_formats,
+            [FigureFormat::Svg, FigureFormat::Png]
+        );
+    } else {
+        assert!(png.unwrap_err().to_string().contains("figure-export"));
+    }
+}
+
+/// With PNG requested, a saved run writes a PNG copy next to each SVG file and records its path.
+///
+/// Fixture: a lesson with figures, `--figure-formats svg,png --no-show`, saving `cases/figure.svg` (a 640 x 480
+/// scatter plot) into a scratch folder. Built only with the feature `figure-export`. Expected: `cases/figure.png`
+/// starts with the PNG signature and is 960 x 720 pixels (scale 1.5); `Console Output.txt` holds the line
+/// `PNG: <path of cases/figure.png>` after the SVG line; the figure index still links the SVG file.
+/// Regression: a requested format that is not written, or a PNG at another resolution.
+#[cfg(feature = "figure-export")]
+#[test]
+fn saved_run_writes_a_png_copy_of_each_figure() {
+    let parent = ScratchFolder::new("png");
+    let mut options = RunOptions::new("lesson", FULL);
+    options.results_folder = Some(parent.0.clone());
+    let out = options
+        .parse(["--figure-formats", "svg,png", "--no-show"])
+        .unwrap()
+        .start()
+        .unwrap();
+    let folder = out.folder().unwrap().to_path_buf();
+    out.write_svg("cases/figure.svg", &small_plot()).unwrap();
+    out.finish().unwrap();
+    // The run joins the relative name as given, as for the SVG line.
+    let png = folder.join("cases/figure.png");
+    let bytes = fs::read(&png).unwrap();
+    assert!(bytes.starts_with(&[0x89, b'P', b'N', b'G']));
+    let side = |offset: usize| u32::from_be_bytes(bytes[offset..offset + 4].try_into().unwrap());
+    assert_eq!((side(16), side(20)), (960, 720));
+    let record = fs::read_to_string(folder.join(CONSOLE_OUTPUT_FILE)).unwrap();
+    assert!(
+        record.contains(&format!("PNG: {}", png.display())),
+        "{record}"
+    );
+    let index = fs::read_to_string(folder.join("index.html")).unwrap();
+    assert!(index.contains("src=\"cases/figure.svg\""));
 }
 
 /// A text-only lesson saves its console record and writes no figure index.
