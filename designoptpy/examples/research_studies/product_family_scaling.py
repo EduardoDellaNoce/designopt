@@ -504,6 +504,45 @@ def _skip_status(assignment_limit: bool, pattern_limit: bool) -> str:
     return "enumerated"
 
 
+def _state_json_value(value: object) -> RunResultsValue:
+    """Return the JSON form of one NumPy integer array or integer of a bit-generator state.
+
+    ``json.dumps`` calls this function (its ``default`` hook) for each value that has no JSON
+    form of its own.
+
+    Parameters
+    ----------
+    value : object
+        A value of ``generator.bit_generator.state`` that is not a plain Python value. The
+        states of NumPy's MT19937, Philox, and SFC64 bit generators hold unsigned integer
+        arrays. A NumPy integer scalar is accepted too.
+
+    Returns
+    -------
+    RunResultsValue
+        An integer array as nested lists of Python integers with the same shape, or a NumPy
+        integer as a Python integer. Python integers have no size limit and JSON writes them
+        digit by digit, so the text keeps every bit.
+
+    Raises
+    ------
+    TypeError
+        If ``value`` is neither a NumPy integer array nor a NumPy integer (the error that
+        ``json.dumps`` expects from its hook).
+
+    Notes
+    -----
+    The state setters of the bit generators accept lists for their arrays, so
+    ``generator.bit_generator.state = json.loads(text)`` replays the stream exactly.
+    """
+    if isinstance(value, np.ndarray) and np.issubdtype(value.dtype, np.integer):
+        integers: RunResultsValue = value.tolist()
+        return integers
+    if isinstance(value, np.integer):
+        return int(value)
+    raise TypeError(f"Object of type {type(value).__name__} is not JSON serializable")
+
+
 def _scaling_results(
     variants: IntArray,
     bell_counts: list[int | None],
@@ -539,7 +578,9 @@ def _scaling_results(
     dict[str, RunResultsValue]
         The plain ``results`` mapping. ``initial_rng_state`` is JSON text with sorted keys,
         because a bit-generator state holds a key named ``state``, which the results writer
-        reserves; the text keeps the exact 128-bit integers.
+        reserves. The text keeps the exact integers, also the 128-bit integers of PCG64 and
+        the integer arrays of MT19937, Philox, and SFC64 (as lists; :func:`_state_json_value`).
+        ``generator.bit_generator.state = json.loads(text)`` restores the start state.
     """
     return {
         "complete": complete,
@@ -553,7 +594,9 @@ def _scaling_results(
         "accepted_pattern_counts": [
             None if item is None else list(item) for item in accepted_counts
         ],
-        "initial_rng_state": json.dumps(initial_rng_state, sort_keys=True),
+        "initial_rng_state": json.dumps(
+            initial_rng_state, sort_keys=True, default=_state_json_value
+        ),
     }
 
 

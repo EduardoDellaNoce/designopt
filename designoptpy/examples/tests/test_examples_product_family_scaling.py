@@ -5,11 +5,13 @@
 
 The labels check smaller patterns first, so a failed pattern rejects every pattern that contains
 it. Probability 0 leaves only the singleton patterns valid, and probability 1 accepts every
-pattern. The study counts follow the Bell numbers, and its limits skip the large families.
+pattern. The study counts follow the Bell numbers, and its limits skip the large families. Its
+results file keeps a generator start state that replays the stream.
 """
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import numpy as np
@@ -287,6 +289,58 @@ def test_scaling_run_folder_holds_the_figure_and_a_complete_results_file(tmp_pat
     import matplotlib.pyplot as plt
 
     plt.close(figure)
+
+
+@pytest.mark.parametrize(
+    "bit_generator",
+    [np.random.PCG64, np.random.MT19937, np.random.Philox, np.random.SFC64],
+)
+def test_scaling_results_file_replays_the_generator_start_state(
+    tmp_path: Path, bit_generator: type[np.random.BitGenerator]
+) -> None:
+    """Save a study with a supplied generator and replay its stream from ``Results.json``.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Empty pytest folder that receives the run folder.
+    bit_generator : type of numpy.random.BitGenerator
+        Bit generator of the supplied ``numpy.random.Generator``.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The states of MT19937, Philox, and SFC64 hold NumPy integer arrays, and the state of PCG64
+    holds 128-bit integers. A generator restored from the saved text draws the same numbers as a
+    new generator with the same seed. Three variants make the study draw, so the file must hold
+    the start state, not the state after the draws.
+
+    Regression: a ``TypeError`` at the first checkpoint for a state with arrays, or a saved
+    state that does not replay the generator.
+    """
+    result = run(
+        maximum_variants=3,
+        rng=np.random.Generator(bit_generator(7)),
+        results_folder=tmp_path,
+        show_figures=False,
+    )
+    assert result.run_folder is not None
+    results = read_run_results(result.run_folder / RUN_RESULTS_FILE)["results"]
+    assert isinstance(results, dict)
+    text = results["initial_rng_state"]
+    assert isinstance(text, str)
+    restored = np.random.Generator(bit_generator(0))
+    restored.bit_generator.state = json.loads(text)
+    expected = np.random.Generator(bit_generator(7))
+    np.testing.assert_array_equal(restored.random(8), expected.random(8))
+    np.testing.assert_array_equal(
+        restored.integers(0, 2**32, 8, dtype=np.uint32),
+        expected.integers(0, 2**32, 8, dtype=np.uint32),
+    )
 
 
 @pytest.mark.parametrize(
