@@ -84,7 +84,7 @@ fn arguments() -> Result<Option<Arguments>> {
             figures: true,
         },
     );
-    let mut arguments = (3, 4, 5);
+    let (mut number_variants, mut evaluation_budget, mut solver_iterations) = (3, 4, 5);
     let mut inputs = std::env::args().skip(1);
     while let Some(flag) = inputs.next() {
         if run.accept(&flag, &mut inputs)? {
@@ -104,9 +104,9 @@ fn arguments() -> Result<Option<Arguments>> {
             return Ok(None);
         }
         let (target, accepted, message) = match flag.as_str() {
-            "--number-variants" => (&mut arguments.0, 1..=6, VARIANTS_MESSAGE),
-            "--evaluation-budget" => (&mut arguments.1, 0..=usize::MAX, BUDGET_MESSAGE),
-            "--solver-iterations" => (&mut arguments.2, 1..=usize::MAX, ITERATIONS_MESSAGE),
+            "--number-variants" => (&mut number_variants, 1..=6, VARIANTS_MESSAGE),
+            "--evaluation-budget" => (&mut evaluation_budget, 0..=usize::MAX, BUDGET_MESSAGE),
+            "--solver-iterations" => (&mut solver_iterations, 1..=usize::MAX, ITERATIONS_MESSAGE),
             _ => {
                 return Err(DesignOptError::InvalidInput(format!(
                     "unknown option {flag}; use --help to list the options"
@@ -119,9 +119,9 @@ fn arguments() -> Result<Option<Arguments>> {
         *target = checked_count(&value, accepted, message)?;
     }
     Ok(Some(Arguments {
-        number_variants: arguments.0,
-        evaluation_budget: arguments.1,
-        solver_iterations: arguments.2,
+        number_variants,
+        evaluation_budget,
+        solver_iterations,
         run,
     }))
 }
@@ -135,31 +135,11 @@ fn point(values: ArrayView1<'_, f64>) -> String {
     format!("({})", coordinates.join(", "))
 }
 
-/// Return the feasible patterns of one component, in the library order, with their intersection bounds as matrices
-/// (one row per pattern, one column per component coordinate). `box_commonality` lists every tested pattern; an
-/// empty intersection (`None`) is infeasible and left out, as DesignOptPy lists the feasible patterns only.
-fn feasible_patterns(
-    entries: &[designopt_sso::family::BoxCommonalityEntry],
-    width: usize,
-) -> Result<(Vec<Vec<bool>>, Array2<f64>, Array2<f64>)> {
-    let mut patterns = Vec::new();
-    let mut lower = Vec::new();
-    let mut upper = Vec::new();
-    for entry in entries {
-        if let Some(intersection) = &entry.intersection {
-            patterns.push(entry.pattern.clone());
-            lower.extend(intersection.lower().iter().copied());
-            upper.extend(intersection.upper().iter().copied());
-        }
-    }
-    let shape = (patterns.len(), width);
-    let matrix = |values: Vec<f64>| {
-        Array2::from_shape_vec(shape, values)
-            .map_err(|error| DesignOptError::Numerical(error.to_string()))
-    };
-    Ok((patterns, matrix(lower)?, matrix(upper)?))
+/// Return `values` (row-major) as a matrix of `shape`, or a numerical error when the count does not match.
+fn matrix(shape: (usize, usize), values: Vec<f64>) -> Result<Array2<f64>> {
+    Array2::from_shape_vec(shape, values)
+        .map_err(|error| DesignOptError::Numerical(error.to_string()))
 }
-
 /// Find the shareable groups of product boxes, optimize the assignments of both components, and check every verified
 /// cost against its analytic minimum.
 ///
@@ -209,10 +189,22 @@ fn main() -> Result<()> {
     let mut lower = Vec::new();
     let mut upper = Vec::new();
     for (result, coordinates) in commonality.iter().zip(&components) {
-        let (rows, low, high) = feasible_patterns(&result.entries, coordinates.len())?;
+        // `box_commonality` lists every tested pattern. An empty intersection (`None`) is infeasible and left out, as
+        // DesignOptPy lists the feasible patterns only; the library order of the others stays.
+        let mut rows = Vec::new();
+        let mut low = Vec::new();
+        let mut high = Vec::new();
+        for entry in &result.entries {
+            if let Some(intersection) = &entry.intersection {
+                rows.push(entry.pattern.clone());
+                low.extend(intersection.lower().iter().copied());
+                high.extend(intersection.upper().iter().copied());
+            }
+        }
+        let shape = (rows.len(), coordinates.len());
+        lower.push(matrix(shape, low)?);
+        upper.push(matrix(shape, high)?);
         patterns.push(rows);
-        lower.push(low);
-        upper.push(high);
     }
     let vectorization = vectors_for_assignment_schemes(
         &[count, count],

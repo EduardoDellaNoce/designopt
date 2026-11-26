@@ -259,7 +259,7 @@ fn main() -> Result<()> {
     let out = run.start()?;
 
     // Part 1: the expansion step, checked against hand-calculated rows.
-    let cases: [(&str, Vec<Vec<bool>>, Vec<Vec<bool>>); 6] = [
+    let cases = [
         (
             "example",
             rows(&["1001", "0011", "0101"]),

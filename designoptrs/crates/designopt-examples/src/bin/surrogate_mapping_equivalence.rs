@@ -289,7 +289,7 @@ fn main() -> Result<()> {
     // The figure: observed outputs against mapping responses, one panel per output, with the identity line.
     if out.folder().is_some() {
         let mut panels = Vec::new();
-        for output in 0..2 {
+        for (output, residual) in rms.iter().enumerate() {
             let observed: Vec<f64> = measures.column(output).to_vec();
             let responses: Vec<f64> = mapped.column(output).to_vec();
             panels.push(surrogate_svg(
@@ -300,7 +300,7 @@ fn main() -> Result<()> {
                     title: format!(
                         "output {}: RMS residual {}",
                         output + 1,
-                        scientific(rms[output], 1)
+                        scientific(*residual, 1)
                     ),
                     x_label: format!("observed output {}", output + 1),
                     y_label: format!("mapping response {}", output + 1),

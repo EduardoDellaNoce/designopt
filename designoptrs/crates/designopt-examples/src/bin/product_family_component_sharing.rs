@@ -88,7 +88,7 @@ fn arguments() -> Result<Option<Arguments>> {
             figures: true,
         },
     );
-    let mut arguments = (3, 8, 5);
+    let (mut number_variants, mut evaluation_budget, mut solver_iterations) = (3, 8, 5);
     let mut inputs = std::env::args().skip(1);
     while let Some(flag) = inputs.next() {
         if run.accept(&flag, &mut inputs)? {
@@ -108,9 +108,9 @@ fn arguments() -> Result<Option<Arguments>> {
             return Ok(None);
         }
         let (target, accepted, message) = match flag.as_str() {
-            "--number-variants" => (&mut arguments.0, 1..=5, VARIANTS_MESSAGE),
-            "--evaluation-budget" => (&mut arguments.1, 0..=usize::MAX, BUDGET_MESSAGE),
-            "--solver-iterations" => (&mut arguments.2, 1..=usize::MAX, ITERATIONS_MESSAGE),
+            "--number-variants" => (&mut number_variants, 1..=5, VARIANTS_MESSAGE),
+            "--evaluation-budget" => (&mut evaluation_budget, 0..=usize::MAX, BUDGET_MESSAGE),
+            "--solver-iterations" => (&mut solver_iterations, 1..=usize::MAX, ITERATIONS_MESSAGE),
             _ => {
                 return Err(DesignOptError::InvalidInput(format!(
                     "unknown option {flag}; use --help to list the options"
@@ -123,9 +123,9 @@ fn arguments() -> Result<Option<Arguments>> {
         *target = checked_count(&value, accepted, message)?;
     }
     Ok(Some(Arguments {
-        number_variants: arguments.0,
-        evaluation_budget: arguments.1,
-        solver_iterations: arguments.2,
+        number_variants,
+        evaluation_budget,
+        solver_iterations,
         run,
     }))
 }

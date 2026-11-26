@@ -385,17 +385,17 @@ fn box_family_patterns_match_reference_vectors() {
             );
             let bounds = expected["heuristic_bounds"].as_array().unwrap();
             for (group, shared) in heuristic.shared_boxes.iter().enumerate() {
-                for coordinate in 0..width {
-                    let row = |side: usize| bounds[side][coordinate][group].as_f64().unwrap();
-                    assert!(
-                        (shared.lower()[coordinate] - row(0)).abs() <= 1e-12,
-                        "{context}"
-                    );
-                    assert!(
-                        (shared.upper()[coordinate] - row(1)).abs() <= 1e-12,
-                        "{context}"
-                    );
-                }
+                // The vector holds the shared boxes as (side, coordinate, group): lower bounds first.
+                let side = |index: usize| -> Vec<f64> {
+                    bounds[index]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|coordinate| coordinate[group].as_f64().unwrap())
+                        .collect()
+                };
+                assert_close(shared.lower().as_slice().unwrap(), &side(0), &context);
+                assert_close(shared.upper().as_slice().unwrap(), &side(1), &context);
             }
             if let Some(costs) = expected.get("analytic_minimum_costs") {
                 let packed = number_rows(&expected["packed_lower_bounds"]);

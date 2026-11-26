@@ -1,10 +1,16 @@
 //! Constructed families and helpers of the product-family lessons (`product_family_*` binaries).
 //!
 //! Behavior: the lessons build small families whose results a reader can check by hand. This module holds the
-//! parts that several lessons or their tests share: the site families of the clique-policy comparison and its
-//! loop, record type, and evidence file; the status names that the lessons print. Each lesson keeps its defining
-//! algorithm calls (grouping, validation, optimization) in its own binary, except for the clique-policy loop, which
-//! the tests also call.
+//! parts that the lessons or their tests share:
+//!
+//! - the site families of the clique-policy comparison, with its loop, record type, and evidence file;
+//! - the circular component solution spaces and the sharing cost of the component-sharing lesson;
+//! - the intervals, boxes, box cost, and analytic minimum of the shared-interval and box-family lessons;
+//! - the interval regions and the midpoint rule (`MidpointOptimizer`) of the commonality-frontier lesson;
+//! - the DesignOptPy names of the printed family statuses, and small text and figure helpers.
+//!
+//! Each lesson keeps its defining algorithm calls (grouping, validation, optimization) in its own binary, except for
+//! the clique-policy loop and the interval frontier, which the tests also call.
 //!
 //! Theory: a product family covers its products (variants) with groups that share one component design. A group is
 //! valid only with a verified common design, a witness. Constructed data with a finite witness pool, exact box
@@ -428,7 +434,7 @@ pub fn clique_policy_csv(records: &[CliquePolicyRecord]) -> String {
     text
 }
 
-// Printed result names of the lessons.
+// Printed result names and text helpers of the lessons.
 
 /// Return the DesignOptPy name of a family stop reason: `"completed"`, `"evaluation-budget"`, or `"cancelled"`.
 /// They equal the serialized names, so printed results keep the one spelling of both implementations.
@@ -519,6 +525,38 @@ pub fn four_significant_digits(value: f64) -> String {
     text
 }
 
+/// Return a lesson count read from the command line, or an input error with `message`.
+///
+/// Inputs: the text of the value, the accepted range, and the domain message of the lesson input (the DesignOptPy
+/// message, such as `"number_variants must be an integer from 1 through 5"`). A value that is not a nonnegative
+/// integer, or that lies outside `accepted`, gives `InvalidInput(message)`, so the domain message is the only message.
+pub fn checked_count(
+    value: &str,
+    accepted: std::ops::RangeInclusive<usize>,
+    message: &str,
+) -> Result<usize> {
+    value
+        .parse::<usize>()
+        .ok()
+        .filter(|count| accepted.contains(count))
+        .ok_or_else(|| DesignOptError::InvalidInput(message.into()))
+}
+
+/// Return `value` in exponent notation with `decimals` mantissa decimals, an exponent sign, and at least two exponent
+/// digits, such as `"3.1e-13"` or `"0.00e+00"`: the `{value:.Ne}` text of DesignOptPy. Rust writes `3.1e-13` as
+/// `3.1e-13` but `1.0e0` without a sign and padding, so this helper keeps the printed numbers of both
+/// implementations alike. Nonfinite values give the Rust text (`NaN`, `inf`).
+pub fn scientific(value: f64, decimals: usize) -> String {
+    let text = format!("{value:.decimals$e}");
+    let Some((mantissa, exponent)) = text.split_once('e') else {
+        return text;
+    };
+    let (sign, digits) = exponent
+        .strip_prefix('-')
+        .map_or(("+", exponent), |digits| ("-", digits));
+    format!("{mantissa}e{sign}{digits:0>2}")
+}
+
 // Figure helpers of the geometry lessons.
 
 /// Marker shapes of the marker layers, in turn: circle, square, diamond, triangle-up (Matplotlib `o`, `s`, `D`,
@@ -546,10 +584,10 @@ pub fn item_pattern(index: usize) -> LinePattern {
 /// entries of these lessons fit in one row. The height grows by 21 pixels for every two entries above
 /// `default_labeled`, the entry count of the default run, from the default 480 pixels. A legend that leaves less
 /// than 60 pixels of data height is a layout error, so without this growth a valid large input could not draw its
-/// figure.
+/// figure. The lessons draw at most 64 labeled entries, the limit of `overlay_svg`; the arithmetic saturates.
 pub fn legend_height(labeled: usize, default_labeled: usize) -> u32 {
     let extra_rows = labeled.saturating_sub(default_labeled).div_ceil(2);
-    480 + 21 * u32::try_from(extra_rows).unwrap_or(u32::MAX / 64)
+    480u32.saturating_add(21u32.saturating_mul(u32::try_from(extra_rows).unwrap_or(u32::MAX)))
 }
 
 /// Return the four corners of the axis-aligned rectangle from `lower` to `upper` (two coordinates), in boundary
@@ -671,37 +709,6 @@ fn weighted_norms(design: ArrayView1<'_, f64>, assignment: &AssignmentScheme, wi
         })
         .sum()
 }
-/// Return a lesson count read from the command line, or an input error with `message`.
-///
-/// Inputs: the text of the value, the accepted range, and the domain message of the lesson input (the DesignOptPy
-/// message, such as `"number_variants must be an integer from 1 through 5"`). A value that is not a nonnegative
-/// integer, or that lies outside `accepted`, gives `InvalidInput(message)`, so the domain message is the only message.
-pub fn checked_count(
-    value: &str,
-    accepted: std::ops::RangeInclusive<usize>,
-    message: &str,
-) -> Result<usize> {
-    value
-        .parse::<usize>()
-        .ok()
-        .filter(|count| accepted.contains(count))
-        .ok_or_else(|| DesignOptError::InvalidInput(message.into()))
-}
-
-/// Return `value` in exponent notation with `decimals` mantissa decimals, an exponent sign, and at least two exponent
-/// digits, such as `"3.1e-13"` or `"0.00e+00"`: the `{value:.Ne}` text of DesignOptPy. Rust writes `3.1e-13` as
-/// `3.1e-13` but `1.0e0` without a sign and padding, so this helper keeps the printed numbers of both
-/// implementations alike. Nonfinite values give the Rust text (`NaN`, `inf`).
-pub fn scientific(value: f64, decimals: usize) -> String {
-    let text = format!("{value:.decimals$e}");
-    let Some((mantissa, exponent)) = text.split_once('e') else {
-        return text;
-    };
-    let (sign, digits) = exponent
-        .strip_prefix('-')
-        .map_or(("+", exponent), |digits| ("-", digits));
-    format!("{mantissa}e{sign}{digits:0>2}")
-}
 
 // One-dimensional intervals and box solution spaces of the lessons product_family_shared_intervals and
 // product_family_box_optimization.
@@ -752,7 +759,7 @@ pub const BOX_COMPONENTS: [&[usize]; 2] = [&[0, 1], &[2]];
 /// design length is not a positive multiple of `k`.
 pub fn box_family_cost(design: ArrayView1<'_, f64>, assignment: &AssignmentScheme) -> Result<f64> {
     let groups = assignment.number_of_groups();
-    if groups == 0 || design.is_empty() || design.len() % groups != 0 {
+    if groups == 0 || design.is_empty() || !design.len().is_multiple_of(groups) {
         return Err(DesignOptError::InvalidInput(
             "design must hold one equal block per group".into(),
         ));
