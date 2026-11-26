@@ -8,6 +8,10 @@ use designopt_sso::batch::{BatchTableOptions, prepare_box_batch_cases, read_batc
 use designopt_sso::{BoxSsoOptions, LeannessPolicy};
 use std::path::Path;
 
+/// One expected case: ID, reference ID, `number_samples`, `growth_rate`, `consolidation_purity`, and
+/// `maximum_iterations`.
+type ExpectedCase = (&'static str, Option<&'static str>, usize, f64, f64, usize);
+
 /// The packaged workbook holds the cases S001 to S006 in order, S001 without a reference and the others with the
 /// reference S001. Over the fixed option `adaptive_growth: false` of the lesson, each case prepares to its declared
 /// `number_samples`, `growth_rate`, `consolidation_purity`, and `maximum_iterations`, with the leanness policy
@@ -28,8 +32,7 @@ fn packaged_batch_workbook_prepares_six_box_cases() {
         },
     )
     .unwrap();
-    // id, reference, number_samples, growth_rate, consolidation_purity, maximum_iterations.
-    let expected: [(&str, Option<&str>, usize, f64, f64, usize); 6] = [
+    let expected: [ExpectedCase; 6] = [
         ("S001", None, 200, 0.2, 1.0, 40),
         ("S002", Some("S001"), 100, 0.2, 1.0, 40),
         ("S003", Some("S001"), 300, 0.2, 1.0, 40),
