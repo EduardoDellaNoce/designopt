@@ -3040,7 +3040,11 @@ pub fn descriptive_statistics(
 
 /// Summarize matched case-minus-reference differences without breaking their replicate pairing.
 /// Each pair contains optional finite observations. A missing member makes that pair unavailable.
-/// Pairing preserves the covariance reduction supplied by common random numbers.
+/// Pairing keeps the covariance reduction that common random numbers can give. The variance of a difference is
+/// `var(a) + var(b) - 2 cov(a, b)`. It is smaller than the sum of the two variances only when the paired outcomes
+/// have positive covariance. A shared random state does not guarantee this: outcomes that respond to the shared
+/// draws in opposite directions have negative covariance, and their difference varies more than either outcome.
+/// Matching a pair with the outcome of another replicate removes the covariance term.
 pub fn paired_difference_statistics(
     pairs: impl IntoIterator<Item = (Option<f64>, Option<f64>)>,
 ) -> Result<DescriptiveStatistics> {

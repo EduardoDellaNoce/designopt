@@ -1,0 +1,140 @@
+{
+  "description": "designoptpy.sso.descriptive_statistics(values) and paired_difference_statistics(pairs) of DesignOptPy, written from the implementation (Python 3.13.5). Each expected record has the fields count, missing, mean, sample_variance (divisor count - 1), standard_error (sqrt(sample_variance) / sqrt(count)), minimum, and maximum. Unavailable inputs and fields use {\"state\": \"unavailable\"} and nonfinite inputs use {\"state\": \"nonfinite\", \"value\": ...}. Paired differences are case - reference. The expected values are the computed ones (the paired mean 1.6666666666666665 and variance 2.333333333333333 are one unit in the last place below the hand values 5/3 and 7/3). Compare floats with relative tolerance 1e-12 and absolute tolerance 1e-15; compare counts, unavailable fields, and error messages exactly. Each error case raises ValueError (DesignOptRs: DesignOptError::InvalidInput) with the given message.",
+  "descriptive_statistics": [
+    {
+      "values": [
+        1.0,
+        2.0,
+        3.0,
+        4.0
+      ],
+      "expected": {
+        "count": 4,
+        "missing": 0,
+        "mean": 2.5,
+        "sample_variance": 1.6666666666666667,
+        "standard_error": 0.6454972243679028,
+        "minimum": 1.0,
+        "maximum": 4.0
+      }
+    },
+    {
+      "values": [
+        {
+          "state": "unavailable"
+        },
+        5.0
+      ],
+      "expected": {
+        "count": 1,
+        "missing": 1,
+        "mean": 5.0,
+        "sample_variance": {
+          "state": "unavailable"
+        },
+        "standard_error": {
+          "state": "unavailable"
+        },
+        "minimum": 5.0,
+        "maximum": 5.0
+      }
+    },
+    {
+      "values": [],
+      "expected": {
+        "count": 0,
+        "missing": 0,
+        "mean": {
+          "state": "unavailable"
+        },
+        "sample_variance": {
+          "state": "unavailable"
+        },
+        "standard_error": {
+          "state": "unavailable"
+        },
+        "minimum": {
+          "state": "unavailable"
+        },
+        "maximum": {
+          "state": "unavailable"
+        }
+      }
+    },
+    {
+      "values": [
+        1000000001.0,
+        1000000002.0,
+        1000000003.0
+      ],
+      "expected": {
+        "count": 3,
+        "missing": 0,
+        "mean": 1000000002.0,
+        "sample_variance": 1.0,
+        "standard_error": 0.5773502691896258,
+        "minimum": 1000000001.0,
+        "maximum": 1000000003.0
+      }
+    }
+  ],
+  "paired_difference_statistics": [
+    {
+      "pairs": [
+        [
+          3.0,
+          1.0
+        ],
+        [
+          5.0,
+          2.0
+        ],
+        [
+          {
+            "state": "unavailable"
+          },
+          4.0
+        ],
+        [
+          7.0,
+          7.0
+        ]
+      ],
+      "expected": {
+        "count": 3,
+        "missing": 1,
+        "mean": 1.6666666666666665,
+        "sample_variance": 2.333333333333333,
+        "standard_error": 0.8819171036881969,
+        "minimum": 0.0,
+        "maximum": 3.0
+      }
+    }
+  ],
+  "errors": [
+    {
+      "function": "descriptive_statistics",
+      "input": [
+        1.0,
+        {
+          "state": "nonfinite",
+          "value": "nan"
+        }
+      ],
+      "message": "statistical observations must be finite or unavailable"
+    },
+    {
+      "function": "paired_difference_statistics",
+      "input": [
+        [
+          1.0,
+          {
+            "state": "nonfinite",
+            "value": "positive_infinity"
+          }
+        ]
+      ],
+      "message": "paired observations must be finite or unavailable"
+    }
+  ]
+}

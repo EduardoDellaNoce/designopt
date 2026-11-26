@@ -47,8 +47,23 @@ A plain run saves its results and shows its figures:
 5. The run opens `index.html` once in the default viewer of the operating system and does not wait for it.
    If the viewer does not start, the run prints a note and does not fail.
 
-A lesson without figures saves `Console Output.txt` and its own result files, such as `coefficients.json` of
-`coefficient_extraction`, and opens nothing.
+A lesson that saves results writes `Results.json` after its figures, as its last result file, with `RunOutput::write_results`,
+and prints `Results: PATH`. Tutorials 02, 05, 08, 09, and 10 write it. The file is strict JSON (RFC 8259) in UTF-8 with
+two-space indentation and sorted keys. Its envelope has the keys `schema` (`"designopt.run-results/1"`), `run_name` (the binary name),
+`implementation` (`"DesignOptRs"`), `elapsed_seconds`, `settings`, and `results`.
+JSON has no NaN, no infinity, and no marker for a missing value, so the file writes them as tags:
+`{"state": "unavailable"}` for a missing value and `{"state": "nonfinite", "value": "nan"}` (or `"positive_infinity"`,
+`"negative_infinity"`) for a NaN or an infinity. The key `state` is reserved for these tags, and the file holds no `null`.
+Counts are JSON integers, and measures are floats with a fraction or an exponent.
+The module `run_results` builds these values (`number`, `optional_number`, `numbers`, `matrix`, `unavailable`).
+The write replaces an earlier `Results.json` atomically, and `--no-save` writes nothing.
+DesignOptPy writes the same format; see "Run results files" in the DesignOptPy core guide
+([`designoptpy-core/README.md`](../../../designoptpy/packages/designoptpy-core/README.md#run-results-files)).
+The two implementations write equal parsed values for equal inputs, except `implementation`.
+The file holds no absolute path and no source text.
+
+A lesson without figures saves `Console Output.txt`, its own result files, such as `coefficients.json` of
+`coefficient_extraction`, and, when it writes one, `Results.json`. It opens nothing.
 Each run has a new folder, so a run never replaces the files of an earlier run.
 When the folder of that second exists already, the run adds the suffix `_001`, then `_002`, and so on, as DesignOptPy does.
 The time in the folder name is Coordinated Universal Time (UTC), because the Rust standard library cannot read the local time zone.
@@ -66,6 +81,8 @@ These lessons set `Info`, because their DesignOptPy counterparts call `logging.b
 so their SSO progress appears live:
 
 - `tutorial_02_box_solution_space`
+- `tutorial_05_compensation`
+- `tutorial_08_requirement_spaces`
 - `tutorial_09_component_solution_space`
 - `application_uav_seed_search`
 - `product_family_clique_policies`
@@ -117,6 +134,7 @@ Options after the Cargo argument separator `--` change one default each:
 | `--no-show` | Lessons with figures | Save the run folder and `index.html`, but do not open the viewer. |
 | `--no-save` | Every lesson | Write no file. Without files, nothing opens. |
 | `--output DIRECTORY` | Every lesson | Create the run folder below `DIRECTORY` instead of `RESULTS`. |
+| `--fast-first-run` | Tutorials 05, 08, 09, and 10, and the continuous-area and UAV product-family studies | Run the smaller budget of a first run; `--help` of each binary states it. |
 
 For example, this command creates `RESULTS/my-box/tutorial_02_box_solution_space/YYYY-MM-DD_HH-MM-SS`:
 
@@ -157,6 +175,9 @@ The continuous-area study also receives `--fast-first-run`, as `binary_arguments
 because its default run is very long in the debug build. It therefore runs with `--no-save --fast-first-run`.
 The UAV product-family study receives `--preview` in the same way, because even its fast first run is far too long
 there. It therefore runs with `--no-save --preview`, which evaluates the stored designs and runs no search.
+Tutorials 05, 08, 09, and 10 receive `--fast-first-run` in the same way, as their DesignOptPy counterparts define a
+fast first run; the default search of tutorial 09 takes minutes in the debug build. They therefore run with
+`--no-save --fast-first-run`.
 That group requires that each such run writes no file and needs no interaction.
 See [the qualification guide](../../qualification.md) for the metadata keys.
 
@@ -164,42 +185,73 @@ See [the qualification guide](../../qualification.md) for the metadata keys.
 
 A run time depends on the computer and its load.
 The table gives each binary as a rough multiple of `tutorial_02_box_solution_space` in the same build.
-Each value is the median of five runs on one computer (three runs for `bayesian_point_optimization` and the continuous-area
-study in the debug build, and for the UAV product family), so it is an estimate.
+Each value is the median of five runs on one computer, measured on 2026-11-26 (three runs for `bayesian_point_optimization`,
+the continuous-area study, and the default `tutorial_09_component_solution_space` in the debug build, and for the UAV
+product-family study with `--fast-first-run`), so it is an estimate. The computer ran other jobs at the same time, so the
+debug values spread: the five reference runs took 1.9 to 4.8 s.
+The reference took about 3.0 s in the debug build and 0.11 s in the release build.
 The binaries with figures ran with `--no-show`, and the other binaries ran without options.
-Each run therefore saved its run folder (console record, SVG files, figure index, and X-Ray bundle), and no viewer opened.
+Each run therefore saved its run folder (console record, SVG files, figure index, `Results.json`, and X-Ray bundle), and no viewer opened.
 The executables ran directly, so the times do not include the start of Cargo.
 The debug build is the build of `cargo run` and of the qualification behavior group, which passes `--no-save` instead.
-In the release build (`cargo run --release`), process start dominates the short lessons, so their multiples are between about 0.7 and 1.
+In the release build (`cargo run --release`), process start dominates the short lessons: the shortest runs take about 0.01 s.
 The behavior group runs the two UAV binaries with the bundled catalogue; the product-family study runs its `--preview` there.
 The debug multiple of the product-family study with `--fast-first-run` is not timed.
-The ten numerical tool demos were timed later, in the debug build only, against the same reference binary;
-their release multiples are not timed.
 
 | Binary | Debug build | Release build |
 | --- | --- | --- |
-| tutorial_01_system_mapping, tutorial_04_multi_fidelity, tutorial_05_compensation, tutorial_06_point_optimization, tutorial_07_batch_analysis, tutorial_08_requirement_spaces, starting_recipes, global_compensation, application_beam_point, application_product_family, application_truss | about 0.1 to 0.2 | about 0.7 to 0.9 |
-| product_sampling_comparison, growth_and_measure_alternatives | about 0.2 to 0.3 | not timed |
-| application_xray, learning_response_boundary, application_bead_descent, tutorial_09_component_solution_space | about 0.2 to 0.5 | about 0.8 to 1 |
-| trimming_proposals | about 0.4 | not timed |
-| truss_movable_nodes, application_crash, data_to_model_to_solution_space | about 0.5 to 0.8 | about 0.8 to 1 |
-| point_gradient_search, point_constrained_search, point_population_search (two lesson figures with 201 by 201 contour grids) | about 0.5 to 0.9 | about 0.8 to 1 |
-| application_crash_workbook | about 0.9 | about 1.7 |
+| tutorial_04_multi_fidelity, tutorial_07_batch_analysis, starting_recipes, global_compensation, application_beam_point, application_product_family, application_truss, application_xray, learning_response_boundary, application_bead_descent, truss_movable_nodes, application_crash, data_to_model_to_solution_space, application_uav_product_family `--preview` | below 0.1 | about 0.07 to 0.2 |
+| tutorial_01_system_mapping | about 0.13 | about 0.08 |
+| application_crash_workbook | about 0.09 | about 0.6 |
+| inspect_optimization_decisions (Bayesian section: 600 acquisition searches in six iterations) | about 0.3 | about 0.7 |
+| application_uav_seed_search | about 0.3 | about 0.5 |
+| tutorial_08_requirement_spaces `--fast-first-run` | about 0.4 | about 1 |
+| tutorial_10_independent_replicates `--fast-first-run` | about 0.5 | about 0.9 |
+| tutorial_03_surrogate_model | about 0.5 | about 0.3 |
+| tutorial_06_point_optimization | about 0.5 | about 0.6 |
+| application_xray_stored_data | about 0.5 | about 2.5 |
+| tutorial_05_compensation `--fast-first-run` | about 0.6 | about 0.4 |
+| tutorial_09_component_solution_space `--fast-first-run` | about 0.7 | about 1.2 |
 | tutorial_02_box_solution_space (reference) | 1 | 1 |
+| tutorial_10_independent_replicates | about 1.6 | about 2.9 |
+| tutorial_05_compensation | about 1.7 | about 1.1 |
+| bayesian_point_optimization | about 2.9 | about 4.5 |
+| application_continuous_area_stiffness `--fast-first-run` | about 3.5 | about 4.8 |
+| tutorial_08_requirement_spaces | about 4.4 | about 3.7 |
+| tutorial_09_component_solution_space | about 120 | about 57 |
+| application_uav_product_family `--fast-first-run` | not timed | about 78 |
+| application_continuous_area_stiffness (default study, estimated) | about 4200 | about 5800 |
+
+The default continuous-area study is too long for routine timing, so its row is an estimate.
+An earlier series timed, in the release build, the four cases with 500 samples (division counts 1 to 4) and the case with
+4 divisions and 100 samples once each with the default budgets. The growth of the time with the sample count at 4 divisions
+gave the other cases. The sum over the 20 cases gave a default study about 1200 times as long as the fast first run.
+The row multiplies the fast-first-run values of both builds by that factor.
+The fast-first-run row includes the current case figures: the region figures, the metric views of each method, and the
+comparison views.
+Run the default study with `--release`, or pass `--fast-first-run`.
+The default component search of tutorial 09 (300 samples, 20 + 20 iterations) takes minutes in the debug build;
+start with its `--fast-first-run`, or run it with `--release`.
+
+The lessons of the next table were timed in earlier series, before `tutorial_02_box_solution_space` gained its sphere part.
+Their values are multiples of that shorter reference run, so they do not compare directly with the table above.
+Six binaries were timed in both series: `application_crash_workbook`, `application_xray_stored_data`,
+`application_uav_seed_search`, `inspect_optimization_decisions`, `bayesian_point_optimization`, and the continuous-area
+fast first run. Their earlier multiples were about 9 to 10 times the values above in the debug build and about 1.5 to 3
+times in the release build.
+The ten numerical tool demos were timed in the debug build only; their release multiples are not timed.
+
+| Binary | Debug build | Release build |
+| --- | --- | --- |
+| product_sampling_comparison, growth_and_measure_alternatives | about 0.2 to 0.3 | not timed |
+| trimming_proposals | about 0.4 | not timed |
+| point_gradient_search, point_constrained_search, point_population_search (two lesson figures with 201 by 201 contour grids) | about 0.5 to 0.9 | about 0.8 to 1 |
+| tutorial_02_box_solution_space with the disk search only (earlier reference) | 1 | 1 |
 | point_progress_views (four views and three frame sequences) | about 1.3 | about 1.9 |
-| tutorial_03_surrogate_model | about 1.7 | about 1.1 |
-| inspect_optimization_decisions (Bayesian section: 600 acquisition searches in six iterations) | about 3 | about 2 |
 | programming_solver_demos (ten solves, five dashboards with 100 by 100 landscapes) | about 5 | about 3.3 |
-| application_xray_stored_data | about 5 | about 5 |
 | population_progress_views (six views and six frame sequences) | about 7.5 | about 5 |
 | candidate_region_growth_and_update (planar trimming of 1000 annulus samples, and 11 region grids of 63,001 nodes) | about 13 | not timed |
 | pareto_search_demo (three searches of up to 100 generations with 40 members) | about 13 | about 2 |
-| bayesian_point_optimization | about 26 | about 8 |
-| application_continuous_area_stiffness `--fast-first-run` (not timed again, see below) | about 33 | about 7 |
-| application_continuous_area_stiffness (default study, estimated; not timed again) | about 40000 | about 9000 |
-| application_uav_product_family `--preview` | about 0.05 | not timed |
-| application_uav_seed_search | about 2.6 | about 1.4 |
-| application_uav_product_family `--fast-first-run` | not timed | about 130 |
 | bounding_box_samples, coefficient_extraction, color_gallery, signal_filtering, application_truss_cases, convex_hull_membership, ellipse_classification (numerical tool demos) | about 0.1 to 0.25 | not timed |
 | runge_kutta_oscillator, performance_score_contour (numerical tool demos) | about 0.35 | not timed |
 | sampling_methods (numerical tool demo: three hit-and-run chains) | about 1.7 | not timed |
@@ -209,18 +261,6 @@ their release multiples are not timed.
 | product_family_clique_policies | about 1 | not timed |
 | product_family_component_sharing | about 0.2 | not timed |
 | product_family_shared_intervals, product_family_box_optimization, product_family_restricted_assignments, product_family_commonality_frontier, surrogate_mapping_equivalence | about 0.03 to 0.05 | not timed |
-
-The default continuous-area study is too long for routine timing, so its row is an estimate.
-An earlier series timed, in the release build, the four cases with 500 samples (division counts 1 to 4) and the case with
-4 divisions and 100 samples once each with the default budgets. The growth of the time with the sample count at 4 divisions
-gave the other cases. The sum over the 20 cases gave a default study about 1200 times as long as the fast first run.
-The row multiplies the fast-first-run values of both builds by that factor.
-Both continuous-area rows were measured when the study saved three case figures for each combination of division count,
-sample count, and seed. It now saves about 40 for each combination (the region figures, the metric views of each method,
-and the comparison views). The rows were not timed again: the only later check ran on a computer under full processor
-load. In that check (debug build, `--fast-first-run --no-show`, three executions each), one execution took 20 to 38 s with
-the case figures and 22 to 38 s with `--no-case-figures`, so the difference stayed within the spread between executions.
-Run the default study with `--release`, or pass `--fast-first-run`.
 
 The seven surrogate lessons were timed in the debug build only, in two series of five runs each, while the computer
 ran at full processor load. Single runs of the reference lesson varied between 0.4 and 2.6 s, so their multiples are rough.
@@ -235,28 +275,40 @@ The defining algorithm calls and decisions remain visible in each file.
 | Order | Binary and source | What the lesson teaches | Reference and limits |
 | --- | --- | --- | --- |
 | 01 | [tutorial_01_system_mapping](src/bin/tutorial_01_system_mapping.rs) | Map beam dimensions to responses. Convert limits to signed deficits. Fix a coordinate. Draw a Latin hypercube. | A 0.04 m by 0.08 m steel section has mass 25.12 kg for the stated one-metre beam. Linear small-deflection theory applies. |
-| 02 | [tutorial_02_box_solution_space](src/bin/tutorial_02_box_solution_space.rs) | Grow, sample, evaluate, label, and trim a box. Validate with separate random draws. | The largest square inside the unit disk has area two. A sampled candidate need not remain entirely inside the disk. |
+| 02 | [tutorial_02_box_solution_space](src/bin/tutorial_02_box_solution_space.rs) | Grow, sample, evaluate, label, and trim a box in the unit disk, then in the sphere of radius 5 in three variables. Validate each box with separate random draws and compare it with its analytic reference in one table. A saved run draws the sphere, the returned box, and the largest cube in 3-D, the convergence views of the sphere search, and three coordinate-pair projections, and writes `Results.json`. | The largest square inside the unit disk has area two; the largest cube inside the sphere has the half-width `5/sqrt(3)` and the volume 192.45. A box volume is exact, so a ratio above one proves that the box holds bad designs. A sampled candidate need not remain entirely inside the disk or the sphere, and a completed search does not establish purity or convergence. |
 | 03 | [tutorial_03_surrogate_model](src/bin/tutorial_03_surrogate_model.rs) | Fit polynomial and Gaussian-process response models. Compare independent midpoint prediction errors. | A cubic spring law lies exactly in the degree-three polynomial basis, up to floating-point error. |
 | 04 | [tutorial_04_multi_fidelity](src/bin/tutorial_04_multi_fidelity.rs) | Correct approximate responses selected near a requirement boundary. Count actual low and high model rows. | A known bias explains the chosen score band. Unselected rows retain approximate evidence. |
-| 05 | [tutorial_05_compensation](src/bin/tutorial_05_compensation.rs) | Hold A-space choices fixed and search B-space adjustments. Inspect selected evidence and search work. | For `(a+b-1)^2 <= 0.01` and `b` in `[0,1]`, compensation exists exactly for `a` in `[-0.1,1.1]`. A local search miss is inconclusive. |
+| 05 | [tutorial_05_compensation](src/bin/tutorial_05_compensation.rs) | In the sphere of radius 5, hold the A-space `[x1, x2]` fixed and search the B-space `x3` for a witness. Compare a compensation box in the A-space with a full-design box, validate both, and draw them with their analytic references (`a_space_boxes.svg`). `--fast-first-run` uses 5 instead of 20 iterations per phase. | The A-space designs with a witness fill the disk `x1^2 + x2^2 <= 25`; its largest square has the area 50, wider than the projection of the largest cube (half-width `5/sqrt(3)`). The row `[0, 0]` must have the deficit -1, or the binary fails. A failed witness search is inconclusive. |
 | 06 | [tutorial_06_point_optimization](src/bin/tutorial_06_point_optimization.rs) | Minimize a bounded quadratic with steepest descent and a line search. Inspect a one-call pattern search. | The exact minimum is `[1,-2]`. A feasible incumbent returned by a work limit does not establish an optimum. |
 | 07 | [tutorial_07_batch_analysis](src/bin/tutorial_07_batch_analysis.rs) | Compare sample counts using the same initial generator state. | The uniform `[0,1)` mean is 0.5. Its sample-mean standard error is `sqrt(1/(12*n))`. One comparison gives no significance claim. |
-| 08 | [tutorial_08_requirement_spaces](src/bin/tutorial_08_requirement_spaces.rs) | Separate performance satisfaction, physical feasibility, acceptance, and usefulness. | Four input rows cover every performance/physical label combination. The selected rule changes labels, not physical evidence. |
-| 09 | [tutorial_09_component_solution_space](src/bin/tutorial_09_component_solution_space.rs) | Search the Cartesian product of separate planar and corner-removal components. Validate sampled combinations. | Exact acceptable component lengths are two and one. Planar measures can be estimates. Finite samples do not certify all combinations. |
+| 08 | [tutorial_08_requirement_spaces](src/bin/tutorial_08_requirement_spaces.rs) | Separate performance satisfaction, physical feasibility, acceptance, and usefulness on four controlled rows. Then search a box under each rule Omega0 to Omega3 in a problem with a ball of good designs and a ball of physically feasible designs, validate each box (sampled purity and useful fraction), and draw the four boxes with both balls. `--fast-first-run` uses 100 samples and 5 iterations per phase. | Four input rows cover every performance/physical label combination. The selected rule changes labels, not physical evidence. No closed-form box exists, so the table has no reference or ratio; purity and useful fraction are Monte Carlo estimates. |
+| 09 | [tutorial_09_component_solution_space](src/bin/tutorial_09_component_solution_space.rs) | Search the coupled components `{[x1, x3], x2}` in the sphere of radius 5: a planar region for `[x1, x3]` and a corner-removal interval for `x2`. Validate sampled combinations and compare the product with the analytic product. A saved run draws both components with their definition samples, the convergence views, and the evolution of the first component, and writes `Results.json`. `--fast-first-run` uses 100 samples and 5 iterations per phase. | The best disk-times-interval product has the disk radius `5*sqrt(2/3)`, the interval half-width `5/sqrt(3)`, and the volume 302.30. The product volume is a Monte Carlo estimate unless both component measures are exact, so a ratio above one proves bad designs only for an exact product. Finite samples do not certify all combinations. |
+| 10 | [tutorial_10_independent_replicates](src/bin/tutorial_10_independent_replicates.rs) | Repeat a paired batch over independent seeds `4, 5, ...`; summarize means, standard deviations, standard errors, and paired differences of the last sampled volume before trimming. The run writes `Results.json`. `--fast-first-run` runs 3 instead of 10 replicates. | No analytic reference. Fewer than two available replicates give unavailable deviations, not zero. Pairing reduces the variance of a difference only for positively correlated outcomes. |
 
 The sequence corresponds to the concepts in the DesignOptPy tutorials.
 These native lessons use current Rust interfaces and explicit native algorithm choices.
 Tutorial 07 uses uniform samples rather than normal samples, with its corresponding analytic standard error.
-These choices preserve the learning objective. They do not claim numerical or feature parity.
+These choices preserve the learning objective.
+The native lessons teach the same lessons as the DesignOptPy tutorials with native interfaces.
+Their numbers differ, because native seeds do not reproduce NumPy random streams.
 
-Tutorial 09 uses the lesson budget of the DesignOptPy component tutorial: 100 model rows per iteration,
-five growth iterations, and three consolidation iterations. It keeps the library measure settings.
+Tutorial 09 uses the lesson budget of the DesignOptPy component tutorial: 300 model rows per iteration and
+20 exploration and 20 consolidation iterations, or 100 rows and 5 + 5 iterations with `--fast-first-run`.
+The default search takes minutes in the debug build, so start with the fast first run or add `--release`.
+It keeps the library measure settings and states the planar trimming slack 0.5 explicitly.
 Its printed workload states these choices.
-It prints the product measure as unavailable if the initial geometry work limit prevents measurement.
+It prints a component measure as unavailable if the initial geometry work limit prevents measurement.
 An unavailable measure is distinct from a measured zero. The typed termination remains visible.
+Each component measure prints with `exact` and its standard error. Component `i` estimates a Monte Carlo
+measure with the seed `trimming.measure.seed + i`, so the product of the two estimates has no bias from a
+shared stream, but it is still an estimate: its ratio to the analytic product can exceed one by sampling error
+alone. Only an exact product volume above the reference proves that the product holds bad designs.
 The complete cut-direction and anchor search remains enabled.
 Noisy Monte Carlo measure rankings can select different geometry.
 `options.trimming.measure.number_samples` sets the ranking sample count. Fewer samples cost less and can change the retained region.
+The evolution view classifies each drawn region on a grid of 101 x 101 nodes instead of the library default
+(step 0.001, about one million nodes), so it classifies about one percent of the nodes; the coarser grid changes
+only the drawn boundary detail, not the search.
 
 The module `ellipses` holds a small requirement-space model in two design variables.
 `two_ellipses_requirement_space(designs, &TwoEllipses)` returns one performance measure and one physical

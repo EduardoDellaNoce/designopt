@@ -71,6 +71,11 @@ sources of the same repository:
   examples/simple_examples/product_family_restricted_assignments.py. The test
   restricted_assignments_match_reference_vectors in tests/family_demo_vectors.rs
   reads it. Tolerance: exact.
+- G205-replicate-statistics.json: descriptive_statistics and
+  paired_difference_statistics of designoptpy.sso, with their error messages.
+  The test descriptive_statistics_match_the_python_reference_vectors in
+  tests/descriptive_statistics_reference.rs reads it (relative 1e-12, absolute
+  1e-15; counts, unavailable fields, and messages exact).
 
 Each file states its tolerance in its description field or in the test that
 reads it. The native tests read these files, so DesignOptRs keeps the

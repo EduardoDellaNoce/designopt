@@ -13,7 +13,7 @@ binary_runtime = "headless"
 binary_default_arguments = ["--no-save"]
 # The default continuous-area study is very long in the debug build, so the behavior group runs its documented fast first run.
 # The default UAV product-family study is far longer, so the behavior group runs its preview of the stored designs.
-binary_arguments = { application_continuous_area_stiffness = ["--fast-first-run"], application_uav_product_family = ["--preview"] }
+binary_arguments = { application_continuous_area_stiffness = ["--fast-first-run"], application_uav_product_family = ["--preview"], tutorial_05_compensation = ["--fast-first-run"], tutorial_08_requirement_spaces = ["--fast-first-run"], tutorial_09_component_solution_space = ["--fast-first-run"], tutorial_10_independent_replicates = ["--fast-first-run"] }
 
 [features]
 default = []
@@ -39,8 +39,9 @@ log.workspace = true
 ndarray = "0.17"
 rand = "0.9"
 rand_chacha = "0.9"
-# The coefficient-extraction lesson writes coefficients.json, and the lessons use data-only region descriptors and the
-# kebab-case names of SSO termination reasons. Exact float parsing lets the tests read their reference vectors bit for bit.
+# The lessons write `coefficients.json` and the structured results file `Results.json` as strict JSON, and they use
+# data-only region descriptors and the kebab-case names of SSO termination reasons. `float_roundtrip` makes the parser
+# return the exact `f64` of a shortest round-trip text, so a parsed document and a reference vector compare exactly.
 serde_json = { workspace = true, features = ["float_roundtrip"] }
 
 [dev-dependencies]

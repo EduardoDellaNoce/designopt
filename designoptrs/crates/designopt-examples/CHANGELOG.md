@@ -159,6 +159,106 @@ Result signal: none; no existing binary or library function changes.
   reference vectors `G066-clique-policy-cases.json`, `G067-circle-bounds.json`, and `G069-commonality-frontier.json`
   and check the shared CSV text. Result signal: none; no existing lesson changes.
 
+### Tutorials and results file
+
+- Add the module `run_results` and `RunOutput::write_results(settings, results)`, the structured results file
+  `Results.json` of a saved run. The file is strict JSON with the envelope keys `schema` (`RUN_RESULTS_SCHEMA`,
+  `"designopt.run-results/1"`), `run_name`, `implementation` (`"DesignOptRs"`), `elapsed_seconds` (seconds since
+  `RunOptions::start`), `settings`, and `results`, the format of DesignOptPy `designoptpy.core.io.write_run_results`.
+  A missing value is the tag `{"state": "unavailable"}`, and a NaN or an infinity is
+  `{"state": "nonfinite", "value": "nan" | "positive_infinity" | "negative_infinity"}`. The helpers `number`,
+  `optional_number`, `optional_count`, `unavailable`, `numbers`, and `matrix` build these values, and
+  `run_results_document` builds the envelope and returns an input error for an empty run name, a negative or
+  nonfinite time, a `null` anywhere (the `serde_json` form of a nonfinite `f64`), and a key `state` outside the two
+  tags. `write_results` checks the document first, also under `--no-save`, where it writes nothing; with a run folder
+  it writes `.Results.json.tmp`, renames it to `Results.json` (an atomic replacement), removes the temporary file on
+  failure, and prints `Results: PATH`. The test `run_results_encoding_matches_the_reference_vector` compares the
+  document with the DesignOptPy file (`G218-run-results-encoding.json`, exact value equality except
+  `implementation`). `serde_json` (with `float_roundtrip`) moves from the development dependencies to the
+  dependencies. Result signal: none; no existing lesson output changes.
+- Add the module `lesson_records`, the shared helpers of the tutorial lessons with the names and keys of the
+  DesignOptPy `_lesson_records.py`. `ReferenceComparison` and `reference_comparison` hold one row of a reference
+  comparison (volume, analytic reference, ratio, sampled purity, requested validation count, optional useful
+  fraction); a missing volume, reference, or label set gives `None`, never zero, and a negative or nonfinite volume,
+  a nonpositive reference, more labels than the count, or a `useful` slice of another length is an input error.
+  `say_reference_comparisons(out, rows)` prints the table with the DesignOptPy text (`format_general(value, 4)` for
+  volume and reference); it returns an input error for empty rows or mixed validation counts. When a row has a
+  reference, it prints two ratio lines: a ratio above 1 proves bad designs only for an exact volume, because a Monte
+  Carlo volume estimate can exceed the reference by sampling error alone. `bounds_record`, `box_search_record`,
+  `component_search_record`, `comparison_record`, and `statistics_record` build the records of `Results.json`; the
+  two search records take their history from `postprocess_box` and `postprocess_components` and return an input error
+  without retained history, and every missing or nonfinite measure is unavailable. Result signal: none.
+- `tutorial_02_box_solution_space` adds Part 2, the box search in the sphere of radius 5, after the unchanged disk
+  search (DesignOptPy tutorial 02). The sphere search starts at `[3, 0, 0]` in `[-6, 6]^3` with 100 samples and 20 + 20
+  fixed iterations from a `ChaCha8Rng` of the seed 12 and prints `Sphere search: REASON, N iterations, M evaluated
+  designs` and the analytic cube (half-width `5/sqrt(3)`, volume 192.4501). Both boxes are validated with 10000 new
+  designs from their own generators (the disk validation count rises from 4000 to 10000; seeds 912 and 913), and
+  `lesson_records::say_reference_comparisons` prints one table with both rows. A saved run also writes
+  `sphere_box.svg` (sphere of good designs, returned box, dashed largest cube, initial design), `sphere_metrics/*.svg`
+  (`sso_metric_views` with the reference measure 192.45 of the "largest all-good box"), `sphere_projection.svg` (three
+  `projection_svg` panels whose hidden coordinate is drawn inside the box, continuing the search generator), and
+  `Results.json` with the keys of the DesignOptPy lesson. A saved run retains the history of both searches; the
+  per-iteration lines of the disk search print only with `--diagnostics`. Add `lesson_records::box_reason_text` and
+  `component_reason_text`, which return the hyphenated text of a termination reason, as DesignOptPy prints it.
+  Result signal: the disk validation now uses 10000 designs, so its printed purity changes; the disk box does not.
+- **Breaking (lesson):** `tutorial_05_compensation` now teaches the sphere comparison of DesignOptPy tutorial 05
+  instead of the one-variable band `(a+b-1)^2 <= 0.01`. The compensation evaluator (A-space `[x1, x2]`, B-space
+  `x3`, full-design bounds `[-6, 6]^3`, initial design `[3, 0, 0]`) evaluates `[0, 0]`, `[3, 3]`, and `[4.5, 4.5]`
+  and prints the selected `x3`, the deficit, and whether a witness was found; the binary returns an error unless
+  `[0, 0]` has a witness with the deficit -1 (within 1e-12). A full-design box search and a compensation box search
+  (100 samples, 20 + 20 fixed iterations, seed 7) follow, and `say_reference_comparisons` compares them with the
+  largest cube (192.45) and the largest A-space square (exact area 50), validated with 10000 designs (seed 912;
+  the A-space box with the exact witness `x3 = 0`). A saved run draws `a_space_boxes.svg` with `overlay_svg` at the
+  size of the DesignOptPy figure (720 x 700 pixels, so the two-column legend fits) and writes `Results.json`. The
+  constants `MAXIMUM_OPTIMIZATIONS`, `MAXIMUM_CLOSEST`, and `WITNESS_MAXIMUM_ITERATIONS` (all `None`) set the
+  witness limits. New options `--fast-first-run` (5 iterations per phase) and `--help`; the lesson now declares
+  figures, so it accepts `--no-show`, and `--diagnostics` prints the witness-search work of the demonstration rows.
+  Its log threshold is `Info`, as its DesignOptPy script. `binary_arguments` passes `--fast-first-run` to the
+  qualification run.
+- `tutorial_08_requirement_spaces` keeps its label table and adds the box search of DesignOptPy tutorial 08 under
+  each rule Omega0 to Omega3: performance requires the distance from `[-1, -1, -1]` at most 2 (deficit
+  `(d - 2)/2`), physical feasibility the distance from `[1, 1, 1]` at most 3 (deficit `(d - 3)/3`). Every rule
+  searches from `[0, 0, 0]` in `[-4, 4]^3` with 300 samples, 20 + 20 fixed iterations, end-only leanness, and the
+  seed 6 (common random numbers). One validation generator (seed 912) draws 10000 designs per box in rule order;
+  `label_evaluation` gives the acceptance and usefulness labels, and the table shows the sampled purity without a
+  reference, followed by the useful fraction of each box. A saved run writes the convergence views of each search
+  in `metrics/<rule>/`, `requirement_space_boxes.svg` (four 3-D panels with both balls, the box, and the initial
+  design), and `Results.json`. New options `--fast-first-run` (100 samples, 5 iterations per phase), `--help`,
+  `--diagnostics` (the iteration lines of each search), and `--no-show`; the log threshold is `Info`, as its
+  DesignOptPy script. `binary_arguments` passes `--fast-first-run` to the qualification run.
+- **Breaking (lesson):** `tutorial_09_component_solution_space` now teaches the coupled components `{[x1, x3], x2}`
+  in the sphere of radius 5 (DesignOptPy tutorial 09) instead of two one-variable components. The search uses a
+  planar region (slack 0.5, stated explicitly) for `[x1, x3]` and a corner-removal interval for `x2`, 300 samples and
+  20 + 20 fixed iterations, and the seed 19. It prints `Component search: REASON, N iterations`, both component
+  measures beside the analytic disk area 52.3599 and interval length 5.7735 (with `exact` and the standard error of
+  each), the comparison of the product with the analytic disk-times-interval product 302.2999 (10000 validation
+  designs, seed 919), and the analytic product. A saved run writes `components.svg` (each region from
+  `region_slice` and its definition samples with the analytic disk or interval ends, drawn with `overlay_svg`),
+  `metrics/*.svg` (`sso_metric_views` with the reference "largest disk-and-interval product"),
+  `evolution/Component0/Iterations.svg` (up to six evenly spaced iterations of the first component, on a grid of
+  101 x 101 nodes per region), and `Results.json`. The default search takes minutes in the debug build; the new
+  option `--fast-first-run` uses 100 samples and 5 + 5 iterations, and `binary_arguments` passes it to the
+  qualification run. `--help` lists the options; the per-iteration lines print only with `--diagnostics`.
+- Add `tutorial_10_independent_replicates`, the port of DesignOptPy tutorial 10. It repeats the paired box batch
+  `larger` (200 samples) and `smaller` (100 samples, reference `larger`) in the sphere of radius 5 (growth rate 0.2
+  without adaptive growth, consolidation purity 1, no leanness, 20 + 20 iterations, evaluation cap `2 * 20 * 200`)
+  over 10 replicates; replicate `i` (zero-based) starts both cases from `ChaCha8Rng::seed_from_u64(4 + i)` through
+  `iter_batch_box`. It prints one timed line per replicate with the last sampled volume before trimming of each
+  case (unavailable without iterations), the summary table of `descriptive_statistics` (mean, sample standard
+  deviation, standard error, available count; `-` for an unavailable value), and the paired difference
+  `smaller - larger` of `paired_difference_statistics`. It writes `Results.json` with the cases, the seeds, the
+  outcomes, the statistics, and the search record of every run; under `--no-save` the document is built and checked
+  and nothing is written. Options `--fast-first-run` (3 replicates), `--help`, `--no-save`, and `--output`; the log
+  threshold stays `Warn`. `binary_arguments` passes `--fast-first-run` to the qualification run.
+- The tutorial guide now says that the native lessons teach the same lessons as the DesignOptPy tutorials with
+  native interfaces, and that their numbers differ because native seeds do not reproduce NumPy random streams. It
+  lists the `--fast-first-run` option of tutorials 05, 08, 09, and 10, and tutorials 05 and 08 among the lessons with
+  the `Info` log threshold.
+- The relative run-time table of the README was measured again on 2026-11-26 with the method it states. The reference
+  `tutorial_02_box_solution_space` now also runs the sphere part (about 3.0 s in the debug build and 0.11 s in the
+  release build), so every multiple changed. The table adds the default and fast first runs of tutorials 05, 08, 09,
+  and 10; the default tutorial 09 search is about 120 times the reference in the debug build.
+
 ### Point-optimization lessons (breaking)
 
 - `inspect_optimization_decisions` adds Bayesian optimization on the Forrester function `(6x - 2)^2 sin(12x - 4)`

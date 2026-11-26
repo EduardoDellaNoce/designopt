@@ -21,6 +21,17 @@
   two frontier levels in the output. DesignOptPy already rejects them. Result signal: an input with mixed cardinalities
   that returned rows now returns `InvalidInput`. No caller changes: `validate_component_commonality` grows the rows of
   one level only.
+### Replicate statistics: covariance condition and reference vector
+
+- Correct the documentation of `paired_difference_statistics` (rustdoc and `batch.md`): pairing reduces the
+  variance of a difference, `var(a) + var(b) - 2 cov(a, b)`, only when the paired outcomes have positive covariance,
+  and a shared random state does not guarantee this. The earlier text claimed the reduction without this condition.
+  `batch.md` also names tutorial 10 of `designopt-examples` as the pattern for one seed per replicate, `seed + i`.
+  Result signal: none (documentation only).
+- Add the test data `tests/data/reference-vectors/G205-replicate-statistics.json`, written from the DesignOptPy
+  `descriptive_statistics` and `paired_difference_statistics`, and the test
+  `descriptive_statistics_match_the_python_reference_vectors`, which compares every field (relative `1e-12`,
+  absolute `1e-15`; counts, unavailable fields, and messages exact). Result signal: none.
 
 ### Common-design, linear-program evidence, and sampler names agree with DesignOptPy (breaking; result signal)
 

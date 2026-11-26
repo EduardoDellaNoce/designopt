@@ -1,0 +1,103 @@
+{
+  "description": "Document that designoptpy.core.io.write_run_results writes for the given inputs, read back as plain JSON (tags kept). Inputs that JSON cannot hold use the tags of the format: {\"state\": \"unavailable\"} for None and {\"state\": \"nonfinite\", \"value\": \"nan\" | \"positive_infinity\" | \"negative_infinity\"}. Integers (seed, count) are JSON integers; the other numbers are floats. Compare by exact serde_json::Value equality, except implementation, which is \"DesignOptRs\" for the Rust writer.",
+  "inputs": {
+    "run_name": "reference-vector",
+    "elapsed_seconds": 0.5,
+    "settings": {
+      "seed": 4,
+      "fraction": 0.25,
+      "limit": {
+        "state": "unavailable"
+      }
+    },
+    "results": {
+      "values": [
+        1.0,
+        {
+          "state": "nonfinite",
+          "value": "nan"
+        },
+        {
+          "state": "nonfinite",
+          "value": "positive_infinity"
+        },
+        {
+          "state": "nonfinite",
+          "value": "negative_infinity"
+        }
+      ],
+      "flags": [
+        true,
+        false
+      ],
+      "matrix": [
+        [
+          1.0,
+          2.0
+        ],
+        [
+          3.0,
+          4.0
+        ]
+      ],
+      "nested": {
+        "space": "Omega2",
+        "count": 3,
+        "missing": {
+          "state": "unavailable"
+        }
+      }
+    }
+  },
+  "document": {
+    "elapsed_seconds": 0.5,
+    "implementation": "DesignOptPy",
+    "results": {
+      "flags": [
+        true,
+        false
+      ],
+      "matrix": [
+        [
+          1.0,
+          2.0
+        ],
+        [
+          3.0,
+          4.0
+        ]
+      ],
+      "nested": {
+        "count": 3,
+        "missing": {
+          "state": "unavailable"
+        },
+        "space": "Omega2"
+      },
+      "values": [
+        1.0,
+        {
+          "state": "nonfinite",
+          "value": "nan"
+        },
+        {
+          "state": "nonfinite",
+          "value": "positive_infinity"
+        },
+        {
+          "state": "nonfinite",
+          "value": "negative_infinity"
+        }
+      ]
+    },
+    "run_name": "reference-vector",
+    "schema": "designopt.run-results/1",
+    "settings": {
+      "fraction": 0.25,
+      "limit": {
+        "state": "unavailable"
+      },
+      "seed": 4
+    }
+  }
+}

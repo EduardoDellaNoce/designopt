@@ -113,6 +113,12 @@ sources of the same repository:
   validate_component_commonality of designoptpy.sso.family. The test
   commonality_frontier_matches_reference_vectors in tests/product_family_demos.rs
   reads it (witnesses and bounds absolute 1e-12; everything else exact).
+- G218-run-results-encoding.json: the document that write_run_results of
+  designoptpy.core.io writes for a small run (run name, elapsed time, settings,
+  and results with NaN, infinities, Booleans, a matrix, text, counts, and
+  missing values), read back as plain JSON with its tags. The test
+  run_results_encoding_matches_the_reference_vector in tests/run_results_file.rs
+  reads it (exact serde_json::Value equality, except the implementation key).
 
 The native tests read these files, so DesignOptRs keeps the DesignOptPy
 behavior without a Python runtime.
