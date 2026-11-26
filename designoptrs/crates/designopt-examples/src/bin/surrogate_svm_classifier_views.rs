@@ -299,7 +299,12 @@ fn main() -> Result<()> {
         )?;
         out.write_svg(
             "svm_classifier_2d.svg",
-            &svg_grid_with_title(&[boundary, training], 2, "SVM classifier in 2-D")?,
+            &svg_grid_with_title(
+                &[boundary, training],
+                2,
+                "SVM classifier in 2-D",
+                PlotOptions::default().title_font_size,
+            )?,
         )?;
 
         // 3-D: the accepted region on a 41-per-axis grid (step 0.025), with the training designs and the support

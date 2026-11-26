@@ -541,5 +541,10 @@ fn case_svg(case: &SolvedCase, deformation_scale: f64) -> Result<SvgPlot> {
         "Geometric strain",
     )?;
     let stress = response(&case.stress, "stress (MPa)", "Stress")?;
-    svg_grid_with_title(&[deformation, strain, stress], 3, data.title)
+    svg_grid_with_title(
+        &[deformation, strain, stress],
+        3,
+        data.title,
+        PlotOptions::default().title_font_size,
+    )
 }

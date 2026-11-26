@@ -945,6 +945,7 @@ fn boxes_figure(
         &[view],
         1,
         "Radius-five sphere: exact, surrogate, and multi-fidelity boxes",
+        PlotOptions::default().title_font_size,
     )
 }
 

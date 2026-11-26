@@ -798,6 +798,7 @@ fn error_figure(
                 &[scene3d_svg(&scene, &camera(), &size(rate))?],
                 1,
                 first_line,
+                PlotOptions::default().title_font_size,
             )?
         });
 
