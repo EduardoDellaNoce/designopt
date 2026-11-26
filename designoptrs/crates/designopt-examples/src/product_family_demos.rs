@@ -685,3 +685,94 @@ pub fn checked_count(
         .filter(|count| accepted.contains(count))
         .ok_or_else(|| DesignOptError::InvalidInput(message.into()))
 }
+
+/// Return `value` in exponent notation with `decimals` mantissa decimals, an exponent sign, and at least two exponent
+/// digits, such as `"3.1e-13"` or `"0.00e+00"`: the `{value:.Ne}` text of DesignOptPy. Rust writes `3.1e-13` as
+/// `3.1e-13` but `1.0e0` without a sign and padding, so this helper keeps the printed numbers of both
+/// implementations alike. Nonfinite values give the Rust text (`NaN`, `inf`).
+pub fn scientific(value: f64, decimals: usize) -> String {
+    let text = format!("{value:.decimals$e}");
+    let Some((mantissa, exponent)) = text.split_once('e') else {
+        return text;
+    };
+    let (sign, digits) = exponent
+        .strip_prefix('-')
+        .map_or(("+", exponent), |digits| ("-", digits));
+    format!("{mantissa}e{sign}{digits:0>2}")
+}
+
+// One-dimensional intervals and box solution spaces of the lessons product_family_shared_intervals and
+// product_family_box_optimization.
+
+/// Good intervals `[lower, upper]` of the six products of the shared-interval lesson, one row per product.
+/// DesignOptPy `SHARED_INTERVALS` holds the same values as a `(2, 6)` matrix (lower bounds first).
+pub const SHARED_INTERVALS: [[f64; 2]; 6] = [
+    [1.0, 7.0],
+    [2.0, 3.0],
+    [1.0, 9.0],
+    [5.0, 8.0],
+    [4.0, 6.0],
+    [8.0, 9.0],
+];
+
+/// Lower box corners of the six products of the box-family lesson, one row per product. DesignOptPy `BOX_LOWER`.
+pub const BOX_LOWER: [[f64; 3]; 6] = [
+    [0.2, 0.2, 0.2],
+    [0.2, 0.5, 0.4],
+    [0.2, 0.8, 0.1],
+    [0.2, 0.2, 0.3],
+    [0.7, 0.2, 0.5],
+    [0.25, 0.55, 0.1],
+];
+
+/// Upper box corners of the six products of the box-family lesson, one row per product. DesignOptPy `BOX_UPPER`.
+pub const BOX_UPPER: [[f64; 3]; 6] = [
+    [0.8, 0.3, 0.7],
+    [0.8, 0.6, 0.5],
+    [0.8, 0.9, 0.2],
+    [0.3, 0.8, 0.9],
+    [0.8, 0.7, 0.7],
+    [0.75, 0.85, 0.2],
+];
+
+/// Zero-based design coordinates of each component of the box-family lesson: component 1 uses `x1` and `x2`,
+/// component 2 uses `x3`. DesignOptPy `BOX_COMPONENTS`.
+pub const BOX_COMPONENTS: [&[usize]; 2] = [&[0, 1], &[2]];
+
+/// Return the illustrative component cost `k / 6 + sum_g n_g ||x_g|| / (0.8 sqrt(2))` of the box-family lesson.
+///
+/// The design holds one block of `w = len(design) / k` coordinates per group, in group-label order. `k` is the
+/// number of groups and `n_g` the number of products in group `g`. The group-count term penalizes distinct component
+/// variants; the weighted norm term counts each product that uses a design. It is not a calibrated cost.
+///
+/// Inputs: a finite packed design of `k w` entries and the canonical assignment of the products to `k` groups.
+/// Output: the nonnegative cost. Errors (`InvalidInput`): `"design must hold one equal block per group"` when the
+/// design length is not a positive multiple of `k`.
+pub fn box_family_cost(design: ArrayView1<'_, f64>, assignment: &AssignmentScheme) -> Result<f64> {
+    let groups = assignment.number_of_groups();
+    if groups == 0 || design.is_empty() || design.len() % groups != 0 {
+        return Err(DesignOptError::InvalidInput(
+            "design must hold one equal block per group".into(),
+        ));
+    }
+    let width = design.len() / groups;
+    Ok(groups as f64 / 6.0 + weighted_norms(design, assignment, width) / (0.8 * 2f64.sqrt()))
+}
+
+/// Return the exact minimum cost of an assignment of the box-family lesson: [`box_family_cost`] at its packed lower
+/// bounds.
+///
+/// Theory: inside a group box with nonnegative coordinates, every coordinate is at least its lower bound, so the norm
+/// `||x_g||` is smallest at the lower corner. The group-count term does not depend on the design. The sum of the group
+/// terms is therefore smallest when every block is at its lower corner, and no feasible design of the assignment
+/// costs less. The lesson boxes lie in the nonnegative orthant, so the rule holds for them.
+///
+/// Inputs: the packed lower bounds of the assignment (one block per group in group-label order: the lower corner of
+/// each group's box intersection, every entry nonnegative) and the canonical assignment. Output: the minimum cost.
+/// Errors: those of [`box_family_cost`].
+pub fn analytic_minimum_cost(
+    lower: ArrayView1<'_, f64>,
+    assignment: &AssignmentScheme,
+) -> Result<f64> {
+    box_family_cost(lower, assignment)
+}

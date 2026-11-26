@@ -11,11 +11,14 @@ use designopt_regions::{
 };
 use designopt_sso::family::{
     CliqueSelectionMethod, CommonDesignOptions, GroupingExecution, GroupingOptions,
-    clique_compatible_groups,
+    box_commonality, clique_compatible_groups, group_boxes, group_intervals,
+    vectors_for_assignment_schemes,
 };
-use ndarray::{Array1, ArrayView2, array};
+use ndarray::{Array1, Array2, ArrayView2, array};
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
+use serde_json::Value;
+use std::path::Path;
 
 /// Score of a region that accepts a few known points (sites): the distance to the nearest site, less `1e-8`.
 #[derive(Clone)]
@@ -135,4 +138,294 @@ fn clique_method_names_round_trip() {
     }
     assert_eq!(CliqueSelectionMethod::from_name("Auto"), None);
     assert_eq!(CliqueSelectionMethod::from_name("repeat_search"), None);
+}
+
+/// Read one reference-vector file of this crate as JSON.
+fn reference_vector(name: &str) -> Value {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/data/reference-vectors")
+        .join(name);
+    serde_json::from_str(&std::fs::read_to_string(path).expect("reference vector exists"))
+        .expect("reference vector is JSON")
+}
+
+/// Return a JSON list of numbers.
+fn numbers(value: &Value) -> Vec<f64> {
+    value
+        .as_array()
+        .expect("list")
+        .iter()
+        .map(|item| item.as_f64().expect("number"))
+        .collect()
+}
+
+/// Return a JSON list of zero-based labels.
+fn labels(value: &Value) -> Vec<usize> {
+    value
+        .as_array()
+        .expect("list")
+        .iter()
+        .map(|item| usize::try_from(item.as_u64().expect("label")).expect("label fits"))
+        .collect()
+}
+
+/// Return a JSON matrix of Booleans as rows.
+fn bool_rows(value: &Value) -> Vec<Vec<bool>> {
+    value
+        .as_array()
+        .expect("rows")
+        .iter()
+        .map(|row| {
+            row.as_array()
+                .expect("row")
+                .iter()
+                .map(|item| item.as_bool().expect("flag"))
+                .collect()
+        })
+        .collect()
+}
+
+/// Return a JSON matrix of numbers as rows.
+fn number_rows(value: &Value) -> Vec<Vec<f64>> {
+    value
+        .as_array()
+        .expect("rows")
+        .iter()
+        .map(numbers)
+        .collect()
+}
+
+/// Assert that two vectors agree within absolute `1e-12`.
+fn assert_close(actual: &[f64], expected: &[f64], context: &str) {
+    assert_eq!(actual.len(), expected.len(), "{context}");
+    for (value, target) in actual.iter().zip(expected) {
+        assert!(
+            (value - target).abs() <= 1e-12,
+            "{context}: {actual:?} != {expected:?}"
+        );
+    }
+}
+
+/// The greedy interval grouping, the decision of all 63 patterns, and the overlay rows of the shared-interval lesson
+/// equal the DesignOptPy results.
+///
+/// Fixture: `G068-shared-intervals.json`, six intervals. `group_intervals` gives the labels `(0, 1, 2, 2, 0, 2)` and
+/// the shared intervals `[4, 6]`, `[2, 3]`, `[8, 8]`. `box_commonality` of the one-dimensional boxes tests all 63
+/// patterns in the library order; a pattern with an intersection is feasible and has the intersection bounds, an
+/// empty one is infeasible (the vector writes NaN bounds). 23 patterns are feasible; the first four feasible rows are
+/// the overlays. Everything compares exactly: the bounds are input values.
+///
+/// Regression: the grouping, the pattern order, or the intersection rule diverges from DesignOptPy.
+#[test]
+fn shared_interval_grouping_matches_reference_vectors() {
+    let vector = reference_vector("G068-shared-intervals.json");
+    let rows = number_rows(&vector["inputs"]["intervals"]);
+    let intervals: Vec<[f64; 2]> = rows[0]
+        .iter()
+        .zip(&rows[1])
+        .map(|(&lower, &upper)| [lower, upper])
+        .collect();
+    let expected = &vector["expected"];
+    let grouping = group_intervals(&intervals).unwrap();
+    assert_eq!(
+        grouping.assignment.groups(),
+        labels(&expected["group_labels"])
+    );
+    let shared = number_rows(&expected["shared_bounds"]);
+    assert_eq!(grouping.shared_boxes.len(), shared[0].len());
+    for (group, bounds) in grouping.shared_boxes.iter().enumerate() {
+        assert_eq!(bounds.lower()[0], shared[0][group]);
+        assert_eq!(bounds.upper()[0], shared[1][group]);
+    }
+    let boxes: Vec<DesignBox> = intervals
+        .iter()
+        .map(|[lower, upper]| DesignBox::new(array![*lower], array![*upper]).unwrap())
+        .collect();
+    let entries = box_commonality(&boxes, None, None, None, None)
+        .unwrap()
+        .remove(0)
+        .entries;
+    let patterns = bool_rows(&expected["patterns"]);
+    let feasible = expected["feasible"].as_array().unwrap();
+    let pattern_bounds = expected["pattern_bounds"].as_array().unwrap();
+    assert_eq!(entries.len(), patterns.len());
+    for (row, entry) in entries.iter().enumerate() {
+        assert_eq!(entry.pattern, patterns[row], "row {row}");
+        assert_eq!(
+            entry.intersection.is_some(),
+            feasible[row].as_bool().unwrap(),
+            "row {row}"
+        );
+        match &entry.intersection {
+            Some(bounds) => assert_eq!(
+                vec![bounds.lower()[0], bounds.upper()[0]],
+                numbers(&pattern_bounds[row]),
+                "row {row}"
+            ),
+            None => {
+                for value in pattern_bounds[row].as_array().unwrap() {
+                    assert_eq!(value["state"], "nonfinite", "row {row}");
+                    assert_eq!(value["value"], "nan", "row {row}");
+                }
+            }
+        }
+    }
+    let rows: Vec<usize> = (0..entries.len())
+        .filter(|&row| entries[row].intersection.is_some())
+        .collect();
+    assert_eq!(
+        rows.len(),
+        usize::try_from(expected["feasible_count"].as_u64().unwrap()).unwrap()
+    );
+    assert_eq!(rows[..4].to_vec(), labels(&expected["overlay_rows"]));
+}
+
+/// The feasible patterns, their intersections, the generated assignments, the packed lower bounds, the greedy box
+/// groupings, and the analytic minimum costs of the box-family lesson equal the DesignOptPy results.
+///
+/// Fixture: `G068-box-family.json`, six boxes in three variables; component 1 uses `x1` and `x2`, component 2 uses
+/// `x3`; cases with the first 3 and the first 6 products. `box_commonality` lists every tested pattern, so the test
+/// keeps the entries with an intersection, in their order. `vectors_for_assignment_schemes` generates the assignments
+/// (complete restricted enumeration, by-groups order) and packs the lower bounds. The analytic minimum cost
+/// `k / 6 + sum_g n_g ||lower_g|| / (0.8 sqrt(2))` is written in this test. Tolerance: patterns and labels exactly;
+/// bounds and costs absolute `1e-12`.
+///
+/// Regression: a library divergence in grouping, commonality, assignment generation, or packing.
+#[test]
+fn box_family_patterns_match_reference_vectors() {
+    let vector = reference_vector("G068-box-family.json");
+    let inputs = &vector["inputs"];
+    let all_lower = number_rows(&inputs["lower"]);
+    let all_upper = number_rows(&inputs["upper"]);
+    let components: Vec<Vec<usize>> = inputs["components"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(labels)
+        .collect();
+    for case in vector["expected"]["cases"].as_array().unwrap() {
+        let count = usize::try_from(case["number_variants"].as_u64().unwrap()).unwrap();
+        let boxes: Vec<DesignBox> = (0..count)
+            .map(|index| {
+                DesignBox::new(
+                    Array1::from(all_lower[index].clone()),
+                    Array1::from(all_upper[index].clone()),
+                )
+                .unwrap()
+            })
+            .collect();
+        let commonality = box_commonality(&boxes, Some(&components), None, None, None).unwrap();
+        let heuristics = group_boxes(&boxes, Some(&components)).unwrap();
+        for (index, expected) in case["components"].as_array().unwrap().iter().enumerate() {
+            let context = format!("{count} products, component {}", index + 1);
+            let width = components[index].len();
+            let feasible: Vec<_> = commonality[index]
+                .entries
+                .iter()
+                .filter_map(|entry| Some((entry.pattern.clone(), entry.intersection.as_ref()?)))
+                .collect();
+            let patterns: Vec<Vec<bool>> = feasible
+                .iter()
+                .map(|(pattern, _)| pattern.clone())
+                .collect();
+            assert_eq!(patterns, bool_rows(&expected["patterns"]), "{context}");
+            let lower = Array2::from_shape_vec(
+                (feasible.len(), width),
+                feasible
+                    .iter()
+                    .flat_map(|(_, bounds)| bounds.lower().to_vec())
+                    .collect(),
+            )
+            .unwrap();
+            let upper = Array2::from_shape_vec(
+                (feasible.len(), width),
+                feasible
+                    .iter()
+                    .flat_map(|(_, bounds)| bounds.upper().to_vec())
+                    .collect(),
+            )
+            .unwrap();
+            for (row, (low, high)) in number_rows(&expected["lower_bounds"])
+                .iter()
+                .zip(number_rows(&expected["upper_bounds"]))
+                .enumerate()
+            {
+                assert_close(lower.row(row).as_slice().unwrap(), low, &context);
+                assert_close(upper.row(row).as_slice().unwrap(), &high, &context);
+            }
+            let vectorization = vectors_for_assignment_schemes(
+                &[count],
+                std::slice::from_ref(&patterns),
+                &[vec![lower.view()]],
+                None,
+            )
+            .unwrap()
+            .remove(0);
+            let assignments: Vec<Vec<usize>> = vectorization
+                .assignments
+                .iter()
+                .map(|assignment| assignment.groups().to_vec())
+                .collect();
+            assert_eq!(
+                assignments,
+                expected["assignments"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(labels)
+                    .collect::<Vec<_>>(),
+                "{context}"
+            );
+            let heuristic = &heuristics[index];
+            assert_eq!(
+                heuristic.assignment.groups(),
+                labels(&expected["heuristic_labels"]),
+                "{context}"
+            );
+            let bounds = expected["heuristic_bounds"].as_array().unwrap();
+            for (group, shared) in heuristic.shared_boxes.iter().enumerate() {
+                for coordinate in 0..width {
+                    let row = |side: usize| bounds[side][coordinate][group].as_f64().unwrap();
+                    assert!(
+                        (shared.lower()[coordinate] - row(0)).abs() <= 1e-12,
+                        "{context}"
+                    );
+                    assert!(
+                        (shared.upper()[coordinate] - row(1)).abs() <= 1e-12,
+                        "{context}"
+                    );
+                }
+            }
+            if let Some(costs) = expected.get("analytic_minimum_costs") {
+                let packed = number_rows(&expected["packed_lower_bounds"]);
+                for (assignment, (values, (cost, wanted))) in vectorization.assignments.iter().zip(
+                    vectorization
+                        .values_by_assignment
+                        .iter()
+                        .zip(numbers(costs).iter().zip(&packed)),
+                ) {
+                    let lower = &values[0];
+                    assert_close(lower.as_slice().unwrap(), wanted, &context);
+                    let groups = assignment.number_of_groups();
+                    let block = lower.len() / groups;
+                    let weighted: f64 = assignment
+                        .memberships()
+                        .iter()
+                        .enumerate()
+                        .map(|(group, members)| {
+                            let corner =
+                                &lower.as_slice().unwrap()[group * block..(group + 1) * block];
+                            members.len() as f64
+                                * corner.iter().map(|value| value * value).sum::<f64>().sqrt()
+                        })
+                        .sum();
+                    let minimum = groups as f64 / 6.0 + weighted / (0.8 * 2f64.sqrt());
+                    assert!(
+                        (minimum - cost).abs() <= 1e-12,
+                        "{context}: {minimum} != {cost}"
+                    );
+                }
+            }
+        }
+    }
 }
