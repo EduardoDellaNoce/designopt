@@ -1,0 +1,106 @@
+{
+ "description": "XRayProblemRecord.from_domain(parse_xray_workbook(file)[0]).to_json() of the packaged XRayInputNoisyLinearData.xlsx in the shared problem_record.json layout. Each entry holds its effective display name (the name when the workbook cell is empty); colors are lowercase #rrggbb from round(255 * channel). Real values are JSON floats and indices JSON integers. Compare exactly (equal JSON values).",
+ "cases": [
+  {
+   "name": "packaged workbook",
+   "file": "XRayInputNoisyLinearData.xlsx",
+   "record": {
+    "record": "xray-problem",
+    "version": 1,
+    "design_variables": [
+     {
+      "name": "x1",
+      "display_name": "x1",
+      "description": "",
+      "unit": "",
+      "lower": 10.0,
+      "upper": 20.0,
+      "box_lower": 12.5,
+      "box_upper": 17.5
+     },
+     {
+      "name": "x2",
+      "display_name": "x2",
+      "description": "",
+      "unit": "",
+      "lower": 20.0,
+      "upper": 30.0,
+      "box_lower": 22.5,
+      "box_upper": 27.5
+     },
+     {
+      "name": "x3",
+      "display_name": "x3",
+      "description": "",
+      "unit": "",
+      "lower": 30.0,
+      "upper": 40.0,
+      "box_lower": 32.5,
+      "box_upper": 37.5
+     }
+    ],
+    "quantities_of_interest": [
+     {
+      "name": "y1",
+      "display_name": "y1",
+      "description": "",
+      "unit": "",
+      "lower": 260.0,
+      "upper": 275.0,
+      "active": true,
+      "violation_text": "y1 is outside its limits",
+      "violation_color": "#7030a0"
+     },
+     {
+      "name": "y2",
+      "display_name": "y2",
+      "description": "",
+      "unit": "",
+      "lower": 550.0,
+      "upper": 600.0,
+      "active": true,
+      "violation_text": "y2 is outside its limits",
+      "violation_color": "#ff0000"
+     }
+    ],
+    "parameters": [],
+    "desired_pairs": [
+     [
+      0,
+      1
+     ],
+     [
+      0,
+      2
+     ],
+     [
+      1,
+      2
+     ]
+    ],
+    "design_space": {
+     "lower": [
+      10.0,
+      20.0,
+      30.0
+     ],
+     "upper": [
+      20.0,
+      30.0,
+      40.0
+     ]
+    },
+    "performance_limits": {
+     "lower": [
+      260.0,
+      550.0
+     ],
+     "upper": [
+      275.0,
+      600.0
+     ]
+    }
+   }
+  }
+ ]
+}

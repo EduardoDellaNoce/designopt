@@ -26,6 +26,8 @@ gif-export = ["designopt-plotting/gif-export"]
 # graph through designopt-sso, so the feature adds no crate.
 designopt-applications = { path = "../designopt-applications", version = "0.1.0", features = ["catalogue-io"] }
 designopt-core = { path = "../designopt-core", version = "0.1.0" }
+# The data-to-model lesson reads its data workbook with designopt_io::model_data; the crate is already in the graph.
+designopt-io = { path = "../designopt-io", version = "0.1.0" }
 designopt-point = { path = "../designopt-point", version = "0.1.0" }
 designopt-sso = { path = "../designopt-sso", version = "0.1.0" }
 designopt-regions = { path = "../designopt-regions", version = "0.1.0" }

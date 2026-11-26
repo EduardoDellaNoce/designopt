@@ -44,6 +44,47 @@
   not declare five design variables, one parameter, and three performance quantities of interest.
   `application_crash_workbook` and `application_xray_stored_data` call it before the run folder, so a workbook for
   another model fails before any file is written instead of inside the run.
+- **Breaking:** `data_to_model_to_solution_space` is rewritten as the port of the reviewed DesignOptPy lesson of the same
+  name. It reads the packaged workbooks `data/NoisyLinearData.xlsx` (100 rows of `x1, x2, x3 -> y1, y2`) and
+  `data/XRayInputNoisyLinearData.xlsx` (design space, requirements `260 <= y1 <= 275` and `550 <= y2 <= 600`, pairs,
+  display settings) instead of synthetic data; the synthetic system, its Box-Muller noise, and the fixed limits are
+  removed. New options: `--data-file FILE`, `--quantity-columns I,J` (default `3,4`), `--xray-file FILE` (`.xlsx` or
+  `.ods` workbooks), `--no-intercept`, `--cross-validation-folds K` (default 5), `--use-xray`, `--gui` (with
+  `--use-xray` and the `gui` feature), `--iterations-per-phase N` (default 20), `--samples-per-iteration N` (default
+  100), `--seed-max-evaluations N` (default: no cap), `--validation-samples N` (default 5000), `--seed S` (default 4),
+  and `--help`. Before the run folder, the lesson checks the options, reads both workbooks, requires that the X-Ray
+  workbook declares the data columns in data order, requires different workbook file names (both are copied into the
+  run folder), and requires at most as many folds as complete data rows. The fit uses only the complete rows
+  (`WorkbookModelData::complete_rows`), and the box branch constrains only the active quantities. It prints the data,
+  the excluded rows (when any), the problem, the held-out R-squared and RMSE, the record check, then the X-Ray line and
+  export folder or the seed, the box, and the reference check, the record paths, and the elapsed time (figures
+  included). It sets the run-logger threshold `Info`, because the DesignOptPy lesson calls
+  `logging.basicConfig(level=logging.INFO)`, so the cross-validation and SSO records appear live. A saved run copies both
+  workbooks into the run folder root and writes `model_record.json`, `problem_record.json`, `data_scatter.svg`,
+  `cross_validation_predictions.svg` (one panel per measure and fold), `model_sections.svg`, and in the box branch
+  `solution_box_projections.svg` (the workbook pairs around the box, sampled with the model, with the workbook
+  violation colors and texts and the valid label "good design"); the X-Ray branch exports the bundle into
+  `xray_data_to_model` instead. The binary returns an error when the model record does not reproduce the model
+  predictions within `1e-9 * max(1, |prediction|)` or the box leaves the design space.
+- Result signal: every printed number of a default `data_to_model_to_solution_space` run changes. The seed is now the
+  result of `designopt_point::workflow::optimize_performance_score` (native sequential quadratic programming) from the
+  design-space midpoint, instead of the best of 2000 uniform designs by worst deficit; the box search uses 20 + 20
+  iterations of 100 samples (was 8 iterations of 200); the purity check uses the reference relation of the packaged data
+  with a separate generator seeded with `S + 1`, and it is skipped for other data. Native seeds and the native solver do
+  not reproduce the DesignOptPy seed and box.
+- Add the module `data_to_model`: `reference_relation`, `LinearModelRecord` (`from_linear_surrogate`, `predict`,
+  `to_json`, `from_json`), `XRayProblemRecord` (`from_config`, `to_json`, `from_json`), and the constants
+  `SURROGATE_EVALUATOR_ID` (`examples.noisy_linear_surrogate`), `SURROGATE_EVALUATOR_VERSION`, `MODEL_RECORD_FILE`, and
+  `PROBLEM_RECORD_FILE`. The records write and read the JSON layouts of DesignOptPy (floats for real values, integers
+  for counts and indices, the nonfinite tag for infinities and NaN); the readers reject a missing or an unknown key,
+  wrong shapes, nonfinite coefficients or training values, a broken row partition, an entry that its X-Ray type rejects,
+  pairs outside the variables, and a design space or limits that contradict the entries, each with an input error that
+  names the key. Tests compare the packaged data and its fit (`G236-noisy-linear-data.json`), the model record
+  (`G238-linear-model-record.json`), and the problem record of the packaged workbook (`G238-problem-record.json`) with
+  the DesignOptPy values, and check four rejections.
+- Package `data/NoisyLinearData.xlsx` and `data/XRayInputNoisyLinearData.xlsx`, byte-identical copies of the DesignOptPy
+  workbooks, with a section in `data/README.md`. Add the dependency `designopt-io` (already in
+  the build through `designopt-sso`; one `Cargo.lock` line).
 - `serde_json` (with `float_roundtrip`) moves from `[dev-dependencies]` to `[dependencies]`: the lessons write the
   shared termination spelling and the data-to-model record files. It adds no crate to the build.
 

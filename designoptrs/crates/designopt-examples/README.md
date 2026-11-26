@@ -4,7 +4,7 @@ Start with a physical model, define requirements, then choose a point or a desig
 These lessons run with the Rust compiler and native DesignOptRs crates.
 The basic lessons require no Python, external catalogue, display server, or network service at runtime.
 The UAV applications use the quadrotor catalogue that `designopt-applications` bundles, or a caller catalogue folder.
-The workbook application uses the data packaged in this crate.
+The workbook applications and the data-to-model lesson use the data packaged in this crate.
 
 All designs use `f64` values and one design per matrix row.
 All random lessons create a local seeded generator.
@@ -68,6 +68,7 @@ so their SSO progress appears live:
 - `tutorial_09_component_solution_space`
 - `application_uav_seed_search`
 - `application_crash`
+- `data_to_model_to_solution_space` (also the cross-validation records)
 
 A new lesson sets `Info` exactly when its DesignOptPy counterpart calls `logging.basicConfig(level=logging.INFO)`.
 These studies print their own ordered iteration lines, so they keep `Warn` with one worker and set `Off` with more workers:
@@ -116,7 +117,8 @@ Unknown command arguments return an input error.
 A lesson reads its command words before it creates the run folder, so an unknown option creates no folder.
 The record does not contain the help text, which prints before a run starts, or the error message of a failed run.
 A run that fails after its folder exists keeps the lines that it recorded. It writes no figure index and opens nothing.
-The point tutorial, constrained recipe, and truss application also fail if their known analytic reference check fails.
+The point tutorial, constrained recipe, truss application, crash application (`application_crash`), and data-to-model lesson
+also fail if their known analytic reference check fails.
 The point tutorial deliberately prints a budget-limited pattern-search result after its converged quadratic solve.
 
 ## Default runs
@@ -244,11 +246,26 @@ These short lessons cover the same topics as the DesignOptPy examples.
 
 | Binary and source | What the lesson teaches | Reference and limits |
 | --- | --- | --- |
-| [data_to_model_to_solution_space](src/bin/data_to_model_to_solution_space.rs) | Fit a cross-validated linear surrogate to noisy data, grow a box with the surrogate, and check the box on the noise-free system. | Purity is a Monte Carlo estimate with a Wilson interval, not a proof. |
+| [data_to_model_to_solution_space](src/bin/data_to_model_to_solution_space.rs) | Read the packaged noisy linear data and X-Ray workbooks ([data](data/README.md)), fit a cross-validated affine model, and write `model_record.json` and `problem_record.json` (`data_to_model` records, shared with DesignOptPy). The box branch searches a seed with the performance-score optimizer, grows a box with the model, and checks it against the reference relation of the packaged data; `--use-xray` computes the workbook projections of the model instead (`--gui` opens the window). A saved run draws the data scatter, the per-fold cross-validation, the model sections, and the projections around the box. `--help` lists the options. | The box describes the model, not the physical system. Purity is a Monte Carlo estimate with a Wilson interval, not a proof. The reference check runs only for the packaged data. |
 | [inspect_optimization_decisions](src/bin/inspect_optimization_decisions.rs) | Read retained records of limited-memory BFGS, Nelder-Mead, box search, and Bayesian optimization; draw the Bayesian frames. | The quadratic minimum `[0.25, -0.5]` and the Forrester global minimum near `x = 0.7572` are known. |
 | [population_search](src/bin/population_search.rs) | Compare a genetic algorithm, differential evolution, and particle swarm on the Himmelblau function. Options set the swarm inertia, cognitive and social weights, and velocity bound. Each value must be a finite nonnegative number, and the binary checks this before any search runs. The file explains the order-2 stability condition of the swarm and gives an unstable setting as an exercise. | A work limit is not convergence. The best design is evidence, not a global proof. |
 | [truss_movable_nodes](src/bin/truss_movable_nodes.rs) | Optimize the position of a free truss node for displacement, mass, and a combined score. | In this topology all three searches end on the lower coordinate bound. |
 | [application_xray_stored_data](src/bin/application_xray_stored_data.rs) | Evaluate the crash model once, bind the rows to X-Ray, and explore and trim them without a model. `--workbook FILE` reads another `.xlsx` or `.ods` crash workbook, `--monitor N` replaces the workbook monitor, and `--gui` (with `--features gui`) opens the native window on the stored rows. | Default 50000 rows, as in the Python example. Rows are tested designs only. The workbook must declare the five crash variables, one impact speed, and three quantities; another workbook fails before the run folder. |
+
+Run the data-to-model lesson in its two branches from the repository root:
+
+```powershell
+cargo run --manifest-path designoptrs/Cargo.toml -p designopt-examples --bin data_to_model_to_solution_space
+cargo run --manifest-path designoptrs/Cargo.toml -p designopt-examples --bin data_to_model_to_solution_space -- --use-xray
+cargo run --manifest-path designoptrs/Cargo.toml -p designopt-examples --features gui --bin data_to_model_to_solution_space -- --use-xray --gui
+```
+
+The X-Ray branch registers the fitted model as the evaluator `examples.noisy_linear_surrogate`, version `1`, so the
+native window evaluates the model when the box or a limit changes. A saved X-Ray run exports the bundle into the
+`xray_data_to_model` subfolder of its run folder. `--seed-max-evaluations N` caps the solver rows of the seed search;
+a small allowance can return the design-space midpoint itself as the seed. The two records hold numbers and text only:
+`LinearModelRecord::from_json(...)?.predict(designs)` rebuilds the model predictions without the model type, and the
+DesignOptPy lesson reads the same files.
 
 [starting_recipes](src/bin/starting_recipes.rs) minimizes a constrained quadratic using native sequential quadratic programming.
 It separately prints physical feasibility, final independent checks, stationarity, complementarity, and termination.
@@ -341,7 +358,7 @@ cargo run --manifest-path designoptrs/Cargo.toml -p designopt-examples --bin glo
 The beam and crash equations live in [src/lib.rs](src/lib.rs).
 Their documentation gives input domains, response columns, units, assumptions, and failure behavior.
 Application models are defined in Rust source.
-The crash workbook is copied under [data](data/README.md), with its source license.
+The crash workbook and the two data-to-model workbooks are copied under [data](data/README.md), with their source license.
 Default commands read no model or data file outside `designoptrs` at runtime.
 
 ### Bridge beam responses to a point solver
