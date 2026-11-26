@@ -701,15 +701,23 @@ where
         "Multi-fidelity"
     );
     if out.diagnostics() {
-        // These counts hold only when no run stops early and no proposal repeats a design.
+        // The scheduled counts hold only when no search stops early and no active-learning proposal repeats a design.
+        let training = match settings.training_method {
+            TrainingMethod::ActiveLearning => format!(
+                "active learning 10 + {} = {}",
+                settings.iterations,
+                10 + settings.iterations
+            ),
+            TrainingMethod::LatinHypercube => {
+                format!("Latin hypercube {}", settings.training_sample_count)
+            }
+        };
         say!(
             out,
-            "Scheduled rows: high-fidelity search 2 * {} * {} = {}, counted {high_fidelity_evaluations}; active learning 10 + {} = {}, counted {training_evaluations}.",
+            "Scheduled rows: high-fidelity search 2 * {} * {} = {}, counted {high_fidelity_evaluations}; {training}, counted {training_evaluations}.",
             settings.iterations,
             settings.number_samples,
-            2 * settings.iterations * settings.number_samples,
-            settings.iterations,
-            10 + settings.iterations
+            2 * settings.iterations * settings.number_samples
         );
         for (name, search) in [
             ("High fidelity", &high_fidelity),
