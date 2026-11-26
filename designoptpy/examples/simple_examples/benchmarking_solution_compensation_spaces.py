@@ -1774,6 +1774,9 @@ def run_compensation_sweep(
     Every input check, also the key lookup, runs before the run folder exists and before any
     model work, so an invalid request writes no file.
 
+    A failed call returns no figure. When the work, a save, or the show step fails, the call
+    closes every figure that it created and re-raises the exception.
+
     The results do not depend on the executor or on the other selected benchmarks: every
     stream comes from its identity, and every unit builds its own evaluators.
 
@@ -2006,17 +2009,18 @@ def run_compensation_sweep(
                     raise
             elapsed = time.perf_counter() - started
             print(f"Elapsed time: {elapsed:.1f} s.", flush=True)
+        # Show the figures after the run folder closes. While it is open, the run folder
+        # captures the console output of the whole process.
+        if show_figures and figures:
+            # A blocking show returns when the user closes the windows.
+            plt.show(block=not keep_figures)
     except BaseException:
         # A failed call returns no figure, so the figures that it created do not stay open.
+        # This also holds for a failed show.
         for figure in figures:
             plt.close(figure)
         raise
 
-    # Show the figures after the run folder closes. While it is open, the run folder captures
-    # the console output of the whole process.
-    if show_figures and figures:
-        # A blocking show returns when the user closes the windows.
-        plt.show(block=not keep_figures)
     if not keep_figures:
         for figure in figures:
             plt.close(figure)

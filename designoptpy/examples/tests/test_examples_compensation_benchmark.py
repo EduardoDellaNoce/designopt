@@ -7,12 +7,14 @@ The study prepares valid designs per benchmark, then lets the policies Old, Mode
 search the B-space of the same A-space designs. An independent witness search checks each
 A-space design. These tests protect the limited solves, the preparation, the counts and
 costs, the stream identities, the executor independence, the progress reports, the input
-checks, the witness search, the policy run summary, and the figure.
+checks, the witness search, the policy run summary, the figure, and the figure cleanup of a
+failed call.
 
 Several tests replace the benchmark registry of the study module with a two-variable affine
 fixture. Its response ``x_1`` lies in ``[0, 1]`` on the whole design space, and its limits are
-``[0, 1]``, so every design of the fixture is valid. Every call passes ``show_figures=False``
-and ``results_folder=None`` or a temporary folder.
+``[0, 1]``, so every design of the fixture is valid. Every call passes ``results_folder=None``
+or a temporary folder. Every call passes ``show_figures=False``, except one call that replaces
+the show step with a function that raises.
 """
 
 from __future__ import annotations
@@ -990,3 +992,63 @@ def test_compensation_run_folder_holds_the_figures(
     assert "Affine fixture (AffineFixture)" in console
     assert re.search(r"Elapsed time: \d+\.\d s\.\s*$", console)
     assert study.figures == ()
+
+
+def test_compensation_study_closes_its_figures_when_the_show_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A call whose show step fails closes the figures that it created and re-raises.
+
+    Parameters
+    ----------
+    monkeypatch : pytest.MonkeyPatch
+        Patch fixture that restores the study registry and ``matplotlib.pyplot.show``.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    The replaced ``matplotlib.pyplot.show`` raises ``RuntimeError``. The call with
+    ``show_figures=True`` must propagate it and leave no new pyplot figure open.
+
+    Regression: a failed show that leaves the figures of the call open.
+    """
+    import matplotlib.pyplot as plt
+
+    def failing_show(*, block: bool) -> None:
+        """Raise ``RuntimeError`` in place of the window display.
+
+        Parameters
+        ----------
+        block : bool
+            Blocking flag of the show call; not used.
+
+        Returns
+        -------
+        None
+            It never returns.
+        """
+        raise RuntimeError("show failed")
+
+    _affine_fixture(monkeypatch)
+    monkeypatch.setattr(plt, "show", failing_show)
+    open_before = set(plt.get_fignums())
+    try:
+        with pytest.raises(RuntimeError, match="show failed"):
+            run_compensation_sweep(
+                benchmark_keys=("AffineFixture",),
+                n_runs=1,
+                n_points_per_run=1,
+                n_preparation_starts=0,
+                n_witness_samples=0,
+                results_folder=None,
+                show_figures=True,
+            )
+        assert set(plt.get_fignums()) == open_before
+    finally:
+        # A regression leaves figures open; close them so later tests start clean.
+        for number in set(plt.get_fignums()) - open_before:
+            plt.close(number)
