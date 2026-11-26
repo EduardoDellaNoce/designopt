@@ -243,6 +243,28 @@ This distribution provides point optimization: the search for one best design. I
   four rows, exceed the cap raises `ValueError` before any callback runs. Rows count once per operation; batching, output columns, and fixed coordinates do not add rows.
   Add `ProbeGeometry` and the field `geometry` of `AffineCoefficients` and `QuadraticCoefficients`: the resolved center, steps, free coordinates,
   and declared bounds of the probes (infinite for absent bounds). Before, the geometry stayed private and no cap existed.
+- `BayesianOptions.modeled_feasibility` (default `False`): expected feasible improvement. Each iteration fits one model per
+  inequality column and searches without constraints and constraint queries. The score is `acquisition * PF` with a feasible
+  observation and `PF` alone without one; `PF` is the product of `Phi((t_j - mu_j) / sigma_j)` over the columns, computed by the new
+  exported record `FeasibilityModel(inequality_models, tolerances)` and its method `probability(points)`. `BayesianIteration` gains
+  `acquisition_kind` (new exported alias `BayesianAcquisitionKind`: `"acquisition"`, `"feasibility_weighted"`, `"feasibility"`),
+  `predicted_feasibility`, and `previous_feasibility_model`. The option needs inequality constraints only and excludes
+  `use_surrogate_constraints` and `acquisition_gradient="analytic"`; conflicts raise `ValueError` before any callback. Before,
+  constraints could only restrict the search (direct queries or predicted means). Limit: the product assumes independent columns.
+- `BayesianOptions.max_model_fits` and `max_acquisition_rows` (default `None`): work budgets of the surrogate, independent of the
+  evaluation budget. New statuses `OptimizationStatus.MAX_MODEL_FITS` (`"max_model_fits"`) and `MAX_ACQUISITION_ROWS`
+  (`"max_acquisition_rows"`) report a denied fit or row request; neither is a success or a useful completion.
+  `BayesianOptimizationResult` gains the counters `model_fits` and `acquisition_rows`. A denied refit after a batch keeps the record
+  without a model, and the result then returns no surrogate. Tradeoff: SLSQP has no fixed request count, so the row budget stops a
+  search instead of shortening it, and the work of that iteration is lost.
+- `BayesianOptions.warm_start_hyperparameters` (default `False`): each refit of a response starts at the fitted values of its
+  previous fit. It requires `fit_hyperparameters=True` and the built-in fit (a `model_trainer` raises `ValueError`). Tradeoff: fewer
+  likelihood evaluations, but the search can stay near the previous optimum, so models, designs, and work counts can change.
+- Plots: under modeled feasibility, `plot_bayesian_progress_1d` and `plot_bayesian_history` name the plotted score by the record's
+  `acquisition_kind`. A frame draws the acquisition times the probability of feasibility (`EI × PF`) or the probability alone, the
+  exact score of the search, with the retained feasibility model; the history view draws one series per kind (circles, diamonds,
+  squares) and labels the panel `largest search score`. Before, both views would have called such a score expected improvement. Runs
+  without modeled feasibility keep every text.
 - `BayesianIteration.acquisition_optimizer_outputs` keeps one `AcquisitionOptimizerOutput` per trial start: the optimizer's design,
   negative acquisition, convergence, termination text, iterations, and acquisition evaluations. A custom `acquisition_optimizer` can
   return this record instead of a design vector. Before, only the design was kept. Missing evidence is `None`.

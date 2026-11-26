@@ -43,12 +43,25 @@ The regions of this short run are small, so few products can share a design. To 
 stored designs without any search, call ``run(UavFamilyOptions(run_optimization=False))``.
 
 A run, imported or direct, records itself in a new ``RESULTS/uav_product_family/<timestamp>``
-folder below the current folder: the console log, the summary figures, and the case figures.
-Then it shows the summary figures and waits until their windows close. ``results_folder=None``
-writes no file, ``show_figures=False`` shows nothing, and ``keep_figures=True`` keeps the
-summary figures open after :func:`run` returns. ``python uav_product_family.py`` runs the full
-study; ``--fast-first-run`` runs the small study, and ``--no-save`` and ``--no-show`` turn off
-the files and the windows. Importing the module runs no search.
+folder below the current folder: the console log, one checkpoint per product
+(``checkpoint-product-<p>.json``, written when the solution spaces of product ``p`` finished, so
+a failed later product keeps the finished ones), ``Results.json`` with the settings, the results,
+and the figure data, the summary figures, and the case figures. Then it shows the summary figures
+and waits until their windows close. ``results_folder=None`` writes no file,
+``show_figures=False`` shows nothing, and ``keep_figures=True`` keeps the summary figures open
+after :func:`run` returns. ``python uav_product_family.py`` runs the full study;
+``--fast-first-run`` runs the small study, and ``--no-save`` and ``--no-show`` turn off the files
+and the windows. Importing the module runs no search.
+
+A saved run can be drawn again without any search: ``Results.json`` holds every value that a
+figure draws (``uav_product_family_results.UavFigureData``), so::
+
+    from examples.application_examples.uav_product_family import redraw_figures
+
+    redraw_figures("RESULTS/uav_product_family/<timestamp>/Results.json")
+
+draws the figures of that run into a new run folder; ``python uav_product_family.py --redraw
+RESULTS_FILE`` does the same from the command line.
 """
 
 from __future__ import annotations
@@ -72,6 +85,7 @@ from numpy.typing import NDArray
 from designoptpy.core import coerce_evaluation
 from designoptpy.core.arrays import ImmutableArrayRecord
 from designoptpy.core.geometry import Box
+from designoptpy.core.input_limits import InputLimits
 from designoptpy.core.io import RunArchive
 from designoptpy.core.sampling import latin_hypercube_sample
 from designoptpy.point import (
@@ -141,6 +155,13 @@ if TYPE_CHECKING or __package__:
         drone_individual_design_model,
         quadrotor_uav_model,
     )
+    from .uav_product_family_results import (
+        EvaluationSeries,
+        read_uav_figure_data,
+        uav_figure_data,
+        write_product_checkpoint,
+        write_uav_results,
+    )
     from .uav_seed_search import (
         UavProblem,
         UavSeedSearchResult,
@@ -158,6 +179,13 @@ else:
         component_physical_feasibility,
         drone_individual_design_model,
         quadrotor_uav_model,
+    )
+    from uav_product_family_results import (
+        EvaluationSeries,
+        read_uav_figure_data,
+        uav_figure_data,
+        write_product_checkpoint,
+        write_uav_results,
     )
     from uav_seed_search import (
         UavProblem,
@@ -345,9 +373,12 @@ class UavFamilyOptions:
         drawn. ``False`` saves only the summary figures. The keywords of :func:`run` decide
         where the summary figures go.
     create_figures : bool, default=True
-        Draw the figures of the run. ``False`` draws no figure, also with a run folder, and
-        skips the region reconstruction of the figures; the run then saves only its console
-        log. ``case_figures`` keeps its meaning when this setting is true.
+        Draw the figures of the run. ``False`` draws no figure, also with a run folder. Without
+        a run folder it also skips the region reconstruction of the figures; with one, the
+        reconstruction still runs once for the figure data of ``Results.json``, so the run can
+        be drawn later (:func:`redraw_figures`). The run then saves its console log, the
+        checkpoints, and ``Results.json``. ``case_figures`` keeps its meaning when this setting
+        is true.
     figures : UavFigureOptions, default=UavFigureOptions()
         Display settings of the figures: the base size, the saved file formats (PNG and PDF
         by default), and the median, runtime, and cost-title toggles.
@@ -1487,6 +1518,8 @@ def grow_solution_spaces(
     seeds: FloatArray,
     settings: UavFamilyOptions,
     entropy: int,
+    *,
+    on_product: Callable[[int, ProductSolutionSpaces], None] | None = None,
 ) -> tuple[ProductSolutionSpaces, ...]:
     """Grow a box and a component solution space around the seed of each product (step 2).
 
@@ -1504,6 +1537,10 @@ def grow_solution_spaces(
     entropy : int
         Entropy of the run (:func:`unit_stream`). Product ``p`` draws from
         ``unit_stream(entropy, SOLUTION_SPACE_STREAM, p)``.
+    on_product : callable or None, default=None, keyword-only
+        Called in this process as ``on_product(index, product)`` with the zero-based product
+        index after each product finished: in product order without workers, in completion
+        order with them. :func:`run` writes the checkpoint of the product there.
 
     Returns
     -------
@@ -1531,12 +1568,15 @@ def grow_solution_spaces(
     names = problem.variant_names
     streams = [unit_stream(entropy, SOLUTION_SPACE_STREAM, index) for index in range(len(names))]
     if settings.workers == 1:
-        return tuple(
-            _product_solution_spaces(
+        products: list[ProductSolutionSpaces] = []
+        for variant, name in enumerate(names):
+            product = _product_solution_spaces(
                 evaluators[variant], seeds[variant], design_space, name, settings, streams[variant]
             )
-            for variant, name in enumerate(names)
-        )
+            if on_product is not None:
+                on_product(variant, product)
+            products.append(product)
+        return tuple(products)
     root = logging.getLogger()
     log_level = root.getEffectiveLevel() if root.handlers else None
     spaces: dict[int, ProductSolutionSpaces] = {}
@@ -1559,6 +1599,8 @@ def grow_solution_spaces(
             product, progress = future.result()
             print(progress, end="", flush=True)
             spaces[futures[future]] = product
+            if on_product is not None:
+                on_product(futures[future], product)
     return tuple(spaces[variant] for variant in range(len(names)))
 
 
@@ -2211,26 +2253,6 @@ class RecoveryEvidence(ImmutableArrayRecord):
     shared_restored_valid: bool
     shared_coordinates_changed: bool
     search: SubproblemResult = field(metadata={"immutable": "opaque"})
-
-
-@dataclass(frozen=True, slots=True, eq=False)
-class EvaluationSeries(ImmutableArrayRecord):
-    """Store the B-space evaluations of each A-space iteration of one product (step 4).
-
-    Attributes
-    ----------
-    iteration_evaluations : ndarray of shape (n_iterations,)
-        Base-model rows of the B-space searches of each iteration; NaN when a count is
-        missing.
-    observed_subtotal : int or None
-        Sum of the available counts; ``None`` without any count.
-    exploration_end : int or None
-        Zero-based index of the last exploration iteration; ``None`` without one.
-    """
-
-    iteration_evaluations: FloatArray
-    observed_subtotal: int | None
-    exploration_end: int | None
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -3889,6 +3911,12 @@ class UavFamilyResult(ImmutableArrayRecord):
     figures : tuple
         Summary figures kept open (``keep_figures=True`` of :func:`run`); empty otherwise.
         Case figures are never kept.
+
+    Notes
+    -----
+    The record holds live objects (regions, solver records) without a file form. A run with a
+    run folder saves their numerical outcomes in ``Results.json`` and the checkpoints
+    (:mod:`uav_product_family_results`); :func:`redraw_figures` draws the figures from them.
     """
 
     options: UavFamilyOptions
@@ -4128,7 +4156,8 @@ def run(
     results_folder : str or pathlib.Path or None, default="RESULTS"
         Parent of a new ``uav_product_family/<timestamp>`` run folder; a relative path starts
         at the current folder. The run folder records the console output in
-        ``Console Output.txt`` and saves the summary figures and, with
+        ``Console Output.txt``, one checkpoint ``checkpoint-product-<p>.json`` per finished
+        product, and ``Results.json``, and saves the summary figures and, with
         :attr:`UavFamilyOptions.case_figures`, the case figures in the formats of
         :attr:`UavFigureOptions.formats` (PNG and PDF files by default). ``None`` writes no
         file.
@@ -4170,6 +4199,16 @@ def run(
     and display toggles. The preview draws no figure. ``step_seconds["figures"]`` exists only
     when the run drew figures.
 
+    ``Results.json`` holds the settings (the catalogue as ``"bundled"`` or ``"custom"``, never a
+    path) and the results: the status, the products, and the stored-design responses; a
+    complete run adds the seeds, the step times, the cost summary, and the figure data. The
+    preview writes it at its end. A complete run writes it after the cost summary, before the
+    figures, so a figure failure cannot lose the data of a redraw, and, when it draws figures,
+    again after them with ``step_seconds["figures"]`` and the final run time. Each checkpoint
+    holds its own product: the seeds, its box space, its component regions as polytopes, its
+    run times, and its two run histories. With workers, the checkpoints are written in
+    completion order; the file set and the numbers do not depend on the worker count.
+
     The windows open only after the run folder closes. While the run folder is open, it
     captures the console output of the whole process. Showing after it closes makes
     ``Console Output.txt`` complete before any window opens, and releases the console for
@@ -4207,6 +4246,8 @@ def run(
         )
         if not settings.run_optimization:
             print("Preview only. Set run_optimization=True to run steps 1 to 7.")
+            if run_folder is not None:
+                write_uav_results(run_folder, result, elapsed_seconds=time.perf_counter() - started)
             return replace(result, elapsed_seconds=time.perf_counter() - started)
         print(
             f"Steps 1 to 7 start for {len(problem.variant_names)} products. Each box and "
@@ -4218,6 +4259,13 @@ def run(
                 ""
                 if settings.create_figures
                 else " The run draws no figure (create_figures=False)."
+            )
+            + (
+                ""
+                if run_folder is None
+                else " The run records Console Output.txt, a checkpoint per product, Results.json"
+                + (", and the figures" if draw_figures else "")
+                + " in the run folder."
             ),
             flush=True,
         )
@@ -4242,7 +4290,41 @@ def run(
 
         # Step 2: box and component solution spaces of each product.
         step_started = time.perf_counter()
-        spaces = grow_solution_spaces(problem, evaluators, seed_designs, settings, entropy)
+
+        def checkpoint(index: int, space: ProductSolutionSpaces) -> None:
+            """Write the checkpoint of one finished product into the run folder.
+
+            Parameters
+            ----------
+            index : int
+                Zero-based product index.
+            space : ProductSolutionSpaces
+                Box and component search of the product.
+
+            Returns
+            -------
+            None
+                No return value.
+            """
+            assert run_folder is not None
+            write_product_checkpoint(
+                run_folder,
+                index + 1,
+                problem.variant_names[index],
+                seed_designs,
+                space,
+                options=settings,
+                elapsed_seconds=time.perf_counter() - started,
+            )
+
+        spaces = grow_solution_spaces(
+            problem,
+            evaluators,
+            seed_designs,
+            settings,
+            entropy,
+            on_product=None if run_folder is None else checkpoint,
+        )
         steps["solution_spaces"] = time.perf_counter() - step_started
         print(f"Step 2: grew the solution spaces in {steps['solution_spaces']:.1f} s.", flush=True)
         regions = [
@@ -4330,7 +4412,17 @@ def run(
             cost_summary=summary,
         )
         figures: tuple[Figure, ...] = ()
+        figure_data = uav_figure_data(result) if draw_figures or run_folder is not None else None
+        if run_folder is not None:
+            # Before the figures: a figure failure must not lose the data of a redraw.
+            write_uav_results(
+                run_folder,
+                replace(result, step_seconds=steps),
+                elapsed_seconds=time.perf_counter() - started,
+                figure_data=figure_data,
+            )
         if draw_figures:
+            assert figure_data is not None
             step_started = time.perf_counter()
             # Matplotlib loads only when the run draws figures.
             if TYPE_CHECKING or __package__:
@@ -4340,7 +4432,7 @@ def run(
             # The case figures are only saved, so they need the run folder.
             case = settings.case_figures and run_folder is not None
             figures = draw_family_figures(
-                result,
+                figure_data,
                 save_folder=run_folder,
                 assignment_figures=case,
                 search_metric_figures=case,
@@ -4349,6 +4441,14 @@ def run(
                 options=settings.figures,
             )
             steps["figures"] = time.perf_counter() - step_started
+            if run_folder is not None:
+                # The final write adds the figure time and the final run time.
+                write_uav_results(
+                    run_folder,
+                    replace(result, step_seconds=steps),
+                    elapsed_seconds=time.perf_counter() - started,
+                    figure_data=figure_data,
+                )
         elapsed = time.perf_counter() - started
         print(f"Elapsed time: {elapsed:.1f} s.")
     # The run folder is closed, so its console log is complete before any window opens.
@@ -4369,6 +4469,93 @@ def run(
     )
 
 
+def redraw_figures(
+    results_file: str | Path,
+    *,
+    results_folder: str | Path | None = "RESULTS",
+    show_figures: bool = True,
+    keep_figures: bool = False,
+    case_figures: bool = True,
+    options: UavFigureOptions | None = None,
+    input_limits: InputLimits | None = None,
+) -> tuple[Figure, ...]:
+    """Draw the figures of a saved run again from its ``Results.json``, without any search.
+
+    Parameters
+    ----------
+    results_file : str or pathlib.Path
+        ``Results.json`` of a complete run, written by this study or by DesignOptRs.
+    results_folder : str or pathlib.Path or None, default="RESULTS"
+        Parent of a new ``uav_product_family/<timestamp>`` run folder that receives the console
+        output and the figure files; ``None`` writes no file. The redraw writes no
+        ``Results.json`` and no checkpoint.
+    show_figures : bool, default=True
+        Display the summary figures after the run folder closes, as :func:`run` does.
+    keep_figures : bool, default=False
+        Keep the summary figures open and return them.
+    case_figures : bool, default=True
+        Also draw the case figures (assignment and convergence figures); they need a run
+        folder, because each one is saved and closed at once.
+    options : UavFigureOptions or None, default=None
+        Display settings of the redraw; ``None`` uses ``UavFigureOptions()``. The saved settings
+        of the run are informative only.
+    input_limits : InputLimits or None, default=None
+        Limits of the file reader; ``None`` uses ``InputLimits()`` (50 MiB).
+
+    Returns
+    -------
+    tuple of Figure
+        Summary figures kept open; empty without ``keep_figures``.
+
+    Raises
+    ------
+    ValueError
+        If the file is not a valid results file, holds no figure data (a preview or an
+        unfinished run), or holds malformed figure data. The file is read before any folder is
+        created, so a bad file creates no folder.
+
+    Notes
+    -----
+    The figure data holds every value that a figure draws, so the redraw gives the figure files
+    of the run (the formats follow ``options``).
+    """
+    data = read_uav_figure_data(results_file, input_limits=input_limits)
+    settings = UavFigureOptions() if options is None else options
+    figures: tuple[Figure, ...] = ()
+    # Matplotlib loads only when figures are drawn.
+    if TYPE_CHECKING or __package__:
+        from .uav_product_family_figures import draw_family_figures
+    else:
+        from uav_product_family_figures import draw_family_figures
+    with (
+        nullcontext()
+        if results_folder is None
+        else RunArchive(folder_name="uav_product_family", results_folder=Path(results_folder))
+    ) as archive:
+        run_folder = None if archive is None else archive.path
+        if run_folder is not None:
+            print(f"Run folder: {run_folder}", flush=True)
+        print(f"Redrawing the figures of {results_file}.", flush=True)
+        case = case_figures and run_folder is not None
+        figures = draw_family_figures(
+            data,
+            save_folder=run_folder,
+            assignment_figures=case,
+            search_metric_figures=case,
+            keep_figures=show_figures or keep_figures,
+            options=settings,
+        )
+    if figures:
+        import matplotlib.pyplot as plt
+
+        if show_figures:
+            plt.show(block=not keep_figures)
+        if not keep_figures:
+            for figure in figures:
+                plt.close(figure)
+    return figures if keep_figures else ()
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(
         description=(
@@ -4384,8 +4571,14 @@ if __name__ == "__main__":
     parser.add_argument(
         "--workers",
         type=int,
-        default=1,
+        default=None,
         help="worker processes of step 2 (default 1); the results do not depend on it",
+    )
+    parser.add_argument(
+        "--redraw",
+        metavar="RESULTS_FILE",
+        default=None,
+        help="draw the figures of a saved Results.json again and run no step",
     )
     parser.add_argument(
         "--no-save",
@@ -4398,14 +4591,28 @@ if __name__ == "__main__":
         help="do not display the summary figures at the end of the run",
     )
     arguments = parser.parse_args()
-    # The library writes progress records but adds no log handlers. Display the INFO records,
-    # one per SSO iteration, while the searches run.
-    logging.basicConfig(level=logging.INFO)
-    run(
-        replace(
-            FAST_FIRST_RUN if arguments.fast_first_run else UavFamilyOptions(),
-            workers=arguments.workers,
-        ),
-        results_folder=None if arguments.no_save else "RESULTS",
-        show_figures=not arguments.no_show,
-    )
+    if arguments.redraw is not None:
+        # A redraw runs no step, so a study option would be silently unused.
+        for flag, given in (
+            ("--fast-first-run", arguments.fast_first_run),
+            ("--workers", arguments.workers is not None),
+        ):
+            if given:
+                parser.error(f"--redraw draws saved results and runs no step; remove {flag}")
+        redraw_figures(
+            arguments.redraw,
+            results_folder=None if arguments.no_save else "RESULTS",
+            show_figures=not arguments.no_show,
+        )
+    else:
+        # The library writes progress records but adds no log handlers. Display the INFO
+        # records, one per SSO iteration, while the searches run.
+        logging.basicConfig(level=logging.INFO)
+        run(
+            replace(
+                FAST_FIRST_RUN if arguments.fast_first_run else UavFamilyOptions(),
+                workers=1 if arguments.workers is None else arguments.workers,
+            ),
+            results_folder=None if arguments.no_save else "RESULTS",
+            show_figures=not arguments.no_show,
+        )

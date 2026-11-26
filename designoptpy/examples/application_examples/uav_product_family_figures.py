@@ -4,7 +4,8 @@
 """Draw the figures of a quadrotor product-family study.
 
 :func:`draw_family_figures` draws the summary figures of a result of
-:func:`uav_product_family.run`: for each component, the solution spaces of all products and of
+:func:`uav_product_family.run`, or of its figure data (:class:`UavFigureData`, also read back from
+``Results.json``): for each component, the solution spaces of all products and of
 each product, and the family cost against the number of component designs; with the
 metaheuristic study, a run-distribution figure. It also draws two groups of case figures:
 with ``assignment_figures``, one figure per searched assignment of each family search; with
@@ -39,8 +40,6 @@ from __future__ import annotations
 
 import functools
 import time
-from collections.abc import Sequence
-from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
@@ -54,42 +53,36 @@ from matplotlib.ticker import MaxNLocator, ScalarFormatter
 from mpl_toolkits.mplot3d import Axes3D
 from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 from numpy.typing import NDArray
-from scipy.optimize import linprog
-from scipy.spatial import ConvexHull, HalfspaceIntersection, QhullError
 
 from designoptpy.core.plotting import save_figure
 from designoptpy.core.plotting.style import ITEM_COLORS, NEUTRAL_COLOR, TOL_BRIGHT, figure_style
-from designoptpy.sso import PlanarRegion
+from designoptpy.sso import BoxRunMetrics, ComponentRunMetrics
 from designoptpy.sso.plotting import plot_box_metrics, plot_component_metrics
 
 if TYPE_CHECKING or __package__:
-    from .quadrotor_uav import QUADROTOR_COMPONENTS, ComponentName, component_hull_facets
-    from .uav_product_family import (
-        COMPONENT_NAMES,
-        ComponentFamily,
-        ComponentMetaheuristic,
-        FamilySearch,
-        FigureFormat,
-        UavFamilyResult,
-        UavFigureOptions,
+    from .quadrotor_uav import ComponentName
+    from .uav_product_family import FigureFormat, UavFamilyResult, UavFigureOptions
+    from .uav_product_family_results import (
+        FamilyGeometry,
+        MetaheuristicSummary,
+        Polytope,
+        UavFigureData,
+        uav_figure_data,
     )
 else:
-    from quadrotor_uav import QUADROTOR_COMPONENTS, ComponentName, component_hull_facets
-    from uav_product_family import (
-        COMPONENT_NAMES,
-        ComponentFamily,
-        ComponentMetaheuristic,
-        FamilySearch,
-        FigureFormat,
-        UavFamilyResult,
-        UavFigureOptions,
+    from quadrotor_uav import ComponentName
+    from uav_product_family import FigureFormat, UavFamilyResult, UavFigureOptions
+    from uav_product_family_results import (
+        FamilyGeometry,
+        MetaheuristicSummary,
+        Polytope,
+        UavFigureData,
+        uav_figure_data,
     )
 
 type FloatArray = NDArray[np.float64]
-type Hull = _DrawableHull | None
+type Hull = Polytope | None
 type Color = tuple[float, float, float] | str
-#: Bounds and start of one group of an assignment figure, or ``None`` without them.
-type GroupBounds = tuple[FloatArray, FloatArray, FloatArray | None] | None
 
 #: Axis labels of each component, in component column order.
 AXIS_LABELS: Final[dict[ComponentName, tuple[str, ...]]] = {
@@ -101,7 +94,8 @@ AXIS_LABELS: Final[dict[ComponentName, tuple[str, ...]]] = {
 }
 #: Color of each product (zero-based) and of each group (zero-based) of an assignment figure:
 #: the four item colors (blue, cyan, yellow, purple), then dark grey. None is green or red,
-#: which mark only good and bad designs.
+#: which mark only good and bad designs. The figure-data decoder of the results module admits
+#: at most ``MAXIMUM_PRODUCTS`` (five) products, one per color.
 PRODUCT_COLORS: Final[tuple[str, ...]] = (*ITEM_COLORS, NEUTRAL_COLOR)
 #: Display name, marker, color, and line style of each family search in the cost figure. The
 #: line styles are those of the kinds of space in the solution-space figures.
@@ -259,7 +253,7 @@ class _FigureSink:
 
 
 def draw_family_figures(
-    result: UavFamilyResult,
+    source: UavFamilyResult | UavFigureData,
     *,
     save_folder: Path | None = None,
     assignment_figures: bool = False,
@@ -271,8 +265,10 @@ def draw_family_figures(
 
     Parameters
     ----------
-    result : UavFamilyResult
-        Complete result of :func:`uav_product_family.run`.
+    source : UavFamilyResult or UavFigureData
+        Complete result of :func:`uav_product_family.run`, or its figure data. A result is
+        converted once with :func:`~uav_product_family_results.uav_figure_data`; every
+        drawing function reads only the figure data.
     save_folder : pathlib.Path or None, default=None
         Folder of the figure files, one file per format of ``options.formats`` (PNG and PDF by
         default); ``None`` saves nothing.
@@ -289,8 +285,8 @@ def draw_family_figures(
         saved. ``False`` releases each summary figure after it is saved.
     options : UavFigureOptions or None, default=None
         Display settings: the base size, the file formats, and the median, runtime, and
-        cost-title toggles. ``None`` uses ``result.options.figures``, so a redraw follows the
-        settings of its run.
+        cost-title toggles. ``None`` uses ``source.options.figures`` for a result and
+        ``UavFigureOptions()`` for figure data.
 
     Returns
     -------
@@ -301,7 +297,7 @@ def draw_family_figures(
     Raises
     ------
     ValueError
-        If the result is not complete, or if ``assignment_figures`` or
+        If a result is not complete, or if ``assignment_figures`` or
         ``search_metric_figures`` is True without a save folder: each case figure is saved
         into ``save_folder`` and closed at once.
 
@@ -338,23 +334,30 @@ def draw_family_figures(
     solution-space figure gets a small right margin (:func:`_draw_solution_spaces`). The SSO
     convergence views keep their own sizes and their own style.
 
-    A planar region is drawn from its vertices: the region enumerates the intersections of
-    its planes (:meth:`~designoptpy.sso.PlanarRegion.convex_hull`), and a convex hull of these
-    vertices gives the drawn facets. Each region and the catalogue hull (black, from its facets
-    by half-space intersection) are reconstructed once per call, together with their drawn
-    polygons; every figure of the call reuses them.
+    Every drawing function reads only the figure data, so a redraw from a results file draws
+    the figures of the run. The figure data holds each region as a polytope: a planar region
+    enumerates the intersections of its planes
+    (:meth:`~designoptpy.sso.PlanarRegion.convex_hull`), and a convex hull of these vertices
+    gives the drawn faces. The catalogue hull (black) comes from its facets by half-space
+    intersection. The drawing computes no hull: it rebuilds the closed outline or the facet
+    polygons from the faces.
     """
-    if result.status != "complete" or result.component_family is None:
-        raise ValueError("draw_family_figures needs a complete study result")
+    if isinstance(source, UavFigureData):
+        data = source
+        settings = UavFigureOptions() if options is None else options
+    else:
+        if source.status != "complete" or source.component_family is None:
+            raise ValueError("draw_family_figures needs a complete study result")
+        settings = source.options.figures if options is None else options
+        data = None
     if (assignment_figures or search_metric_figures) and save_folder is None:
         raise ValueError("case figures need a save folder: they are saved and closed at once")
-    settings = result.options.figures if options is None else options
+    if data is None:
+        assert isinstance(source, UavFamilyResult)
+        data = uav_figure_data(source)
     summary = _FigureSink(save_folder, keep_figures, settings.formats)
     # The case figures number in the hundreds; each one is saved and released at once.
     cases = _FigureSink(save_folder, False, settings.formats)
-    # Drawable region hulls of this call, keyed by region identity (see _cached_region_hull).
-    hulls: dict[int, Hull] = {}
-    data_folder = result.options.feasibility_data_folder
     try:
         # Interactive mode (plt.ion(), for example in IPython with a window backend) displays
         # a pyplot figure when it is created. It would display the kept summary figures before
@@ -364,27 +367,23 @@ def draw_family_figures(
         # it creates an artist. The text scales with the base size (see the Notes); 12 points
         # is the default text size of the shared style.
         with plt.ioff(), plt.rc_context(figure_style(font_size=12.0 * _text_scale(settings))):
-            if search_metric_figures and result.solution_spaces is not None:
+            if search_metric_figures and data.search_metrics is not None:
                 started = time.perf_counter()
                 print("Drawing the convergence figures of every SSO search.", flush=True)
-                _draw_search_metrics(cases, result, settings)
+                _draw_search_metrics(cases, data, settings)
                 print(f"Convergence figures: {time.perf_counter() - started:.1f} s.", flush=True)
-            for index, name in enumerate(COMPONENT_NAMES):
+            for index, component in enumerate(data.components):
+                name = component.name
                 started = time.perf_counter()
                 print(f"Drawing the figures of component {name}.", flush=True)
                 folder = f"component-{index + 1}-{name}"
-                catalogue = _catalogue_hull(name, data_folder)
-                _draw_solution_spaces(
-                    summary, result, index, name, catalogue, hulls, folder, settings
-                )
-                _draw_cost_comparison(summary, result, index, name, folder, settings)
+                _draw_solution_spaces(summary, data, index, folder, settings)
+                _draw_cost_comparison(summary, data, index, folder, settings)
                 if assignment_figures:
-                    for family in result.families:
-                        _draw_assignments(
-                            cases, result, family, index, name, catalogue, hulls, folder, settings
-                        )
-                if result.metaheuristic is not None:
-                    _draw_run_distributions(summary, result.metaheuristic[index], folder, settings)
+                    for family in component.families:
+                        _draw_assignments(cases, data, family, index, folder, settings)
+                if component.metaheuristic is not None:
+                    _draw_run_distributions(summary, component.metaheuristic, folder, settings)
                 print(
                     f"Figures of component {name}: {time.perf_counter() - started:.1f} s.",
                     flush=True,
@@ -400,142 +399,6 @@ def draw_family_figures(
     return tuple(summary.kept)
 
 
-@dataclass(frozen=True, slots=True)
-class _DrawableHull:
-    """Store a convex polytope in the form that the figures draw.
-
-    Attributes
-    ----------
-    vertices : ndarray of shape (n, width)
-        Extreme points of the polytope; they set the limits of 3-D axes.
-    polygons : tuple of ndarray
-        In two dimensions, one closed polygon of shape ``(n + 1, 2)`` in boundary order. In
-        three dimensions, one ordered polygon of shape ``(k, 3)`` per facet. The arrays are
-        read-only, because the artists of every figure of the call share them.
-    """
-
-    vertices: FloatArray
-    polygons: tuple[FloatArray, ...]
-
-
-def _drawable(points: FloatArray) -> Hull:
-    """Return the drawable form of the convex hull of 2-D or 3-D points.
-
-    Parameters
-    ----------
-    points : ndarray of shape (n, width)
-        Points whose convex hull is drawn; ``width`` is 2 or 3.
-
-    Returns
-    -------
-    _DrawableHull or None
-        Extreme points and drawn polygons; ``None`` for a degenerate hull without area or
-        volume.
-
-    Notes
-    -----
-    One Qhull run gives both forms. In two dimensions, the hull lists its vertices in boundary
-    order. In three dimensions, :func:`_facet_polygons` joins its triangles into facets.
-    """
-    try:
-        hull = ConvexHull(points)
-    except QhullError:
-        return None
-    vertices = np.array(points[hull.vertices], dtype=np.float64)
-    polygons: tuple[FloatArray, ...]
-    if points.shape[1] == 2:
-        polygons = (np.array(points[np.append(hull.vertices, hull.vertices[0])], dtype=np.float64),)
-    else:
-        polygons = tuple(_facet_polygons(points, hull))
-    for array in (vertices, *polygons):
-        array.setflags(write=False)
-    return _DrawableHull(vertices, polygons)
-
-
-def _catalogue_hull(name: ComponentName, data_folder: Path | None) -> Hull:
-    """Reconstruct the drawable hull of a component catalogue.
-
-    Parameters
-    ----------
-    name : ComponentName
-        Component type.
-    data_folder : pathlib.Path or None
-        Catalogue folder.
-
-    Returns
-    -------
-    _DrawableHull or None
-        Drawable catalogue hull; ``None`` when the reconstruction fails.
-
-    Notes
-    -----
-    The facet half-spaces ``-n @ x + n @ p <= 0`` intersect in the hull. A linear program
-    finds its Chebyshev center, a strictly interior point, which the half-space intersection
-    needs.
-    """
-    points, normals = component_hull_facets(name, data_folder=data_folder)
-    offsets = np.sum(normals * points, axis=1)
-    halfspaces = np.column_stack((-normals, offsets))
-    norms = np.linalg.norm(normals, axis=1)
-    width = points.shape[1]
-    center = linprog(
-        np.append(np.zeros(width), -1.0),
-        A_ub=np.column_stack((-normals, norms)),
-        b_ub=-offsets,
-        bounds=[(None, None)] * width + [(0.0, None)],
-    )
-    if not center.success:
-        return None
-    try:
-        vertices = HalfspaceIntersection(halfspaces, center.x[:width]).intersections
-    except QhullError:
-        return None
-    return _drawable(np.asarray(vertices, dtype=np.float64))
-
-
-def _region_hull(region: object) -> Hull:
-    """Reconstruct the drawable hull of one planar region.
-
-    Parameters
-    ----------
-    region : object
-        Candidate region; only a :class:`~designoptpy.sso.PlanarRegion` is reconstructed.
-
-    Returns
-    -------
-    _DrawableHull or None
-        Drawable region hull; ``None`` for another region type or a degenerate region.
-    """
-    if not isinstance(region, PlanarRegion):
-        return None
-    vertices, _, _ = region.convex_hull(1e-9, maximum_candidates=None)
-    if vertices.shape[0] <= vertices.shape[1]:
-        return None
-    return _drawable(np.asarray(vertices, dtype=np.float64))
-
-
-def _cached_region_hull(hulls: dict[int, Hull], region: object) -> Hull:
-    """Return the drawable hull of a region, reconstructed once per drawing call.
-
-    Parameters
-    ----------
-    hulls : dict of int to _DrawableHull or None
-        Hulls of the call, keyed by the identity of the region object. The result holds the
-        regions during the call, so no identity is reused.
-    region : object
-        Candidate region.
-
-    Returns
-    -------
-    _DrawableHull or None
-        Stored or new result of :func:`_region_hull`.
-    """
-    key = id(region)
-    if key not in hulls:
-        hulls[key] = _region_hull(region)
-    return hulls[key]
-
-
 def _draw_hull(
     axes: Axes, hull: Hull, color: Color, *, fill: float, line_style: str, line_width: float
 ) -> None:
@@ -545,8 +408,9 @@ def _draw_hull(
     ----------
     axes : Axes
         Target axes; 3-D axes for three coordinates.
-    hull : _DrawableHull or None
-        Drawable convex polytope; ``None`` draws nothing.
+    hull : Polytope or None
+        Drawn convex polytope; ``None`` draws nothing. Its faces give the closed 2-D outline or
+        the 3-D facet polygons (:meth:`~uav_product_family_results.Polytope.outlines`).
     color : str
         Edge and face color.
     fill : float
@@ -564,14 +428,15 @@ def _draw_hull(
     if hull is None:
         return
     vertices = hull.vertices
+    polygons = hull.outlines()
     if vertices.shape[1] == 2:
-        polygon = hull.polygons[0]
+        polygon = polygons[0]
         if fill > 0.0:
             axes.fill(polygon[:, 0], polygon[:, 1], color=color, alpha=fill, linewidth=0)
         axes.plot(polygon[:, 0], polygon[:, 1], color=color, linestyle=line_style, lw=line_width)
         return
     collection = Poly3DCollection(
-        list(hull.polygons),
+        list(polygons),
         facecolor=color if fill > 0.0 else "none",
         edgecolor=color,
         alpha=None,
@@ -585,44 +450,6 @@ def _draw_hull(
         # collection read its padded face array, so the vertices set the limits instead.
         axes.add_collection3d(collection, autolim=False)
         axes.auto_scale_xyz(vertices[:, 0], vertices[:, 1], vertices[:, 2], had_data=True)
-
-
-def _facet_polygons(points: FloatArray, hull: ConvexHull) -> list[FloatArray]:
-    """Return one ordered polygon per facet of the convex hull of 3-D points.
-
-    Parameters
-    ----------
-    points : ndarray of shape (n, 3)
-        Points of a convex polytope with a nonzero volume.
-    hull : scipy.spatial.ConvexHull
-        Convex hull of ``points``.
-
-    Returns
-    -------
-    list of ndarray
-        Facet polygons, each of shape ``(k, 3)`` with its vertices in angular order.
-
-    Notes
-    -----
-    The convex hull triangulates every facet. Triangles with the same plane equation form one
-    facet, so the figure draws the facet edges without the inner triangulation edges.
-    """
-    groups: dict[tuple[float, ...], set[int]] = {}
-    scale = float(np.max(np.abs(hull.equations[:, -1]))) or 1.0
-    for simplex, equation in zip(hull.simplices, hull.equations, strict=True):
-        key = tuple(np.round(np.append(equation[:-1], equation[-1] / scale), 6))
-        groups.setdefault(key, set()).update(int(index) for index in simplex)
-    polygons: list[FloatArray] = []
-    for key, members in groups.items():
-        facet = points[sorted(members)]
-        center = np.mean(facet, axis=0)
-        normal = np.asarray(key[:3])
-        axis = facet[0] - center
-        axis = axis / (np.linalg.norm(axis) or 1.0)
-        other = np.cross(normal, axis)
-        angles = np.arctan2((facet - center) @ other, (facet - center) @ axis)
-        polygons.append(facet[np.argsort(angles)])
-    return polygons
 
 
 def _rgb(color: Color) -> tuple[float, float, float]:
@@ -769,11 +596,8 @@ def _label_axes(axes: Axes, name: ComponentName) -> None:
 
 def _draw_solution_spaces(
     sink: _FigureSink,
-    result: UavFamilyResult,
+    data: UavFigureData,
     index: int,
-    name: ComponentName,
-    catalogue: Hull,
-    hulls: dict[int, Hull],
     folder: str,
     options: UavFigureOptions,
 ) -> None:
@@ -783,16 +607,10 @@ def _draw_solution_spaces(
     ----------
     sink : _FigureSink
         Figure handling of the call.
-    result : UavFamilyResult
-        Complete study result.
+    data : UavFigureData
+        Figure data of the study.
     index : int
         Zero-based component index.
-    name : ComponentName
-        Component type.
-    catalogue : _DrawableHull or None
-        Drawable catalogue hull.
-    hulls : dict of int to _DrawableHull or None
-        Drawable region hulls of the call (:func:`_cached_region_hull`); filled on first use.
     folder : str
         Relative output folder of the component.
     options : UavFigureOptions
@@ -819,23 +637,19 @@ def _draw_solution_spaces(
     of the unscaled part of the offset, ``(1 - scale) * 25`` points, keeps it inside: about
     12 points at ``figure_size=(3.2, 2.2)``, none at the default size and above.
     """
-    assert result.solution_spaces is not None
-    columns = list(QUADROTOR_COMPONENTS[name].indices)
-    width = len(columns)
-    products = result.problem.variant_names
+    component = data.components[index]
+    name = component.name
+    width = len(component.columns)
+    products = data.products
     colors = [PRODUCT_COLORS[product] for product in range(len(products))]
-    regions = [
-        _cached_region_hull(hulls, space.component.candidate_regions[index])
-        for space in result.solution_spaces
-    ]
+    regions = [space.component for space in component.spaces]
+    # The compensation spaces exist only with step 4, which adds its family search.
     compensation = (
-        None
-        if result.compensation is None
-        else [
-            _cached_region_hull(hulls, region)
-            for region in result.compensation.family.components[index].regions
-        ]
+        [space.compensation for space in component.spaces]
+        if any(family.kind == "compensation" for family in component.families)
+        else None
     )
+    catalogue = component.catalogue_hull
     tile_columns = 3 if width == 2 else 2
     tile_rows = int(np.ceil((len(products) + 1) / tile_columns))
     figure = sink.new(
@@ -846,8 +660,8 @@ def _draw_solution_spaces(
         axes = _new_axes(figure, tile_rows, tile_columns, tile + 1, width)
         shown = range(len(products)) if tile == 0 else (tile - 1,)
         for product in shown:
-            box = result.solution_spaces[product].box.candidate_box.as_array()[:, columns]
-            _draw_box(axes, box[0], box[1], colors[product], "--", line_width=1.8)
+            space = component.spaces[product]
+            _draw_box(axes, space.box_lower, space.box_upper, colors[product], "--", line_width=1.8)
             _draw_hull(
                 axes, regions[product], colors[product], fill=0.15, line_style="-", line_width=1.2
             )
@@ -899,9 +713,8 @@ def _draw_solution_spaces(
 
 def _draw_cost_comparison(
     sink: _FigureSink,
-    result: UavFamilyResult,
+    data: UavFigureData,
     index: int,
-    name: ComponentName,
     folder: str,
     options: UavFigureOptions,
 ) -> None:
@@ -911,12 +724,10 @@ def _draw_cost_comparison(
     ----------
     sink : _FigureSink
         Figure handling of the call.
-    result : UavFamilyResult
-        Complete study result.
+    data : UavFigureData
+        Figure data of the study.
     index : int
         Zero-based component index.
-    name : ComponentName
-        Component type.
     folder : str
         Relative output folder of the component.
     options : UavFigureOptions
@@ -938,24 +749,26 @@ def _draw_cost_comparison(
     significant digits (``cost_parameters_in_title``), or ``cost against the number of
     designs``.
     """
-    assert result.independent is not None
+    component = data.components[index]
+    name = component.name
     figure = sink.new(*_size(*_COST_FIGURE_SIZE, options))
     axes = figure.add_subplot()
-    for family in result.families:
+    for family in component.families:
         label, marker, color, style = SERIES_STYLE[family.kind]
-        candidates = family.components[index].finite_candidates
+        # A finite cost belongs to a verified design.
+        candidates = [item for item in family.assignments if np.isfinite(item.cost)]
         if not candidates:
             continue
-        counts = np.array([candidate.assignment.number_of_groups for candidate in candidates])
-        costs = np.array([candidate.optimization.cost for candidate in candidates])
+        counts = np.array([max(candidate.groups) + 1 for candidate in candidates])
+        costs = np.array([candidate.cost for candidate in candidates])
         axes.plot(counts, costs, marker, color=color, ls="none", ms=7, label=f"{label} assignments")
         unique = np.unique(counts)
         minima = [float(np.min(costs[counts == count])) for count in unique]
         axes.plot(unique, minima, color=color, ls=style, lw=2, label=f"{label} cheapest")
-    independent_cost = float(result.independent.component_total_costs[index])
+    independent_cost = component.independent_total_cost
     if np.isfinite(independent_cost):
         axes.plot(
-            len(result.problem.variant_names),
+            len(data.products),
             independent_cost,
             "x",
             color=NEUTRAL_COLOR,
@@ -963,11 +776,10 @@ def _draw_cost_comparison(
             mew=2,
             label="Independent designs",
         )
-    problem = result.problem
     if options.cost_parameters_in_title:
         axes.set_title(
-            f"{name}: e = {problem.economies_of_scale_factor:.4g}, complexity cost "
-            f"{problem.complexity_cost[index]:.4g}"
+            f"{name}: e = {data.economies_of_scale_factor:.4g}, complexity cost "
+            f"{component.complexity_cost:.4g}"
         )
     else:
         axes.set_title(f"{name}: cost against the number of designs")
@@ -981,12 +793,9 @@ def _draw_cost_comparison(
 
 def _draw_assignments(
     sink: _FigureSink,
-    result: UavFamilyResult,
-    family: FamilySearch,
+    data: UavFigureData,
+    family: FamilyGeometry,
     index: int,
-    name: ComponentName,
-    catalogue: Hull,
-    hulls: dict[int, Hull],
     folder: str,
     options: UavFigureOptions,
 ) -> None:
@@ -996,18 +805,12 @@ def _draw_assignments(
     ----------
     sink : _FigureSink
         Figure handling of the call.
-    result : UavFamilyResult
-        Complete study result.
-    family : FamilySearch
-        Family search.
+    data : UavFigureData
+        Figure data of the study.
+    family : FamilyGeometry
+        Assignments of the component in one family search.
     index : int
         Zero-based component index.
-    name : ComponentName
-        Component type.
-    catalogue : _DrawableHull or None
-        Drawable catalogue hull.
-    hulls : dict of int to _DrawableHull or None
-        Drawable region hulls of the call (:func:`_cached_region_hull`); filled on first use.
     folder : str
         Relative output folder of the component.
     options : UavFigureOptions
@@ -1034,36 +837,39 @@ def _draw_assignments(
     no free corner. Assignments without a cost search (an empty group intersection or a
     failed pattern) are not drawn.
     """
-    component = family.components[index]
-    width = len(QUADROTOR_COMPONENTS[name].indices)
-    products = result.problem.variant_names
+    component = data.components[index]
+    name = component.name
+    catalogue = component.catalogue_hull
+    width = len(component.columns)
+    products = data.products
+    # The solution space of each product in the kind of this family search.
     product_hulls = (
         None
-        if component.validation is None
-        else [_cached_region_hull(hulls, region) for region in component.regions]
+        if family.kind == "box"
+        else [
+            space.component if family.kind == "component" else space.compensation
+            for space in component.spaces
+        ]
     )
-    for number, candidate in enumerate(component.result.candidates, start=1):
-        evidence = candidate.optimization.evidence
-        if evidence is not None and evidence.reason is not None:
+    for number, candidate in enumerate(family.assignments, start=1):
+        if not candidate.searched:
             continue
-        labels = tuple(int(label) for label in candidate.assignment.groups)
+        labels = candidate.groups
         number_of_groups = max(labels) + 1
         figure = sink.new(*_size(6.4, 5.0, options))
         axes = _new_axes(figure, 1, 1, 1, width)
         for product in range(len(products)):
             color = PRODUCT_COLORS[labels[product]]
             if product_hulls is None:
-                boxes = np.asarray(component.regions)
-                _draw_box(
-                    axes, boxes[0, :, product], boxes[1, :, product], color, "-", line_width=1.0
-                )
+                space = component.spaces[product]
+                _draw_box(axes, space.box_lower, space.box_upper, color, "-", line_width=1.0)
             else:
                 _draw_hull(
                     axes, product_hulls[product], color, fill=0.1, line_style="-", line_width=1.0
                 )
         _draw_hull(axes, catalogue, "black", fill=0.0, line_style="-", line_width=1.5)
-        cost = candidate.optimization.cost
-        design = candidate.optimization.design
+        cost = candidate.cost
+        design = candidate.design
         # Only a checked, finite, complete design is an optimized design.
         optimized = (
             bool(np.isfinite(cost))
@@ -1072,11 +878,11 @@ def _draw_assignments(
             and bool(np.all(np.isfinite(design)))
         )
         drew_bounds = drew_start = False
-        for group, bounds in enumerate(_group_bounds(component, labels)):
+        for group, bounds in enumerate(candidate.group_bounds):
             color = PRODUCT_COLORS[group]
             points: list[tuple[FloatArray, str]] = []
             if bounds is not None:
-                lower, upper, start = bounds
+                lower, upper, start = bounds.lower, bounds.upper, bounds.start
                 _draw_box(axes, lower, upper, color, "--", line_width=1.8)
                 drew_bounds = True
                 if start is not None and np.all(np.isfinite(start)):
@@ -1147,51 +953,8 @@ def _draw_assignments(
         sink.finish(figure, f"{folder}/{family.kind}", f"assignment-{number}")
 
 
-def _group_bounds(component: ComponentFamily, groups: Sequence[int]) -> list[GroupBounds]:
-    """Return the bounds and the start of each group of one assignment.
-
-    Parameters
-    ----------
-    component : ComponentFamily
-        Family search of one component.
-    groups : sequence of int
-        Zero-based group label of each product.
-
-    Returns
-    -------
-    list of (ndarray, ndarray, ndarray or None) or None
-        One entry per group label, in label order: the lower bounds, the upper bounds, and the
-        start of the group. Box groups use the exact box intersection and its midpoint;
-        component groups use the pattern row of the commonality check whose members are the
-        group members. An entry is ``None`` when no pattern row matches, so a later group
-        keeps its index, its color, and its slice of the design.
-    """
-    labels = np.asarray(groups)
-    bounds: list[GroupBounds] = []
-    for group in range(int(labels.max()) + 1):
-        members = labels == group
-        if component.validation is None:
-            boxes = np.asarray(component.regions)[:, :, members]
-            lower, upper = np.max(boxes[0], axis=1), np.min(boxes[1], axis=1)
-            bounds.append((lower, upper, (lower + upper) / 2.0))
-            continue
-        rows = np.flatnonzero(np.all(component.validation.patterns == members, axis=1))
-        if rows.size:
-            row = int(rows[0])
-            bounds.append(
-                (
-                    component.validation.lower_bounds[row],
-                    component.validation.upper_bounds[row],
-                    component.validation.designs[row],
-                )
-            )
-        else:
-            bounds.append(None)
-    return bounds
-
-
 def _draw_run_distributions(
-    sink: _FigureSink, study: ComponentMetaheuristic, folder: str, options: UavFigureOptions
+    sink: _FigureSink, study: MetaheuristicSummary, folder: str, options: UavFigureOptions
 ) -> None:
     """Draw the cost, assignment-count, and runtime distributions of the metaheuristic runs.
 
@@ -1199,7 +962,7 @@ def _draw_run_distributions(
     ----------
     sink : _FigureSink
         Figure handling of the call.
-    study : ComponentMetaheuristic
+    study : MetaheuristicSummary
         Runs of one component.
     folder : str
         Relative output folder of the component.
@@ -1227,8 +990,7 @@ def _draw_run_distributions(
     final costs, get a tick offset under the right end of their axis; the axis labels of all
     panels then move below it, so the offset and the labels do not overlap.
     """
-    statistics = study.statistics
-    costs = np.array([run.candidate.optimization.cost for run in study.runs])
+    costs = study.costs
     finite = costs[np.isfinite(costs)]
     counts = study.finite_cost_assignments.astype(np.float64)
     show_median = options.metaheuristic_median
@@ -1237,7 +999,7 @@ def _draw_run_distributions(
         (
             finite,
             "Final cost [$]",
-            statistics.best_cost,
+            study.best_cost,
             float(np.median(finite)) if show_median and finite.size else None,
             None,
         ),
@@ -1254,17 +1016,17 @@ def _draw_run_distributions(
     if options.metaheuristic_runtime:
         panels.append(
             (
-                study.elapsed_seconds,
+                study.runtimes,
                 "Runtime [s]",
                 np.nan,
-                float(statistics.runtime_summary.median) if show_median else None,
+                study.runtime_median if show_median else None,
                 None,
             )
         )
     figure = sink.new(*_size(4.0 * len(panels), 4.0, options))
     figure.suptitle(
-        f"{study.name} metaheuristic runs (N = {len(study.runs)}, failed = "
-        f"{len(study.runs) - statistics.number_finite_runs})"
+        f"{study.name} metaheuristic runs (N = {costs.size}, failed = "
+        f"{costs.size - study.finite_runs})"
     )
     # Extra space between the tick labels and the axis label of every panel, in points.
     label_pad = 0.0
@@ -1306,17 +1068,15 @@ def _draw_run_distributions(
     sink.finish(figure, folder, "metaheuristic-run-distributions")
 
 
-def _draw_search_metrics(
-    sink: _FigureSink, result: UavFamilyResult, options: UavFigureOptions
-) -> None:
+def _draw_search_metrics(sink: _FigureSink, data: UavFigureData, options: UavFigureOptions) -> None:
     """Draw the convergence figures of every SSO search and the compensation counts.
 
     Parameters
     ----------
     sink : _FigureSink
         Figure handling of the case figures. It has a save folder and keeps no figure.
-    result : UavFamilyResult
-        Complete study result.
+    data : UavFigureData
+        Figure data of the study with its run histories (``search_metrics``).
     options : UavFigureOptions
         Display settings; ``figure_size`` scales the work-count figure (default ``(6.4, 4.0)``
         inches), and ``formats`` sets the file formats of every figure. The convergence views
@@ -1338,33 +1098,42 @@ def _draw_search_metrics(
     vertical line at ``exploration_end + 1.5`` marks the boundary between the last
     exploration and the first consolidation iteration on the one-based iteration axis.
 
-    The SSO plotting functions return pyplot figures. Each one is saved and then closed, so no
-    convergence figure stays open.
+    The views draw the plain run histories with the target purity of each search, the views of
+    the live result: the study keeps no per-iteration box, so neither path draws
+    ``IntervalBounds``. The SSO plotting functions return pyplot figures. Each one is saved and
+    then closed, so no convergence figure stays open.
     """
-    assert result.solution_spaces is not None and sink.save_folder is not None
-    for product, space in enumerate(result.solution_spaces, start=1):
+    assert data.search_metrics is not None and sink.save_folder is not None
+    for product, runs in enumerate(data.search_metrics, start=1):
+        assert isinstance(runs.box.metrics, BoxRunMetrics)
+        assert isinstance(runs.component.metrics, ComponentRunMetrics)
         box_figures = plot_box_metrics(
-            space.box,
+            runs.box.metrics,
+            target_accepted_fraction=runs.box.target_accepted_fraction,
             save_folder=_metric_folder(sink.save_folder, product, "box"),
             close_after_saving=True,
             save_options={"formats": options.formats},
         )
         component_figures = plot_component_metrics(
-            space.component,
+            runs.component.metrics,
+            target_accepted_fraction=runs.component.target_accepted_fraction,
             save_folder=_metric_folder(sink.save_folder, product, "component"),
             close_after_saving=True,
             save_options={"formats": options.formats},
         )
         sink.saved += len(box_figures) + len(component_figures)
-        if result.compensation is not None:
+        if runs.compensation is not None:
+            assert isinstance(runs.compensation.metrics, ComponentRunMetrics)
             compensation_figures = plot_component_metrics(
-                result.compensation.a_space[product - 1],
+                runs.compensation.metrics,
+                target_accepted_fraction=runs.compensation.target_accepted_fraction,
                 save_folder=_metric_folder(sink.save_folder, product, "compensation"),
                 close_after_saving=True,
                 save_options={"formats": options.formats},
             )
             sink.saved += len(compensation_figures)
-            series = result.compensation.evaluation_series[product - 1]
+        series = runs.compensation_evaluations
+        if series is not None:
             figure = sink.new(*_size(6.4, 4.0, options))
             axes = figure.add_subplot()
             axes.plot(

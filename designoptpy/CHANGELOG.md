@@ -17,8 +17,43 @@ Each component distribution and the X-Ray application has its own changelog:
   `designoptpy-surrogate`, `designoptpy-sso`, `designoptpy-truss`, and `designoptpy-xray`. It declares no extras.
 - Examples (`examples/`, MIT OR Apache-2.0 license, not published): ten numbered tutorials with bounded starting recipes,
   mathematical examples and benchmark studies, and physical applications.
-  The applications cover trusses, bars with varying area, a bead slide, car crashes, an X-Ray session, and quadrotor drones.
+  The applications cover trusses, bars with varying area, a bead slide, car crashes, springs, beams, an X-Ray session,
+  and quadrotor drones.
   The examples have no changelog of their own.
+- Examples: the new folder `examples/research_studies/` holds seven research and teaching studies of the SSO mechanics.
+  `compensation_evaluation_order.py` draws the visit order of the A-space designs of a solution-compensation evaluator and the
+  warm-start link of the next design. `component_ball_volume_fraction.py` computes, in log space, the fraction of a ball that a
+  product of equal component balls keeps, for every dimension and component count. `growth_rate_update_factors.py` draws the
+  factors of the linear, volume, and conservative volume growth policies over the purity. `candidate_space_geometry.py` draws
+  hull growth vectors, corner anchor growth, the score contours of hull, planar, and corner regions, and the effect of the
+  trimming order; it reads 30 fixed designs from `research_studies/data/candidate_space_geometry` and defines `FAST_FIRST_RUN`.
+  `partial_commonality_score.py` draws the cumulative score of one, two, and three circular product variants.
+  `trimming_method_schematics.py` draws planar trimming, preferential-direction cuts, corner removal, and the bounded-hole
+  concept in one to three dimensions. `trimming_slack.py` compares planar and corner cut boundaries at several trimming slacks.
+  Each script saves PNG figures and `Results.json`, the settings and the printed values, in its run folder.
+  The folder is in the mypy files, the import-linter contract, and the standalone script tests.
+- **Breaking:** `geometric_models.run` returns a fourth array, the values of the new `geometric_models.dimension_scaled_sphere`
+  at three designs, and prints them. Before, it returned three arrays. `dimension_scaled_sphere` returns `|x| - sqrt(n) / 2`,
+  the signed radial distance to a sphere whose largest box is the unit-width cube `[-0.5, 0.5]^n` in every dimension `n`,
+  an analytical reference for box searches.
+- Examples: the drone product-family study (`application_examples/uav_product_family.py`) saves its results. With a run folder it
+  writes `Results.json` (preview at its end; a complete run before the figures and again after them) and one checkpoint
+  `checkpoint-product-<p>.json` per finished product. The results hold the settings, the stored-design responses, the seeds, the
+  step times, the cost summary, and the figure data: the new plain record `UavFigureData` of
+  `application_examples/uav_product_family_results.py` with every value that a figure draws (regions as polytopes, assignments,
+  metaheuristic summaries, run histories). `draw_family_figures` takes a result or `UavFigureData` and draws only from the figure
+  data; the figures do not change. New `redraw_figures(results_file, ...)` and the script option `--redraw RESULTS_FILE` draw a
+  saved run again without any search. The redraw reads and checks the whole figure data first, also every length and width
+  that a figure relies on (for example one product space per product, and at most five products, one per product color), so a
+  malformed file raises `ValueError` with its key path and creates no folder. `grow_solution_spaces` takes `on_product`, called after each finished product.
+  `EvaluationSeries` moved to the results module. Before, the study wrote only the console log and the figures, and a figure
+  could be drawn only from a live result.
+- Examples: new lesson `examples/simple_examples/bayesian_feasibility_search.py` minimizes `(x - 0.5)^2` on `[0, 1]` outside the
+  forbidden interval `(0.3, 0.7)` with `BayesianOptions(modeled_feasibility=True)`. Both supplied initial designs are infeasible, so
+  the first iteration seeks feasibility (kind `"feasibility"`) and the later ones weight expected improvement by the probability of
+  feasibility (`"feasibility_weighted"`). It prints the counters, the best feasible observation beside the analytic optimum, and one
+  line per iteration, saves `bayesian_observations.png`, and writes `Results.json`. `--trial-batch-size N` sets the acquisition
+  starts per iteration (default 100).
 - Examples: ten new lessons teach the numerical tools with fixed inputs and printed reference values. Nine are in
   `examples/simple_examples/` (section "Numerical tool demos" of its README), and one is in `examples/application_examples/`.
   `convex_hull_membership.py` compares facet-normal and linear-programming hull membership, also for a segment without a hull.
@@ -212,6 +247,20 @@ Each component distribution and the X-Ray application has its own changelog:
   Tradeoff: the default run is much longer. On one development computer, the fast first run took about 13 s as a direct script run.
   One run of each of the 23 benchmarks with every other default setting took 575 s; the preparation time plus 10 times the run
   time estimates the full default study at about 5,200 s (1.5 h).
+- Examples: `examples/research_studies/` also holds two complete research studies, described below.
+- Add `research_studies/product_family_scaling.py`: the assignment schemes of product families with 1 to `maximum_variants` variants.
+  It prints the Bell number `B(n)`, the bytes of a dense matrix of all schemes, the pattern count, and the mean accepted patterns and
+  restricted schemes of the runs, and draws both counts on a logarithmic axis (`plot_assignment_scaling`).
+  `random_valid_commonality_patterns` labels commonality patterns at random, smaller patterns first, and rejects a superset of a
+  failed pattern without a draw; its `drawn` and `pruned` flags show why the accepted fraction is below the probability.
+  A variant count above `maximum_assignments` or `maximum_patterns` is skipped and recorded as `None` with its limit flags.
+  `Results.json` is replaced after each enumerated variant count; it writes the generator start state as JSON text.
+- Add `research_studies/uav_compensation_benchmark.py`: the three compensation policies Old, ModeA, and ModeB of the compensation study
+  on the 13-variable cinematic quadrotor, with an independent witness search. It records the shared stages (initialization, center
+  check, and preparation) and their model rows apart from the policy rows (`UavSharedWork`), the solver limits of each stage
+  (`UavSolverBudgets`), and a replayable problem record with the catalogue facets. Every policy starts from the projection of the
+  initial design onto the sampling box, which bounds every search. `Results.json` is replaced after each run. `FAST_FIRST_RUN` and
+  `--fast-first-run` run one A-space design with small solver limits.
 - **Breaking:** `engineering_applications.run()` no longer accepts `max_iterations`.
   A stop at that limit could only raise `RuntimeError`, because the bracketed angle solve converges for every valid endpoint.
   `solve_brachistochrone` keeps its own `max_iterations`.
@@ -413,6 +462,29 @@ Each component distribution and the X-Ray application has its own changelog:
   - A saved run of each study also writes `Results.json` with the settings after the defaults and the numerical outcomes: the box
     and the measures of each component method, the counts of each projection pair, or the training count, stop reason, and
     validation errors of each surrogate method.
+- Add four mechanics examples to `application_examples`. Each one records its run folder with `Results.json`, the settings and the
+  numerical results of the run. Before, no example computed restriction curves of a hollow bar, a two-bar truss with variable bar
+  lengths, a series-parallel spring network, or a beam model.
+  - `truss_bar_restrictions.run` draws the restriction curves of a hollow steel bar under compression: `thickness_boundaries` gives the
+    wall thickness on the stiffness, mass, yield, global buckling, and local buckling boundary of each outer radius (NaN where no
+    boundary exists; the local boundary is the root of a cubic, found by Brent's method), `requirement_flags` marks the requirements
+    that each sampled section meets, and `compute_bar_restrictions` samples 1,000 sections with a local generator. It prints the start
+    radius of each boundary and the counts, saves `restrictions.npz` and `truss_bar_restrictions.png`, and shows the band of sections
+    that meet every requirement. `BarRestrictionProblem` holds the steel defaults and illustrative factors.
+  - `two_bar_truss_closed_form.run` evaluates `two_bar_tube_truss`, a closed-form two-bar tube truss whose bar lengths set the angles and
+    the support heights. It returns 29 named columns (`TWO_BAR_TRUSS_COLUMNS`: reserves, mass, tip displacement, and diagnostics) and
+    raises `ValueError` for a wall thicker than half its diameter, a bar shorter than the tip distance, or two horizontal bars. `run`
+    checks four reference designs against `designoptpy.truss.analyze_truss`. The example draws no figure.
+  - `springs_series_parallel.run` searches the two branches of six springs (`series_parallel_stiffness`: compliances add in series,
+    stiffnesses add in parallel) as components, once with planar trimming and once with corner removal, from copies of one generator.
+    It prints the time, the termination reason, the component measures, and the evaluated designs of each run, and saves and shows one
+    3D figure per branch with both regions and the comparison views; the metric figures of each run are saved and closed at once, and
+    `evolution_iterations` adds the evolution of the corner-removal regions. Limit: the default 50 + 50 iterations of 300 samples is a
+    long run (many minutes); `FAST_FIRST_RUN` and `--fast-first-run` run 5 + 5 iterations of 100 samples.
+  - `two_link_beams.run` evaluates `two_link_ibeams` and `two_link_ibeam_and_tube`, two-link cantilever arms of two Euler-Bernoulli
+    beam elements in one stacked solve, and checks each solved row against the closed-form cantilever deflection. With the default
+    `skip_infeasible=True`, a physically infeasible row is not solved and gets `+inf`; `skip_infeasible=False` solves a web wider than
+    its flange and raises `ValueError` for an impossible section. The example draws no figure.
 - **Result-signal change:** `uav_seed_search.uav_problem` requires a racer speed of at least 60 m/s (formerly 75 m/s)
   and a surveyor hover time of at least 50 min (formerly 90 min). The former values suited a model without the rotor-speed cap;
   with the cap, the racer and surveyor frame regions could not overlap those of the other products.
@@ -618,6 +690,24 @@ Each component distribution and the X-Ray application has its own changelog:
   as keywords, draw the ellipses with the regions on one scale for both axes and the metric views, save them as PNG, and show them
   after the run folder closes. A saved run of either lesson also writes `Results.json` with the settings, the box or the box of the
   component sampling boxes, the measures, and the termination reason. Limit: the regions come from finite samples and certify nothing.
+- Add the study `research_studies.product_family_ellipses.run` to the folder `examples/research_studies`, with its section
+  of the folder guide. Four products have rotated ellipse solution spaces for one component with two design
+  variables in `[0, 1]^2`. The study compares three product-family searches with the cost `family_cost` (0.1 per component variant
+  plus the product-weighted design sizes): the clique heuristic with one cost solve of its assignment, the pattern validation with
+  the cost solve of every witnessed assignment, and repeated genetic-algorithm runs (default: all three methods and 5 runs with
+  population 3 and 10 generations, seed 4). When the clique search finds no witnessed group for a product and the witness search of
+  the product alone also misses, the heuristic reports that product in `heuristic_unresolved` (a search miss proves nothing), runs
+  no cost solve, and the other methods still run. It teaches that the fewest component variants are not the cheapest assignment
+  (2 variants at about 2.034 against 3 at about 1.951), that the enumeration grows with the Bell number (`maximum_assignments` refuses a larger
+  request before any work), and that a genetic search reaches the best assignment in some runs only. `ellipse_sampling_box` returns the
+  tight axis-aligned bounding box of an ellipse or ellipsoid, clipped to the design space; it is the sampling box of each region. The
+  study prints every verified cost with its verification evidence, draws `ellipse_regions.png`, `family_designs.png`, and
+  `exhaustive_costs.png`, and writes `Results.json` after each method with `results["complete"]` false (a checkpoint) and a last time
+  with `complete` true. Every cost solve uses `backoff_slsqp_optimizer`, which passes each inequality to SLSQP as `c(x) + d <= 0`
+  with `constraint_backoff` `d` (default `1e-4`); the workflow still verifies the original problem. With `constraint_backoff=0.0`, the
+  exact membership check rejects all nine exhaustive solver designs of the default problem, because they stop on an ellipse boundary
+  with a tiny violation, and the start designs stay. Tradeoff: an accepted design lies inside the boundary by about the back-off, so
+  it costs slightly more than a boundary design.
 - `engineering_applications.solve_brachistochrone` accepts `max_function_evaluations` (default `None`, no allowance) and `callback`
   (default `None`). The allowance caps the residual evaluations of the angle solve, bracket ends included; a solve that needs one more
   evaluation stops with the termination `"evaluation-limit"`. The callback receives a `CycloidSolveStep` (evaluation count, angle,

@@ -1924,3 +1924,74 @@ def test_svm_nan_truth_still_fails_before_training(initial: bool) -> None:
             sampling_function=lambda box, count, rng: np.array([[0.5]]),
             iterations=0 if initial else 1,
         )
+
+
+@pytest.mark.parametrize("retain_trace", [True, False])
+def test_svm_trainer_counts_requested_rounds_also_without_a_trace(retain_trace: bool) -> None:
+    """``proposal_rounds`` counts every round that drew a pool, with or without a trace.
+
+    Parameters
+    ----------
+    retain_trace : bool
+        Whether the round records are kept.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The initial designs are ``0.2`` and ``0.8``. With repeated evaluations allowed, each of
+    two rounds evaluates a design, so both count and both complete. When the pool and the
+    retry pool hold only the initial designs, round 1 has no novel design: it drew its pools,
+    so it counts once (the retry pool adds no round), but it completes nothing and stops the
+    run. With ``max_evaluations=2`` the initial evaluations use the budget, so no round starts.
+
+    Regression: the counter skips the empty round, counts the retry pool as a round, counts a
+    budget-prevented round, or depends on trace retention.
+    """
+
+    def known_rows(box: Box, count: int, rng: np.random.Generator) -> FloatArray:
+        """Return the initial designs ``0.2`` and ``0.8`` repeated to ``count`` rows.
+
+        Parameters
+        ----------
+        box : Box
+            Design bounds; unused.
+        count : int
+            Requested number of rows.
+        rng : numpy.random.Generator
+            Random generator; unused.
+
+        Returns
+        -------
+        FloatArray
+            ``count`` rows that alternate between ``0.2`` and ``0.8``.
+        """
+        return np.resize(np.array([[0.2], [0.8]]), (count, 1))
+
+    settings: dict[str, object] = {
+        "number_initial_evaluations": 2,
+        "classifier_trainer": fit_boundary_classifier,
+        "candidate_count": 2,
+        "initial_sampling_function": known_rows,
+        "sampling_function": known_rows,
+        "retain_trace": retain_trace,
+        "rng": 6,
+    }
+    mapping = lambda designs: designs[:, :1]  # noqa: E731
+    two_rounds = train_svm_active(
+        mapping, UNIT_BOX, 0.5, 1.0, iterations=2, allow_repeated_evaluations=True, **settings
+    )
+    empty_round = train_svm_active(mapping, UNIT_BOX, 0.5, 1.0, iterations=2, **settings)
+    no_round = train_svm_active(
+        mapping, UNIT_BOX, 0.5, 1.0, iterations=2, max_evaluations=2, **settings
+    )
+    assert (two_rounds.proposal_rounds, two_rounds.completed_rounds) == (2, 2)
+    assert (empty_round.proposal_rounds, empty_round.completed_rounds) == (1, 0)
+    assert empty_round.stop_reason == "no-novel-designs"
+    assert (no_round.proposal_rounds, no_round.completed_rounds) == (0, 0)
+    for result in (two_rounds, empty_round, no_round):
+        expected_records = result.proposal_rounds if retain_trace else 0
+        assert len(result.iterations) == expected_records

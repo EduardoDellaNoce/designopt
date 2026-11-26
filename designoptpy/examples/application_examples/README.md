@@ -13,21 +13,23 @@ Each module has a callable `run()` entry point with inspectable return values.
 
 - The default call runs the full example configuration of the module.
   The truss element-property study is the longest default run (an estimate), then the drone product-family study and the continuous-area study.
-  The sections of the long studies give a fast first run: [truss element properties](#truss-element-properties), [truss movable nodes](#truss-movable-nodes), [drone](#drone-product-family), [continuous area](#continuous-area-stiffness), and [bead slide](#bead-slide).
+  The spring study (an estimate) and the bead-slide study are shorter, but each default run still takes many minutes.
+  The sections of the long studies give a fast first run: [truss element properties](#truss-element-properties), [truss movable nodes](#truss-movable-nodes), [drone](#drone-product-family), [continuous area](#continuous-area-stiffness), [bead slide](#bead-slide), and [springs](#springs-in-series-and-in-parallel).
 - A script run and a plain `run()` call record the run in a new `RESULTS/<module>/<timestamp>/` folder below the current folder.
   The run first prints the path of this run folder.
 - Run folders contain `Console Output.txt`, the figures, and input data, including the X-Ray workbook, without source copies.
   The X-Ray examples also write their `XRay-<timestamp>` export folder there.
 - The continuous-area, bead-slide solution-space, and drone product-family studies and the three truss studies (element properties, movable-node optimization, and movable-node solution spaces) then show their summary figures.
-  The truss-cases lesson shows one figure per truss.
+  The spring study shows its component and comparison figures.
+  The truss-cases lesson shows one figure per truss, and the hollow-bar restriction example shows one figure.
   The three crash studies show their figures.
   The X-Ray examples open the X-Ray window. The run ends when you close the windows.
-  The three-bar truss, drone-model, and seed-search examples and the bead-slide reference `engineering_applications.py` draw no figure.
+  The three-bar truss, closed-form two-bar truss, two-link beam, drone-model, and seed-search examples and the bead-slide reference `engineering_applications.py` draw no figure.
 - `results_folder=None`, or the script option `--no-save`, writes no file.
-- `show_figures=False`, or the script option `--no-show`, opens no window. Only the twelve scripts with figures or a window accept `--no-show`:
+- `show_figures=False`, or the script option `--no-show`, opens no window. Only the fourteen scripts with figures or a window accept `--no-show`:
   `continuous_area_stiffness.py`, `bead_slide_solution_spaces.py`, `crash_box_solution_space.py`, `crash_score_landscape.py`, `crash_point_optimization.py`,
-  `truss_analysis_cases.py`, `truss_bar_property_solution_spaces.py`, `truss_movable_node_optimization.py`, `truss_movable_node_solution_spaces.py`,
-  `uav_product_family.py`, `xray_session.py`, and `xray_stored_data.py`.
+  `truss_analysis_cases.py`, `truss_bar_restrictions.py`, `truss_bar_property_solution_spaces.py`, `truss_movable_node_optimization.py`, `truss_movable_node_solution_spaces.py`,
+  `springs_series_parallel.py`, `uav_product_family.py`, `xray_session.py`, and `xray_stored_data.py`.
 - `keep_figures=True` keeps the figures or the X-Ray window open after `run()` returns.
 - The [examples README](../README.md#what-a-run-saves-and-shows) describes these options in full.
 - A debugger breakpoint in a run function lets you inspect each algorithm step.
@@ -36,11 +38,15 @@ Each module has a callable `run()` entry point with inspectable return values.
 | --- | --- | --- |
 | [truss_analysis.py](truss_analysis.py) | Calculate displacement and stress in a triangular three-bar structure under a downward load. | Prints nodal displacements, bar stresses, and bar forces beside hand statics, and counts the sampled tube designs that meet the strength limits. `run()` also returns reactions and strains. Start with this application. |
 | [truss_analysis_cases.py](truss_analysis_cases.py) | Calculate the response of five planar and spatial trusses, in millimeters and newtons. | Prints displacements, reactions, axial forces, geometric and constitutive strains, and stresses of each truss, with a hand-statics check of the two-bar truss. Saves and shows one three-panel figure per truss: the magnified deformation with supports and loads, the geometric strain, and the stress. |
+| [truss_bar_restrictions.py](truss_bar_restrictions.py) | Which outer radii and wall thicknesses of a hollow steel bar under compression meet stiffness, mass, yield, and buckling requirements together? | Prints the accepted side and the start radius of each of the five requirement boundaries and how many of 1,000 sampled sections meet each requirement and all of them. Saves and shows one figure: the five boundaries and the band of sections that meet every requirement. See [Hollow-bar restrictions](#hollow-bar-restrictions). |
+| [two_bar_truss_closed_form.py](two_bar_truss_closed_form.py) | Calculate the bar forces, reserves, mass, and tip displacement of a two-bar tube truss whose bar lengths are design variables. | Prints the six requirement measures of four reference designs and checks the closed-form bar forces and tip displacement against the stiffness solver. See [Closed-form two-bar truss](#closed-form-two-bar-truss). |
 | [continuous_area_stiffness.py](continuous_area_stiffness.py) | Calculate the axial stiffness of two parallel bars whose cross-sectional area varies along each bar. | Runs a batch over division counts and sample counts. Each run searches box, planar-trimming, and corner-removal solution spaces for a stiffness within 10 percent of the initial design and checks each region with 1,000 independent validation draws. Prints each run with the normalized measure, termination reason, and validation purity of each method, then plots the measures, their tendency over the division counts, and sampled area distributions. It saves these figures and shows them when the study ends. |
 | [truss_bar_property_solution_spaces.py](truss_bar_property_solution_spaces.py) | Choose the tube radius, wall thickness, and material of each bar of a fixed truss. | Compares box, planar-trimming, and corner-removal solution spaces for a tip displacement within 10 percent of the middle design, with three and with two variables per bar and several sample counts, and checks each region with 1,000 independent validation draws. Prints the normalized measure and the validation purity of each method, saves the regions of each bar, and shows the measures and the search times. The default run is very long; [its section](#truss-element-properties) gives a fast first run. |
 | [truss_movable_node_optimization.py](truss_movable_node_optimization.py) | Place the free nodes of a truss for the smallest displacement, the smallest mass, or the best margins of both. | Solves three point-optimization problems, prints each optimum with its solver status, and saves and shows the initial and optimal trusses with their deformations. [Its section](#truss-movable-nodes) explains the combined score. |
 | [truss_movable_node_solution_spaces.py](truss_movable_node_solution_spaces.py) | Find where each free node of a truss may move while the displacement or mass limit holds. | Compares a box solution space with component solution spaces, one region per node, draws the regions at their nodes and trusses sampled inside them, and saves and shows the figures. The default run is very long; [its section](#truss-movable-nodes) gives a fast first run. |
 | [bead_slide_solution_spaces.py](bead_slide_solution_spaces.py) | How do box, planar-trimming, and corner-removal solution spaces of the heights of a bead-slide curve compare around the numerical minimum-time curve? | Prints the straight-line time, the numerical minimum time with the solver status, and the cycloid time with its solve evidence. Then it searches the three solution spaces from the minimum-time curve and prints the component measures, the totals, and the ratios to the box. It saves the summary figures (the curves, the box intervals, one region figure per component), the comparison views, the case figures, and `Results.json`, and shows the summary figures. The default run is long; [its section](#bead-slide) gives a fast first run. |
+| [springs_series_parallel.py](springs_series_parallel.py) | Which stiffnesses of six springs, in two parallel branches of three springs in series, give a total stiffness between 3 and 5? | Searches one region per branch twice, with planar trimming and with corner removal, from the same random state, and prints the time, termination reason, component measures, and evaluated designs of each run. Saves and shows one 3D figure per branch with both regions and the comparison views. The default run is long (many minutes); [its section](#springs-in-series-and-in-parallel) gives a fast first run. |
+| [two_link_beams.py](two_link_beams.py) | Calculate the tip displacement and mass of a two-link cantilever arm made of two I-beams, or of an I-beam and a tube. | Prints the responses and the physical feasibility deficits of five reference designs per model, the effect of the skip-infeasible option, and the closed-form cantilever check. See [Two-link beams](#two-link-beams). |
 | [engineering_applications.py](engineering_applications.py) | Calculate gravity-driven bead motion and crash-energy absorption by two deforming structures. | Solves the bead's fastest-descent curve and prints analytical and numerical travel times. Import `car_crash_2d` or `car_crash_5d` to evaluate crash energy, peak acceleration, and deformation order. Import `car_crash_good_geometry` for the analytic region of good designs and its largest box, and `good_area_fraction` for the exact share of a force box that holds good designs. |
 | [crash_box_solution_space.py](crash_box_solution_space.py) | Find ranges of the two crash forces whose combinations all absorb the energy, limit the acceleration, and keep the collapse order. | Grows a box solution space from a bad start design and compares it with the exact largest good box: area ratio, exact good share, and an independent sampled purity. Saves and shows the reference figure and the convergence views. See [Crash studies](#crash-studies). |
 | [crash_score_landscape.py](crash_score_landscape.py) | Rank crash force designs by how far they stay inside the requirement limits. | Scores 100,000 Latin hypercube designs with normalized requirement margins, prints the good share and the best sampled design, and saves and shows a three-dimensional score figure. See [Crash studies](#crash-studies). |
@@ -49,17 +55,21 @@ Each module has a callable `run()` entry point with inspectable return values.
 | [xray_stored_data.py](xray_stored_data.py) | Explore crash designs from an existing campaign of model results. | Evaluates the crash model once, then filters and relabels its stored rows without further model calls. A default run saves the rows, images, and data, then opens the X-Ray window. |
 | [quadrotor_uav.py](quadrotor_uav.py) | Calculate payload-carrying drone performance and catalogue compatibility. | Prints performance and physical feasibility responses for a reference design using adjacent catalogue snapshots. |
 | [uav_seed_search.py](uav_seed_search.py) | Find a starting design (seed) that meets every requirement of a drone product. | Checks the stored starting design of five drone products, repairs the ones that fail, and prints whether each one qualifies. |
-| [uav_product_family.py](uav_product_family.py) | Design a family of five drone products that share component designs. | Grows box and component solution spaces, searches which products share each component, compares the family cost with independent designs, and saves and shows the figures. The default run is very long; [its section](#drone-product-family) gives a fast first run. |
+| [uav_product_family.py](uav_product_family.py) | Design a family of five drone products that share component designs. | Grows box and component solution spaces, searches which products share each component, compares the family cost with independent designs, saves `Results.json` and one checkpoint per product, and saves and shows the figures; `--redraw RESULTS_FILE` draws a saved run again. The default run is very long; [its section](#drone-product-family) gives a fast first run. |
 
 From `designoptpy`, after [environment setup](../../README.md#installation-and-availability):
 
 ```shell
 uv run python examples/application_examples/truss_analysis.py
+uv run python examples/application_examples/truss_bar_restrictions.py
+uv run python examples/application_examples/two_bar_truss_closed_form.py
 uv run python examples/application_examples/continuous_area_stiffness.py
 uv run python examples/application_examples/truss_bar_property_solution_spaces.py --fast-first-run
 uv run python examples/application_examples/truss_movable_node_optimization.py --fast-first-run
 uv run python examples/application_examples/truss_movable_node_solution_spaces.py --fast-first-run
 uv run python examples/application_examples/bead_slide_solution_spaces.py --fast-first-run
+uv run python examples/application_examples/springs_series_parallel.py --fast-first-run
+uv run python examples/application_examples/two_link_beams.py
 uv run python examples/application_examples/engineering_applications.py
 uv run python examples/application_examples/crash_box_solution_space.py
 uv run python examples/application_examples/crash_score_landscape.py
@@ -71,7 +81,7 @@ uv run python examples/application_examples/uav_seed_search.py
 uv run python examples/application_examples/uav_product_family.py --fast-first-run
 ```
 
-The truss examples, the continuous-area study, the bead-slide example, and the crash examples need no external data.
+The truss examples, the continuous-area study, the bead-slide example, the crash examples, the spring study, and the beam example need no external data.
 Read tutorial 01 for design-to-response mapping.
 Read tutorial 02 before searching for acceptable regions.
 Each model function documents its input units and output columns.
@@ -144,6 +154,49 @@ a twelve-bar, and a six-bar spatial truss.
 - The geometric strain uses the exact deformed bar lengths; the constitutive strain is `stress / E`.
   A bar without axial force can still show a small geometric strain when its ends move across it.
 - `deformation_scale` (default 1000) magnifies the displacements in the figures only. It changes no result.
+
+## Hollow-bar restrictions
+
+`truss_bar_restrictions.py` studies one hollow circular steel bar (a tube) of length 1 m under an axial compressive force of 60 kN.
+The outer radius `R` and the wall thickness `t` are the design variables. Lengths are in metres, forces in newtons, and stresses in pascals.
+
+- Five requirements each give one equality boundary `t(R)`: stiffness (displacement below 1.5 times that of the reference section `R = 50 mm`, `t = 5 mm`),
+  mass (below the mass of the reference section), yield (stress below the yield strength divided by 3),
+  global (Euler) buckling (safety factor 10), and local (thin-shell) buckling (safety factor 20).
+- A section meets the stiffness, yield, and buckling requirements with `t` above their boundaries, and the mass requirement with `t` below its boundary.
+  Stiffness and strength want more area and mass wants less, so the sections that meet every requirement lie in a band between the boundaries.
+- `thickness_boundaries(radius)` returns the five boundaries: closed forms for the area and Euler boundaries, and the root of a cubic for local buckling (Brent's method).
+  NaN marks a radius without a boundary. A NaN boundary alone does not establish infeasibility:
+  below its start radius every thickness meets the mass requirement, but no thickness meets one of the other requirements.
+- `requirement_flags(samples)` marks which requirements each `[R, t]` row meets. A solid bar (`t == R`) or a wall thicker than the radius is not a valid sample.
+- `compute_bar_restrictions()` draws 1,000 sections uniformly in `R in [0.01, 0.15] m` and `t in [0, 0.014] m` with seed 13 and computes the boundaries on 100 radii.
+  The default run finds 62 sections that meet every requirement. A finite sample illustrates the band; it does not prove it.
+- `BarRestrictionProblem` holds the bar, the material, the load, and the factors; the defaults are the steel study.
+  `dataclasses.replace(BarRestrictionProblem(), young_modulus=70e9, poisson_ratio=0.33, density=2700.0, yield_strength=310e6)` gives an aluminium bar.
+  The factors are illustrative, not calibrated design factors.
+- Assumptions: linear elasticity, an ideal pinned-end Euler column, and the thin-shell local critical stress `E / sqrt(3*(1 - nu**2)) * t / R`
+  without an imperfection (knock-down) factor. Near-solid sections do not meet the thin-wall assumption.
+- A saved run holds `truss_bar_restrictions.png`, the arrays in `restrictions.npz`, and `Results.json`:
+  the problem, the counts, the seed, and per requirement its accepted side, the start radius of its boundary, and the number of sampled sections that meet it.
+
+## Closed-form two-bar truss
+
+`two_bar_truss_closed_form.py` evaluates a two-bar tube truss in closed form.
+Two bars meet at a tip at the horizontal distance `l` from a wall: the upper bar 0 carries tension and the lower bar 1 compression under a downward tip force `F`.
+
+- Design rows are `[t0, D0, L0, t1, D1, L1]` in metres: wall thickness, outer diameter, and length of each bar.
+  The lengths set the angles `arccos(l / L)` and the support heights.
+- `two_bar_tube_truss(designs, upper_material=..., lower_material=..., force=..., tip_distance=...)` returns 29 named columns (`TWO_BAR_TRUSS_COLUMNS`):
+  the yield and buckling reserves, the mass, the tip displacement, and 23 diagnostics such as the angles, the axial forces, and the compliance.
+  `BarMaterial` holds Young's modulus, the density, and the yield strength of one bar.
+- Impossible geometry raises `ValueError` for the whole call: a wall thicker than half its diameter, a bar shorter than `l`, or two horizontal bars.
+  The model has no physical feasibility output, so bound the design space instead.
+- The buckling reserve of the tension bar exceeds one and has no buckling meaning; it keeps the two bars in the same columns.
+- `run()` evaluates four reference designs with a steel upper bar and an aluminium lower bar, `F = 1000 N`, and `l = 1 m`.
+  It checks the bar forces and the vertical tip displacement with the stiffness solver `analyze_truss`.
+  The truss is statically determinate, so both answers agree to rounding.
+- Assumptions: pin joints, linear elasticity, small displacements, the undeformed angles, and ideal pinned-end Euler buckling.
+- A saved run holds `Results.json`: the materials and the load, the column names, and per reference row its design, its 29 outputs, and the solver forces and tip displacement.
 
 ## Truss element properties
 
@@ -288,6 +341,51 @@ Validation in `run()`:
   The empirical purity is the fraction of valid designs among the in-region draws.
   The box is checked with draws from the box; a component region is sampled one component at a time inside its region, so all its draws are evaluated.
 - A finite sample estimates the purity. It does not prove that every design in the region is good.
+
+## Springs in series and in parallel
+
+`springs_series_parallel.py` compares two region geometries of component solution spaces on a spring network.
+
+- Six springs form two branches of three springs. The springs of a branch act in series and the branches act in parallel.
+  `series_parallel_stiffness(stiffnesses, branches)` returns `k_total = sum over branches of 1 / sum(1 / k_i)`:
+  compliances add in series, and stiffnesses add in parallel.
+  It rejects a stiffness at or below zero and branches that do not use each spring exactly once.
+- A good design has `3 <= k_total <= 5`, with each stiffness in `[1, 30]`. The model has no physical feasibility requirement.
+  Each branch is one component, so the component solution space is the product of two three-dimensional regions.
+- `run()` searches from `k = 5` everywhere twice, with planar trimming and with corner removal.
+  Each search receives a copy of one generator, so both start from the same random state (common random numbers).
+  The settings of `spring_study_options()` differ only in the region type: 300 samples, 50 + 50 fixed iterations, growth rate 0.1 with adaptation,
+  at least 1,000 padding rows, no leanness, advanced shape samples, `reduced` trimming passes, and the score order ascending then descending.
+- It prints per run the time, the termination reason, the two component measures, and the evaluated designs.
+- Figures: `component_solution_space_1` and `component_solution_space_2` with both regions of one branch in 3D (grid step 0.02),
+  the metric figures of each run in `planar_trimming` and `corner_removal` (saved and closed at once), and the comparison views in `comparison`, all in PNG and PDF.
+  `evolution_iterations=(47, 48, 49, 50)` adds the evolution of the corner-removal regions in `evolution` (PNG); it takes several more minutes.
+  The component, comparison, and evolution figures are shown.
+- The default run is long (many minutes); the [run-time table](../README.md#relative-run-times) gives an estimate.
+  `run(**FAST_FIRST_RUN)` runs 100 samples with 5 + 5 iterations.
+  `uv run python examples/application_examples/springs_series_parallel.py --fast-first-run` records it and shows its figures.
+  Smaller settings reduce work and can change solution quality.
+- A saved run holds `Results.json`: the settings, and per run the method (`planar` or `corner`), the time, the termination reason,
+  the final component measures, the evaluated designs, and the iterations.
+- The regions come from finite samples. They do not prove that every design in them is good.
+
+## Two-link beams
+
+`two_link_beams.py` holds two models of a two-link cantilever arm, in millimetres, newtons, megapascals, and tonnes.
+
+- Two links of 300 mm form one cantilever: link 0 is clamped at the wall and link 1 reaches the tip, where a 50 N force acts downward.
+  Both links are aluminium: Young's modulus 70e3 MPa and density 2.7e-9 t/mm^3.
+- `two_link_ibeams(designs)` takes the columns `[w0, W0, w1, W1]`: web thickness and flange width of two I-beams of height 40 mm with 3 mm flanges.
+  `two_link_ibeam_and_tube(designs)` takes `[w0, W0, r1, R1]`: an I-beam at the wall and a tube with inner and outer radius at the tip.
+- Performance: the tip displacement (mm, downward) and the total mass (t).
+  Physical feasibility: one deficit per link, `w - W` or `r - R`; a value at or below zero is physically feasible.
+  `+inf` marks an impossible section: a dimension at or below zero, a negative inner radius, or a tube without wall area.
+- `skip_infeasible=True` (the default) solves only the physically feasible rows and gives `+inf` to the others.
+  `skip_infeasible=False` also solves a web wider than its flange, for trends beyond the boundary, and raises `ValueError` for an impossible section.
+- Method: two Euler-Bernoulli beam elements share the interface coordinates, the clamp removes the wall coordinates, and one stacked solve gives the tip displacement.
+  It equals the closed form `F*L**3/(3*E) * (7/I0 + 1/I1)`, which `run()` prints beside it.
+  The model neglects shear deformation and assumes small elastic bending.
+- A saved run holds `Results.json`: the constants, and per model the designs, the responses, the deficits, the closed-form displacements, and the responses without skipping.
 
 ## Car-crash workbook and figures
 
@@ -612,7 +710,8 @@ Figures:
   They number in the hundreds, so they are drawn only with a run folder. Each one is saved and closed at once; it is never shown or kept.
   `draw_family_figures` takes the two groups as separate switches, `assignment_figures` and `search_metric_figures`.
 - The run draws figures only when `UavFamilyOptions.create_figures` (default `True`) holds and the run saves, shows, or keeps them.
-  `create_figures=False` draws no figure, also with a run folder, and skips the region reconstruction of the figures. The preview with `run_optimization=False` draws no figure.
+  `create_figures=False` draws no figure, also with a run folder. Without a run folder it also skips the region reconstruction of the figures;
+  with one, the reconstruction still runs once for the figure data of `Results.json`, so the run can be drawn later. The preview with `run_optimization=False` draws no figure.
 - `UavFamilyOptions.figures` holds the display settings, a `UavFigureOptions` record:
     - `figure_size=None` (default) keeps the default sizes. `figure_size=(W, H)` sets the cost figure to `W` by `H` inches and scales every other figure in proportion:
       each width by `W / 6.4` and each height by `H / 4.4`. The defaults are 12.6 by 8.0 inches (solution spaces of a two-coordinate component),
@@ -633,6 +732,33 @@ Figures:
 - The assignment-count panel of the run distributions has one unit bin per integer count.
   The evaluation-count figure marks the end of the exploration phase only when consolidation iterations follow.
 
+Saved results, checkpoints, and redraw:
+
+- With a run folder, the study writes `Results.json` (the run-results envelope of `designoptpy.core.io`, run name `uav_product_family`).
+  Its `settings` are the effective `UavFamilyOptions`; the catalogue folder is written as `"bundled"` or `"custom"`, never as a path.
+  Its `results` hold `status` (`"model-preview"` or `"complete"`), the product names, and the two `5 x 5` response matrices of the stored designs;
+  a complete run adds the qualified seeds, `step_seconds`, the `cost_summary`, and `figure_data`.
+- The preview writes `Results.json` at its end. A complete run writes it after the cost summary, before the figures, so a figure failure cannot lose the data of a redraw,
+  and, when it draws figures, again after them with `step_seconds["figures"]` and the final run time (an atomic replace). A run with `create_figures=False` writes it once, still with `figure_data`.
+- After the solution spaces of each product, the study writes `checkpoint-product-<p>.json` (`<p>` one-based): the seeds, the box space, the five component regions as polytopes,
+  the two run times, and the run histories of the two searches. Each checkpoint holds its own product, so a failed later product keeps the finished ones.
+  With `--workers`, the checkpoints are written in completion order; the file set and the numbers do not depend on the worker count.
+- `figure_data` (`uav_product_family_results.UavFigureData`) holds every value that a figure draws: the regions as polytopes (vertices and faces),
+  the box spaces, the catalogue hull, every family assignment with its cost, design, and group bounds, the metaheuristic summaries, and the run histories of the SSO searches as plain series.
+  Live objects such as regions, evaluators, and solver records have no file form, so a saved region draws but is no classifier, and no run resumes from the files.
+- `redraw_figures("RESULTS/uav_product_family/<timestamp>/Results.json")` draws the figures of that run again into a new run folder, without any search:
+  the same summary and case figure files as the run. It reads the file before it creates a folder, so a preview, an unfinished run, or a malformed file raises `ValueError` and creates nothing.
+  `results_folder=None` shows the figures without files, and `options` sets the display settings of the redraw (the saved settings are informative only).
+  `python uav_product_family.py --redraw RESULTS_FILE` does the same; `--redraw` with a study option (`--fast-first-run` or `--workers`) is an error, and `--no-save` and `--no-show` apply.
+  A file that DesignOptRs writes has the same keys, so it redraws too.
+- The run histories dominate the file. A tiny run with step 4 (one iteration per phase) wrote 0.8 MB, of which the run histories were about 72 kB.
+  Scaled to the 600 iterations of a default search, this gives an estimate of about 21 MiB, below the 50 MiB limit of the reader (`InputLimits().maximum_file_bytes`).
+  `read_uav_figure_data` and `redraw_figures` take `input_limits` for a larger file.
+- Tradeoff: the files need the run histories and the region geometry of every search, also for a checkpoint.
+  On 2026-11-26, with parallel work loading the computer, the saved fast first run took 160 s and 164 s, against 145 s for the study before this change in the same session
+  (its other run, 552 s, met a heavier load), about 10 percent more.
+  `results_folder=None` writes no file and skips this work.
+
 ## Drone catalogues
 
 The default catalogues are snapshots, saved copies of data, stored in
@@ -644,6 +770,8 @@ Python runtime distributions exclude these source-example inputs.
 
 The catalogue README states the [source and license](data/quadrotor_catalogues/README.md#source-and-license) of the data.
 The data is licensed under the MIT OR Apache-2.0 license, as the example code is.
+
+The catalogue hulls are the convex hulls of the supplier rows.
 
 Use `feasibility_data_folder` to select another compatible catalogue directory.
 

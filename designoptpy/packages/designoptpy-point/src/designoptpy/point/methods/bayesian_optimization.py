@@ -91,6 +91,35 @@ run with status MAX_EVALUATIONS; an interrupted acquisition iteration keeps no r
 initial batch leaves no observation: the result holds the first planned design with a NaN
 objective and ``selected_observation_index=None``.
 
+Three options change the search of a constrained or a costly problem; all are off by default:
+
+- Modeled feasibility (``modeled_feasibility=True``). The solver fits one model per inequality
+  column at the start of each iteration and searches without constraints and without constraint
+  queries. With a feasible observation, the search score of a design ``x`` is
+  ``acquisition(x) * PF(x)``; without one, it is ``PF(x)`` alone. ``PF(x)`` is the probability of
+  feasibility: the product over the inequality columns ``j`` of
+  ``Phi((t_j - mu_j(x)) / sigma_j(x))``, with the column tolerance ``t_j``, the latent mean
+  ``mu_j`` and deviation ``sigma_j`` of the column model, and the standard normal distribution
+  function ``Phi``. A zero deviation gives 1 when ``mu_j <= t_j`` and 0 otherwise. Each iteration
+  records its ``acquisition_kind``: ``"feasibility_weighted"`` or ``"feasibility"``.
+- Work budgets (``max_model_fits`` and ``max_acquisition_rows``). One model fit is one fit of one
+  response column; one acquisition row is one design at which the solver evaluates its search
+  score. A budget that denies work stops the run with MAX_MODEL_FITS or MAX_ACQUISITION_ROWS.
+  Both budgets are independent of the evaluation budget, and neither stop is a useful
+  completion.
+- Warm-started fits (``warm_start_hyperparameters=True``). Each refit of a response starts its
+  hyperparameter search at the fitted values of the previous fit of the same response.
+
+Theory. The product of the improvement and the probability of feasibility is the expected
+feasible improvement (Schonlau, Welch, and Jones 1998; Gardner et al. 2014 call it constrained
+expected improvement). It rewards designs that are likely feasible and likely better, and it
+needs neither a feasible region in the search nor a constraint query. The probability guides the
+search only: actual residuals decide the incumbent. The product assumes conditionally independent
+constraint columns; correlated constraints make it too small or too large. A warm start saves
+likelihood evaluations, but the previous values belong to the standardization of the previous
+data, so the start lies near, not at, the previous optimum. The search can stay near that
+optimum, so models, selected designs, and work counts can change.
+
 Examples
 --------
 >>> import numpy as np
@@ -133,6 +162,7 @@ from designoptpy.core.validation import validate_integer
 from designoptpy.point._accounting import account_evaluations
 from designoptpy.point.options import _validate_rng
 from designoptpy.point.problem import (
+    DEFAULT_CONSTRAINT_TOLERANCE,
     Bounds,
     ConstraintValues,
     OptimizationProblem,
@@ -165,6 +195,11 @@ type GaussianKernelName = Literal[
 ]
 # Mean-basis families of the point Gaussian process: the trend columns on standardized designs.
 type GaussianBasisName = Literal["zero", "constant", "linear", "quadratic"]
+# Score that the acquisition search of an iteration optimized: the plain acquisition, the
+# acquisition times the probability of feasibility, or the probability alone.
+type BayesianAcquisitionKind = Literal["acquisition", "feasibility_weighted", "feasibility"]
+# Response of one model fit: the objective, or one inequality or equality column.
+type _ResponseKey = str | tuple[str, int]
 _KERNEL_NAMES: tuple[GaussianKernelName, ...] = (
     "squared_exponential",
     "exponential",
@@ -351,6 +386,42 @@ class BayesianOptions(ImmutableArrayRecord):
         when supplied; only valid with ``kernel='rational_quadratic'``. None (default) starts at
         1. With fit_hyperparameters=True the fit also chooses the shape, with the lower bound
         ``1e-6``.
+    modeled_feasibility : bool
+        Default False. True fits one model per inequality column at the start of each
+        iteration, with the objective-model policy (window, family, warm start), and searches
+        the acquisition without constraints and without constraint queries. The search score
+        is ``acquisition * PF`` with a feasible observation and ``PF`` alone without one, where
+        ``PF`` is the probability of feasibility of :class:`FeasibilityModel`. The column
+        tolerances are ``constraint_tolerance`` when set, else the tolerances of the observed
+        constraint columns. It needs a problem with inequality constraints only, excludes
+        ``use_surrogate_constraints``, and does not support ``acquisition_gradient='analytic'``.
+        The probability guides the search; actual residuals still decide the incumbent.
+    max_model_fits : int | None
+        Positive maximum number of model fits of the run, or None (default) for no limit. One
+        fit is one call of the built-in fit or of ``model_trainer`` for one response column.
+        The initial fit is always allowed. An iteration starts only when its fits fit the
+        budget: one objective fit when the model is stale and one fit per constraint model.
+        A denied refit after a batch keeps the record without a new model; the run then stops
+        after that record and returns no surrogate, because no model describes all
+        observations. That stop gives MAX_MODEL_FITS, or STOPPED when ``stop_callback``
+        requests a stop at that record (the stop request has priority).
+    max_acquisition_rows : int | None
+        Positive maximum number of acquisition rows of the run, or None (default) for no limit.
+        One row is one design at which the solver evaluates its search score. An iteration
+        does not start without a remaining row. A request beyond the remaining rows is denied
+        before evaluation: the iteration keeps no record, does not count, and the run stops with
+        MAX_ACQUISITION_ROWS. Tradeoff: SLSQP does not know its request count in advance, so the
+        budget stops a search instead of shortening it, and the work of the last iteration is
+        lost.
+    warm_start_hyperparameters : bool
+        Default False. True starts each refit of a response (the objective or one constraint
+        column) at the fitted ``length_scale``, ``signal_variance``, ``noise``, and, for the
+        rational-quadratic kernel, ``rational_quadratic_alpha`` of the previous fit of the same
+        response. The configured start values apply to the first fit of each response only. It
+        requires ``fit_hyperparameters=True`` and the built-in fit. Tradeoff: fewer likelihood
+        evaluations, but the previous values belong to the standardization of the previous data,
+        so the search can stay near the previous optimum, and models, selected designs, and work
+        counts can change.
     """
 
     allow_repeated_evaluations: bool = False
@@ -382,6 +453,10 @@ class BayesianOptions(ImmutableArrayRecord):
     kernel: GaussianKernelName = "squared_exponential"
     basis: GaussianBasisName = "constant"
     rational_quadratic_alpha: float | None = None
+    modeled_feasibility: bool = False
+    max_model_fits: int | None = None
+    max_acquisition_rows: int | None = None
+    warm_start_hyperparameters: bool = False
 
     def __post_init__(self) -> None:
         """Validate acquisition budgets, kernel starting values, callbacks, and retention controls.
@@ -415,9 +490,14 @@ class BayesianOptions(ImmutableArrayRecord):
             "retain_surrogates",
             "retain_trial_points",
             "reevaluate_final_candidate",
+            "modeled_feasibility",
+            "warm_start_hyperparameters",
         ):
             if not isinstance(getattr(self, name), bool):
                 raise TypeError(f"{name} must be a boolean.")
+        for name in ("max_model_fits", "max_acquisition_rows"):
+            if getattr(self, name) is not None:
+                validate_integer(getattr(self, name), name, minimum=1)
         validate_integer(self.max_iterations, "max_iterations", minimum=0)
         validate_integer(self.initial_evaluations, "initial_evaluations", minimum=1)
         validate_integer(self.trial_batch_size, "trial_batch_size", minimum=1)
@@ -470,6 +550,14 @@ class BayesianOptions(ImmutableArrayRecord):
             raise ValueError(f"likelihood_gradient='analytic' requires {_ANALYTIC_FAMILY_TEXT}.")
         if self.acquisition_gradient == "analytic" and not default_family:
             raise ValueError(f"acquisition_gradient='analytic' requires {_ANALYTIC_FAMILY_TEXT}.")
+        if self.warm_start_hyperparameters and not self.fit_hyperparameters:
+            raise ValueError("warm_start_hyperparameters requires fit_hyperparameters=True.")
+        if self.modeled_feasibility and self.use_surrogate_constraints:
+            raise ValueError("modeled_feasibility and use_surrogate_constraints are exclusive.")
+        if self.modeled_feasibility and self.acquisition_gradient == "analytic":
+            raise ValueError(
+                "acquisition_gradient='analytic' does not support modeled_feasibility."
+            )
         ImmutableArrayRecord.__post_init__(self)
 
 
@@ -503,7 +591,13 @@ class BayesianIteration(IterationRecord):
     surrogate : object | None
         Objective surrogate refitted after this iteration's evaluations, kept so
         the per-iteration progress view can be reconstructed from the trace. Without new
-        evaluations it is the unchanged current model, equal to ``previous_surrogate``.
+        evaluations it is the unchanged current model, equal to ``previous_surrogate``. None
+        when ``retain_surrogates`` is False, or after a denied refit: the model-fit budget had
+        no fit left for the refit after this iteration's evaluations. The acquisition loop then
+        stops after this record with MAX_MODEL_FITS, or with STOPPED when ``stop_callback``
+        requests a stop at this record (the stop request has priority). A fresh final
+        observation can still change the final status, so the status does not identify a
+        denied refit. The models of the earlier records stay.
     previous_surrogate, previous_best_value : object | None, float | None
         Pre-evaluation model and incumbent (best candidate so far) used for this acquisition.
         Missing evidence is unavailable and acquisition plotting requires it.
@@ -515,13 +609,30 @@ class BayesianIteration(IterationRecord):
     training_sample_count : int | None
         Number of newest observations used by the objective refit after this iteration's
         evaluations, at most ``max_training_samples``. None means that no refit followed this
-        iteration, because no later acquisition needed it and ``retain_surrogates`` is False.
-        An iteration without new evaluations reports the count of the unchanged current model
-        when ``retain_surrogates`` is True.
+        iteration: either no later acquisition needed it and ``retain_surrogates`` is False, or
+        the model-fit budget denied it (a denied refit, also with ``retain_surrogates`` True,
+        with any final status; see ``surrogate``). An iteration without new evaluations reports
+        the count of the unchanged current model when ``retain_surrogates`` is True.
     acquisition_optimizer_outputs : tuple[AcquisitionOptimizerOutput, ...]
         Evidence of the acquisition search from each trial start: one output per row of
         ``trial_points``, in start order. Empty when ``retain_trial_points`` is False, as the
         trial and candidate arrays. Default empty.
+    acquisition_kind : {'acquisition', 'feasibility_weighted', 'feasibility'}
+        Score that the acquisition search optimized and ``predicted_improvement`` holds:
+        ``'acquisition'`` (default) without modeled feasibility, ``'feasibility_weighted'``
+        (the acquisition times the probability of feasibility) with a feasible observation,
+        and ``'feasibility'`` (the probability alone) without one.
+    predicted_feasibility : FloatArray | None
+        Probability of feasibility at each candidate, shape ``(n_candidates,)``, values in
+        ``[0, 1]``: the values that the search score used. Kept also when
+        ``retain_trial_points`` is False, as ``predicted_improvement``. None without modeled
+        feasibility.
+    previous_feasibility_model : FeasibilityModel | None
+        Feasibility model of this acquisition: the inequality models fitted at the start of the
+        iteration and their tolerances. It redraws the exact score that the search optimized.
+        Kept when ``retain_surrogates`` is True and modeled feasibility is on, else None (the
+        retention rule of ``previous_surrogate``). Tradeoff: each retained record keeps one
+        model per inequality column.
     """
 
     exploration: float
@@ -537,6 +648,9 @@ class BayesianIteration(IterationRecord):
     acquisition_uncertainty_kind: Literal["latent", "response"] | None = "latent"
     training_sample_count: int | None = None
     acquisition_optimizer_outputs: tuple[AcquisitionOptimizerOutput, ...] = ()
+    acquisition_kind: BayesianAcquisitionKind = "acquisition"
+    predicted_feasibility: FloatArray | None = None
+    previous_feasibility_model: FeasibilityModel | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
@@ -658,6 +772,121 @@ class SurrogateModel(Protocol):
         ...
 
 
+@dataclass(frozen=True, slots=True, eq=False)
+class FeasibilityModel(ImmutableArrayRecord):
+    """Probability of feasibility from one model per inequality constraint column.
+
+    The record bundles the inequality models that modeled feasibility fits at the start of an
+    iteration, and their column tolerances. :meth:`probability` gives the probability of
+    feasibility ``PF``. The solver computes ``PF`` only through this record, so the acquisition
+    search, the iteration record, and the progress views use one formula.
+
+    Attributes
+    ----------
+    inequality_models : tuple[SurrogateModel, ...]
+        One fitted model per inequality column, in column order; at least one. The models are
+        kept as given (not copied).
+    tolerances : FloatArray
+        Finite nonnegative acceptance tolerance of each column, shape ``(n_models,)``: a column
+        residual ``r`` is feasible when ``r <= tolerance``.
+
+    Raises
+    ------
+    ValueError
+        No model is supplied, or the tolerances are not one finite nonnegative value per model.
+
+    Notes
+    -----
+    For column ``j`` with latent mean ``mu_j(x)``, latent deviation ``sigma_j(x)``, and tolerance
+    ``t_j``, the column probability is ``Phi((t_j - mu_j) / sigma_j)``, with the standard normal
+    distribution function ``Phi``. A zero deviation gives the indicator ``mu_j <= t_j``. ``PF`` is
+    the product of the column probabilities, which assumes conditionally independent columns.
+    The probability guides a search; it does not certify feasibility.
+    """
+
+    inequality_models: tuple[SurrogateModel, ...]
+    tolerances: FloatArray
+
+    def __post_init__(self) -> None:
+        """Validate the models and their tolerances, then store a read-only tolerance vector.
+
+        The method has no explicit inputs. It reads ``inequality_models`` and ``tolerances``.
+
+        Returns
+        -------
+        None
+            No return value.
+
+        Raises
+        ------
+        ValueError
+            No model is supplied, or the tolerances are not one finite nonnegative value per
+            model.
+        """
+        models = tuple(self.inequality_models)
+        if not models:
+            raise ValueError("FeasibilityModel needs at least one inequality model.")
+        tolerances = as_float_array(self.tolerances, name="tolerances").reshape(-1)
+        if (
+            tolerances.size != len(models)
+            or not np.all(np.isfinite(tolerances))
+            or np.any(tolerances < 0.0)
+        ):
+            raise ValueError(
+                "tolerances must hold one finite nonnegative value per inequality model."
+            )
+        object.__setattr__(self, "inequality_models", models)
+        object.__setattr__(self, "tolerances", tolerances)
+        ImmutableArrayRecord.__post_init__(self)
+
+    def probability(self, points: ArrayLike) -> FloatArray:
+        """Return the probability of feasibility at design rows.
+
+        Parameters
+        ----------
+        points : array_like
+            One design vector or design rows, shape ``(n, n_variables)``.
+
+        Returns
+        -------
+        FloatArray
+            ``PF`` of each row, shape ``(n,)``, values in ``[0, 1]``.
+
+        Raises
+        ------
+        ValueError
+            A model prediction is not one finite mean and one finite nonnegative deviation per
+            row.
+        """
+        rows = as_float_array(points, name="points")
+        rows = rows.reshape(1, -1) if rows.ndim == 1 else rows
+        probability = np.ones(rows.shape[0], dtype=np.float64)
+        for model, tolerance in zip(self.inequality_models, self.tolerances, strict=True):
+            prediction = model.predict(rows, uncertainty_kind="latent")
+            mean = as_float_array(prediction.mean, name="feasibility mean").reshape(-1)
+            deviation = as_float_array(
+                prediction.standard_deviation, name="feasibility deviation"
+            ).reshape(-1)
+            if (
+                mean.shape != (rows.shape[0],)
+                or deviation.shape != (rows.shape[0],)
+                or not np.all(np.isfinite(mean))
+                or not np.all(np.isfinite(deviation))
+                or np.any(deviation < 0.0)
+            ):
+                raise ValueError(
+                    "feasibility models must predict one finite mean and one finite "
+                    "nonnegative deviation per row."
+                )
+            # A zero deviation leaves no uncertainty: the column is feasible exactly when its
+            # mean meets the tolerance.
+            column = (mean <= tolerance).astype(np.float64)
+            spread = deviation > 0.0
+            column[spread] = _standard_normal_cdf((tolerance - mean[spread]) / deviation[spread])
+            probability *= column
+        return probability
+
+
 BayesianSampler = Callable[[Bounds, int, Generator, str], FloatArray]
 
 
@@ -710,6 +939,14 @@ def bayesian_optimization(
     scores where to evaluate next using predicted improvement and uncertainty. Expected improvement
     averages possible improvement sizes; probability of improvement measures the chance of beating
     the target.
+
+    With ``modeled_feasibility``, each iteration fits one model per inequality column and
+    searches the score ``acquisition * PF`` (with a feasible observation) or ``PF`` (without
+    one) with no constraint and no constraint query; see :class:`FeasibilityModel`. The
+    ``max_model_fits`` and ``max_acquisition_rows`` budgets count the model fits and the scored
+    acquisition rows, and a denied fit or row request stops the run with MAX_MODEL_FITS or
+    MAX_ACQUISITION_ROWS. ``warm_start_hyperparameters`` starts each refit at the previous fitted
+    values of the same response. The result reports ``model_fits`` and ``acquisition_rows``.
 
     Parameters
     ----------
@@ -776,7 +1013,12 @@ def bayesian_optimization(
         custom acquisition optimizer, or a ``model_trainer`` that returns a
         :class:`GaussianProcess` of another family than ``kernel='squared_exponential'`` with
         ``basis='constant'``. ``acquisition_optimizer`` returns a design that is not one finite
-        vector of the problem width; a numeric string or None gives this error.
+        vector of the problem width; a numeric string or None gives this error. With
+        ``modeled_feasibility``: a problem without a constraint source or with an equality source
+        raises before any callback; a combined constraint callback whose evaluated initial
+        residuals hold an equality column or no inequality column raises after the initial
+        evaluation and before any model fit, because only then are its column counts known.
+        ``warm_start_hyperparameters`` with a ``model_trainer`` raises before any callback.
     """
 
     options = BayesianOptions() if options is None else options
@@ -785,6 +1027,15 @@ def bayesian_optimization(
         np.isfinite(problem.bounds.upper)
     ):
         raise ValueError("Bayesian optimization requires finite bounds.")
+    if options.modeled_feasibility:
+        # The sources decide before any callback. A combined callback shows its column counts
+        # only after the initial evaluation, which is checked there.
+        _check_modeled_feasibility_sources(problem)
+    if options.warm_start_hyperparameters and model_trainer is not None:
+        raise ValueError(
+            "warm_start_hyperparameters applies to the built-in model fit; a model_trainer owns "
+            "its fitting policy."
+        )
     # Convert the rng control once and keep the state before the first draw for replay.
     generator = np.random.default_rng(options.rng)
     initial_rng_state = copy.deepcopy(generator.bit_generator.state)
@@ -808,16 +1059,88 @@ def bayesian_optimization(
         constraints = _constraint_values(problem, points)
     except EvaluationBudgetExceededError as error:
         return _denied_initial_bayesian_result(problem, points, error, options, initial_rng_state)
+    if options.modeled_feasibility:
+        _check_modeled_feasibility_columns(constraints)
     best_index, feasible_exists = _best_index(objectives, constraints, options.constraint_tolerance)
     best_point, best_objective_value = points[best_index].copy(), float(objectives[best_index])
     initial_point, initial_objective_value = best_point.copy(), best_objective_value
+    # Work counters of the surrogate. Each fit of one response column is one model fit; each
+    # design at which the search score is evaluated is one acquisition row.
+    model_fits = 0
+    acquisition_rows = 0
+    rows_denied = False
+    # Last built-in fit of each response, the start of its next fit with warm starts.
+    warm_starts: dict[_ResponseKey, GaussianProcess] = {}
+
+    def train(
+        train_points: FloatArray, values: FloatArray, response: _ResponseKey
+    ) -> tuple[SurrogateModel, int]:
+        """Fit one response column, count the fit, and keep its warm start.
+
+        Parameters
+        ----------
+        train_points : FloatArray
+            All observed design rows, shape (n, n_variables).
+        values : FloatArray
+            Observed values of the response, shape (n,).
+        response : str or tuple[str, int]
+            ``"objective"``, ``("inequality", j)``, or ``("equality", j)``.
+
+        Returns
+        -------
+        model : SurrogateModel
+            Fitted model.
+        training_sample_count : int
+            Number of newest observations used by the fit.
+        """
+        nonlocal model_fits
+        model_fits += 1
+        fitted, count = _train_model(
+            train_points,
+            values,
+            options,
+            model_trainer,
+            previous=warm_starts.get(response) if options.warm_start_hyperparameters else None,
+        )
+        if options.warm_start_hyperparameters and isinstance(fitted, GaussianProcess):
+            warm_starts[response] = fitted
+        return fitted, count
+
+    def request_rows(count: int) -> None:
+        """Grant ``count`` acquisition rows, or deny the request before any evaluation.
+
+        Parameters
+        ----------
+        count : int
+            Number of designs that the next score evaluation scores.
+
+        Returns
+        -------
+        None
+            No return value; the granted rows join ``acquisition_rows``.
+
+        Raises
+        ------
+        _AcquisitionRowsDeniedError
+            The request exceeds the remaining rows of ``max_acquisition_rows``.
+        """
+        nonlocal acquisition_rows, rows_denied
+        if (
+            options.max_acquisition_rows is not None
+            and acquisition_rows + count > options.max_acquisition_rows
+        ):
+            rows_denied = True
+            raise _AcquisitionRowsDeniedError
+        acquisition_rows += count
+
     # Step 2: Fit models only when an acquisition needs them or retained output asks for them.
     # The model of the newest observations is current; a stale model is refit before use.
     model: SurrogateModel | None = None
     model_is_current = False
     training_sample_count: int | None = None
     if options.retain_surrogates:
-        model, training_sample_count = _train_model(points, objectives, options, model_trainer)
+        # The initial fit is always allowed: the budget is at least one.
+        model, training_sample_count = train(points, objectives, "objective")
         model_is_current = True
     initial_model = model
     history: list[BayesianIteration] = []
@@ -844,8 +1167,24 @@ def bayesian_optimization(
         if feasible_exists and best_objective_value <= options.objective_threshold:
             status = OptimizationStatus.OBJECTIVE_THRESHOLD
             break
+        if (
+            options.max_acquisition_rows is not None
+            and acquisition_rows >= options.max_acquisition_rows
+        ):
+            status = OptimizationStatus.MAX_ACQUISITION_ROWS
+            break
+        # The iteration needs one objective fit for a stale model and one fit per constraint
+        # model. It starts only when all of them fit the budget.
+        needed_fits = int(model is None or not model_is_current)
+        if options.modeled_feasibility:
+            needed_fits += constraints.inequality.shape[1]
+        elif options.use_surrogate_constraints and problem.has_constraints:
+            needed_fits += constraints.inequality.shape[1] + constraints.equality.shape[1]
+        if options.max_model_fits is not None and model_fits + needed_fits > options.max_model_fits:
+            status = OptimizationStatus.MAX_MODEL_FITS
+            break
         if model is None or not model_is_current:
-            model, training_sample_count = _train_model(points, objectives, options, model_trainer)
+            model, training_sample_count = train(points, objectives, "objective")
             model_is_current = True
         if iteration > 1:
             exploration = (
@@ -870,9 +1209,32 @@ def bayesian_optimization(
         # One optimizer output per trial start, in start order.
         optimizer_outputs: list[AcquisitionOptimizerOutput] = []
         bounds = list(zip(problem.bounds.lower, problem.bounds.upper, strict=True))
-        constraint_models = _constraint_models(constraints, points, options, model_trainer)
+        constraint_models = _constraint_models(
+            constraints,
+            points,
+            train,
+            fit_inequalities=options.use_surrogate_constraints or options.modeled_feasibility,
+            fit_equalities=options.use_surrogate_constraints,
+        )
+        feasibility_model = (
+            FeasibilityModel(
+                constraint_models[0],
+                _inequality_tolerances(constraints, options.constraint_tolerance),
+            )
+            if options.modeled_feasibility
+            else None
+        )
+        acquisition_kind: BayesianAcquisitionKind = (
+            "acquisition"
+            if feasibility_model is None
+            else "feasibility_weighted"
+            if feasible_exists
+            else "feasibility"
+        )
+        feasibility_values = np.full(options.trial_batch_size, np.nan)
         scipy_constraints: list[dict[str, object]] = []
-        if problem.has_constraints:
+        # Modeled feasibility replaces every constraint of the acquisition search.
+        if problem.has_constraints and feasibility_model is None:
             if options.use_surrogate_constraints:
                 inequality_models, equality_models = constraint_models
                 scipy_constraints.extend(
@@ -910,13 +1272,17 @@ def bayesian_optimization(
                             "fun": partial(_direct_constraint, problem=problem, group="equality"),
                         }
                     )
-        acquisition_objective = partial(
-            _negative_custom_acquisition,
+        search_score = partial(
+            _search_score,
             acquisition=acquisition,
             model=model,
             current_best=best_objective_value,
             exploration=exploration,
+            feasibility_model=feasibility_model,
+            feasible_exists=feasible_exists,
+            request_rows=request_rows,
         )
+        acquisition_objective = partial(_negative_search_score, search_score=search_score)
         # With the analytic option, SLSQP receives the value and the exact gradient together.
         value_and_gradient: Callable[[FloatArray], tuple[float, FloatArray]] | None = None
         if analytic_gradient:
@@ -929,11 +1295,15 @@ def bayesian_optimization(
                     f"{_ANALYTIC_FAMILY_TEXT}."
                 )
             value_and_gradient = partial(
-                _negative_acquisition_and_gradient,
-                acquisition=acquisition,
-                model=model,
-                current_best=best_objective_value,
-                exploration=exploration,
+                _counted_value_and_gradient,
+                function=partial(
+                    _negative_acquisition_and_gradient,
+                    acquisition=acquisition,
+                    model=model,
+                    current_best=best_objective_value,
+                    exploration=exploration,
+                ),
+                request_rows=request_rows,
             )
 
         # Direct acquisition constraint queries count toward the evaluation budget. A denied
@@ -966,20 +1336,21 @@ def bayesian_optimization(
                         ),
                         start,
                     )
+                if rows_denied:
+                    # A custom optimizer may catch the denial; the solver flag still decides.
+                    raise _AcquisitionRowsDeniedError
                 optimizer_outputs.append(output)
                 candidate_points[index] = np.clip(
                     output.design, problem.bounds.lower, problem.bounds.upper
                 )
                 if not analytic_gradient:
-                    improvements[index] = _as_real_scalar(
-                        acquisition(
-                            candidate_points[index], model, best_objective_value, exploration
-                        ),
-                        name="acquisition_function",
+                    improvements[index], feasibility_values[index] = search_score(
+                        candidate_points[index]
                     )
             if analytic_gradient:
                 # A built-in acquisition of a GaussianProcess scores each row independently, so
                 # one batched call scores every candidate.
+                request_rows(candidate_points.shape[0])
                 improvements = np.asarray(
                     acquisition(candidate_points, model, best_objective_value, exploration),
                     dtype=np.float64,
@@ -991,6 +1362,12 @@ def bayesian_optimization(
                 f"{error.requested_rows} rows during the acquisition search."
             )
             break
+        except _AcquisitionRowsDeniedError:
+            # The denied iteration keeps no record and does not count; its fits stay counted.
+            status = OptimizationStatus.MAX_ACQUISITION_ROWS
+            break
+        predicted_feasibility = None if feasibility_model is None else feasibility_values
+        retained_feasibility_model = feasibility_model if options.retain_surrogates else None
         if not np.all(np.isfinite(improvements)) or np.any(improvements < 0.0):
             raise ValueError(
                 "acquisition_function must return finite nonnegative predicted improvement."
@@ -1034,6 +1411,9 @@ def bayesian_optimization(
                 acquisition_optimizer_outputs=tuple(optimizer_outputs)
                 if options.retain_trial_points
                 else (),
+                acquisition_kind=acquisition_kind,
+                predicted_feasibility=predicted_feasibility,
+                previous_feasibility_model=retained_feasibility_model,
             )
             history.append(current_record)
             _retain_history(history, options.history_stride, options.history_limit)
@@ -1070,8 +1450,14 @@ def bayesian_optimization(
         # output; otherwise the next acquisition, if any, refits at its start.
         model_is_current = False
         record_training_count: int | None = None
-        if options.retain_surrogates:
-            model, training_sample_count = _train_model(points, objectives, options, model_trainer)
+        # A refit beyond the model-fit budget is skipped; the run stops after this record.
+        refit_denied = (
+            options.retain_surrogates
+            and options.max_model_fits is not None
+            and model_fits >= options.max_model_fits
+        )
+        if options.retain_surrogates and not refit_denied:
+            model, training_sample_count = train(points, objectives, "objective")
             model_is_current = True
             record_training_count = training_sample_count
         best_index, feasible_exists = _best_index(
@@ -1092,7 +1478,8 @@ def bayesian_optimization(
             predicted_improvement=improvements,
             evaluated_points=evaluate_points,
             evaluated_objectives=evaluate_objectives,
-            surrogate=model if options.retain_surrogates else None,
+            # A denied refit leaves no model that describes all observations.
+            surrogate=model if options.retain_surrogates and not refit_denied else None,
             previous_surrogate=previous_model if options.retain_surrogates else None,
             previous_best_value=previous_best_value,
             evaluation_offset=evaluation_offset,
@@ -1101,12 +1488,18 @@ def bayesian_optimization(
             acquisition_optimizer_outputs=tuple(optimizer_outputs)
             if options.retain_trial_points
             else (),
+            acquisition_kind=acquisition_kind,
+            predicted_feasibility=predicted_feasibility,
+            previous_feasibility_model=retained_feasibility_model,
         )
         completed_iterations = iteration
         history.append(current_record)
         _retain_history(history, options.history_stride, options.history_limit)
         if options.stop_callback is not None and options.stop_callback(current_record):
             status = OptimizationStatus.STOPPED
+            break
+        if refit_denied:
+            status = OptimizationStatus.MAX_MODEL_FITS
             break
     if (
         status is OptimizationStatus.MAX_ITERATIONS
@@ -1115,8 +1508,8 @@ def bayesian_optimization(
     ):
         status = OptimizationStatus.OBJECTIVE_THRESHOLD
     # The returned model must describe all observations. With retained models, every batch was
-    # refit; without them, no model is stored.
-    final_model = model if options.retain_surrogates else None
+    # refit unless the model-fit budget denied the refit; without them, no model is stored.
+    final_model = model if options.retain_surrogates and model_is_current else None
 
     # Step 4: Optionally replace the selected observation by a fresh complete observation.
     # For a noisy or stateful objective, only a fresh observation shows that the returned design
@@ -1179,6 +1572,10 @@ def bayesian_optimization(
             "The fresh final objective is above the threshold, so it withdraws the earlier "
             "objective-threshold success."
         ),
+        OptimizationStatus.MAX_MODEL_FITS: "The model-fit budget denied a model fit.",
+        OptimizationStatus.MAX_ACQUISITION_ROWS: (
+            "The acquisition-row budget denied an acquisition request."
+        ),
     }
     return BayesianOptimizationResult(
         problem=problem,
@@ -1216,6 +1613,8 @@ def bayesian_optimization(
         initial_rng_state=initial_rng_state,
         training_sample_count=training_sample_count,
         final_reevaluated=final_reevaluated,
+        model_fits=model_fits,
+        acquisition_rows=acquisition_rows,
     )
 
 
@@ -3052,15 +3451,18 @@ def _best_index(
 def _constraint_models(
     constraints: ConstraintValues,
     points: FloatArray,
-    options: BayesianOptions,
-    model_trainer: ModelTrainer | None,
+    train: Callable[[FloatArray, FloatArray, _ResponseKey], tuple[SurrogateModel, int]],
+    *,
+    fit_inequalities: bool,
+    fit_equalities: bool,
 ) -> tuple[tuple[SurrogateModel, ...], tuple[SurrogateModel, ...]]:
-    """Return one fitted Gaussian-process model per constraint column when enabled.
+    """Return one fitted model per requested constraint column.
 
-    If use_surrogate_constraints is false, the function returns two empty tuples. Otherwise, it
-    fits inequality and equality columns separately using the shared training policy, including
-    the ``max_training_samples`` window. Their predicted means restrict acquisition but do not
-    guarantee actual feasibility.
+    Surrogate constraints fit the inequality and the equality columns; modeled feasibility fits
+    the inequality columns only. Each fit uses the shared training policy of the objective
+    model, including the ``max_training_samples`` window and the warm start, and counts as one
+    model fit. The predicted means or probabilities guide the acquisition but do not guarantee
+    actual feasibility.
 
     Parameters
     ----------
@@ -3068,36 +3470,50 @@ def _constraint_models(
         Observed residuals, one row per row of ``points``.
     points : FloatArray
         Observed design rows, shape (n_observations, n_variables).
-    options : BayesianOptions
-        Surrogate switch and Gaussian-process settings.
-    model_trainer : ModelTrainer | None
-        Caller-supplied fitting callback, or None for the built-in fit.
+    train : Callable
+        Counting fit of one response column: ``train(points, values, response)``.
+    fit_inequalities, fit_equalities : bool, keyword-only
+        Whether to fit the inequality and the equality columns.
 
     Returns
     -------
     tuple[tuple[SurrogateModel, ...], tuple[SurrogateModel, ...]]
-        One model per inequality column and one per equality column, or two empty tuples.
+        One model per fitted inequality column and one per fitted equality column; an empty
+        tuple for a group that is not fitted.
     """
-    if not options.use_surrogate_constraints:
-        return (), ()
-    inequality = tuple(
-        _train_model(points, constraints.inequality[:, index], options, model_trainer)[0]
-        for index in range(constraints.inequality.shape[1])
+    inequality = (
+        tuple(
+            train(points, constraints.inequality[:, index], ("inequality", index))[0]
+            for index in range(constraints.inequality.shape[1])
+        )
+        if fit_inequalities
+        else ()
     )
-    equality = tuple(
-        _train_model(points, constraints.equality[:, index], options, model_trainer)[0]
-        for index in range(constraints.equality.shape[1])
+    equality = (
+        tuple(
+            train(points, constraints.equality[:, index], ("equality", index))[0]
+            for index in range(constraints.equality.shape[1])
+        )
+        if fit_equalities
+        else ()
     )
     return inequality, equality
 
 
-def _fit_model(points: FloatArray, values: FloatArray, options: BayesianOptions) -> GaussianProcess:
+def _fit_model(
+    points: FloatArray,
+    values: FloatArray,
+    options: BayesianOptions,
+    previous: GaussianProcess | None = None,
+) -> GaussianProcess:
     """Fit one Gaussian-process model under the shared Bayesian settings.
 
     The function passes the starting values, the fitting switch, the noise lower bound, the
     solver budget, the likelihood gradient choice, and the kernel and basis family to
-    :meth:`GaussianProcess.fit`. The same policy applies to objective and surrogate-constraint
-    columns.
+    :meth:`GaussianProcess.fit`. The same policy applies to objective and constraint columns.
+    With ``previous`` (a warm start), the fitted ``length_scale``, ``signal_variance``,
+    ``noise``, and, for the rational-quadratic kernel, ``rational_quadratic_alpha`` of the
+    previous fit replace the configured start values.
 
     Parameters
     ----------
@@ -3108,6 +3524,8 @@ def _fit_model(points: FloatArray, values: FloatArray, options: BayesianOptions)
     options : BayesianOptions
         Kernel starting values, fitting switch, noise lower bound, iteration budget,
         likelihood gradient choice, and family.
+    previous : GaussianProcess | None, default=None
+        Previous fit of the same response, or None for the configured start values.
 
     Returns
     -------
@@ -3118,16 +3536,20 @@ def _fit_model(points: FloatArray, values: FloatArray, options: BayesianOptions)
     return GaussianProcess.fit(
         points,
         values,
-        length_scale=options.kernel_length_scale,
-        signal_variance=options.signal_variance,
-        noise=options.noise,
+        length_scale=options.kernel_length_scale if previous is None else previous.length_scale,
+        signal_variance=(options.signal_variance if previous is None else previous.signal_variance),
+        noise=options.noise if previous is None else previous.noise,
         optimize_hyperparameters=options.fit_hyperparameters,
         noise_standard_deviation_lower_bound=options.noise_standard_deviation_lower_bound,
         max_iterations=options.hyperparameter_max_iterations,
         likelihood_gradient=options.likelihood_gradient,
         kernel=options.kernel,
         basis=options.basis,
-        rational_quadratic_alpha=options.rational_quadratic_alpha,
+        rational_quadratic_alpha=(
+            previous.rational_quadratic_alpha
+            if previous is not None and options.kernel == "rational_quadratic"
+            else options.rational_quadratic_alpha
+        ),
     )
 
 
@@ -3136,6 +3558,8 @@ def _train_model(
     values: FloatArray,
     options: BayesianOptions,
     model_trainer: ModelTrainer | None,
+    *,
+    previous: GaussianProcess | None = None,
 ) -> tuple[SurrogateModel, int]:
     """Fit a built-in or caller-supplied model to the newest observations.
 
@@ -3156,6 +3580,8 @@ def _train_model(
         Settings passed to the built-in fit or to ``model_trainer``.
     model_trainer : ModelTrainer | None
         Caller-supplied fitting callback, or None.
+    previous : GaussianProcess | None, default=None, keyword-only
+        Previous built-in fit of the same response, the start of a warm-started fit.
 
     Returns
     -------
@@ -3177,7 +3603,7 @@ def _train_model(
     )
     window_points, window_values = points[-count:], values[-count:]
     model = (
-        _fit_model(window_points, window_values, options)
+        _fit_model(window_points, window_values, options, previous)
         if model_trainer is None
         else model_trainer(window_points.copy(), window_values.copy(), options)
     )
@@ -3404,48 +3830,213 @@ def _custom_optimizer_output(returned: object, start: FloatArray) -> Acquisition
     return AcquisitionOptimizerOutput(design=design) if output is None else output
 
 
-def _negative_custom_acquisition(
+class _AcquisitionRowsDeniedError(Exception):
+    """Signal that the acquisition-row budget denied a score request of the current iteration.
+
+    The solver raises it before the denied rows are evaluated and catches it around the
+    acquisition search, so the iteration keeps no record and the run ends with
+    MAX_ACQUISITION_ROWS.
+    """
+
+
+def _check_modeled_feasibility_sources(problem: OptimizationProblem) -> None:
+    """Require inequality constraint sources only, before any callback runs.
+
+    The residual groups of a problem are known before evaluation for linear rows and for the
+    separate ``inequality`` and ``equality`` callbacks. A ``combined`` callback returns both
+    groups, so its column counts are checked after the initial evaluation
+    (:func:`_check_modeled_feasibility_columns`).
+
+    Parameters
+    ----------
+    problem : OptimizationProblem
+        Problem of the run.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Raises
+    ------
+    ValueError
+        The problem has an equality source, or no constraint source.
+    """
+    linear = problem.linear_constraints
+    nonlinear = problem.constraints
+    has_equality_rows = (
+        linear is not None
+        and linear.equality_matrix is not None
+        and np.asarray(linear.equality_matrix).shape[0] > 0
+    )
+    if has_equality_rows or (nonlinear is not None and nonlinear.equality is not None):
+        raise ValueError("modeled_feasibility supports inequality constraints only.")
+    if not problem.has_constraints:
+        raise ValueError("modeled_feasibility requires inequality constraints.")
+
+
+def _check_modeled_feasibility_columns(constraints: ConstraintValues) -> None:
+    """Require evaluated inequality columns and no equality column, before any model fit.
+
+    Parameters
+    ----------
+    constraints : ConstraintValues
+        Evaluated residuals of the initial observations.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Raises
+    ------
+    ValueError
+        The residuals hold an equality column, or no inequality column.
+    """
+    if constraints.equality.shape[1]:
+        raise ValueError("modeled_feasibility supports inequality constraints only.")
+    if not constraints.inequality.shape[1]:
+        raise ValueError("modeled_feasibility requires inequality constraints.")
+
+
+def _inequality_tolerances(constraints: ConstraintValues, override: float | None) -> FloatArray:
+    """Return the acceptance tolerance of each inequality column.
+
+    The rule is that of :meth:`ConstraintValues.feasible`: an explicit ``override`` applies to
+    every column; otherwise each column keeps its source tolerance, and a column without one
+    uses ``DEFAULT_CONSTRAINT_TOLERANCE`` (``1e-6``).
+
+    Parameters
+    ----------
+    constraints : ConstraintValues
+        Observed residuals with their source tolerances.
+    override : float | None
+        ``BayesianOptions.constraint_tolerance``.
+
+    Returns
+    -------
+    FloatArray
+        One finite nonnegative tolerance per inequality column.
+    """
+    source = constraints.inequality_tolerance if override is None else override
+    if source is None:
+        source = DEFAULT_CONSTRAINT_TOLERANCE
+    count = constraints.inequality.shape[1]
+    return np.broadcast_to(np.asarray(source, dtype=np.float64), (count,)).copy()
+
+
+def _search_score(
     point: FloatArray,
     *,
     acquisition: AcquisitionFunction,
     model: SurrogateModel,
     current_best: float,
     exploration: float,
-) -> float:
-    """Return the negative scalar acquisition at one design.
+    feasibility_model: FeasibilityModel | None,
+    feasible_exists: bool,
+    request_rows: Callable[[int], None],
+) -> tuple[float, float]:
+    """Return the search score of one design and its probability of feasibility.
 
-    The function passes point, model, current_best, and exploration to the selected acquisition
-    callback. The sign change converts acquisition maximization to the solver's minimization
-    convention.
+    The function first requests one acquisition row, so a denied request evaluates nothing.
+    Without a feasibility model, the score is the acquisition. With one, it is the acquisition
+    times the probability of feasibility when a feasible observation exists, and the
+    probability alone otherwise. The probability at the same design belongs to the same row.
 
     Parameters
     ----------
     point : FloatArray
         Design vector, shape (n_variables,).
     acquisition : AcquisitionFunction
-        Custom acquisition callback; larger values are better.
+        Acquisition callback; larger values are better.
     model : SurrogateModel
-        Model fitted before this acquisition.
+        Objective model fitted before this acquisition.
     current_best : float
-        Objective of the incumbent (best candidate so far): the lowest feasible observed
-        objective, or the lowest observed objective when no observation is feasible.
+        Objective of the incumbent: the lowest feasible observed objective, or the lowest
+        observed objective when no observation is feasible.
     exploration : float
         Exploration offset of this iteration.
+    feasibility_model : FeasibilityModel | None
+        Inequality models of this iteration, or None without modeled feasibility.
+    feasible_exists : bool
+        Whether a feasible observation exists.
+    request_rows : Callable[[int], None]
+        Grants rows or raises when the acquisition-row budget denies them.
 
     Returns
     -------
-    float
-        Negative acquisition value.
+    score : float
+        Search score of the design; larger is better.
+    feasibility : float
+        Probability of feasibility of the design, or NaN without a feasibility model.
 
     Raises
     ------
     TypeError, ValueError
-        The callback does not return one real scalar.
+        The acquisition does not return one real scalar, or a feasibility model predicts an
+        invalid value.
+    _AcquisitionRowsDeniedError
+        The acquisition-row budget denies the row.
     """
-
-    return -_as_real_scalar(
+    request_rows(1)
+    if feasibility_model is None:
+        value = _as_real_scalar(
+            acquisition(point, model, current_best, exploration), name="acquisition_function"
+        )
+        return value, np.nan
+    feasibility = float(feasibility_model.probability(point)[0])
+    if not feasible_exists:
+        return feasibility, feasibility
+    value = _as_real_scalar(
         acquisition(point, model, current_best, exploration), name="acquisition_function"
     )
+    return value * feasibility, feasibility
+
+
+def _negative_search_score(
+    point: FloatArray, *, search_score: Callable[[FloatArray], tuple[float, float]]
+) -> float:
+    """Return the negative search score of one design for the minimizing optimizer.
+
+    Parameters
+    ----------
+    point : FloatArray
+        Design vector, shape (n_variables,).
+    search_score : Callable[[FloatArray], tuple[float, float]]
+        :func:`_search_score` with the settings of the iteration.
+
+    Returns
+    -------
+    float
+        Negative search score; the sign change converts maximization to minimization.
+    """
+    return -search_score(point)[0]
+
+
+def _counted_value_and_gradient(
+    point: FloatArray,
+    *,
+    function: Callable[[FloatArray], tuple[float, FloatArray]],
+    request_rows: Callable[[int], None],
+) -> tuple[float, FloatArray]:
+    """Request one acquisition row, then return the analytic value and gradient of the score.
+
+    Parameters
+    ----------
+    point : FloatArray
+        Design vector, shape (n_variables,).
+    function : Callable[[FloatArray], tuple[float, FloatArray]]
+        Negative built-in acquisition with its exact gradient.
+    request_rows : Callable[[int], None]
+        Grants rows or raises when the acquisition-row budget denies them.
+
+    Returns
+    -------
+    tuple[float, FloatArray]
+        Value and gradient of ``function`` at ``point``.
+    """
+    request_rows(1)
+    return function(point)
 
 
 def _negative_acquisition_and_gradient(
@@ -3461,8 +4052,9 @@ def _negative_acquisition_and_gradient(
     Behavior. The function evaluates :func:`expected_improvement` or
     :func:`probability_of_improvement` at one design with the latent prediction of a
     :class:`GaussianProcess`, and returns the negated value and gradient for SLSQP
-    minimization (``jac=True``). The value equals the negated acquisition of
-    :func:`_negative_custom_acquisition`. The zero-deviation branches keep the deterministic
+    minimization (``jac=True``). The value equals the negated search score of
+    :func:`_search_score` without modeled feasibility. The zero-deviation branches keep the
+    deterministic
     limits of the two acquisitions.
 
     Theory. With the improvement ``I = current_best - mean - exploration``, the deviation

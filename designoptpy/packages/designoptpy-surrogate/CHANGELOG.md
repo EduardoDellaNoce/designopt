@@ -487,6 +487,18 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   trace. The count includes such rounds, excludes the rounds that the cadences skip (they call no strategy and make no
   record), and does not depend on `retain_trace`. With a retained trace it equals `len(iterations)`. DesignOptRs
   `LearningWorkflowResult::proposal_rounds` has the same meaning.
+- `BayesianUncertaintyResult.proposal_rounds` and `SvmActiveLearningResult.proposal_rounds` (new, default 0, placed after
+  `completed_rounds`): the rounds of `train_bayesian_uncertainty` and `train_svm_active` that passed the budget check and
+  requested proposals, also a final round without a novel design. The retry pool of an SVM round belongs to its round. The
+  count does not depend on `retain_trace`; with a retained trace it equals `len(iterations)`. Before, both results
+  reported only `completed_rounds`, so the final empty round was visible only in a retained trace.
+- `AcquisitionOptimizationResult.trials` (new last field, default `None`): the per-start records of a batch result, one
+  single-design record per start in row order, each with that start's own `converged`, `termination_reason`,
+  `predictor_rows`, `optimizer_iterations`, and `status_codes`. `scipy_uncertainty_optimizer` fills it, so
+  `BayesianMeasureSelection.optimizer_result.trials` of `train_bayesian_uncertainty` keeps the evidence of every start of
+  every measure and round. Before, the optimizer returned only the combined record (all-converged flag, summed rows and
+  iterations, concatenated codes), and the per-start reports were lost. The combined fields and the designs do not change. A
+  `trials` value that is not one record per design row, in row order, raises `ValueError`.
 - `CandidateSelection.proposed_candidates` and `novel_candidates` (new, default None): `sample_limit_random` and
   `sample_exploration_random` report the drawn pool size and the pool rows left after the novelty filter on every
   returned selection, also on an empty one. Before, a selection did not show how many pool rows were already known, so

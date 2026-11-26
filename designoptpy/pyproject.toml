@@ -110,6 +110,7 @@ files = [
     "apps/designoptpy-xray/src",
     "examples/application_examples/*.py",
     "examples/simple_examples/*.py",
+    "examples/research_studies/*.py",
     "examples/tutorials/*.py",
     "noxfile.py",
     "tooling",
@@ -194,4 +195,4 @@ forbidden_modules = ["designoptpy.point", "designoptpy.surrogate", "designoptpy.
 name = "Libraries do not import workspace-only tools or examples"
 type = "forbidden"
 source_modules = ["designoptpy.core", "designoptpy.point", "designoptpy.surrogate", "designoptpy.sso", "designoptpy.truss"]
-forbidden_modules = ["tooling", "application_examples", "simple_examples", "tutorials"]
+forbidden_modules = ["tooling", "application_examples", "simple_examples", "tutorials", "research_studies"]

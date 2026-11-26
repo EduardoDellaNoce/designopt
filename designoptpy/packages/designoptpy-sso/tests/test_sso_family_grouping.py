@@ -10,6 +10,7 @@ a certified result proves that a group is infeasible.
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from typing import Never
@@ -4650,3 +4651,241 @@ def test_linear_program_evidence_reports_the_status_name() -> None:
     )
     assert no_program.row_count == 0
     assert no_program.solver_status is None
+
+
+# Two interval regions of the domain [0, 4] with the common bounds [1, 2], for the linear rows.
+_LINEAR_ROW_DOMAIN = Box([0.0], [4.0])
+_LINEAR_ROW_REGIONS = (
+    BoundingBoxRegion(_LINEAR_ROW_DOMAIN, Box([0.0], [2.0])),
+    BoundingBoxRegion(_LINEAR_ROW_DOMAIN, Box([1.0], [3.0])),
+)
+
+
+@pytest.mark.parametrize(
+    ("settings", "design", "reason", "member_rows"),
+    [
+        pytest.param(
+            {"known_designs": [[1.5], [1.2], [2.5]], "linear_inequalities": ([[1.0]], [1.3])},
+            [1.2],
+            "existing-design",
+            1,
+            id="L1-inequality",
+        ),
+        pytest.param(
+            {"known_designs": [[1.5], [1.2]], "linear_equalities": ([[1.0]], [1.2000005])},
+            [1.2],
+            "existing-design",
+            1,
+            id="L2-equality-within-the-allowance",
+        ),
+        pytest.param(
+            {
+                "known_designs": [[1.5], [1.2]],
+                "linear_equalities": ([[1.0]], [1.2000005]),
+                "feasibility_tolerance": 0.0,
+            },
+            [1.5],
+            "score-search-disabled",
+            0,
+            id="L3-equality-without-the-allowance",
+        ),
+    ],
+)
+def test_common_design_linear_rows_qualify_retained_designs(
+    settings: dict[str, object], design: list[float], reason: str, member_rows: int
+) -> None:
+    """Linear rows decide which known designs become the retained witness.
+
+    Parameters
+    ----------
+    settings : dict[str, object]
+        Known designs, linear rows, and an optional tolerance of the case.
+    design : list[float]
+        Expected witness (feasible cases) or diagnostic row (the miss).
+    reason : str
+        Expected reason of the result.
+    member_rows : int
+        Expected ``pooled_member_rows``: the pooled rows that pass bounds, membership, and the
+        linear rows.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    The common bounds are ``[1, 2]``, so ``2.5`` fails the bounds. Without rows the search
+    selects ``1.5``, the deepest row. The row ``x <= 1.3`` rejects ``1.5``, so ``1.2`` is the
+    only member row. The equality ``x = 1.2000005`` leaves ``1.2`` the residual ``5e-7``, which
+    the default allowance ``1e-6`` accepts and the allowance ``0`` rejects; the miss then keeps
+    the first pooled row as its diagnostic row. The score search and the linear program are
+    off. These are cases L1 to L3 of the reference vector
+    ``G342-common-design-linear-rows.json``.
+
+    Regression: linear rows ignored by the retained-row step, or applied without the
+    allowance.
+    """
+    result = find_common_design(
+        _LINEAR_ROW_REGIONS,
+        CommonDesignOptions(
+            check_existing_samples=False,
+            check_score_optimization=False,
+            check_with_linear_program=False,
+            **settings,  # type: ignore[arg-type]
+        ),
+    )
+    assert result.feasible is (reason == "existing-design")
+    assert result.reason == reason
+    assert result.design is not None
+    np.testing.assert_array_equal(result.design, design)
+    assert result.pooled_rows == len(settings["known_designs"])  # type: ignore[arg-type]
+    assert result.pooled_member_rows == member_rows
+
+
+@pytest.mark.parametrize(
+    ("settings", "outcome", "reason", "design"),
+    [
+        pytest.param(
+            {"linear_inequalities": ([[1.0]], [0.5])},
+            SearchOutcome.CERTIFIED_INFEASIBLE,
+            "linear-program-certificate",
+            None,
+            id="L4-certificate",
+        ),
+        pytest.param(
+            {"linear_inequalities": ([[1.0]], [1.25])},
+            SearchOutcome.FEASIBLE,
+            "linear-program",
+            [1.125],
+            id="L5-inequality-witness",
+        ),
+        pytest.param(
+            {"linear_equalities": ([[1.0]], [1.2])},
+            SearchOutcome.FEASIBLE,
+            "linear-program",
+            [1.2],
+            id="L6-equality-witness",
+        ),
+    ],
+)
+def test_common_design_linear_rows_reach_the_linear_program(
+    settings: dict[str, object],
+    outcome: SearchOutcome,
+    reason: str,
+    design: list[float] | None,
+) -> None:
+    """The linear-program test proves emptiness and centers its witness with the linear rows.
+
+    Parameters
+    ----------
+    settings : dict[str, object]
+        Linear rows of the case.
+    outcome : SearchOutcome
+        Expected outcome.
+    reason : str
+        Expected reason.
+    design : list[float] | None
+        Expected witness, or ``None`` for the certificate.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    The common bounds are ``[1, 2]``. The row ``x <= 0.5`` excludes the whole box, so the
+    Farkas certificate proves emptiness. The row ``x <= 1.25`` leaves ``[1, 1.25]``, whose
+    Chebyshev center is ``1.125``. The equality ``x = 1.2`` leaves one point. No known design
+    and no score search take part, so only the linear program can decide. These are cases L4
+    to L6 of the reference vector ``G342-common-design-linear-rows.json``.
+
+    Regression: the certificate or the witness check ignores the linear rows.
+    """
+    result = find_common_design(
+        _LINEAR_ROW_REGIONS,
+        CommonDesignOptions(
+            check_existing_samples=False,
+            check_score_optimization=False,
+            **settings,  # type: ignore[arg-type]
+        ),
+    )
+    assert result.outcome is outcome
+    assert result.reason == reason
+    if design is None:
+        assert result.design is None
+    else:
+        assert result.design is not None
+        np.testing.assert_allclose(result.design, design, rtol=0.0, atol=1e-9)
+
+
+def test_score_search_respects_and_reports_linear_rows() -> None:
+    """The score search sees the linear rows, and its checks report them with their residuals.
+
+    No call-time inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Without known designs the start is the bound midpoint ``1.5``. The row ``x <= 1.1``
+    rejects it with the residual ``0.4`` (reason ``"linear-inequality"``), and the solver moves
+    to ``[1, 1.1]``. The row ``max * x <= -max`` overflows to ``+inf`` at every design of
+    ``[1, 2]``: the solver receives the placeholder ``+1`` and raises nothing, and the checks
+    reject both points with ``"nonfinite-linear-residual"``, so the search is a miss. The
+    linear program is off. These are cases L7 and L8 of the specification.
+
+    Regression: the solver does not see the rows, the start passes a violated row, or an
+    overflowing residual raises or certifies a point.
+    """
+    options = CommonDesignOptions(check_existing_samples=False, check_with_linear_program=False)
+    found = find_common_design(
+        _LINEAR_ROW_REGIONS, replace(options, linear_inequalities=([[1.0]], [1.1]))
+    )
+    assert found.feasible
+    assert found.reason == "score-search-proposal"
+    assert found.design is not None
+    assert 1.0 <= found.design[0] <= 1.1 + 1e-6
+    assert found.evidence is not None
+    assert found.evidence.incumbent.rejection_reason == "linear-inequality"
+    assert found.evidence.incumbent.linear_inequality is not None
+    np.testing.assert_allclose(found.evidence.incumbent.linear_inequality, [0.4], atol=1e-12)
+    assert found.evidence.incumbent.linear_equality is None
+    huge = sys.float_info.max
+    missed = find_common_design(
+        _LINEAR_ROW_REGIONS, replace(options, linear_inequalities=([[huge]], [-huge]))
+    )
+    assert missed.search_miss
+    assert missed.reason == "score-search-miss"
+    assert missed.evidence is not None
+    assert missed.evidence.incumbent.rejection_reason == "nonfinite-linear-residual"
+    assert missed.evidence.incumbent.linear_inequality is not None
+    np.testing.assert_array_equal(missed.evidence.incumbent.linear_inequality, [np.inf])
+
+
+def test_linear_rows_must_match_the_region_width() -> None:
+    """Linear rows with another column count than the regions raise before any search step.
+
+    No call-time inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    The regions have one coordinate and the row has two columns. The check runs before the
+    bound intersection, so it does not depend on the regions overlapping.
+
+    Regression: a row of the wrong width reaches the solver or the linear program.
+    """
+    with pytest.raises(ValueError, match="one column per design variable"):
+        find_common_design(
+            _LINEAR_ROW_REGIONS,
+            CommonDesignOptions(linear_inequalities=([[1.0, 2.0]], [1.0])),
+        )

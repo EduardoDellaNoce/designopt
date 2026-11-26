@@ -56,6 +56,14 @@ This distribution provides truss analysis, plotting, and parametric design model
   its start. Before, only `two_bar_definition` existed; `truss_topology("2-bar-planar").definition` equals it.
   Limit: `trimming_passes` is text with the SSO `TrimmingPasses` spelling, because the truss package does not import
   the SSO package.
+- New research table `truss_topology_tuning(name, *, study)` in `designoptpy.truss.topologies`, exported from
+  `designoptpy.truss` with `TrussTopologyTuning`, `TrussTuningStudy`, and `TRUSS_TUNING_STUDIES`. It returns the SSO
+  settings of research runs on a library topology: `maximum_iterations_per_phase` (the limit of each SSO phase),
+  `growth_rate`, and `trimming_passes`, for 17 pairs of a study (`"bar-properties"` or `"movable-nodes"`) and a topology.
+  Before, only the teaching catalogues held per-topology settings, and their values differ (for example 200 instead of
+  300 iterations per phase for `18-bar-planar` in the bar-property study). An unknown study or topology name, or a pair
+  without values, raises `ValueError` that lists the valid names; no pair falls back to a default. Limit: the values are
+  selected constants of research runs and do not guarantee convergence.
 - New evaluator `evaluate_truss_bar_properties_movable_nodes`: each design row holds the radius, wall thickness, and
   Young's modulus of every bar, then the movable node coordinates, so one design chooses both. Before, an evaluator
   took either tube properties on a fixed geometry or fixed bar properties with movable nodes. `density`,

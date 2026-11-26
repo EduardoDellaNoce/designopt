@@ -10,26 +10,28 @@ every variant's region. Such a design is a witness of the shared feasibility.
 1. The search intersects the declared design bounds and the membership boxes of the regions.
    An empty box certifies that the regions share no admissible design.
 2. It verifies known designs and retained inside samples. It keeps the best-ranked verified
-   row as the retained witness.
+   row as the retained witness. A verified row also passes the optional linear rows.
 3. Unless disabled, it runs one local solve inside the box, by default SciPy Sequential Least
    Squares Programming (SLSQP). The solver minimizes the membership-signed cumulative score
-   subject to the user constraints and the same score as a membership inequality. The search
-   then verifies the start and the proposal independently.
+   subject to the user constraints, the same score as a membership inequality, and the
+   optional linear rows. The search then verifies the start and the proposal independently.
 4. It keeps the retained witness unless the verified refinement has a strictly lower score.
 5. Without a witness, when every region is a planar or a bounding-box region, one linear
-   program decides the polyhedral intersection (:mod:`.polyhedral`): its point (the Chebyshev
-   center of an interior test or the minimax point of an undecided test) is verified like any
-   witness, and a checked Farkas certificate proves emptiness.
+   program decides the polyhedral intersection (:mod:`.polyhedral`) with the linear rows and
+   the physical rows: its point (the Chebyshev center of an interior test or the minimax point
+   of an undecided test) is verified like any witness, and a checked Farkas certificate proves
+   emptiness.
 
 A product's solution space lies inside its declared design space, so a shared design must lie in
 every member's declared ``bounds``. A membership box is a box outside which a region's
 ``classify`` accepts no design. A witness therefore lies in both boxes of every member, and an
 empty intersection of these boxes certifies that the family problem has no shared design.
 
-A design is accepted only after it lies in the exact bounds, every region accepts it, and the
-user constraints hold within ``feasibility_tolerance``. The score guides the search; region
-membership decides. A finite search that finds no witness is a search miss: it proves nothing
-about the intersection.
+A design is accepted only after it lies in the exact bounds, its linear rows
+(``linear_inequalities`` and ``linear_equalities`` of :class:`CommonDesignOptions`) hold, every
+region accepts it, and the user constraints hold within ``feasibility_tolerance``. The score
+guides the search; region membership decides. A finite search that finds no witness is a search
+miss: it proves nothing about the intersection.
 
 Grouping and optimization workflows query many variant subsets. ``_SubsetSearch`` answers those
 queries with :func:`find_common_design` or a caller-supplied finder, verifies every claimed
@@ -61,7 +63,10 @@ from designoptpy.sso.family.polyhedral import (
 )
 from designoptpy.sso.family.search_adapters import (
     BoundedOptimizer,
+    LinearRows,
     _inequality_values,
+    _linear_check,
+    _linear_rows,
     _remembered,
     _solve_bounded_subproblem,
     scipy_bounded_optimizer,
@@ -774,9 +779,11 @@ class CommonDesignOptions(ImmutableArrayRecord):
         best verified row, or the first pooled row when no row passes. Without pooled rows, the
         search starts from the bound midpoint.
     feasibility_tolerance : float, default=1e-6
-        Absolute allowance of the physical inequality residuals and the solver residuals at
-        verification: a residual ``r`` passes when ``r <= feasibility_tolerance``. Bounds and
-        region membership have no allowance.
+        Absolute allowance of the physical inequality residuals, the linear residuals of
+        ``linear_inequalities`` and ``linear_equalities``, and the solver residuals at
+        verification: an inequality residual ``r`` passes when ``r <= feasibility_tolerance``,
+        an equality residual when ``|r| <= feasibility_tolerance``. Bounds and region
+        membership have no allowance.
     cancellation : callable | None
         Predicate checked before each scoring step: the batch of known and retained rows, and
         every row that the solver or the verification scores. A stopped search keeps its
@@ -795,6 +802,24 @@ class CommonDesignOptions(ImmutableArrayRecord):
         physical residual is the facet residual, so they meet the rows only within the
         tolerance. The linear program relaxes each row by this allowance; the witness check
         still calls ``constraint_function``. Default ``None``.
+    linear_inequalities : tuple[FloatArray, FloatArray] | None
+        Hard linear requirements ``A @ x <= b`` of every witness, within
+        ``feasibility_tolerance``: a design passes when every residual ``A @ x - b`` is finite
+        and at most ``feasibility_tolerance``. ``A`` needs one column per design variable and
+        one ``b`` per row. The rows qualify the known designs and retained samples, constrain
+        the score search, decide the verification of every point (reasons
+        ``"nonfinite-linear-residual"`` and ``"linear-inequality"``), and enter the
+        linear-program test before the physical rows. ``physical_linear_inequalities`` stays a
+        description of the physical constraint for the linear program only. The
+        product-family cost searches reject options that set this field, because they take
+        their linear rows per sharing assignment; the grouping searches keep the rows. Default
+        ``None``.
+    linear_equalities : tuple[FloatArray, FloatArray] | None
+        Hard linear requirements ``E @ x = e`` of every witness: a design passes when every
+        residual ``E @ x - e`` is finite and at most ``feasibility_tolerance`` in magnitude
+        (reason ``"linear-equality"``). The linear-program test receives them as equality rows.
+        Otherwise as ``linear_inequalities``, also the rule of the family cost searches.
+        Default ``None``.
     reuse_observations : bool, default=True
         Whether one search scores each distinct design row once (exact observation reuse). The
         solver requests the objective and the inequalities at the same points, and the result
@@ -846,7 +871,10 @@ class CommonDesignOptions(ImmutableArrayRecord):
         ``existing_sample_ranking`` is unknown, ``initial_design`` is not a finite vector,
         ``feasibility_tolerance`` is negative or not finite, or ``variant_score_policy`` comes
         with ``use_variant_score=False`` or with a ``score_function``. The policy would be an
-        unused input in both cases.
+        unused input in both cases. Also if ``physical_linear_inequalities``,
+        ``linear_inequalities``, or ``linear_equalities`` is not a finite pair ``(A, b)`` with
+        one ``b`` per row. The column count is checked by the search, which knows the region
+        dimension.
 
     Notes
     -----
@@ -874,6 +902,8 @@ class CommonDesignOptions(ImmutableArrayRecord):
     cancellation: Callable[[], bool] | None = None
     check_with_linear_program: bool = True
     physical_linear_inequalities: tuple[FloatArray, FloatArray] | None = None
+    linear_inequalities: tuple[FloatArray, FloatArray] | None = None
+    linear_equalities: tuple[FloatArray, FloatArray] | None = None
     reuse_observations: bool = True
     linear_program_before_score_search: bool = False
     accept_linear_program_witness: bool = False
@@ -886,8 +916,9 @@ class CommonDesignOptions(ImmutableArrayRecord):
 
         The method reads ``score_optimizer``, optional ``membership_residual_function`` and
         ``cancellation``, the optional ``variant_score_policy`` with ``use_variant_score`` and
-        ``score_function``, ``existing_sample_ranking``, optional ``initial_design``, and
-        ``feasibility_tolerance``. Collaborators must be callable when supplied. A policy needs
+        ``score_function``, ``existing_sample_ranking``, optional ``initial_design``, the three
+        optional pairs of linear rows, and ``feasibility_tolerance``. Collaborators must be
+        callable when supplied. A policy needs
         the default variant score. Ranking is worst-case or cumulative; an initial design is a
         finite vector. The method normalizes the finite nonnegative feasibility tolerance and
         stores independent read-only option data. Valid settings alone do not prove a common
@@ -931,14 +962,8 @@ class CommonDesignOptions(ImmutableArrayRecord):
             raise ValueError(
                 "accept_linear_program_witness requires linear_program_before_score_search"
             )
-        if self.physical_linear_inequalities is not None:
-            matrix = as_float_array(self.physical_linear_inequalities[0], name="A")
-            vector = as_float_array(self.physical_linear_inequalities[1], name="b").reshape(-1)
-            if matrix.ndim != 2 or matrix.shape[0] != vector.size:
-                raise ValueError("physical_linear_inequalities must be (A, b) with one b per row")
-            if not (np.all(np.isfinite(matrix)) and np.all(np.isfinite(vector))):
-                raise ValueError("physical_linear_inequalities must be finite")
-            object.__setattr__(self, "physical_linear_inequalities", (matrix, vector))
+        for name in ("physical_linear_inequalities", "linear_inequalities", "linear_equalities"):
+            object.__setattr__(self, name, _linear_rows(getattr(self, name), name))
         object.__setattr__(
             self,
             "feasibility_tolerance",
@@ -957,40 +982,45 @@ def find_common_design(
 ) -> CommonDesignResult:
     """Find a design that lies in every region, or report why none was established.
 
-    The function works in four steps:
+    The function works in five steps:
 
     1. It intersects the declared bounds and the membership boxes of the regions (see
        :func:`common_bounds`). An empty intersection returns ``CERTIFIED_INFEASIBLE`` with
        reason ``"disjoint-bounds"``.
     2. It pools ``known_designs`` and, optionally, the retained inside samples. It keeps the
        first best-ranked verified row as the retained witness. A verified row lies in the exact
-       common bounds, every region accepts it, and its physical inequalities are at most
-       ``feasibility_tolerance``. The ranking is ``existing_sample_ranking``. The physical
+       common bounds, every region accepts it, its linear rows pass, and its physical
+       inequalities are at most ``feasibility_tolerance``. The ranking is
+       ``existing_sample_ranking``. The physical
        check visits the membership-valid rows in ranking order and stops at the first pass,
        because no later row can be selected. When no row passes, it keeps the first pooled row
        as an unverified diagnostic row. With ``stop_when_existing_feasible``, a retained
        witness ends the search. ``pooled_rows`` of the result counts the scored pooled rows,
-       and ``pooled_member_rows`` the rows inside the bounds with a signed score at most zero,
-       before the physical check.
+       and ``pooled_member_rows`` the rows inside the bounds with a signed score at most zero
+       and passing linear rows, before the physical check.
     3. Unless disabled, it runs the score search through the shared solve-and-verify step of
        :mod:`.search_adapters`. The start is ``initial_design``, else the retained witness or
        the diagnostic row clipped to the bounds, else the bound midpoint. The solver objective
        is the membership-signed optimization score. The solver inequalities are the physical
-       residuals, the same signed score, and the optional membership guidance columns, in this
-       order. The function verifies the start and the solver proposal: exact bounds,
-       membership in every region, and inequality residuals at most
-       ``feasibility_tolerance``. The verification is independent of the solver unless
-       ``reuse_observations`` is on (the default): then it reads the scores and residuals
-       that the solver observed at the same design, and membership classifies again.
+       residuals, the same signed score, the optional membership guidance columns, and the
+       linear inequality columns ``A @ x - b``, in this order; the linear equality columns
+       ``E @ x - e`` are the solver equalities. The function verifies the start and the solver
+       proposal: exact bounds, the linear rows, membership in every region, and inequality
+       residuals at most ``feasibility_tolerance``. The verification is independent of the
+       solver unless ``reuse_observations`` is on (the default): then it reads the scores and
+       residuals that the solver observed at the same design, and membership classifies
+       again.
     4. It keeps the retained witness unless the verified refinement has a strictly lower
        optimization score.
     5. Without a witness, and with ``check_with_linear_program``, it runs the linear-program
        intersection test when every region is a planar or a bounding-box region (see
-       :func:`~designoptpy.sso.family.polyhedral.polyhedral_intersection`). It verifies the
-       point of the test like any other witness (reason ``"linear-program"``): the Chebyshev
-       center of an interior test or the minimax point of an undecided test. The check is the
-       one of step 2: a membership-signed score at most zero, the exact common bounds, and the
-       physical residuals at most ``feasibility_tolerance``. A checked Farkas certificate
+       :func:`~designoptpy.sso.family.polyhedral.polyhedral_intersection`). The caller rows of
+       the test are ``linear_inequalities`` followed by ``physical_linear_inequalities``, and
+       ``linear_equalities``. It verifies the point of the test like any other witness (reason
+       ``"linear-program"``): the Chebyshev center of an interior test or the minimax point of
+       an undecided test. The check is the one of step 2: a membership-signed score at most
+       zero, the exact common bounds, the linear rows, and the physical residuals at most
+       ``feasibility_tolerance``. A checked Farkas certificate
        returns ``CERTIFIED_INFEASIBLE`` with reason ``"linear-program-certificate"``. Otherwise
        the search miss stands. The test also runs after a disabled score search.
        ``linear_program`` of the result keeps the evidence.
@@ -1027,7 +1057,9 @@ def find_common_design(
         Region data, known designs, scores, constraints, guidance residuals, solver proposals,
         or ``initial_design`` are invalid. ``initial_design`` must be a finite vector inside the
         common bounds. The function checks it after step 2, so an early stop at a retained
-        witness does not check it.
+        witness does not check it. Also if ``linear_inequalities`` or ``linear_equalities``
+        have another column count than the region dimension; this check runs before step 1, so
+        it also runs for disjoint bounds.
 
     Notes
     -----
@@ -1054,6 +1086,14 @@ def find_common_design(
     An intersection of zero volume, such as two regions that touch along a plane, is undecided;
     its minimax point lies on the shared plane, so the check makes it the witness when every
     region accepts it. The check trusts no LP output, so a verified point cannot be false.
+
+    The linear rows are requirements of every witness, unlike the physical rows, which only
+    describe the physical constraint for the linear program. Every step checks them with the
+    one allowance ``feasibility_tolerance``, so every returned witness satisfies them within
+    it. The certificate covers the same rows with the same allowance, so a certified empty
+    intersection excludes every design that the search could accept. A residual that
+    overflows rejects its design, because the computed value proves nothing about the exact
+    one: the rule is conservative.
     """
     return _find_common_design(regions, options)
 
@@ -1076,9 +1116,10 @@ def _find_common_design(
         Search settings; ``None`` uses the defaults.
     linear_program : PolyhedralIntersection | None, keyword-only
         Test of step 5 that an earlier search of the same regions returned in this call, or
-        ``None``. The test depends only on the regions, their common bounds,
-        ``physical_linear_inequalities``, and ``feasibility_tolerance``, so step 5 uses it
-        instead of a new linear program. Step 5 still checks the point of the stored test
+        ``None``. The test depends only on the regions, their common bounds, the caller rows
+        (``linear_inequalities`` followed by ``physical_linear_inequalities``, and
+        ``linear_equalities``), and ``feasibility_tolerance``, so step 5 uses it instead of a
+        new linear program. Step 5 still checks the point of the stored test
         again, the center of an interior test and the minimax point of an undecided test,
         because ``score_function`` and ``constraint_function`` can keep state.
 
@@ -1104,8 +1145,8 @@ class _PooledRows:
     rows : int
         Scored pooled rows: known designs plus retained inside samples.
     member_rows : int
-        Pooled rows inside the exact common bounds with a signed score at most zero, counted
-        before the physical check.
+        Pooled rows inside the exact common bounds with a signed score at most zero whose
+        linear rows pass, counted before the physical check.
     """
 
     rows: int = 0
@@ -1152,6 +1193,7 @@ def _search_common_design(
     # Validate the regions once; the scored rows below use them without further checks.
     dimension = _validate_regions(regions)
     _check_variant_weight_width(settings.variant_score_policy, len(regions))
+    _check_linear_row_width(settings, dimension)
     selected = tuple(regions)
     bounds = _bound_intersection(selected)
     if bounds is None:
@@ -1166,6 +1208,11 @@ def _search_common_design(
         )
     lower, upper = bounds
     tolerance = settings.feasibility_tolerance
+    # Caller rows of the linear-program test: the linear rows first, then the physical rows.
+    caller_inequalities, caller_equalities = _linear_program_rows(settings)
+    has_linear_rows = (
+        settings.linear_inequalities is not None or settings.linear_equalities is not None
+    )
     cancellation = settings.cancellation
     constraint_function = settings.constraint_function
     constraint_kwargs = dict(settings.constraint_options or {})
@@ -1343,6 +1390,28 @@ def _search_common_design(
         """
         return bool(_memberships_and_scores(selected, design[None, :], declared_boxes)[0][0])
 
+    def linear_rows_pass(design: FloatArray) -> bool:
+        """Return whether one design passes the linear rows of the options.
+
+        Parameters
+        ----------
+        design : ndarray of shape (n_dimensions,)
+            One finite candidate.
+
+        Returns
+        -------
+        bool
+            True when every linear residual is finite and every inequality and absolute
+            equality residual is at most ``feasibility_tolerance``; always true without rows.
+            The rule is the linear check of the score-search verification.
+        """
+        return (
+            _linear_check(
+                design, settings.linear_inequalities, settings.linear_equalities, tolerance
+            )[0]
+            is None
+        )
+
     def linear_program_step(miss: CommonDesignResult) -> CommonDesignResult:
         """Decide a search miss with the linear-program intersection test (step 5).
 
@@ -1367,14 +1436,15 @@ def _search_common_design(
                 selected,
                 lower,
                 upper,
-                physical_inequalities=settings.physical_linear_inequalities,
+                physical_inequalities=caller_inequalities,
+                physical_equalities=caller_equalities,
                 feasibility_tolerance=tolerance,
             )
             if linear_program is None
             else linear_program
         )
-        # The check trusts no LP output: the score, the exact bounds, and the physical
-        # residuals decide, as for every other witness candidate.
+        # The check trusts no LP output: the score, the exact bounds, the linear rows, and the
+        # physical residuals decide, as for every other witness candidate.
         design = _linear_program_candidate(test)
         if design is not None:
             try:
@@ -1382,7 +1452,12 @@ def _search_common_design(
             except _CommonDesignStopError as stop:
                 return replace(stopped(str(stop)), linear_program=test)
             in_bounds = bool(np.all((design >= lower) & (design <= upper)))
-            if signed <= 0.0 and in_bounds and bool(np.all(physical(design) <= tolerance)):
+            if (
+                signed <= 0.0
+                and in_bounds
+                and linear_rows_pass(design)
+                and bool(np.all(physical(design) <= tolerance))
+            ):
                 return CommonDesignResult(
                     True,
                     design,
@@ -1466,6 +1541,10 @@ def _search_common_design(
             return stopped(str(stop))
         # A signed score at or below zero means that every region accepts the row.
         valid = (signed <= 0.0) & np.all((pool >= lower) & (pool <= upper), axis=1)
+        if has_linear_rows:
+            # Each row uses the check of the verification, so a retained row passes it again.
+            for row in np.flatnonzero(valid):
+                valid[row] = linear_rows_pass(pool[row])
         # The counts describe the candidates before the physical check clears failing rows.
         pooled.rows = pool.shape[0]
         pooled.member_rows = int(np.count_nonzero(valid))
@@ -1474,7 +1553,7 @@ def _search_common_design(
         else:
             ranking = signed
         ranking = np.where(valid, -np.abs(ranking), np.inf)
-        # Without a physical constraint, every membership-valid row passes the physical check.
+        # Without a physical constraint, every valid row passes the physical check.
         # With one, the check visits the membership-valid rows in stable ranking order: the
         # lowest ranking first, and the first pooled row among equal rankings. A failing row
         # loses its ranking. The check stops at the first passing row, because the selection
@@ -1546,7 +1625,8 @@ def _search_common_design(
                 selected,
                 lower,
                 upper,
-                physical_inequalities=settings.physical_linear_inequalities,
+                physical_inequalities=caller_inequalities,
+                physical_equalities=caller_equalities,
                 feasibility_tolerance=tolerance,
             )
         if linear_program.decision == "empty" or (
@@ -1588,6 +1668,8 @@ def _search_common_design(
             feasibility_tolerance=tolerance,
             # The memos of this search sit behind the cancellation check (see solve_physical).
             reuse_observations=False,
+            linear_inequalities=settings.linear_inequalities,
+            linear_equalities=settings.linear_equalities,
         )
     except _CommonDesignStopError as stop:
         return stopped(str(stop))
@@ -1640,6 +1722,69 @@ def _search_common_design(
             evidence=evidence,
         )
     )
+
+
+def _check_linear_row_width(settings: CommonDesignOptions, dimension: int) -> None:
+    """Require one column per design variable in the linear rows of the options.
+
+    Parameters
+    ----------
+    settings : CommonDesignOptions
+        Search settings with validated ``linear_inequalities`` and ``linear_equalities``.
+    dimension : int
+        Shared design dimension of the regions.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Raises
+    ------
+    ValueError
+        If a matrix has another column count than ``dimension``.
+    """
+    for name in ("linear_inequalities", "linear_equalities"):
+        rows = getattr(settings, name)
+        if rows is not None and rows[0].shape[1] != dimension:
+            raise ValueError(f"{name} must have one column per design variable")
+
+
+def _linear_program_rows(
+    settings: CommonDesignOptions,
+) -> tuple[LinearRows | None, LinearRows | None]:
+    """Return the caller rows of the linear-program test of one search.
+
+    The inequality rows are ``linear_inequalities`` followed by
+    ``physical_linear_inequalities``; either part can be absent. The equality rows are
+    ``linear_equalities``. The test relaxes every caller row by ``feasibility_tolerance``, the
+    allowance that the witness checks apply, so a certificate covers every design that the
+    search could accept.
+
+    Parameters
+    ----------
+    settings : CommonDesignOptions
+        Search settings.
+
+    Returns
+    -------
+    tuple[LinearRows | None, LinearRows | None]
+        Stacked inequality rows ``(A, b)`` and equality rows ``(E, e)``, each ``None`` when
+        absent.
+
+    Raises
+    ------
+    ValueError
+        If the physical rows and the linear inequality rows have different column counts.
+    """
+    linear = settings.linear_inequalities
+    physical = settings.physical_linear_inequalities
+    if linear is None or physical is None:
+        return (physical if linear is None else linear), settings.linear_equalities
+    if physical[0].shape[1] != linear[0].shape[1]:
+        raise ValueError("physical inequality rows must have shape (n_rows, n_variables)")
+    stacked = (np.vstack((linear[0], physical[0])), np.concatenate((linear[1], physical[1])))
+    return stacked, settings.linear_equalities
 
 
 def _linear_program_candidate(test: PolyhedralIntersection) -> FloatArray | None:
@@ -2031,11 +2176,13 @@ class _SubsetSearch:
         if bounds is None:
             return
         assert self.options is not None
+        inequalities, equalities = _linear_program_rows(self.options)
         check = polyhedral_intersection(
             regions,
             bounds[0],
             bounds[1],
-            physical_inequalities=self.options.physical_linear_inequalities,
+            physical_inequalities=inequalities,
+            physical_equalities=equalities,
             feasibility_tolerance=self.options.feasibility_tolerance,
         )
         if check.decision != "empty":
@@ -2084,9 +2231,12 @@ class _SubsetSearch:
     ) -> CommonDesignResult:
         """Check a claimed witness and attach its recomputed score and common bounds.
 
-        The witness must meet four conditions. It is finite. It lies in the exact common bounds
-        and in every region. It has a membership-signed score of at most zero. It satisfies the
-        configured physical inequalities within the feasibility tolerance. A caller-supplied
+        The witness must meet five conditions. It is finite. It lies in the exact common bounds
+        and in every region. It passes the linear rows of the options, with the rule of the
+        score-search verification. It has a membership-signed score of at most zero. It
+        satisfies the configured physical inequalities within the feasibility tolerance. The
+        checks run in the order of the search: bounds, membership, linear rows, physical
+        inequalities, then the score. A caller-supplied
         finder is checked with the default cumulative score and no constraints. The built-in
         search is checked with its own score: the ``variant_score_policy`` of the options with
         the weights of the members, or the ``score_function``.
@@ -2136,6 +2286,17 @@ class _SubsetSearch:
         inside, region_scores = _memberships_and_scores(selected, design[None, :])
         if not inside[0]:
             raise ValueError("common_design finder returned an invalid feasible witness")
+        if (
+            settings is not None
+            and _linear_check(
+                design,
+                settings.linear_inequalities,
+                settings.linear_equalities,
+                settings.feasibility_tolerance,
+            )[0]
+            is not None
+        ):
+            raise ValueError("common_design finder witness violates the linear rows")
         if settings is not None and settings.constraint_function is not None:
             residual = _inequality_values(
                 settings.constraint_function(design, **dict(settings.constraint_options or {})),
