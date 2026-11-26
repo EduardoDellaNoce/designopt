@@ -304,7 +304,9 @@ The run folder holds:
 - `Console Output.txt`, a copy of the console output;
 - a copy of the workbook;
 - one `XRay-<timestamp>` export folder with the combined projection figure `projections.png`,
-  one Portable Network Graphics (PNG) image per projection at 300 dots per inch (dpi), `results.csv`, and `data.npz`.
+  one Portable Network Graphics (PNG) image per projection at 300 dots per inch (dpi), `results.csv`, and `data.npz`;
+- `Results.json`, written last, with the settings, the projection count, and the name of the export folder.
+  The run prints `Results: <path>`.
 
 After the run folder closes, the run opens the X-Ray window, a Qt window of the graphical user interface (GUI).
 The run ends when you close the window.
@@ -359,6 +361,8 @@ stored.session.evaluate_projections(rng=5)
 A default run records a new `RESULTS/xray_stored_data/<timestamp>` run folder and then opens the X-Ray window, as `xray_session.py` does.
 The run folder retains all source designs and responses in `stored_samples.npz`.
 The file sits beside the copied workbook, the console log, and the `XRay-<timestamp>` export folder.
+Last, the run writes `Results.json` with the settings, the projection count, and the name of the export folder,
+and prints `Results: <path>`.
 The stored-data `run()` accepts the same output options as the session example.
 
 ## Car-crash requirements and models
@@ -420,6 +424,7 @@ The largest good box is then `F1 in [294480, 516720] N`, `F2 in [516720, 627840]
   The default run (seed 5) gives 102.2 percent and a good share of 99.92 percent: the box crosses the order line `F1 = F2` at its lower right corner.
 - A saved run holds `solution_box.png` (the border of good designs, the box, the largest good box, and the start)
   and the convergence views in `metrics`. The measure view draws the area of the largest good box as a reference line.
+  Last, it writes `Results.json` with the settings and the numerical outcomes and prints `Results: <path>`.
 - `run(iterations_per_phase=0)` returns the start box, whose share is unavailable.
 - The box comes from finite samples. It does not prove that every design inside is good.
   The exact share is available only because this model has a known polygon of good designs.
@@ -437,6 +442,7 @@ The largest good box is then `F1 in [294480, 516720] N`, `F2 in [516720, 627840]
 - Analytic reference: the smallest score of a good design lies at `F1* = E/(2 d1) = 405600 N` and `F2* = (2 M + F1*)/3 = 553760 N`,
   with the score `-0.0951854`. The factors scale every good score by one common factor, so they do not move this optimum.
 - A saved run holds `performance_score.png`: the border of good designs at height zero, the score cloud, and the best sampled score.
+  Last, it writes `Results.json` with the settings and the best sampled design (not the per-row arrays) and prints `Results: <path>`.
 - The best sampled design has the largest normalized margins of the sample. It is neither robust to an uncertainty model nor a global optimum.
 
 `crash_point_optimization.run()` optimizes one design twice from the bad start `[555000, 355000] N` (`F1 > F2` violates the force order).
@@ -458,6 +464,9 @@ The largest good box is then `F1 in [294480, 516720] N`, `F2 in [516720, 627840]
 - A saved run holds `crash_candidates.png`: score contours over a `landscape_resolution x landscape_resolution` grid (default 101),
   blue below zero (good designs) and purple above (bad designs), the border of good designs, the start, and both candidates.
   The landscape is evaluated only when the figure is drawn.
+  Last, the run writes `Results.json` with the settings and both candidate checks and prints `Results: <path>`.
+  An options record has no JSON form, so `base_solver_options` records whether the default solver ran with `BASE_SOLVER_OPTIONS`
+  (true also with `max_iterations`, which the file records apart).
 - Try `run(max_iterations=10)` (a budget stop: no useful completion),
   `run(normalization_factors=(5.3e5, 313.92, 1.7e6))` (the score search converges at the bad start, and its candidate is not valid),
   and `run(solver="pattern-search")` (the quantity candidate converges far from the optimum, a local stop).

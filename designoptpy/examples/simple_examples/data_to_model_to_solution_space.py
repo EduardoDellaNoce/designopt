@@ -73,10 +73,12 @@ time. A default run records a new ``RESULTS/data_to_model_to_solution_space/<tim
 folder below the current folder with ``Console Output.txt``, copies of both workbooks, the
 two records, and the figures ``data_scatter.png``, ``cross_validation_predictions.png``,
 ``model_sections.png``, and (box branch) ``solution_box_projections.png``. The X-Ray branch
-saves an ``XRay-<timestamp>`` export folder instead of the projection figure. After the run
-folder closes, the run shows the figures, then the X-Ray window, and waits until the user
-closes them. ``run(results_folder=None, show_figures=False)`` writes no file and draws no
-figure. The script accepts ``--no-save`` and ``--no-show``.
+saves an ``XRay-<timestamp>`` export folder instead of the projection figure. Last, a saved run
+writes ``Results.json``, the settings after defaults and the numerical outcomes in one strict
+JSON file, and prints its path. The file names the two records and the export folder and does
+not repeat them. After the run folder closes, the run shows the figures, then the X-Ray window,
+and waits until the user closes them. ``run(results_folder=None, show_figures=False)`` writes no
+file and draws no figure. The script accepts ``--no-save`` and ``--no-show``.
 
 Interactive learning path: ``result = run(results_folder=None, show_figures=False)``, then
 ``result.model_record.predict([[15.0, 25.0, 35.0]])``. ``run(use_xray=True)`` opens the X-Ray
@@ -111,7 +113,7 @@ from designoptpy.core.arrays import (
     as_samples,
 )
 from designoptpy.core.geometry import Box
-from designoptpy.core.io import RunArchive
+from designoptpy.core.io import RunArchive, write_run_results
 from designoptpy.core.io.workbooks import WorkbookModelData, read_workbook_model_data
 from designoptpy.core.validation import validate_integer
 from designoptpy.point import EvaluationBudget, MappedOptimizationResult, optimize_performance_score
@@ -1226,8 +1228,10 @@ def run(
         Parent of a new ``<results_folder>/data_to_model_to_solution_space/<timestamp>`` run
         folder. A relative path starts at the current folder. The run folder holds
         ``Console Output.txt``, copies of both workbooks, ``model_record.json``,
-        ``problem_record.json``, the Portable Network Graphics (PNG) figures, and in the X-Ray
-        branch an ``XRay-<timestamp>`` export folder. None writes no file.
+        ``problem_record.json``, the Portable Network Graphics (PNG) figures, in the X-Ray
+        branch an ``XRay-<timestamp>`` export folder, and last ``Results.json`` with the
+        settings and the numerical outcomes. ``Results.json`` names the records and the export
+        folder and does not repeat the model, the problem, or the samples. None writes no file.
     show_figures : bool, default=True
         Show the figures and then the X-Ray window after the run folder closes. Without
         ``keep_figures``, the call waits until the user closes each of them.
@@ -1306,10 +1310,13 @@ def run(
     retained[data.complete_rows] = True
     retained_count = int(np.count_nonzero(retained))
     partition: int | tuple[int, ...]
+    # The results file records the fold setting as given: a count, or one label per data row.
+    folds_setting: int | list[int]
     if isinstance(cross_validation_folds, (int, np.integer)) and not isinstance(
         cross_validation_folds, (bool, np.bool_)
     ):
         partition = validate_integer(cross_validation_folds, "cross_validation_folds", minimum=2)
+        folds_setting = partition
         if partition > retained_count:
             raise ValueError(
                 f"cross_validation_folds must be at most the {retained_count} complete data rows"
@@ -1325,6 +1332,7 @@ def run(
             raise ValueError(
                 f"cross_validation_folds must hold one fold label per data row ({row_count})"
             )
+        folds_setting = labels
         partition = tuple(label for label, keep in zip(labels, retained, strict=True) if keep)
         if len(set(partition)) < 2:
             raise ValueError("the complete data rows must hold at least two fold labels")
@@ -1343,6 +1351,7 @@ def run(
     session: XRaySession | None = None
     saved_directory: Path | None = None
     optimum: MappedOptimizationResult | None = None
+    seed_is_good: bool | None = None
     solution_space: BoxOptimizationResult | None = None
     validation: SolutionSpacePurityEstimate | None = None
     try:
@@ -1616,6 +1625,104 @@ def run(
                         raise
             elapsed_seconds = time.perf_counter() - started
             print(f"Elapsed time: {elapsed_seconds:.1f} s.", flush=True)
+            # The results file is the last result file of a saved run. The two records and the
+            # X-Ray export keep the model, the problem, and the samples; the file names them.
+            if archive is not None and archive.path is not None:
+                results_path = write_run_results(
+                    archive.path,
+                    run_name="data_to_model_to_solution_space",
+                    elapsed_seconds=elapsed_seconds,
+                    settings={
+                        "data_file": data_path.name,
+                        "xray_file": xray_path.name,
+                        "quantity_columns": list(columns),
+                        "include_intercept": include_intercept,
+                        "cross_validation_folds": folds_setting,
+                        "use_xray": use_xray,
+                        "iterations_per_phase": iterations_per_phase,
+                        "samples_per_iteration": samples_per_iteration,
+                        "seed_max_evaluations": seed_max_evaluations,
+                        "validation_samples": validation_samples,
+                        # A Generator or fresh entropy has no seed to record.
+                        "seed": (
+                            int(rng)
+                            if isinstance(rng, (int, np.integer)) and not isinstance(rng, bool)
+                            else None
+                        ),
+                    },
+                    results={
+                        "data_rows": row_count,
+                        "retained_rows": retained_count,
+                        "design_variable_names": list(data.design_variable_names),
+                        "measure_names": list(data.measure_names),
+                        "r_squared": cross_validation.metrics.r_squared.tolist(),
+                        "rmse": cross_validation.metrics.rmse.tolist(),
+                        "record_prediction_difference": difference,
+                        "model_record_file": MODEL_RECORD_FILE,
+                        "problem_record_file": PROBLEM_RECORD_FILE,
+                        "xray": (
+                            None
+                            if session is None
+                            else {
+                                "projections": len(session.projections),
+                                "samples_per_projection": domain.number_samples_per_plot or 3_000,
+                                "xray_export": (
+                                    None if saved_directory is None else saved_directory.name
+                                ),
+                            }
+                        ),
+                        "seed_search": (
+                            None
+                            if optimum is None
+                            else {
+                                "design": np.asarray(optimum.design, dtype=np.float64).tolist(),
+                                "score": float(optimum.objective),
+                                "status": optimum.optimization.status.value,
+                                "good": seed_is_good,
+                                "model_rows": optimum.number_of_evaluations,
+                            }
+                        ),
+                        "solution_box": (
+                            None
+                            if solution_space is None
+                            else {
+                                "lower": solution_space.candidate_box.lower.tolist(),
+                                "upper": solution_space.candidate_box.upper.tolist(),
+                            }
+                        ),
+                        "box_volume": (
+                            None
+                            if solution_space is None
+                            else float(
+                                np.prod(
+                                    solution_space.candidate_box.upper
+                                    - solution_space.candidate_box.lower
+                                )
+                            )
+                        ),
+                        "design_space_volume": float(np.prod(space.upper - space.lower)),
+                        "termination_reason": (
+                            None
+                            if solution_space is None
+                            else solution_space.termination_reason.value
+                        ),
+                        "reference_check": (
+                            None
+                            if validation is None
+                            else {
+                                "draw_count": validation.draw_count,
+                                "accepted_count": validation.accepted_count,
+                                "empirical_purity": validation.empirical_purity,
+                                "purity_interval": (
+                                    None
+                                    if validation.purity_interval is None
+                                    else list(validation.purity_interval)
+                                ),
+                            }
+                        ),
+                    },
+                )
+                print(f"Results: {results_path}", flush=True)
     except BaseException:
         # A failed run releases its window, so no hidden window outlives the error.
         if controller is not None:

@@ -352,6 +352,9 @@ Each component distribution and the X-Ray application has its own changelog:
   as `xray_stored_data.run` already accepts `workbook_file`. Both X-Ray examples now check before the run folder that the workbook
   declares five design variables, one impact-speed parameter, and three quantities of interest, and raise `ValueError` otherwise.
   Before, a workbook of another model failed only inside the run folder, in `car_crash_5d`.
+- The crash, data-to-model, and X-Ray examples (`crash_box_solution_space`, `crash_score_landscape`, `crash_point_optimization`,
+  `data_to_model_to_solution_space`, `xray_session`, `xray_stored_data`) write `Results.json` into their run folder as their last
+  result file, with the options after defaults and the numerical outcomes, and print `Results: <path>`.
 - Add `application_examples.truss_bar_property_solution_spaces.run`: the truss element-property study.
   Each bar of a fixed truss of `bar_property_truss_study` is a tube whose outer radius, wall thickness, and Young's modulus are design variables.
   A material table (steel, aluminium, titanium, and magnesium by default) gives the density and the yield strength as linear functions of the modulus

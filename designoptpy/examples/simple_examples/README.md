@@ -195,6 +195,9 @@ Another seed gives other values; the references do not depend on the seed.
 - Figures: `data_scatter.png`, `cross_validation_predictions.png` (one panel per measure and fold; the library places at most
   three fold panels in a row, so with five folds each measure takes two rows), `model_sections.png`,
   and in the box branch `solution_box_projections.png` (the workbook pairs around the box, in the workbook violation colors).
+- A saved run writes `Results.json` last and prints its path: the settings after defaults and the numerical outcomes
+  (the row counts, the held-out R-squared and RMSE, the seed search, the box, and the reference check).
+  It names `model_record.json`, `problem_record.json`, and the X-Ray export folder and does not repeat their contents.
 - The default run (seed 4) prints the held-out R-squared `[0.9248, 0.9373]`, the seed `[10, 21.73, 38.03]`,
   the box `x1 in [11.14, 16.22]`, `x2 in [22.36, 24.58]`, `x3 in [34.3, 35.66]`, and the reference purity 0.9948.
 
@@ -248,6 +251,11 @@ The folder holds `Console Output.txt`, a copy of the console output.
 `point_optimization.py` runs two workflows, so it saves two folders.
 `coefficient_extraction.py` also saves the recovered coefficients as `coefficients.json`.
 `product_family_clique_policies.py` also saves its records in `clique-policy-evidence.csv`, one row per family and policy.
+`programming_solver_demos.py`, `pareto_search_demo.py`, `point_gradient_search.py`, `point_constrained_search.py`,
+`point_population_search.py`, `benchmarking_solution_compensation_spaces.py`, `two_ellipses_box_requirement_space.py`,
+`two_ellipses_component_requirement_space.py`, `data_to_model_to_solution_space.py`, `hollow_sphere_component_solution_spaces.py`,
+`hollow_sphere_projection.py`, and `hollow_sphere_surrogate_comparison.py` also write `Results.json`,
+their settings and numerical results in one strict JSON file (see [Run results files](../../packages/designoptpy-core/README.md#run-results-files)).
 `inspect_optimization_decisions.py`, `data_to_model_to_solution_space.py`, `steepest_descent.py`, `surrogate_regression.py`, `visualize_benchmark_functions.py`, `benchmarking_surrogate.py`,
 `benchmarking_solution_compensation_spaces.py`,
 `trimming_proposals.py`, `growth_and_measure_alternatives.py`, `candidate_region_growth_and_update.py`, `product_sampling_comparison.py`,

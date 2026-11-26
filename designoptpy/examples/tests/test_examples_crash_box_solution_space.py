@@ -18,6 +18,7 @@ import numpy as np
 import pytest
 
 from designoptpy.core.geometry import Box
+from designoptpy.core.io import read_run_results
 from examples.application_examples.crash_box_solution_space import run
 from examples.application_examples.engineering_applications import (
     car_crash_2d,
@@ -113,7 +114,7 @@ def test_crash_box_lesson_reports_a_box_and_its_exact_good_share() -> None:
 
 
 def test_crash_box_lesson_saves_the_reference_and_metric_figures(tmp_path: Path) -> None:
-    """A saved run holds its console record, the reference figure, and the metric views.
+    """A saved run holds its console record, the figures, and the results file.
 
     Parameters
     ----------
@@ -128,11 +129,13 @@ def test_crash_box_lesson_saves_the_reference_and_metric_figures(tmp_path: Path)
     Notes
     -----
     The run folder is ``<tmp_path>/crash_box_solution_space/<timestamp>``. The metric views
-    are saved in its subfolder ``metrics``, one file per view.
+    are saved in its subfolder ``metrics``, one file per view. ``Results.json`` keeps the box
+    bounds at the shortest round-trip text, so they read back exactly.
 
-    Regression: a saved run that loses its console record or a figure.
+    Regression: a saved run that loses its console record, a figure, or ``Results.json``, or a
+    results file whose box differs from the returned box.
     """
-    run(
+    result = run(
         initial_design=(405600.0, 572280.0),
         iterations_per_phase=2,
         samples_per_iteration=20,
@@ -146,6 +149,12 @@ def test_crash_box_lesson_saves_the_reference_and_metric_figures(tmp_path: Path)
     assert "Box solution space" in console
     assert (run_folder / "solution_box.png").is_file()
     assert (run_folder / "metrics" / "TotalMeasure.png").is_file()
+    document = read_run_results(run_folder / "Results.json")
+    assert document["run_name"] == "crash_box_solution_space"
+    results = document["results"]
+    assert isinstance(results, dict)
+    box = result.solution_space.candidate_box
+    assert results["solution_box"] == {"lower": box.lower.tolist(), "upper": box.upper.tolist()}
 
 
 @pytest.mark.parametrize(

@@ -57,9 +57,11 @@ Output. A run prints the analytic box, the start design, the box with its area r
 exact good share, the termination reason with the evaluated designs, the independent purity,
 and the elapsed time. A default run records a new ``RESULTS/crash_box_solution_space/<timestamp>``
 run folder below the current folder with ``Console Output.txt``, the figure
-``solution_box.png`` (the polygon, the box, the largest good box, and the start), and the SSO
-convergence views in the subfolder ``metrics``. Then it shows the figures and waits until the
-user closes the windows. ``run(results_folder=None, show_figures=False)`` writes no file and
+``solution_box.png`` (the polygon, the box, the largest good box, and the start), the SSO
+convergence views in the subfolder ``metrics``, and last ``Results.json``: the settings after
+defaults and the numerical outcomes in one strict JSON file, whose path the run prints. Then it
+shows the figures and waits until the user closes the windows.
+``run(results_folder=None, show_figures=False)`` writes no file and
 draws no figure. The script accepts ``--no-save`` and ``--no-show``.
 
 Interactive learning path: call ``result = run(results_folder=None, show_figures=False)`` and
@@ -85,7 +87,7 @@ from numpy.typing import ArrayLike
 from designoptpy.core import CallableMapping
 from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord, as_vector
 from designoptpy.core.geometry import Box
-from designoptpy.core.io import RunArchive
+from designoptpy.core.io import RunArchive, write_run_results
 from designoptpy.core.validation import validate_integer
 from designoptpy.sso import (
     BoxOptimizationResult,
@@ -294,7 +296,9 @@ def run(
         Parent of a new ``<results_folder>/crash_box_solution_space/<timestamp>`` run folder.
         A relative path starts at the current folder. The run folder holds
         ``Console Output.txt``, ``solution_box.png``, and the convergence views in
-        ``metrics``, as Portable Network Graphics (PNG) files. None writes no file.
+        ``metrics``, as Portable Network Graphics (PNG) files, and last ``Results.json`` with
+        the settings and the numerical outcomes (no figure and no sampled design). None writes
+        no file.
     show_figures : bool, default=True
         Show the figures after the run folder closes. Without ``keep_figures``, the call
         waits until the user closes the windows, and then closes the figures.
@@ -541,6 +545,64 @@ def run(
                     for created in figures:
                         plt.close(created)
                     raise
+
+        # The results file is the last result file of a saved run. It holds numbers and text
+        # only; the returned record keeps the SSO result and the validation designs.
+        if archive is not None and archive.path is not None:
+            results_path = write_run_results(
+                archive.path,
+                run_name="crash_box_solution_space",
+                elapsed_seconds=elapsed_seconds,
+                settings={
+                    "system_parameters": parameters.tolist(),
+                    "design_space_lower": lower.tolist(),
+                    "design_space_upper": upper.tolist(),
+                    "initial_design": start.tolist(),
+                    "maximum_acceleration": float(maximum_acceleration),
+                    "iterations_per_phase": iterations_per_phase,
+                    "samples_per_iteration": samples_per_iteration,
+                    "growth_rate": growth_rate,
+                    "validation_samples": validation_samples,
+                    # A Generator or fresh entropy has no seed to record.
+                    "seed": (
+                        int(rng)
+                        if isinstance(rng, (int, np.integer)) and not isinstance(rng, bool)
+                        else None
+                    ),
+                },
+                results={
+                    "reference_polygon": geometry.polygon.tolist(),
+                    "reference_box": {
+                        "lower": reference_box[0].tolist(),
+                        "upper": reference_box[1].tolist(),
+                    },
+                    "initial_design_is_good": initial_design_is_good,
+                    "solution_box": {"lower": box.lower.tolist(), "upper": box.upper.tolist()},
+                    "area_ratio": area_ratio,
+                    "good_area_fraction": share,
+                    "termination_reason": result.termination_reason.value,
+                    "termination_reasons": [reason.value for reason in result.termination_reasons],
+                    "iterations": len(result.iterations),
+                    "evaluated_rows": sum(
+                        int(iteration.number_evaluated_samples) for iteration in result.iterations
+                    ),
+                    "validation": (
+                        None
+                        if validation is None
+                        else {
+                            "draw_count": validation.draw_count,
+                            "accepted_count": validation.accepted_count,
+                            "empirical_purity": validation.empirical_purity,
+                            "purity_interval": (
+                                None
+                                if validation.purity_interval is None
+                                else list(validation.purity_interval)
+                            ),
+                        }
+                    ),
+                },
+            )
+            print(f"Results: {results_path}", flush=True)
     if figures:
         if show_figures:
             # A blocking show returns when the user closes the windows.

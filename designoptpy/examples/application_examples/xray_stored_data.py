@@ -10,8 +10,10 @@ requirement relabels those rows without running the model again.
 
 A default run records a new ``RESULTS/xray_stored_data/<timestamp>`` run folder below the
 current folder. The folder holds the console output, a copy of the workbook, all source rows
-in ``stored_samples.npz``, and one X-Ray export folder. After the run folder closes, the run
-opens the interactive X-Ray window and waits until the user closes it.
+in ``stored_samples.npz``, and one X-Ray export folder. Last, the run writes ``Results.json``,
+the settings and the projection count in one strict JSON file that names the export folder,
+and prints its path. After the run folder closes, the run opens the interactive X-Ray window
+and waits until the user closes it.
 ``run(results_folder=None, show_figures=False)`` writes no file, opens no window, and does
 not import the X-Ray application or its Qt toolkit. The script accepts ``--no-save``
 (no file) and ``--no-show`` (no window).
@@ -25,6 +27,7 @@ from __future__ import annotations
 
 import argparse
 import shutil
+import time
 from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
@@ -32,7 +35,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from designoptpy.core.io import RunArchive
+from designoptpy.core.io import RunArchive, write_run_results
 from designoptpy.core.sampling import random_sample
 from designoptpy.core.validation import validate_integer
 from designoptpy.sso.xray import XRayDomain, XRaySampleData, XRaySession, parse_xray_workbook
@@ -187,9 +190,11 @@ def run(
         Parent of a new ``<results_folder>/xray_stored_data/<timestamp>`` run folder. A
         relative path starts at the current folder. The run folder records the console output
         in ``Console Output.txt``, a copy of the workbook, all source rows in
-        ``stored_samples.npz``, and one ``XRay-<timestamp>`` export folder. The window's Save
-        command later writes into the same run folder. The console prints the run folder
-        first. None writes no file.
+        ``stored_samples.npz``, one ``XRay-<timestamp>`` export folder, and last
+        ``Results.json`` with the settings, the projection count, and the name of the export
+        folder (the archive and the export keep the rows). The window's Save command later
+        writes into the same run folder. The console prints the run folder first. None writes
+        no file.
     show_figures : bool, default=True
         Open the interactive X-Ray window after the run folder closes. The window is a Qt
         window that draws the projections on a Matplotlib canvas. Without ``keep_figures``,
@@ -233,7 +238,8 @@ def run(
     for example at an IPython prompt after ``%gui qt``. When a script ends, its process and
     its kept window end too.
     """
-
+    # The results file records the time from here to its write.
+    started = time.perf_counter()
     # Check the inputs before the run folder exists, so invalid input creates no folder.
     number_rows = validate_integer(number_rows, "number_rows", minimum=1)
     workbook = Path(workbook_file)
@@ -313,6 +319,31 @@ def run(
             print(f"projections evaluated: {len(session.projections)}")
             if saved_directory is not None:
                 print(f"saved to: {saved_directory}")
+            # The results file is the last result file of a saved run. The archive and the
+            # export keep the rows and the samples; the file names the export folder.
+            if archive is not None and archive.path is not None:
+                results_path = write_run_results(
+                    archive.path,
+                    run_name="xray_stored_data",
+                    elapsed_seconds=time.perf_counter() - started,
+                    settings={
+                        "workbook": workbook.name,
+                        "optimize": optimize,
+                        # A Generator or fresh entropy has no seed to record.
+                        "seed": (
+                            int(rng)
+                            if isinstance(rng, (int, np.integer)) and not isinstance(rng, bool)
+                            else None
+                        ),
+                        "monitor": None if monitor is None else domain.monitor,
+                        "number_rows": number_rows,
+                    },
+                    results={
+                        "projections": len(session.projections),
+                        "xray_export": None if saved_directory is None else saved_directory.name,
+                    },
+                )
+                print(f"Results: {results_path}", flush=True)
     except BaseException:
         # A failed run releases its window, so no hidden window outlives the error.
         if controller is not None:

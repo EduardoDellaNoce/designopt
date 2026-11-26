@@ -55,12 +55,14 @@ and the run then reports no useful completion.
 
 Output. A run prints a line for each search and its candidate, the overall signals, and the
 elapsed time. A default run records a new ``RESULTS/crash_point_optimization/<timestamp>``
-run folder below the current folder with ``Console Output.txt`` and the figure
+run folder below the current folder with ``Console Output.txt``, the figure
 ``crash_candidates.png`` (score contours over the design space, the border of good designs,
-the start, and both candidates). Then it shows the figure and waits until the user closes the
-window. The landscape costs ``landscape_resolution**2`` model rows and is evaluated only when
-the figure is drawn. ``run(results_folder=None, show_figures=False)`` writes no file and draws
-no figure. The script accepts ``--no-save`` and ``--no-show``.
+the start, and both candidates), and last ``Results.json``: the settings after defaults and both
+candidate checks in one strict JSON file, whose path the run prints. Then it shows the figure
+and waits until the user closes the window. The landscape costs ``landscape_resolution**2``
+model rows and is evaluated only when the figure is drawn.
+``run(results_folder=None, show_figures=False)`` writes no file and draws no figure. The script
+accepts ``--no-save`` and ``--no-show``.
 
 Interactive learning path:
 
@@ -89,7 +91,7 @@ from numpy.typing import ArrayLike
 from designoptpy.core import CallableMapping, DesignEvaluator, coerce_evaluation
 from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord, as_vector
 from designoptpy.core.geometry import Box
-from designoptpy.core.io import RunArchive
+from designoptpy.core.io import RunArchive, write_run_results
 from designoptpy.core.validation import validate_integer
 from designoptpy.point import (
     MappedOptimizationResult,
@@ -506,7 +508,11 @@ def run(
     results_folder : str | pathlib.Path | None, default="RESULTS"
         Parent of a new ``<results_folder>/crash_point_optimization/<timestamp>`` run folder.
         A relative path starts at the current folder. The run folder holds
-        ``Console Output.txt`` and ``crash_candidates.png``. None writes no file.
+        ``Console Output.txt``, ``crash_candidates.png``, and last ``Results.json`` with the
+        settings and both candidate checks. The file holds no options record:
+        ``base_solver_options`` is true when the default solver ran without explicit
+        ``solver_options``, also with ``max_iterations``, which the file records apart. None
+        writes no file.
     show_figures : bool, default=True
         Show the figure after the run folder closes. Without ``keep_figures``, the call waits
         until the user closes the window, and then closes the figure.
@@ -735,6 +741,62 @@ def run(
                     for created in figures:
                         plt.close(created)
                     raise
+
+        # The results file is the last result file of a saved run. An options record has no
+        # JSON form, so the file states where the options came from instead.
+        if archive is not None and archive.path is not None:
+            results_path = write_run_results(
+                archive.path,
+                run_name="crash_point_optimization",
+                elapsed_seconds=elapsed_seconds,
+                settings={
+                    "system_parameters": parameters.tolist(),
+                    "design_space_lower": lower.tolist(),
+                    "design_space_upper": upper.tolist(),
+                    "initial_design": start.tolist(),
+                    "maximum_acceleration": float(maximum_acceleration),
+                    "normalization_factors": factors.tolist(),
+                    # A solver function has no name to record.
+                    "solver": solver if isinstance(solver, str) else None,
+                    # Without explicit solver_options, _effective_solver_options returns a
+                    # record only when it selects BASE_SOLVER_OPTIONS (with or without the
+                    # added max_iterations); every other case passes solver_options through.
+                    "base_solver_options": solver_options is None and options is not None,
+                    "max_iterations": max_iterations,
+                    "constraint_tolerance": constraint_tolerance,
+                    "landscape_resolution": landscape_resolution,
+                },
+                results={
+                    **{
+                        name: {
+                            "design": check.design.tolist(),
+                            "objective": check.objective,
+                            "status": check.status.value,
+                            "iterations": search.optimization.n_iterations,
+                            "model_rows": search.number_of_evaluations,
+                            "performance_deficit": (
+                                None
+                                if check.performance_deficit is None
+                                else check.performance_deficit.tolist()
+                            ),
+                            "inside_design_space": check.inside_design_space,
+                            "good": check.good,
+                            "physically_feasible": check.physically_feasible,
+                            "valid": check.valid,
+                            "converged": check.converged,
+                            "useful_completion": check.useful_completion,
+                        }
+                        for name, check, search in (
+                            ("quantity_candidate", quantity, quantity_result),
+                            ("score_candidate", score, score_result),
+                        )
+                    },
+                    "valid": valid,
+                    "converged": converged,
+                    "useful_completion": useful_completion,
+                },
+            )
+            print(f"Results: {results_path}", flush=True)
     if figures:
         if show_figures:
             # A blocking show returns when the user closes the window.

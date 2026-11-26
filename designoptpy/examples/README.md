@@ -83,8 +83,17 @@ A script run and a plain function call print, save, and show the same output.
 - The run folder holds `Console Output.txt`, a copy of the console output while the run folder is open.
   It also holds the saved figures and copied input data, such as the X-Ray workbook or the case table of tutorial 07.
   `coefficient_extraction.py` also saves its recovered coefficients there as `coefficients.json`.
-  Tutorials 02, 05, 08, 09, and 10 also write `Results.json`, their settings and numerical results in one strict JSON file
+  Tutorials 02 to 10, twelve `simple_examples` scripts (`programming_solver_demos.py`, `pareto_search_demo.py`,
+  `point_gradient_search.py`, `point_constrained_search.py`, `point_population_search.py`,
+  `benchmarking_solution_compensation_spaces.py`, `two_ellipses_box_requirement_space.py`,
+  `two_ellipses_component_requirement_space.py`, `data_to_model_to_solution_space.py`,
+  `hollow_sphere_component_solution_spaces.py`, `hollow_sphere_projection.py`, and `hollow_sphere_surrogate_comparison.py`),
+  and ten `application_examples` scripts (`bead_slide_solution_spaces.py`, `crash_box_solution_space.py`,
+  `crash_score_landscape.py`, `crash_point_optimization.py`, `xray_session.py`, `xray_stored_data.py`,
+  `truss_bar_property_solution_spaces.py`, `truss_movable_node_optimization.py`, `truss_movable_node_solution_spaces.py`,
+  and `continuous_area_stiffness.py`) also write `Results.json`, their settings and numerical results in one strict JSON file
   (see [Run results files](../packages/designoptpy-core/README.md#run-results-files)).
+  The compensation study replaces the file after each finished run.
   The run folder never holds copies of source files.
 - An example with figures saves them in the run folder as Portable Network Graphics (PNG) files.
   The continuous-area, bead-slide solution-space, and drone product-family studies also save each figure as a PDF file.
