@@ -508,10 +508,12 @@ fn marker_layer(
 /// Draw one two-coordinate panel: the classified rows of one proposal and, on request, its cut geometry.
 ///
 /// Inputs: the lesson, the zero-based proposal index, and whether to draw the cut geometry. Output: an overlay figure
-/// on the unit square with one screen scale on both axes and its own legend. The layers follow the DesignOptPy
-/// z-order, later layers on top: the cut geometry (the planar boundary segment and the dashed inside direction, or
-/// the removed corner as a red polygon), the target (a purple disc), the retained rows (blue dots), the removed rows
-/// (red crosses), the preferred keep rows (green diamonds), and the anchor (a grey plus).
+/// on the unit square with one screen scale on both axes and its own legend. The layers, later layers on top, are:
+/// the cut geometry (the planar boundary segment and the dashed inside direction, or the removed corner as a red
+/// polygon), the target (a purple disc), the retained rows (blue dots), the removed rows (red crosses), the preferred
+/// keep rows (green diamonds), and the anchor (a grey plus). This is the DesignOptPy z-order except for the target:
+/// DesignOptPy draws it as an open circle above the preferred keep rows, and this panel draws a filled disc below the
+/// rows, so that the dot or cross of the target row stays visible.
 /// Errors: the errors of `overlay_svg` and a `Numerical` error for a dynamic cut.
 fn panel_2d(lesson: &ProposalLesson, index: usize, show_cut_geometry: bool) -> Result<SvgPlot> {
     let cut = &lesson.cuts[index];

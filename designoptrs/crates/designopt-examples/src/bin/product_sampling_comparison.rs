@@ -36,8 +36,8 @@
 //! A sampler counts every proposal of a batch, also the proposals after the last needed acceptance, so a measured
 //! count can differ from its expectation. `sample_individual_feasible` draws batches of the requested count of
 //! component proposals, so its count exceeds the expectation. `sample_all_feasible` sizes each batch by the missing
-//! designs, so its count varies around the expectation. DesignOptPy uses the same batch rules; the counts differ only
-//! because the random streams differ.
+//! designs, so its count varies around the expectation. DesignOptPy uses the same batch rules; only the random
+//! streams can make the counts differ.
 //!
 //! A plain run prints the regions, the measured counts of each sampler, and the expected counts. It saves
 //! `Console Output.txt` and the figure `product_sampling_comparison.svg` (both samples of component 0 over the disk,
@@ -522,7 +522,9 @@ fn draw_comparison(comparison: &ProductSamplingComparison) -> Result<SvgPlot> {
 /// tests) for the individual sampler, and about 1273 complete designs with 3820 membership tests for the joint
 /// sampler; the joint acceptance probability is `pi/4 * 0.4 * 0.5 = 0.157`. The DesignOptPy lesson (seed 4) measures
 /// 1600 individual tests in 8 batches and 1164 joint designs with 3492 tests in 39 batches. The native seeds do not
-/// reproduce the NumPy draws, so the native counts differ, with the same pattern.
+/// reproduce the NumPy draws, so the native counts can differ, with the same pattern. The individual counts are whole
+/// batches of 200 component proposals, so they take few values and can agree: the native default run also measures
+/// 1600 tests in 8 batches.
 ///
 /// Limits: the samplers classify points only and evaluate no requirement. Errors: the errors of the regions, the
 /// samplers, and the figure; a `Numerical` error when a sampler stops early or a self-check of `check_comparison`

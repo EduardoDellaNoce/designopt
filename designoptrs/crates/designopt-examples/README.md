@@ -275,7 +275,7 @@ Acquisition scores and predictive deviations guide sampling; neither proves clas
 
 These lessons show single steps of the solution space searches on small problems with known answers,
 as the DesignOptPy lessons of the same names in `simple_examples` do.
-Each prints the DesignOptPy lines with the same wording and number formats; the numbers differ where random draws enter,
+Each prints the DesignOptPy lines with the same wording and number formats; the numbers can differ where random draws enter,
 because the `ChaCha8Rng` and NumPy streams differ. Each checks its invariants and returns an error when one fails.
 
 | Binary and source | What the lesson teaches | Reference and limits |
