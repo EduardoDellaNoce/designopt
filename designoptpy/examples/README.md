@@ -83,8 +83,10 @@ A script run and a plain function call print, save, and show the same output.
 - The run folder holds `Console Output.txt`, a copy of the console output while the run folder is open.
   It also holds the saved figures and copied input data, such as the X-Ray workbook or the case table of tutorial 07.
   `coefficient_extraction.py` also saves its recovered coefficients there as `coefficients.json`.
-  Tutorials 02, 05, 08, 09, and 10 and `bayesian_feasibility_search.py` also write `Results.json`, their settings and numerical results in one strict JSON file
+  Tutorials 02, 05, 08, 09, and 10, `bayesian_feasibility_search.py`, and the drone product-family study also write `Results.json`, their settings and numerical results in one strict JSON file
   (see [Run results files](../packages/designoptpy-core/README.md#run-results-files)).
+  The drone product-family study also writes one checkpoint per product, `checkpoint-product-<p>.json`, and its `Results.json` holds the figure data,
+  so `redraw_figures` (or `--redraw RESULTS_FILE`) draws the figures of a saved run again without any search.
   The run folder never holds copies of source files.
 - An example with figures saves them in the run folder as Portable Network Graphics (PNG) files.
   The continuous-area, bead-slide solution-space, and drone product-family studies also save each figure as a PDF file.

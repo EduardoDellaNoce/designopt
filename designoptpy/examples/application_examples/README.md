@@ -49,7 +49,7 @@ Each module has a callable `run()` entry point with inspectable return values.
 | [xray_stored_data.py](xray_stored_data.py) | Explore crash designs from an existing campaign of model results. | Evaluates the crash model once, then filters and relabels its stored rows without further model calls. A default run saves the rows, images, and data, then opens the X-Ray window. |
 | [quadrotor_uav.py](quadrotor_uav.py) | Calculate payload-carrying drone performance and catalogue compatibility. | Prints performance and physical feasibility responses for a reference design using adjacent catalogue snapshots. |
 | [uav_seed_search.py](uav_seed_search.py) | Find a starting design (seed) that meets every requirement of a drone product. | Checks the stored starting design of five drone products, repairs the ones that fail, and prints whether each one qualifies. |
-| [uav_product_family.py](uav_product_family.py) | Design a family of five drone products that share component designs. | Grows box and component solution spaces, searches which products share each component, compares the family cost with independent designs, and saves and shows the figures. The default run is very long; [its section](#drone-product-family) gives a fast first run. |
+| [uav_product_family.py](uav_product_family.py) | Design a family of five drone products that share component designs. | Grows box and component solution spaces, searches which products share each component, compares the family cost with independent designs, saves `Results.json` and one checkpoint per product, and saves and shows the figures; `--redraw RESULTS_FILE` draws a saved run again. The default run is very long; [its section](#drone-product-family) gives a fast first run. |
 
 From `designoptpy`, after [environment setup](../../README.md#installation-and-availability):
 
@@ -600,7 +600,8 @@ Figures:
   They number in the hundreds, so they are drawn only with a run folder. Each one is saved and closed at once; it is never shown or kept.
   `draw_family_figures` takes the two groups as separate switches, `assignment_figures` and `search_metric_figures`.
 - The run draws figures only when `UavFamilyOptions.create_figures` (default `True`) holds and the run saves, shows, or keeps them.
-  `create_figures=False` draws no figure, also with a run folder, and skips the region reconstruction of the figures. The preview with `run_optimization=False` draws no figure.
+  `create_figures=False` draws no figure, also with a run folder. Without a run folder it also skips the region reconstruction of the figures;
+  with one, the reconstruction still runs once for the figure data of `Results.json`, so the run can be drawn later. The preview with `run_optimization=False` draws no figure.
 - `UavFamilyOptions.figures` holds the display settings, a `UavFigureOptions` record:
     - `figure_size=None` (default) keeps the default sizes. `figure_size=(W, H)` sets the cost figure to `W` by `H` inches and scales every other figure in proportion:
       each width by `W / 6.4` and each height by `H / 4.4`. The defaults are 12.6 by 8.0 inches (solution spaces of a two-coordinate component),
@@ -620,6 +621,29 @@ Figures:
   The optimized design of a group is drawn only for a finite cost and a finite, complete design.
 - The assignment-count panel of the run distributions has one unit bin per integer count.
   The evaluation-count figure marks the end of the exploration phase only when consolidation iterations follow.
+
+Saved results, checkpoints, and redraw:
+
+- With a run folder, the study writes `Results.json` (the run-results envelope of `designoptpy.core.io`, run name `uav_product_family`).
+  Its `settings` are the effective `UavFamilyOptions`; the catalogue folder is written as `"bundled"` or `"custom"`, never as a path.
+  Its `results` hold `status` (`"model-preview"` or `"complete"`), the product names, and the two `5 x 5` response matrices of the stored designs;
+  a complete run adds the qualified seeds, `step_seconds`, the `cost_summary`, and `figure_data`.
+- The preview writes `Results.json` at its end. A complete run writes it after the cost summary, before the figures, so a figure failure cannot lose the data of a redraw,
+  and, when it draws figures, again after them with `step_seconds["figures"]` and the final run time (an atomic replace). A run with `create_figures=False` writes it once, still with `figure_data`.
+- After the solution spaces of each product, the study writes `checkpoint-product-<p>.json` (`<p>` one-based): the seeds, the box space, the five component regions as polytopes,
+  the two run times, and the run histories of the two searches. Each checkpoint holds its own product, so a failed later product keeps the finished ones.
+  With `--workers`, the checkpoints are written in completion order; the file set and the numbers do not depend on the worker count.
+- `figure_data` (`uav_product_family_results.UavFigureData`) holds every value that a figure draws: the regions as polytopes (vertices and faces),
+  the box spaces, the catalogue hull, every family assignment with its cost, design, and group bounds, the metaheuristic summaries, and the run histories of the SSO searches as plain series.
+  Live objects such as regions, evaluators, and solver records have no file form, so a saved region draws but is no classifier, and no run resumes from the files.
+- `redraw_figures("RESULTS/uav_product_family/<timestamp>/Results.json")` draws the figures of that run again into a new run folder, without any search:
+  the same summary and case figure files as the run. It reads the file before it creates a folder, so a preview, an unfinished run, or a malformed file raises `ValueError` and creates nothing.
+  `results_folder=None` shows the figures without files, and `options` sets the display settings of the redraw (the saved settings are informative only).
+  `python uav_product_family.py --redraw RESULTS_FILE` does the same; `--redraw` with a study option (`--fast-first-run` or `--workers`) is an error, and `--no-save` and `--no-show` apply.
+  A file that DesignOptRs writes has the same keys, so it redraws too.
+- The run histories dominate the file. A tiny run with step 4 (one iteration per phase) wrote 0.8 MB, of which the run histories were about 72 kB.
+  Scaled to the 600 iterations of a default search, this gives an estimate of about 21 MiB, below the 50 MiB limit of the reader (`InputLimits().maximum_file_bytes`).
+  `read_uav_figure_data` and `redraw_figures` take `input_limits` for a larger file.
 
 ## Drone catalogues
 
