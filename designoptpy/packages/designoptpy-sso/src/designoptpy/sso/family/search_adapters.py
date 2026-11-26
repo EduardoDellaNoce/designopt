@@ -57,9 +57,11 @@ from collections.abc import Callable, Mapping
 from typing import Protocol, cast
 
 import numpy as np
+from numpy.typing import ArrayLike
 
 from designoptpy.core.arrays import FloatArray, as_float_array, as_vector
 from designoptpy.core.evaluation import finite_solver_residuals
+from designoptpy.sso.family.assignments import AssignmentScheme
 from designoptpy.sso.family.polyhedral import DEFAULT_FEASIBILITY_TOLERANCE
 from designoptpy.sso.family.search_state import (
     CheckSource,
@@ -74,6 +76,7 @@ type InequalityConstraint = Callable[[FloatArray], FloatArray]
 type EqualityConstraint = Callable[[FloatArray], FloatArray]
 type MembershipCheck = Callable[[FloatArray], bool]
 type LinearRows = tuple[FloatArray, FloatArray]
+type AssignmentLinearRows = Mapping[AssignmentScheme, tuple[ArrayLike, ArrayLike]]
 
 
 class BoundedOptimizer(Protocol):
@@ -591,6 +594,63 @@ def _linear_rows(value: object, name: str) -> LinearRows | None:
     matrix.setflags(write=False)
     vector.setflags(write=False)
     return matrix, vector
+
+
+def _assignment_linear_rows(
+    value: object, name: str, *, variant_count: int, width: int | None
+) -> dict[AssignmentScheme, LinearRows] | None:
+    """Validate the linear rows of a family cost search, given per sharing assignment.
+
+    A packed family design has one block of ``width`` coordinates per group, in group-label
+    order, so the column count of the rows of an assignment is ``width`` times its number of
+    groups. The function checks every entry before any solve, so a malformed row set never
+    reaches a cost callback.
+
+    Parameters
+    ----------
+    value : object
+        ``None``, or a mapping from :class:`AssignmentScheme` keys to pairs ``(A, b)``. An entry
+        whose value is ``None`` has no rows.
+    name : str
+        Argument name used in error messages.
+    variant_count : int
+        Number of product variants; every key must have this width.
+    width : int | None
+        Number of coordinates of one group block, or ``None`` to skip the column check (a
+        family without variants, where no solve can follow).
+
+    Returns
+    -------
+    dict[AssignmentScheme, tuple[FloatArray, FloatArray]] | None
+        Read-only rows per assignment, or ``None`` for ``None``.
+
+    Raises
+    ------
+    TypeError
+        If ``value`` is not a mapping or a key is not an ``AssignmentScheme``.
+    ValueError
+        If a key width differs from ``variant_count``, a pair is malformed (see
+        :func:`_linear_rows`), or a matrix has another column count than the packed design.
+    """
+    if value is None:
+        return None
+    if not isinstance(value, Mapping) or not all(
+        isinstance(key, AssignmentScheme) for key in value
+    ):
+        raise TypeError(f"{name} must map AssignmentScheme keys to (A, b) pairs")
+    rows: dict[AssignmentScheme, LinearRows] = {}
+    for key, pair in value.items():
+        if len(key.groups) != variant_count:
+            raise ValueError(f"{name} assignments must match the number of product variants")
+        checked = _linear_rows(pair, name)
+        if checked is None:
+            continue
+        if width is not None and checked[0].shape[1] != width * key.number_of_groups:
+            raise ValueError(
+                f"{name} of an assignment must have one column per packed design variable"
+            )
+        rows[key] = checked
+    return rows
 
 
 def _linear_residuals(design: FloatArray, rows: LinearRows | None) -> FloatArray:

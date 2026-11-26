@@ -11,6 +11,16 @@
   `linear-equality` follow the bounds check; `SubproblemCheck` gains `linear_inequality` and `linear_equality`, the residuals
   of the check (`None` without rows). The shared solve-and-verify step takes the rows as `linear_inequalities` and
   `linear_equalities`. A matrix with another column count than the regions raises `ValueError`. Defaults unchanged.
+- The family cost searches take linear rows per canonical sharing assignment: `linear_inequalities` and `linear_equalities`
+  (mappings from `AssignmentScheme` to `(A, b)`) of `optimize_component_product_family_exhaustive`,
+  `optimize_component_product_family_metaheuristic`, and `optimize_component_product_family_metaheuristic_runs`, and
+  `linear_inequalities_by_component` and `linear_equalities_by_component` (one mapping per component) of
+  `optimize_box_product_family_exhaustive`. The rows act on the packed design of their assignment, so a matrix needs the
+  component width times the number of groups as its column count; every entry is checked before any solve or callback. The
+  solver and the verification apply them as in the common-design search, with the same three rejection reasons and
+  residuals. Rows never certify infeasibility: an assignment whose rows exclude every checked point is a search miss.
+  The component searches now reject `CommonDesignOptions` that set `linear_inequalities` or `linear_equalities`, because
+  one family has one set of linear requirements; the grouping functions keep them. Defaults unchanged.
 - New replicate statistics: `descriptive_statistics(values)` and `paired_difference_statistics(pairs)` return a
   `DescriptiveStatistics` record with `count`, `missing`, `mean`, `sample_variance` (divisor `count - 1`), `standard_error`,
   `minimum`, and `maximum`. `None` is an unavailable observation and adds to `missing`; NaN and infinity raise `ValueError`,

@@ -19,10 +19,10 @@ assignment whose groups are not certified infeasible; the metaheuristic gives an
 a failed group search infinite cost. A failed group search runs again at a later query, unless
 ``reuse_search_misses`` is set. Both verify the start and every solver
 proposal against the exact bounds, region membership, the per-group and complete-family
-constraints, and a finite recomputed cost. Canonical assignment labels make equivalent labelings
-share one inner solution within a call. :func:`optimize_component_product_family_metaheuristic_runs`
-repeats the metaheuristic search with one generator per run, and its runs share their solved
-assignments within that call.
+constraints, the optional linear rows of each assignment, and a finite recomputed cost.
+Canonical assignment labels make equivalent labelings share one inner solution within a call.
+:func:`optimize_component_product_family_metaheuristic_runs` repeats the metaheuristic search
+with one generator per run, and its runs share their solved assignments within that call.
 
 Neither route proves a global optimum: a bounded common-design search can miss a feasible group,
 and the default inner solver (SLSQP) is local.
@@ -69,7 +69,10 @@ from designoptpy.sso.family.polyhedral import (
     _validate_feasibility_tolerance,
 )
 from designoptpy.sso.family.search_adapters import (
+    AssignmentLinearRows,
     BoundedOptimizer,
+    LinearRows,
+    _assignment_linear_rows,
     _family_constraint_values,
     _inequality_values,
     _remembered,
@@ -212,6 +215,8 @@ def optimize_component_product_family_exhaustive(
     constraint_options: Mapping[str, object] | None = None,
     family_constraint_function: FamilyConstraint | None = None,
     family_constraint_options: Mapping[str, object] | None = None,
+    linear_inequalities: AssignmentLinearRows | None = None,
+    linear_equalities: AssignmentLinearRows | None = None,
     use_variant_score: bool = True,
     variant_score_policy: DeficitScoringPolicy | None = None,
     common_design: CommonDesignOptions | CommonDesignFinder | None = None,
@@ -239,6 +244,8 @@ def optimize_component_product_family_exhaustive(
        with the raw values. A point passes when it meets all of these checks:
 
        * exact bounds;
+       * the linear rows of the assignment, when it has any: every residual finite, and each
+         inequality and absolute equality residual at most ``feasibility_tolerance``;
        * every group block in all of its members' regions;
        * inequality residuals (the signed cumulative scores, the per-group residuals, and the
          complete-family inequalities) at most ``feasibility_tolerance``;
@@ -282,6 +289,19 @@ def optimize_component_product_family_exhaustive(
         equalities as equalities.
     family_constraint_options : Mapping[str, object] | None, default=None
         Keyword arguments of ``family_constraint_function``.
+    linear_inequalities : Mapping[AssignmentScheme, tuple[array_like, array_like]] | None
+        Linear rows ``A @ x <= b`` of the packed design of each canonical assignment: one block
+        of region-width coordinates per group, in group-label order (the layout of the Notes).
+        ``A`` needs one column per packed design variable, the region dimension times
+        ``key.number_of_groups``, and one ``b`` per row. An assignment without an entry has no
+        rows. The solver receives the rows as residual columns, and the verification applies
+        them with ``feasibility_tolerance`` (reasons ``"nonfinite-linear-residual"`` and
+        ``"linear-inequality"``). Rows that exclude every checked point give a search miss of
+        the assignment, never a certificate. Default ``None``.
+    linear_equalities : Mapping[AssignmentScheme, tuple[array_like, array_like]] | None
+        Linear rows ``E @ x = e`` of the packed design of each canonical assignment, as
+        ``linear_inequalities``; an absolute residual above ``feasibility_tolerance`` gives
+        ``"linear-equality"``. Default ``None``.
     use_variant_score : bool, default=True
         Whether region scores use the variant-score transform. Membership is checked regardless.
     variant_score_policy : DeficitScoringPolicy | None, default=None
@@ -386,6 +406,8 @@ def optimize_component_product_family_exhaustive(
         feasibility_tolerance,
         reuse_observations,
         reuse_search_misses,
+        linear_inequalities=linear_inequalities,
+        linear_equalities=linear_equalities,
     )
     problem.keep_solver_output, problem.keep_evidence = keep_solver_output, keep_evidence
     evaluation_budget = _validate_evaluation_budget(evaluation_budget, "evaluation_budget")
@@ -441,6 +463,8 @@ def optimize_component_product_family_metaheuristic(
     constraint_options: Mapping[str, object] | None = None,
     family_constraint_function: FamilyConstraint | None = None,
     family_constraint_options: Mapping[str, object] | None = None,
+    linear_inequalities: AssignmentLinearRows | None = None,
+    linear_equalities: AssignmentLinearRows | None = None,
     use_variant_score: bool = True,
     variant_score_policy: DeficitScoringPolicy | None = None,
     common_design: CommonDesignOptions | CommonDesignFinder | None = None,
@@ -500,6 +524,10 @@ def optimize_component_product_family_metaheuristic(
         :func:`optimize_component_product_family_exhaustive`.
     family_constraint_options : Mapping[str, object] | None, default=None
         Keyword arguments of ``family_constraint_function``.
+    linear_inequalities, linear_equalities : Mapping[AssignmentScheme, tuple] | None
+        Linear rows of the packed design of each canonical assignment, as in
+        :func:`optimize_component_product_family_exhaustive`. They serve every assignment that
+        the metaheuristic proposes. Default ``None``.
     use_variant_score : bool, default=True
         Whether region scores use the variant-score transform. Membership is checked regardless.
     variant_score_policy : DeficitScoringPolicy | None, default=None
@@ -562,6 +590,12 @@ def optimize_component_product_family_metaheuristic(
             reuse_observations,
             reuse_search_misses,
         )
+        # Without variants every key except the empty assignment is malformed; no solve follows,
+        # so the column count is not checked.
+        _assignment_linear_rows(
+            linear_inequalities, "linear_inequalities", variant_count=0, width=None
+        )
+        _assignment_linear_rows(linear_equalities, "linear_equalities", variant_count=0, width=None)
         _genetic_options(metaheuristic, metaheuristic_options)
         return _empty_family_result()
     problem = _ComponentFamilyProblem.start(
@@ -579,6 +613,8 @@ def optimize_component_product_family_metaheuristic(
         feasibility_tolerance,
         reuse_observations,
         reuse_search_misses,
+        linear_inequalities=linear_inequalities,
+        linear_equalities=linear_equalities,
     )
     return _metaheuristic_run(problem, metaheuristic, metaheuristic_options, generator)
 
@@ -599,6 +635,8 @@ def optimize_component_product_family_metaheuristic_runs(
     constraint_options: Mapping[str, object] | None = None,
     family_constraint_function: FamilyConstraint | None = None,
     family_constraint_options: Mapping[str, object] | None = None,
+    linear_inequalities: AssignmentLinearRows | None = None,
+    linear_equalities: AssignmentLinearRows | None = None,
     use_variant_score: bool = True,
     variant_score_policy: DeficitScoringPolicy | None = None,
     common_design: CommonDesignOptions | CommonDesignFinder | None = None,
@@ -658,6 +696,10 @@ def optimize_component_product_family_metaheuristic_runs(
         :func:`optimize_component_product_family_exhaustive`.
     family_constraint_options : Mapping[str, object] | None, default=None
         Keyword arguments of ``family_constraint_function``.
+    linear_inequalities, linear_equalities : Mapping[AssignmentScheme, tuple] | None
+        Linear rows of the packed design of each canonical assignment, as in
+        :func:`optimize_component_product_family_exhaustive`. They serve every assignment that
+        the metaheuristic proposes. Default ``None``.
     use_variant_score : bool, default=True
         Whether region scores use the variant-score transform. Membership is checked regardless.
     variant_score_policy : DeficitScoringPolicy | None, default=None
@@ -755,6 +797,12 @@ def optimize_component_product_family_metaheuristic_runs(
             reuse_observations,
             reuse_search_misses,
         )
+        # Without variants every key except the empty assignment is malformed; no solve follows,
+        # so the column count is not checked.
+        _assignment_linear_rows(
+            linear_inequalities, "linear_inequalities", variant_count=0, width=None
+        )
+        _assignment_linear_rows(linear_equalities, "linear_equalities", variant_count=0, width=None)
         _genetic_options(metaheuristic, metaheuristic_options)
         empty_results: list[MetaheuristicFamilyResult] = []
         for run in range(len(generators)):
@@ -791,6 +839,8 @@ def optimize_component_product_family_metaheuristic_runs(
             feasibility_tolerance,
             reuse_observations,
             reuse_search_misses,
+            linear_inequalities=linear_inequalities,
+            linear_equalities=linear_equalities,
         )
         problem.shared_subproblems = shared
         return problem
@@ -1013,7 +1063,11 @@ def _family_subset_search(
     witness search and for final verification alike. Options whose ``feasibility_tolerance``
     differs from both the default ``1e-6`` and the family ``feasibility_tolerance`` raise
     ValueError for the same reason. The default value counts as unset, because a dataclass field
-    cannot record whether the caller set it.
+    cannot record whether the caller set it. Options that set ``linear_inequalities`` or
+    ``linear_equalities`` raise ValueError too: the family cost searches take their linear rows
+    per sharing assignment. Rows in the witness search alone would make a certified-infeasible
+    group refer to requirements that the cost check does not apply to the returned design, so
+    one family has one set of linear requirements.
 
     The witness search supplies the starts, gates the metaheuristic assignments (a group without a
     witness costs infinity without a cost solve), and reports subset results as feasible. A second
@@ -1054,11 +1108,11 @@ def _family_subset_search(
     Raises
     ------
     ValueError
-        If the witness-search options set their own constraints, variant-score rule, policy, or a
-        tolerance that conflicts with the family tolerance. If the tolerance is invalid, the
-        policy comes with ``use_variant_score=False`` or with a custom score function of the
-        options, or its weight width is neither one nor the variant count. If the region
-        dimensions differ.
+        If the witness-search options set their own constraints, variant-score rule, policy,
+        linear rows, or a tolerance that conflicts with the family tolerance. If the tolerance
+        is invalid, the policy comes with ``use_variant_score=False`` or with a custom score
+        function of the options, or its weight width is neither one nor the variant count. If
+        the region dimensions differ.
     TypeError
         If ``common_design`` has an unsupported form, a region is invalid, the policy has the
         wrong type, or a flag is not a Boolean.
@@ -1085,6 +1139,11 @@ def _family_subset_search(
                 "set feasibility_tolerance on the family optimization; its common-design "
                 "search inherits it"
             )
+        if settings.linear_inequalities is not None or settings.linear_equalities is not None:
+            raise ValueError(
+                "set linear rows per assignment on the family optimization "
+                "(linear_inequalities, linear_equalities); its common-design search takes none"
+            )
         common_design = replace(
             settings,
             use_variant_score=use_variant_score,
@@ -1107,6 +1166,10 @@ class _ComponentFamilyProblem:
     :attr:`shared_subproblems` is the one exception: the runs of one call of
     :func:`optimize_component_product_family_metaheuristic_runs` share their solved
     assignments through it. That store, too, lives only during its call.
+
+    :attr:`linear_inequalities` and :attr:`linear_equalities` hold the validated linear rows of
+    the packed design per canonical assignment, or ``None``. The rows are a function of the
+    canonical assignment, so the memo and the shared store stay correct.
     """
 
     search: _SubsetSearch
@@ -1125,6 +1188,8 @@ class _ComponentFamilyProblem:
     keep_solver_output: bool = True
     keep_evidence: bool = True
     shared_subproblems: dict[PatternKey, SubproblemResult] | None = None
+    linear_inequalities: dict[AssignmentScheme, LinearRows] | None = None
+    linear_equalities: dict[AssignmentScheme, LinearRows] | None = None
 
     @classmethod
     def start(
@@ -1143,11 +1208,15 @@ class _ComponentFamilyProblem:
         feasibility_tolerance: float,
         reuse_observations: bool,
         reuse_search_misses: bool,
+        *,
+        linear_inequalities: AssignmentLinearRows | None = None,
+        linear_equalities: AssignmentLinearRows | None = None,
     ) -> _ComponentFamilyProblem:
         """Check the settings of a nonempty family and prepare its problem.
 
         :func:`_family_subset_search` checks the region-free settings and starts the witness
-        search; this method adds the cost, the optimizer, and the region dimension.
+        search; this method adds the cost, the optimizer, the region dimension, and the linear
+        rows per assignment. Every check runs before any solve or callback.
 
         Parameters
         ----------
@@ -1180,6 +1249,9 @@ class _ComponentFamilyProblem:
             :func:`optimize_component_product_family_exhaustive`.
         reuse_search_misses : bool
             Whether repeated queries of a missed group reuse the stored miss.
+        linear_inequalities, linear_equalities : Mapping[AssignmentScheme, tuple] | None
+            Linear rows of the packed design per canonical assignment, or ``None``; see
+            :func:`optimize_component_product_family_exhaustive`.
 
         Returns
         -------
@@ -1189,9 +1261,12 @@ class _ComponentFamilyProblem:
         Raises
         ------
         ValueError
-            As :func:`_family_subset_search`.
+            As :func:`_family_subset_search`. Also if a linear-row key has another width than
+            the variant count, a pair is malformed, or a matrix has another column count than
+            the packed design of its assignment.
         TypeError
-            As :func:`_family_subset_search`.
+            As :func:`_family_subset_search`. Also if a linear-row value is not a mapping with
+            ``AssignmentScheme`` keys.
         """
         search, tolerance, reuse, policy = _family_subset_search(
             regions,
@@ -1203,6 +1278,16 @@ class _ComponentFamilyProblem:
             feasibility_tolerance,
             reuse_observations,
             reuse_search_misses,
+        )
+        dimension = regions[0].bounds.dimension
+        inequalities = _assignment_linear_rows(
+            linear_inequalities,
+            "linear_inequalities",
+            variant_count=len(regions),
+            width=dimension,
+        )
+        equalities = _assignment_linear_rows(
+            linear_equalities, "linear_equalities", variant_count=len(regions), width=dimension
         )
         return cls(
             search,
@@ -1216,8 +1301,10 @@ class _ComponentFamilyProblem:
             use_variant_score,
             policy,
             tolerance,
-            regions[0].bounds.dimension,
+            dimension,
             reuse,
+            linear_inequalities=inequalities,
+            linear_equalities=equalities,
         )
 
     def optimize(
@@ -1387,6 +1474,14 @@ class _ComponentFamilyProblem:
             membership=self._membership(assignment),
             feasibility_tolerance=self.feasibility_tolerance,
             reuse_observations=self.reuse_observations,
+            linear_inequalities=(
+                None
+                if self.linear_inequalities is None
+                else self.linear_inequalities.get(assignment)
+            ),
+            linear_equalities=(
+                None if self.linear_equalities is None else self.linear_equalities.get(assignment)
+            ),
         )
         # The retention options apply before the memo stores the result, so the memo of a
         # large enumeration holds no dropped diagnostics either.

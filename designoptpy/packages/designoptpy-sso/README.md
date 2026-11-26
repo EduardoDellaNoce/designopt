@@ -1595,7 +1595,10 @@ Passing the common-design search:
 - The component optimizers define `constraint_function`, `constraint_options`, `use_variant_score`, `variant_score_policy`, and `feasibility_tolerance` for the whole family problem.
   Their built-in common-design search inherits these values.
   It reuses observations only when both the family `reuse_observations` and its own option allow it.
-- Options that set the constraint fields, `use_variant_score=False`, or a `variant_score_policy` therefore raise `ValueError`.
+- Options that set the constraint fields, `use_variant_score=False`, a `variant_score_policy`, or the linear rows `linear_inequalities` and `linear_equalities` therefore raise `ValueError`.
+  The family cost searches take their linear rows per sharing assignment (see Constraint functions), so one family has one set of linear requirements:
+  rows in the witness search alone would make a certified-infeasible group refer to requirements that the cost check does not apply to the returned design.
+  The grouping functions keep the linear rows of their options.
 
 Variant-score weights and rules:
 
@@ -1641,7 +1644,8 @@ Memoization:
   `"certified-infeasible"` (the memo of the call stores it without a design, because one of its groups is certified infeasible), `"search-miss"` (neither; this proves nothing),
   or `"empty-family"`. The status describes the selected assignment only, not the best assignment that the search evaluated.
 - A family without product variants (`regions=[]`) is valid for the two metaheuristic functions.
-  They check every input that needs no region (tolerance, flags, the `common_design` form and its nested rules, `variant_score_policy`, the outer-search options, and `rng`),
+  They check every input that needs no region (tolerance, flags, the `common_design` form and its nested rules, `variant_score_policy`, the outer-search options, `rng`,
+  and the type, keys, and key widths of `linear_inequalities` and `linear_equalities`, so every key except `AssignmentScheme(())` raises),
   then return the empty assignment without a design (cost `+inf`, evidence reason `"empty-family"`), zero counters, and `final_status="empty-family"`.
   No cost, metaheuristic, constraint, or finder callback runs. The runs function returns one such result per generator and still calls `run_started` per run.
   The exhaustive optimizers keep their `ValueError` for zero regions.
@@ -1652,6 +1656,15 @@ Constraint functions:
 - The cost workflows accept `family_constraint_function(design, assignment, **family_constraint_options)` for the complete packed design.
   It returns an inequality array or an `(inequality, equality)` tuple, so it can couple the designs of different groups or depend on the assignment, for example a family mass budget.
 - Its equalities reach the solver as equalities: `BoundedOptimizer` and `scipy_bounded_optimizer` take an `equality_constraint` argument after `constraint`.
+- The cost searches also take linear rows per canonical sharing assignment: `linear_inequalities` and `linear_equalities` of the three component searches,
+  and `linear_inequalities_by_component` and `linear_equalities_by_component` (one mapping per component) of `optimize_box_product_family_exhaustive`.
+  Each mapping takes an `AssignmentScheme` to `(A, b)` for `A @ x <= b` (or `(E, e)` for `E @ x = e`) on the packed design of that assignment:
+  one block of component coordinates per group, in group-label order, so `A` needs the component width times `key.number_of_groups` columns.
+  An assignment without an entry has no rows. The packed width depends on the assignment, so one matrix for a whole call would fit only the assignments of one group count.
+  The search checks every entry before any solve or callback: a key of another width than the variant count, a malformed pair, or another column count raises `ValueError`.
+  The solver receives the rows as residual columns, and the verification applies them with `feasibility_tolerance` (see Bounded subproblems).
+  Rows that exclude every checked point give `design=None` and `cost=inf`, a search miss; the rows never certify infeasibility,
+  so the `final_status` of a metaheuristic can become `"search-miss"`, never `"certified-infeasible"`, because of them.
 
 Bounded subproblems:
 
