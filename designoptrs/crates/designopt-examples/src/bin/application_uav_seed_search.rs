@@ -1,18 +1,19 @@
-//! Independently qualify and repair stored quadrotor product starts with caller-owned component catalogues.
-//! From designoptrs, run `cargo run --release -p designopt-examples --features catalogue-io --bin application_uav_seed_search -- CATALOGUE_FOLDER`.
-//! The folder must hold the five component facet files of `designopt-applications`. This example has no bundled catalogue default.
+//! Independently qualify and repair stored quadrotor product starts with the component catalogues.
+//! From designoptrs, run `cargo run --release -p designopt-examples --bin application_uav_seed_search`.
+//! The example uses the bundled quadrotor catalogue of `designopt-applications`. `--catalogue-folder DIRECTORY`
+//! reads the five component facet files of DIRECTORY instead.
 //!
 //! A plain run saves `Console Output.txt` into a new run folder
 //! `RESULTS/application_uav_seed_search/YYYY-MM-DD_HH-MM-SS` below the current folder. The example draws no figure.
 //! `--no-save` writes no file, and `--output DIRECTORY` replaces `RESULTS` as the parent of the run folder.
-//! These options can come before or after the catalogue folder.
+//! The options can come in any order.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use std::ffi::OsString;
 
-use designopt_applications::load_quadrotor_catalogues;
+use designopt_applications::{bundled_quadrotor_catalogues, load_quadrotor_catalogues};
 use designopt_examples::uav_seed_search::{
     UavSeedSearchOptions, UavSeedStarts, uav_problem, uav_seed_search, uav_variant_evaluator,
 };
@@ -36,25 +37,37 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         if run.accept(&argument, &mut arguments)? {
             continue;
         }
-        if folder.is_some() || argument.to_string_lossy().starts_with("--") {
+        if argument != "--catalogue-folder" {
             return Err(format!(
-                "unknown argument {argument:?}; supply exactly one caller-owned catalogue folder and optionally {}",
+                "unknown argument {argument:?}; this example accepts --catalogue-folder DIRECTORY and {}",
                 run.accepted_options()
             )
             .into());
         }
-        folder = Some(argument);
+        // A missing value must not consume the next option, as for --output.
+        let value = arguments
+            .next()
+            .filter(|value| !value.to_string_lossy().starts_with("--"))
+            .ok_or("--catalogue-folder requires a directory")?;
+        if folder.replace(value).is_some() {
+            return Err("give --catalogue-folder at most once".into());
+        }
     }
-    let folder = folder.ok_or("supply exactly one caller-owned catalogue folder")?;
-    let loaded = load_quadrotor_catalogues(&folder, &Default::default())?;
+    let catalogues = match &folder {
+        Some(folder) => load_quadrotor_catalogues(folder, &Default::default())?.catalogues,
+        None => bundled_quadrotor_catalogues()?,
+    };
     // The DesignOptPy counterpart displays INFO records, so the library progress records appear live here too.
     run.log_level = log::LevelFilter::Info;
     let out = run.start()?;
-    say!(
-        out,
-        "Read the five caller-owned component catalogue boundaries from {}.",
-        std::path::Path::new(&folder).display()
-    );
+    match &folder {
+        Some(folder) => say!(
+            out,
+            "Catalogue: files of {}.",
+            std::path::Path::new(folder).display()
+        ),
+        None => say!(out, "Catalogue: bundled quadrotor catalogue."),
+    }
     let problem = uav_problem()?;
     let mut options = UavSeedSearchOptions::new(1, 1)?;
     // The quadrotor model is deterministic, so a repeated repair design can reuse its model row.
@@ -64,7 +77,7 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
             out,
             "Checking stored start for {name}; repair runs only when qualification fails."
         );
-        let mut evaluator = uav_variant_evaluator(&problem, variant, &loaded.catalogues)?;
+        let mut evaluator = uav_variant_evaluator(&problem, variant, &catalogues)?;
         let rows = problem
             .initial_designs
             .slice_axis(Axis(0), Slice::from(variant..variant + 1));

@@ -1,0 +1,85 @@
+{
+ "description": "preview_stored_designs(uav_problem(), None) of the DesignOptPy quadrotor product-family study (examples/application_examples/uav_product_family.py), with the bundled quadrotor catalogue and a 24 V battery: the quadrotor model responses of the stored start of each product, one product per row in the order of variant_names. performance columns: thrust-to-weight ratio, hover time [min], speed [m/s], propeller clearance [m], package size [inch]. physical_feasibility columns: hull deficit of motor, frame, esc, battery, propeller (nonpositive lies inside the catalogue hull). The preview qualifies no design. Compare with relative tolerance 1e-9 and absolute floor 1e-12. Generated with Python 3.13.5, NumPy 2.5.2, SciPy 1.18.0, Matplotlib 3.11.1 from the sources of commit a1738933f.",
+ "battery_voltage": 24.0,
+ "variant_names": [
+  "Indoor",
+  "Cinematic",
+  "Racer",
+  "Surveyor",
+  "Spot-sprayer"
+ ],
+ "performance": [
+  [
+   2.9687009066622543,
+   24.8777080414122,
+   42.01133736144826,
+   0.025399999999999992,
+   6.242640687119285
+  ],
+  [
+   1.8581240341508898,
+   43.585420127766774,
+   32.99828707782165,
+   0.0,
+   12.071067811865476
+  ],
+  [
+   4.563191246069634,
+   70.71561048610415,
+   45.72982664475889,
+   0.0,
+   12.071067811865476
+  ],
+  [
+   1.2544618070167626,
+   90.59388922212813,
+   23.969965003407673,
+   0.0,
+   12.071067811865476
+  ],
+  [
+   0.5919576005941234,
+   13.524178604893203,
+   0.0,
+   0.0,
+   21.727922061357855
+  ]
+ ],
+ "physical_feasibility": [
+  [
+   -6.749798137653107,
+   -0.5888154189042558,
+   -7.693331593969411,
+   -25.493389693674537,
+   -0.04784719259015424
+  ],
+  [
+   -7.109173029737419,
+   -0.9851783301221306,
+   -14.444460295713295,
+   -32.927215490843764,
+   -0.5247649976039345
+  ],
+  [
+   -29.168128415913326,
+   -0.9851783301221306,
+   -9.177206703110226,
+   -32.927215490843764,
+   -0.5247649976039345
+  ],
+  [
+   -9.120989024029665,
+   -0.9851783301221306,
+   -14.444460295713295,
+   -6.37977370102756,
+   -0.5247649976039345
+  ],
+  [
+   -21.69263198743595,
+   -0.18477646886598315,
+   -9.177206703110226,
+   -18.387790761907826,
+   -0.8376333239279706
+  ]
+ ]
+}

@@ -159,7 +159,8 @@ The reason can therefore change with the seed.
 An unmanned aerial vehicle (UAV) seed is a starting design that satisfies one product's requirements.
 `uav_problem` returns five products, their design bounds, payloads, requirements, and stored starts.
 It reads no files and runs no search.
-`uav_variant_evaluator` requires explicit caller-owned component catalogues.
+`uav_variant_evaluator` takes the component catalogues explicitly: the bundled catalogue
+(`bundled_quadrotor_catalogues` of `designopt-applications`) or caller-supplied boundaries.
 Stored starts remain unqualified until the search checks them.
 
 `uav_seed_search` checks each start before repair.
@@ -215,7 +216,8 @@ functions of the `uav_product_family` module, and the binary calls them in order
    The A-space holds the shared motor, frame, controller, and battery coordinates (early decisions); the B-space holds
    the propeller coordinates (late decisions). For each product, a seed search from Latin hypercube starts collects
    qualified full designs, and component SSO grows A-space regions in which a native SQP propeller search (allowance
-   `compensation_maximum_evaluations`, 3000 rows) evaluates each sample. The shared family is searched, the cheapest
+   `compensation_maximum_evaluations`, 3000 objective and constraint callback rows of the native SQP, including numerical
+   derivative probes) evaluates each sample. The shared family is searched, the cheapest
    shared design of each product is fixed, and a propeller seed search (or a full-design recovery that keeps the shared
    coordinates, allowance `recovery_maximum_evaluations`, 1000) gives the start of a propeller region. Each propeller
    search starts a new generator `ChaCha8Rng::seed_from_u64(random_seed)`, so every product sees the same random
@@ -315,14 +317,17 @@ From `designoptrs`, run the continuous-area example with:
 cargo run --release -p designopt-examples --bin application_continuous_area_stiffness
 ```
 
-Supply a folder with the five component facet files to the UAV example explicitly:
+The UAV examples use the bundled quadrotor catalogue of `designopt-applications`:
 
 ```text
-cargo run --release -p designopt-examples --features catalogue-io --bin application_uav_seed_search -- CATALOGUE_FOLDER
-cargo run --release -p designopt-examples --features catalogue-io --bin application_uav_product_family -- CATALOGUE_FOLDER --fast-first-run
+cargo run --release -p designopt-examples --bin application_uav_seed_search
+cargo run --release -p designopt-examples --bin application_uav_product_family -- --fast-first-run
+cargo run --release -p designopt-examples --bin application_uav_product_family -- --preview
 ```
 
-Omit `--fast-first-run` for the full study.
+Omit `--fast-first-run` for the full study. `--preview` evaluates the stored designs and runs no search.
+Add `--catalogue-folder DIRECTORY` to read the five component facet files of a caller folder instead.
 
-The commands are interactive learning entry points. They write no file without `--output DIRECTORY`.
+The commands are interactive learning entry points. Each saves a run folder below `RESULTS` by default;
+`--output DIRECTORY` replaces `RESULTS`, and `--no-save` writes no file.
 The default continuous-area study is a long run and very long in the debug build, so add `--release`, or pass `--fast-first-run`.

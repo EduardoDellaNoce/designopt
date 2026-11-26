@@ -1,7 +1,9 @@
 //! Design a family of five quadrotor products with solution spaces, in seven steps.
 //! From designoptrs, run
-//! `cargo run --release -p designopt-examples --features catalogue-io --bin application_uav_product_family -- CATALOGUE_FOLDER`.
-//! The folder must hold the five component facet files of `designopt-applications`. This example has no bundled catalogue.
+//! `cargo run --release -p designopt-examples --bin application_uav_product_family`.
+//! The study uses the bundled quadrotor catalogue of `designopt-applications`. `--catalogue-folder DIRECTORY`
+//! reads the five component facet files of DIRECTORY instead.
+//! `--preview` evaluates the stored design of each product with the model, prints the responses, and runs no step.
 //!
 //! The steps follow the `uav_product_family` module of this crate:
 //! 1. Seeds: check the stored start of each product and repair it when it fails.
@@ -19,14 +21,15 @@
 //! A design is good when it meets all performance requirements of its product. It is physically
 //! feasible when each component lies inside its catalogue hull. A valid design is good and physically feasible.
 //!
-//! A call with only the folder runs the full study with the defaults of `UavStudyOptions`.
+//! A call without options runs the full study with the defaults of `UavStudyOptions`.
 //! The full study is long; the component searches of step 2 take most of the time.
 //! For a first look, add `--fast-first-run`. It runs every step with small budgets. Its regions are
 //! much smaller, so fewer products share a design, and its costs differ from the full study.
-//! Options after the folder replace single settings (see `print_usage`). `--fast-first-run` applies
+//! Options replace single settings (see `print_usage`). `--fast-first-run` applies
 //! first, so other options change its budgets.
 //!
-//! A plain run saves `Console Output.txt` and the SVG figures of each component into a new run folder
+//! A plain run saves `Console Output.txt` and the SVG figures of each component (solution spaces, cost
+//! comparison, one figure per searched assignment, and GA run distributions; see the `uav_figures` module) into a new run folder
 //! `RESULTS/application_uav_product_family/YYYY-MM-DD_HH-MM-SS` below the current folder, then opens
 //! the figure index. `--no-show` saves without opening the index, `--no-save` writes no file, and
 //! `--output DIRECTORY` replaces `RESULTS` as the parent of the run folder.
@@ -48,35 +51,29 @@
 use std::path::PathBuf;
 use std::time::Instant;
 
-use designopt_applications::QuadrotorConfig;
-use designopt_applications::{QuadrotorComponent, load_quadrotor_catalogues, quadrotor_uav_model};
-use designopt_core::DesignBox;
+use designopt_applications::{
+    QuadrotorComponent, bundled_quadrotor_catalogues, load_quadrotor_catalogues,
+};
 use designopt_core::parallel::WorkerCount;
+use designopt_examples::uav_figures::{FigureSelection, UavFigureInputs, write_family_figures};
 use designopt_examples::uav_product_family::{
     ComponentFamilySearch, ComponentMetaheuristic, UavStudyOptions, box_family_design,
-    cheapest_assignment, commonality_heuristic, compensation_study, component_columns,
-    component_family_design, cost_summary, family_member_designs, independent_designs,
-    metaheuristic_study, qualify_seeds, solution_spaces, study_stream,
+    cheapest_assignment, commonality_heuristic, compensation_study, component_family_design,
+    cost_summary, family_member_designs, independent_designs, metaheuristic_study,
+    preview_stored_designs, qualify_seeds, solution_spaces, study_stream,
 };
 use designopt_examples::uav_seed_search::uav_problem;
 use designopt_examples::{Capabilities, RunOptions, RunOutput, say};
-use designopt_plotting::style::{BLUE, CYAN, GOOD_COLOR, NEUTRAL_COLOR, PURPLE, YELLOW};
-use designopt_plotting::{BoxOverlay, ColorCategory, PlotOptions, scatter_svg_colored_with_boxes};
-use designopt_regions::{Region, RegionSamplingOptions, ShapeDefinition, sample_region};
+use designopt_regions::ShapeDefinition;
 use designopt_sso::family::{AssignmentScheme, FamilyOptimizationResult};
-use ndarray::{Array1, Array2, Axis, Slice};
-use rand::SeedableRng;
-use rand_chacha::ChaCha8Rng;
+use ndarray::Array1;
 
 type Error = Box<dyn std::error::Error>;
 
-/// One color per product, in product order, for the figures: the four item colors and dark grey.
-/// Green and red stay reserved for good and bad designs.
-const PRODUCT_COLORS: [[u8; 3]; 5] = [BLUE, CYAN, YELLOW, PURPLE, NEUTRAL_COLOR];
-
-/// Command-line inputs: the catalogue folder, the study settings, and the run options.
+/// Command-line inputs: the optional catalogue folder, the study settings, and the run options.
 struct Arguments {
-    folder: PathBuf,
+    /// Folder of caller catalogue files, or None for the bundled catalogue.
+    catalogue_folder: Option<PathBuf>,
     options: UavStudyOptions,
     report_every: usize,
     run: RunOptions,
@@ -85,7 +82,9 @@ struct Arguments {
 /// Print the options of this example. The usage text prints before a run starts, so no run folder records it.
 fn print_usage() {
     println!(
-        "Usage: application_uav_product_family CATALOGUE_FOLDER [options]
+        "Usage: application_uav_product_family [options]
+  --catalogue-folder DIRECTORY   read the five component facet files of DIRECTORY (bundled catalogue)
+  --preview                      evaluate the stored designs only; run no search and draw no figure
   --fast-first-run               small budgets for a first run of every step (applied first)
   --random-seed N                seed of the private random streams (4)
   --threads N                    threads of the products of steps 2 and 7 and the GA runs of step 6 (1)
@@ -137,17 +136,13 @@ fn parse_allowance(flag: &str, value: Option<String>) -> Result<Option<usize>, E
     }
 }
 
-/// Read the catalogue folder and the options that follow it, including the run options
-/// `--no-show`, `--no-save`, and `--output DIRECTORY`. Reading the options creates no file.
-/// Return an error for a missing folder, an unknown option, or an invalid value.
+/// Read the options, including the run options `--no-show`, `--no-save`, and `--output DIRECTORY`.
+/// Reading the options creates no file.
+/// Return an error for an unknown option, a missing or repeated value, or an invalid value.
 fn arguments() -> Result<Arguments, Error> {
     let inputs: Vec<String> = std::env::args().skip(1).collect();
-    let Some(folder) = inputs.first() else {
-        print_usage();
-        return Err("supply one caller-owned catalogue folder, then optional settings".into());
-    };
     let mut parsed = Arguments {
-        folder: PathBuf::from(folder),
+        catalogue_folder: None,
         options: if inputs.iter().any(|input| input == "--fast-first-run") {
             UavStudyOptions::fast_first_run()
         } else {
@@ -162,13 +157,28 @@ fn arguments() -> Result<Arguments, Error> {
             },
         ),
     };
-    let mut rest = inputs.into_iter().skip(1);
+    let mut rest = inputs.into_iter();
     while let Some(flag) = rest.next() {
         if parsed.run.accept(&flag, &mut rest)? {
             continue;
         }
         let options = &mut parsed.options;
         match flag.as_str() {
+            "--catalogue-folder" => {
+                // A missing value must not consume the next option, as for --output.
+                let folder = rest
+                    .next()
+                    .filter(|folder| !folder.starts_with("--"))
+                    .ok_or("--catalogue-folder requires a directory")?;
+                if parsed
+                    .catalogue_folder
+                    .replace(PathBuf::from(folder))
+                    .is_some()
+                {
+                    return Err("give --catalogue-folder at most once".into());
+                }
+            }
+            "--preview" => options.run_optimization = false,
             "--fast-first-run" => {}
             "--random-seed" => options.random_seed = parse(&flag, rest.next())?,
             "--threads" => {
@@ -388,192 +398,17 @@ fn print_metaheuristic(
     }
 }
 
-/// Write the figures of each component into the run folder of `output`: solution spaces, family cost
-/// against the number of designs, and the GA run costs. Region samples are drawn from a separate
-/// stream, so the study is unchanged.
-fn write_figures(
-    output: &RunOutput,
-    boxes: &[DesignBox],
-    regions: &[Vec<Region>],
-    box_families: &[FamilyOptimizationResult],
-    component_families: &[ComponentFamilySearch],
-    metaheuristic: Option<&[ComponentMetaheuristic]>,
-) -> Result<(), Error> {
-    let mut rng = ChaCha8Rng::seed_from_u64(0);
-    for component in QuadrotorComponent::all() {
-        let index = component.output_column();
-        let columns = component_columns(component);
-        let names = component.property_names();
-        let prefix = format!(
-            "component-{}-{}",
-            index + 1,
-            format!("{component:?}").to_lowercase()
-        );
-        // Solution spaces: samples inside each component region and the box space of each product,
-        // projected onto the first two component coordinates.
-        let mut points = Vec::new();
-        let mut colors = Vec::new();
-        let mut overlays = Vec::new();
-        for (product, product_regions) in regions.iter().enumerate() {
-            if let Ok(sample) = sample_region(
-                &product_regions[index],
-                200,
-                &mut rng,
-                &RegionSamplingOptions::default(),
-            ) {
-                for row in sample.samples.rows() {
-                    points.push([row[0], row[1]]);
-                    colors.push(PRODUCT_COLORS[product]);
-                }
-            }
-            overlays.push(BoxOverlay {
-                lower: [
-                    boxes[product].lower()[columns[0]],
-                    boxes[product].lower()[columns[1]],
-                ],
-                upper: [
-                    boxes[product].upper()[columns[0]],
-                    boxes[product].upper()[columns[1]],
-                ],
-                color: PRODUCT_COLORS[product],
-                label: String::new(),
-                dashed: false,
-            });
-        }
-        // One legend entry per product: its color marks its samples and its box.
-        let categories: Vec<ColorCategory> = (0..regions.len())
-            .map(|product| ColorCategory {
-                color: PRODUCT_COLORS[product],
-                label: format!("product {}", product + 1),
-            })
-            .collect();
-        let matrix = Array2::from_shape_fn((points.len(), 2), |(row, column)| points[row][column]);
-        output.write_svg(
-            &format!("{prefix}-solution-spaces.svg"),
-            &scatter_svg_colored_with_boxes(
-                matrix.view(),
-                &colors,
-                &categories,
-                &overlays,
-                &PlotOptions {
-                    title: format!(
-                        "{component:?}: component spaces (points) and box spaces (rectangles)"
-                    ),
-                    x_label: names[0].into(),
-                    y_label: names[1].into(),
-                    ..Default::default()
-                },
-            )?,
-        )?;
-        // Family cost against the number of component designs: box assignments blue, component purple.
-        let mut points = Vec::new();
-        let mut colors = Vec::new();
-        for (result, color) in [
-            (&box_families[index], BLUE),
-            (&component_families[index].family, PURPLE),
-        ] {
-            for candidate in result.candidates.as_deref().unwrap_or_default() {
-                if let Some(cost) = candidate.cost {
-                    points.push([candidate.assignment.number_of_groups() as f64, cost]);
-                    colors.push(color);
-                }
-            }
-        }
-        let matrix = Array2::from_shape_fn((points.len(), 2), |(row, column)| points[row][column]);
-        output.write_svg(
-            &format!("{prefix}-cost-vs-designs.svg"),
-            &scatter_svg_colored_with_boxes(
-                matrix.view(),
-                &colors,
-                &[
-                    ColorCategory {
-                        color: BLUE,
-                        label: "box assignment".into(),
-                    },
-                    ColorCategory {
-                        color: PURPLE,
-                        label: "component assignment".into(),
-                    },
-                ],
-                &[],
-                &PlotOptions {
-                    title: format!("{component:?}: family cost per number of component designs"),
-                    x_label: "Number of component designs".into(),
-                    y_label: "Family cost".into(),
-                    ..Default::default()
-                },
-            )?,
-        )?;
-        // GA run costs: the runs that reach the best cost green, the others blue.
-        if let Some(study) = metaheuristic {
-            let runs = &study[index].runs;
-            let best = study[index].statistics.best_cost;
-            let finite: Vec<(usize, f64)> = runs
-                .iter()
-                .enumerate()
-                .filter_map(|(run, record)| {
-                    record
-                        .cost
-                        .filter(|cost| cost.is_finite())
-                        .map(|cost| (run, cost))
-                })
-                .collect();
-            let matrix = Array2::from_shape_fn((finite.len(), 2), |(row, column)| {
-                if column == 0 {
-                    (finite[row].0 + 1) as f64
-                } else {
-                    finite[row].1
-                }
-            });
-            let colors: Vec<[u8; 3]> = finite
-                .iter()
-                .map(|(_, cost)| {
-                    if best.is_some_and(|value| (cost - value).abs() <= 1e-8 * value.abs().max(1.0))
-                    {
-                        GOOD_COLOR
-                    } else {
-                        BLUE
-                    }
-                })
-                .collect();
-            output.write_svg(
-                &format!("{prefix}-metaheuristic-runs.svg"),
-                &scatter_svg_colored_with_boxes(
-                    matrix.view(),
-                    &colors,
-                    &[
-                        ColorCategory {
-                            color: GOOD_COLOR,
-                            label: "run reaches the best cost".into(),
-                        },
-                        ColorCategory {
-                            color: BLUE,
-                            label: "other run".into(),
-                        },
-                    ],
-                    &[],
-                    &PlotOptions {
-                        title: format!("{component:?}: GA run costs"),
-                        x_label: "Run".into(),
-                        y_label: "Family cost".into(),
-                        ..Default::default()
-                    },
-                )?,
-            )?;
-        }
-    }
-    Ok(())
-}
-
 /// Run the seven steps for the five products and print the evidence of each step as it occurs.
 /// The options and the catalogues are read before the run folder is created, so invalid input creates no folder.
-/// A saved run writes the figures of each component at its end.
+/// `--preview` stops after the stored-design lines. A saved run writes the figures of each component at its end.
 fn main() -> Result<(), Error> {
     let started = Instant::now();
     let arguments = arguments()?;
     let options = &arguments.options;
-    let loaded = load_quadrotor_catalogues(&arguments.folder, &Default::default())?;
-    let catalogues = &loaded.catalogues;
+    let catalogues = &match &arguments.catalogue_folder {
+        Some(folder) => load_quadrotor_catalogues(folder, &Default::default())?.catalogues,
+        None => bundled_quadrotor_catalogues()?,
+    };
     let problem = uav_problem()?;
     let products = problem.variant_names.len();
     let mut run = arguments.run;
@@ -583,6 +418,43 @@ fn main() -> Result<(), Error> {
         run.log_level = log::LevelFilter::Off;
     }
     let out = run.start()?;
+    match &arguments.catalogue_folder {
+        Some(folder) => say!(out, "Catalogue: files of {}.", folder.display()),
+        None => say!(out, "Catalogue: bundled quadrotor catalogue."),
+    }
+    // The preview: the model responses of the stored start of each product, without any search.
+    let preview = preview_stored_designs(&problem, catalogues)?;
+    for (variant, name) in problem.variant_names.iter().enumerate() {
+        let measure = preview.performance.row(variant);
+        say!(
+            out,
+            "Stored design of {name}: thrust-to-weight {:.3}, hover {:.3} min, speed {:.3} m/s, clearance {:.3} m, package {:.3} inch; largest hull deficit {:.3}",
+            measure[0],
+            measure[1],
+            measure[2],
+            measure[3],
+            measure[4],
+            preview
+                .physical_feasibility
+                .row(variant)
+                .iter()
+                .copied()
+                .fold(f64::NEG_INFINITY, f64::max)
+        );
+    }
+    if !options.run_optimization {
+        say!(
+            out,
+            "Preview only. Run without --preview to run steps 1 to 7."
+        );
+        say!(
+            out,
+            "Elapsed time: {:.1} s.",
+            started.elapsed().as_secs_f64()
+        );
+        out.finish()?;
+        return Ok(());
+    }
     say!(
         out,
         "Steps 1 to 7 start for {products} products. Each box and component search runs {} exploration and {} consolidation iterations with {} samples per iteration.",
@@ -599,30 +471,6 @@ fn main() -> Result<(), Error> {
             "The run writes no file."
         }
     );
-    for (variant, name) in problem.variant_names.iter().enumerate() {
-        let start = problem
-            .initial_designs
-            .slice_axis(Axis(0), Slice::from(variant..variant + 1));
-        let config = QuadrotorConfig::new(problem.payloads[variant])?
-            .with_battery_voltage(problem.battery_voltage())?;
-        let response = quadrotor_uav_model(start, &config, catalogues)?;
-        let measure = response.performance().row(0);
-        say!(
-            out,
-            "Stored design of {name}: thrust-to-weight {:.3}, hover {:.3} min, speed {:.3} m/s, clearance {:.3} m, package {:.3} inch; largest hull deficit {:.3}",
-            measure[0],
-            measure[1],
-            measure[2],
-            measure[3],
-            measure[4],
-            response
-                .physical_feasibility()
-                .row(0)
-                .iter()
-                .copied()
-                .fold(f64::NEG_INFINITY, f64::max)
-        );
-    }
     // Each product of step 2 and each GA run of step 6 draws from its own stream.
     // Steps 3 to 5 and step 4 share the study stream.
     let mut rng = study_stream(options.random_seed);
@@ -922,15 +770,31 @@ fn main() -> Result<(), Error> {
             ),
         }
     }
-    if out.folder().is_some() {
-        write_figures(
-            &out,
-            &boxes,
-            &regions,
-            &box_families,
-            &component_families,
-            metaheuristic.as_deref(),
+    // Figures: drawn only when the run saves, because they go to the run folder.
+    if let Some(folder) = out.folder() {
+        let count = write_family_figures(
+            &UavFigureInputs {
+                problem: &problem,
+                catalogues,
+                spaces: &spaces,
+                box_families: &box_families,
+                component_families: &component_families,
+                compensation: compensation.as_ref(),
+                metaheuristic: metaheuristic.as_deref(),
+                independent: &independent,
+            },
+            &FigureSelection {
+                assignment_figures: true,
+            },
+            &mut |figure| out.write_svg(&format!("{}.svg", figure.name), &figure.plot),
+            &mut |line| say!(out, "{line}"),
         )?;
+        say!(
+            out,
+            "Saved {} figures in {}.",
+            count.summary + count.case,
+            folder.display()
+        );
     }
     say!(
         out,

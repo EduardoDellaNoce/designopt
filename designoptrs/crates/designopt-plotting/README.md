@@ -67,8 +67,9 @@ small" or "figure is too narrow" error of the figure, or the 32768-pixel limit o
 be finite and positive (`"font sizes must be finite and positive"`). DesignOptPy
 `use_minimum_font_size` has no counterpart: a native figure is drawn new from its options, so no larger earlier size
 exists to keep. `sso_metric_views`, `sso_comparison_views`, the batch views `batch::batch_comparison_svgs` and
-`batch::batch_sensitivity_svg`, `surrogate_sections_svg`, `cross_validation_svg`, and
-`top_down_iteration_progress_svg` take no `PlotOptions` and draw the default sizes.
+`batch::batch_sensitivity_svg`, `surrogate_sections_svg`, `cross_validation_svg`,
+`top_down_iteration_progress_svg`, and the title of `svg_grid_with_title` take no `PlotOptions` and draw the
+default sizes.
 
 `PlotOptions::interpreter` (`TextInterpreter`, shared names `tex` and `none`) decides whether markup is processed in
 titles, axis labels, color-key labels, scene axis names, truss key labels, and the unit labels of candidate slices.
@@ -280,6 +281,10 @@ one GIF file.
 | `truss_structure_svg` | A movable-node truss (`TrussStructureData`: base nodes with NaN at the movable coordinates, members, loads, supports, areas, designs, and displacements) and `TrussStructureOptions`: the initial, optimized, and sampled trusses with their magnified deformed copies, the support wall, load arrows, optional support triangles, and a legend. Two-column nodes use 2D axes with one scale; three-column nodes are 3D scenes. See "Truss structure figure". |
 | `scatter_matrix_svg` | Pairwise sample-column projections in a bounded panel grid; optional good/bad classes and a projected box in every pair panel; the full matrix shows a histogram of each variable on its diagonal. |
 | `svg_grid` | A grid of generated numerical SVG panels with independent clipping and summed counts. |
+| `svg_grid_with_title` | The grid of `svg_grid` with a figure title centered above it, at the default title size; an empty title gives `svg_grid`. |
+| `overlay_svg` | Layers of 2D geometry (`OverlayLayer`): closed polygons with a fill opacity and an optional solid, dashed, or dotted outline, polylines, and `MarkerShape` markers, in input order on shared linear axes, with one legend entry per labeled layer (see "Geometry overlays and histograms"). |
+| `histogram_counts` | Bin edges and counts of the finite values with the `numpy.histogram` rules: automatic or given equal-width bins, or unit bins centered on integers (`HistogramBins`). |
+| `histogram_svg` | The bars of `histogram_counts` with optional labeled vertical marker lines (`HistogramMarker`), or the note `No finite results` without a finite value. |
 | `component_boxes_svg` | Box bounds of a full design, zero-based design-variable indices per component (for example `ComponentLayout::indices()` of `designopt-sso`), optional variable names, and `ComponentPlotOptions`: the box of each component in its own variables, one panel per component (an interval row, a blue outline box, or the twelve edges of a 3D box) or all components on one pair of axes or in one scene. |
 | `component_regions_svg` | Precomputed `CandidateSliceData`, one slice per component in its own coordinates, optional names, and `ComponentPlotOptions`: the candidate region of each component as tiles or one overlay. |
 | `ellipse_svg` | Rotated ellipse or circle from center, radii, and explicit chord count. |
@@ -341,6 +346,33 @@ let plot = scatter_svg(points.view(), Some(&[true, false, false]), &PlotOptions:
 assert_eq!((plot.plotted, plot.skipped), (2, 1));
 # Ok::<(), designopt_core::DesignOptError>(())
 ```
+
+## Geometry overlays and histograms
+
+`overlay_svg(layers, &OverlayOptions, &PlotOptions)` draws layers of 2D geometry on one pair of linear axes, in input
+order, so later layers lie on top. `OverlayGeometry::Polygon` is a closed polygon with its vertices in boundary order,
+a fill opacity in `[0, 1]`, and an optional outline pattern (`LinePattern`); a convex region of two coordinates drawn
+from its vertices is exact. `OverlayGeometry::Polyline` is an open line, broken at nonfinite points.
+`OverlayGeometry::Markers` are separate `MarkerShape` glyphs of a given size. Line widths and marker sizes are pixels in
+`(0, 32]`. Dash lengths scale with the line width (dashes of 3.7 and gaps of 1.6 widths, dots of 1 and gaps of 1.65
+widths, the Matplotlib patterns), so a pattern keeps its look at every width. A polygon with a nonfinite vertex is
+omitted whole and counts its vertices in `skipped`; a nonfinite polyline point or marker is omitted and counted. A
+labeled layer gets one legend entry whose key shows its geometry, also without points, so a legend can name a kind of
+geometry that unlabeled layers draw. `OverlayOptions::integer_x_ticks` puts only integer ticks on the horizontal axis.
+The axes follow the spatial-view rule of one screen scale (equal units in parentheses, or `equal_aspect`).
+
+`histogram_counts(values, bins)` returns `HistogramCounts { edges, counts, finite, skipped }` with the rules of
+`numpy.histogram`. `HistogramBins::Auto` takes `min(10, max(1, ceil(sqrt(n))))` equal-width bins for `n` finite values,
+`Equal(k)` takes `k`, and `Integers` takes unit bins centered on the integers from the smallest to the largest value.
+Equal-width edges follow `numpy.linspace` (`lo + i * step`, last edge exactly `hi`), and a constant sample takes the
+range `[v - 0.5, v + 0.5]`. A value on an inner edge belongs to the bin on its right; the last bin also holds the
+largest value. The edges must strictly increase in floating point, as `numpy.histogram` requires, so equal-width
+edges that coincide are an input error. One value `v` in one bin gets the distinct edges `v ± 0.5` for magnitudes
+below 2^52 (about 4.5e15); at 1e16 both edges round to `v`. `Integers` needs magnitudes below 2^52, where every
+half-integer edge is exact. `histogram_svg(values, bins, markers, &PlotOptions)` draws the bars in blue with white
+edges and each `HistogramMarker` as a vertical 2.1-pixel line in the neutral color, solid or dashed, named in the
+legend when labeled. Without a finite value, the figure shows `No finite results` and no axes. Both figures draw
+linear axes only.
 
 ## Explicit history coordinates
 

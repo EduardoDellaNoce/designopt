@@ -143,6 +143,15 @@ designoptpy.point.plotting.base; commit 612b43c14, Python 3.13.5, Matplotlib
 Each of these files states its tolerance in its description field and in the
 test that reads it.
 
+Histograms (NumPy, the bin rule of the run-distribution figures of the
+DesignOptPy quadrotor product-family study):
+
+- G262-histogram-bins.json: the bin edges and counts of numpy.histogram with
+  the automatic bin count min(10, max(1, ceil(sqrt(n)))), unit bins centered on
+  the integers (numpy.arange(lo - 0.5, hi + 1.5)), and a given count of equal
+  bins. The test histogram_counts_match_numpy in tests/histogram.rs reads it
+  (edges relative 1e-12, counts exact).
+
 Population progress and objective landscapes (package designoptpy-point,
 modules designoptpy.point.plotting.population, designoptpy.point.plotting.stages,
 and designoptpy.point.plotting.base; commit 6e91647f3, Python 3.13.5, Matplotlib

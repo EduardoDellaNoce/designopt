@@ -17,7 +17,23 @@ use std::fmt::Write;
 /// unique. A child is centered horizontally in its cell and aligned to the top, so titles of one
 /// row line up.
 /// Returned counts sum child counts; a sample shown in several panels counts once per panel.
+/// [`svg_grid_with_title`] composes the same grid below a figure title.
 pub fn svg_grid(plots: &[SvgPlot], columns: usize) -> Result<SvgPlot> {
+    svg_grid_with_title(plots, columns, "")
+}
+
+/// Compose generated SVG plots into a figure grid, as [`svg_grid`] does, with `title` centered above the grid.
+///
+/// Inputs: the panels and the column count of [`svg_grid`], and the figure title, plain text that is escaped and
+/// processed with the default markup ([`crate::TextInterpreter::Tex`]: "^3" becomes a superscript).
+/// Output: the grid of [`svg_grid`] below a title band of 34 pixels (the title size plus 16); the title is drawn
+/// at the default title size (18 pixels, [`PlotOptions::title_font_size`] of [`PlotOptions::default`]), because
+/// the composition takes no [`PlotOptions`]. An empty title draws no band, so the result equals [`svg_grid`].
+/// The counts sum the child counts.
+/// Errors (`InvalidInput`): the errors of [`svg_grid`], also when the band makes the figure taller than 32768
+/// pixels; a title longer than 4096 bytes or with invalid XML characters.
+pub fn svg_grid_with_title(plots: &[SvgPlot], columns: usize, title: &str) -> Result<SvgPlot> {
+    label_check(title)?;
     if plots.is_empty() || plots.len() > 64 || columns == 0 || columns > plots.len() {
         return Err(invalid(
             "SVG grid requires one to 64 panels and valid column count",
@@ -58,14 +74,37 @@ pub fn svg_grid(plots: &[SvgPlot], columns: usize) -> Result<SvgPlot> {
     }
     let panel_width = dimensions.iter().map(|d| d.1).max().unwrap_or(240);
     let panel_height = dimensions.iter().map(|d| d.2).max().unwrap_or(200);
+    let text = FigureText::STANDARD;
+    // The title band: 8 pixels, the title line, and 8 pixels below its baseline.
+    let band = if title.is_empty() {
+        0
+    } else {
+        (text.title + 16.0).ceil() as usize
+    };
     let width = panel_width as usize * columns;
-    let height = panel_height as usize * plots.len().div_ceil(columns);
+    let height = panel_height as usize * plots.len().div_ceil(columns) + band;
     if width > 32768 || height > 32768 {
         return Err(invalid("figure grid exceeds 32768 pixels per side"));
     }
+    let name = if title.is_empty() {
+        "Numerical figure grid".to_string()
+    } else {
+        escape(title)
+    };
     let mut svg = format!(
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\" viewBox=\"0 0 {width} {height}\" role=\"img\"><title>Numerical figure grid</title><rect width=\"100%\" height=\"100%\" fill=\"{BACKGROUND}\"/>"
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\" viewBox=\"0 0 {width} {height}\" role=\"img\"><title>{name}</title><rect width=\"100%\" height=\"100%\" fill=\"{BACKGROUND}\"/>"
     );
+    if !title.is_empty() {
+        write!(
+            svg,
+            "<text x=\"{:.1}\" y=\"{:.1}\" text-anchor=\"middle\" font-family=\"{FONT_FAMILY}\" font-size=\"{}\" fill=\"{TEXT}\">{}</text>",
+            width as f64 / 2.0,
+            8.0 + text.title,
+            text.title,
+            text.markup(title)
+        )
+        .unwrap();
+    }
     // Each panel keeps its own size: it is centered horizontally in its cell and aligned to the
     // top, so the titles of one row line up even when the panels have different heights.
     for (i, (p, &(end, w, h))) in plots.iter().zip(&dimensions).enumerate() {
@@ -74,7 +113,7 @@ pub fn svg_grid(plots: &[SvgPlot], columns: usize) -> Result<SvgPlot> {
             &p.svg[end + 1..p.svg.len() - 6],
             i,
             (i % columns * panel_width as usize) as f64 + f64::from(panel_width - w) / 2.0,
-            (i / columns * panel_height as usize) as f64,
+            (band + i / columns * panel_height as usize) as f64,
             (w, h),
             (w, h),
         );

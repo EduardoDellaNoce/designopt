@@ -55,6 +55,69 @@
   with the method colors, and the surfaces of three divisions have opacity 0.25 (DesignOptPy 0.1).
 - Result signal: none. The study results, counts, and printed lines do not change; only the saved figures change.
 
+### UAV product family: preview, bundled catalogue, and figures (breaking)
+
+- **Breaking:** the UAV binaries `application_uav_seed_search` and `application_uav_product_family` take
+  `--catalogue-folder DIRECTORY` instead of a positional catalogue folder. Without it, they run with the bundled
+  quadrotor catalogue of `designopt-applications` (`bundled_quadrotor_catalogues`). The first line after the run folder
+  names the source: `Catalogue: bundled quadrotor catalogue.` or `Catalogue: files of DIRECTORY.` The seed search printed
+  `Read the five caller-owned component catalogue boundaries from FOLDER.` before.
+- **Breaking:** the `catalogue-io` feature of `designopt-examples` is removed. The crate enables
+  `designopt-applications/catalogue-io` always; `designopt-io` was already a dependency through `designopt-sso`, so the
+  build gains no crate. The two UAV binaries need no feature, and the behavior group of the qualification runs them
+  instead of building them only.
+- Add `UavStudyOptions::run_optimization` (default `true`, no change) and `preview_stored_designs(problem, catalogues)`,
+  which returns `StoredDesignPreview { performance, physical_feasibility }`: the model responses of the stored start of
+  each product (two `(5, 5)` matrices, one product per row), without any search or qualification, as DesignOptPy
+  `preview_stored_designs` does. The binary option `--preview` sets `run_optimization` false: the binary prints the
+  stored-design lines and `Preview only. Run without --preview to run steps 1 to 7.`, runs no step, and draws no figure.
+  The qualification metadata runs the binary with `--preview` (`binary_arguments`), because its default study is far too
+  long for the behavior group.
+- The start notice of `application_uav_product_family` ("Steps 1 to 7 start ...") prints after the stored-design lines and
+  only when the steps run, as in DesignOptPy. Result signal: none; the steps and their results do not change.
+- Add the module `uav_figures`: `write_family_figures(inputs, sink, progress)` with `UavFigureInputs` and `FigureCount`
+  draws the figures of a completed study and hands each to a sink as a `NamedPlot`; `PRODUCT_COLORS`, `HULL_COLOR`,
+  `FamilyKind` (`as_str`, `from_name`, `label`), and `axis_labels` hold the shared figure names and styles of DesignOptPy.
+  `region_geometry`, `catalogue_hull_vertices`, and `catalogue_hull_geometry` return the drawn geometry as plain
+  vertices and faces (`DrawableHull`). `catalogue_hull_vertices` rebuilds a catalogue hull from its facet half-spaces
+  inside the design box widened by ten design widths, with a tolerant vertex enumeration; on the bundled catalogue it
+  gives the DesignOptPy vertex sets (22, 6, 10, 15, and 18 vertices; reference vector `G258-catalogue-hull-vertices.json`).
+- **Breaking:** the solution-space figure of each component is `component-<k>-<name>/solution-spaces.svg`: a tile of all
+  products and one tile per product with the box solution space, the component solution space, the compensation space
+  (with `--compensation`), and the catalogue hull, in 2D or 3D, as DesignOptPy draws it. It replaces
+  `component-<k>-<name>-solution-spaces.svg`, a scatter of 200 region samples per product with the box rectangles on the
+  first two coordinates. A region without area (2D) or volume (3D) is not drawn; the binary prints how many regions it
+  leaves out.
+- `region_geometry` rebuilds a planar region from its envelope and cuts with the tolerant vertex enumeration of
+  `catalogue_hull_vertices` (tolerance `1e-9`, the tolerance of DesignOptPy `PlanarRegion.convex_hull(1e-9)`), not with
+  `PlanarRegion::convex_hull`: that method checks its vertices again with the exact membership test, and vertices on a
+  cut within rounding fail it, so it reports `HullConsistency` for every component region of a `--fast-first-run`.
+- **Breaking:** the cost figure of each component is `component-<k>-<name>/cost-vs-number-of-designs.svg`: the verified
+  cost of every assignment of the box, component, and compensation family searches against its number of component
+  designs, a line through the cheapest finite cost of each number (`cheapest_per_design_count`), and the component cost
+  of the independent designs, with the title `<name>: e = <e>, complexity cost <c>` (four significant digits), as
+  DesignOptPy draws it. It replaces `component-<k>-<name>-cost-vs-designs.svg`, a scatter of the box and component
+  costs without the compensation family, the cheapest lines, and the independent reference.
+- Add the assignment figures and `FigureSelection { assignment_figures }` (default false), the new second input of
+  `write_family_figures`: one figure `component-<k>-<name>/<kind>/assignment-<n>.svg` per assignment of each family
+  search that had a cost search (`FamilyOptimizationCandidate::bounds` is `Some`), counted in `FigureCount::case`. It
+  draws the solution space of each product in the color of its group (`PRODUCT_COLORS[g]`), the catalogue hull, and per
+  group the bounds, the start (the box midpoint, or the commonality witness of the group's pattern), and the optimized
+  design only with a finite cost; the legend names the members of each group, and the title gives the one-based group
+  labels and the cost or `unavailable`. In 3D the start and the optimized design are points of radius 3 and 6 pixels
+  in the group color without a legend key, because a scene point key states the number of points in its color. The
+  binary sets the switch when the run saves. Formerly the binary drew no assignment figure.
+- **Breaking:** with step 6, the run-distribution figure of each component is
+  `component-<k>-<name>/metaheuristic-run-distributions.svg`: three histograms (`histogram_svg` of `designopt-plotting`)
+  of the finite final costs with a solid `Best` and a dashed `Median` line, of the finite-cost assignment counts in unit
+  bins centered on the integers, and of the run times with a dashed `Median` line, titled
+  `<name> metaheuristic runs (N = <runs>, failed = <runs without a finite cost>)`, as DesignOptPy draws it. It replaces
+  `component-<k>-<name>-metaheuristic-runs.svg`, a scatter of the finite run costs against the run number.
+- The figures of `application_uav_product_family` list no convergence or work-count figure yet.
+- Documentation: `UavStudyOptions::compensation_maximum_evaluations` and `compensation_study` state the unit of the
+  B-space allowance, objective and constraint callback rows of the native SQP including numerical derivative probes
+  (formerly "model rows"); the README names the unit of each flat allowance. Result signal: none.
+
 ### Batch figures
 
 - Add the module `batch_figures`: `batch_box_metric_svgs` and `batch_component_metric_svgs` draw the per-run views

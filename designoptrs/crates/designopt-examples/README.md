@@ -3,7 +3,7 @@
 Start with a physical model, define requirements, then choose a point or a design region.
 These lessons run with the Rust compiler and native DesignOptRs crates.
 The basic lessons require no Python, external catalogue, display server, or network service at runtime.
-The optional UAV seed application requires caller-supplied catalogue data.
+The UAV applications use the quadrotor catalogue that `designopt-applications` bundles, or a caller catalogue folder.
 The workbook application uses the data packaged in this crate.
 
 All designs use `f64` values and one design per matrix row.
@@ -130,6 +130,8 @@ The behavior group of the local qualification runs every featureless binary with
 This package's metadata declares that opt-out as `binary_default_arguments`. The runner passes it first and records it with the step arguments.
 The continuous-area study also receives `--fast-first-run`, as `binary_arguments` in the same metadata declares,
 because its default run is very long in the debug build. It therefore runs with `--no-save --fast-first-run`.
+The UAV product-family study receives `--preview` in the same way, because even its fast first run is far too long
+there. It therefore runs with `--no-save --preview`, which evaluates the stored designs and runs no search.
 That group requires that each such run writes no file and needs no interaction.
 See [the qualification guide](../../qualification.md) for the metadata keys.
 
@@ -144,7 +146,8 @@ Each run therefore saved its run folder (console record, SVG files, figure index
 The executables ran directly, so the times do not include the start of Cargo.
 The debug build is the build of `cargo run` and of the qualification behavior group, which passes `--no-save` instead.
 In the release build (`cargo run --release`), process start dominates the short lessons, so their multiples are between about 0.7 and 1.
-The two UAV binaries need a catalogue folder, so the qualification only builds them; their debug cost is not timed.
+The behavior group runs the two UAV binaries with the bundled catalogue; the product-family study runs its `--preview` there.
+The debug multiple of the product-family study with `--fast-first-run` is not timed.
 
 | Binary | Debug build | Release build |
 | --- | --- | --- |
@@ -159,8 +162,9 @@ The two UAV binaries need a catalogue folder, so the qualification only builds t
 | bayesian_point_optimization | about 26 | about 8 |
 | application_continuous_area_stiffness `--fast-first-run` (not timed again, see below) | about 33 | about 7 |
 | application_continuous_area_stiffness (default study, estimated; not timed again) | about 40000 | about 9000 |
-| application_uav_seed_search (catalogue folder) | not timed | about 1.4 |
-| application_uav_product_family `--fast-first-run` (catalogue folder) | not timed | about 130 |
+| application_uav_product_family `--preview` | about 0.05 | not timed |
+| application_uav_seed_search | about 2.6 | about 1.4 |
+| application_uav_product_family `--fast-first-run` | not timed | about 130 |
 
 The default continuous-area study is too long for routine timing, so its row is an estimate.
 An earlier series timed, in the release build, the four cases with 500 samples (division counts 1 to 4) and the case with
@@ -416,7 +420,8 @@ With `--gui`, the run first computes and saves, as a plain run does. It writes t
 It then opens the native window on the computed projections, so the window does not compute them again.
 The program waits until the window closes.
 `--gui` opens a window, so `--gui --no-show` is an input error. `--gui --no-save` opens the window and writes no file.
-No example binary opens a native window without `--gui`. The UAV seed application requires explicit catalogue arguments.
+No example binary opens a native window without `--gui`. The UAV applications read a caller catalogue only with
+`--catalogue-folder DIRECTORY`; otherwise they use the bundled catalogue.
 The package's default feature set is empty.
 The package metadata declares this headless runtime contract and the `--no-save` opt-out for automated qualification.
 
@@ -503,8 +508,10 @@ The `CrashGoodGeometry` result contains the polygon and box. It does not choose 
 The acceleration bound must exceed `E/(stroke1+stroke2)`; equality leaves zero area and is rejected.
 The sampled crash search and analytic geometry remain separate evidence.
 
-`application_uav_seed_search` needs the explicit `catalogue-io` feature and a caller-supplied catalogue folder.
-The folder holds the five component facet files that the `designopt-applications` README describes.
+`application_uav_seed_search` uses the quadrotor catalogue that `designopt-applications` bundles (`bundled_quadrotor_catalogues`).
+`--catalogue-folder DIRECTORY` reads the five component facet files that the `designopt-applications` README describes
+from DIRECTORY instead. The first line after the run folder names the source: `Catalogue: bundled quadrotor catalogue.`
+or `Catalogue: files of DIRECTORY.`
 Stored starts are candidates. Every accepted seed receives a fresh finite-coordinate, exact-bound, and original-deficit check.
 Failed starts can use a native sequential quadratic phase-I repair, defaulting to 60 iterations, damped BFGS curvature, and Armijo backtracking.
 The slack coordinate uses truly unbounded point bounds.
@@ -512,21 +519,53 @@ Solver success alone never qualifies a seed. Signed-infinite rejection is conver
 The native SQP method differs in detail from the SciPy SLSQP solver of DesignOptPy, so equal iteration limits do not imply equal work or repair quality.
 The example enables exact reuse of repeated repair designs (`reuse_repeated_designs`), because the quadrotor model is deterministic.
 This example implements seed qualification and repair only.
-`application_uav_product_family` runs the product-family design study of the five products. It needs the same catalogue arguments.
+`application_uav_product_family` runs the product-family design study of the five products. It takes the same
+catalogue source and `--catalogue-folder DIRECTORY` option.
 Its steps are in the `uav_product_family` module: seeds, box and component solution spaces, box and component family
 cost searches over the feasible assignments, the optional solution-compensation step (`--compensation`, off by default),
 a clique commonality heuristic, a repeated genetic algorithm family search, and independent designs from several valid
 starts. The cost summary compares each family with the independent designs.
-A call with only the folder runs the full study (`UavStudyOptions::default()`), a long run.
+A call without options runs the full study (`UavStudyOptions::default()`), a long run.
 `--fast-first-run` runs every step with small budgets; its regions are much smaller, so fewer products share a design.
+The flat evaluation allowances have the DesignOptPy names and these units: `family_maximum_evaluations` (`--family-evaluations`)
+evaluated designs of each assignment cost search; `commonality_maximum_evaluations` (`--commonality-evaluations`) candidate
+rows of each commonality search, known candidates included; `compensation_maximum_evaluations` (`--compensation-evaluations`)
+and `recovery_maximum_evaluations` (`--recovery-evaluations`) objective and constraint callback rows of each B-space search
+(native SQP, numerical derivative probes included) and of each full-design recovery; `individual_maximum_evaluations`
+(`--individual-evaluations`) objective and constraint callback rows of each independent-design search. The solvers differ
+from the SciPy and pattern-search solvers of DesignOptPy, so an equal allowance does not mean equal work or equal results.
+`--preview` (`UavStudyOptions::run_optimization` false) evaluates the stored design of each product with the model
+(`preview_stored_designs`), prints one line per product and `Preview only. Run without --preview to run steps 1 to 7.`,
+and runs no search and draws no figure:
+
+```powershell
+cargo run --manifest-path designoptrs/Cargo.toml -p designopt-examples --bin application_uav_product_family -- --preview --no-save
+```
+
 Other options replace single settings. A saved run writes the SVG figures of each component into its run folder and opens
-the figure index. `--no-show`, `--no-save`, and `--output DIRECTORY` work as for every lesson; they come after the folder.
-`application_uav_seed_search` draws no figure; it accepts `--no-save` or `--output DIRECTORY` before or after the folder.
-The qualification only builds these two binaries.
+the figure index. `--no-show`, `--no-save`, and `--output DIRECTORY` work as for every lesson; all options can come in any order.
+The `uav_figures` module draws the figures (`write_family_figures`), with the paths and styles that DesignOptPy uses:
+
+| Figure | Path in the run folder |
+| --- | --- |
+| Solution spaces: a tile of all products, then one tile per product, with the box solution space (dashed), the component solution space (solid, light fill), with `--compensation` the compensation space (dotted, darker fill), and the catalogue hull (black) | `component-<k>-<name>/solution-spaces.svg` |
+| Cost comparison: the cost of each assignment of the box (yellow squares), component (blue circles), and compensation (purple diamonds) family searches against its number of component designs, a line through the cheapest cost of each number (dashed, solid, dotted), and the component cost of the independent designs (grey cross); the title gives the economies-of-scale exponent and the complexity cost | `component-<k>-<name>/cost-vs-number-of-designs.svg` |
+| One assignment of one family search (`<kind>` is `box`, `component`, or `compensation`; `<n>` the one-based position of the assignment in the candidates of the search): the solution space of each product in the color of its group, the catalogue hull, and per group the group bounds (dashed), the start (cross), and the optimized design (circle, only with a finite cost); the title gives the one-based group labels and the cost | `component-<k>-<name>/<kind>/assignment-<n>.svg` |
+| Run distributions (step 6): histograms of the final costs of the GA runs with the best and median cost, of the finite-cost assignment counts in unit bins, and of the run times with the median; the title names the runs and the failed runs | `component-<k>-<name>/metaheuristic-run-distributions.svg` |
+
+`<k>` is the one-based component number and `<name>` the lowercase component name (`motor`, `frame`, `esc`, `battery`,
+`propeller`). A saved run draws an assignment figure for every assignment that had a cost search (`FigureSelection`);
+an assignment rejected before any cost search gets none. Components of two coordinates (frame, controller) use 2D tiles in three columns; the others use 3D scenes in
+two columns. Each product has one color, and the legend of the first tile names the products and the kinds of space.
+The regions are drawn from their vertices, which a complete vertex enumeration of their planes gives with the DesignOptPy
+tolerance `1e-9`; a region without area or volume is not drawn, and the run then prints how many regions it leaves out.
+`application_uav_seed_search` draws no figure; it accepts `--no-save` or `--output DIRECTORY` in any order.
+The behavior group of the qualification runs both binaries: the seed search with `--no-save`, and the product-family
+study with `--no-save --preview`.
 Each product of step 2 and each GA run of step 6 draws from its own random stream, so `--threads N` (default 1) can run the
 products of steps 2 and 7 and the GA runs of step 6 on N threads with the same results. With more than one thread, the
 progress lines of a product or run print together when it ends, in their usual order.
-With the DesignOptPy quadrotor catalogue (`designoptpy/examples/application_examples/data/quadrotor_catalogues`), the native repair qualifies all five stored starts. The solver usually stops with `no_feasible_step` or `stalled`. The independent check, not the solver status, qualifies each seed.
+With the bundled catalogue (the same files as the DesignOptPy catalogue), the native repair qualifies all five stored starts. The solver usually stops with `no_feasible_step` or `stalled`. The independent check, not the solver status, qualifies each seed.
 See [engineering_applications.md](engineering_applications.md) for units, interfaces, and remaining data-dependent qualification.
 
 ## Draw population stages and Bayesian progress

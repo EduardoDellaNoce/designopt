@@ -30,11 +30,15 @@ mod evolution;
 mod field;
 mod frame;
 mod geometry;
+// Histograms of observed values with the NumPy bin rules (G262).
+mod histogram;
 // Objective landscapes on a grid of two coordinates: evaluation cap, batches, reuse, and masking.
 mod landscape;
 // Progress figures of top-down active learning from retained rounds and model snapshots.
 mod learning_progress;
 pub mod output;
+// Layered 2D geometry overlays: polygons, polylines, and markers (G258).
+mod overlay;
 // Colorblind-safe categorical palettes: IBM, Okabe-Ito, and Paul Tol.
 pub mod palettes;
 mod panels;
@@ -98,14 +102,18 @@ pub(crate) use frame::{Canvas, Decor};
 pub use geometry::{
     BoxSceneStyle, box_scene, convex_hull_scene, convex_hull_svg, ellipse_svg, ellipsoid_scene,
 };
+pub use histogram::{
+    HistogramBins, HistogramCounts, HistogramMarker, histogram_counts, histogram_svg,
+};
 pub use landscape::{LandscapeGrid, LandscapeOptions, check_landscape_budget, objective_landscape};
 pub use learning_progress::{
     PlotDomain, ProgressFigure, ProgressHistory, ProgressPlotOptions, ProgressRound,
     ProgressSnapshot, top_down_iteration_progress_svg,
 };
+pub use overlay::{OverlayGeometry, OverlayLayer, OverlayOptions, overlay_svg};
 pub use panels::{
     ComponentPlotOptions, box_history_svg, component_boxes_svg, component_regions_svg,
-    scatter_matrix_svg, svg_grid,
+    scatter_matrix_svg, svg_grid, svg_grid_with_title,
 };
 pub use point_results::{
     ContourLevels, DesignHistoryData, DesignVariableSummaryPlotOptions, GradientArrow,
@@ -201,7 +209,7 @@ pub struct PlotOptions {
     /// One screen scale on both axes, so that one data unit has the same length horizontally and
     /// vertically. `None` keeps the rule of each plot function: geometry views (truss, ellipse,
     /// two-coordinate convex hull, surrogate parity, 3D scenes) always use one scale, and spatial
-    /// views (scatter, boxes, heatmaps, contours, candidate slices) use one scale when both axis
+    /// views (scatter, boxes, heatmaps, contours, candidate slices, geometry overlays) use one scale when both axis
     /// labels end with the same unit in parentheses, such as "(mm)". `Some(true)` or `Some(false)`
     /// sets it for the spatial views, for the surrogate parity plot, and for [`diagnostic_svg`];
     /// with `None`, `diagnostic_svg` keeps independent scales. Truss, ellipse,

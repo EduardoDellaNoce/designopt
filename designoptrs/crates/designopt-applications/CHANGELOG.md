@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### Bundled quadrotor catalogue
+
+- Add `bundled_quadrotor_catalogues()` and the bundled catalogue `data/quadrotor_catalogues`: the five component facet
+  files (40, 6, 10, 26, and 32 facets), byte for byte the DesignOptPy catalogue files, with a `README.md` on their format,
+  units, source, and license (MIT OR Apache-2.0). The function embeds the files at compile time, reads no file at
+  run time, and needs no feature. Its result equals `load_quadrotor_catalogues` on a folder with the same files. Formerly the
+  crate bundled no catalogue, and every evaluation needed caller files. Result signal: none.
+- `catalogue_csv_header` and `catalogue_hull_from_csv_records` no longer need the `catalogue-io` feature. They read records,
+  not files; their paths and behavior do not change.
+- The example `quadrotor_catalogue` takes its folder argument as optional. Without it, the example uses the bundled
+  catalogue and prints `Using the bundled quadrotor catalogue.`
+
 ### Performance work from the audit of 2026-11-11
 
 These changes implement findings of the read-only performance audit of DesignOptRs. Entries marked "result signal" change a counter, a record, a status, or a seeded result; all other entries keep every output bit-identical.

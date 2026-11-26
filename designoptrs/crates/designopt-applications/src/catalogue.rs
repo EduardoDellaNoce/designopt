@@ -1,4 +1,5 @@
-//! Caller-supplied inward half-spaces and optional native point-cloud hull fitting.
+//! Catalogue boundaries as inward half-spaces: caller-supplied facets, the bundled quadrotor
+//! catalogue, CSV facet records, and optional native point-cloud hull fitting.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -71,7 +72,9 @@ impl QuadrotorComponent {
 
     /// Return the facet file name of this component in a catalogue folder.
     ///
-    /// The optional `catalogue-io` loader reads this name. No file is shipped or opened implicitly.
+    /// The optional `catalogue-io` loader reads this name in a caller folder, and the bundled catalogue
+    /// (`bundled_quadrotor_catalogues`) holds a file of this name in `data/quadrotor_catalogues`.
+    /// No file is opened implicitly: the bundled files are embedded at compile time.
     pub const fn catalogue_filename(self) -> &'static str {
         match self {
             Self::Motor => "motor_facets.csv",
@@ -375,6 +378,146 @@ impl QuadrotorCatalogues {
     pub fn hull(&self, component: QuadrotorComponent) -> &CatalogueHull {
         &self.hulls[component.output_column()]
     }
+}
+
+/// Return the exact header of one component facet file.
+///
+/// The header holds `point_<name>` for each property of `QuadrotorComponent::property_names`,
+/// then `normal_<name>` for each property, in that order.
+pub fn catalogue_csv_header(component: QuadrotorComponent) -> Vec<String> {
+    let names = component.property_names();
+    names
+        .iter()
+        .map(|name| format!("point_{name}"))
+        .chain(names.iter().map(|name| format!("normal_{name}")))
+        .collect()
+}
+
+/// Build one component boundary from CSV records that the caller has already read.
+///
+/// `records[0]` must equal `catalogue_csv_header(component)` exactly: same names, same order, and same case.
+/// Every later record is one facet. Its first half holds the facet reference point, and its second half holds
+/// the inward normal, both in the component units. At least one facet is required.
+/// Each value must be a finite decimal number. The parser is correctly rounded, so the shortest round-trip
+/// decimal text of a binary64 value gives that value exactly. Blank cells, NaN, and infinity are errors.
+/// `CatalogueHull::from_facets` then rejects zero normals. Normals are not rescaled.
+/// Errors name the component, the record number (the header is record 1), and the column.
+/// The function reads records, not files, so it needs no optional feature.
+pub fn catalogue_hull_from_csv_records(
+    component: QuadrotorComponent,
+    records: &[Vec<String>],
+) -> Result<CatalogueHull> {
+    let header = catalogue_csv_header(component);
+    let Some((first, facets)) = records.split_first() else {
+        return Err(DesignOptError::InvalidInput(format!(
+            "{} has no header row",
+            component.catalogue_filename()
+        )));
+    };
+    if *first != header {
+        return Err(DesignOptError::InvalidInput(format!(
+            "{} header must be {:?}, found {first:?}",
+            component.catalogue_filename(),
+            header.join(",")
+        )));
+    }
+    if facets.is_empty() {
+        return Err(DesignOptError::InvalidInput(format!(
+            "{} has a header but no facet rows",
+            component.catalogue_filename()
+        )));
+    }
+    let dimension = component.dimension();
+    let mut points = Array2::zeros((facets.len(), dimension));
+    let mut normals = Array2::zeros((facets.len(), dimension));
+    for (row, record) in facets.iter().enumerate() {
+        if record.len() != header.len() {
+            return Err(DesignOptError::InvalidInput(format!(
+                "{} record {} has {} fields, expected {}",
+                component.catalogue_filename(),
+                row + 2,
+                record.len(),
+                header.len()
+            )));
+        }
+        for (column, field) in record.iter().enumerate() {
+            let value = field
+                .parse::<f64>()
+                .ok()
+                .filter(|value| value.is_finite())
+                .ok_or_else(|| {
+                    DesignOptError::InvalidInput(format!(
+                        "{} record {} column {} must be a finite number, found {field:?}",
+                        component.catalogue_filename(),
+                        row + 2,
+                        header[column]
+                    ))
+                })?;
+            if column < dimension {
+                points[[row, column]] = value;
+            } else {
+                normals[[row, column - dimension]] = value;
+            }
+        }
+    }
+    CatalogueHull::from_facets(points, normals)
+}
+
+/// Text of the five bundled facet files, in component order (`QuadrotorComponent::all`).
+const BUNDLED_FACET_FILES: [&str; 5] = [
+    include_str!("../data/quadrotor_catalogues/motor_facets.csv"),
+    include_str!("../data/quadrotor_catalogues/frame_facets.csv"),
+    include_str!("../data/quadrotor_catalogues/esc_facets.csv"),
+    include_str!("../data/quadrotor_catalogues/battery_facets.csv"),
+    include_str!("../data/quadrotor_catalogues/propeller_facets.csv"),
+];
+
+/// Return the bundled quadrotor catalogue: the five component facet tables of `data/quadrotor_catalogues`.
+///
+/// Data: one convex hull per component (motor, frame, electronic speed controller, battery, propeller),
+/// with 40, 6, 10, 26, and 32 facets and 3, 2, 2, 3, and 3 coordinates in the units of
+/// `QuadrotorComponent::property_names`. Each facet row holds a point on the boundary plane and its inward
+/// unit normal. The author compiled the catalogue in October and November 2025 from product specifications
+/// listed on getfpv.com and rotorriot.com; the values are listed values, not measurements. The data uses the
+/// MIT OR Apache-2.0 license (see `data/quadrotor_catalogues/README.md`).
+/// Hull membership marks the interpolation range of the tabulated components. It does not prove that a sold
+/// component has those properties.
+///
+/// Behavior: the five files are embedded at compile time (`include_str!`), so the call reads no file at run
+/// time and gives the same result on every call. Each text is split into lines with `str::lines` (LF or CRLF
+/// endings; a final line end is allowed) and each line at its commas. The bundled text holds no quoted field,
+/// so this split is exact for it; caller files keep the full CSV reader of `load_quadrotor_catalogues`.
+/// `catalogue_hull_from_csv_records` then checks and builds each hull. The result equals
+/// `load_quadrotor_catalogues` on a folder that holds the same five files.
+///
+/// Errors: `InvalidInput` for an empty line, which names the file and the record (the header is record 1),
+/// and the record errors of `catalogue_hull_from_csv_records`. The shipped files give no error.
+pub fn bundled_quadrotor_catalogues() -> Result<QuadrotorCatalogues> {
+    let mut hulls = Vec::with_capacity(5);
+    for (component, text) in QuadrotorComponent::all()
+        .into_iter()
+        .zip(BUNDLED_FACET_FILES)
+    {
+        let mut records = Vec::new();
+        for (index, line) in text.lines().enumerate() {
+            if line.is_empty() {
+                return Err(DesignOptError::InvalidInput(format!(
+                    "{} record {} is an empty line",
+                    component.catalogue_filename(),
+                    index + 1
+                )));
+            }
+            records.push(line.split(',').map(str::to_string).collect());
+        }
+        hulls.push(catalogue_hull_from_csv_records(component, &records)?);
+    }
+    let [motor, frame, esc, battery, propeller]: [CatalogueHull; 5] =
+        hulls.try_into().map_err(|_| {
+            DesignOptError::Evaluation(
+                "internal catalogue sequence did not contain five components".into(),
+            )
+        })?;
+    QuadrotorCatalogues::new(motor, frame, esc, battery, propeller)
 }
 
 /// Classify positive finite component rows against the selected caller-provided catalogue boundary.

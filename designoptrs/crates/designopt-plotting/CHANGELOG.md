@@ -9,6 +9,24 @@
   `TrussPlotOptions` fields: `min_line_width` -> `minimum_linewidth`, `max_line_width` -> `maximum_linewidth`, and
   `member_numbers` -> `show_bar_numbers`. No alias. `TrussDeformationOptions` already used the new names. Results do not change.
 
+### Geometry overlays, histograms, and titled grids
+
+- Add `overlay_svg(layers, &OverlayOptions, &PlotOptions)` with `OverlayLayer`, `OverlayGeometry` (`Polygon`,
+  `Polyline`, `Markers`), and `OverlayOptions { integer_x_ticks }`: layers of 2D geometry on shared linear axes in input
+  order, with a legend entry per labeled layer (also for a layer without points) and dashes that scale with the line
+  width. It rejects a fill opacity outside `[0, 1]`, a width or marker size outside `(0, 32]`, more than 64 labeled
+  layers, more points than `max_points`, and a scale that is not linear. A polygon with a nonfinite vertex is omitted
+  whole and counted in `skipped`.
+- Add `histogram_counts(values, bins)` and `histogram_svg(values, bins, markers, &PlotOptions)` with `HistogramBins`
+  (`Auto`, `Equal(k)`, `Integers`), `HistogramCounts`, and `HistogramMarker`: the bin edges and counts of
+  `numpy.histogram` (tested against reference vectors written with NumPy) and their bar figure with labeled vertical
+  marker lines, or the note `No finite results` without a finite value. `Integers` rejects a value that is not an
+  integer ("integer bins need integer values") or a magnitude of 2^52 or more, where the half-integer edges are not
+  exact. Equal-width edges that coincide in floating point are an input error, as in `numpy.histogram` (for example
+  one value at 1e16 in one bin, where `v - 0.5` and `v + 0.5` round to `v`), so no bin has zero width.
+- Add `svg_grid_with_title(plots, columns, title)`: the `svg_grid` composition with a title centered above it, at the
+  default title size. `svg_grid` delegates with an empty title, so its output does not change. Result signal: none.
+
 ### Evolution series legends and projection figure styles
 
 - Visible change: a series legend of `component_evolution_svg` and `component_evolution_scene`

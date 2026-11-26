@@ -1,25 +1,30 @@
-//! Protect the study budget of the UAV product-family example, the fixed shared family of the
-//! compensation step, the unavailable family total, the equal results of the parallel steps, and
-//! the region kinds that step 6 accepts.
+//! Protect the study budget of the UAV product-family example, the preview of the stored designs, the
+//! fixed shared family of the compensation step, the unavailable family total, the equal results of the
+//! parallel steps, and the region kinds that step 6 accepts.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use designopt_applications::{CatalogueHull, QuadrotorCatalogues, QuadrotorComponent};
+use std::path::Path;
+
+use designopt_applications::{QuadrotorComponent, bundled_quadrotor_catalogues};
 use designopt_core::DesignBox;
 use designopt_core::parallel::WorkerCount;
 use designopt_examples::uav_product_family::{
     IndependentStart, UavStudyOptions, compensation_study, component_columns, cost_summary,
-    independent_designs, metaheuristic_study, qualify_seeds, solution_spaces,
+    independent_designs, metaheuristic_study, preview_stored_designs, qualify_seeds,
+    solution_spaces,
 };
-use designopt_examples::uav_seed_search::{
-    UavProblem, UavSeedEvaluator, uav_problem, uav_variant_evaluator,
-};
+use designopt_examples::uav_seed_search::{UavSeedEvaluator, uav_problem, uav_variant_evaluator};
 use designopt_regions::{BoundingBoxRegion, Region};
 use designopt_sso::TrimmingPasses;
 use ndarray::{Array1, Array2, Axis, concatenate};
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
+
+#[path = "fixtures/uav_catalogues.rs"]
+mod uav_catalogues;
+use uav_catalogues::bound_box_catalogues;
 
 /// The default study runs the full budget of every step, and its box search starts with a small growth rate.
 ///
@@ -42,6 +47,7 @@ fn default_study_runs_the_full_budget_of_every_step() {
         (5, 5, 20)
     );
     assert!(options.run_commonality_heuristic && options.run_metaheuristic);
+    assert!(options.run_optimization && UavStudyOptions::fast_first_run().run_optimization);
     assert!(!options.use_compensation);
     assert_eq!(options.compensation_seed_maximum_attempts, None);
     assert_eq!(options.compensation_maximum_evaluations, 3000);
@@ -61,6 +67,55 @@ fn default_study_runs_the_full_budget_of_every_step() {
         ),
         (1000, Some(10_000))
     );
+}
+
+/// Read one reference-vector file of this crate as JSON.
+fn reference_vector(name: &str) -> serde_json::Value {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/data/reference-vectors")
+        .join(name);
+    serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap()
+}
+
+/// The preview evaluates the stored designs of the five products with the bundled catalogue and 24 V.
+///
+/// Fixture: `uav_problem()`, `bundled_quadrotor_catalogues()`, and `G253-stored-design-preview.json`, written by
+/// DesignOptPy `preview_stored_designs(uav_problem(), None)`. Expected: the product names, the voltage, and both
+/// `(5, 5)` matrices equal the vector, each value within relative `1e-9` with an absolute floor `1e-12`.
+/// Regression: the preview evaluates another catalogue or another voltage, or swaps rows or columns.
+#[test]
+fn stored_design_preview_matches_the_reference_vector() {
+    let vector = reference_vector("G253-stored-design-preview.json");
+    let problem = uav_problem().unwrap();
+    let names: Vec<&str> = vector["variant_names"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|name| name.as_str().unwrap())
+        .collect();
+    assert_eq!(names, problem.variant_names);
+    assert_eq!(
+        vector["battery_voltage"].as_f64().unwrap(),
+        problem.battery_voltage()
+    );
+    let preview =
+        preview_stored_designs(&problem, &bundled_quadrotor_catalogues().unwrap()).unwrap();
+    for (key, actual) in [
+        ("performance", &preview.performance),
+        ("physical_feasibility", &preview.physical_feasibility),
+    ] {
+        let expected = vector[key].as_array().unwrap();
+        assert_eq!(actual.dim(), (expected.len(), 5), "{key}");
+        for (row, values) in expected.iter().enumerate() {
+            for (column, value) in values.as_array().unwrap().iter().enumerate() {
+                let (want, got) = (value.as_f64().unwrap(), actual[[row, column]]);
+                assert!(
+                    (got - want).abs() <= (1e-9 * want.abs()).max(1e-12),
+                    "{key}[{row}, {column}]: {got} against {want}"
+                );
+            }
+        }
+    }
 }
 
 /// A family total stays unavailable when one component has no finite cost; complete totals give the difference.
@@ -86,54 +141,6 @@ fn cost_summary_keeps_a_family_total_unavailable_when_one_component_cost_is_miss
     assert!((summary.searches[0].relative_difference_percent.unwrap() + 10.0).abs() < 1e-12);
     assert_eq!(summary.searches[1].total, None);
     assert_eq!(summary.searches[1].relative_difference_percent, None);
-}
-
-/// Return a box catalogue hull with the given bounds: two facets per coordinate, inward normals.
-fn box_hull(lower: &Array1<f64>, upper: &Array1<f64>) -> CatalogueHull {
-    let dimension = lower.len();
-    let points = Array2::from_shape_fn((2 * dimension, dimension), |(facet, column)| {
-        if facet < dimension && facet == column {
-            lower[column]
-        } else if facet >= dimension && facet - dimension == column {
-            upper[column]
-        } else {
-            lower[column]
-        }
-    });
-    let normals = Array2::from_shape_fn((2 * dimension, dimension), |(facet, column)| {
-        if facet == column {
-            1.0
-        } else if facet == column + dimension {
-            -1.0
-        } else {
-            0.0
-        }
-    });
-    CatalogueHull::from_facets(points, normals).unwrap()
-}
-
-/// Return catalogues whose hulls are the boxes of the design bounds of each component.
-/// Every in-bound design is then physically feasible, and the performance requirements decide validity.
-fn bound_box_catalogues(problem: &UavProblem) -> QuadrotorCatalogues {
-    let hulls: Vec<CatalogueHull> = QuadrotorComponent::all()
-        .iter()
-        .map(|component| {
-            let columns = component_columns(*component);
-            box_hull(
-                &problem.design_space.lower().select(Axis(0), &columns),
-                &problem.design_space.upper().select(Axis(0), &columns),
-            )
-        })
-        .collect();
-    let mut hulls = hulls.into_iter();
-    QuadrotorCatalogues::new(
-        hulls.next().unwrap(),
-        hulls.next().unwrap(),
-        hulls.next().unwrap(),
-        hulls.next().unwrap(),
-        hulls.next().unwrap(),
-    )
-    .unwrap()
 }
 
 /// With the shared family fixed, each propeller start of the compensation step gives a valid design.

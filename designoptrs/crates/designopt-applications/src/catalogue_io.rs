@@ -13,9 +13,10 @@ use std::time::Instant;
 
 use designopt_core::{DesignOptError, Result};
 use designopt_io::csv::{CsvOptions, read_csv};
-use ndarray::Array2;
 
-use crate::{CatalogueHull, QuadrotorCatalogues, QuadrotorComponent};
+use crate::{
+    CatalogueHull, QuadrotorCatalogues, QuadrotorComponent, catalogue_hull_from_csv_records,
+};
 
 /// Explicit loading evidence for one component file. Counts do not prove catalogue provenance or validity.
 #[derive(Debug, Clone)]
@@ -30,7 +31,8 @@ pub struct ComponentCatalogueLoadDiagnostics {
     pub elapsed_seconds: f64,
 }
 
-/// Loaded immutable catalogue boundaries and per-file evidence. The loader never supplies default catalogue data.
+/// Loaded immutable catalogue boundaries and per-file evidence from a caller-owned folder.
+/// The bundled catalogue of `bundled_quadrotor_catalogues` needs no loading.
 #[derive(Debug, Clone)]
 pub struct LoadedQuadrotorCatalogues {
     /// Validated `3,2,2,3,3`-dimensional boundaries ready for model evaluation.
@@ -41,95 +43,15 @@ pub struct LoadedQuadrotorCatalogues {
     pub elapsed_seconds: f64,
 }
 
-/// Return the exact header of one component facet file.
-///
-/// The header holds `point_<name>` for each property of `QuadrotorComponent::property_names`,
-/// then `normal_<name>` for each property, in that order.
-pub fn catalogue_csv_header(component: QuadrotorComponent) -> Vec<String> {
-    let names = component.property_names();
-    names
-        .iter()
-        .map(|name| format!("point_{name}"))
-        .chain(names.iter().map(|name| format!("normal_{name}")))
-        .collect()
-}
-
-/// Build one component boundary from CSV records that the caller has already read.
-///
-/// `records[0]` must equal `catalogue_csv_header(component)` exactly: same names, same order, and same case.
-/// Every later record is one facet. Its first half holds the facet reference point, and its second half holds
-/// the inward normal, both in the component units. At least one facet is required.
-/// Each value must be a finite decimal number. The parser is correctly rounded, so the shortest round-trip
-/// decimal text of a binary64 value gives that value exactly. Blank cells, NaN, and infinity are errors.
-/// `CatalogueHull::from_facets` then rejects zero normals. Normals are not rescaled.
-/// Errors name the component, the record number (the header is record 1), and the column.
-pub fn catalogue_hull_from_csv_records(
-    component: QuadrotorComponent,
-    records: &[Vec<String>],
-) -> Result<CatalogueHull> {
-    let header = catalogue_csv_header(component);
-    let Some((first, facets)) = records.split_first() else {
-        return Err(DesignOptError::InvalidInput(format!(
-            "{} has no header row",
-            component.catalogue_filename()
-        )));
-    };
-    if *first != header {
-        return Err(DesignOptError::InvalidInput(format!(
-            "{} header must be {:?}, found {first:?}",
-            component.catalogue_filename(),
-            header.join(",")
-        )));
-    }
-    if facets.is_empty() {
-        return Err(DesignOptError::InvalidInput(format!(
-            "{} has a header but no facet rows",
-            component.catalogue_filename()
-        )));
-    }
-    let dimension = component.dimension();
-    let mut points = Array2::zeros((facets.len(), dimension));
-    let mut normals = Array2::zeros((facets.len(), dimension));
-    for (row, record) in facets.iter().enumerate() {
-        if record.len() != header.len() {
-            return Err(DesignOptError::InvalidInput(format!(
-                "{} record {} has {} fields, expected {}",
-                component.catalogue_filename(),
-                row + 2,
-                record.len(),
-                header.len()
-            )));
-        }
-        for (column, field) in record.iter().enumerate() {
-            let value = field
-                .parse::<f64>()
-                .ok()
-                .filter(|value| value.is_finite())
-                .ok_or_else(|| {
-                    DesignOptError::InvalidInput(format!(
-                        "{} record {} column {} must be a finite number, found {field:?}",
-                        component.catalogue_filename(),
-                        row + 2,
-                        header[column]
-                    ))
-                })?;
-            if column < dimension {
-                points[[row, column]] = value;
-            } else {
-                normals[[row, column - dimension]] = value;
-            }
-        }
-    }
-    CatalogueHull::from_facets(points, normals)
-}
-
 /// Read the five component facet files from one caller-owned folder.
 ///
 /// The folder must contain `QuadrotorComponent::catalogue_filename` for every component.
 /// `limits` bounds the encoded bytes, records, fields, and field length of each file.
 /// Use the default comma delimiter. Line endings can be LF or CRLF.
 /// Files are read only on this explicit call. Existing catalogue objects never refresh from disk implicitly.
-/// No bundled snapshot, default folder, or other runtime is used.
+/// The call reads only the given folder: it uses no default folder, and it does not fall back to the
+/// bundled catalogue of `bundled_quadrotor_catalogues`. A folder that holds the five bundled files gives
+/// the same boundaries as `bundled_quadrotor_catalogues`.
 /// File-system failures return `DesignOptError::Io`. Malformed content returns `DesignOptError::InvalidInput`.
 pub fn load_quadrotor_catalogues(
     folder: impl AsRef<Path>,
