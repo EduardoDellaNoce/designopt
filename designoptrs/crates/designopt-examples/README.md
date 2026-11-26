@@ -4,7 +4,7 @@ Start with a physical model, define requirements, then choose a point or a desig
 These lessons run with the Rust compiler and native DesignOptRs crates.
 The basic lessons require no Python, external catalogue, display server, or network service at runtime.
 The UAV applications use the quadrotor catalogue that `designopt-applications` bundles, or a caller catalogue folder.
-The workbook application uses the data packaged in this crate.
+The workbook application and the workbook lesson `surrogate_workbook_layouts` use the data packaged in this crate.
 
 All designs use `f64` values and one design per matrix row.
 All random lessons create a local seeded generator.
@@ -68,6 +68,10 @@ so their SSO progress appears live:
 - `tutorial_02_box_solution_space`
 - `tutorial_09_component_solution_space`
 - `application_uav_seed_search`
+- the seven surrogate lessons of "Learn surrogate models": `surrogate_workbook_layouts`, `surrogate_linear_model`,
+  `surrogate_formula_versus_network`, `surrogate_weighted_cross_validation`, `surrogate_cross_validation_plots`,
+  `surrogate_line_search_samplers`, and `surrogate_svm_classifier_views`. The cross-validation and top-down records
+  of `designopt-surrogate` then appear live in the lessons that call them.
 - `trimming_proposals`
 - `candidate_region_growth_and_update`
 - `product_sampling_comparison`
@@ -192,6 +196,9 @@ their release multiples are not timed.
 | bounding_box_samples, coefficient_extraction, color_gallery, signal_filtering, application_truss_cases, convex_hull_membership, ellipse_classification (numerical tool demos) | about 0.1 to 0.25 | not timed |
 | runge_kutta_oscillator, performance_score_contour (numerical tool demos) | about 0.35 | not timed |
 | sampling_methods (numerical tool demo: three hit-and-run chains) | about 1.7 | not timed |
+| surrogate_workbook_layouts, surrogate_linear_model, surrogate_cross_validation_plots (timed under full processor load, see below) | about 0.1 to 0.3 | not timed |
+| surrogate_formula_versus_network, surrogate_weighted_cross_validation, surrogate_line_search_samplers (timed under full processor load) | about 0.3 to 0.8 | not timed |
+| surrogate_svm_classifier_views (timed under full processor load; the two figure grids take most of the time) | about 16 | not timed |
 
 The default continuous-area study is too long for routine timing, so its row is an estimate.
 An earlier series timed, in the release build, the four cases with 500 samples (division counts 1 to 4) and the case with
@@ -204,6 +211,11 @@ and the comparison views). The rows were not timed again: the only later check r
 load. In that check (debug build, `--fast-first-run --no-show`, three executions each), one execution took 20 to 38 s with
 the case figures and 22 to 38 s with `--no-case-figures`, so the difference stayed within the spread between executions.
 Run the default study with `--release`, or pass `--fast-first-run`.
+
+The seven surrogate lessons were timed in the debug build only, in two series of five runs each, while the computer
+ran at full processor load. Single runs of the reference lesson varied between 0.4 and 2.6 s, so their multiples are rough.
+The SVM lesson classifies 40401 grid designs for its 2-D figure and 68921 for its 3-D figure; with `--no-save` it draws
+no figure and takes about as long as the reference lesson.
 
 ## Follow the tutorials
 
@@ -307,6 +319,23 @@ because the `ChaCha8Rng` and NumPy streams differ. Each checks its invariants an
 | [growth_and_measure_alternatives](src/bin/growth_and_measure_alternatives.rs) | Run box SSO four times from one generator state on the ellipse `x1^2 + 4 x2^2 <= 1`: the volume, conservative volume, and linear growth models, and the smallest-width measure. Compare the growth rates and the returned boxes. | The largest inscribed box has area 1 (widths 1.414 and 0.707); the inscribed square of the largest width has width 0.894. Each box is sampled evidence; the printed corner check of the ellipse is exact for each box. |
 | [candidate_region_growth_and_update](src/bin/candidate_region_growth_and_update.rs) | Fit planar and convex-hull regions to annulus samples and grow them; update them with a narrower batch; trim, grow, and trim again two corner-removal components. `--samples N` sets the annulus batch size (default 1000). | Planar trimming excludes the rejected center; the hull keeps it. Counts describe the drawn samples, and a planar measure is a Monte Carlo estimate. A hull needs three noncollinear acceptable samples, so a small `--samples` value can stop the run with an error. The corner lesson uses the acceptance radius 4, because the reference radius 5 almost never trims. |
 | [product_sampling_comparison](src/bin/product_sampling_comparison.rs) | Sample a product of three analytic component regions with `sample_individual_feasible` and `sample_all_feasible`, and compare the measured proposals and membership tests with their expectations. | For 200 designs, about 1155 component proposals against about 1273 complete designs (3820 tests); joint acceptance `pi/4 * 0.4 * 0.5 = 0.157`. A sampler counts whole batches, so a measured count can differ from the expectation. |
+
+## Learn surrogate models
+
+These seven short lessons port the surrogate lessons of the DesignOptPy `simple_examples`. Each one prints the same
+quantities in the same order as its DesignOptPy counterpart, and each one with random data uses the seed of that lesson.
+Native seeds do not reproduce NumPy samples, so the printed values differ. Six binaries end with their analytic checks
+and return an error when one fails. The SVM lesson has no analytic reference; it only rejects a sample with one class.
+
+| Binary and source | What the lesson teaches | Reference and limits |
+| --- | --- | --- |
+| [surrogate_workbook_layouts](src/bin/surrogate_workbook_layouts.rs) | Read paired design and measure data from a one-sheet workbook with a header and zero-based measure columns 3 and 4, and from a two-sheet workbook without a header. Read the one-sheet file again with the wrong header choice and inspect the row diagnostics. | Both layouts give equal matrices; the header read as data is the invalid row 0. The bundled workbooks are described in [data](data/README.md). The checks cover these two files only. |
+| [surrogate_linear_model](src/bin/surrogate_linear_model.rs) | Fit an affine model to ten nearly collinear designs. Print the coefficients, the residuals, and the two combinations that the data fix. | The slope sums are near 10 and the shifted intercepts near 100 and 300. The individual coefficients depend on the noise and are not checked. |
+| [surrogate_formula_versus_network](src/bin/surrogate_formula_versus_network.rs) | Compare the default quadratic formula without cross term with a cascade-forward network on `x1^2 + 0.5 x2 + x1 x2`. | No formula without interaction gets below the test RMSE `1/12` over the unit square. The network result depends on its seed; neither error holds outside the square. |
+| [surrogate_weighted_cross_validation](src/bin/surrogate_weighted_cross_validation.rs) | Cross-validate ordinary and inverse-variance-weighted line fits on identical folds with the same diagnostic weights, then repeat both fits on 100 new data sets. | The Gauss-Markov theorem (Aitken form) expects the weighted fit to be closer on average. One data set can favor either fit. |
+| [surrogate_cross_validation_plots](src/bin/surrogate_cross_validation_plots.rs) | Cross-validate an affine model of noisy data and draw the scatter matrix, the per-fold held-out predictions, and the model sections. | True coefficients are known; every slope lies within 1 of its true value. The intercept is poorly determined and is not checked. |
+| [surrogate_line_search_samplers](src/bin/surrogate_line_search_samplers.rs) | Call the limit and exploration line-search samplers on a quadratic surrogate, then use the limit sampler as the limit selector of top-down learning. | The quadratic surrogate is exact, so the predicted boundary is the true boundary `x2 = 0.2 - x1^2`, `x2 = 0.8 - x1^2`. The run evaluates 12 to 16 designs. |
+| [surrogate_svm_classifier_views](src/bin/surrogate_svm_classifier_views.rs) | Fit support vector machines to a circle and a sphere and draw the accepted region, the training data, and the support vectors. Options `--samples N` and `--seed S`. | Training accuracy is not validation. The drawn boundary is interpolated on a grid of 201 (2-D) or 41 (3-D) nodes per axis. A sample with one class is an input error. |
 
 ## Integrate expensive models and global adjustments
 
