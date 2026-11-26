@@ -23,8 +23,10 @@ is a bad design predicted good; a false negative is a good design predicted bad.
 A call of :func:`run`, and also direct execution, prints the run folder, the validation good
 fraction, one line per method with its error fraction, and the elapsed time. It records a new
 ``RESULTS/hollow_sphere_surrogate_comparison/<timestamp>`` folder below the current folder with
-``Console Output.txt`` and three figures per method, ``<method>_training.png``,
-``<method>_errors.png``, and ``<method>_boundary.png``, and then shows the 12 figures.
+``Console Output.txt``, three figures per method, ``<method>_training.png``,
+``<method>_errors.png``, and ``<method>_boundary.png``, and ``Results.json``, the settings with
+the training count, stop reason, and validation errors of each method, and then shows the 12
+figures.
 ``results_folder=None``, or the script option ``--no-save``, writes no file; ``--no-show`` opens
 no window.
 
@@ -56,7 +58,7 @@ from numpy.typing import ArrayLike
 
 from designoptpy.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord, as_float_array
 from designoptpy.core.geometry import Box
-from designoptpy.core.io import RunArchive
+from designoptpy.core.io import RunArchive, write_run_results
 from designoptpy.core.metrics import confusion_matrix
 from designoptpy.core.sampling import copy_generator, latin_hypercube_sample, random_sample
 from designoptpy.core.validation import validate_integer
@@ -383,7 +385,9 @@ def run(
     results_folder : str, pathlib.Path, or None, default="RESULTS"
         Parent of a new ``<results_folder>/hollow_sphere_surrogate_comparison/<timestamp>``
         run folder. A relative path starts at the current folder. The run folder holds
-        ``Console Output.txt`` and the 12 figures as PNG files. None writes no file.
+        ``Console Output.txt``, the 12 figures as PNG files, and ``Results.json``, the settings
+        with the training count, stop reason, and validation errors of each method. None
+        writes no file.
     show_figures : bool, default=True
         Show the figures after the run folder closes. Without ``keep_figures``, the call waits
         until the user closes the windows, and then closes the figures.
@@ -633,6 +637,62 @@ def run(
 
         elapsed_seconds = time.perf_counter() - started
         print(f"Elapsed time: {elapsed_seconds:.1f} s.", flush=True)
+        if archive is not None and archive.path is not None:
+            # The results file is the last file of the run: the settings and the summary of each
+            # method. The returned record keeps the designs, the models, and the label masks.
+            stop_reasons: dict[SurrogateMethod, str | None] = {
+                "top-down": top_down.stop_reason.value,
+                "latin-hypercube": None,
+                "bayesian-uncertainty": bayesian.stop_reason.value,
+                "svm-active": svm.stop_reason.value,
+            }
+            write_run_results(
+                archive.path,
+                run_name="hollow_sphere_surrogate_comparison",
+                elapsed_seconds=elapsed_seconds,
+                settings={
+                    "center": center_row[0].tolist(),
+                    "inner_radius": inner_radius,
+                    "outer_radius": outer_radius,
+                    "design_space": {
+                        "lower": design_space.lower.tolist(),
+                        "upper": design_space.upper.tolist(),
+                    },
+                    "top_down_iterations": top_down_iterations,
+                    "max_evaluations": max_evaluations,
+                    "number_initial_evaluations": number_initial_evaluations,
+                    "individual_limit_cadence": individual_limit_cadence,
+                    "pure_exploration_cadence": pure_exploration_cadence,
+                    "model_type": model_type,
+                    "batch_size": batch_size,
+                    "validation_samples": validation_samples,
+                    "interpolation_points": interpolation_points,
+                    "seed": (
+                        int(rng)
+                        if isinstance(rng, (int, np.integer)) and not isinstance(rng, bool)
+                        else None
+                    ),
+                    "validation_seed": (
+                        int(validation_rng)
+                        if isinstance(validation_rng, (int, np.integer))
+                        and not isinstance(validation_rng, bool)
+                        else None
+                    ),
+                },
+                results={
+                    "validation_good_fraction": float(np.mean(validation_labels)),
+                    "methods": {
+                        method: {
+                            "training_designs": int(result.training_designs.shape[0]),
+                            "stop_reason": stop_reasons[method],
+                            "error_fraction": result.error_fraction,
+                            "false_positives": int(np.count_nonzero(result.false_positive)),
+                            "false_negatives": int(np.count_nonzero(result.false_negative)),
+                        }
+                        for method, result in validations.items()
+                    },
+                },
+            )
     if figures:
         import matplotlib.pyplot as plt
 

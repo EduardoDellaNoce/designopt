@@ -17,9 +17,10 @@ design-space ranges and the third variable inside the design box. The three pane
 A call of :func:`run`, and also direct execution, prints the run folder, the number of
 evaluated designs, one line of counts per pair, and the elapsed time. It records a new
 ``RESULTS/hollow_sphere_projection/<timestamp>`` folder below the current folder with
-``Console Output.txt`` and the figure ``SelectiveDesignSpaceProjection.png``, and then shows the
-figure. ``results_folder=None``, or the script option ``--no-save``, writes no file;
-``--no-show`` opens no window. The default run is short. Interactive path::
+``Console Output.txt``, the figure ``SelectiveDesignSpaceProjection.png``, and ``Results.json``,
+the settings with the counts of each pair, and then shows the figure. ``results_folder=None``,
+or the script option ``--no-save``, writes no file; ``--no-show`` opens no window. The default
+run is short. Interactive path::
 
     import numpy as np
 
@@ -46,7 +47,7 @@ import numpy as np
 
 from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord
 from designoptpy.core.geometry import Box
-from designoptpy.core.io import RunArchive
+from designoptpy.core.io import RunArchive, RunResultsValue, write_run_results
 from designoptpy.core.validation import validate_integer
 from designoptpy.sso import MappingEvaluator
 
@@ -195,8 +196,9 @@ def run(
         stays unchanged. With or without the figure, the same ``rng`` gives the same designs.
     results_folder : str, pathlib.Path, or None, default="RESULTS"
         Parent of a new ``<results_folder>/hollow_sphere_projection/<timestamp>`` run folder. A
-        relative path starts at the current folder. The run folder holds ``Console Output.txt``
-        and ``SelectiveDesignSpaceProjection.png``. None writes no file.
+        relative path starts at the current folder. The run folder holds ``Console Output.txt``,
+        ``SelectiveDesignSpaceProjection.png``, and ``Results.json``, the settings with the
+        counts of each pair. None writes no file.
     show_figures : bool, default=True
         Show the figure after the run folder closes. Without ``keep_figures``, the call waits
         until the user closes the window, and then closes the figure.
@@ -348,6 +350,47 @@ def run(
             )
         elapsed_seconds = time.perf_counter() - started
         print(f"Elapsed time: {elapsed_seconds:.1f} s.", flush=True)
+        if archive is not None and archive.path is not None:
+            # The results file is the last file of the run: the settings and the printed counts
+            # of each pair. The returned record keeps the designs.
+            pairs: list[RunResultsValue] = []
+            for projection in projections:
+                first, second = projection.dimensions
+                violated = np.asarray(projection.requirement_violated)
+                pairs.append(
+                    {
+                        "dimensions": [int(first), int(second)],
+                        "samples": int(projection.samples.shape[0]),
+                        "good": int(np.count_nonzero(projection.is_good)),
+                        "outside_outer_radius": int(np.count_nonzero(violated == 1)),
+                        "inside_inner_radius": int(np.count_nonzero(violated == 2)),
+                    }
+                )
+            write_run_results(
+                archive.path,
+                run_name="hollow_sphere_projection",
+                elapsed_seconds=elapsed_seconds,
+                settings={
+                    "inner_radius": inner_radius,
+                    "outer_radius": outer_radius,
+                    "design_space": {
+                        "lower": design_space.lower.tolist(),
+                        "upper": design_space.upper.tolist(),
+                    },
+                    "design_box": {
+                        "lower": design_box.lower.tolist(),
+                        "upper": design_box.upper.tolist(),
+                    },
+                    "number_samples": number_samples,
+                    "plot_intervals": plot_intervals,
+                    "seed": (
+                        int(rng)
+                        if isinstance(rng, (int, np.integer)) and not isinstance(rng, bool)
+                        else None
+                    ),
+                },
+                results={"pairs": pairs},
+            )
     if figures:
         import matplotlib.pyplot as plt
 

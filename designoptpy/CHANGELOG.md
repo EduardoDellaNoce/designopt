@@ -399,6 +399,9 @@ Each component distribution and the X-Ray application has its own changelog:
     prints the error fraction with its standard error and the false positives and false negatives of each method. It draws a
     training, an error, and a predicted-boundary figure per method. `FAST_FIRST_RUN` runs 4 top-down iterations and 2,000
     validation designs. Limit: the default study is long.
+  - A saved run of each study also writes `Results.json` with the settings after the defaults and the numerical outcomes: the box
+    and the measures of each component method, the counts of each projection pair, or the training count, stop reason, and
+    validation errors of each surrogate method.
 - **Result-signal change:** `uav_seed_search.uav_problem` requires a racer speed of at least 60 m/s (formerly 75 m/s)
   and a surveyor hover time of at least 50 min (formerly 90 min). The former values suited a model without the rotor-speed cap;
   with the cap, the racer and surveyor frame regions could not overlap those of the other products.
