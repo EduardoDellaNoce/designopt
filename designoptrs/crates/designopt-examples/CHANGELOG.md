@@ -118,8 +118,8 @@
   of the independent designs, with the title `<name>: e = <e>, complexity cost <c>` (four significant digits), as
   DesignOptPy draws it. It replaces `component-<k>-<name>-cost-vs-designs.svg`, a scatter of the box and component
   costs without the compensation family, the cheapest lines, and the independent reference.
-- Add the assignment figures and `FigureSelection { assignment_figures }` (default false), the second input of
-  `write_family_figures`: one figure `component-<k>-<name>/<kind>/assignment-<n>.svg` per assignment of each family
+- Add the assignment figures and `FigureSelection::assignment_figures` (default false); `FigureSelection` is the
+  second input of `write_family_figures`: one figure `component-<k>-<name>/<kind>/assignment-<n>.svg` per assignment of each family
   search that had a cost search (`FamilyOptimizationCandidate::bounds` is `Some`), counted in `FigureCount::case`. It
   draws the solution space of each product in the color of its group (`PRODUCT_COLORS[g]`), the catalogue hull, and per
   group the bounds, the start (the box midpoint, or the commonality witness of the group's pattern), and the optimized
@@ -134,7 +134,40 @@
   bins centered on the integers, and of the run times with a dashed `Median` line, titled
   `<name> metaheuristic runs (N = <runs>, failed = <runs without a finite cost>)`, as DesignOptPy draws it. It replaces
   `component-<k>-<name>-metaheuristic-runs.svg`, a scatter of the finite run costs against the run number.
-- The figures of `application_uav_product_family` list no convergence or work-count figure yet.
+- Add the convergence and work-count figures and `FigureSelection::search_metric_figures` (default false). With it,
+  `write_family_figures` first prints `Drawing the convergence figures of every SSO search.` and hands over, for each
+  product `p`, the `sso_metric_views` of its box search (`product-<p>/box/<View>.svg`), of its component search
+  (`product-<p>/component/<View>.svg`), and with step 4 of its A-space search (`product-<p>/compensation/<View>.svg`),
+  and the B-space work-count figure `product-<p>/compensation/evaluations-per-iteration.svg`, then prints
+  `Convergence figures: {t:.1} s.`, before it reconstructs the regions, as DesignOptPy does. The work-count figure
+  (640 x 400 pixels, scaled by `figure_size`) draws the count of each A-space iteration as a dashed blue line with
+  markers, a missing count as a gap, never zero, and, when a consolidation iteration follows, the labeled line `end
+  of exploration` at `exploration_end + 1.5`; its title gives `observed subtotal N` or `no available counts`.
+  `FigureCount::case` counts the assignment, convergence, and work-count figures. The binary sets both switches from
+  `UavStudyOptions::case_figures`. A search without retained iterations (`--no-history`) gives no convergence view.
+  Formerly the binary drew no convergence or work-count figure.
+- **Breaking:** `ProductSolutionSpaces` keeps the complete component SSO result as `component_search:
+  ComponentOptimizationResult` (as `box_search`), the input of the component convergence figures. The fields
+  `component_regions`, `component_termination`, `component_useful_evidence`, `component_measure`, and
+  `component_rows` are removed: `component_search.candidate_regions`, `termination_reason`,
+  `has_useful_retained_evidence`, `final_measure`, and `evaluated_rows` hold the same values.
+  `SolutionSpaceStep::regions` copies `component_search.candidate_regions`. Step 2 still returns an `Evaluation`
+  error when a component region is not planar. Result signal: none.
+- Add `component_solution_space_with(..., observe)`: `component_solution_space` with an observer that receives every
+  iteration record of the component search, also without retained history. The plain function delegates with an
+  observer that does nothing. Result signal: none.
+- **Breaking:** `CompensationStudy::evaluation_series: Vec<EvaluationSeries>` replaces `b_space_rows`.
+  `EvaluationSeries { iteration_evaluations, observed_subtotal, exploration_end }` (DesignOptPy `EvaluationSeries`)
+  holds the B-space base-model rows of each A-space iteration of one product; `EvaluationSeries::from_iterations`
+  builds it from the batch counts and phases of the iterations: an iteration count is the sum of its batch counts, or
+  `None` when a batch has no count; an iteration without batches has `Some(0)`; the subtotal sums every available
+  count and is `None` without any; `exploration_end` is the zero-based last exploration iteration. The counting
+  evaluator of step 4 keeps a batch without diagnostics as `None`, and an observer of `component_solution_space_with`
+  assigns the batches since the previous record to the iteration of the next record; batches after the last record
+  belong to no iteration. `b_space_rows` held cumulative rows per batch and counted a batch without diagnostics as 0.
+  **Result signal:** the progress line `B-space model rows N` of `compensation_study` and the step 4 line of the
+  binary print the observed subtotal, or `unavailable` without any count (formerly 0); a batch after the last
+  iteration record is no longer counted.
 - Add `UavFigureOptions` (`figure_size`, `metaheuristic_median`, `metaheuristic_runtime`, `cost_parameters_in_title`;
   `validate`), the display record of DesignOptPy, as the third input of `write_family_figures`. `Default` keeps every
   figure as before: no `figure_size`, median lines, the runtime panel, and the cost parameters in the titles.

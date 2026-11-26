@@ -82,7 +82,7 @@ use designopt_regions::{
 };
 use designopt_sso::components::{
     ComponentIterationRecord, ComponentLayout, ComponentOptimizationResult, ComponentSsoCallbacks,
-    ComponentSsoOptions, ComponentTerminationReason, initialize_component_regions_with_factories,
+    ComponentSsoOptions, initialize_component_regions_with_factories,
     optimize_components_with_callbacks,
 };
 use designopt_sso::evaluation::{
@@ -101,8 +101,8 @@ use designopt_sso::family::{
     restricted_assignment_schemes, validate_component_commonality, vectors_for_assignment_scheme,
 };
 use designopt_sso::{
-    BoxIterationRecord, BoxOptimizationResult, BoxSsoCallbacks, BoxSsoOptions, TrimmingPasses,
-    optimize_box_with,
+    BoxIterationRecord, BoxOptimizationResult, BoxSsoCallbacks, BoxSsoOptions, OptimizationPhase,
+    TrimmingPasses, optimize_box_with,
 };
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis, Slice};
 use rand::{Rng, RngCore, SeedableRng};
@@ -790,7 +790,8 @@ pub fn box_solution_space(
 /// `sso` and `planar` are the component SSO and planar region settings
 /// (`UavStudyOptions::component_sso_options` and `planar_region_options`).
 /// `report_every` iterations, the progress callback receives one line. Return the complete
-/// component SSO result.
+/// component SSO result. [`component_solution_space_with`] also hands every iteration record to an
+/// observer.
 ///
 /// The regions come from a factory, so the planar settings apply. With fixed iteration counts,
 /// this start behaves as a numeric seed: no geometry comparison decides a stop.
@@ -809,6 +810,48 @@ pub fn component_solution_space(
     report_every: usize,
     progress: &mut dyn FnMut(&str),
 ) -> Result<ComponentOptimizationResult> {
+    component_solution_space_with(
+        evaluator,
+        seed,
+        domain,
+        layout,
+        sso,
+        planar,
+        rng,
+        report_every,
+        progress,
+        &mut |_| {},
+    )
+}
+
+/// Grow a component solution space as [`component_solution_space`] does, and hand every iteration
+/// record to `observe`.
+///
+/// Inputs: those of [`component_solution_space`], and `observe`, which receives each completed
+/// iteration record of the component search, in iteration order, before the progress line of that
+/// iteration. It sees every record, also without retained history (`retain_iterations` false),
+/// because the progress callback of the component search sees every record. The observer cannot
+/// stop the search. Output and errors: those of [`component_solution_space`]; the observer does not
+/// change the result.
+///
+/// Step 4 uses the observer to assign the B-space work of each evaluation batch to its A-space
+/// iteration (`EvaluationSeries`).
+#[allow(
+    clippy::too_many_arguments,
+    reason = "The evaluator, seed, domain, layout, settings, stream, progress, and observer are independent inputs."
+)]
+pub fn component_solution_space_with(
+    evaluator: &mut impl DesignEvaluator,
+    seed: ArrayView1<'_, f64>,
+    domain: &DesignBox,
+    layout: &ComponentLayout,
+    sso: &ComponentSsoOptions,
+    planar: &PlanarRegionOptions,
+    rng: &mut (impl Rng + 'static),
+    report_every: usize,
+    progress: &mut dyn FnMut(&str),
+    observe: &mut dyn FnMut(&ComponentIterationRecord),
+) -> Result<ComponentOptimizationResult> {
     let initial = DesignBox::new(seed.to_owned(), seed.to_owned())?;
     sso.validate_numeric_seed(&initial)?;
     let mut factory = |bounds: &DesignBox| -> RegionResult<Region> {
@@ -825,6 +868,7 @@ pub fn component_solution_space(
     )?;
     let started = Instant::now();
     let mut observe = |record: &ComponentIterationRecord| {
+        observe(record);
         if report_every > 0 && record.iteration.is_multiple_of(report_every) {
             progress(&format!(
                 "    component {:?} iteration {}: purity {:.3}, valid rows {}, {:.1} s",
@@ -868,25 +912,21 @@ pub fn product_design_evaluator<'a>(
 
 /// Box space and component space of one product (step 2).
 ///
-/// The component space keeps its planar regions and its printed signals, which the later steps use,
-/// and not the complete component SSO result. `SolutionSpaceStep::regions` wraps the planar regions
-/// again.
+/// Both searches keep their complete SSO results, so the convergence figures and later steps read
+/// every signal and, with history, every iteration record. The component space is the planar
+/// region of each component in `component_search.candidate_regions`; `product_solution_spaces`
+/// checks that every region is planar. `SolutionSpaceStep::regions` copies these regions.
 #[derive(Debug, Clone)]
 pub struct ProductSolutionSpaces {
     /// Complete box SSO result. Its `candidate_box` is the box space of the product.
     pub box_search: BoxOptimizationResult,
     /// Wall-clock time of the box search, in seconds.
     pub box_seconds: f64,
-    /// Planar region of each component, in component order, in that component's coordinates.
-    pub component_regions: Vec<PlanarRegion>,
-    /// Stop reason of the component search. It describes sampled evidence only.
-    pub component_termination: ComponentTerminationReason,
-    /// Whether a useful accepted evaluated row remains inside every component region.
-    pub component_useful_evidence: bool,
-    /// Product of the final component measures, or None when a measure is unavailable.
-    pub component_measure: Option<f64>,
-    /// Model rows of the component search.
-    pub component_rows: usize,
+    /// Complete component SSO result. Its `candidate_regions` hold the planar region of each component, in
+    /// component order, in that component's coordinates; its `termination_reason`,
+    /// `has_useful_retained_evidence`, `final_measure`, and `evaluated_rows` give the printed signals. The stop
+    /// reason describes sampled evidence only.
+    pub component_search: ComponentOptimizationResult,
     /// Wall-clock time of the component search, in seconds.
     pub component_seconds: f64,
 }
@@ -909,18 +949,12 @@ impl SolutionSpaceStep {
             .collect()
     }
 
-    /// Return the component regions of each product as `regions[product][component]`.
+    /// Return copies of the component regions of each product as `regions[product][component]`, from
+    /// `component_search.candidate_regions`.
     pub fn regions(&self) -> Vec<Vec<Region>> {
         self.products
             .iter()
-            .map(|product| {
-                product
-                    .component_regions
-                    .iter()
-                    .cloned()
-                    .map(Region::Planar)
-                    .collect()
-            })
+            .map(|product| product.component_search.candidate_regions.clone())
             .collect()
     }
 }
@@ -1024,24 +1058,20 @@ fn product_solution_spaces(
             .map_or("unavailable".to_string(), |value| format!("{value:.4e}")),
         component.evaluated_rows,
     ));
-    let component_regions = component
+    // The later steps and the figures need planar regions (cuts inside the component coordinates).
+    if !component
         .candidate_regions
-        .into_iter()
-        .map(|region| match region {
-            Region::Planar(planar) => Ok(planar),
-            _ => Err(DesignOptError::Evaluation(
-                "the step 2 component search returned a region that is not planar".into(),
-            )),
-        })
-        .collect::<Result<Vec<_>>>()?;
+        .iter()
+        .all(|region| matches!(region, Region::Planar(_)))
+    {
+        return Err(DesignOptError::Evaluation(
+            "the step 2 component search returned a region that is not planar".into(),
+        ));
+    }
     Ok(ProductSolutionSpaces {
         box_search,
         box_seconds,
-        component_regions,
-        component_termination: component.termination_reason,
-        component_useful_evidence: component.has_useful_retained_evidence,
-        component_measure: component.final_measure,
-        component_rows: component.evaluated_rows,
+        component_search: component,
         component_seconds,
     })
 }
@@ -1713,8 +1743,9 @@ pub struct CompensationStudy {
     pub seed_searches: Vec<UavSeedSearchResult>,
     /// A-space component search of each product (motor, frame, controller, and battery regions).
     pub shared_spaces: Vec<ComponentOptimizationResult>,
-    /// Cumulative B-space model rows after each A-space SSO batch, per product. Each A-space row needs one B-space search.
-    pub b_space_rows: Vec<Vec<usize>>,
+    /// B-space work of each A-space iteration, one series per product (see [`EvaluationSeries`]). Each A-space
+    /// row needs one B-space search.
+    pub evaluation_series: Vec<EvaluationSeries>,
     /// Family searches of the shared components, in component order.
     pub shared_families: Vec<ComponentFamilySearch>,
     /// Cheapest shared design (A-space coordinates) of each product, one per row.
@@ -1731,6 +1762,78 @@ pub struct CompensationStudy {
     pub propeller_family: ComponentFamilySearch,
     /// Wall-clock time of the step, in seconds.
     pub elapsed_seconds: f64,
+}
+
+/// B-space work of the A-space iterations of one product (step 4): the base-model rows that the B-space
+/// searches of each A-space iteration evaluated.
+///
+/// An unavailable count is `None`, never zero: an iteration whose count is missing is a gap of the series, and
+/// a series without any count has no subtotal. DesignOptPy `EvaluationSeries` holds the same fields, with NaN for
+/// a missing iteration count.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EvaluationSeries {
+    /// Base-model rows of the B-space searches of each A-space iteration, in iteration order; `None` when a batch of
+    /// that iteration reported no count.
+    pub iteration_evaluations: Vec<Option<usize>>,
+    /// Sum of every available batch count; `None` without any count.
+    pub observed_subtotal: Option<usize>,
+    /// Zero-based index of the last exploration iteration; `None` without one.
+    pub exploration_end: Option<usize>,
+}
+
+impl EvaluationSeries {
+    /// Build the series from the batch counts of each iteration and the phase of each iteration.
+    ///
+    /// Inputs: `batches[i]` holds the count of each evaluation batch of iteration `i` (`None` for a batch without a
+    /// count), and `phases[i]` the phase of iteration `i`; both are zero-based and have one entry per iteration.
+    /// Output: the count of iteration `i` is the sum of its batch counts when every batch has one, `None` otherwise,
+    /// and `Some(0)` for an iteration without batches, which evaluated nothing; `observed_subtotal` is the sum of
+    /// every `Some` batch count, also of iterations with a missing count, and `None` when no batch has a count;
+    /// `exploration_end` is the last index whose phase is exploration.
+    /// Errors: `InvalidInput("every iteration needs its batch counts and its phase")` for unequal lengths;
+    /// `Numerical("evaluation counts exceed the usize range")` when a sum overflows.
+    pub fn from_iterations(
+        batches: &[Vec<Option<usize>>],
+        phases: &[OptimizationPhase],
+    ) -> Result<Self> {
+        if batches.len() != phases.len() {
+            return Err(DesignOptError::InvalidInput(
+                "every iteration needs its batch counts and its phase".into(),
+            ));
+        }
+        let overflow =
+            || DesignOptError::Numerical("evaluation counts exceed the usize range".into());
+        let mut observed_subtotal: Option<usize> = None;
+        let mut iteration_evaluations = Vec::with_capacity(batches.len());
+        for iteration in batches {
+            let mut count = Some(0_usize);
+            for batch in iteration {
+                match batch {
+                    Some(rows) => {
+                        observed_subtotal = Some(
+                            observed_subtotal
+                                .unwrap_or(0)
+                                .checked_add(*rows)
+                                .ok_or_else(overflow)?,
+                        );
+                        count = match count {
+                            Some(total) => Some(total.checked_add(*rows).ok_or_else(overflow)?),
+                            None => None,
+                        };
+                    }
+                    None => count = None,
+                }
+            }
+            iteration_evaluations.push(count);
+        }
+        Ok(Self {
+            iteration_evaluations,
+            observed_subtotal,
+            exploration_end: phases
+                .iter()
+                .rposition(|phase| *phase == OptimizationPhase::Exploration),
+        })
+    }
 }
 
 impl CompensationStudy {
@@ -1804,7 +1907,7 @@ pub fn compensation_study(
     // Part 1: A-space component regions, each A-space sample evaluated by a B-space search.
     let mut seed_searches = Vec::new();
     let mut shared_spaces = Vec::new();
-    let mut b_space_rows = Vec::new();
+    let mut evaluation_series = Vec::new();
     for (variant, name) in problem.variant_names.iter().enumerate() {
         progress(&format!("  compensation {name}: full-design seeds"));
         let mut seed_options = UavSeedSearchOptions::new(
@@ -1861,18 +1964,28 @@ pub fn compensation_study(
             compensation.a_space_component_index().to_vec(),
             a_indices.len(),
         )?;
-        let rows = RefCell::new(Vec::new());
-        let mut total_rows = 0;
+        // Each evaluation batch adds its B-space count (None without diagnostics) to the pending batches; each
+        // iteration record then takes the pending batches, so every batch belongs to the iteration of the next
+        // record. Batches after the last record belong to no iteration, as in DesignOptPy, whose series reads the
+        // iteration records.
+        let pending: RefCell<Vec<Option<usize>>> = RefCell::new(Vec::new());
         let mut counted = |designs: ArrayView2<'_, f64>| -> Result<DesignEvaluation> {
             let evaluation = compensation.evaluate(designs)?;
-            total_rows += compensation
-                .diagnostics()
-                .map_or(0, |diagnostics| diagnostics.number_of_evaluations);
-            rows.borrow_mut().push(total_rows);
+            pending.borrow_mut().push(
+                compensation
+                    .diagnostics()
+                    .map(|diagnostics| diagnostics.number_of_evaluations),
+            );
             Ok(evaluation)
         };
+        let mut batches = Vec::new();
+        let mut phases = Vec::new();
+        let mut observe = |record: &ComponentIterationRecord| {
+            batches.push(std::mem::take(&mut *pending.borrow_mut()));
+            phases.push(record.phase);
+        };
         progress(&format!("  compensation {name}: A-space component search"));
-        let result = component_solution_space(
+        let result = component_solution_space_with(
             &mut counted,
             a_initial.view(),
             &a_domain,
@@ -1882,17 +1995,20 @@ pub fn compensation_study(
             rng,
             report_every,
             progress,
+            &mut observe,
         )?;
-        let rows = rows.into_inner();
+        let series = EvaluationSeries::from_iterations(&batches, &phases)?;
         progress(&format!(
             "  compensation {name}: A-space search {:?}; useful evidence {}; B-space model rows {}",
             result.termination_reason,
             result.has_useful_retained_evidence,
-            rows.last().copied().unwrap_or(0)
+            series
+                .observed_subtotal
+                .map_or("unavailable".to_string(), |rows| rows.to_string())
         ));
         seed_searches.push(search);
         shared_spaces.push(result);
-        b_space_rows.push(rows);
+        evaluation_series.push(series);
     }
 
     // Part 2: family of the shared components inside the A-space regions.
@@ -2037,7 +2153,7 @@ pub fn compensation_study(
     Ok(CompensationStudy {
         seed_searches,
         shared_spaces,
-        b_space_rows,
+        evaluation_series,
         shared_families,
         shared_designs,
         propeller_seed_searches,

@@ -1,6 +1,6 @@
 //! Protect the study budget of the UAV product-family example, the preview of the stored designs, the
-//! fixed shared family of the compensation step, the unavailable family total, the equal results of the
-//! parallel steps, and the region kinds that step 6 accepts.
+//! fixed shared family of the compensation step, the unavailable family total, the B-space work series of the
+//! compensation step, the equal results of the parallel steps, and the region kinds that step 6 accepts.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -11,13 +11,13 @@ use designopt_applications::{QuadrotorComponent, bundled_quadrotor_catalogues};
 use designopt_core::DesignBox;
 use designopt_core::parallel::WorkerCount;
 use designopt_examples::uav_product_family::{
-    IndependentStart, UavStudyOptions, compensation_study, component_columns, cost_summary,
-    independent_designs, metaheuristic_study, preview_stored_designs, qualify_seeds,
+    EvaluationSeries, IndependentStart, UavStudyOptions, compensation_study, component_columns,
+    cost_summary, independent_designs, metaheuristic_study, preview_stored_designs, qualify_seeds,
     solution_spaces,
 };
 use designopt_examples::uav_seed_search::{UavSeedEvaluator, uav_problem, uav_variant_evaluator};
 use designopt_regions::{BoundingBoxRegion, Region};
-use designopt_sso::TrimmingPasses;
+use designopt_sso::{OptimizationPhase, TrimmingPasses};
 use ndarray::{Array1, Array2, Axis, concatenate};
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
@@ -141,6 +141,41 @@ fn cost_summary_keeps_a_family_total_unavailable_when_one_component_cost_is_miss
     assert!((summary.searches[0].relative_difference_percent.unwrap() + 10.0).abs() < 1e-12);
     assert_eq!(summary.searches[1].total, None);
     assert_eq!(summary.searches[1].relative_difference_percent, None);
+}
+
+/// The B-space work series keeps an unavailable batch count as a gap and sums every available count.
+///
+/// Fixture: the batch counts `[[3], [2, None], [], [4]]` of four A-space iterations with the phases exploration,
+/// exploration, consolidation, consolidation; then two iterations whose batches have no count; then unequal lengths.
+/// Expected: counts `[Some(3), None, Some(0), Some(4)]` (an iteration without batches evaluated nothing), subtotal
+/// `Some(9)` (the available 2 of iteration 2 included), exploration end `Some(1)`; all-`None` batches give the counts
+/// `[None, None]` and the subtotal `None`; unequal lengths are `InvalidInput`.
+/// Regression: a missing count read as zero, or a subtotal that drops available counts.
+#[test]
+fn compensation_evaluation_series_keeps_unavailable_counts_as_gaps() {
+    use OptimizationPhase::{Consolidation, Exploration};
+    let series = EvaluationSeries::from_iterations(
+        &[vec![Some(3)], vec![Some(2), None], vec![], vec![Some(4)]],
+        &[Exploration, Exploration, Consolidation, Consolidation],
+    )
+    .unwrap();
+    assert_eq!(
+        series,
+        EvaluationSeries {
+            iteration_evaluations: vec![Some(3), None, Some(0), Some(4)],
+            observed_subtotal: Some(9),
+            exploration_end: Some(1),
+        }
+    );
+    let missing =
+        EvaluationSeries::from_iterations(&[vec![None], vec![None]], &[Exploration, Consolidation])
+            .unwrap();
+    assert_eq!(missing.iteration_evaluations, [None, None]);
+    assert_eq!(missing.observed_subtotal, None);
+    assert!(matches!(
+        EvaluationSeries::from_iterations(&[vec![Some(1)]], &[]),
+        Err(designopt_core::DesignOptError::InvalidInput(_))
+    ));
 }
 
 /// With the shared family fixed, each propeller start of the compensation step gives a valid design.
@@ -367,27 +402,36 @@ fn parallel_study_steps_match_the_serial_steps() {
             box_one.final_measure.to_bits(),
             box_three.final_measure.to_bits()
         );
+        let (component_one, component_three) = (&one.component_search, &three.component_search);
         assert_eq!(
-            format!("{:?}", one.component_termination),
-            format!("{:?}", three.component_termination)
+            format!("{:?}", component_one.termination_reason),
+            format!("{:?}", component_three.termination_reason)
         );
         assert_eq!(
             (
-                one.component_useful_evidence,
-                one.component_measure,
-                one.component_rows
+                component_one.has_useful_retained_evidence,
+                component_one.final_measure,
+                component_one.evaluated_rows
             ),
             (
-                three.component_useful_evidence,
-                three.component_measure,
-                three.component_rows
+                component_three.has_useful_retained_evidence,
+                component_three.final_measure,
+                component_three.evaluated_rows
             )
         );
-        for (region_one, region_three) in one.component_regions.iter().zip(&three.component_regions)
+        for (region_one, region_three) in component_one
+            .candidate_regions
+            .iter()
+            .zip(&component_three.candidate_regions)
         {
+            let (Region::Planar(planar_one), Region::Planar(planar_three)) =
+                (region_one, region_three)
+            else {
+                panic!("step 2 keeps planar component regions");
+            };
             assert_eq!(
-                format!("{:?}", region_one.cuts()),
-                format!("{:?}", region_three.cuts())
+                format!("{:?}", planar_one.cuts()),
+                format!("{:?}", planar_three.cuts())
             );
         }
     }

@@ -18,8 +18,12 @@
 //! the start (cross), and the optimized design (circle, only with a finite cost). With step 6, the
 //! run-distribution figure `component-<k>-<name>/metaheuristic-run-distributions` shows histograms of
 //! the final costs, the finite-cost assignment counts (unit bins), and the run times of the GA runs,
-//! with the best and median costs and the median time. The convergence and work-count figures are
-//! not drawn yet.
+//! with the best and median costs and the median time. With
+//! [`FigureSelection::search_metric_figures`], the convergence figures of every SSO search come
+//! first: for each product `p`, the views of `designopt_plotting::sso_metric_views` of its box
+//! search (`product-<p>/box/<View>`), of its component search (`product-<p>/component/<View>`), and
+//! with step 4 of its A-space search (`product-<p>/compensation/<View>`), and its B-space work
+//! counts (`product-<p>/compensation/evaluations-per-iteration`).
 //!
 //! Theory: a planar region is the intersection of its envelope box and its retained cuts, so it
 //! is a convex polytope. Its vertices come from a complete vertex enumeration of its planes with
@@ -61,10 +65,11 @@ use designopt_applications::{CatalogueHull, QuadrotorCatalogues, QuadrotorCompon
 use designopt_core::{DesignBox, DesignOptError, Result, format_general};
 use designopt_plotting::style::{BLUE, CYAN, MarkerShape, NEUTRAL_COLOR, PURPLE, YELLOW};
 use designopt_plotting::{
-    BoxSceneStyle, Camera3d, HistogramBins, HistogramMarker, Line3d, LinePattern, NamedPlot,
-    OverlayGeometry, OverlayLayer, OverlayOptions, PlotOptions, Point3d, Scene3d, SceneLegendEntry,
-    SceneSymbol, SvgPlot, Triangle3d, box_scene, histogram_svg, overlay_svg, scene3d_svg,
-    svg_grid_with_title,
+    BoxSceneStyle, Camera3d, CoordinateOrder, HistogramBins, HistogramMarker, Line3d, LinePattern,
+    NamedPlot, OverlayGeometry, OverlayLayer, OverlayOptions, PlotOptions, Point3d, ReferenceLine,
+    Scene3d, SceneLegendEntry, SceneSymbol, Series2d, SeriesStyle, SsoMetricOptions, SvgPlot,
+    Triangle3d, box_scene, diagnostic_svg, histogram_svg, overlay_svg, scene3d_svg,
+    sso_metric_views, svg_grid_with_title,
 };
 use designopt_regions::{CandidateRegion, Region};
 use designopt_sso::family::{
@@ -72,9 +77,10 @@ use designopt_sso::family::{
 };
 use ndarray::{Array1, Array2};
 
+use crate::sso_figures::{box_run_history, component_run_history};
 use crate::uav_product_family::{
-    CompensationStudy, ComponentFamilySearch, ComponentMetaheuristic, IndependentDesigns,
-    SolutionSpaceStep, component_columns,
+    CompensationStudy, ComponentFamilySearch, ComponentMetaheuristic, EvaluationSeries,
+    IndependentDesigns, SolutionSpaceStep, component_columns,
 };
 use crate::uav_seed_search::UavProblem;
 
@@ -811,8 +817,15 @@ pub struct UavFigureInputs<'a> {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct FigureSelection {
     /// Draw one figure per assignment that had a cost search, for each component and family search
-    /// (`component-<k>-<name>/<kind>/assignment-<n>`). Default false. The binary sets it when the run saves.
+    /// (`component-<k>-<name>/<kind>/assignment-<n>`). Default false. The binary sets it from
+    /// `UavStudyOptions::case_figures` when the run saves.
     pub assignment_figures: bool,
+    /// Draw the convergence figures of every SSO search of each product (`product-<p>/box/<View>`,
+    /// `product-<p>/component/<View>`, and with step 4 `product-<p>/compensation/<View>`) and, with step 4, its
+    /// B-space work counts (`product-<p>/compensation/evaluations-per-iteration`). Default false. The binary sets it
+    /// from `UavStudyOptions::case_figures` when the run saves. A search without retained iterations (`--no-history`)
+    /// gives no convergence view.
+    pub search_metric_figures: bool,
 }
 
 /// Number of figures that one call of [`write_family_figures`] handed to its sink.
@@ -821,7 +834,7 @@ pub struct FigureCount {
     /// Summary figures: the solution-space and cost figures of each component and, with step 6, its
     /// run-distribution figure.
     pub summary: usize,
-    /// Case figures: the assignment figures.
+    /// Case figures: the assignment figures, the convergence figures, and the work-count figures.
     pub case: usize,
 }
 
@@ -1850,6 +1863,117 @@ fn run_distribution_figure(
     )
 }
 
+/// Draw the B-space work counts of one product of step 4: the base-model rows of each A-space iteration.
+///
+/// Input: the evaluation series of the product. The counts form a dashed blue line with markers over the one-based
+/// iteration numbers; a missing count is a gap (NaN, marked on the axis), never zero. When a consolidation iteration
+/// follows the last exploration iteration, a reference line at `exploration_end + 1.5`, the boundary between the two
+/// phases on the one-based axis, is labeled `end of exploration`. The title gives the observed subtotal or says
+/// `no available counts`. Size: 640 x 400 pixels, scaled by `options`. Errors: those of `diagnostic_svg`.
+fn work_count_figure(series: &EvaluationSeries, options: &UavFigureOptions) -> Result<SvgPlot> {
+    let count = series.iteration_evaluations.len();
+    let points: Vec<[f64; 2]> = series
+        .iteration_evaluations
+        .iter()
+        .enumerate()
+        .map(|(index, rows)| {
+            [
+                (index + 1) as f64,
+                rows.map_or(f64::NAN, |rows| rows as f64),
+            ]
+        })
+        .collect();
+    let references: Vec<ReferenceLine> = series
+        .exploration_end
+        .filter(|end| end + 1 < count)
+        .map(|end| ReferenceLine::Vertical {
+            value: end as f64 + 1.5,
+            label: "end of exploration".into(),
+            color: NEUTRAL_COLOR,
+        })
+        .into_iter()
+        .collect();
+    let subtotal = series
+        .observed_subtotal
+        .map_or("no available counts".to_string(), |rows| {
+            format!("observed subtotal {rows}")
+        });
+    diagnostic_svg(
+        &[Series2d {
+            label: String::new(),
+            points,
+            color: BLUE,
+            style: SeriesStyle::LineAndMarkers(CoordinateOrder::StrictlyIncreasing),
+            dashed: true,
+        }],
+        &[],
+        &references,
+        &PlotOptions {
+            title: format!("Compensation evaluations per iteration ({subtotal})"),
+            x_label: "Iteration".into(),
+            y_label: "Base-model evaluations".into(),
+            ..options.plot_options(WORK_COUNT_FIGURE)
+        },
+    )
+}
+
+/// Draw the convergence figures of every SSO search of each product and, with step 4, the work counts, and hand
+/// each to `sink`.
+///
+/// For each product `p` (one-based), in product order: the views of `sso_metric_views` with the default options of
+/// the box search (`product-<p>/box/<View>`) and of the component search (`product-<p>/component/<View>`), then with
+/// step 4 those of the A-space search (`product-<p>/compensation/<View>`) and the work-count figure
+/// (`product-<p>/compensation/evaluations-per-iteration`). The convergence views keep their own sizes and text sizes.
+/// A search without retained iterations gives no view. Output: the number of figures handed to `sink`.
+/// Errors: those of the history conversion, of the plot functions, and of `sink`.
+fn search_metric_figures(
+    inputs: &UavFigureInputs<'_>,
+    options: &UavFigureOptions,
+    sink: &mut dyn FnMut(NamedPlot) -> Result<()>,
+) -> Result<usize> {
+    let metric = SsoMetricOptions::default();
+    let mut count = 0;
+    for (index, product) in inputs.spaces.products.iter().enumerate() {
+        let folder = format!("product-{}", index + 1);
+        let mut views = vec![
+            (
+                FamilyKind::Box,
+                sso_metric_views(&box_run_history(&product.box_search)?, &metric)?,
+            ),
+            (
+                FamilyKind::Component,
+                sso_metric_views(&component_run_history(&product.component_search)?, &metric)?,
+            ),
+        ];
+        if let Some(study) = inputs.compensation {
+            views.push((
+                FamilyKind::Compensation,
+                sso_metric_views(
+                    &component_run_history(&study.shared_spaces[index])?,
+                    &metric,
+                )?,
+            ));
+        }
+        for (kind, kind_views) in views {
+            for view in kind_views {
+                sink(NamedPlot {
+                    name: format!("{folder}/{}/{}", kind.as_str(), view.name),
+                    plot: view.plot,
+                })?;
+                count += 1;
+            }
+        }
+        if let Some(study) = inputs.compensation {
+            sink(NamedPlot {
+                name: format!("{folder}/compensation/evaluations-per-iteration"),
+                plot: work_count_figure(&study.evaluation_series[index], options)?,
+            })?;
+            count += 1;
+        }
+    }
+    Ok(count)
+}
+
 /// Build every figure of the study in the drawing order of the figure contract and hand each to `sink` at once.
 ///
 /// Inputs: the results of a completed study (`inputs`); the case figures to draw (`selection`); the display settings
@@ -1858,8 +1982,11 @@ fn run_distribution_figure(
 /// `component-1-motor/solution-spaces`; `progress` receives the progress lines. The binary saves each figure with
 /// `out.write_svg(&format!("{}.svg", name), &plot)`.
 ///
-/// Order and progress lines: when a region or catalogue hull cannot be reconstructed, the line
-/// `{n} solution-space regions or catalogue hulls cannot be reconstructed and are not drawn.` comes first. Then, for
+/// Order and progress lines: with `selection.search_metric_figures`, first `Drawing the convergence figures of every
+/// SSO search.`, the convergence and work-count figures of each product (`search_metric_figures`), and
+/// `Convergence figures: {t:.1} s.`; these figures need no region geometry. Then the call reconstructs every region
+/// and catalogue hull, and when one cannot be reconstructed, it prints
+/// `{n} solution-space regions or catalogue hulls cannot be reconstructed and are not drawn.` Then, for
 /// each component in design-column order: `Drawing the figures of component {name}.`, the solution-space figure
 /// `component-<k>-<name>/solution-spaces`, the cost figure `component-<k>-<name>/cost-vs-number-of-designs`, with
 /// `selection.assignment_figures` the assignment figures of each family search that ran (box, component, then
@@ -1889,12 +2016,24 @@ pub fn write_family_figures(
             .metaheuristic
             .is_some_and(|study| study.len() != components)
         || inputs.compensation.is_some_and(|study| {
-            study.shared_spaces.len() != products || study.propeller_spaces.len() != products
+            study.shared_spaces.len() != products
+                || study.propeller_spaces.len() != products
+                || study.evaluation_series.len() != products
         })
     {
         return Err(DesignOptError::InvalidInput(
             "the figures need one solution space per product and one family result per component"
                 .into(),
+        ));
+    }
+    let mut count = FigureCount::default();
+    if selection.search_metric_figures {
+        let started = Instant::now();
+        progress("Drawing the convergence figures of every SSO search.");
+        count.case += search_metric_figures(inputs, options, sink)?;
+        progress(&format!(
+            "Convergence figures: {:.1} s.",
+            started.elapsed().as_secs_f64()
         ));
     }
     let drawables = Drawables::new(inputs);
@@ -1904,7 +2043,6 @@ pub fn write_family_figures(
             drawables.undrawn
         ));
     }
-    let mut count = FigureCount::default();
     for component in QuadrotorComponent::all() {
         let started = Instant::now();
         let name = component_name(component);

@@ -361,22 +361,31 @@ fn cheapest_per_design_count_keeps_the_smallest_finite_cost_of_each_count() {
     assert!(cheapest_per_design_count(&[]).is_empty());
 }
 
-/// The assignment switch adds exactly one figure per searched assignment of each family search.
+/// The case switches add one figure per searched assignment and the convergence and work-count figures of each
+/// product.
 ///
-/// Fixture: the small study of `Study::run` with step 4 and `FigureSelection { assignment_figures: true }`.
-/// Expected: beside the summary figures of `summary_figures_cover_every_component`, the sink receives exactly one
+/// Fixture: the small study of `Study::run` with step 4 and retained history, and
+/// `FigureSelection { assignment_figures: true, search_metric_figures: true }`. Expected: beside the summary figures
+/// of `summary_figures_cover_every_component`, the sink receives exactly one
 /// `component-<k>-<name>/<kind>/assignment-<n>` for each candidate `n` (one-based position in the candidates of the
 /// family result) with bounds, for the box, component, and compensation families of every component, and none for a
-/// candidate without bounds; every name occurs once; `FigureCount::case` equals the number of these names.
-/// Regression: an assignment figure for an assignment that had no cost search, a missing one, or a wrong count.
+/// candidate without bounds. For each product `p` it receives `product-<p>/box/TotalMeasure`,
+/// `product-<p>/component/TotalMeasure`, `product-<p>/compensation/TotalMeasure` (`TotalMeasure` is the view that
+/// `sso_metric_views` draws for every history with an iteration), and
+/// `product-<p>/compensation/evaluations-per-iteration`, before the first summary figure. Every name occurs once,
+/// and `FigureCount::case` equals the number of assignment names plus the number of names that start with
+/// `product-`.
+/// Regression: an assignment figure for an assignment that had no cost search, a missing one, a missing
+/// convergence or work-count figure, a convergence figure after the component figures, or a wrong count.
 #[test]
-fn case_figures_add_one_assignment_figure_per_searched_assignment() {
+fn case_figures_add_assignment_convergence_and_work_count_figures() {
     let study = Study::run();
     let inputs = study.inputs();
     let (figures, count) = draw(
         &inputs,
         FigureSelection {
             assignment_figures: true,
+            search_metric_figures: true,
         },
     );
     let mut expected = Vec::new();
@@ -404,17 +413,47 @@ fn case_figures_add_one_assignment_figure_per_searched_assignment() {
             }
         }
     }
-    let mut cases: Vec<&str> = figures
+    let names: Vec<&str> = figures.iter().map(|figure| figure.name.as_str()).collect();
+    let mut cases: Vec<&str> = names
         .iter()
-        .map(|figure| figure.name.as_str())
+        .copied()
         .filter(|name| name.contains("/assignment-"))
         .collect();
     assert!(!expected.is_empty());
-    assert_eq!(cases.len(), count.case);
-    assert_eq!(count.case, expected.len());
     cases.sort_unstable();
     expected.sort_unstable();
     assert_eq!(cases, expected);
+    let products: Vec<&str> = names
+        .iter()
+        .copied()
+        .filter(|name| name.starts_with("product-"))
+        .collect();
+    for product in 1..=study.problem.variant_names.len() {
+        for view in [
+            "box/TotalMeasure",
+            "component/TotalMeasure",
+            "compensation/TotalMeasure",
+            "compensation/evaluations-per-iteration",
+        ] {
+            let name = format!("product-{product}/{view}");
+            assert!(products.contains(&name.as_str()), "missing {name}");
+        }
+    }
+    let first_summary = names
+        .iter()
+        .position(|name| name.starts_with("component-"))
+        .unwrap();
+    assert!(
+        names[..first_summary]
+            .iter()
+            .all(|name| name.starts_with("product-"))
+    );
+    assert_eq!(products.len(), first_summary);
+    assert_eq!(count.case, cases.len() + products.len());
+    let mut unique = names.clone();
+    unique.sort_unstable();
+    unique.dedup();
+    assert_eq!(unique.len(), names.len());
     assert!(
         figures
             .iter()

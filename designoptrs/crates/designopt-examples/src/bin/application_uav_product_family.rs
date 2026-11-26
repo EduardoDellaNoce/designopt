@@ -28,14 +28,15 @@
 //! Options replace single settings (see `print_usage`). `--fast-first-run` applies
 //! first, so other options change its budgets.
 //!
-//! A plain run saves `Console Output.txt` and the SVG figures of each component (solution spaces, cost
-//! comparison, one figure per searched assignment, and GA run distributions; see the `uav_figures` module) into a new run folder
-//! `RESULTS/application_uav_product_family/YYYY-MM-DD_HH-MM-SS` below the current folder, then opens
-//! the figure index. `--no-show` saves without opening the index, `--no-save` writes no file, and
+//! A plain run saves `Console Output.txt` and the SVG figures (for each component the solution spaces, the cost
+//! comparison, one figure per searched assignment, and the GA run distributions; for each product the convergence
+//! figures of its SSO searches and, with `--compensation`, its B-space work counts; see the `uav_figures` module)
+//! into a new run folder `RESULTS/application_uav_product_family/YYYY-MM-DD_HH-MM-SS` below the current folder,
+//! then opens the figure index. `--no-show` saves without opening the index, `--no-save` writes no file, and
 //! `--output DIRECTORY` replaces `RESULTS` as the parent of the run folder.
 //! `--no-figures` saves only the console record, and `--no-case-figures` saves only the summary figures (no
-//! assignment figures). `--figure-size WIDTHxHEIGHT` sets the size of the cost figure in pixels; every other figure
-//! and the text keep their proportion to it. `--no-metaheuristic-median`, `--no-metaheuristic-runtime`, and
+//! assignment, convergence, or work-count figures). `--figure-size WIDTHxHEIGHT` sets the size of the cost figure
+//! in pixels; every other figure and the text keep their proportion to it. `--no-metaheuristic-median`, `--no-metaheuristic-runtime`, and
 //! `--no-cost-parameters-in-title` leave out the median lines, the runtime panel, and the cost parameters of the
 //! cost-figure titles. Built with the Cargo feature `figure-export`, `--figure-formats svg,png` also saves a PNG copy
 //! of each figure: `cargo run --release -p designopt-examples --features figure-export --bin
@@ -123,7 +124,7 @@ fn print_usage() {
   --no-history                   keep no SSO iteration records and no GA candidates
   --report-every N               SSO progress line interval in iterations, 0 for none (50)
   --no-figures                   draw no figure; a saved run keeps only its console record
-  --no-case-figures              draw only the summary figures (no assignment figures)
+  --no-case-figures              draw only the summary figures (no assignment, convergence, or work-count figures)
   --figure-size WIDTHxHEIGHT     size of the cost figure in pixels; the other figures and the text scale with it (640x440)
   --no-metaheuristic-median      draw no median line in the GA run distributions
   --no-metaheuristic-runtime     draw no runtime panel in the GA run distributions
@@ -601,7 +602,9 @@ fn main() -> Result<(), Error> {
                 out,
                 "  {name}: A-space search {:?}; B-space model rows {}; propeller start from {}; propeller search {:?}",
                 study.shared_spaces[variant].termination_reason,
-                study.b_space_rows[variant].last().copied().unwrap_or(0),
+                study.evaluation_series[variant]
+                    .observed_subtotal
+                    .map_or("unavailable".to_string(), |rows| rows.to_string()),
                 if study.recoveries[variant].is_some() {
                     "a recovery"
                 } else {
@@ -823,6 +826,7 @@ fn main() -> Result<(), Error> {
             },
             &FigureSelection {
                 assignment_figures: options.case_figures,
+                search_metric_figures: options.case_figures,
             },
             &options.figures,
             &mut |figure| out.write_svg(&format!("{}.svg", figure.name), &figure.plot),
