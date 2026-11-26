@@ -67,6 +67,7 @@ import numbers
 import time
 from contextlib import nullcontext
 from dataclasses import dataclass
+from fractions import Fraction
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
@@ -279,10 +280,9 @@ def split_box_by_plane(
 
     Notes
     -----
-    The function first scales the normal by a power of two, so that its largest entry lies in
-    ``[0.5, 1)``. Then it evaluates the signed value ``s = normal . (corner - anchor)`` at the
-    ``2^d`` box corners. The kept vertices are the corners with ``s >= 0`` plus the point where
-    the plane crosses each box edge whose end values have opposite signs,
+    The function evaluates the signed value ``s = normal . (corner - anchor)`` at the ``2^d``
+    box corners. The kept vertices are the corners with ``s >= 0`` plus the point where the
+    plane crosses each box edge whose end values have opposite signs,
     ``corner_1 + t (corner_2 - corner_1)`` with ``t = s_1 / (s_1 - s_2)``. The removed vertices
     are the corners with ``s <= 0`` plus the same edge points. Repeated rows are removed, and a
     corner on the plane belongs to both sets. The convex hull of each set is the part, because
@@ -291,12 +291,15 @@ def split_box_by_plane(
     with no full-dimensional part, for example a plane through a corner that touches the box
     only there, is still returned; a drawing skips it.
 
-    The scaling and the sign test make the result independent of the normal length. A power
-    of two changes only the binary exponent of each entry, so the scaling is exact (except for
-    an entry that falls below the smallest normal float, a negligible part of the normal). It
-    keeps the signed values clear of underflow and overflow for a tiny or a huge normal. The
-    sign test compares each end value with zero and does not multiply the two values, because
-    their product can underflow to zero.
+    The function computes ``s`` and the crossings in exact rational arithmetic
+    (:class:`fractions.Fraction`). Each float is a ratio of two integers, so the sums,
+    products, and quotients have no rounding, underflow, or overflow. Thus each sign of ``s``
+    is exact, and each crossing coordinate is rounded once, to the nearest float. The parts
+    therefore depend only on the direction of the normal, also for a tiny or huge normal and
+    for a box with sides of very different lengths. Floating-point arithmetic can lose a term
+    that decides a sign: a product can underflow or overflow, and a sum can absorb a small term
+    next to a large one. The exact path stays fast, because a box has at most eight corners and
+    twelve edges.
     """
     lower, upper = box.lower, box.upper
     dimension = lower.size
@@ -309,23 +312,43 @@ def split_box_by_plane(
             raise ValueError(f"{name} must be a finite vector of shape ({dimension},)")
     if not np.any(direction != 0.0):
         raise ValueError("normal must not be zero")
-    # An exact power-of-two scale moves the largest entry into [0.5, 1) and keeps the plane.
-    _, exponent = math.frexp(float(np.max(np.abs(direction))))
-    direction = np.ldexp(direction, -exponent)
     corners = np.array(list(itertools.product(*zip(lower, upper, strict=True))))
-    signed = (corners - point) @ direction
-    crossings: list[FloatArray] = []
+    # Exact rationals: the signs and crossings below carry no rounding error.
+    exact_corners = [[Fraction(value) for value in corner] for corner in corners.tolist()]
+    exact_anchor = [Fraction(value) for value in point.tolist()]
+    exact_normal = [Fraction(value) for value in direction.tolist()]
+    signed = [
+        sum(
+            (
+                weight * (coordinate - origin)
+                for weight, coordinate, origin in zip(
+                    exact_normal, corner, exact_anchor, strict=True
+                )
+            ),
+            start=Fraction(0),
+        )
+        for corner in exact_corners
+    ]
+    crossings: list[list[float]] = []
     for first, second in itertools.combinations(range(corners.shape[0]), 2):
         # Two corners form a box edge when they differ in exactly one coordinate.
         if np.count_nonzero(corners[first] != corners[second]) != 1:
             continue
         # The plane crosses the edge when one end value is negative and the other positive.
-        if min(signed[first], signed[second]) < 0.0 < max(signed[first], signed[second]):
-            fraction = signed[first] / (signed[first] - signed[second])
-            crossings.append(corners[first] + fraction * (corners[second] - corners[first]))
-    edge_points = np.array(crossings).reshape(-1, dimension)
-    kept = np.unique(np.vstack((corners[signed >= 0.0], edge_points)), axis=0)
-    removed = np.unique(np.vstack((corners[signed <= 0.0], edge_points)), axis=0)
+        if min(signed[first], signed[second]) < 0 < max(signed[first], signed[second]):
+            t = signed[first] / (signed[first] - signed[second])
+            # float() rounds each exact crossing coordinate once, to the nearest float.
+            crossings.append(
+                [
+                    float(start + t * (end - start))
+                    for start, end in zip(exact_corners[first], exact_corners[second], strict=True)
+                ]
+            )
+    edge_points = np.array(crossings, dtype=np.float64).reshape(-1, dimension)
+    is_kept = np.array([value >= 0 for value in signed])
+    is_removed = np.array([value <= 0 for value in signed])
+    kept = np.unique(np.vstack((corners[is_kept], edge_points)), axis=0)
+    removed = np.unique(np.vstack((corners[is_removed], edge_points)), axis=0)
     return kept, removed
 
 

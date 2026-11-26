@@ -241,6 +241,38 @@ def test_plane_helpers_ignore_the_normal_length() -> None:
     np.testing.assert_array_equal(segment, [[0.3, 0.0], [0.3, 1.0]])
 
 
+def test_plane_helpers_keep_a_small_normal_entry_in_an_anisotropic_box() -> None:
+    """A normal entry that is small next to the other one still sets the parts and the segment.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    The box ``[0, 1e-200] x [0, 1e200]`` has sides of very different lengths. The normal
+    ``(1e200, -1e-200)`` through the origin gives the plane ``u_1 = u_2`` in the unit-box
+    coordinates ``u_j = x_j / upper_j``: the box diagonal. At the box corners, both terms of
+    ``normal . x`` have a size near 1, so the small entry matters as much as the large one. The
+    plane cuts the box into two triangles that share the diagonal, and the segment of the line
+    runs from the corner ``(0, 0)`` to the corner ``(1e-200, 1e200)``.
+
+    Regression: a scaling of the normal by its largest entry rounds the small entry to zero, so
+    the split keeps the whole box and the segment becomes the left box edge.
+    """
+    box = Box(np.zeros(2), np.array([1e-200, 1e200]))
+    anchor = np.zeros(2)
+    normal = np.array([1e200, -1e-200])
+    kept, removed = split_box_by_plane(box, anchor, normal)
+    np.testing.assert_array_equal(kept, [[0.0, 0.0], [1e-200, 0.0], [1e-200, 1e200]])
+    np.testing.assert_array_equal(removed, [[0.0, 0.0], [0.0, 1e200], [1e-200, 1e200]])
+    segment = plane_segment_in_box(box, anchor, normal)
+    np.testing.assert_array_equal(segment, [[0.0, 0.0], [1e-200, 1e200]])
+
+
 @pytest.mark.parametrize("dimension", [2, 3], ids=["2d-axes", "3d-axes"])
 def test_planar_cut_diagram_draws_every_layer_on_the_caller_axes(dimension: int) -> None:
     """The cut diagram adds each layer to the caller's axes and keeps their earlier content.

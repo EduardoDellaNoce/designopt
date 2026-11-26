@@ -67,6 +67,7 @@ import time
 from collections.abc import Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass
+from fractions import Fraction
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
@@ -170,17 +171,19 @@ def plane_segment_in_box(box: Box, anchor: ArrayLike, normal: ArrayLike) -> Floa
 
     Notes
     -----
-    The function first scales the normal ``n`` by a power of two, so that its largest entry
-    lies in ``[0.5, 1)``. The line runs along ``v = (-n2, n1)``, so ``x(t) = anchor + t v``.
+    The line of the normal ``n`` runs along ``v = (-n2, n1)``, so ``x(t) = anchor + t v``.
     Each coordinate ``j`` with ``v_j != 0`` stays inside its bounds for ``t`` between
     ``(lower_j - anchor_j) / v_j`` and ``(upper_j - anchor_j) / v_j``; a coordinate with
     ``v_j = 0`` is constant. The segment runs between the ends of the intersection of these
     parameter intervals, a method called line clipping by parameter intervals.
 
-    The scaling makes the result independent of the normal length. A power of two changes only
-    the binary exponent of each entry, so the scaling is exact (except for an entry that falls
-    below the smallest normal float, a negligible part of the normal). Without it, a tiny normal
-    gives parameter bounds that overflow to infinity, and ``t v`` becomes NaN.
+    The function computes the parameter bounds and the end points in exact rational arithmetic
+    (:class:`fractions.Fraction`). Each float is a ratio of two integers, so the quotients and
+    products have no rounding, underflow, or overflow. Thus the clipping is exact, and each end
+    point coordinate is rounded once, to the nearest float. The end points therefore lie in the
+    box and depend only on the direction of the normal, also for a tiny or huge normal and for
+    a box with sides of very different lengths. In floating-point arithmetic, a parameter bound
+    of a tiny or huge normal can overflow or underflow, which gives wrong or NaN end points.
     """
     lower, upper = box.lower, box.upper
     if lower.size != 2:
@@ -192,26 +195,39 @@ def plane_segment_in_box(box: Box, anchor: ArrayLike, normal: ArrayLike) -> Floa
             raise ValueError(f"{name} must be a finite vector of shape (2,)")
     if not np.any(direction != 0.0):
         raise ValueError("normal must not be zero")
-    # An exact power-of-two scale moves the largest entry into [0.5, 1) and keeps the line.
-    _, exponent = math.frexp(float(np.max(np.abs(direction))))
-    direction = np.ldexp(direction, -exponent)
-    along = np.array([-direction[1], direction[0]])
-    start, stop = -math.inf, math.inf
+    # Exact rationals: the clipping below carries no rounding error.
+    exact_lower = [Fraction(value) for value in lower.tolist()]
+    exact_upper = [Fraction(value) for value in upper.tolist()]
+    exact_point = [Fraction(value) for value in point.tolist()]
+    exact_normal = [Fraction(value) for value in direction.tolist()]
+    along = [-exact_normal[1], exact_normal[0]]
+    starts: list[Fraction] = []
+    stops: list[Fraction] = []
     for index in range(2):
-        if along[index] == 0.0:
+        if along[index] == 0:
             if not lower[index] <= point[index] <= upper[index]:
                 raise ValueError("the line misses the box")
             continue
         ends = sorted(
             (
-                float((lower[index] - point[index]) / along[index]),
-                float((upper[index] - point[index]) / along[index]),
+                (exact_lower[index] - exact_point[index]) / along[index],
+                (exact_upper[index] - exact_point[index]) / along[index],
             )
         )
-        start, stop = max(start, ends[0]), min(stop, ends[1])
+        starts.append(ends[0])
+        stops.append(ends[1])
+    # The normal is not zero, so at least one coordinate gave a parameter interval.
+    start, stop = max(starts), min(stops)
     if start > stop:
         raise ValueError("the line misses the box")
-    return np.vstack((point + start * along, point + stop * along))
+    # float() rounds each exact end point coordinate once, to the nearest float.
+    return np.array(
+        [
+            [float(origin + t * step) for origin, step in zip(exact_point, along, strict=True)]
+            for t in (start, stop)
+        ],
+        dtype=np.float64,
+    )
 
 
 def removed_corner_box(box: Box, cut: CornerCut) -> Box:
