@@ -259,7 +259,8 @@ def split_box_by_plane(
     anchor : array_like of shape (d,)
         Finite point on the plane.
     normal : array_like of shape (d,)
-        Finite, nonzero plane normal; it need not have unit length.
+        Finite, nonzero plane normal. Only its direction matters: it need not have unit
+        length, and any positive multiple gives the same parts.
 
     Returns
     -------
@@ -278,9 +279,10 @@ def split_box_by_plane(
 
     Notes
     -----
-    The function evaluates the signed value ``s = normal . (corner - anchor)`` at the ``2^d``
-    box corners. The kept vertices are the corners with ``s >= 0`` plus the point where the
-    plane crosses each box edge whose end values have opposite signs,
+    The function first scales the normal by a power of two, so that its largest entry lies in
+    ``[0.5, 1)``. Then it evaluates the signed value ``s = normal . (corner - anchor)`` at the
+    ``2^d`` box corners. The kept vertices are the corners with ``s >= 0`` plus the point where
+    the plane crosses each box edge whose end values have opposite signs,
     ``corner_1 + t (corner_2 - corner_1)`` with ``t = s_1 / (s_1 - s_2)``. The removed vertices
     are the corners with ``s <= 0`` plus the same edge points. Repeated rows are removed, and a
     corner on the plane belongs to both sets. The convex hull of each set is the part, because
@@ -288,6 +290,13 @@ def split_box_by_plane(
     edge crossings. This exact edge intersection replaces a search with sample rays. A side
     with no full-dimensional part, for example a plane through a corner that touches the box
     only there, is still returned; a drawing skips it.
+
+    The scaling and the sign test make the result independent of the normal length. A power
+    of two changes only the binary exponent of each entry, so the scaling is exact (except for
+    an entry that falls below the smallest normal float, a negligible part of the normal). It
+    keeps the signed values clear of underflow and overflow for a tiny or a huge normal. The
+    sign test compares each end value with zero and does not multiply the two values, because
+    their product can underflow to zero.
     """
     lower, upper = box.lower, box.upper
     dimension = lower.size
@@ -300,6 +309,9 @@ def split_box_by_plane(
             raise ValueError(f"{name} must be a finite vector of shape ({dimension},)")
     if not np.any(direction != 0.0):
         raise ValueError("normal must not be zero")
+    # An exact power-of-two scale moves the largest entry into [0.5, 1) and keeps the plane.
+    _, exponent = math.frexp(float(np.max(np.abs(direction))))
+    direction = np.ldexp(direction, -exponent)
     corners = np.array(list(itertools.product(*zip(lower, upper, strict=True))))
     signed = (corners - point) @ direction
     crossings: list[FloatArray] = []
@@ -307,7 +319,8 @@ def split_box_by_plane(
         # Two corners form a box edge when they differ in exactly one coordinate.
         if np.count_nonzero(corners[first] != corners[second]) != 1:
             continue
-        if signed[first] * signed[second] < 0.0:
+        # The plane crosses the edge when one end value is negative and the other positive.
+        if min(signed[first], signed[second]) < 0.0 < max(signed[first], signed[second]):
             fraction = signed[first] / (signed[first] - signed[second])
             crossings.append(corners[first] + fraction * (corners[second] - corners[first]))
     edge_points = np.array(crossings).reshape(-1, dimension)

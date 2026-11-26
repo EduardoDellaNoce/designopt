@@ -154,7 +154,8 @@ def plane_segment_in_box(box: Box, anchor: ArrayLike, normal: ArrayLike) -> Floa
     anchor : array_like of shape (2,)
         Finite point on the line.
     normal : array_like of shape (2,)
-        Finite, nonzero normal of the line ``{x : normal . (x - anchor) = 0}``.
+        Finite, nonzero normal of the line ``{x : normal . (x - anchor) = 0}``. Only its
+        direction matters: any positive multiple gives the same end points.
 
     Returns
     -------
@@ -169,11 +170,17 @@ def plane_segment_in_box(box: Box, anchor: ArrayLike, normal: ArrayLike) -> Floa
 
     Notes
     -----
-    The line runs along ``v = (-n2, n1)``, so ``x(t) = anchor + t v``. Each coordinate ``j``
-    with ``v_j != 0`` stays inside its bounds for ``t`` between ``(lower_j - anchor_j) / v_j``
-    and ``(upper_j - anchor_j) / v_j``; a coordinate with ``v_j = 0`` is constant. The segment
-    runs between the ends of the intersection of these parameter intervals, a method called
-    line clipping by parameter intervals.
+    The function first scales the normal ``n`` by a power of two, so that its largest entry
+    lies in ``[0.5, 1)``. The line runs along ``v = (-n2, n1)``, so ``x(t) = anchor + t v``.
+    Each coordinate ``j`` with ``v_j != 0`` stays inside its bounds for ``t`` between
+    ``(lower_j - anchor_j) / v_j`` and ``(upper_j - anchor_j) / v_j``; a coordinate with
+    ``v_j = 0`` is constant. The segment runs between the ends of the intersection of these
+    parameter intervals, a method called line clipping by parameter intervals.
+
+    The scaling makes the result independent of the normal length. A power of two changes only
+    the binary exponent of each entry, so the scaling is exact (except for an entry that falls
+    below the smallest normal float, a negligible part of the normal). Without it, a tiny normal
+    gives parameter bounds that overflow to infinity, and ``t v`` becomes NaN.
     """
     lower, upper = box.lower, box.upper
     if lower.size != 2:
@@ -185,6 +192,9 @@ def plane_segment_in_box(box: Box, anchor: ArrayLike, normal: ArrayLike) -> Floa
             raise ValueError(f"{name} must be a finite vector of shape (2,)")
     if not np.any(direction != 0.0):
         raise ValueError("normal must not be zero")
+    # An exact power-of-two scale moves the largest entry into [0.5, 1) and keeps the line.
+    _, exponent = math.frexp(float(np.max(np.abs(direction))))
+    direction = np.ldexp(direction, -exponent)
     along = np.array([-direction[1], direction[0]])
     start, stop = -math.inf, math.inf
     for index in range(2):

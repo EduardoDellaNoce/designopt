@@ -34,6 +34,7 @@ from examples.research_studies.trimming_method_schematics import (
 from examples.research_studies.trimming_slack import (
     ACCEPTED_DESIGNS,
     REJECTED_DESIGN,
+    plane_segment_in_box,
 )
 from examples.research_studies.trimming_slack import run as run_trimming_slack
 
@@ -206,6 +207,38 @@ def test_plane_split_partitions_the_box(dimension: int, removed_volume: float) -
     np.testing.assert_allclose(ConvexHull(removed).volume, removed_volume, rtol=1e-12)
     np.testing.assert_allclose(ConvexHull(kept).volume, 1.0 - removed_volume, rtol=1e-12)
     assert np.all((kept - anchor) @ normal >= -1e-12)
+
+
+def test_plane_helpers_ignore_the_normal_length() -> None:
+    """A tiny or huge multiple of a normal gives the same box parts and line segment.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    The normals ``1e-200 (1, 1)`` and ``1e200 (1, 1)`` describe the plane of ``(1, 1)``
+    through ``(0.3, 0.3)``, which cuts the triangle of area 0.18 from the unit square. The
+    normal ``(1e-320, 0)``, a subnormal float, describes the vertical line ``x_1 = 0.3``, whose
+    segment in the unit square runs from ``(0.3, 0)`` to ``(0.3, 1)``.
+
+    Regression: the product of two tiny signed values underflows to zero, so the split misses
+    the edge crossings, or the parameter bounds of a tiny normal overflow, so the segment end
+    points become NaN.
+    """
+    square = Box(np.zeros(2), np.ones(2))
+    anchor = np.array([0.3, 0.3])
+    reference_kept, reference_removed = split_box_by_plane(square, anchor, [1.0, 1.0])
+    for scale in (1e-200, 1e200):
+        kept, removed = split_box_by_plane(square, anchor, [scale, scale])
+        np.testing.assert_allclose(kept, reference_kept, rtol=1e-12, atol=1e-15)
+        np.testing.assert_allclose(removed, reference_removed, rtol=1e-12, atol=1e-15)
+    segment = plane_segment_in_box(square, anchor, [1e-320, 0.0])
+    np.testing.assert_array_equal(segment, [[0.3, 0.0], [0.3, 1.0]])
 
 
 @pytest.mark.parametrize("dimension", [2, 3], ids=["2d-axes", "3d-axes"])
