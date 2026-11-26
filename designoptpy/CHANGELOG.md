@@ -608,9 +608,10 @@ Each component distribution and the X-Ray application has its own changelog:
   study prints every verified cost with its verification evidence, draws `ellipse_regions.png`, `family_designs.png`, and
   `exhaustive_costs.png`, and writes `Results.json` after each method with `results["complete"]` false (a checkpoint) and a last time
   with `complete` true. Every cost solve uses `backoff_slsqp_optimizer`, which passes each inequality to SLSQP as `c(x) + d <= 0`
-  with `constraint_backoff` `d` (default `1e-4`); the workflow still verifies the original problem. Without it, the exact membership
-  check rejects every boundary optimum and the start designs stay. Tradeoff: an accepted design lies inside the boundary by about the
-  back-off, so it costs slightly more than a boundary design.
+  with `constraint_backoff` `d` (default `1e-4`); the workflow still verifies the original problem. With `constraint_backoff=0.0`, the
+  exact membership check rejects all nine exhaustive solver designs of the default problem, because they stop on an ellipse boundary
+  with a tiny violation, and the start designs stay. Tradeoff: an accepted design lies inside the boundary by about the back-off, so
+  it costs slightly more than a boundary design.
 - `engineering_applications.solve_brachistochrone` accepts `max_function_evaluations` (default `None`, no allowance) and `callback`
   (default `None`). The allowance caps the residual evaluations of the angle solve, bracket ends included; a solve that needs one more
   evaluation stops with the termination `"evaluation-limit"`. The callback receives a `CycloidSolveStep` (evaluation count, angle,
