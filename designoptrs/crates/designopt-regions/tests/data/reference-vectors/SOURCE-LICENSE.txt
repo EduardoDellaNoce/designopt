@@ -35,6 +35,16 @@ These files come from the region classes of designoptpy.sso.regions
 - G324-corner-orientation-order.json: corner removal proposals of
   corner_removal_candidates in orientation order.
 
+One later file comes from the proposal functions planar_trimming_candidates
+and corner_removal_candidates (designoptpy.sso) at the repository commit
+4295149153f13850154741791684901d29d93089, which added the DesignOptPy
+trimming_proposals lesson; the commit a99eeda30f860f6ac530e81eb109ca65cef250a1
+merged it:
+
+- G018-trimming-proposals.json: planar and corner removal proposals of the
+  fixed rows of the trimming_proposals lesson, in proposal order. The test
+  trimming_lesson_proposals.rs states its tolerance.
+
 Each file has a "description" field that states the behavior, its conventions,
 and the test tolerance. A nonfinite value is written as {"state": "nonfinite",
 "value": "nan" | "positive_infinity" | "negative_infinity"}, and an omitted
@@ -42,7 +52,8 @@ value as {"state": "unavailable"}. These tests read the files:
 point_hull_functions.rs (G168 and G172), hull_linear_programming.rs (G169),
 sampling_box_slack.rs (G027), planar_slice_hull.rs (G032),
 corner_orientation_order.rs (G324), planar_witness_source.rs (G023 and
-G025), geometry_descriptions.rs (G031), and geometry_comparison.rs (G034).
+G025), geometry_descriptions.rs (G031), geometry_comparison.rs (G034), and
+trimming_lesson_proposals.rs (G018).
 DesignOptRs thus keeps the behavior of DesignOptPy without the DesignOptPy source tree.
 
 The files hold only generated numbers and short descriptions. They are
