@@ -1,0 +1,352 @@
+{
+ "description": "car_crash_good_geometry(system_parameters, maximum_acceleration) and good_area_fraction(geometry, box) of the DesignOptPy crash examples. polygon is the closed polygon of good designs (last row repeats the first) and largest_box the bounds [lower; upper] of the largest good box, in newtons. good_area_fraction is area(box intersected with the polygon) / area(box), or null for a box without area. Compare polygon and largest_box with relative tolerance 1e-12 and the share with absolute tolerance 1e-12; null must stay null.",
+ "cases": [
+  {
+   "name": "largest box",
+   "system_parameters": [
+    2000.0,
+    0.3,
+    0.3,
+    15.6
+   ],
+   "maximum_acceleration": 313.92,
+   "polygon": [
+    [
+     405600.0,
+     405600.0
+    ],
+    [
+     627840.0,
+     627840.0
+    ],
+    [
+     183360.0,
+     627840.0
+    ],
+    [
+     405600.0,
+     405600.0
+    ]
+   ],
+   "largest_box": [
+    [
+     294480.0,
+     516720.0
+    ],
+    [
+     516720.0,
+     627840.0
+    ]
+   ],
+   "box": {
+    "lower": [
+     294480.0,
+     516720.0
+    ],
+    "upper": [
+     516720.0,
+     627840.0
+    ]
+   },
+   "good_area_fraction": 1.0
+  },
+  {
+   "name": "half square",
+   "system_parameters": [
+    2000.0,
+    0.3,
+    0.3,
+    15.6
+   ],
+   "maximum_acceleration": 313.92,
+   "polygon": [
+    [
+     405600.0,
+     405600.0
+    ],
+    [
+     627840.0,
+     627840.0
+    ],
+    [
+     183360.0,
+     627840.0
+    ],
+    [
+     405600.0,
+     405600.0
+    ]
+   ],
+   "largest_box": [
+    [
+     294480.0,
+     516720.0
+    ],
+    [
+     516720.0,
+     627840.0
+    ]
+   ],
+   "box": {
+    "lower": [
+     405600.0,
+     405600.0
+    ],
+    "upper": [
+     627840.0,
+     627840.0
+    ]
+   },
+   "good_area_fraction": 0.5
+  },
+  {
+   "name": "straddles the order line and the energy line",
+   "system_parameters": [
+    2000.0,
+    0.3,
+    0.3,
+    15.6
+   ],
+   "maximum_acceleration": 313.92,
+   "polygon": [
+    [
+     405600.0,
+     405600.0
+    ],
+    [
+     627840.0,
+     627840.0
+    ],
+    [
+     183360.0,
+     627840.0
+    ],
+    [
+     405600.0,
+     405600.0
+    ]
+   ],
+   "largest_box": [
+    [
+     294480.0,
+     516720.0
+    ],
+    [
+     516720.0,
+     627840.0
+    ]
+   ],
+   "box": {
+    "lower": [
+     300000.0,
+     500000.0
+    ],
+    "upper": [
+     510000.0,
+     627000.0
+    ]
+   },
+   "good_area_fraction": 0.9957735283089614
+  },
+  {
+   "name": "disjoint",
+   "system_parameters": [
+    2000.0,
+    0.3,
+    0.3,
+    15.6
+   ],
+   "maximum_acceleration": 313.92,
+   "polygon": [
+    [
+     405600.0,
+     405600.0
+    ],
+    [
+     627840.0,
+     627840.0
+    ],
+    [
+     183360.0,
+     627840.0
+    ],
+    [
+     405600.0,
+     405600.0
+    ]
+   ],
+   "largest_box": [
+    [
+     294480.0,
+     516720.0
+    ],
+    [
+     516720.0,
+     627840.0
+    ]
+   ],
+   "box": {
+    "lower": [
+     100000.0,
+     100000.0
+    ],
+    "upper": [
+     200000.0,
+     200000.0
+    ]
+   },
+   "good_area_fraction": 0.0
+  },
+  {
+   "name": "no area",
+   "system_parameters": [
+    2000.0,
+    0.3,
+    0.3,
+    15.6
+   ],
+   "maximum_acceleration": 313.92,
+   "polygon": [
+    [
+     405600.0,
+     405600.0
+    ],
+    [
+     627840.0,
+     627840.0
+    ],
+    [
+     183360.0,
+     627840.0
+    ],
+    [
+     405600.0,
+     405600.0
+    ]
+   ],
+   "largest_box": [
+    [
+     294480.0,
+     516720.0
+    ],
+    [
+     516720.0,
+     627840.0
+    ]
+   ],
+   "box": {
+    "lower": [
+     400000.0,
+     600000.0
+    ],
+    "upper": [
+     500000.0,
+     600000.0
+    ]
+   },
+   "good_area_fraction": null
+  },
+  {
+   "name": "whole triangle",
+   "system_parameters": [
+    2000.0,
+    0.3,
+    0.3,
+    15.6
+   ],
+   "maximum_acceleration": 313.92,
+   "polygon": [
+    [
+     405600.0,
+     405600.0
+    ],
+    [
+     627840.0,
+     627840.0
+    ],
+    [
+     183360.0,
+     627840.0
+    ],
+    [
+     405600.0,
+     405600.0
+    ]
+   ],
+   "largest_box": [
+    [
+     294480.0,
+     516720.0
+    ],
+    [
+     516720.0,
+     627840.0
+    ]
+   ],
+   "box": {
+    "lower": [
+     100000.0,
+     100000.0
+    ],
+    "upper": [
+     1000000.0,
+     1000000.0
+    ]
+   },
+   "good_area_fraction": 0.06097607111111111
+  },
+  {
+   "name": "quadrilateral region",
+   "system_parameters": [
+    2000.0,
+    0.3,
+    0.3,
+    15.6
+   ],
+   "maximum_acceleration": 500.0,
+   "polygon": [
+    [
+     405600.0,
+     405600.0
+    ],
+    [
+     1000000.0,
+     1000000.0
+    ],
+    [
+     0.0,
+     1000000.0
+    ],
+    [
+     0.0,
+     811200.0
+    ],
+    [
+     405600.0,
+     405600.0
+    ]
+   ],
+   "largest_box": [
+    [
+     108400.0,
+     702800.0
+    ],
+    [
+     702800.0,
+     1000000.0
+    ]
+   ],
+   "box": {
+    "lower": [
+     0.0,
+     700000.0
+    ],
+    "upper": [
+     400000.0,
+     1000000.0
+    ]
+   },
+   "good_area_fraction": 0.9484773333333333
+  }
+ ]
+}

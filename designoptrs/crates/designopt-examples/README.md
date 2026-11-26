@@ -4,7 +4,8 @@ Start with a physical model, define requirements, then choose a point or a desig
 These lessons run with the Rust compiler and native DesignOptRs crates.
 The basic lessons require no Python, external catalogue, display server, or network service at runtime.
 The UAV applications use the quadrotor catalogue that `designopt-applications` bundles, or a caller catalogue folder.
-The workbook application and the workbook lesson `surrogate_workbook_layouts` use the data packaged in this crate.
+The workbook applications, the data-to-model lesson, and the workbook lesson `surrogate_workbook_layouts` use the
+data packaged in this crate.
 
 All designs use `f64` values and one design per matrix row.
 All random lessons create a local seeded generator.
@@ -90,6 +91,8 @@ so their SSO progress appears live:
 - `tutorial_08_requirement_spaces`
 - `tutorial_09_component_solution_space`
 - `application_uav_seed_search`
+- `application_crash`
+- `data_to_model_to_solution_space` (also the cross-validation records)
 - `two_ellipses_box_requirement_space`
 - `two_ellipses_component_requirement_space`
 - `product_family_clique_policies`
@@ -161,7 +164,7 @@ Unknown command arguments return an input error.
 A lesson reads its command words before it creates the run folder, so an unknown option creates no folder.
 The record does not contain the help text, which prints before a run starts, or the error message of a failed run.
 A run that fails after its folder exists keeps the lines that it recorded. It writes no figure index and opens nothing.
-The steepest-descent lesson, constrained recipe, truss application, product-family lessons, and `surrogate_mapping_equivalence` also fail if their known analytic reference check fails.
+The steepest-descent lesson, constrained recipe, truss application, crash application (`application_crash`), data-to-model lesson, product-family lessons, and `surrogate_mapping_equivalence` also fail if their known analytic reference check fails.
 So do the bead-slide study (straight-line time, time order, shared seed) and the two ellipse lessons (valid initial design,
 one region per component group, a box or sampling box inside the design space).
 So do `programming_solver_demos`, `point_gradient_search`, `point_constrained_search`, `point_population_search`
@@ -219,7 +222,7 @@ The debug multiple of the product-family study with `--fast-first-run` is not ti
 
 | Binary | Debug build | Release build |
 | --- | --- | --- |
-| starting_recipes, global_compensation, application_beam_point, application_product_family, application_truss, application_xray, learning_response_boundary, application_bead_descent, truss_movable_nodes, application_crash, data_to_model_to_solution_space, application_uav_product_family `--preview` | below 0.1 | about 0.07 to 0.2 |
+| starting_recipes, global_compensation, application_beam_point, application_product_family, application_truss, application_xray, learning_response_boundary, application_bead_descent, truss_movable_nodes, application_uav_product_family `--preview` | below 0.1 | about 0.07 to 0.2 |
 | tutorial_01_system_mapping | about 0.13 | about 0.08 |
 | application_crash_workbook | about 0.09 | about 0.6 |
 | inspect_optimization_decisions (Bayesian section: 600 acquisition searches in six iterations) | about 0.3 | about 0.7 |
@@ -262,6 +265,8 @@ The ten numerical tool demos were timed in the debug build only; their release m
 The rows of the rewritten tutorials 03, 04, 06, and 07 were timed on 2026-11-26 against a new timing of the earlier
 reference, on a computer shared with other work: five runs for tutorial 06, three runs for the other rows, and one run
 for the default runs of tutorials 03, 04, and 07 in the debug build. Their debug and release runs print the same results.
+The rewritten `application_crash` and `data_to_model_to_solution_space` were timed again in the debug build only, on a
+computer under varying load (two series of five runs; the data-to-model range spans both series), so their values are rougher.
 The bead-slide and two-ellipse rows are medians of three runs on a computer under heavy load from other builds, with the
 reference tutorial timed in the same series (0.4 to 1.8 s), so they are rough estimates. The default bead study does ten times
 the iterations and twice the samples of its fast first run; run it with `--release`. The component lesson with
@@ -273,9 +278,11 @@ the iterations and twice the samples of its fast first run; run it with `--relea
 | tutorial_07_batch_analysis `--fast-first-run` | about 0.3 | about 1 |
 | trimming_proposals | about 0.4 | not timed |
 | tutorial_06_point_optimization | about 0.4 | about 1 |
+| application_crash | about 0.5 to 0.8 | about 0.8 to 1 |
 | point_gradient_search, point_constrained_search, point_population_search (two lesson figures with 201 by 201 contour grids) | about 0.5 to 0.9 | about 0.8 to 1 |
 | two_ellipses_box_requirement_space | about 0.9 | not timed |
 | tutorial_02_box_solution_space with the disk search only (earlier reference) | 1 | 1 |
+| data_to_model_to_solution_space (rewritten: workbooks, seed search, 4000-row box search, four figures) | about 1.1 to 1.5 | not timed |
 | point_progress_views (four views and three frame sequences) | about 1.3 | about 1.9 |
 | tutorial_04_multi_fidelity `--fast-first-run` | about 4 | about 3 |
 | programming_solver_demos (ten solves, five dashboards with 100 by 100 landscapes) | about 5 | about 3.3 |
@@ -394,7 +401,7 @@ These short lessons cover the same topics as the DesignOptPy examples.
 | --- | --- | --- |
 | [two_ellipses_box_requirement_space](src/bin/two_ellipses_box_requirement_space.rs) | Search a box requirement space between a performance ellipse and a physical feasibility ellipse. `--requirement-space` selects the rule Omega0 to Omega3 (default Omega2: accept good designs, count physically feasible designs as useful); `--iterations`, `--samples`, `--growth-rate`, and `--seed` change the search. The figure shows both ellipses, the box, and the initial design with one screen scale on both axes. | The initial design `(10, 6)` is valid. In DesignOptPy the Omega0 to Omega3 boxes have areas of about 14.9, 4.5, 8.2, and 7.9. The box comes from finite samples and certifies nothing. |
 | [two_ellipses_component_requirement_space](src/bin/two_ellipses_component_requirement_space.rs) | Group the two variables into components with `--components` (`0,1` default, `0+1`, `1+0`, `1,0`) and search one planar-trimming region per component (default Omega1). One group of both variables gives a convex polygon; the figure draws its outline with `x1` horizontal. | Two one-variable components give a box (product about 4.7 in DesignOptPy); the polygon follows the intersection of the ellipses more closely (area about 7.6). Its search costs three to ten times as much as the default run. A measure can be a Monte Carlo estimate. |
-| [data_to_model_to_solution_space](src/bin/data_to_model_to_solution_space.rs) | Fit a cross-validated linear surrogate to noisy data, grow a box with the surrogate, and check the box on the noise-free system. | Purity is a Monte Carlo estimate with a Wilson interval, not a proof. |
+| [data_to_model_to_solution_space](src/bin/data_to_model_to_solution_space.rs) | Read the packaged noisy linear data and X-Ray workbooks ([data](data/README.md)), fit a cross-validated affine model, and write `model_record.json` and `problem_record.json` (`data_to_model` records, shared with DesignOptPy). The box branch searches a seed with the performance-score optimizer, grows a box with the model, and checks it against the reference relation of the packaged data; `--use-xray` computes the workbook projections of the model instead (`--gui` opens the window). A saved run draws the data scatter, the per-fold cross-validation, the model sections, and the projections around the box. `--help` lists the options. | The box describes the model, not the physical system. Purity is a Monte Carlo estimate with a Wilson interval, not a proof. The reference check runs only for the packaged data. |
 | [surrogate_mapping_equivalence](src/bin/surrogate_mapping_equivalence.rs) | Fit a linear least-squares surrogate to affine data, install it as the performance model of a `SurrogateMapping`, and compare the mapping response with the direct predictions; draw observed outputs against mapping responses. Options: `--sample-count`, `--noise-scale A,B`, `--seed`. | The two response paths are exactly equal, because both run the same model arithmetic. Without noise the fit recovers `C` and `b` within `1e-9`; noise changes the fit accuracy, not the equivalence. Agreement with the mapping says nothing about an unseen physical system. |
 | [inspect_optimization_decisions](src/bin/inspect_optimization_decisions.rs) | Read retained records of limited-memory BFGS, Nelder-Mead, box search, and Bayesian optimization; draw the Bayesian frames. | The quadratic minimum `[0.25, -0.5]` and the Forrester global minimum near `x = 0.7572` are known. |
 | [point_gradient_search](src/bin/point_gradient_search.rs) | Compare steepest descent, conjugate gradients (Fletcher-Reeves), quasi-Newton, and modified Newton in the curved Rosenbrock valley on `[0, 1.5]^2` from `[0.1, 0.5]`. Check each run independently (`point_lessons`), print the Hessian at the minimum, and draw the search paths and the objective errors. Options: `--initial-design X1,X2`, `--max-iterations N`. Read tutorial 06 first. | Minimum `[1, 1]`, `f = 0`. Steepest descent stops at its limit; conjugate gradients stall near the minimum. One start does not rank the methods. |
@@ -405,9 +412,24 @@ These short lessons cover the same topics as the DesignOptPy examples.
 | [point_progress_views](src/bin/point_progress_views.rs) | Replay steepest descent, SQP, and a summed two-objective search in the gradient, line-search, constraint, and scalarized-objective views, with frame sequences for the index slider. Option: `--max-iterations N`. | The SQP design is `[1.5, 0.5]` on the boundary. The views replay saved records; only the backgrounds call the models again. |
 | [population_progress_views](src/bin/population_progress_views.rs) | Replay a genetic algorithm, differential evolution, and particle swarm on the Himmelblau function, and differential evolution on a three-variable sphere, in the stage, population, and objective views, with frame sequences. Options: `--max-iterations N`, `--seed N`. | Every search records exactly its iteration limit. The populations are random outcomes. |
 | [truss_movable_nodes](src/bin/truss_movable_nodes.rs) | Optimize the position of a free truss node for displacement, mass, and a combined score. | In this topology all three searches end on the lower coordinate bound. |
-| [application_xray_stored_data](src/bin/application_xray_stored_data.rs) | Evaluate the crash model once, bind the rows to X-Ray, and explore and trim them without a model. | Default 50000 rows, as in the Python example. Rows are tested designs only. |
+| [application_xray_stored_data](src/bin/application_xray_stored_data.rs) | Evaluate the crash model once, bind the rows to X-Ray, and explore and trim them without a model. `--workbook FILE` reads another `.xlsx` or `.ods` crash workbook, `--monitor N` replaces the workbook monitor, and `--gui` (with `--features gui`) opens the native window on the stored rows. | Default 50000 rows, as in the Python example. Rows are tested designs only. The workbook must declare the five crash variables, one impact speed, and three quantities; another workbook fails before the run folder. |
 | [surrogate_regression](src/bin/surrogate_regression.rs) | Fit polynomial and Gaussian-process response models to a cubic spring law and compare independent midpoint prediction errors (formerly tutorial 03). | The spring law lies exactly in the degree-three polynomial basis, up to floating-point error. A predictive deviation does not certify the prediction error. |
 | [steepest_descent](src/bin/steepest_descent.rs) | Minimize a bounded quadratic with steepest descent and a line search, draw the history and the result dashboard, and inspect a one-call pattern search (formerly tutorial 06). | The exact minimum is `[1,-2]`. A feasible incumbent returned by a work limit does not establish an optimum. |
+
+Run the data-to-model lesson in its two branches from the repository root:
+
+```powershell
+cargo run --manifest-path designoptrs/Cargo.toml -p designopt-examples --bin data_to_model_to_solution_space
+cargo run --manifest-path designoptrs/Cargo.toml -p designopt-examples --bin data_to_model_to_solution_space -- --use-xray
+cargo run --manifest-path designoptrs/Cargo.toml -p designopt-examples --features gui --bin data_to_model_to_solution_space -- --use-xray --gui
+```
+
+The X-Ray branch registers the fitted model as the evaluator `examples.noisy_linear_surrogate`, version `1`, so the
+native window evaluates the model when the box or a limit changes. A saved X-Ray run exports the bundle into the
+`xray_data_to_model` subfolder of its run folder. `--seed-max-evaluations N` caps the solver rows of the seed search;
+a small allowance can return the design-space midpoint itself as the seed. The two records hold numbers and text only:
+`LinearModelRecord::from_json(...)?.predict(designs)` rebuilds the model predictions without the model type, and the
+DesignOptPy lesson reads the same files.
 
 [starting_recipes](src/bin/starting_recipes.rs) minimizes a constrained quadratic using native sequential quadratic programming.
 It separately prints physical feasibility, final independent checks, stationarity, complementarity, and termination.
@@ -522,7 +544,7 @@ cargo run --manifest-path designoptrs/Cargo.toml -p designopt-examples --bin glo
 | --- | --- | --- |
 | [application_beam_point](src/bin/application_beam_point.rs) | Fix beam width and minimize mass through native sequential quadratic programming. Reuse `BeamParameters::map` for objective and explicit deflection/stress inequalities. | Compare height against the analytic maximum of lower, deflection, and stress bounds. Count actual physical rows separately from solver callbacks. |
 | [application_truss](src/bin/application_truss.rs) | Two pin-jointed steel bars under a 1000 N downward force. Native sparse equilibrium and optional deformed SVG. | Compare signed axial forces with hand statics. Equilibrium checks numerical consistency. Linear elasticity and small displacement remain assumptions. |
-| [application_crash](src/bin/application_crash.rs) | Two constant collapse forces, mass in kg, strokes in m, and speed in m/s. Fix three inputs and search force ranges with box SSO, starting from the bad tip design `[4.05e5, 4.05e5] N` of the good triangle. | Nonpositive energy balance means sufficient available absorption work. Peak acceleration uses the larger force. The box is compared with the largest analytic good box, and its exact good share (`good_area_fraction`) is its purity without sampling error. The model has no crash time history. |
+| [application_crash](src/bin/application_crash.rs) | Two constant collapse forces, mass in kg, strokes in m, and speed in m/s. Fix three inputs and search force ranges with box SSO (20 + 20 iterations of 100 samples, fixed growth rate 0.2), starting from the bad tip design `[4.05e5, 4.05e5] N` of the good triangle. Options set the system parameters, the force bounds, the start, the acceleration limit, the budgets, the growth rate, the validation count, and the seed (`--help`). A saved run writes `solution_box.svg` and the convergence views `metrics/<View>.svg`. | Nonpositive energy balance means sufficient available absorption work. Peak acceleration uses the larger force. The box is compared with the largest analytic good box, and its exact good share (`good_area_fraction`) is its purity without sampling error; an independent sampled purity with a Wilson interval is separate evidence. A box above 100 percent of the largest good box must hold bad designs. The model has no crash time history. |
 | [application_xray](src/bin/application_xray.rs) | Five-variable crash model with native force/force and force/mass sections. A saved run exports SVG, CSV, and portable JSON files into the `xray_crash` subfolder of its run folder and opens the figure index. | Hidden coordinates vary within the chosen solution box. A plot location does not certify every unobserved hidden-coordinate combination. |
 | [application_product_family](src/bin/application_product_family.rs) | Share beam-height choices between three variant intervals, in metres. Use exact intersections, verified region witnesses, and exhaustive assignment traversal with native continuous cost search. | The analytic cost reference is 2.0058. Complete discrete traversal does not certify arbitrary continuous subproblems. Numerical search misses remain unresolved. The product-family lessons below take each step apart. |
 | [application_crash_workbook](src/bin/application_crash_workbook.rs) | Read the packaged shipped workbook and create its actual registered compiled crash evaluator. Compute every declared projection without a window. A saved run exports the bundle into the `xray_crash_workbook` subfolder of its run folder and opens the figure index. | Workbook configuration stays separate from model code. `Monitor` and plot-row layout values remain explicit display controls; `--monitor N` replaces the workbook monitor for one run. Only `--gui` opens the native window. |
@@ -532,7 +554,7 @@ cargo run --manifest-path designoptrs/Cargo.toml -p designopt-examples --bin glo
 The beam and crash equations live in [src/lib.rs](src/lib.rs).
 Their documentation gives input domains, response columns, units, assumptions, and failure behavior.
 Application models are defined in Rust source.
-The crash workbook is copied under [data](data/README.md), with its source license.
+The crash workbook and the two data-to-model workbooks are copied under [data](data/README.md), with their source license.
 Default commands read no model or data file outside `designoptrs` at runtime.
 
 ### Bridge beam responses to a point solver
@@ -597,6 +619,10 @@ cargo run --manifest-path designoptrs/Cargo.toml -p designopt-examples --bin app
 ```
 
 The workbook launcher has its own `--help` flags.
+`--workbook FILE` reads another `.xlsx` or `.ods` X-Ray workbook. The compiled crash model is fixed, so the workbook must
+declare five design variables `[F1, F2, m, d1, d2]`, one impact-speed parameter, and three quantities of interest, in
+this order; `application_crash_workbook` and `application_xray_stored_data` check these counts before they create a run
+folder and return an input error for another workbook.
 `--samples N` explicitly overrides the workbook projection sample count.
 `--monitor N` replaces the workbook display monitor (2 in the packaged workbook) before the session or window starts.
 When a window opens, an ordinal above the number of connected monitors selects the last monitor, without a warning.
@@ -621,7 +647,10 @@ For manual desktop learning, run:
 
 ```powershell
 cargo run --manifest-path designoptrs/Cargo.toml -p designopt-examples --features gui --bin application_crash_workbook -- --gui
+cargo run --release --manifest-path designoptrs/Cargo.toml -p designopt-examples --features gui --bin application_xray_stored_data -- --gui
 ```
+
+The stored-data window shows the stored rows and evaluates no model, so its evaluator registry is empty.
 
 The bead model uses `v=sqrt(2*g*drop)` from conservation of energy.
 Each linear segment takes `2*segment_length/(starting_speed+ending_speed)` seconds.

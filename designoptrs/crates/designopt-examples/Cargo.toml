@@ -30,7 +30,7 @@ gif-export = ["designopt-plotting/gif-export"]
 # graph through designopt-sso, so the feature adds no crate.
 designopt-applications = { path = "../designopt-applications", version = "0.1.0", features = ["catalogue-io"] }
 designopt-core = { path = "../designopt-core", version = "0.1.0" }
-# The workbook lesson reads model-data workbooks with designopt_io::model_data.
+# The workbook lesson and the data-to-model lesson read their workbooks with designopt_io::model_data.
 designopt-io = { path = "../designopt-io", version = "0.1.0" }
 designopt-point = { path = "../designopt-point", version = "0.1.0" }
 designopt-sso = { path = "../designopt-sso", version = "0.1.0" }
@@ -43,9 +43,10 @@ log.workspace = true
 ndarray = "0.17"
 rand = "0.9"
 rand_chacha = "0.9"
-# The lessons write `coefficients.json` and the structured results file `Results.json` as strict JSON, and they use
-# data-only region descriptors and the kebab-case names of SSO termination reasons. `float_roundtrip` makes the parser
-# return the exact `f64` of a shortest round-trip text, so a parsed document and a reference vector compare exactly.
+# The lessons write `coefficients.json`, the structured results file `Results.json`, and the data-to-model record
+# files as strict JSON, and they use data-only region descriptors and the kebab-case names of SSO termination
+# reasons. `float_roundtrip` makes the parser return the exact `f64` of a shortest round-trip text, so a parsed
+# document and a DesignOptPy reference vector compare exactly.
 serde_json = { workspace = true, features = ["float_roundtrip"] }
 
 [dev-dependencies]

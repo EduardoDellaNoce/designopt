@@ -1,167 +1,897 @@
-//! Fit a surrogate to noisy data, search a solution box with it, and check the box on the true system.
+//! Learn a model from workbook data and find a box solution space, or explore the model with X-Ray.
 //! From `designoptrs`: `cargo run -p designopt-examples --bin data_to_model_to_solution_space`.
+//! Optional desktop use: add `--features gui` before `--bin`, then pass `--use-xray --gui` after `--`.
 //!
-//! The data come from a two-measure affine system on `[-1, 1]^3` plus Gaussian noise.
-//! A cross-validated linear surrogate predicts both measures. Box search uses only that surrogate.
-//! The final check draws new designs inside the box and evaluates the noise-free system.
-//! It measures how many designs of the box are good. This purity is a Monte Carlo estimate, not a proof.
+//! Problem: the packaged workbook `data/NoisyLinearData.xlsx` holds 100 data rows of three design variables `x1` in
+//! [10, 20], `x2` in [20, 30], `x3` in [30, 40] and two measured quantities of interest `y1` and `y2`. The packaged
+//! X-Ray workbook `data/XRayInputNoisyLinearData.xlsx` defines the problem: the design space
+//! `[10, 20] x [20, 30] x [30, 40]`, the requirements `260 <= y1 <= 275` and `550 <= y2 <= 600`, the projection
+//! pairs, and the display settings. The model has no physical feasibility requirement, so a good design is valid.
 //!
-//! A plain run records its console lines in a new run folder below `RESULTS`. Add `--no-save` to write no file.
+//! Steps:
+//!
+//! 1. Read the data workbook and the X-Ray workbook. The X-Ray workbook must declare the data columns in data order.
+//!    The fit uses only the complete rows: the rows that are finite in every design and every measure column
+//!    (`WorkbookModelData::complete_rows`, complete-case filtering).
+//! 2. Fit an affine linear model by least squares, cross-validate it with random folds, and refit it on all complete
+//!    rows. Cross-validation predicts each row with a model that was fitted without the fold of that row; the
+//!    R-squared `1 - sum((y - yhat)^2) / sum((y - mean(y))^2)` of these held-out predictions estimates the prediction
+//!    quality on new data.
+//! 3. Use the fitted model as a system: its predictions are the measures of the solution space tools.
+//! 4. Build two records that hold numbers and text only (`data_to_model::LinearModelRecord` and
+//!    `XRayProblemRecord`), and check that the model record rebuilds the model predictions.
+//! 5. X-Ray branch (`--use-xray`): register the fitted model as the evaluator `examples.noisy_linear_surrogate` and
+//!    compute the workbook projections. With `--gui`, the native window opens on them after the run.
+//! 6. Box branch (the default): search a seed design with the performance-score optimizer (native sequential quadratic
+//!    programming) from the design-space midpoint, grow a box with box Solution Space Optimization (SSO) from the
+//!    zero-volume box at the seed, and check the box with new uniform designs evaluated by the reference relation of
+//!    the packaged data.
+//!
+//! Theory: an affine model `y = c0 + x c` is a weighted sum of the design variables plus a constant; least squares
+//! chooses the coefficients that minimize the squared residuals. `--no-intercept` drops `c0`. The requirements turn
+//! each prediction into signed deficits; a deficit at most zero meets its requirement. Only active quantities
+//! constrain the box. An X-Ray projection varies two variables over the design space and keeps the others inside the
+//! box; its colors show good designs and the violated requirements. The seed only starts the search: trimming keeps
+//! the trial box of the largest measure that excludes the bad samples, so the box can move away from the seed.
+//! Reference check: the packaged data follow `y1_ref = 100 + x1 + 2 x2 + 3 x3` and `y2_ref = 200 + 4 x1 + 5 x2 + 6 x3`
+//! within noise of at most 5 and 10, so the box branch checks the box with this relation, not with the model. The
+//! check runs only for the packaged data file with its packaged column split; other data have no known system.
+//! Limits: the solution spaces describe the model, not the physical system. A model can be inaccurate outside its
+//! data. The box comes from finite samples. `--seed-max-evaluations` caps the solver rows of the seed search, but not
+//! its preparation or final checks. A small allowance can return the midpoint itself as the seed.
+//!
+//! A plain run prints the data, the problem, the cross-validation result, the record check, then the X-Ray line or the
+//! seed, box, and reference-check lines, the record paths, and the elapsed time (figures included). It shows the
+//! cross-validation and SSO INFO records live. It saves into a new run folder
+//! `RESULTS/data_to_model_to_solution_space/YYYY-MM-DD_HH-MM-SS` below the current folder: `Console Output.txt`, copies of
+//! both workbooks, `model_record.json`, `problem_record.json`, and the figures `data_scatter.svg`,
+//! `cross_validation_predictions.svg`, `model_sections.svg`, and (box branch) `solution_box_projections.svg`. The X-Ray
+//! branch exports the X-Ray bundle into the subfolder `xray_data_to_model` instead of the projection figure. The run
+//! then opens the figure index. `--no-show` saves without opening the index, `--no-save` writes no file and builds no
+//! figure, and `--output DIRECTORY` replaces `RESULTS` as the parent of the run folder.
+//!
+//! Options (`--help` lists them): `--data-file FILE` and `--xray-file FILE` (`.xlsx` or `.ods` workbooks with different
+//! file names; defaults: the packaged files), `--quantity-columns I,J` (zero-based measure columns, default `3,4`),
+//! `--no-intercept`, `--cross-validation-folds K` (default 5, in `[2, complete rows]`), `--use-xray`, `--gui`,
+//! `--iterations-per-phase N` (default 20), `--samples-per-iteration N` (default 100), `--seed-max-evaluations N`
+//! (default: no cap), `--validation-samples N` (default 5000), and `--seed S` (default 4; the folds, the box search, and
+//! the projections use it, the reference check a separate generator seeded with `S + 1`). Every input and both
+//! workbooks are checked before the run folder is created. Native seeds do not reproduce the DesignOptPy numbers.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Instant;
+
 use designopt_core::{
-    DeficitConversionPolicy, DesignBox, DesignEvaluation, DesignEvaluator, DesignOptError, Result,
-    sample_box,
+    DeficitConversionPolicy, DesignBox, DesignEvaluator, DesignOptError, MappedDesignEvaluator,
+    MappingResponse, format_general,
+};
+use designopt_examples::data_to_model::{
+    LinearModelRecord, MODEL_RECORD_FILE, PROBLEM_RECORD_FILE, SURROGATE_EVALUATOR_ID,
+    SURROGATE_EVALUATOR_VERSION, XRayProblemRecord, reference_relation,
 };
 use designopt_examples::{Capabilities, RunOptions, say};
+use designopt_io::model_data::read_workbook_model_data;
+use designopt_io::workbook::WorkbookLimits;
+use designopt_plotting::{
+    CrossValidationData, CrossValidationPanels, CrossValidationPlotOptions, MarkerOptions,
+    PlotOptions, ProjectionStyle, RegressionMetricsView, SectionPlotOptions, SectionPrediction,
+    cross_validation_svg, scatter_matrix_svg, surrogate_sections_svg, svg_grid,
+};
+use designopt_point::EvaluationBudget;
+use designopt_point::workflow::{
+    MappedOptions, PerformanceScoreOptions, PerformanceScorers, PointSolver, SolverSelection,
+    optimize_performance_score,
+};
 use designopt_sso::evaluation::{FastForwardEvaluator, PredictionGroup, PredictionRange};
 use designopt_sso::{
-    BoxSsoOptions, PurityRegion, estimate_solution_space_purity, optimize_box_seeded,
+    BoxSsoOptions, PurityRegion, SsoTerminationReason, estimate_solution_space_purity,
+    optimize_box_seeded,
 };
 use designopt_surrogate::{
-    CrossValidationOptions, LinearOptions, LinearSurrogate, PredictionModel, cross_validate,
+    CrossValidationOptions, LinearOptions, LinearSurrogate, PredictionModel, RegressionMetrics,
+    SurrogateModel, UncertaintyKind, cross_validate,
 };
-use ndarray::{Array1, Array2, ArrayView2, Axis, array};
-use rand::{Rng, SeedableRng};
+use designopt_xray::{
+    EvaluatorRegistry, JobControl, MeasureResponse, MeasuresEvaluator, XRayDomain, XRaySession,
+    compute_projections, projection_style,
+};
+use ndarray::{Array1, Array2, ArrayView2, Axis};
+use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 
-/// Accepted interval of both measures.
-const LOWER: f64 = 0.70;
-const UPPER: f64 = 1.30;
+/// Result type of this lesson: library, X-Ray, and file errors share one boxed error.
+type LessonResult<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-/// Return the two noise-free affine measures of each three-variable design row.
-/// Both columns are dimensionless. They constrain different directions of the design space.
-fn noise_free_system(designs: ArrayView2<'_, f64>) -> Array2<f64> {
-    Array2::from_shape_fn((designs.nrows(), 2), |(row, column)| {
-        let x = designs.row(row);
-        if column == 0 {
-            1.0 + 0.8 * x[0] + 0.25 * x[1] - 0.2 * x[2]
-        } else {
-            1.0 - 0.3 * x[0] + 0.7 * x[1] + 0.4 * x[2]
+/// Help text of the lesson options.
+const HELP: &str = "Data to model to solution space
+
+--data-file FILE              .xlsx or .ods data workbook with one header row (default: data/NoisyLinearData.xlsx)
+--quantity-columns I,J        Unique zero-based measure columns; the others are design variables (default 3,4)
+--xray-file FILE              .xlsx or .ods X-Ray workbook that declares the data columns in data order
+                              (default: data/XRayInputNoisyLinearData.xlsx); its file name must differ from the data file
+--no-intercept                Fit a linear model through the origin instead of an affine model
+--cross-validation-folds K    Random folds, at least 2 and at most the complete data rows (default 5)
+--use-xray                    Compute the X-Ray projections of the fitted model instead of a box
+--gui                         With --use-xray: open the native window after the run; requires --features gui
+--iterations-per-phase N      Iterations of exploration and of consolidation, at least 0 (default 20)
+--samples-per-iteration N     Sampled designs per SSO iteration, at least 1 (default 100)
+--seed-max-evaluations N      Solver-row allowance of the seed search, at least 1 (default: no cap)
+--validation-samples N        New uniform designs of the reference check, at least 1 (default 5000)
+--seed S                      Native seed of the folds, the search, and the projections (default 4)
+--no-show                     Save the run folder, but do not open the figure index
+--no-save                     Write no file and build no figure
+--output DIRECTORY            Create the run folder below DIRECTORY instead of RESULTS
+
+A plain run saves Console Output.txt, both workbooks, model_record.json, problem_record.json, and the SVG
+figures into RESULTS/data_to_model_to_solution_space/YYYY-MM-DD_HH-MM-SS and opens the figure index.";
+
+/// Lesson inputs after the defaults and the command-line options.
+struct Settings {
+    /// Data workbook with one header row.
+    data_file: PathBuf,
+    /// Unique zero-based measure columns of the data workbook.
+    quantity_columns: Vec<usize>,
+    /// X-Ray workbook that defines the problem.
+    xray_file: PathBuf,
+    /// Fit an affine model (true) or a linear model through the origin (false).
+    include_intercept: bool,
+    /// Number of random cross-validation folds.
+    cross_validation_folds: usize,
+    /// Compute the X-Ray projections instead of a box.
+    use_xray: bool,
+    /// Open the native window after an X-Ray run.
+    gui: bool,
+    /// Iterations of each SSO phase.
+    iterations_per_phase: usize,
+    /// Sampled designs of each SSO iteration.
+    samples_per_iteration: usize,
+    /// Solver-row allowance of the seed search, or `None` for no cap.
+    seed_max_evaluations: Option<usize>,
+    /// New uniform designs of the reference check.
+    validation_samples: usize,
+    /// Seed of the folds, the box search, and the projections; the reference check uses `seed + 1`.
+    seed: u64,
+}
+
+/// Return the packaged file `name` of the data folder of this crate.
+fn packaged(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("data")
+        .join(name)
+}
+
+impl Default for Settings {
+    /// Return the reference lesson: the DesignOptPy defaults of `data_to_model_to_solution_space.py`.
+    fn default() -> Self {
+        Self {
+            data_file: packaged("NoisyLinearData.xlsx"),
+            quantity_columns: vec![3, 4],
+            xray_file: packaged("XRayInputNoisyLinearData.xlsx"),
+            include_intercept: true,
+            cross_validation_folds: 5,
+            use_xray: false,
+            gui: false,
+            iterations_per_phase: 20,
+            samples_per_iteration: 100,
+            seed_max_evaluations: None,
+            validation_samples: 5_000,
+            seed: 4,
         }
-    })
+    }
 }
 
-/// Draw one standard normal value with the Box-Muller transform, which maps two uniform draws to a Gaussian one.
-fn standard_normal(rng: &mut ChaCha8Rng) -> f64 {
-    let u: f64 = 1.0 - rng.random::<f64>();
-    let v: f64 = rng.random();
-    (-2.0 * u.ln()).sqrt() * (std::f64::consts::TAU * v).cos()
+/// Return an input error with `message`.
+fn invalid(message: impl Into<String>) -> DesignOptError {
+    DesignOptError::InvalidInput(message.into())
 }
 
-/// Return the deficit of each measure: positive above `UPPER` or below `LOWER`, zero or negative inside.
-/// A design is good when both deficits are nonpositive. The system has no physical feasibility requirement.
-fn deficits(measures: ArrayView2<'_, f64>) -> Result<DesignEvaluation> {
-    let deficit = measures.mapv(|m| (LOWER - m).max(m - UPPER));
-    DesignEvaluation::new(deficit, Array2::zeros((measures.nrows(), 0)))
+/// Read one count for the option `flag`, at least `minimum`. Errors: an input error that names the flag otherwise.
+fn count(flag: &str, text: &str, minimum: usize) -> Result<usize, DesignOptError> {
+    match text.parse::<usize>() {
+        Ok(value) if value >= minimum => Ok(value),
+        _ => Err(invalid(format!(
+            "{flag} must be an integer of at least {minimum}"
+        ))),
+    }
 }
 
-/// Run the data-to-model-to-solution-space workflow with one seeded generator.
-fn main() -> Result<()> {
-    let out = RunOptions::from_env(
+/// Read the lesson options and the common run options, and return `None` after printing the help text.
+///
+/// Inputs: the process arguments. Output: the settings and the run options. Errors (input errors that name the
+/// option): an unknown option, a missing value, a count below its minimum, quantity columns that are not unique
+/// nonnegative integers (comma-separated without spaces), `--gui` without `--use-xray`, without the `gui` feature, or
+/// with `--no-show`. Reading the options creates no file; the workbooks are checked in `main` before the run folder.
+fn arguments() -> Result<Option<(Settings, RunOptions)>, DesignOptError> {
+    let mut run = RunOptions::new(
         env!("CARGO_BIN_NAME"),
         Capabilities {
             diagnostics: false,
-            figures: false,
+            figures: true,
         },
-    )?
-    .start()?;
-    let mut rng = ChaCha8Rng::seed_from_u64(4);
-    let domain = DesignBox::new(Array1::from_elem(3, -1.0), Array1::from_elem(3, 1.0))?;
+    );
+    let mut settings = Settings::default();
+    let mut inputs = std::env::args_os().skip(1);
+    while let Some(word) = inputs.next() {
+        if run.accept(&word, &mut inputs)? {
+            continue;
+        }
+        let flag = word.to_string_lossy().into_owned();
+        match flag.as_str() {
+            "--help" | "-h" => {
+                // The help text prints before a run starts, so no run folder records it.
+                println!("{HELP}");
+                return Ok(None);
+            }
+            "--no-intercept" => settings.include_intercept = false,
+            "--use-xray" => settings.use_xray = true,
+            "--gui" => settings.gui = true,
+            "--data-file"
+            | "--xray-file"
+            | "--quantity-columns"
+            | "--cross-validation-folds"
+            | "--iterations-per-phase"
+            | "--samples-per-iteration"
+            | "--seed-max-evaluations"
+            | "--validation-samples"
+            | "--seed" => {
+                let value = inputs
+                    .next()
+                    .ok_or_else(|| invalid(format!("{flag} requires a value")))?;
+                let text = value.to_string_lossy().into_owned();
+                match flag.as_str() {
+                    "--data-file" => settings.data_file = PathBuf::from(value),
+                    "--xray-file" => settings.xray_file = PathBuf::from(value),
+                    "--quantity-columns" => {
+                        settings.quantity_columns = text
+                            .split(',')
+                            .map(|item| item.parse::<usize>())
+                            .collect::<Result<Vec<_>, _>>()
+                            .map_err(|_| {
+                                invalid("--quantity-columns must hold unique nonnegative integers")
+                            })?;
+                    }
+                    "--cross-validation-folds" => {
+                        settings.cross_validation_folds = count(&flag, &text, 2)?;
+                    }
+                    "--iterations-per-phase" => {
+                        settings.iterations_per_phase = count(&flag, &text, 0)?;
+                    }
+                    "--samples-per-iteration" => {
+                        settings.samples_per_iteration = count(&flag, &text, 1)?;
+                    }
+                    "--seed-max-evaluations" => {
+                        settings.seed_max_evaluations = Some(count(&flag, &text, 1)?);
+                    }
+                    "--validation-samples" => {
+                        settings.validation_samples = count(&flag, &text, 1)?;
+                    }
+                    _ => {
+                        settings.seed = text
+                            .parse()
+                            .map_err(|_| invalid("--seed must be an unsigned integer"))?;
+                    }
+                }
+            }
+            _ => {
+                return Err(invalid(format!(
+                    "unknown option {flag}; use --help to list the lesson options, or {}",
+                    run.accepted_options()
+                )));
+            }
+        }
+    }
+    let mut unique = settings.quantity_columns.clone();
+    unique.sort_unstable();
+    unique.dedup();
+    if unique.len() != settings.quantity_columns.len() {
+        return Err(invalid(
+            "--quantity-columns must hold unique nonnegative integers",
+        ));
+    }
+    if settings.gui && !settings.use_xray {
+        return Err(invalid(
+            "--gui opens the X-Ray window, so it needs --use-xray",
+        ));
+    }
+    if settings.gui && !cfg!(feature = "gui") {
+        return Err(invalid(
+            "--gui requires the examples gui feature; a run without --gui needs no GUI dependency",
+        ));
+    }
+    if settings.gui && !run.show {
+        return Err(invalid(
+            "--gui opens a window, so it cannot be combined with --no-show",
+        ));
+    }
+    if settings.gui {
+        // The native window is the display of a `--gui` run. The figure index is still written, but not opened.
+        run.show = false;
+    }
+    Ok(Some((settings, run)))
+}
 
-    // Data: noisy measurements of the true system at 80 uniform designs.
-    let designs = sample_box(&domain, 80, &mut rng)?;
-    let mut measures = noise_free_system(designs.view());
-    measures.mapv_inplace(|m| m + 0.025 * standard_normal(&mut rng));
+/// Return the file name of `path` in lower case, for the comparison of two copied file names.
+fn lower_case_name(path: &Path) -> Option<String> {
+    path.file_name()
+        .map(|name| name.to_string_lossy().to_lowercase())
+}
 
-    // Model: five-fold cross-validation reports prediction error on withheld data and returns the final fit.
-    let validation = cross_validate(
-        || LinearSurrogate::new(LinearOptions::default()),
+/// Return `[a, b, ...]` text with four significant digits, the `%.4g` of DesignOptPy.
+fn numbers_text(values: impl IntoIterator<Item = f64>) -> String {
+    let texts: Vec<String> = values
+        .into_iter()
+        .map(|value| format_general(value, 4))
+        .collect();
+    format!("[{}]", texts.join(", "))
+}
+
+/// Return the shared kebab-case spelling of a termination reason, such as `consolidation-complete`.
+fn reason_text(reason: SsoTerminationReason) -> Result<String, DesignOptError> {
+    match serde_json::to_value(reason) {
+        Ok(serde_json::Value::String(text)) => Ok(text),
+        _ => Err(DesignOptError::Numerical(
+            "a termination reason has no text form".into(),
+        )),
+    }
+}
+
+/// Return the two metrics that the cross-validation figure displays, as views.
+fn metrics_view(metrics: &RegressionMetrics) -> RegressionMetricsView<'_> {
+    RegressionMetricsView {
+        r_squared: metrics.r_squared.view(),
+        rmse: metrics.rmse.view(),
+    }
+}
+
+/// Return a fitted-model X-Ray evaluator: raw measures are the model predictions; the parameter slice is empty.
+fn surrogate_measures(
+    model: Arc<LinearSurrogate>,
+) -> MeasuresEvaluator<
+    impl for<'a, 'b> FnMut(ArrayView2<'a, f64>, &'b [f64]) -> designopt_core::Result<MeasureResponse>
+    + Send,
+> {
+    MeasuresEvaluator {
+        evaluator: move |samples: ArrayView2<'_, f64>, _: &[f64]| {
+            Ok(MeasureResponse::performance_only(
+                model.predict(samples)?.mean,
+            ))
+        },
+    }
+}
+
+/// Fit a model to workbook data, record it, and find its box solution space or compute its X-Ray projections.
+///
+/// Reference result (default inputs): five-fold held-out R-squared about 0.92 and 0.94 (the reference test limit is
+/// 0.85); the model record reproduces the model predictions within rounding; the problem record holds the design space
+/// `[10, 20] x [20, 30] x [30, 40]`; the box lies inside the design space, and its reference-relation purity is
+/// close to one. The seed and the box depend on the native random draws and on the native solver.
+///
+/// Analytic checks (an `Err` when one fails): the record predictions equal the model predictions on the retained rows
+/// within `1e-9 * max(1, |prediction|)`, and the box lies inside the design space.
+///
+/// Limits: the solution spaces describe the model, not the physical system, and the box comes from finite samples.
+fn main() -> LessonResult<()> {
+    let started = Instant::now();
+    let Some((settings, mut run)) = arguments()? else {
+        return Ok(());
+    };
+    // Check every input before the run folder exists, so an invalid call creates no folder.
+    if lower_case_name(&settings.data_file) == lower_case_name(&settings.xray_file) {
+        return Err(invalid(
+            "--data-file and --xray-file must have different file names, because both are copied into the run folder",
+        )
+        .into());
+    }
+    // Step 1: the data and the problem. The X-Ray workbook binds the identity of the fitted-model evaluator.
+    let data = read_workbook_model_data(
+        &settings.data_file,
+        &settings.quantity_columns,
+        true,
+        &WorkbookLimits::default(),
+    )?;
+    let config = designopt_xray::workbook::read_xray_workbook(
+        &settings.xray_file,
+        SURROGATE_EVALUATOR_ID,
+        SURROGATE_EVALUATOR_VERSION,
+        &Default::default(),
+        &Default::default(),
+    )?;
+    let variable_names: Vec<String> = config.variables.iter().map(|v| v.name.clone()).collect();
+    let quantity_names: Vec<String> = config.quantities.iter().map(|q| q.name.clone()).collect();
+    if data.design_variable_names != variable_names || data.measure_names != quantity_names {
+        return Err(invalid(format!(
+            "the X-Ray workbook must declare the data columns in data order: design variables {:?} and quantities of interest {:?}",
+            data.design_variable_names, data.measure_names
+        ))
+        .into());
+    }
+    // The fit uses the complete rows only: one nonfinite value leaves a row undefined.
+    let row_count = data.design_samples.nrows();
+    let retained = data.complete_rows();
+    if settings.cross_validation_folds > retained.len() {
+        return Err(invalid(format!(
+            "--cross-validation-folds must be at most the {} complete data rows",
+            retained.len()
+        ))
+        .into());
+    }
+    let designs = data.design_samples.select(Axis(0), &retained);
+    let measures = data.measure_samples.select(Axis(0), &retained);
+    // Requirements of the active quantities; an inactive quantity constrains nothing.
+    let lower: Array1<f64> = config
+        .quantities
+        .iter()
+        .map(|q| if q.active { q.lower } else { f64::NEG_INFINITY })
+        .collect();
+    let upper: Array1<f64> = config
+        .quantities
+        .iter()
+        .map(|q| if q.active { q.upper } else { f64::INFINITY })
+        .collect();
+    let design_space = config.design_space()?;
+
+    // The DesignOptPy lesson displays INFO records, so the cross-validation and SSO records appear live here too.
+    run.log_level = log::LevelFilter::Info;
+    let out = run.start()?;
+    if let Some(folder) = out.folder() {
+        // Both workbooks go to the run folder root under their own names; the names differ (checked above).
+        for source in [&settings.data_file, &settings.xray_file] {
+            let target = folder.join(source.file_name().unwrap_or_default());
+            std::fs::copy(source, &target).map_err(|error| {
+                DesignOptError::Io(format!("copy {}: {error}", source.display()))
+            })?;
+        }
+    }
+    say!(
+        out,
+        "Data: {row_count} samples, {} design variables, {} quantities of interest ({} -> {}).",
+        variable_names.len(),
+        quantity_names.len(),
+        variable_names.join(", "),
+        quantity_names.join(", ")
+    );
+    if retained.len() < row_count {
+        let excluded: Vec<usize> = (0..row_count)
+            .filter(|row| retained.binary_search(row).is_err())
+            .collect();
+        say!(
+            out,
+            "Excluded data rows with a NaN or infinite value: {excluded:?}."
+        );
+    }
+    let space_text: Vec<String> = design_space
+        .lower()
+        .iter()
+        .zip(design_space.upper())
+        .map(|(a, b)| format!("[{}, {}]", format_general(*a, 6), format_general(*b, 6)))
+        .collect();
+    let requirements: Vec<String> = config
+        .quantities
+        .iter()
+        .filter(|q| q.active)
+        .map(|q| {
+            format!(
+                "{} <= {} <= {}",
+                format_general(q.lower, 6),
+                q.name,
+                format_general(q.upper, 6)
+            )
+        })
+        .collect();
+    say!(
+        out,
+        "Problem: design space {}; requirements {}.",
+        space_text.join(" x "),
+        if requirements.is_empty() {
+            "none".to_string()
+        } else {
+            requirements.join(", ")
+        }
+    );
+
+    // Step 2: cross-validated fit, then the refit on all complete rows.
+    let include_intercept = settings.include_intercept;
+    let mut cross_validation = cross_validate(
+        || {
+            LinearSurrogate::new(LinearOptions {
+                include_intercept,
+                ..Default::default()
+            })
+        },
         designs.view(),
         measures.view(),
         &CrossValidationOptions {
-            seed: 4,
+            folds: settings.cross_validation_folds,
+            seed: settings.seed,
             ..Default::default()
         },
     )?;
+    // The default `refit_all_rows` keeps the all-rows fit, so the model is present.
+    let model = Arc::new(cross_validation.model.take().ok_or_else(|| {
+        DesignOptError::Numerical("cross-validation returned no refitted linear model".into())
+    })?);
     say!(
         out,
-        "Cross-validation RMSE per measure: {:?}",
-        validation.metrics.rmse
-    );
-    // The default `refit_all_rows` keeps the final all-rows fit, so the model is always present here.
-    let model = validation.model.as_ref().ok_or_else(|| {
-        DesignOptError::InvalidInput("cross-validation kept no all-rows model".into())
-    })?;
-    let policy = DeficitConversionPolicy {
-        lower_limit: Some(array![LOWER, LOWER]),
-        upper_limit: Some(array![UPPER, UPPER]),
-        ..Default::default()
-    };
-    let performance = PredictionGroup::new(
-        |samples| Ok(model.predict(samples)?.mean),
-        policy,
-        PredictionRange::Unrestricted,
-    )?;
-    let physical = PredictionGroup::default_deficit(Array1::zeros(0))?;
-    let mut surrogate = FastForwardEvaluator::new(performance, physical);
-
-    // Seed: of 2000 candidate designs, choose the one with the largest margin to the requirement limits.
-    let candidates = sample_box(&domain, 2000, &mut rng)?;
-    let candidate_deficits = surrogate.evaluate(candidates.view())?;
-    let worst = candidate_deficits
-        .performance_deficit()
-        .map_axis(Axis(1), |row| row.iter().copied().fold(f64::MIN, f64::max));
-    let best = (0..worst.len())
-        .min_by(|a, b| worst[*a].total_cmp(&worst[*b]))
-        .expect("2000 candidates");
-    let seed_design = candidates.row(best).to_owned();
-    say!(
-        out,
-        "Seed design: {seed_design}; worst surrogate deficit: {:.4}",
-        worst[best]
+        "Cross-validation, {} folds: held-out R-squared {}; RMSE {}.",
+        cross_validation.fold_metrics.len(),
+        numbers_text(cross_validation.metrics.r_squared.iter().copied()),
+        numbers_text(cross_validation.metrics.rmse.iter().copied())
     );
 
-    // Search: grow a box from the zero-volume seed box, using only the surrogate.
-    let initial = DesignBox::new(seed_design.clone(), seed_design)?;
-    let options = BoxSsoOptions {
-        number_samples: 200,
-        maximum_iterations: Some(8),
-        ..Default::default()
-    };
-    let result = optimize_box_seeded(&mut surrogate, &initial, &domain, &options, 4)?;
-    let candidate = &result.candidate_box;
+    // Step 4: the records, and a check that the model record rebuilds the predictions.
+    let model_record = LinearModelRecord::from_linear_surrogate(&model, &data)?;
+    let problem_record = XRayProblemRecord::from_config(&config);
+    let record_predictions = model_record.predict(designs.view())?;
+    let model_predictions = model.predict(designs.view())?.mean;
+    let difference = record_predictions
+        .iter()
+        .zip(&model_predictions)
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0_f64, f64::max);
     say!(
         out,
-        "Termination: {:?}; iterations: {}; surrogate rows: {}",
-        result.termination_reason,
-        result.n_iterations,
-        result.evaluated_rows
+        "Model record reproduces the model predictions (largest difference {}).",
+        format_general(difference, 3)
     );
-    say!(
-        out,
-        "Solution box: {} to {}",
-        candidate.lower(),
-        candidate.upper()
-    );
+    let record_matches = record_predictions
+        .iter()
+        .zip(&model_predictions)
+        .all(|(a, b)| (a - b).abs() <= 1e-9 * b.abs().max(1.0));
 
-    // Check: new designs in the box, judged by the noise-free system instead of the surrogate.
-    let mut truth = |samples: ArrayView2<'_, f64>| deficits(noise_free_system(samples).view());
-    let estimate =
-        estimate_solution_space_purity(&mut truth, PurityRegion::Box(candidate), 5000, &mut rng)?;
-    match estimate {
-        Some(estimate) => say!(
+    let mut session_and_registry = None;
+    let mut solution_box = None;
+    if settings.use_xray {
+        // Step 5: the X-Ray projections of the fitted model. The registry gives each job its own evaluator.
+        let mut registry = EvaluatorRegistry::default();
+        let shared = Arc::clone(&model);
+        registry.register(
+            SURROGATE_EVALUATOR_ID,
+            SURROGATE_EVALUATOR_VERSION,
+            Arc::new(move || Box::new(surrogate_measures(Arc::clone(&shared)))),
+        )?;
+        // The predictions do not depend on the limits, so a limit edit relabels the samples without a model call.
+        registry.declare_limit_independent_measures(SURROGATE_EVALUATOR_ID)?;
+        let mut evaluator = registry.create(&config)?;
+        let domain = XRayDomain::new(config.clone())?;
+        let control = JobControl::new(domain.config().limits.maximum_wall_time_seconds)?;
+        let projections =
+            compute_projections(&domain, evaluator.as_mut(), settings.seed, &control)?;
+        let projection_count = projections.projections.len();
+        let mut session = XRaySession::new(domain);
+        session.commit_projections(projections)?;
+        say!(
             out,
-            "Independent noise-free purity: {:.4}; 95 percent Wilson interval: {:?}",
-            estimate.empirical_purity.unwrap_or(f64::NAN),
-            estimate.purity_interval
-        ),
-        None => say!(
+            "X-Ray: {projection_count} projections of the fitted model, {} samples per projection.",
+            config.samples_per_pair
+        );
+        // The run folder is new, so the bundle folder does not exist yet. The export never replaces a path.
+        if let Some(folder) = out.folder() {
+            let export = folder.join("xray_data_to_model");
+            session.export_bundle(&export)?;
+            say!(out, "X-Ray export: {}", export.display());
+        }
+        session_and_registry = Some((session, registry));
+    } else {
+        // Step 6: the fitted model as a system with the workbook limits (limit-based normalization).
+        let performance = PredictionGroup::new(
+            |samples: ArrayView2<'_, f64>| Ok(model.predict(samples)?.mean),
+            DeficitConversionPolicy {
+                lower_limit: Some(lower.clone()),
+                upper_limit: Some(upper.clone()),
+                ..Default::default()
+            },
+            PredictionRange::Unrestricted,
+        )?;
+        let physical = PredictionGroup::default_deficit(Array1::zeros(0))?;
+        let mut evaluator = FastForwardEvaluator::new(performance, physical);
+
+        // Seed search from the design-space midpoint, which lies inside every interval.
+        let midpoint = (design_space.lower() + design_space.upper()) * 0.5;
+        let optimum = optimize_performance_score(
+            &mut evaluator,
+            midpoint.view().insert_axis(Axis(0)),
+            design_space.lower().view(),
+            design_space.upper().view(),
+            SolverSelection::Native(&PointSolver::default()),
+            &PerformanceScoreOptions {
+                mapped: MappedOptions {
+                    evaluation_budget: EvaluationBudget {
+                        total: settings.seed_max_evaluations,
+                    },
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            PerformanceScorers::default(),
+        )?;
+        let seed = optimum.design.clone();
+        if seed.iter().any(|value| !value.is_finite()) {
+            return Err(DesignOptError::Numerical(
+                "the seed search returned no design; increase --seed-max-evaluations".into(),
+            )
+            .into());
+        }
+        let seed_is_good = evaluator
+            .evaluate(seed.view().insert_axis(Axis(0)))?
+            .performance_deficit()
+            .iter()
+            .all(|deficit| *deficit <= 0.0);
+        say!(
             out,
-            "Independent purity: unavailable, no draw was requested"
-        ),
+            "Seed design {}, score {} (solver status {}, {} design, {} model rows).",
+            numbers_text(seed.iter().copied()),
+            optimum
+                .objective
+                .map_or_else(|| "unavailable".to_string(), |s| format_general(s, 4)),
+            optimum.optimization.status.as_str(),
+            if seed_is_good { "good" } else { "bad" },
+            optimum.number_of_evaluations
+        );
+
+        // Box SSO from the zero-volume box at the seed.
+        let initial = DesignBox::new(seed.clone(), seed)?;
+        let solution_space = optimize_box_seeded(
+            &mut evaluator,
+            &initial,
+            &design_space,
+            &BoxSsoOptions {
+                number_samples: settings.samples_per_iteration,
+                maximum_exploration_iterations: Some(settings.iterations_per_phase),
+                maximum_consolidation_iterations: Some(settings.iterations_per_phase),
+                ..Default::default()
+            },
+            settings.seed,
+        )?;
+        let candidate = solution_space.candidate_box.clone();
+        let volume = candidate.volume();
+        let space_volume = design_space.volume();
+        let intervals: Vec<String> = variable_names
+            .iter()
+            .zip(candidate.lower().iter().zip(candidate.upper()))
+            .map(|(name, (a, b))| {
+                format!(
+                    "{name} in [{}, {}]",
+                    format_general(*a, 4),
+                    format_general(*b, 4)
+                )
+            })
+            .collect();
+        say!(
+            out,
+            "Solution box: {}; volume {} of design-space volume {} ({:.2} percent); termination {}.",
+            intervals.join(", "),
+            format_general(volume, 4),
+            format_general(space_volume, 4),
+            100.0 * volume / space_volume,
+            reason_text(solution_space.termination_reason)?
+        );
+
+        // Reference check: only the packaged data with its packaged column split follow the reference relation.
+        let same_file = |a: &Path, b: &Path| match (a.canonicalize(), b.canonicalize()) {
+            (Ok(a), Ok(b)) => a == b,
+            _ => false,
+        };
+        let packaged_data = same_file(&settings.data_file, &packaged("NoisyLinearData.xlsx"))
+            && data.design_variable_names == ["x1", "x2", "x3"]
+            && data.measure_names == ["y1", "y2"];
+        let validation = if packaged_data {
+            let mut reference = MappedDesignEvaluator::new(
+                |samples: ArrayView2<'_, f64>| {
+                    MappingResponse::new(
+                        reference_relation(samples)?,
+                        Array2::zeros((samples.nrows(), 0)),
+                    )
+                },
+                DeficitConversionPolicy {
+                    lower_limit: Some(lower.clone()),
+                    upper_limit: Some(upper.clone()),
+                    ..Default::default()
+                },
+                DeficitConversionPolicy::default(),
+            )?;
+            // A separate generator keeps the check independent of the search draws.
+            estimate_solution_space_purity(
+                &mut reference,
+                PurityRegion::Box(&candidate),
+                settings.validation_samples,
+                &mut ChaCha8Rng::seed_from_u64(settings.seed.wrapping_add(1)),
+            )?
+        } else {
+            None
+        };
+        let estimate = validation.as_ref().and_then(|estimate| {
+            Some((
+                estimate,
+                estimate.empirical_purity?,
+                estimate.purity_interval?,
+            ))
+        });
+        match estimate {
+            Some((estimate, purity, (low, high))) => say!(
+                out,
+                "Reference check: {} of {} new uniform designs in the box are good for the reference relation (purity {purity:.4}, 95 percent Wilson interval [{low:.4}, {high:.4}]).",
+                estimate.accepted_count,
+                estimate.draw_count
+            ),
+            None if !packaged_data => say!(
+                out,
+                "Reference check: skipped, because no reference relation is known for this data file."
+            ),
+            None => say!(
+                out,
+                "Reference check: unavailable, because no design entered the box."
+            ),
+        }
+        solution_box = Some(candidate);
     }
-    out.finish()
+
+    // Step 7: the records of a saved run.
+    if let Some(folder) = out.folder() {
+        for (name, record) in [
+            (MODEL_RECORD_FILE, model_record.to_json()),
+            (PROBLEM_RECORD_FILE, problem_record.to_json()),
+        ] {
+            let path = folder.join(name);
+            let text = serde_json::to_string_pretty(&record)? + "\n";
+            std::fs::write(&path, text).map_err(|error| {
+                DesignOptError::Io(format!("write {}: {error}", path.display()))
+            })?;
+            say!(out, "Record: {}", path.display());
+        }
+    }
+
+    // The figures are built only for a saved run.
+    if out.folder().is_some() {
+        // Each pair of the data columns once (the lower triangle of the matrix).
+        let names: Vec<String> = data
+            .design_variable_names
+            .iter()
+            .chain(&data.measure_names)
+            .cloned()
+            .collect();
+        let columns = ndarray::concatenate(
+            Axis(1),
+            &[data.design_samples.view(), data.measure_samples.view()],
+        )?;
+        out.write_svg(
+            "data_scatter.svg",
+            &scatter_matrix_svg(
+                columns.view(),
+                &names,
+                None,
+                None,
+                true,
+                &PlotOptions {
+                    title: "Data scatter".into(),
+                    ..Default::default()
+                },
+            )?,
+        )?;
+        // One panel per measure and fold, titled with the fold R-squared and RMSE.
+        let fold_metrics: Vec<Option<RegressionMetricsView<'_>>> = cross_validation
+            .fold_metrics
+            .iter()
+            .map(|metrics| metrics.as_ref().map(metrics_view))
+            .collect();
+        let held_out = CrossValidationData {
+            true_measures: cross_validation.true_measures.view(),
+            predictions: cross_validation.predictions.view(),
+            fold_index: &cross_validation.fold_index,
+            metrics: metrics_view(&cross_validation.metrics),
+            fold_metrics: &fold_metrics,
+        };
+        out.write_svg(
+            "cross_validation_predictions.svg",
+            &cross_validation_svg(
+                &held_out,
+                &CrossValidationPlotOptions {
+                    panels: CrossValidationPanels::PerFold,
+                    measure_names: Some(data.measure_names.clone()),
+                    ..Default::default()
+                },
+            )?,
+        )?;
+        // One-variable sections through the training-data mean.
+        let training = model.training_data().ok_or_else(|| {
+            DesignOptError::Numerical("the fitted model holds no training data".into())
+        })?;
+        let mut predict =
+            |query: ArrayView2<'_, f64>| -> designopt_core::Result<SectionPrediction> {
+                let prediction = model.predict(query)?;
+                Ok(SectionPrediction {
+                    mean: prediction.mean,
+                    standard_deviation: prediction.standard_deviation,
+                    includes_observation_noise: prediction
+                        .uncertainty_kind
+                        .map(|kind| kind == UncertaintyKind::Response),
+                })
+            };
+        out.write_svg(
+            "model_sections.svg",
+            &surrogate_sections_svg(
+                training.samples.view(),
+                training.measures.view(),
+                &mut predict,
+                &SectionPlotOptions {
+                    interpolation_points: 100,
+                    design_variable_names: Some(data.design_variable_names.clone()),
+                    measure_names: Some(data.measure_names.clone()),
+                    ..Default::default()
+                },
+            )?,
+        )?;
+        if let Some(candidate) = &solution_box {
+            // The workbook pairs around the box, sampled with the fitted model.
+            let mut domain = XRayDomain::new(config.clone())?;
+            domain.set_solution_box(candidate)?;
+            let control = JobControl::new(domain.config().limits.maximum_wall_time_seconds)?;
+            let mut evaluator = surrogate_measures(Arc::clone(&model));
+            let projections =
+                compute_projections(&domain, &mut evaluator, settings.seed, &control)?;
+            let mut session = XRaySession::new(domain);
+            session.commit_projections(projections)?;
+            let style = ProjectionStyle {
+                valid_options: MarkerOptions {
+                    label: Some("good design".into()),
+                    ..Default::default()
+                },
+                ..projection_style(session.domain.config())?
+            };
+            let panels = (0..config.desired_pairs.len())
+                .map(|index| {
+                    session.projection_svg_with_style(index, &style, &PlotOptions::default())
+                })
+                .collect::<designopt_xray::Result<Vec<_>>>()?;
+            let columns = panels.len().min(config.maximum_number_of_plots_per_row);
+            out.write_svg("solution_box_projections.svg", &svg_grid(&panels, columns)?)?;
+        }
+    }
+    say!(
+        out,
+        "Elapsed time: {:.1} s.",
+        started.elapsed().as_secs_f64()
+    );
+
+    // Analytic checks: a failure is a defect of the records or of the search.
+    let mut failures = Vec::new();
+    if !record_matches {
+        failures.push("the model record does not reproduce the model predictions");
+    }
+    if let Some(candidate) = &solution_box
+        && !(0..candidate.dimension()).all(|axis| {
+            candidate.lower()[axis] >= design_space.lower()[axis]
+                && candidate.upper()[axis] <= design_space.upper()[axis]
+        })
+    {
+        failures.push("the box leaves the design space");
+    }
+    if !failures.is_empty() {
+        return Err(DesignOptError::Numerical(format!(
+            "data_to_model_to_solution_space analytic check failed: {}; inspect the printed evidence",
+            failures.join("; ")
+        ))
+        .into());
+    }
+    out.finish()?;
+    // The window shows the committed projections, so it does not compute them again.
+    // `arguments()` accepts `--gui` only with the gui feature and `--use-xray`.
+    #[cfg(feature = "gui")]
+    if settings.gui
+        && let Some((session, registry)) = session_and_registry
+    {
+        designopt_xray::gui::run_native(
+            session,
+            registry,
+            settings.seed,
+            designopt_core::parallel::WorkerCount::ONE,
+        )?;
+    }
+    // Without the gui feature, no window takes the session and the registry, so they end here.
+    #[cfg(not(feature = "gui"))]
+    drop(session_and_registry);
+    Ok(())
 }

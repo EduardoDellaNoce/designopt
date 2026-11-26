@@ -2,6 +2,9 @@
 //! From `designoptrs`: `cargo run -p designopt-examples --bin application_crash_workbook`.
 //! Optional desktop use: add `--features gui` before `--bin`, then pass `--gui` after `--`.
 //! The workbook selects the display monitor. `--monitor N` replaces that value for one run.
+//! `--workbook FILE` reads another `.xlsx` or `.ods` X-Ray workbook. The crash model is fixed, so the workbook must
+//! declare five design variables `[F1, F2, m, d1, d2]`, one impact-speed parameter, and three quantities of interest,
+//! in this order. The run checks these counts before it creates a run folder.
 //!
 //! A plain run computes every declared projection without a native window. It saves `Console Output.txt`
 //! into a new run folder `RESULTS/application_crash_workbook/YYYY-MM-DD_HH-MM-SS` below the current folder.
@@ -18,7 +21,8 @@
 use std::path::PathBuf;
 
 use designopt_examples::crash_xray::{
-    CRASH_EVALUATOR_ID, CRASH_EVALUATOR_VERSION, apply_monitor_override, crash_registry,
+    CRASH_EVALUATOR_ID, CRASH_EVALUATOR_VERSION, apply_monitor_override, check_crash_declarations,
+    crash_registry,
 };
 use designopt_examples::{Capabilities, RunOptions, say};
 use designopt_xray::{JobControl, XRayDomain, XRayError, XRaySession, compute_projections};
@@ -63,7 +67,7 @@ fn arguments() -> designopt_xray::Result<Option<Arguments>> {
             "--help" | "-h" => {
                 // The help text prints before a run starts, so no run folder records it.
                 println!(
-                    "Native crash workbook\n\n--workbook FILE     Override the packaged workbook\n--gui               Open the optional native GUI after the run instead of the figure index; requires --features gui\n--samples N         Explicit positive projection sample override\n--monitor N         One-based display monitor; replaces the workbook value (the last monitor when N exceeds the count)\n--seed N            Native random seed (default 31)\n--no-show           Save the run folder, but do not open the figure index\n--no-save           Write no file (no run folder and no X-Ray bundle)\n--output DIRECTORY  Create the run folder below DIRECTORY instead of RESULTS\n\nA plain run saves Console Output.txt and the X-Ray bundle (CSV, JSON, and SVG) into\nRESULTS/application_crash_workbook/YYYY-MM-DD_HH-MM-SS and opens the figure index."
+                    "Native crash workbook\n\n--workbook FILE     Override the packaged workbook with an .xlsx or .ods X-Ray workbook that declares\n                    the five crash variables, one impact speed, and three quantities\n--gui               Open the optional native GUI after the run instead of the figure index; requires --features gui\n--samples N         Explicit positive projection sample override\n--monitor N         One-based display monitor; replaces the workbook value (the last monitor when N exceeds the count)\n--seed N            Native random seed (default 31)\n--no-show           Save the run folder, but do not open the figure index\n--no-save           Write no file (no run folder and no X-Ray bundle)\n--output DIRECTORY  Create the run folder below DIRECTORY instead of RESULTS\n\nA plain run saves Console Output.txt and the X-Ray bundle (CSV, JSON, and SVG) into\nRESULTS/application_crash_workbook/YYYY-MM-DD_HH-MM-SS and opens the figure index."
                 );
                 return Ok(None);
             }
@@ -141,6 +145,8 @@ fn main() -> designopt_xray::Result<()> {
         &Default::default(),
         &Default::default(),
     )?;
+    // The compiled model is fixed, so a workbook with other declarations fails here, before the run folder.
+    check_crash_declarations(&config)?;
     let workbook_samples = config.samples_per_pair;
     if let Some(count) = arguments.samples {
         config.samples_per_pair = count;

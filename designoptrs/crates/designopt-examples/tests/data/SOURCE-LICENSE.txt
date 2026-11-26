@@ -134,6 +134,31 @@ sources of the same repository:
   missing values), read back as plain JSON with its tags. The test
   run_results_encoding_matches_the_reference_vector in tests/run_results_file.rs
   reads it (exact serde_json::Value equality, except the implementation key).
+- G232-good-area-fraction.json: car_crash_good_geometry and good_area_fraction of
+  the DesignOptPy crash examples (examples/application_examples/
+  engineering_applications.py) for seven parameter and box cases. The test
+  good_area_fraction_matches_the_reference_vectors in tests/crash_good_geometry.rs
+  reads it (polygon and largest box 1e-12 relative, share 1e-12 absolute, a null
+  share stays unavailable); the description field states the same tolerances.
+- G236-noisy-linear-data.json: read_workbook_model_data of designoptpy.core.io
+  (packaged NoisyLinearData.xlsx, measure columns [3, 4], header row) and the
+  coefficients of designoptpy.surrogate LinearSurrogate.fit on all rows. The test
+  packaged_noisy_linear_data_matches_the_reference_vector in
+  tests/data_to_model_records.rs reads it (shapes, names, and first and last rows
+  exact; column sums 1e-12 relative; coefficients 1e-9 relative).
+- G238-linear-model-record.json: LinearModelRecord.from_model(...).to_json() and
+  LinearModelRecord.predict of the DesignOptPy lesson
+  examples/simple_examples/data_to_model_to_solution_space.py, with and without an
+  intercept. The test
+  linear_model_record_from_the_reference_vector_reproduces_its_predictions in
+  tests/data_to_model_records.rs reads it (predictions 1e-12 relative; the written
+  record equals the file exactly).
+- G238-problem-record.json: XRayProblemRecord.from_domain(parse_xray_workbook(...)[0])
+  .to_json() of the same lesson for the packaged XRayInputNoisyLinearData.xlsx. The
+  test problem_record_of_the_packaged_workbook_matches_the_reference_vector in
+  tests/data_to_model_records.rs reads it (exact JSON equality).
+  The test record_readers_reject_unknown_keys_and_inconsistent_contents reads both
+  G238 files and changes one value each.
 
 The native tests read these files, so DesignOptRs keeps the DesignOptPy
 behavior without a Python runtime.

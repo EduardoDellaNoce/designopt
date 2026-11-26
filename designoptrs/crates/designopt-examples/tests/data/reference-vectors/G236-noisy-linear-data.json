@@ -1,0 +1,76 @@
+{
+ "description": "The packaged NoisyLinearData.xlsx read with read_workbook_model_data(file, quantity_columns=[3, 4], has_header=True), and the least-squares coefficients of LinearSurrogate(include_intercept=True) fitted on all rows (rows: intercept, x1, x2, x3; columns: y1, y2). Compare shapes, names, and the first and last rows exactly, the column sums with relative tolerance 1e-12, and the coefficients with relative tolerance 1e-9.",
+ "cases": [
+  {
+   "name": "packaged data",
+   "file": "NoisyLinearData.xlsx",
+   "quantity_columns": [
+    3,
+    4
+   ],
+   "has_header": true,
+   "design_shape": [
+    100,
+    3
+   ],
+   "measure_shape": [
+    100,
+    2
+   ],
+   "design_variable_names": [
+    "x1",
+    "x2",
+    "x3"
+   ],
+   "measure_names": [
+    "y1",
+    "y2"
+   ],
+   "first_design_row": [
+    12.612025606834653,
+    26.8014079196152,
+    34.17968097147251
+   ],
+   "first_measure_row": [
+    263.8580182650332,
+    584.4377475150513
+   ],
+   "last_design_row": [
+    13.559903922706214,
+    29.03906272624448,
+    36.78720892098622
+   ],
+   "last_measure_row": [
+    278.8306205957297,
+    618.337815616296
+   ],
+   "design_column_sums": [
+    1500.40945049766,
+    2499.884396610936,
+    3500.0853499327
+   ],
+   "measure_column_sums": [
+    27006.019308319825,
+    59536.10594580246
+   ],
+   "coefficients": [
+    [
+     108.90178376219362,
+     206.60114535713348
+    ],
+    [
+     1.0632029488676427,
+     3.913549479012941
+    ],
+    [
+     1.802739365648762,
+     5.0638531420294495
+    ],
+    [
+     2.8610619934377803,
+     5.812720347145362
+    ]
+   ]
+  }
+ ]
+}

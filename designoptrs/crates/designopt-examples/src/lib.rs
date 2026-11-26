@@ -45,6 +45,8 @@ pub mod bead_slide_solution_spaces;
 pub mod beam_point;
 pub mod continuous_area_stiffness;
 pub mod crash_xray;
+// Model and problem records and the reference relation of the data-to-model lesson (P40).
+pub mod data_to_model;
 // Two-ellipse requirement-space model of the performance and physical feasibility ellipses (P39).
 pub mod ellipses;
 pub mod global_compensation;

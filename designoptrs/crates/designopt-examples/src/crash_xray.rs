@@ -55,6 +55,26 @@ pub fn crash_registry() -> designopt_xray::Result<EvaluatorRegistry> {
     Ok(registry)
 }
 
+/// Check that a workbook configuration declares the inputs and outputs of the five-variable crash model.
+///
+/// Input: a configuration read from an X-Ray workbook. Output: nothing when the configuration declares exactly
+/// five design variables (`[F1, F2, m, d1, d2]` in model column order), one constant parameter (the impact speed), and
+/// three performance quantities of interest (energy balance, peak acceleration, deformation order).
+/// Errors: an input error with the DesignOptPy message "workbook must declare the five crash design variables, one
+/// impact-speed parameter, and three crash quantities of interest" for any other count.
+///
+/// The crash model is fixed, so a workbook with other declarations cannot run. The check turns a late model error
+/// inside a run folder into an input error before the folder exists. It counts the declarations only: their names,
+/// bounds, and order remain the responsibility of the workbook.
+pub fn check_crash_declarations(config: &XRayConfig) -> designopt_xray::Result<()> {
+    if config.variables.len() != 5 || config.parameters.len() != 1 || config.quantities.len() != 3 {
+        return Err(XRayError::InvalidInput(
+            "workbook must declare the five crash design variables, one impact-speed parameter, and three crash quantities of interest".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// Replace the workbook's display monitor with an explicit one, or keep the workbook value.
 ///
 /// Inputs: a configuration read from a workbook, and an optional one-based monitor ordinal.
