@@ -47,7 +47,8 @@ A plain run saves its results and shows its figures:
 5. The run opens `index.html` once in the default viewer of the operating system and does not wait for it.
    If the viewer does not start, the run prints a note and does not fail.
 
-A lesson without figures saves only `Console Output.txt` and opens nothing.
+A lesson without figures saves `Console Output.txt` and its own result files, such as `coefficients.json` of
+`coefficient_extraction`, and opens nothing.
 Each run has a new folder, so a run never replaces the files of an earlier run.
 When the folder of that second exists already, the run adds the suffix `_001`, then `_002`, and so on, as DesignOptPy does.
 The time in the folder name is Coordinated Universal Time (UTC), because the Rust standard library cannot read the local time zone.
@@ -116,6 +117,9 @@ A lesson reads its command words before it creates the run folder, so an unknown
 The record does not contain the help text, which prints before a run starts, or the error message of a failed run.
 A run that fails after its folder exists keeps the lines that it recorded. It writes no figure index and opens nothing.
 The point tutorial, constrained recipe, and truss application also fail if their known analytic reference check fails.
+The ten numerical tool demos also fail if one of their analytic or structural self-checks fails, for example a hull area
+other than 2, a Forward Euler energy ratio other than its analytic product, or a truss out of equilibrium
+(see "Numerical tool demos").
 The point tutorial deliberately prints a budget-limited pattern-search result after its converged quadratic solve.
 
 ## Default runs
@@ -148,6 +152,8 @@ The debug build is the build of `cargo run` and of the qualification behavior gr
 In the release build (`cargo run --release`), process start dominates the short lessons, so their multiples are between about 0.7 and 1.
 The behavior group runs the two UAV binaries with the bundled catalogue; the product-family study runs its `--preview` there.
 The debug multiple of the product-family study with `--fast-first-run` is not timed.
+The ten numerical tool demos were timed later, in the debug build only, against the same reference binary;
+their release multiples are not timed.
 
 | Binary | Debug build | Release build |
 | --- | --- | --- |
@@ -165,6 +171,9 @@ The debug multiple of the product-family study with `--fast-first-run` is not ti
 | application_uav_product_family `--preview` | about 0.05 | not timed |
 | application_uav_seed_search | about 2.6 | about 1.4 |
 | application_uav_product_family `--fast-first-run` | not timed | about 130 |
+| bounding_box_samples, coefficient_extraction, color_gallery, signal_filtering, application_truss_cases, convex_hull_membership, ellipse_classification (numerical tool demos) | about 0.1 to 0.25 | not timed |
+| runge_kutta_oscillator, performance_score_contour (numerical tool demos) | about 0.35 | not timed |
+| sampling_methods (numerical tool demo: three hit-and-run chains) | about 1.7 | not timed |
 
 The default continuous-area study is too long for routine timing, so its row is an estimate.
 An earlier series timed, in the release build, the four cases with 500 samples (division counts 1 to 4) and the case with
@@ -615,6 +624,31 @@ iteration history, then call
 
 The lesson `inspect_optimization_decisions` draws these frames for a Forrester run and saves them as
 `bayesian_frame_<index>.svg`, with the zero-based frame index of the DesignOptPy lesson instead of the file stem.
+
+## Numerical tool demos
+
+These short lessons each show one numerical tool of the native crates on a small known problem. They are the
+counterparts of the DesignOptPy tool demos and have the same names, except `application_truss_cases`, the counterpart
+of `truss_analysis_cases.py`. Each binary checks its analytic or structural claims and returns an error when a check
+fails, so the behavior group of the qualification also checks them. Random lessons take `--seed N`; native seeds do not
+reproduce the NumPy draws, so their random counts and fractions differ from DesignOptPy. `--help` lists the options of
+each lesson. A saved run writes the SVG figures named in the table (`coefficient_extraction` writes `coefficients.json`).
+
+| Binary and source | What the lesson teaches | Reference and limits |
+| --- | --- | --- |
+| [convex_hull_membership](src/bin/convex_hull_membership.rs) | Classify four queries against the hull of a 2-by-1 rectangle with facet normals and with one linear program per query; try both on a segment (`convex_hull_membership.svg`). | Area 2; both methods give `[inside, inside, outside, outside]`; the segment hull is a `Degenerate` geometry error and its LP labels are `[inside, outside]`. The facet scores carry a tolerance shift of a few units in the last place. |
+| [ellipse_classification](src/bin/ellipse_classification.rs) | Classify Latin-hypercube samples by the normalized squared radius of a rotated ellipse and ellipsoid (`ellipse_2d.svg`, `ellipsoid_3d.svg`). | The expected inside fractions are `pi * 12 / 80 = 0.4712389` and `(4/3) pi 60 / 960 = 0.2617994`. Sampled fractions estimate them; they certify no boundary. |
+| [bounding_box_samples](src/bin/bounding_box_samples.rs) | Fit the strict and relaxed boxes of labeled samples, the face-support rows of a bounding-box region, and the boundary samples of five distances (`bounding_boxes.svg`). | The strict box holds every included sample and the relaxed box holds the strict box. The two counts sum to at least 3, because the Mahalanobis distance needs a nonsingular covariance. |
+| [sampling_methods](src/bin/sampling_methods.rs) | Draw random, Latin-hypercube, hit-and-run, and full-factorial rows on a box, outside a circle, and in a narrow L-shaped corner (`sampling_box.svg`, `sampling_outside_circle.svg`, `sampling_corner.svg`). | Every method returns `--number-samples` rows (a perfect square) inside its region; the smallest row distance is a coverage cue, not a proof of uniform or independent samples. |
+| [runge_kutta_oscillator](src/bin/runge_kutta_oscillator.rs) | Integrate a mass-spring oscillator with fixed-step Runge-Kutta methods and compare with `cos(omega t)` (`oscillator_position.svg`). | Largest position errors about `4.3e-8` (`4thOrder`) and `1.5e-2` (`ForwardEuler`); the Forward Euler energy ratio equals `prod(1 + (omega h)^2)`. `omega = sqrt(k) / sqrt(m)` and the scaled energy keep the ratio valid for any common scale of the constants. A ratio above the float64 range makes the comparison unavailable, and the run fails. |
+| [signal_filtering](src/bin/signal_filtering.rs) | Smooth, low-pass filter, and differentiate a noisy sine; continue a filter chunk by chunk; compare the clamp and error policies (`signal_smoothing.svg`, `signal_derivative.svg`). | The chunked filter equals the complete run; the clamp policy uses the largest sample interval; the error policy refuses the request. The RMS errors depend on the noise. |
+| [coefficient_extraction](src/bin/coefficient_extraction.rs) | Recover an affine and a quadratic polynomial of four variables from 5 and 15 probes; compare `Q` with the Hessian `H = 2 Q` of the program form (`coefficients.json`). | Every coefficient equals its known value within `1e-9`. Probes interpolate; the symbolic proof of the constant Hessian is in DesignOptPy only. |
+| [application_truss_cases](src/bin/application_truss_cases.rs) | Solve five planar and spatial trusses in mm, N, and MPa; draw the deformation with supports and loads, the geometric strain, and the stress of each case (`<case name>.svg`). | The two-bar case matches hand statics (forces `[-1000/sqrt(3), 2000/sqrt(3)]` N); every case balances reactions and loads. Linear elastic pin-jointed bars with small displacements. |
+| [color_gallery](src/bin/color_gallery.rs) | Draw the color roles, the IBM, Okabe-Ito, and 18 Tol palettes, and the signed and magnitude role colormaps (`palettes.svg`, `colormaps.svg`). | 21 palettes with the stored color counts; the middle signed level is the grey zero color for an odd level count. The viridis and cmocean maps are in DesignOptPy only. |
+| [performance_score_contour](src/bin/performance_score_contour.rs) | Convert a grid of two measures to deficits, good/bad labels, and scores, and draw the score contours (`score_contour.svg`). | 49 of 441 rows are good; `[2.5, 2.5]` scores `-0.5` and `[4, 4]` scores `sqrt(2)` with the default policy. The level legend and inline labels replace the DesignOptPy colorbar. |
+
+The test `tests/tool_demo_reference_vectors.rs` recomputes the oscillator, filter, truss, and score-grid results with the
+library calls of these binaries and compares them with DesignOptPy reference vectors (`tests/data/reference-vectors`).
 
 ## Read numerical result signals
 

@@ -37,8 +37,7 @@ log.workspace = true
 ndarray = "0.17"
 rand = "0.9"
 rand_chacha = "0.9"
-
-[dev-dependencies]
+# The coefficient-extraction lesson writes coefficients.json; the reference-vector tests read their files with it.
 serde_json = { workspace = true, features = ["float_roundtrip"] }
 
 [lints]

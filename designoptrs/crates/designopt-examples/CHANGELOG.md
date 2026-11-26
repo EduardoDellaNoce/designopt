@@ -2,6 +2,35 @@
 
 ## Unreleased
 
+### Tool demos
+
+- Add ten lessons, the ports of the DesignOptPy tool demos, each with an analytic or structural self-check that
+  returns an error (nonzero exit) when it fails, so the behavior group of the qualification checks them:
+  `convex_hull_membership` (facet-normal and linear-programming hull membership, and the rank error of a segment),
+  `ellipse_classification` (Latin-hypercube samples inside a rotated ellipse and ellipsoid against the area and
+  volume ratios), `bounding_box_samples` (strict and relaxed boxes, face-support rows, and boundary samples; the two
+  sample counts must sum to at least 3, because the Mahalanobis boundary distance needs a nonsingular covariance),
+  `sampling_methods` (random, Latin-hypercube, hit-and-run, and full-factorial rows on three regions),
+  `runge_kutta_oscillator` (Runge-Kutta trajectories of a mass-spring oscillator against the analytic solution, with
+  the Forward Euler energy ratio `prod(1 + (omega h)^2)`; `omega = sqrt(k) / sqrt(m)` and the scaled energy
+  `x^2 + (v / omega)^2` keep the ratio valid for any common scale of mass and stiffness; a ratio above the float64
+  range makes the comparison unavailable and fails the run), `signal_filtering` (Spencer
+  smoothing, low-pass and derivative filters, chunked continuation, and the clamp and error time-constant policies),
+  `coefficient_extraction` (affine and quadratic coefficient recovery from probes, written to `coefficients.json`),
+  `application_truss_cases` (five planar and spatial trusses with a hand-statics check of the two-bar case and three
+  figure panels per case), `color_gallery` (the color roles, the IBM, Okabe-Ito, and Tol palettes, and the signed and
+  magnitude colormaps), and `performance_score_contour` (deficits, labels, and scores of a two-measure grid). Each
+  lesson option has the hyphenated name of the DesignOptPy keyword; random lessons take `--seed N`, whose native draws
+  differ from the NumPy draws. Result signal: none; no existing lesson or library function changes.
+- Add `tests/tool_demo_reference_vectors.rs`, which recomputes the oscillator (`G177`, absolute `1e-12`), noise-free
+  filter (`G178`, absolute `1e-10`), truss (`G184`, relative to the largest value `1e-9`), and score-grid (`G195`,
+  labels exact, absolute `1e-12`) results with the library calls of the lessons and compares them with DesignOptPy
+  reference vectors.
+- Move `serde_json` (with `float_roundtrip`) from the dev-dependencies to the dependencies: `coefficient_extraction`
+  writes `coefficients.json` with it, and the reference-vector tests keep reading their files with the same entry.
+  `Cargo.lock` does not change.
+- The ellipsoid lesson now exists, so the list of examples left out as low relevance no longer names it.
+
 ### Point-optimization lessons
 
 - `inspect_optimization_decisions` adds Bayesian optimization on the Forrester function `(6x - 2)^2 sin(12x - 4)`
@@ -497,7 +526,7 @@ These changes implement findings of the read-only performance audit of DesignOpt
 
 - Add `application_xray_stored_data` (default 50000 rows), `data_to_model_to_solution_space`, `inspect_optimization_decisions`,
   `population_search`, `truss_movable_nodes`, and `application_uav_product_family` (needs `catalogue-io` and a caller-owned catalogue folder).
-  Left out as low relevance: the ellipsoid lessons, the hollow-sphere geometry examples, the benchmark visualization
+  Left out as low relevance: the hollow-sphere geometry examples, the benchmark visualization
   examples, the two-variable car-crash score and point demos, and the truss bar-properties example (the two-ellipse
   requirement-space model was added later; see "Two-ellipse requirement spaces").
 - Tutorial 06 teaches steepest descent with a line search, as the Python lesson does.
