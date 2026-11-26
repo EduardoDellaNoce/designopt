@@ -34,7 +34,7 @@ What a lesson does when it runs:
   (see [Run results files](../../packages/designoptpy-core/README.md#run-results-files) in the core guide).
   Tutorial 07 also keeps a copy of its case table, which is input data.
   It never holds copies of source files.
-- Tutorials 02, 05, 08, 09, and 10 print their elapsed time as their last line.
+- Tutorials 02 to 10 print their elapsed time as their last line.
 - Tutorials 02, 03, 04, 05, 06, 07, 08, and 09 and the region recipe then show their figures in windows.
   The run ends when you close the windows.
   Tutorials 01 and 10 have no figures.
@@ -505,6 +505,9 @@ Last sampled volume before trimming over 10 replicates
   A mean difference within about two standard errors is consistent with seed variation (a normal approximation, valid for many replicates). In the run above, 6.75 is about one standard error.
 - The `larger` runs evaluate exactly their 8000 scheduled rows, which equals the evaluation cap `2 * 20 * 200`, so `evaluation-limit` appears among their stopping reasons.
   The cap refuses no batch, so it does not change the outcome.
+- With the default arguments, replicate 1 (seed 4) repeats the comparison of the cases S001 and S002 of Tutorial 07.
+  Both lessons run them from the seed 4 with the same sample counts, iteration limits, growth rate, consolidation purity, and leanness rule,
+  so replicate 1 gives the same outcomes, 220.6 and 246. Only the evaluation cap differs, so `larger` can also stop with `evaluation-limit`.
 - Limits: a completed run does not certify convergence; a supplied function with its own random numbers needs separate control; very small budgets can give identical outcomes.
 - The lesson draws no figure. Its runs keep the warning threshold, so they print no per-iteration records.
   `run(**FAST_FIRST_RUN)` or `--fast-first-run` runs 3 replicates instead of 10.
@@ -578,7 +581,7 @@ uv run python examples/tutorials/tutorial_10_independent_replicates.py --fast-fi
    point optimization (06), batch studies of SSO options (07), requirement rules (08), component regions (09), or independent replicates (10, after 07).
 
 Each script run saves a new run folder below `RESULTS` in the current folder.
-Pass `--no-save` to write no file, `--no-show` to open no figure window, and `--fast-first-run` for the smaller settings of tutorials 05, 08, 09, and 10.
+Pass `--no-save` to write no file, `--no-show` to open no figure window, and `--fast-first-run` for the smaller settings of tutorials 04, 05, 08, 09, and 10.
 
 ### Relative run times
 

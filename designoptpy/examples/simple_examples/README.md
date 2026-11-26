@@ -102,11 +102,11 @@ Each module docstring names the keywords to change and what to look for.
 ## Point-optimization lessons
 
 These lessons compare point-optimization methods on problems whose minima are known from a short derivation.
-Read [tutorial 06](../tutorials/README.md#tutorial-06-point-optimization) first: it runs one gradient method on a bowl.
+Read [steepest_descent.py](steepest_descent.py) first: it runs one gradient method on a bowl.
 
 | Lesson | Question it answers | What running it produces | Read first |
 | --- | --- | --- | --- |
-| [point_gradient_search.py](point_gradient_search.py) | How do steepest descent, conjugate gradient, quasi-Newton, and modified Newton differ in a narrow curved valley? | A checked table of four runs on the bounded Rosenbrock valley, the Hessian condition number at the minimum `[1, 1]`, and the search-path and objective-error figures. | Tutorial 06 |
+| [point_gradient_search.py](point_gradient_search.py) | How do steepest descent, conjugate gradient, quasi-Newton, and modified Newton differ in a narrow curved valley? | A checked table of four runs on the bounded Rosenbrock valley, the Hessian condition number at the minimum `[1, 1]`, and the search-path and objective-error figures. | `steepest_descent.py` |
 | [point_constrained_search.py](point_constrained_search.py) | How do sequential linear programming (SLP), sequential quadratic programming (SQP), penalty, augmented-Lagrangian, and barrier searches approach a constrained minimum? | A checked table of five runs on the Rosenbrock valley with `x1 <= 0.5`, the final multiplier beside its analytical value 1, and the two figures. | `point_gradient_search.py` |
 | [point_population_search.py](point_population_search.py) | How do the genetic algorithm, differential evolution, and particle swarm explore a function with four minima? | A checked table of three seeded runs on the Himmelblau function, the objective rows of each search, the order-2 stability test of the swarm, and the two figures. | `point_gradient_search.py` |
 | [programming_solver_demos.py](programming_solver_demos.py) | How do the linear, quadratic, SLP, SQP, and moving-asymptotes solvers reach hand-derived solutions? | Ten checked runs (five problems and four experiments), the linear-program multipliers and dual bound, the recovered quadratic-program coefficients, and five result dashboards. | Tutorial 06 |

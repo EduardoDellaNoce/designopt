@@ -210,6 +210,12 @@ def run(
     1, it is the only and primary reason. The cap refuses no batch, so it does not change the
     outcome. The ``smaller`` runs use half of the cap.
 
+    Relation to tutorial 07: with the default arguments, replicate 1 (seed 4) repeats the
+    comparison of the cases S001 and S002 of tutorial 07. Both lessons run these cases from
+    the seed 4 with the same sample counts, iteration limits, growth rate, consolidation
+    purity, and leanness rule, so replicate 1 gives the same outcomes. Only the evaluation cap
+    of this lesson differs, so the reasons of ``larger`` can add ``evaluation-limit``.
+
     Limits: a completed run does not certify convergence. A supplied function with its own
     random numbers, such as an evaluator factory or a closure, needs separate control of its
     randomness. Very small budgets can give identical outcomes for both configurations. Each
